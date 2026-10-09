@@ -204,7 +204,9 @@ mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static stru
     why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
-# Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
+# Not written yet: memview-skips-sealed (lands with F-163's check).
+mut("flush-seal-uncounted", "core", "killed", (TL, "                tl_atomic_inc_u64(&tl->seals_total);\n", ""),
+    why="F-050 item 7: tl_flush does not count the seal it does itself")
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
     why="tl_validate is a no-op")
 mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),

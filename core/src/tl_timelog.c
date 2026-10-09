@@ -1057,6 +1057,9 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
                 TL_UNLOCK_FLUSH(tl);
                 return st;
             }
+            if (st == TL_OK) {
+                tl_atomic_inc_u64(&tl->seals_total);
+            }
         }
         TL_UNLOCK_WRITER(tl);
 

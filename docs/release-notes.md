@@ -15,6 +15,9 @@ Focus: correctness fixes from the October 2026 review.
   dropped the rest of the input.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
+- `stats()["operational"]["seals_total"]` now also counts the seal that
+  `flush()` does itself, so `seals_total - flushes_total` no longer goes
+  negative.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
   part of it and leave every later flush failing.
 - Compaction works with records or deletes at the edges of the timestamp

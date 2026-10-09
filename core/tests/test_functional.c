@@ -1610,6 +1610,36 @@ TEST_DECLARE(func_stats_after_flush) {
     tl_close(tl);
 }
 
+/* F-050 item 7: the seal that tl_flush() does itself was not counted, so
+ * seals_total - flushes_total went negative. */
+TEST_DECLARE(f050_flush_counts_seal) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (int i = 1; i <= 3; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, i * 100, (tl_handle_t)i));
+    }
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(stats.seals_total == 0 && stats.memtable_active_records == 3,
+                    "trigger not reached: the appends sealed, tl_flush has nothing to seal");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_EQ_U64(1, stats.flushes_total);
+    TEST_ASSERT_EQ_U64(1, stats.seals_total);
+
+    tl_close(tl);
+}
+
 
 TEST_DECLARE(func_stats_after_flush_with_newer_tombstones) {
     tl_timelog_t* tl = NULL;
@@ -3434,6 +3464,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_stats_with_records);
     RUN_TEST(func_stats_with_tombstones);
     RUN_TEST(func_stats_after_flush);
+    RUN_TEST(f050_flush_counts_seal);
     RUN_TEST(func_stats_after_flush_with_newer_tombstones);
     RUN_TEST(func_stats_after_flush_overlapping_newer_tombstones_no_double_subtract);
     RUN_TEST(func_stats_null_checks);
