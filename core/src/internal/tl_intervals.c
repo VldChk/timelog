@@ -199,10 +199,13 @@ tl_status_t tl_intervals_insert(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2, tl_s
         return intervals_insert_at(iv, 0, &interval);
     }
 
-    if (iv->len > SIZE_MAX - 2) {
+    /* Reserve the worst case before the first mutation so no later insert
+     * can fail half-way (all-or-nothing on TL_ENOMEM): splits plus gaps leave
+     * at most 2 * len + 1 fragments before the final coalesce. */
+    if (iv->len > (SIZE_MAX - 1) / 2) {
         return TL_ENOMEM;
     }
-    tl_status_t st = intervals_reserve(iv, iv->len + 2);
+    tl_status_t st = intervals_reserve(iv, 2 * iv->len + 1);
     if (st != TL_OK) {
         return st;
     }
@@ -284,10 +287,13 @@ tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv, tl_ts_t t1, tl_seq
         return intervals_insert_at(iv, 0, &interval);
     }
 
-    if (iv->len > SIZE_MAX - 2) {
+    /* Reserve the worst case before the first mutation so no later insert
+     * can fail half-way (all-or-nothing on TL_ENOMEM): splits plus gaps leave
+     * at most 2 * len + 1 fragments before the final coalesce. */
+    if (iv->len > (SIZE_MAX - 1) / 2) {
         return TL_ENOMEM;
     }
-    tl_status_t st = intervals_reserve(iv, iv->len + 2);
+    tl_status_t st = intervals_reserve(iv, 2 * iv->len + 1);
     if (st != TL_OK) {
         return st;
     }
