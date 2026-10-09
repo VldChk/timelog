@@ -206,16 +206,28 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
     return gross;
 }
 
-/* REVIEW PATCH (algo): per-source watermarks. The in-order run uses the memrun
- * watermark; every OOO run uses its own (lower) applied_seq. */
+/* Per-source watermarks (F-021): the in-order run uses the memrun watermark,
+ * every OOO run its own (lower) applied_seq. Each sorted source is clipped to
+ * its own extent first, so a source the query misses costs O(1) (F-172). */
 TL_INLINE uint64_t tl__visible_sorted_wm(
         const tl_record_t* data, size_t len, tl_seq_t watermark,
         const tl_interval_t* tombs, size_t tomb_count,
         tl_ts_t t1, tl_ts_t t2, bool t2_unbounded) {
-    uint64_t gross = tl__count_records_sorted_range(data, len, t1, t2, t2_unbounded);
-    if (gross == 0) {
+    if (data == NULL || len == 0) {
         return 0;
     }
+    tl_ts_t src_max = data[len - 1].ts;
+    bool src_end_unbounded = (src_max == TL_TS_MAX);
+    tl_ts_t eff_lo = 0, eff_hi = 0;
+    bool eff_hi_unbounded = false;
+    if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
+                                     data[0].ts, src_end_unbounded ? 0 : src_max + 1,
+                                     src_end_unbounded,
+                                     &eff_lo, &eff_hi, &eff_hi_unbounded)) {
+        return 0;
+    }
+    uint64_t gross = tl__count_records_sorted_range(data, len, eff_lo, eff_hi,
+                                                    eff_hi_unbounded);
     for (size_t i = 0; i < tomb_count; i++) {
         const tl_interval_t* f = &tombs[i];
         if (f->max_seq <= watermark) {
@@ -223,7 +235,7 @@ TL_INLINE uint64_t tl__visible_sorted_wm(
         }
         tl_ts_t ov_lo = 0, ov_hi = 0;
         bool ov_hi_unbounded = false;
-        if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
+        if (!tl__range_overlap_half_open(eff_lo, eff_hi, eff_hi_unbounded,
                                          f->start, f->end, f->end_unbounded,
                                          &ov_lo, &ov_hi, &ov_hi_unbounded)) {
             continue;
