@@ -1623,17 +1623,15 @@ PyTimelog_dealloc(PyTimelog* self)
 {
     PyTypeObject* tp = Py_TYPE(self);
 
-    PyObject_GC_UnTrack((PyObject*)self);
-
-    /* Run tp_finalize before deallocation. */
+    /* REVIEW EXPERIMENT: finalizer first (object still GC-tracked, or re-tracked
+     * when we arrive here from subtype_dealloc), untrack afterwards. */
+    if (!PyObject_GC_IsTracked((PyObject*)self)) {
+        PyObject_GC_Track((PyObject*)self);
+    }
     if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {
         return;
     }
-
-    /* Resurrected by finalizer. */
-    if (Py_REFCNT(self) > 0) {
-        return;
-    }
+    PyObject_GC_UnTrack((PyObject*)self);
 
     PyObject_ClearWeakRefs((PyObject*)self);
 
