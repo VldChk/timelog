@@ -324,8 +324,13 @@ static tl_seq_t max_tomb_seq_at(const tl_snapshot_t* snap, tl_ts_t ts) {
 
     /* L1 segments are tombstone-free by invariant, but check
      * defensively to stay correct if that ever changes. */
-    for (size_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        seq = segment_tomb_seq_at(tl_manifest_l1_get(manifest, i), ts);
+    for (size_t i = tl_manifest_l1_find_first_overlap(manifest, ts);
+         i < tl_manifest_l1_count(manifest); i++) {
+        const tl_segment_t* l1seg = tl_manifest_l1_get(manifest, i);
+        if (l1seg->min_ts > ts) {
+            break;   /* PROTOTYPE: sorted, non-overlapping -> nothing further can cover ts */
+        }
+        seq = segment_tomb_seq_at(l1seg, ts);
         if (seq > max_seq) {
             max_seq = seq;
         }

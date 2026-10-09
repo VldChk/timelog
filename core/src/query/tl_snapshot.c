@@ -248,9 +248,13 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
 
     /* Defensive: L1 segments are tombstone-free by invariant, but
      * include any L1 tombstones to stay correct if that ever changes. */
-    for (size_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        st = collect_segment_tombstones(tl_manifest_l1_get(manifest, i),
-                                        out, t1, t2, t2_unbounded);
+    for (size_t i = tl_manifest_l1_find_first_overlap(manifest, t1);
+         i < tl_manifest_l1_count(manifest); i++) {
+        const tl_segment_t* l1seg = tl_manifest_l1_get(manifest, i);
+        if (!t2_unbounded && l1seg->min_ts >= t2) {
+            break;   /* PROTOTYPE: past the query range */
+        }
+        st = collect_segment_tombstones(l1seg, out, t1, t2, t2_unbounded);
         if (st != TL_OK) {
             return st;
         }
@@ -306,8 +310,12 @@ tl_status_t tl_snapshot_count_range_internal(const tl_snapshot_t* snap,
     }
 
     /* L1 segments */
-    for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
+    for (size_t i = tl_manifest_l1_find_first_overlap(manifest, t1);
+         i < tl_manifest_l1_count(manifest); i++) {
         const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
+        if (!t2_unbounded && seg->min_ts >= t2) {
+            break;   /* PROTOTYPE: past the query range */
+        }
         total += tl__visible_records_in_segment_range(seg, sky_data, sky_len,
                                                        t1, t2, t2_unbounded);
     }

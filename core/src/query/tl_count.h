@@ -172,9 +172,13 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
         return 0;
     }
 
-    uint64_t gross = eff_hi_unbounded
-        ? tl_count_records_in_segment_since(seg, eff_lo)
-        : tl_count_records_in_segment_range(seg, eff_lo, eff_hi);
+    /* PROTOTYPE: segment fully inside the query range -> cached total, no page touches */
+    bool covers_all = (eff_lo <= src_start) &&
+                      (eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));
+    uint64_t gross = covers_all ? seg->record_count
+        : (eff_hi_unbounded
+            ? tl_count_records_in_segment_since(seg, eff_lo)
+            : tl_count_records_in_segment_range(seg, eff_lo, eff_hi));
 
     tl_seq_t watermark = tl_segment_applied_seq(seg);
     for (size_t i = 0; i < tomb_count; i++) {
