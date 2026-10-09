@@ -111,3 +111,58 @@ def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_pack
     # Trigger state: every reader ran while the collector stopped the world.
     assert min(out["reads"]) > 0 and out["collections"] >= 10, out
 
+
+def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
+    """A second writer deletes + flushes each batch the moment it is visible.
+
+    Out of the README contract (writes must be serialised), but it must not
+    corrupt memory. v1.4.0 registered payloads in the live table after
+    releasing core_lock, so the drain could release a payload before its
+    registration and close() released it again: thousands per round. Each
+    payload has two test-held references, so a double release shows as a
+    short refcount instead of freeing a live object.
+    """
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import array, json, sys, threading
+        from timelog import Timelog
+
+        N = 200_000
+        rounds = []
+        for _ in range(5):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            objs = [object() for _ in range(N)]
+            keep = list(objs)
+            before = [sys.getrefcount(o) for o in objs]
+            returned = threading.Event()
+            in_flight = []
+
+            def deleter():
+                while len(log) < N:
+                    pass
+                in_flight.append(not returned.is_set())
+                log.delete_range(0, N)
+                log.flush()
+
+            t = threading.Thread(target=deleter)
+            t.start()
+            log.bulk_append(array.array("q", range(N)), objs)
+            returned.set()
+            t.join()
+            left = len(log)
+            log.close()
+            after = [sys.getrefcount(o) for o in objs]   # same expression as `before`
+            short = sum(1 for a, b in zip(after, before) if a < b)
+            rounds.append({"in_flight": in_flight[0], "left": left, "short": short})
+            del objs, keep
+        print(json.dumps(rounds))
+        """
+    )
+
+    rounds = _run_child(script, compat_package_root, timeout=120)
+    assert all(r["left"] == 0 for r in rounds), rounds
+    # Trigger state: the second writer saw a batch while bulk_append was still running.
+    assert any(r["in_flight"] for r in rounds), rounds
+    assert [r["short"] for r in rounds] == [0] * len(rounds), rounds
