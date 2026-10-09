@@ -982,6 +982,27 @@ class TestFinalization:
 
         assert not [o for o in gc.get_objects() if type(o) is Log]
 
+    def test_f093_log_resurrected_by_its_finalizer_stays_gc_tracked(self):
+        """A payload __del__ run by the finalizer's close() resurrects the log."""
+        from timelog._timelog import Timelog as RawTimelog
+
+        saved = []
+        log = RawTimelog(maintenance="disabled")
+        log_ref = weakref.ref(log)
+
+        class Payload:
+            def __del__(self):
+                obj = log_ref()
+                if obj is not None:
+                    saved.append(obj)
+
+        log.append(1, Payload())
+        del log
+        assert saved, "the finalizer did not resurrect the log"
+        assert gc.is_tracked(saved[0])
+        saved.clear()
+        gc.collect()
+
     def test_gc_cycle_with_live_pagespan_releases_safely(self):
         """A cycle through PageSpan/objects() must preserve snapshot lifetime."""
         from timelog import Timelog
