@@ -23,7 +23,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft", "py-asan",
-        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "mutation"]
+        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "mutation", "perf"]
 FT_KEYS = {"314t", "dbgft"}
 
 
@@ -314,9 +314,21 @@ def leg_mutation(L: Leg) -> None:
         raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
 
 
+def leg_perf(L: Leg) -> None:
+    """benchmarks/ab.py against --perf-base. Run it alone (--legs perf): parallel legs make the numbers noisy."""
+    if not L.a.perf_base:
+        raise Skip("no --perf-base")
+    out = L.a.root / "perf"
+    rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", L.a.perf_base.resolve(), "--b", SRC,
+               "--out", out, "--py", interp("313"), "--expect", "auto", "--jobs", L.a.jobs], timeout=7200)
+    L.notes.append(L.tail(r"^benchmarks:"))
+    if rc:
+        raise Fail(f"ab.py rc={rc}, see {out / 'ab.md'}")
+
+
 LEGS = {"c-asan": leg_c_asan, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel, "py-asan": leg_py_asan,
         "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static, "typing": leg_typing,
-        "mutation": leg_mutation,
+        "mutation": leg_mutation, "perf": leg_perf,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
@@ -345,6 +357,7 @@ def main() -> int:
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=str(max(2, (os.cpu_count() or 4) // 4)))
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
+    ap.add_argument("--perf-base", type=Path, help="perf leg: A/B this checkout against this tree (else SKIP)")
     a = ap.parse_args()
     a.root = a.root.resolve()
     (a.root / "logs").mkdir(parents=True, exist_ok=True)
