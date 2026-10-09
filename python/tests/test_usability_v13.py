@@ -422,6 +422,7 @@ class TestSealDropRelease:
             "    readers = [log.range(0, n) for _ in range(3)]\n"
             "    log.delete_range(0, n)\n"
             "    log.flush()\n"
+            "    assert log.retired_queue_len == n, (order, 'trigger', log.retired_queue_len)\n"
             "    log.stats()\n"
             "    assert not freed, (order, 'after flush', len(freed))\n"
             "    for idx in order[:-1]:\n"
