@@ -1003,6 +1003,36 @@ class TestFinalization:
         saved.clear()
         gc.collect()
 
+    def test_f006_reopen_refuses_while_old_readers_live(self):
+        """A log its finalizer closed with a reader open refuses reopen() until the reader is gone."""
+        from timelog import Timelog, TimelogError
+
+        keep = []
+
+        class Box:
+            def __del__(self):
+                keep.append(self)            # resurrects the box, its reader and the log
+
+        log = Timelog(maintenance="disabled")
+        box = Box()
+        log.append(1, box)
+        box.it, box.log = iter(log[0:10]), log
+        del log, box
+        gc.collect()
+        assert keep, "the finalizer did not run"
+        log, it = keep[0].log, keep[0].it
+        keep.clear()
+
+        with pytest.raises(TimelogError, match="Cannot reopen: 1 reader"):
+            log.reopen()
+        assert [ts for ts, _ in it] == [1]  # the old reader still works
+        del it
+        gc.collect()
+        log.reopen()
+        log.append(2, "x")
+        assert list(log) == [(2, "x")]
+        log.close()
+
     def test_gc_cycle_with_live_pagespan_releases_safely(self):
         """A cycle through PageSpan/objects() must preserve snapshot lifetime."""
         from timelog import Timelog
