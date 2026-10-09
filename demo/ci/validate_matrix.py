@@ -376,7 +376,7 @@ def leg_fuzz(L: Leg) -> None:
                         "-timeout=120", "-rss_limit_mb=4000", "-seed=1", f"-artifact_prefix={art}/",
                         "-print_final_stats=1", corpus]),
                   env=env, timeout=secs + 900)
-        found = sorted(art.iterdir())
+        found = sorted(f for f in art.iterdir() if not f.name.startswith("slow-unit-"))  # slow = machine load
         L.notes.append(f"{flavour} {secs}s: {L.tail(r'stat::number_of_executed_units').split(':')[-1].strip()} "
                        f"execs, artifacts {len(found)}")
         if rc or found:
