@@ -202,7 +202,35 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
     return gross;
 }
 
-/** Count visible records in memrun within [t1, t2). Triple-intersect via binary search. */
+/* REVIEW PATCH (algo): per-source watermarks. The in-order run uses the memrun
+ * watermark; every OOO run uses its own (lower) applied_seq. */
+TL_INLINE uint64_t tl__visible_sorted_wm(
+        const tl_record_t* data, size_t len, tl_seq_t watermark,
+        const tl_interval_t* tombs, size_t tomb_count,
+        tl_ts_t t1, tl_ts_t t2, bool t2_unbounded) {
+    uint64_t gross = tl__count_records_sorted_range(data, len, t1, t2, t2_unbounded);
+    if (gross == 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < tomb_count; i++) {
+        const tl_interval_t* f = &tombs[i];
+        if (f->max_seq <= watermark) {
+            continue;
+        }
+        tl_ts_t ov_lo = 0, ov_hi = 0;
+        bool ov_hi_unbounded = false;
+        if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
+                                         f->start, f->end, f->end_unbounded,
+                                         &ov_lo, &ov_hi, &ov_hi_unbounded)) {
+            continue;
+        }
+        uint64_t dec = tl__count_records_sorted_range(data, len, ov_lo, ov_hi,
+                                                      ov_hi_unbounded);
+        gross = (dec <= gross) ? (gross - dec) : 0;
+    }
+    return gross;
+}
+
 TL_INLINE uint64_t tl__visible_records_in_memrun_range(
         const tl_memrun_t* mr,
         const tl_interval_t* tombs,
@@ -210,49 +238,17 @@ TL_INLINE uint64_t tl__visible_records_in_memrun_range(
         tl_ts_t t1,
         tl_ts_t t2,
         bool t2_unbounded) {
-    tl_ts_t src_min = 0, src_max = 0;
-    if (!tl__memrun_record_bounds(mr, &src_min, &src_max)) {
-        return 0;
+    uint64_t total = tl__visible_sorted_wm(tl_memrun_run_data(mr), tl_memrun_run_len(mr),
+                                           tl_memrun_applied_seq(mr),
+                                           tombs, tomb_count, t1, t2, t2_unbounded);
+    size_t run_count = tl_memrun_ooo_run_count(mr);
+    for (size_t i = 0; i < run_count; i++) {
+        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);
+        total += tl__visible_sorted_wm(tl_ooorun_records(run), tl_ooorun_len(run),
+                                       tl_ooorun_applied_seq(run),
+                                       tombs, tomb_count, t1, t2, t2_unbounded);
     }
-
-    bool src_end_unbounded = (src_max == TL_TS_MAX);
-    tl_ts_t src_end_exclusive = src_end_unbounded ? 0 : (src_max + 1);
-
-    /* Intersect query range with source extent */
-    tl_ts_t eff_lo = 0, eff_hi = 0;
-    bool eff_hi_unbounded = false;
-    if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
-                                     src_min, src_end_exclusive, src_end_unbounded,
-                                     &eff_lo, &eff_hi, &eff_hi_unbounded)) {
-        return 0;
-    }
-
-    uint64_t gross = tl__count_records_in_memrun_range(mr, eff_lo, eff_hi,
-                                                        eff_hi_unbounded);
-
-    tl_seq_t watermark = tl_memrun_applied_seq(mr);
-    for (size_t i = 0; i < tomb_count; i++) {
-        const tl_interval_t* f = &tombs[i];
-        if (f->max_seq <= watermark) {
-            continue;
-        }
-
-        /* Triple-intersect: effective range and tombstone */
-        tl_ts_t ov_lo = 0, ov_hi = 0;
-        bool ov_hi_unbounded = false;
-        if (!tl__range_overlap_half_open(eff_lo, eff_hi, eff_hi_unbounded,
-                                         f->start, f->end, f->end_unbounded,
-                                         &ov_lo, &ov_hi, &ov_hi_unbounded)) {
-            continue;
-        }
-
-        uint64_t dec = tl__count_records_in_memrun_range(mr, ov_lo, ov_hi,
-                                                          ov_hi_unbounded);
-        TL_ASSERT(dec <= gross);
-        gross = (dec <= gross) ? (gross - dec) : 0;
-    }
-
-    return gross;
+    return total;
 }
 
 /*---------------------------------------------------------------------------
