@@ -717,7 +717,8 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
     /* 2. Insert epochs (live_lock only, never under pin_lock). The epoch is
      *    per payload object, not per record: a payload stored many times
      *    (None, a shared constant) carries the epoch of its first live
-     *    insert, so its release waits as it did before the interval gate. */
+     *    insert, so any reader opened since then keeps every removed record
+     *    of that object (F-170). */
     for (tl_py_drop_node_t* n = fresh; n != NULL; n = n->next) {
         n->ins = tl_py_live_first_epoch(ctx, n->obj);
     }
