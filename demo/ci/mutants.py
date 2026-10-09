@@ -302,6 +302,8 @@ def main() -> int:
     a.work, a.src = a.work.resolve(), a.src.resolve()
     (a.work / "logs").mkdir(parents=True, exist_ok=True)
     only = [n for n in a.only.split(",") if n]
+    if set(only) - {r["name"] for r in ROWS}:
+        ap.error(f"unknown rows: {sorted(set(only) - {r['name'] for r in ROWS})}")
     rows = [dict(r) for r in ROWS if not only or r["name"] in only]
     files = subprocess.run(["git", "-C", a.src, "ls-files", "-z"], capture_output=True, text=True,
                            check=True).stdout.split("\0")
@@ -328,9 +330,9 @@ def main() -> int:
         r.pop("edits")
     n = lambda *res: sum(r["result"] in res for r in rows)  # noqa: E731
     differ = [r for r in rows if r["result"] in ("KILLED", "SURVIVED") and not r["ok"]]
-    line = (f"mutants: {len(rows)} rows, {len(rows) - len(differ) - n('ERROR', 'SKIP', 'NOANCHOR')} as expected "
-            f"({n('KILLED')} killed, {n('SURVIVED')} survived), {len(differ)} differ, {n('ERROR')} errors, "
-            f"{n('SKIP')} skipped, {n('NOANCHOR')} unanchored, {round(time.monotonic() - t0)} s")
+    line = (f"mutants: {len(rows)} rows, {n('KILLED')} killed + {n('SURVIVED')} survived, "
+            f"{len(rows) - len(differ) - n('ERROR', 'SKIP', 'NOANCHOR')} as expected, {len(differ)} differ, "
+            f"{n('ERROR')} errors, {n('SKIP')} skipped, {n('NOANCHOR')} unanchored, {round(time.monotonic() - t0)} s")
     (a.work / "mutants.json").write_text(json.dumps({"src": str(a.src), "summary": line, "rows": rows}, indent=1))
     md = [f"# Mutation ratchet: {a.src}", "", line, "", "| Row | Suite | Expect | Result | OK | s | Mutant |",
           "|---|---|---|---|---|---|---|"]
