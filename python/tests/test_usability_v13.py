@@ -276,6 +276,28 @@ class TestSealDropRelease:
         assert ref() is None
         log.close()
 
+    def test_f152_open_reader_does_not_hold_later_deletes(self):
+        # An open reader keeps what its snapshot holds, nothing written after it.
+        import weakref
+
+        class Payload:
+            pass
+
+        log = Timelog(maintenance="disabled")
+        old = Payload()
+        log.append(0, old)
+        reader = log.range(0, 1)            # pinned, not consumed
+        new = [Payload() for _ in range(1000)]
+        refs = [weakref.ref(p) for p in new]
+        log.extend(zip(range(10, 1010), new))
+        del new
+        log.delete_range(0, 1010)
+        log.flush()
+        alive = sum(1 for r in refs if r() is not None)
+        assert alive == 0, f"{alive}/1000 payloads held back by a reader opened before them"
+        assert list(reader) == [(0, old)]   # the reader's own row stays valid
+        log.close()
+
 
 class TestExitSilenceWithRetiredQueue:
     def test_exit_after_retention_tick_is_silent(self):
