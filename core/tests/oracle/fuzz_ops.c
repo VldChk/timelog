@@ -1,0 +1,1117 @@
+/*
+ * fuzz_ops - differential fuzz of the timelog C core against a naive oracle
+ * (port of the October 2026 review's algo/fuzz.c, strict in every respect).
+ *
+ * Drives random append / append_batch / delete_range / delete_before / flush /
+ * maint_step / compact sequences and cross-checks range / since / until /
+ * equal / point / scan / count / min / max / next / prev / stats / pagespan
+ * results, tl_validate(), snapshot isolation, the on_drop_handle contract
+ * (exactly once, only for tombstoned records), the all-or-nothing contract
+ * under injected allocation failures (a failed write, delete included, leaves
+ * no trace), full compaction to zero L0 segments and zero tombstones (also
+ * with the background worker), and allocation balance at close.
+ *
+ * Oracle model: a delete removes every record that exists at the time of the
+ * delete and lies in [t1, t2). Records appended later are unaffected. This is
+ * exactly the "record visible iff no tombstone with seq > record seq covers
+ * it" model, evaluated eagerly. Counts must be exact; every timestamp from
+ * TL_TS_MIN to TL_TS_MAX and every window origin is legal (the review's
+ * fences around F-021, F-022, F-023, F-024, F-027 are gone).
+ *
+ * Usage: fuzz_ops <cfg_id 0..12> <seed> <n_ops> [fault_pct]
+ *        fault_pct: inject one allocation failure into that share of the
+ *        write / maintenance calls (manual configurations only).
+ * Env:   FUZZ_TRACE=1  print every op. A failure prints the last 96 ops;
+ *        every manual run replays from (cfg, seed, n_ops, fault_pct).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdarg.h>
+#include <pthread.h>
+#include <time.h>
+
+#include "timelog/timelog.h"
+#include "query/tl_pagespan_iter.h"
+
+/*---------------------------------------------------------------------------*/
+/* RNG                                                                        */
+/*---------------------------------------------------------------------------*/
+static uint64_t g_rng;
+static uint64_t rnd(void) {
+    uint64_t z = (g_rng += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+static uint64_t rndn(uint64_t n) { return n ? rnd() % n : 0; }
+static bool chance(unsigned pct) { return rndn(100) < pct; }
+
+/*---------------------------------------------------------------------------*/
+/* Run configuration                                                          */
+/*---------------------------------------------------------------------------*/
+typedef struct {
+    int         cfg_id;
+    uint64_t    seed;
+    uint64_t    n_ops;
+    tl_config_t cfg;
+    tl_ts_t     win;            /* nominal window size (for edge generation) */
+    tl_ts_t     origin;
+    int         domain;         /* 0 dense, 1 drift, 2 wide, 3 mix */
+    bool        background;
+    bool        use_maint_step_flush; /* prefer maint_step over tl_flush (feeds adaptive density) */
+    size_t      max_live;
+    unsigned    ooo_pct;        /* OOO rate in drift mode */
+    unsigned    p_flush, p_maint; /* permille of ops */
+    unsigned    fault_pct;      /* % of write/maint ops with an injected allocation failure */
+    unsigned    warmup_records; /* appended + flushed via maint_step before the main loop */
+    size_t      wide_div;       /* wide deletes remove at most live/wide_div records */
+} run_t;
+
+static run_t G;
+static tl_timelog_t* g_tl;
+static bool g_trace;
+
+/*---------------------------------------------------------------------------*/
+/* Failure reporting                                                          */
+/*---------------------------------------------------------------------------*/
+#define OPLOG_N 96
+static char g_oplog[OPLOG_N][160];
+static uint64_t g_opno;
+
+static void oplog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void oplog(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    char* dst = g_oplog[g_opno % OPLOG_N];
+    int n = snprintf(dst, 160, "#%" PRIu64 " ", g_opno);
+    vsnprintf(dst + n, (size_t)(160 - n), fmt, ap);
+    va_end(ap);
+    if (g_trace) { printf("%s\n", dst); fflush(stdout); }
+    g_opno++;
+}
+
+static void die(const char* fmt, ...) __attribute__((format(printf, 1, 2), noreturn));
+static void die(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    printf("\nFUZZ FAILURE cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " fault=%u op#%" PRIu64 ": ",
+           G.cfg_id, G.seed, G.n_ops, G.fault_pct, g_opno);
+    vprintf(fmt, ap); printf("\n");
+    va_end(ap);
+    printf("--- last ops ---\n");
+    uint64_t start = g_opno > OPLOG_N ? g_opno - OPLOG_N : 0;
+    for (uint64_t i = start; i < g_opno; i++) printf("  %s\n", g_oplog[i % OPLOG_N]);
+    fflush(stdout);
+    exit(1);
+}
+
+/*---------------------------------------------------------------------------*/
+/* Allocator: balance accounting + fault injection                            */
+/*---------------------------------------------------------------------------*/
+static int64_t g_outstanding;          /* atomic */
+static int g_fail_countdown;           /* >0: fail the Nth allocation from now (manual mode only) */
+static bool g_fault_fired;
+static uint64_t n_injected;
+
+static bool should_fail(void) {
+    if (g_fail_countdown > 0 && --g_fail_countdown == 0) { g_fault_fired = true; n_injected++; return true; }
+    return false;
+}
+static void* f_malloc(void* c, size_t n) {
+    (void)c; if (should_fail()) return NULL;
+    void* p = malloc(n); if (p) __atomic_add_fetch(&g_outstanding, 1, __ATOMIC_RELAXED); return p;
+}
+static void* f_calloc(void* c, size_t k, size_t n) {
+    (void)c; if (should_fail()) return NULL;
+    void* p = calloc(k, n); if (p) __atomic_add_fetch(&g_outstanding, 1, __ATOMIC_RELAXED); return p;
+}
+static void* f_realloc(void* c, void* old, size_t n) {
+    (void)c; if (should_fail()) return NULL;
+    void* p = realloc(old, n);
+    if (p && !old) __atomic_add_fetch(&g_outstanding, 1, __ATOMIC_RELAXED);
+    return p;
+}
+static void f_free(void* c, void* p) {
+    (void)c; if (p) __atomic_sub_fetch(&g_outstanding, 1, __ATOMIC_RELAXED); free(p);
+}
+static void arm(void) {
+    g_fault_fired = false;
+    if (G.fault_pct && chance(G.fault_pct)) g_fail_countdown = 1 + (int)rndn(chance(50) ? 6 : 60);
+}
+static void disarm(void) { g_fail_countdown = 0; }
+
+/*---------------------------------------------------------------------------*/
+/* Oracle                                                                     */
+/*---------------------------------------------------------------------------*/
+static tl_record_t* live; static size_t live_n, live_cap;
+static size_t n_tsmax_live;   /* live records at TL_TS_MAX (undeletable via the public API) */
+static tl_record_t* srt;  static size_t srt_cap; static bool srt_valid;
+
+/* handle bookkeeping (drop-callback contract) */
+enum { H_NONE = 0, H_LIVE = 1, H_DELETED = 2, H_DROPPED = 3 };
+#define UNIQ_BASE 1000u
+static uint8_t* hstate; static tl_ts_t* hts; static size_t h_cap; static uint64_t h_next = UNIQ_BASE;
+#define DUP_N 16
+static int64_t dup_pending[DUP_N];
+static uint64_t n_drops, n_deleted;
+
+/* Drop callbacks are queued and validated on the main thread after the oracle
+ * has been updated for the operation that triggered them. */
+static pthread_mutex_t pend_mu = PTHREAD_MUTEX_INITIALIZER;
+static tl_record_t* pend; static size_t pend_n, pend_cap;
+
+static void on_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
+    (void)ctx;
+    pthread_mutex_lock(&pend_mu);
+    if (pend_n == pend_cap) { pend_cap = pend_cap ? pend_cap * 2 : 4096; pend = realloc(pend, pend_cap * sizeof(*pend)); if (!pend) abort(); }
+    pend[pend_n].ts = ts; pend[pend_n].handle = h; pend_n++;
+    pthread_mutex_unlock(&pend_mu);
+}
+
+static void process_drops(void) {
+    pthread_mutex_lock(&pend_mu);
+    for (size_t i = 0; i < pend_n; i++) {
+        tl_ts_t ts = pend[i].ts; tl_handle_t h = pend[i].handle;
+        n_drops++;
+        if (h < UNIQ_BASE) {
+            if (h == 0 || h >= DUP_N || --dup_pending[h] < 0) {
+                pthread_mutex_unlock(&pend_mu);
+                die("DROP CONTRACT: on_drop for shared handle %" PRIu64 " ts=%" PRId64 " with no pending delete", h, ts);
+            }
+        } else {
+            size_t idx = (size_t)(h - UNIQ_BASE);
+            if (idx >= h_cap || hstate[idx] != H_DELETED || hts[idx] != ts) {
+                pthread_mutex_unlock(&pend_mu);
+                die("DROP CONTRACT: on_drop(ts=%" PRId64 ", h=%" PRIu64 ") but handle state=%d "
+                    "(0=never inserted,1=LIVE,2=DELETED,3=already DROPPED) recorded ts=%" PRId64,
+                    ts, h, idx < h_cap ? hstate[idx] : -1, idx < h_cap ? hts[idx] : 0);
+            }
+            hstate[idx] = H_DROPPED;
+        }
+    }
+    pend_n = 0;
+    pthread_mutex_unlock(&pend_mu);
+}
+
+static int cmp_rec(const void* a, const void* b) {
+    const tl_record_t* x = a; const tl_record_t* y = b;
+    if (x->ts != y->ts) return x->ts < y->ts ? -1 : 1;
+    if (x->handle != y->handle) return x->handle < y->handle ? -1 : 1;
+    return 0;
+}
+
+static void live_push(tl_ts_t ts, tl_handle_t h) {
+    if (live_n == live_cap) {
+        live_cap = live_cap ? live_cap * 2 : 4096;
+        live = realloc(live, live_cap * sizeof(*live));
+        if (!live) abort();
+    }
+    live[live_n].ts = ts; live[live_n].handle = h; live_n++;
+    if (ts == TL_TS_MAX) n_tsmax_live++;
+    srt_valid = false;
+}
+
+static tl_handle_t new_handle(tl_ts_t ts) {
+    if (chance(3)) return 1 + rndn(DUP_N - 1);  /* shared small handle: identical (ts,h) duplicates */
+    uint64_t id = h_next++;
+    size_t idx = (size_t)(id - UNIQ_BASE);
+    if (idx >= h_cap) {
+        size_t nc = h_cap ? h_cap * 2 : 1 << 16;
+        hstate = realloc(hstate, nc); hts = realloc(hts, nc * sizeof(tl_ts_t));
+        if (!hstate || !hts) abort();
+        memset(hstate + h_cap, 0, nc - h_cap);
+        h_cap = nc;
+    }
+    hstate[idx] = H_LIVE; hts[idx] = ts;
+    return (tl_handle_t)id;
+}
+static void forget_handle(tl_handle_t h) { if (h >= UNIQ_BASE) hstate[h - UNIQ_BASE] = H_NONE; }
+
+/* Oracle delete of [t1, t2). Marks handles DELETED. */
+static size_t oracle_delete(tl_ts_t t1, tl_ts_t t2) {
+    size_t removed = 0;
+    for (size_t i = 0; i < live_n; ) {
+        if (live[i].ts >= t1 && live[i].ts < t2) {
+            tl_handle_t h = live[i].handle;
+            if (h < UNIQ_BASE) dup_pending[h]++;
+            else hstate[h - UNIQ_BASE] = H_DELETED;
+            live[i] = live[--live_n];
+            removed++;
+        } else i++;
+    }
+    n_deleted += removed;
+    if (removed) srt_valid = false;
+    return removed;
+}
+
+static const tl_record_t* oracle_sorted(void) {
+    if (!srt_valid) {
+        if (srt_cap < live_n + 1) {
+            srt_cap = (live_n + 1) * 2;
+            srt = realloc(srt, srt_cap * sizeof(*srt));
+            if (!srt) abort();
+        }
+        if (live_n) {
+            memcpy(srt, live, live_n * sizeof(*live));
+            qsort(srt, live_n, sizeof(*srt), cmp_rec);
+        }
+        srt_valid = true;
+    }
+    return srt;
+}
+
+/* first index with ts >= t in sorted array */
+static size_t lb(const tl_record_t* a, size_t n, tl_ts_t t) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) { size_t m = lo + (hi - lo) / 2; if (a[m].ts < t) lo = m + 1; else hi = m; }
+    return lo;
+}
+
+/*---------------------------------------------------------------------------*/
+/* Engine result collection                                                   */
+/*---------------------------------------------------------------------------*/
+static tl_record_t* eb; static size_t eb_cap;
+
+static size_t drain_iter(tl_iter_t* it, const char* what) {
+    size_t n = 0; tl_record_t r; tl_status_t st;
+    tl_ts_t prev = TL_TS_MIN;
+    while ((st = tl_iter_next(it, &r)) == TL_OK) {
+        if (n == eb_cap) { eb_cap = eb_cap ? eb_cap * 2 : 8192; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
+        if (n > 0 && r.ts < prev) die("%s: iterator output not sorted: %" PRId64 " after %" PRId64, what, r.ts, prev);
+        prev = r.ts;
+        eb[n++] = r;
+    }
+    if (st != TL_EOF) die("%s: iterator returned %s", what, tl_strerror(st));
+    /* EOF must be sticky */
+    if (tl_iter_next(it, &r) != TL_EOF || tl_iter_next(it, &r) != TL_EOF) die("%s: iterator EOF not sticky", what);
+    tl_iter_destroy(it);
+    if (n) qsort(eb, n, sizeof(*eb), cmp_rec);
+    return n;
+}
+
+static void expect_set(const char* what, size_t got_n, const tl_record_t* exp, size_t exp_n,
+                       tl_ts_t a, tl_ts_t b) {
+    if (got_n != exp_n || (exp_n && memcmp(eb, exp, exp_n * sizeof(*exp)) != 0)) {
+        size_t i = 0;
+        while (i < got_n && i < exp_n && cmp_rec(&eb[i], &exp[i]) == 0) i++;
+        char gbuf[80] = "-", ebuf[80] = "-";
+        if (i < got_n) snprintf(gbuf, sizeof gbuf, "(ts=%" PRId64 ",h=%" PRIu64 ")", eb[i].ts, eb[i].handle);
+        if (i < exp_n) snprintf(ebuf, sizeof ebuf, "(ts=%" PRId64 ",h=%" PRIu64 ")", exp[i].ts, exp[i].handle);
+        die("%s [%" PRId64 ", %" PRId64 "): engine returned %zu records, oracle expects %zu; first diff at sorted idx %zu: engine=%s oracle=%s",
+            what, a, b, got_n, exp_n, i, gbuf, ebuf);
+    }
+}
+
+static void expect_count(const char* what, uint64_t got, uint64_t want, const tl_stats_t* st,
+                         tl_ts_t a, tl_ts_t b) {
+    if (got == want) return;
+    die("%s [%" PRId64 ", %" PRId64 "): engine count=%" PRIu64 " oracle=%" PRIu64
+        " (sealed_runs=%" PRIu64 " l0=%" PRIu64 " l1=%" PRIu64 " ooo=%" PRIu64 " active=%" PRIu64 ")",
+        what, a, b, got, want,
+        st ? st->memtable_sealed_runs : 0, st ? st->segments_l0 : 0, st ? st->segments_l1 : 0,
+        st ? st->memtable_ooo_records : 0, st ? st->memtable_active_records : 0);
+}
+
+/* Scan callback: keeps the records (not only their number and order), so a corrupted handle is seen. */
+typedef struct { uint64_t n; uint64_t stop_at; tl_ts_t prev; int bad; } scan_ctx_t;
+static tl_scan_decision_t scan_cb(void* c, const tl_record_t* r) {
+    scan_ctx_t* s = c;
+    if (s->n > 0 && r->ts < s->prev) s->bad = 1;
+    if (s->n == eb_cap) { eb_cap = eb_cap ? eb_cap * 2 : 8192; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
+    eb[s->n] = *r;
+    s->prev = r->ts; s->n++;
+    return (s->stop_at && s->n >= s->stop_at) ? TL_SCAN_STOP : TL_SCAN_CONTINUE;
+}
+
+/*---------------------------------------------------------------------------*/
+/* Timestamp generation                                                       */
+/*---------------------------------------------------------------------------*/
+static tl_ts_t g_now, g_dense_base; static uint64_t g_dense_span;
+
+/* Records at TL_TS_MAX cannot be deleted through the public API (no range can
+ * cover them), so cap how many the harness creates or the live set would grow
+ * past max_live and the run would degenerate into shrink-deletes. */
+#define TSMAX_CAP 48
+static tl_ts_t clamp_rec(tl_ts_t ts) {
+    if (ts == TL_TS_MAX && n_tsmax_live >= TSMAX_CAP) ts = TL_TS_MAX - 1 - (tl_ts_t)rndn(3);
+    return ts;
+}
+
+static tl_ts_t sat_add(tl_ts_t a, tl_ts_t b) {
+    if (b > 0 && a > TL_TS_MAX - b) return TL_TS_MAX;
+    if (b < 0 && a < TL_TS_MIN - b) return TL_TS_MIN;
+    return a + b;
+}
+
+static tl_ts_t gen_extreme(void) {
+    switch (rndn(12)) {
+    case 0: return TL_TS_MIN;
+    case 1: return TL_TS_MIN + 1;
+    case 2: return TL_TS_MAX;
+    case 3: return TL_TS_MAX - 1;
+    case 4: return 0;
+    case 5: return -1;
+    case 6: return 1;
+    case 7: return TL_TS_MIN + 1 + (tl_ts_t)rndn(G.win > 0 ? (uint64_t)G.win : 3600000); /* the lowest window */
+    case 8: return TL_TS_MAX - (tl_ts_t)rndn(1000);
+    case 9: return G.origin;
+    case 10: return sat_add(G.origin, -1);
+    default: { /* window edge */
+        tl_ts_t w = G.win > 0 ? G.win : 1;
+        tl_ts_t k = (tl_ts_t)rndn(40) - 20;
+        tl_ts_t edge = sat_add(G.origin, (w < (TL_TS_MAX / 64)) ? k * w : (k > 0 ? w : (k < 0 ? -w : 0)));
+        return sat_add(edge, (tl_ts_t)rndn(3) - 1);
+    }
+    }
+}
+
+static tl_ts_t gen_ts_mode(int mode) {
+    switch (mode) {
+    case 0: /* dense */
+        return sat_add(g_dense_base, (tl_ts_t)rndn(g_dense_span));
+    case 1: { /* drift */
+        if (chance(G.ooo_pct)) return sat_add(g_now, -(tl_ts_t)rndn(chance(20) ? 5000 : 200));
+        if (chance(2)) g_now = sat_add(g_now, (tl_ts_t)rndn(20000));
+        g_now = sat_add(g_now, (tl_ts_t)rndn(4));
+        return g_now;
+    }
+    case 2: /* wide */
+        if (chance(25)) return gen_extreme();
+        return (tl_ts_t)rnd();
+    default:
+        return 0;
+    }
+}
+
+static tl_ts_t gen_ts(void) {
+    int mode = G.domain;
+    if (mode == 3) { unsigned p = (unsigned)rndn(100); mode = p < 45 ? 0 : (p < 85 ? 1 : 2); }
+    tl_ts_t ts = gen_ts_mode(mode);
+    if (chance(2)) ts = gen_extreme();
+    return clamp_rec(ts);
+}
+
+/* A timestamp useful for queries: existing ts, neighbour, extreme or random. */
+static tl_ts_t gen_query_ts(const tl_record_t* s, size_t n) {
+    unsigned p = (unsigned)rndn(100);
+    if (n > 0 && p < 55) { tl_ts_t t = s[rndn(n)].ts; return sat_add(t, (tl_ts_t)rndn(5) - 2); }
+    if (p < 70) return gen_extreme();
+    if (p < 75) return (tl_ts_t)rnd();
+    return gen_ts();
+}
+
+/*---------------------------------------------------------------------------*/
+/* Snapshot verification                                                      */
+/*---------------------------------------------------------------------------*/
+static uint64_t n_checks, n_queries;
+
+static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
+                            bool current, int nq, const char* tag) {
+    char what[96];
+    tl_stats_t st;
+    tl_status_t rc;
+
+    rc = tl_validate(snap);
+    if (rc != TL_OK) die("%s: tl_validate -> %s", tag, tl_strerror(rc));
+    rc = tl_stats(snap, &st);
+    if (rc != TL_OK) die("%s: tl_stats -> %s", tag, tl_strerror(rc));
+
+    /* full scan */
+    tl_iter_t* it = NULL;
+    rc = tl_iter_since(snap, TL_TS_MIN, &it);
+    if (rc != TL_OK) die("%s: iter_since(MIN) -> %s", tag, tl_strerror(rc));
+    snprintf(what, sizeof what, "%s full-scan", tag);
+    size_t got = drain_iter(it, what);
+    expect_set(what, got, s, n, TL_TS_MIN, TL_TS_MAX);
+
+    /* counts */
+    uint64_t c = 0;
+    rc = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c);
+    if (rc != TL_OK) die("%s: count(all) -> %s", tag, tl_strerror(rc));
+    snprintf(what, sizeof what, "%s snapshot_count_range(all)", tag);
+    expect_count(what, c, n, &st, TL_TS_MIN, TL_TS_MAX);
+    snprintf(what, sizeof what, "%s stats.records_estimate", tag);
+    expect_count(what, st.records_estimate, n, &st, TL_TS_MIN, TL_TS_MAX);
+
+    /* stats bounds: raw (pre-tombstone) bounds; must at least enclose live data */
+    if (n > 0) {
+        if (st.min_ts > s[0].ts || st.max_ts < s[n - 1].ts)
+            die("%s: stats bounds [%" PRId64 ", %" PRId64 "] do not enclose live data [%" PRId64 ", %" PRId64 "]",
+                tag, st.min_ts, st.max_ts, s[0].ts, s[n - 1].ts);
+    }
+
+    /* min / max */
+    tl_ts_t t = 0;
+    rc = tl_min_ts(snap, &t);
+    if (n == 0) { if (rc != TL_EOF) die("%s: min_ts on empty -> %s", tag, tl_strerror(rc)); }
+    else if (rc != TL_OK || t != s[0].ts) die("%s: min_ts -> %s %" PRId64 ", oracle %" PRId64, tag, tl_strerror(rc), t, s[0].ts);
+    rc = tl_max_ts(snap, &t);
+    if (n == 0) { if (rc != TL_EOF) die("%s: max_ts on empty -> %s", tag, tl_strerror(rc)); }
+    else if (rc != TL_OK || t != s[n - 1].ts) die("%s: max_ts -> %s %" PRId64 ", oracle %" PRId64, tag, tl_strerror(rc), t, s[n - 1].ts);
+
+    for (int q = 0; q < nq; q++) {
+        n_queries++;
+        tl_ts_t a = gen_query_ts(s, n), b = gen_query_ts(s, n);
+        if (chance(85) && a > b) { tl_ts_t x = a; a = b; b = x; }
+        if (chance(10)) a = TL_TS_MIN;
+        if (chance(10)) b = TL_TS_MAX;
+        size_t i0 = lb(s, n, a), i1 = (a < b) ? lb(s, n, b) : i0;
+        if (i1 < i0) i1 = i0;
+        size_t want = (a < b) ? i1 - i0 : 0;
+
+        /* range iter */
+        rc = tl_iter_range(snap, a, b, &it);
+        if (rc != TL_OK) die("%s: iter_range -> %s", tag, tl_strerror(rc));
+        snprintf(what, sizeof what, "%s iter_range", tag);
+        got = drain_iter(it, what);
+        expect_set(what, got, s + i0, want, a, b);
+
+        /* count range */
+        rc = tl_snapshot_count_range(snap, a, b, 0, &c);
+        if (rc != TL_OK) die("%s: count_range -> %s", tag, tl_strerror(rc));
+        snprintf(what, sizeof what, "%s snapshot_count_range", tag);
+        expect_count(what, c, want, &st, a, b);
+        if (current) { /* one application thread: the worker never changes the visible set */
+            rc = tl_count_range(g_tl, a, b, &c);
+            if (rc != TL_OK) die("%s: tl_count_range -> %s", tag, tl_strerror(rc));
+            snprintf(what, sizeof what, "%s tl_count_range", tag);
+            expect_count(what, c, want, &st, a, b);
+        }
+
+        /* scan range: the records themselves, or the count and order with an early stop */
+        scan_ctx_t sc = {0, chance(30) ? 1 + rndn(5) : 0, 0, 0};
+        rc = tl_scan_range(snap, a, b, scan_cb, &sc);
+        if (rc != TL_OK) die("%s: scan_range -> %s", tag, tl_strerror(rc));
+        uint64_t want_scan = (sc.stop_at && sc.stop_at < want) ? sc.stop_at : want;
+        if (sc.n != want_scan || sc.bad) die("%s: scan_range [%" PRId64 ",%" PRId64 ") visited %" PRIu64 " want %" PRIu64 " bad=%d", tag, a, b, sc.n, want_scan, sc.bad);
+        if (!sc.stop_at) {
+            if (sc.n) qsort(eb, sc.n, sizeof(*eb), cmp_rec);
+            snprintf(what, sizeof what, "%s scan_range", tag);
+            expect_set(what, sc.n, s + i0, want, a, b);
+        }
+
+        /* since(a) */
+        if (chance(35)) {
+            rc = tl_iter_since(snap, a, &it);
+            if (rc != TL_OK) die("%s: iter_since -> %s", tag, tl_strerror(rc));
+            snprintf(what, sizeof what, "%s iter_since", tag);
+            got = drain_iter(it, what);
+            expect_set(what, got, s + i0, n - i0, a, TL_TS_MAX);
+            rc = tl_snapshot_count_range(snap, a, 12345, 1, &c);
+            if (rc != TL_OK) die("%s: count since -> %s", tag, tl_strerror(rc));
+            snprintf(what, sizeof what, "%s snapshot_count_range(since)", tag);
+            expect_count(what, c, n - i0, &st, a, TL_TS_MAX);
+        }
+        /* until(b) */
+        if (chance(35)) {
+            size_t j1 = lb(s, n, b);
+            rc = tl_iter_until(snap, b, &it);
+            if (rc != TL_OK) die("%s: iter_until -> %s", tag, tl_strerror(rc));
+            snprintf(what, sizeof what, "%s iter_until", tag);
+            got = drain_iter(it, what);
+            expect_set(what, got, s, j1, TL_TS_MIN, b);
+        }
+
+        /* point + equal at a */
+        size_t p0 = i0, p1 = i0;
+        while (p1 < n && s[p1].ts == a) p1++;
+        rc = tl_iter_point(snap, a, &it);
+        if (rc != TL_OK) die("%s: iter_point -> %s", tag, tl_strerror(rc));
+        snprintf(what, sizeof what, "%s iter_point", tag);
+        got = drain_iter(it, what);
+        expect_set(what, got, s + p0, p1 - p0, a, a);
+        rc = tl_iter_equal(snap, a, &it);
+        if (rc != TL_OK) die("%s: iter_equal -> %s", tag, tl_strerror(rc));
+        snprintf(what, sizeof what, "%s iter_equal", tag);
+        got = drain_iter(it, what);
+        expect_set(what, got, s + p0, p1 - p0, a, a);
+
+        /* next / prev */
+        tl_ts_t nx = 0;
+        rc = tl_next_ts(snap, a, &nx);
+        if (p1 < n) { if (rc != TL_OK || nx != s[p1].ts) die("%s: next_ts(%" PRId64 ") -> %s %" PRId64 ", oracle %" PRId64, tag, a, tl_strerror(rc), nx, s[p1].ts); }
+        else if (rc != TL_EOF) die("%s: next_ts(%" PRId64 ") -> %s %" PRId64 ", oracle EOF", tag, a, tl_strerror(rc), nx);
+        rc = tl_prev_ts(snap, a, &nx);
+        if (i0 > 0) { if (rc != TL_OK || nx != s[i0 - 1].ts) die("%s: prev_ts(%" PRId64 ") -> %s %" PRId64 ", oracle %" PRId64, tag, a, tl_strerror(rc), nx, s[i0 - 1].ts); }
+        else if (rc != TL_EOF) die("%s: prev_ts(%" PRId64 ") -> %s %" PRId64 ", oracle EOF", tag, a, tl_strerror(rc), nx);
+    }
+
+    if (current) {
+        rc = tl_count(g_tl, &c);
+        if (rc != TL_OK) die("%s: tl_count -> %s", tag, tl_strerror(rc));
+        snprintf(what, sizeof what, "%s tl_count", tag);
+        expect_count(what, c, n, &st, TL_TS_MIN, TL_TS_MAX);
+    }
+    n_checks++;
+}
+
+/* Pagespan check: only meaningful when all data is in segments. */
+static void verify_pagespans(const tl_record_t* s, size_t n) {
+    tl_snapshot_t* snap = NULL; tl_stats_t st;
+    if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
+    tl_stats(snap, &st);
+    tl_snapshot_release(snap);
+    if (st.memtable_active_records || st.memtable_ooo_records || st.memtable_sealed_runs) return;
+
+    tl_ts_t a = gen_query_ts(s, n), b = gen_query_ts(s, n);
+    if (a > b) { tl_ts_t x = a; a = b; b = x; }
+    if (chance(30)) { a = TL_TS_MIN; b = TL_TS_MAX; }
+    tl_pagespan_iter_t* pit = NULL;
+    tl_status_t rc = tl_pagespan_iter_open(g_tl, a, b, 0, NULL, &pit);
+    if (rc != TL_OK) die("pagespan open -> %s", tl_strerror(rc));
+    size_t got = 0; tl_pagespan_view_t v;
+    while ((rc = tl_pagespan_iter_next(pit, &v)) == TL_OK) {
+        if (v.len == 0 || v.first_ts != v.ts[0] || v.last_ts != v.ts[v.len - 1]) die("pagespan view invariants broken");
+        for (uint32_t i = 0; i < v.len; i++) {
+            if (v.ts[i] < a || v.ts[i] >= b) die("pagespan row ts %" PRId64 " outside [%" PRId64 ",%" PRId64 ")", v.ts[i], a, b);
+            if (i > 0 && v.ts[i] < v.ts[i - 1]) die("pagespan rows not sorted");
+            if (got == eb_cap) { eb_cap = eb_cap ? eb_cap * 2 : 8192; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
+            eb[got].ts = v.ts[i]; eb[got].handle = v.h[i]; got++;
+        }
+        tl_pagespan_view_release(&v);
+    }
+    if (rc != TL_EOF) die("pagespan next -> %s", tl_strerror(rc));
+    tl_pagespan_iter_close(pit);
+    if (got) qsort(eb, got, sizeof(*eb), cmp_rec);
+    size_t i0 = lb(s, n, a), i1 = (a < b) ? lb(s, n, b) : i0;
+    size_t want = i1 - i0;
+    if (st.tombstone_count == 0) {
+        /* no tombstones anywhere => every physical row is visible */
+        expect_set("pagespan(segment rows, no tombstones)", got, s + i0, want, a, b);
+    } else {
+        /* physical rows must be a superset of visible rows */
+        size_t j = 0;
+        for (size_t i = i0; i < i1; i++) {
+            while (j < got && cmp_rec(&eb[j], &s[i]) < 0) j++;
+            if (j >= got || cmp_rec(&eb[j], &s[i]) != 0)
+                die("pagespan [%" PRId64 ",%" PRId64 "): visible record (ts=%" PRId64 ",h=%" PRIu64 ") missing from physical rows", a, b, s[i].ts, s[i].handle);
+            j++;
+        }
+    }
+}
+
+/*---------------------------------------------------------------------------*/
+/* Long-lived snapshots (isolation)                                           */
+/*---------------------------------------------------------------------------*/
+#define HELD_N 3
+static struct { tl_snapshot_t* snap; tl_record_t* copy; size_t n; uint64_t at; } held[HELD_N];
+
+static void hold_snapshot(void) {
+    int slot = (int)rndn(HELD_N);
+    if (held[slot].snap) return;
+    const tl_record_t* s = oracle_sorted();
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
+    held[slot].snap = snap;
+    held[slot].n = live_n;
+    held[slot].copy = malloc((live_n + 1) * sizeof(tl_record_t));
+    if (live_n) memcpy(held[slot].copy, s, live_n * sizeof(tl_record_t));
+    held[slot].at = g_opno;
+    oplog("hold snapshot slot=%d n=%zu", slot, live_n);
+}
+
+static void check_held(int slot, bool release) {
+    if (!held[slot].snap) return;
+    char tag[48]; snprintf(tag, sizeof tag, "held@%" PRIu64, held[slot].at);
+    oplog("verify held snapshot slot=%d taken@%" PRIu64 " release=%d", slot, held[slot].at, release);
+    verify_snapshot(held[slot].snap, held[slot].copy, held[slot].n, false, 3, tag);
+    if (release) {
+        tl_snapshot_release(held[slot].snap);
+        free(held[slot].copy);
+        held[slot].snap = NULL; held[slot].copy = NULL;
+    }
+}
+
+static void full_check(int nq) {
+    process_drops();
+    const tl_record_t* s = oracle_sorted();
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
+    oplog("check n=%zu", live_n);
+    verify_snapshot(snap, s, live_n, true, nq, "cur");
+    tl_snapshot_release(snap);
+    if (!G.background && chance(40)) verify_pagespans(s, live_n);
+    process_drops();
+}
+
+/*---------------------------------------------------------------------------*/
+/* Engine operations                                                          */
+/*---------------------------------------------------------------------------*/
+static uint64_t n_ebusy, n_append, n_batch, n_del, n_flush, n_step, n_enomem;
+
+/* Returns the status; dies on anything the contract does not allow. */
+static tl_status_t do_maint_step(void) {
+    arm();
+    tl_status_t st = tl_maint_step(g_tl);
+    bool fired = g_fault_fired; disarm();
+    n_step++;
+    if (st == TL_ENOMEM && fired) n_enomem++;
+    else if (st != TL_OK && st != TL_EOF) die("tl_maint_step -> %s (fault injected=%d)", tl_strerror(st), fired);
+    process_drops();
+    return st;
+}
+
+static tl_status_t do_flush(void) {
+    arm();
+    tl_status_t st = tl_flush(g_tl);
+    bool fired = g_fault_fired; disarm();
+    n_flush++;
+    if (st == TL_ENOMEM && fired) n_enomem++;
+    else if (st != TL_OK) die("tl_flush -> %s (fault injected=%d)", tl_strerror(st), fired);
+    process_drops();
+    return st;
+}
+
+static void relieve(void) {
+    /* sealed queue full in manual mode: flush one way or the other */
+    if (G.background) return;
+    if (G.use_maint_step_flush || chance(50)) {
+        for (int i = 0; i < 16; i++) { if (do_maint_step() != TL_OK) break; }
+    } else {
+        do_flush();
+    }
+}
+
+static void op_append(void) {
+    tl_ts_t ts = gen_ts();
+    tl_handle_t h = new_handle(ts);
+    oplog("append ts=%" PRId64 " h=%" PRIu64, ts, h);
+    arm();
+    tl_status_t st = tl_append(g_tl, ts, h);
+    bool fired = g_fault_fired; disarm();
+    n_append++;
+    if (st == TL_OK || st == TL_EBUSY) {
+        live_push(ts, h);
+        process_drops();
+        if (st == TL_EBUSY) { n_ebusy++; if (chance(70)) relieve(); }
+    } else if (st == TL_ENOMEM && fired) {
+        n_enomem++; forget_handle(h);          /* contract: nothing inserted */
+        process_drops();
+    } else die("tl_append -> %s (fault injected=%d)", tl_strerror(st), fired);
+}
+
+static tl_record_t batch_buf[4096];
+static void op_batch(void) {
+    size_t n = 1 + (size_t)rndn(chance(10) ? 2500 : 120);
+    bool sorted = chance(50);
+    int mode = G.domain == 3 ? (int)rndn(2) : G.domain;
+    size_t tsmax_in_batch = 0;
+    for (size_t i = 0; i < n; i++) {
+        tl_ts_t ts = clamp_rec(chance(3) ? gen_extreme() : gen_ts_mode(mode));
+        if (ts == TL_TS_MAX && n_tsmax_live + (++tsmax_in_batch) > TSMAX_CAP) ts = TL_TS_MAX - 1;
+        batch_buf[i].ts = ts;
+    }
+    if (sorted) qsort(batch_buf, n, sizeof(batch_buf[0]), cmp_rec);
+    for (size_t i = 0; i < n; i++) batch_buf[i].handle = new_handle(batch_buf[i].ts);
+    oplog("append_batch n=%zu sorted=%d first=%" PRId64 " last=%" PRId64, n, sorted, batch_buf[0].ts, batch_buf[n - 1].ts);
+    arm();
+    tl_status_t st = tl_append_batch(g_tl, batch_buf, n, chance(50) ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0);
+    bool fired = g_fault_fired; disarm();
+    n_batch++;
+    if (st == TL_OK || st == TL_EBUSY) {
+        for (size_t i = 0; i < n; i++) live_push(batch_buf[i].ts, batch_buf[i].handle);
+        process_drops();
+        if (st == TL_EBUSY) { n_ebusy++; if (chance(70)) relieve(); }
+    } else if (st == TL_ENOMEM && fired) {
+        n_enomem++;                            /* contract: all-or-nothing */
+        for (size_t i = 0; i < n; i++) forget_handle(batch_buf[i].handle);
+        process_drops();
+    } else die("tl_append_batch -> %s (fault injected=%d)", tl_strerror(st), fired);
+}
+
+static void engine_delete(tl_ts_t t1, tl_ts_t t2, bool before) {
+    bool use_before = before && t1 == TL_TS_MIN;
+    if (use_before) oplog("delete_before cutoff=%" PRId64, t2);
+    else oplog("delete_range [%" PRId64 ", %" PRId64 ")", t1, t2);
+    arm();
+    tl_status_t st = use_before ? tl_delete_before(g_tl, t2) : tl_delete_range(g_tl, t1, t2);
+    bool fired = g_fault_fired; disarm();
+    if (!use_before && t1 > t2) {
+        if (st != TL_EINVAL) die("delete_range(t1>t2) -> %s, expected EINVAL", tl_strerror(st));
+        return;
+    }
+    n_del++;
+    if (st == TL_OK || st == TL_EBUSY) {
+        if (t1 < t2) oracle_delete(t1, t2);
+        process_drops();
+        if (st == TL_EBUSY) { n_ebusy++; if (chance(70)) relieve(); }
+    } else if (st == TL_ENOMEM && fired) {  /* contract: nothing applied (F-022) */
+        n_enomem++;
+        oplog("delete failed with ENOMEM: verifying nothing was applied");
+        full_check(2);
+    } else die("tl_delete -> %s (fault injected=%d)", tl_strerror(st), fired);
+}
+
+static void op_delete(void) {
+    unsigned p = (unsigned)rndn(100);
+    tl_ts_t t1, t2;
+    if (live_n > 0 && p < 35) {            /* point delete of an existing ts */
+        t1 = live[rndn(live_n)].ts;
+        if (t1 == TL_TS_MAX) { t1 = TL_TS_MAX - 1; }
+        t2 = t1 + 1;
+        engine_delete(t1, t2, false);
+    } else if (live_n > 0 && p < 65) {     /* small range around an existing ts */
+        if (chance(50)) {                  /* ts-based: exercises boundary alignment */
+            tl_ts_t c = live[rndn(live_n)].ts;
+            t1 = sat_add(c, -(tl_ts_t)rndn(chance(5) ? 3000 : 40));
+            t2 = sat_add(c, 1 + (tl_ts_t)rndn(chance(5) ? 3000 : 40));
+        } else {                           /* index-based: bounded number of victims */
+            const tl_record_t* s = oracle_sorted();
+            size_t i = rndn(live_n), j = i + rndn(chance(10) ? 400 : 30);
+            if (j >= live_n) j = live_n - 1;
+            t1 = s[i].ts; t2 = s[j].ts;
+            if (chance(50) && t2 < TL_TS_MAX) t2++;
+        }
+        engine_delete(t1, t2, false);
+    } else if (p < 75) {                   /* delete_before: retention-style, usually a thin slice */
+        tl_ts_t cut = gen_ts();
+        if (live_n > 0) {
+            const tl_record_t* s = oracle_sorted();
+            cut = chance(97) ? s[rndn(live_n / G.wide_div + 1)].ts : s[rndn(live_n)].ts;
+        }
+        if (chance(3)) cut = TL_TS_MIN;
+        if (chance(1)) cut = TL_TS_MAX;
+        engine_delete(TL_TS_MIN, cut, true);
+    } else if (p < 83) {                   /* arbitrary range (maybe inverted / empty) */
+        t1 = gen_ts(); t2 = gen_ts();
+        if (chance(90) && t1 > t2) { tl_ts_t x = t1; t1 = t2; t2 = x; }
+        if (live_n > 200 && !chance(3)) {  /* limit damage of huge random ranges */
+            const tl_record_t* s = oracle_sorted();
+            size_t i = rndn(live_n), j = i + rndn(live_n / G.wide_div + 1);
+            if (j >= live_n) j = live_n - 1;
+            t1 = s[i].ts; t2 = s[j].ts;
+        }
+        engine_delete(t1, t2, false);
+    } else if (p < 88) {                   /* [x, TL_TS_MAX) */
+        tl_ts_t x = (live_n > 0) ? live[rndn(live_n)].ts : gen_ts();
+        if (live_n > 100) { const tl_record_t* s = oracle_sorted(); x = s[live_n - 1 - rndn(live_n / G.wide_div + 1)].ts; }
+        engine_delete(x, TL_TS_MAX, false);
+    } else if (p < 94) {                   /* adjacent pair [a,b) [b,c) */
+        tl_ts_t a = gen_ts();
+        tl_ts_t b = sat_add(a, (tl_ts_t)rndn(50)), c = sat_add(b, (tl_ts_t)rndn(50));
+        engine_delete(a, b, false);
+        engine_delete(b, c, false);
+    } else {                               /* empty */
+        t1 = gen_ts();
+        engine_delete(t1, t1, false);
+    }
+}
+
+static void op_flush(void) {
+    if (G.use_maint_step_flush && !G.background) {
+        /* drain the sealed queue through maint_step (the only path that feeds
+         * adaptive density); only sometimes follow up with tl_flush */
+        oplog("maint_step drain");
+        for (int i = 0; i < 16; i++) { if (do_maint_step() != TL_OK) break; }
+        if (!chance(30)) return;
+    }
+    oplog("flush");
+    do_flush();
+}
+
+static void op_maint(void) {
+    if (G.background) { tl_compact(g_tl); return; }
+    unsigned p = (unsigned)rndn(100);
+    if (p < 40) {
+        oplog("maint_step x1");
+        do_maint_step();
+    } else if (p < 75) {
+        oplog("maint_step until EOF");
+        tl_status_t st = TL_OK;
+        for (int i = 0; i < 400 && st == TL_OK; i++) st = do_maint_step();
+        if (st == TL_EOF && G.cfg.delete_debt_threshold == 0.0) {
+            /* maint_step said "no work": the L0 trigger must be satisfied */
+            tl_snapshot_t* snap = NULL; tl_stats_t stt;
+            if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
+            tl_stats(snap, &stt); tl_snapshot_release(snap);
+            size_t lim = G.cfg.max_delta_segments ? G.cfg.max_delta_segments : 8;
+            if (stt.memtable_sealed_runs != 0 || stt.segments_l0 >= lim)
+                die("maint_step returned EOF with sealed_runs=%" PRIu64 " l0=%" PRIu64 " (max_delta_segments=%zu)",
+                    stt.memtable_sealed_runs, stt.segments_l0, lim);
+        }
+    } else {
+        oplog("compact + maint_step until EOF");
+        tl_compact(g_tl);
+        for (int i = 0; i < 400; i++) { if (do_maint_step() != TL_OK) break; }
+    }
+}
+
+static tl_stats_t cur_stats(void) {
+    tl_snapshot_t* snap = NULL; tl_stats_t stt;
+    if (tl_snapshot_acquire(g_tl, &snap) != TL_OK || tl_stats(snap, &stt) != TL_OK) die("snapshot acquire / stats failed");
+    tl_snapshot_release(snap);
+    return stt;
+}
+
+static size_t undropped(void) { /* deleted records whose drop callback has not been seen yet */
+    process_drops();
+    size_t k = 0;
+    for (size_t i = 0; i < (size_t)(h_next - UNIQ_BASE); i++) k += hstate[i] == H_DELETED;
+    for (int i = 1; i < DUP_N; i++) k += (size_t)dup_pending[i];
+    return k;
+}
+
+static void msleep(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
+
+/* Background mode: one synchronous flush while the memtable holds data (a flush discards a compaction in
+ * flight, F-044), compaction requests, and the worker must converge and report every drop. */
+static void converge_background(void) {
+    uint64_t prev = UINT64_MAX; int idle = 0;
+    for (;;) {
+        tl_stats_t stt = cur_stats();
+        uint64_t in_mem = stt.memtable_active_records + stt.memtable_ooo_records + stt.memtable_sealed_runs;
+        if (in_mem == 0 && stt.segments_l0 == 0 && stt.tombstone_count == 0) break;
+        if (in_mem > 0 || (stt.tombstone_count > 0 && stt.segments_l0 == 0)) {
+            tl_status_t st = tl_flush(g_tl);
+            if (st != TL_OK && st != TL_EBUSY) die("quiesce tl_flush -> %s", tl_strerror(st));
+        }
+        if (tl_compact(g_tl) != TL_OK) die("quiesce tl_compact failed");
+        uint64_t left = in_mem + stt.segments_l0 + stt.tombstone_count;
+        if (left < prev) { prev = left; idle = 0; }
+        else if (++idle > 8000)
+            die("quiesce: the worker made no progress for 8 s: in_mem=%" PRIu64 " l0=%" PRIu64 " tombstones=%" PRIu64,
+                in_mem, stt.segments_l0, stt.tombstone_count);
+        msleep(1);
+    }
+    for (int i = 0; undropped(); i++) { /* the callbacks follow the publish on the worker thread */
+        if (i > 5000) die("quiesce: %zu deleted records never reported via on_drop_handle", undropped());
+        msleep(1);
+    }
+}
+
+/* Flush + compact everything, then check the strong quiescent invariants. */
+static void quiesce_check(void) {
+    oplog("quiesce: flush + full compaction");
+    if (G.background) { converge_background(); full_check(4); return; }
+    unsigned saved_fault = G.fault_pct; G.fault_pct = 0;
+    tl_status_t st = tl_flush(g_tl); n_flush++;
+    if (st != TL_OK) die("quiesce tl_flush -> %s", tl_strerror(st));
+    process_drops();
+    tl_stats_t stt = cur_stats();
+    for (int round = 0; round < 100000 && stt.segments_l0 > 0; round++) {
+        tl_compact(g_tl);
+        st = do_maint_step();
+        if (st != TL_OK) die("quiesce: maint_step -> %s with l0=%" PRIu64, tl_strerror(st), stt.segments_l0);
+        stt = cur_stats();
+    }
+    full_check(4);
+    G.fault_pct = saved_fault;
+    stt = cur_stats();
+    if (stt.segments_l0 != 0) die("quiesce: l0 still %" PRIu64 " after full compaction", stt.segments_l0);
+    if (stt.tombstone_count != 0) die("quiesce: %" PRIu64 " tombstones remain after full compaction", stt.tombstone_count);
+    /* physical rows == visible rows now */
+    verify_pagespans(oracle_sorted(), live_n);
+    /* every deleted record must have been reported exactly once */
+    if (undropped()) die("quiesce: %zu deleted records never reported via on_drop_handle (handle leak)", undropped());
+}
+
+/*---------------------------------------------------------------------------*/
+/* Config table                                                               */
+/*---------------------------------------------------------------------------*/
+static void setup(int cfg_id, uint64_t seed) {
+    memset(&G, 0, sizeof G);
+    G.cfg_id = cfg_id; G.seed = seed;
+    g_rng = seed * 0x9E3779B97F4A7C15ULL + (uint64_t)cfg_id * 1000003ULL + 1;
+    tl_config_t* c = &G.cfg;
+    tl_config_init_defaults(c);
+    c->maintenance_mode = TL_MAINT_DISABLED;
+    c->log_level = TL_LOG_NONE;
+    c->on_drop_handle = on_drop;
+    c->allocator.malloc_fn = f_malloc; c->allocator.calloc_fn = f_calloc;
+    c->allocator.realloc_fn = f_realloc; c->allocator.free_fn = f_free;
+    G.domain = 3; G.max_live = 12000; G.ooo_pct = 15;
+    G.p_flush = 50; G.p_maint = 80; G.wide_div = 16;
+
+    switch (cfg_id) {
+    case 0: /* tiny everything, pow2 window: seal/flush/compact constantly, extremes legal */
+        c->memtable_max_bytes = 2048; c->target_page_bytes = 256; c->sealed_max_runs = 2;
+        c->max_delta_segments = 3; c->window_size = 64; G.max_live = 6000;
+        break;
+    case 1: /* OOO runs: head reaches 1024 records -> immutable runs; sealed memruns linger */
+        c->memtable_max_bytes = 160 * 1024; c->ooo_budget_bytes = 120 * 1024; c->target_page_bytes = 512;
+        c->sealed_max_runs = 3; c->max_delta_segments = 4; c->window_size = 1024;
+        G.ooo_pct = 60; G.domain = (int)(seed % 2) ? 1 : 3; G.max_live = 30000; G.wide_div = 48;
+        G.p_flush = 3; G.p_maint = 12;
+        break;
+    case 2: /* non-pow2 window, positive origin, all compaction caps (F-023 with open-ended deletes) */
+        c->memtable_max_bytes = 8 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 4;
+        c->window_size = 1000; c->window_origin = 137;
+        c->max_compaction_inputs = 2; c->max_compaction_windows = 3; c->compaction_target_bytes = 4096;
+        break;
+    case 3: /* negative origin, delete-debt trigger (F-023 at the top of the domain) */
+        c->memtable_max_bytes = 6 * 1024; c->target_page_bytes = 300; c->max_delta_segments = 5;
+        c->window_size = 3600; c->window_origin = -5000; c->delete_debt_threshold = 0.2;
+        break;
+    case 4: /* adaptive segmentation (parameters vary with the seed) */
+        c->memtable_max_bytes = 4 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
+        c->window_size = 4096;
+        c->adaptive.target_records = (uint64_t[]){16, 64, 1000}[seed % 3];
+        c->adaptive.min_window = 16; c->adaptive.max_window = 1 << 20;
+        c->adaptive.window_quantum = (tl_ts_t[]){0, 16, 1000}[(seed / 3) % 3];
+        c->adaptive.alpha = (seed % 2) ? 0.5 : 0.1; c->adaptive.warmup_flushes = 1 + (uint32_t)(seed % 3);
+        c->adaptive.hysteresis_pct = (seed % 2) ? 10 : 0; c->adaptive.stale_flushes = (seed % 4 == 3) ? 2 : 0;
+        c->adaptive.failure_backoff_threshold = 2; c->adaptive.failure_backoff_pct = 50;
+        G.use_maint_step_flush = true; G.domain = (int)(seed % 3) == 0 ? 0 : 1;
+        G.warmup_records = 1200;
+        break;
+    case 5: /* background maintenance */
+        c->maintenance_mode = TL_MAINT_BACKGROUND; G.background = true;
+        c->memtable_max_bytes = 16 * 1024; c->target_page_bytes = 512; c->max_delta_segments = 4;
+        c->window_size = 256; c->sealed_wait_ms = 20; c->maintenance_wakeup_ms = 2;
+        c->delete_debt_threshold = (seed % 2) ? 0.1 : 0.0;
+        break;
+    case 6: /* shipped defaults (1 MiB memtable, 64 KiB pages, 1h ms window), manual */
+        G.domain = 1; G.ooo_pct = 20; G.max_live = 60000; G.wide_div = 64;
+        G.p_flush = 2; G.p_maint = 10;
+        break;
+    case 7: /* enormous pow2 window: everything lands in <= 4 windows */
+        c->memtable_max_bytes = 4 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 2;
+        c->window_size = (tl_ts_t)1 << 62; G.domain = (int)(seed % 2) ? 2 : 3;
+        break;
+    case 8: /* window_size = 1: one L1 segment per distinct timestamp; the top window is [TL_TS_MAX, +inf) (F-027) */
+        c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
+        c->window_size = 1; G.domain = 0; G.max_live = 3000;
+        break;
+    case 9: /* delete heavy, tiny L0 bound, delete debt, single sealed slot */
+        c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 2;
+        c->window_size = 128; c->delete_debt_threshold = 0.05; c->sealed_max_runs = 1;
+        break;
+    case 10: /* OOO runs + background */
+        c->maintenance_mode = TL_MAINT_BACKGROUND; G.background = true;
+        c->memtable_max_bytes = 160 * 1024; c->ooo_budget_bytes = 120 * 1024; c->target_page_bytes = 1024;
+        c->max_delta_segments = 3; c->window_size = 4096; c->maintenance_wakeup_ms = 1;
+        G.ooo_pct = 60; G.domain = 1; G.max_live = 30000;
+        G.p_flush = 3; G.p_maint = 10;
+        break;
+    case 11: /* minimum pages, wide sealed queue, second-unit default window */
+        c->time_unit = TL_TIME_S;
+        c->memtable_max_bytes = 1024; c->target_page_bytes = 256; c->sealed_max_runs = 8;
+        c->max_delta_segments = 6; G.domain = 3; G.max_live = 4000;
+        G.p_flush = 15; G.p_maint = 60;
+        break;
+    case 12: /* window 1, origin -1, delete debt, window cap: F-025 (debt scan at window id INT64_MAX), F-110 */
+        c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
+        c->window_size = 1; c->window_origin = -1; c->delete_debt_threshold = 0.05; c->max_compaction_windows = 4;
+        G.domain = 0; G.max_live = 3000;
+        break;
+    default:
+        fprintf(stderr, "unknown cfg id\n"); exit(2);
+    }
+    G.win = c->window_size ? c->window_size : (c->time_unit == TL_TIME_S ? 3600 : 3600000);
+    G.origin = c->window_origin;
+
+    /* domain parameters */
+    g_dense_span = (uint64_t[]){64, 500, 4000, 40000}[rndn(4)];
+    switch (rndn(4)) {
+    case 0: g_dense_base = 0; break;
+    case 1: g_dense_base = -(tl_ts_t)(g_dense_span / 2); break;
+    case 2: g_dense_base = -(tl_ts_t)rndn(1000000); break;
+    default: g_dense_base = (tl_ts_t)rndn(1000000000ULL); break;
+    }
+    g_now = (tl_ts_t)rndn(2) ? -(tl_ts_t)rndn(100000) : (tl_ts_t)rndn(1000000000000ULL);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) { fprintf(stderr, "usage: %s <cfg_id> <seed> <n_ops> [fault_pct]\n", argv[0]); return 2; }
+    setup(atoi(argv[1]), strtoull(argv[2], NULL, 10));
+    G.n_ops = strtoull(argv[3], NULL, 10);
+    if (argc > 4 && !G.background) G.fault_pct = (unsigned)atoi(argv[4]); /* the countdown is not thread-safe */
+    g_trace = getenv("FUZZ_TRACE") != NULL;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    printf("fuzz_ops cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " | memtable=%zu ooo_budget=%zu page=%zu sealed_max=%zu "
+           "max_delta=%zu window=%" PRId64 " origin=%" PRId64 " debt=%.2f caps(in=%u,win=%u,bytes=%zu) adaptive=%" PRIu64
+           "/q%" PRId64 " bg=%d fault=%u%% domain=%d dense=[%" PRId64 ",+%" PRIu64 ")\n",
+           G.cfg_id, G.seed, G.n_ops, G.cfg.memtable_max_bytes, G.cfg.ooo_budget_bytes, G.cfg.target_page_bytes,
+           G.cfg.sealed_max_runs, G.cfg.max_delta_segments, G.cfg.window_size, G.cfg.window_origin,
+           G.cfg.delete_debt_threshold, G.cfg.max_compaction_inputs, G.cfg.max_compaction_windows,
+           G.cfg.compaction_target_bytes, G.cfg.adaptive.target_records, G.cfg.adaptive.window_quantum,
+           G.background, G.fault_pct, G.domain, g_dense_base, g_dense_span);
+
+    tl_status_t st = tl_open(&G.cfg, &g_tl);
+    if (st != TL_OK) { printf("tl_open -> %s\n", tl_strerror(st)); return 2; }
+
+    /* empty-log sentinels */
+    {
+        tl_snapshot_t* snap = NULL; tl_stats_t stt; tl_ts_t t;
+        if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
+        tl_stats(snap, &stt);
+        if (stt.min_ts != TL_TS_MAX || stt.max_ts != TL_TS_MIN || stt.records_estimate != 0)
+            die("empty log: stats sentinels wrong (min=%" PRId64 " max=%" PRId64 " n=%" PRIu64 ")", stt.min_ts, stt.max_ts, stt.records_estimate);
+        if (tl_min_ts(snap, &t) != TL_EOF || tl_max_ts(snap, &t) != TL_EOF ||
+            tl_next_ts(snap, TL_TS_MIN, &t) != TL_EOF || tl_prev_ts(snap, TL_TS_MAX, &t) != TL_EOF)
+            die("empty log: navigation did not return EOF");
+        tl_snapshot_release(snap);
+        full_check(2);
+    }
+
+    /* adaptive warm-up: let natural seals + maint_step flushes build density
+     * history before the first compaction freezes the grid */
+    if (G.warmup_records) {
+        unsigned saved = G.fault_pct; G.fault_pct = 0;
+        for (unsigned i = 0; i < G.warmup_records; i++) op_append();
+        for (int i = 0; i < 64; i++) { if (do_maint_step() != TL_OK) break; }
+        G.fault_pct = saved;
+        full_check(3);
+    }
+
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+    uint64_t next_quiesce = g_opno + 20000 + rndn(20000);
+    uint64_t shrink_backoff_until = 0, n_shrinks = 0, next_progress = 100000;
+    unsigned p_check = 7;   /* a full check every ~150 iterations */
+    for (uint64_t i = 0; i < G.n_ops; i++) {
+        unsigned p = (unsigned)rndn(1000);
+        unsigned a0 = 640, a1 = a0 + 160, a2 = a1 + G.p_flush, a3 = a2 + G.p_maint, a4 = a3 + 6, a5 = a4 + 8, a6 = a5 + p_check;
+        if (live_n > G.max_live && g_opno >= shrink_backoff_until) {
+            /* shrink: retention-style cut of the oldest ~60% or a big middle range */
+            const tl_record_t* s = oracle_sorted();
+            if (chance(70)) engine_delete(TL_TS_MIN, s[live_n * 6 / 10].ts, true);
+            else engine_delete(s[live_n / 5].ts, s[live_n * 4 / 5].ts, false);
+            n_shrinks++;
+            if (live_n > G.max_live) shrink_backoff_until = g_opno + 300;   /* never spin on a no-op shrink */
+        } else if (p < 520) op_append();
+        else if (p < a0) op_batch();
+        else if (p < a1) op_delete();
+        else if (p < a2) op_flush();
+        else if (p < a3) op_maint();
+        else if (p < a4) hold_snapshot();
+        else if (p < a5) check_held((int)rndn(HELD_N), chance(60));
+        else if (p < a6) full_check(3);
+        else op_append();
+
+        if (i + 1 >= next_progress) {
+            printf("  .. %" PRIu64 " loop iterations: append=%" PRIu64 " batch=%" PRIu64 " del=%" PRIu64 " checks=%" PRIu64
+                   " live=%zu shrinks=%" PRIu64 "\n", i + 1, n_append, n_batch, n_del, n_checks, live_n, n_shrinks);
+            next_progress += 100000;
+        }
+        if (g_opno >= next_quiesce) {
+            for (int s2 = 0; s2 < HELD_N; s2++) check_held(s2, true);
+            quiesce_check();
+            next_quiesce = g_opno + 20000 + rndn(40000);
+        }
+    }
+    for (int s2 = 0; s2 < HELD_N; s2++) check_held(s2, true);
+    full_check(8);
+    quiesce_check();
+
+    tl_snapshot_t* snap = NULL; tl_stats_t stt;
+    tl_snapshot_acquire(g_tl, &snap); tl_stats(snap, &stt); tl_snapshot_release(snap);
+    tl_close(g_tl);
+    process_drops();
+    int64_t out = __atomic_load_n(&g_outstanding, __ATOMIC_RELAXED);
+    if (out != 0) die("allocation imbalance after tl_close: %" PRId64 " blocks still outstanding (leak)", out);
+    struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
+    double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("OK cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " (append=%" PRIu64 " batch=%" PRIu64 " del=%" PRIu64
+           " flush=%" PRIu64 " step=%" PRIu64 " ebusy=%" PRIu64 ") checks=%" PRIu64 " queries=%" PRIu64
+           " live=%zu deleted=%" PRIu64 " drops=%" PRIu64 " | seals=%" PRIu64 " flushes=%" PRIu64
+           " compactions=%" PRIu64 " l0=%" PRIu64 " l1=%" PRIu64 " win=%" PRId64
+           " injected=%" PRIu64 " enomem=%" PRIu64 " shrinks=%" PRIu64 " | %.1fs\n",
+           G.cfg_id, G.seed, g_opno, n_append, n_batch, n_del, n_flush, n_step, n_ebusy, n_checks, n_queries,
+           live_n, n_deleted, n_drops, stt.seals_total, stt.flushes_total, stt.compactions_total,
+           stt.segments_l0, stt.segments_l1, stt.adaptive_window,
+           n_injected, n_enomem, n_shrinks, secs);
+    return 0;
+}

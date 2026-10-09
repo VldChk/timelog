@@ -1,0 +1,393 @@
+/* diff_model: random logs against a brute-force model (port of the October 2026 review's protodiff.c).
+ *
+ *   diff_model <first_seed> <n_logs>
+ *
+ * Each seed builds one log in manual maintenance. The seed draws its configuration (window size and origin,
+ * compaction caps, delete debt, memtable, out-of-order budget, page and sealed-queue sizes) and its operations:
+ * in-order, late and random appends with duplicates, bounded / open-ended / covering deletes, flushes, compactions
+ * and maintenance steps, records and tombstones at TL_TS_MIN and TL_TS_MAX. At random points and at the end a
+ * snapshot is compared with the model (the live records; a delete removes what it covers at that moment):
+ * iteration and scan of [t1, t2), [t1, +inf) and [TL_TS_MIN, t2), every count API, point lookups, next / prev /
+ * min / max. Then the log is flushed and compacted to the end: every maintenance call must succeed, compaction
+ * must converge (no L0 segment, no tombstone left) and the result must still match the model.
+ * Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too); exit 1 on
+ * any mismatch. `diff_model <seed> 1` replays one log.
+ * ponytail: the model is a flat array sorted on demand; fine for the <= ~10k records of one log. */
+#include <inttypes.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "timelog/timelog.h"
+
+static uint64_t R;
+static uint64_t rn(uint64_t n) { R ^= R << 13; R ^= R >> 7; R ^= R << 17; return n ? R % n : 0; }
+static tl_ts_t sat(tl_ts_t a, int64_t d) {
+    return (d > 0 && a > TL_TS_MAX - d) ? TL_TS_MAX : (d < 0 && a < TL_TS_MIN - d) ? TL_TS_MIN : a + d;
+}
+static const tl_ts_t EXT[4] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MAX};
+
+/* Model: live records, sorted by (ts, handle) on demand. */
+static tl_record_t *M, *E; /* model, engine output */
+static size_t mn, mcap, en, ecap;
+static bool msorted;
+static int cmp(const void* a, const void* b) {
+    const tl_record_t *x = a, *y = b;
+    if (x->ts != y->ts) return x->ts < y->ts ? -1 : 1;
+    return (x->handle > y->handle) - (x->handle < y->handle);
+}
+static void push(tl_record_t** v, size_t* n, size_t* cap, tl_ts_t ts, tl_handle_t h) {
+    if (*n == *cap) { *cap = *cap ? 2 * *cap : 4096; *v = realloc(*v, *cap * sizeof **v); if (!*v) abort(); }
+    (*v)[*n].ts = ts; (*v)[*n].handle = h; (*n)++;
+}
+static void m_add(tl_ts_t ts, tl_handle_t h) { push(&M, &mn, &mcap, ts, h); msorted = false; }
+static void m_del(tl_ts_t a, tl_ts_t b) { /* [a, b); keeps the order */
+    size_t w = 0;
+    for (size_t i = 0; i < mn; i++) if (M[i].ts < a || M[i].ts >= b) M[w++] = M[i];
+    mn = w;
+}
+static void m_sort(void) { if (!msorted) qsort(M, mn, sizeof *M, cmp); msorted = true; }
+static size_t lb(tl_ts_t t) { /* first model index with ts >= t (model sorted) */
+    size_t lo = 0, hi = mn;
+    while (lo < hi) { size_t m = lo + (hi - lo) / 2; if (M[m].ts < t) lo = m + 1; else hi = m; }
+    return lo;
+}
+static size_t ub(tl_ts_t t) { return t == TL_TS_MAX ? mn : lb(t + 1); } /* first index with ts > t */
+
+/* Per-log state and mismatch reporting. */
+static uint64_t g_seed, n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions;
+static unsigned g_bad;
+static char g_cfg[256];
+static tl_timelog_t* tl;
+static tl_ts_t base, span;
+
+static void bad(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void bad(const char* fmt, ...) {
+    if (g_bad++) return; /* the first mismatch of each failing log */
+    va_list ap;
+    va_start(ap, fmt);
+    printf("MISMATCH seed=%" PRIu64 " %s: ", g_seed, g_cfg);
+    vprintf(fmt, ap);
+    printf("\n");
+    fflush(stdout);
+    va_end(ap);
+}
+static void on_signal(int sig) { /* ponytail: snprintf is not async-signal-safe; good enough for a dying test */
+    char b[400];
+    int n = snprintf(b, sizeof b, "MISMATCH seed=%" PRIu64 " %s: %s\n", g_seed, g_cfg,
+                     sig == SIGALRM ? "no progress for 300 s (hang)" : "abort (assertion or sanitizer report above)");
+    if (n > 0) { ssize_t w = write(1, b, (size_t)n); (void)w; }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+/* Maintenance: in a single-threaded manual log every call must succeed. */
+static void flush_all(void) { tl_status_t st = tl_flush(tl); if (st != TL_OK) bad("tl_flush -> %s", tl_strerror(st)); }
+static void step(void) {
+    tl_status_t st = tl_maint_step(tl);
+    if (st != TL_OK && st != TL_EOF) bad("tl_maint_step -> %s", tl_strerror(st));
+}
+static void compact_all(void) {
+    tl_status_t st = tl_compact(tl);
+    if (st != TL_OK) { bad("tl_compact -> %s", tl_strerror(st)); return; }
+    for (int i = 0; i < 100000; i++) {
+        if ((st = tl_maint_step(tl)) == TL_EOF) return;
+        if (st != TL_OK) { bad("tl_maint_step after tl_compact -> %s", tl_strerror(st)); return; }
+    }
+    bad("tl_maint_step after tl_compact never returned EOF");
+}
+static tl_stats_t stats(void) {
+    tl_snapshot_t* sn = NULL;
+    tl_stats_t s;
+    memset(&s, 0, sizeof s);
+    if (tl_snapshot_acquire(tl, &sn) != TL_OK || tl_stats(sn, &s) != TL_OK) bad("tl_snapshot_acquire / tl_stats failed");
+    tl_snapshot_release(sn);
+    return s;
+}
+/* Writes: OK and EBUSY both mean "stored"; on EBUSY relieve the sealed queue as the docs say. */
+static bool stored(tl_status_t st, const char* what) {
+    if (st == TL_EBUSY) flush_all();
+    else if (st != TL_OK) { bad("%s -> %s", what, tl_strerror(st)); return false; }
+    return true;
+}
+static void del(tl_ts_t a, tl_ts_t b) { /* [a, b); a == TL_TS_MIN goes through either entry point */
+    if (a >= b) return;
+    if (stored(a == TL_TS_MIN && rn(2) ? tl_delete_before(tl, b) : tl_delete_range(tl, a, b), "delete")) m_del(a, b);
+}
+static tl_ts_t sample(bool low) { /* min (max) of 8 random live timestamps: a thin slice at the low (high) end */
+    tl_ts_t t = low ? TL_TS_MAX : TL_TS_MIN;
+    for (int i = 0; i < 8; i++) { tl_ts_t x = M[rn(mn)].ts; t = (low ? x < t : x > t) ? x : t; }
+    return t;
+}
+static void append(tl_ts_t ts, tl_handle_t h) { if (stored(tl_append(tl, ts, h), "tl_append")) m_add(ts, h); }
+
+/* Comparison of the engine's records E[0..en) with the model slice M[i0..i1). */
+static void expect(const char* what, tl_ts_t a, tl_ts_t b, size_t i0, size_t i1) {
+    qsort(E, en, sizeof *E, cmp);
+    size_t k = 0, want = i1 - i0;
+    while (k < en && k < want && cmp(&E[k], &M[i0 + k]) == 0) k++;
+    if (k == en && k == want) return;
+    char eng[64] = "-", mod[64] = "-";
+    if (k < en) snprintf(eng, sizeof eng, "(%" PRId64 ", %" PRIu64 ")", E[k].ts, E[k].handle);
+    if (k < want) snprintf(mod, sizeof mod, "(%" PRId64 ", %" PRIu64 ")", M[i0 + k].ts, M[i0 + k].handle);
+    bad("%s [%" PRId64 ", %" PRId64 "): engine %zu records, model %zu; first difference at %zu: engine %s, model %s",
+        what, a, b, en, want, k, eng, mod);
+}
+static void drain(tl_status_t st, tl_iter_t* it, const char* what) {
+    tl_record_t r;
+    en = 0;
+    if (st != TL_OK) { bad("%s: open -> %s", what, tl_strerror(st)); return; }
+    while ((st = tl_iter_next(it, &r)) == TL_OK) {
+        if (en && r.ts < E[en - 1].ts) bad("%s: %" PRId64 " after %" PRId64 " (not sorted)", what, r.ts, E[en - 1].ts);
+        push(&E, &en, &ecap, r.ts, r.handle);
+    }
+    if (st != TL_EOF) bad("%s: next -> %s", what, tl_strerror(st));
+    tl_iter_destroy(it);
+}
+static tl_scan_decision_t scan_cb(void* ctx, const tl_record_t* r) {
+    (void)ctx;
+    push(&E, &en, &ecap, r->ts, r->handle);
+    return TL_SCAN_CONTINUE;
+}
+static void expect_count(const char* what, tl_status_t st, uint64_t got, uint64_t want, const tl_stats_t* s) {
+    if (st != TL_OK) bad("%s -> %s", what, tl_strerror(st));
+    else if (got != want)
+        bad("%s: %" PRIu64 ", model %" PRIu64 " (sealed_runs=%" PRIu64 " ooo=%" PRIu64 " l0=%" PRIu64 " l1=%" PRIu64 ")",
+            what, got, want, s->memtable_sealed_runs, s->memtable_ooo_records, s->segments_l0, s->segments_l1);
+}
+static void expect_ts(const char* what, tl_ts_t q, tl_status_t st, tl_ts_t got, size_t idx) { /* idx == mn: EOF */
+    if (idx == mn ? st == TL_EOF : (st == TL_OK && got == M[idx].ts)) return;
+    if (idx == mn) bad("%s(%" PRId64 ") -> %s %" PRId64 ", model EOF", what, q, tl_strerror(st), got);
+    else bad("%s(%" PRId64 ") -> %s %" PRId64 ", model %" PRId64, what, q, tl_strerror(st), got, M[idx].ts);
+}
+
+/* A query bound: half the time an existing timestamp (+-1), so boundaries land on records (V-CRITIC-2). */
+static tl_ts_t qts(void) {
+    unsigned v = (unsigned)rn(10);
+    if (v < 5 && mn) return sat(M[rn(mn)].ts, (int64_t)rn(3) - 1);
+    if (v == 5) return EXT[rn(4)];
+    return sat(sat(base, -20), (int64_t)rn((uint64_t)span + 40));
+}
+
+static void check(int nq) {
+    tl_snapshot_t* sn = NULL;
+    tl_iter_t* it = NULL;
+    tl_stats_t s;
+    uint64_t c = 0;
+    tl_ts_t t = 0;
+    n_checks++;
+    m_sort();
+    if (tl_snapshot_acquire(tl, &sn) != TL_OK) { bad("tl_snapshot_acquire failed"); return; }
+    if (tl_stats(sn, &s) != TL_OK) bad("tl_stats failed");
+    n_sealed_checks += s.memtable_sealed_runs > 0;
+    tl_status_t st = tl_validate(sn);
+    if (st != TL_OK) bad("tl_validate -> %s", tl_strerror(st));
+    st = tl_iter_since(sn, TL_TS_MIN, &it);
+    drain(st, it, "iter_since(TL_TS_MIN)");
+    expect("all", TL_TS_MIN, TL_TS_MAX, 0, mn);
+    st = tl_count(tl, &c);
+    expect_count("tl_count", st, c, mn, &s);
+    st = tl_snapshot_count_range(sn, TL_TS_MIN, 0, 1, &c);
+    expect_count("tl_snapshot_count_range(all)", st, c, mn, &s);
+    expect_count("stats.records_estimate", TL_OK, s.records_estimate, mn, &s);
+    st = tl_min_ts(sn, &t);
+    expect_ts("tl_min_ts", 0, st, t, 0);
+    st = tl_max_ts(sn, &t);
+    expect_ts("tl_max_ts", 0, st, t, mn ? mn - 1 : mn);
+    for (int q = 0; q < nq; q++) {
+        n_queries++;
+        tl_ts_t a = qts(), b = qts();
+        unsigned kind = (unsigned)rn(8); /* 0-3 [a, b), 4 [a, +inf), 5 [MIN, b), 6 [MIN, MAX), 7 [a, a+1) */
+        if (kind < 3 && a > b) { tl_ts_t x = a; a = b; b = x; } /* kind 3 keeps inverted / empty ranges */
+        if (kind == 5 || kind == 6) a = TL_TS_MIN;
+        if (kind == 6) b = TL_TS_MAX;
+        if (kind == 7) b = sat(a, 1);
+        bool unb = kind == 4;
+        size_t i0 = lb(a), i1 = unb ? mn : (a < b ? lb(b) : i0);
+        st = unb ? tl_iter_since(sn, a, &it) : kind == 5 ? tl_iter_until(sn, b, &it) : tl_iter_range(sn, a, b, &it);
+        drain(st, it, unb ? "iter_since" : kind == 5 ? "iter_until" : "iter_range");
+        expect(unb ? "iter_since" : kind == 5 ? "iter_until" : "iter_range", a, unb ? TL_TS_MAX : b, i0, i1);
+        st = tl_snapshot_count_range(sn, a, b, unb, &c);
+        expect_count("tl_snapshot_count_range", st, c, i1 - i0, &s);
+        if (!unb) {
+            st = tl_count_range(tl, a, b, &c);
+            expect_count("tl_count_range", st, c, i1 - i0, &s);
+            en = 0;
+            st = tl_scan_range(sn, a, b, scan_cb, NULL);
+            if (st != TL_OK) bad("tl_scan_range -> %s", tl_strerror(st));
+            expect("scan_range", a, b, i0, i1);
+        }
+        size_t p1 = ub(a);
+        st = tl_iter_point(sn, a, &it);
+        drain(st, it, "iter_point");
+        expect("iter_point", a, a, i0, p1);
+        st = tl_iter_equal(sn, a, &it);
+        drain(st, it, "iter_equal");
+        expect("iter_equal", a, a, i0, p1);
+        st = tl_next_ts(sn, a, &t);
+        expect_ts("tl_next_ts", a, st, t, p1);
+        st = tl_prev_ts(sn, a, &t);
+        expect_ts("tl_prev_ts", a, st, t, i0 ? i0 - 1 : mn);
+    }
+    tl_snapshot_release(sn);
+}
+
+/* Counts only, often: the count path has its own per-source watermark logic (F-021). */
+static void count_check(void) {
+    uint64_t c = 0, want = 0;
+    tl_ts_t a = qts(), b = qts();
+    tl_stats_t s = stats();
+    tl_status_t st = tl_count(tl, &c);
+    expect_count("tl_count", st, c, mn, &s);
+    for (size_t i = 0; i < mn; i++) want += M[i].ts >= a && M[i].ts < b;
+    st = tl_count_range(tl, a, b, &c);
+    expect_count("tl_count_range", st, c, want, &s);
+}
+
+/* Flush and compact to the end; caps can make one explicit compaction stop early, so re-request it. */
+static void quiesce(void) {
+    flush_all();
+    tl_stats_t s = stats();
+    for (int round = 0; round < 20000 && s.segments_l0 > 0 && !g_bad; round++) {
+        tl_status_t st = tl_compact(tl);
+        if (st == TL_OK) st = tl_maint_step(tl);
+        if (st == TL_EOF) bad("tl_maint_step -> EOF after tl_compact with l0=%" PRIu64, s.segments_l0);
+        else if (st != TL_OK) bad("full compaction: tl_maint_step -> %s (l0=%" PRIu64 ")", tl_strerror(st), s.segments_l0);
+        s = stats();
+    }
+    if (s.segments_l0 || s.tombstone_count || s.memtable_sealed_runs || s.memtable_active_records || s.memtable_ooo_records)
+        bad("full compaction did not converge: l0=%" PRIu64 " tombstones=%" PRIu64 " sealed=%" PRIu64 " memtable=%" PRIu64,
+            s.segments_l0, s.tombstone_count, s.memtable_sealed_runs, s.memtable_active_records + s.memtable_ooo_records);
+    n_compactions += s.compactions_total;
+}
+
+static void one_log(uint64_t seed) {
+    static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
+    static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
+    static const size_t MEM[4] = {4096, 16384, 65536, 262144}, PAGE[3] = {256, 4096, 0};
+    static const size_t SEALED[4] = {1, 2, 4, 8}, MDS[3] = {2, 4, 8};
+    static const tl_ts_t SPAN[3] = {2000, 20000, 2000000000};
+    static const double DEBT[4] = {0.0, 0.05, 0.2, 0.5};
+    static const unsigned MP[4][3] = {{40, 30, 30}, {5, 3, 3}, {1, 1, 1}, {0, 0, 0}}; /* per mille: flush / compact / step */
+    g_seed = seed;
+    g_bad = 0;
+    g_cfg[0] = 0;
+    mn = 0;
+    msorted = true;
+    R = seed * 0x9E3779B97F4A7C15ull + 1;
+    for (int i = 0; i < 8; i++) rn(1);
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.log_level = TL_LOG_NONE;
+    cfg.window_size = WIN[rn(8)];
+    cfg.window_origin = ORIGIN[rn(8)];
+    cfg.memtable_max_bytes = MEM[rn(4)];
+    if (rn(2)) cfg.ooo_budget_bytes = cfg.memtable_max_bytes / 4 * (2 + rn(2)); /* out-of-order runs form (F-021) */
+    cfg.target_page_bytes = PAGE[rn(3)];
+    cfg.sealed_max_runs = SEALED[rn(4)];
+    cfg.max_delta_segments = MDS[rn(3)];
+    cfg.delete_debt_threshold = DEBT[rn(4)];
+    if (rn(4) == 0) cfg.max_compaction_windows = 1 + (uint32_t)rn(4);
+    if (rn(6) == 0) cfg.max_compaction_inputs = 2;
+    if (rn(8) == 0) cfg.compaction_target_bytes = 4096;
+    span = cfg.window_size == 1 ? 2000 : SPAN[rn(3)];
+    switch (rn(6)) {
+    case 0: base = -span / 2; break;
+    case 1: base = 1700000000000000ll; break;
+    case 2: base = TL_TS_MIN + 1 + (tl_ts_t)rn(1000); break;          /* the lowest window */
+    case 3: base = TL_TS_MAX - span - (tl_ts_t)rn(1000); break;       /* the top window */
+    default: base = 0; break;
+    }
+    int mode = (int)rn(4); /* 0 in order, 1 20 % late, 2 random, 3 50 % late over half the span */
+    bool ext = rn(4) == 0;
+    size_t nops = 300 + (size_t)rn(8000);
+    const unsigned* mp = MP[rn(4)]; /* {0, 0, 0}: sealed memruns stay until the queue is full */
+    size_t covering_at = rn(3) == 0 ? (size_t)rn(nops) : SIZE_MAX;
+    snprintf(g_cfg, sizeof g_cfg,
+             "win=%" PRId64 " origin=%" PRId64 " mem=%zu ooo=%zu page=%zu sealed=%zu mds=%zu debt=%.2f caps=%u/%u/%zu "
+             "base=%" PRId64 " span=%" PRId64 " mode=%d ext=%d ops=%zu",
+             cfg.window_size, cfg.window_origin, cfg.memtable_max_bytes, cfg.ooo_budget_bytes, cfg.target_page_bytes,
+             cfg.sealed_max_runs, cfg.max_delta_segments, cfg.delete_debt_threshold, cfg.max_compaction_windows,
+             cfg.max_compaction_inputs, cfg.compaction_target_bytes, base, span, mode, (int)ext, nops);
+    alarm(300);
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }
+
+    tl_ts_t cursor = base, last = base;
+    unsigned p_app = 1000 - 83 - mp[0] - mp[1] - mp[2];
+    bool quiet = false; /* delete-free phases: an out-of-order run forms only while no tombstone overlaps the head */
+    size_t phase_end = (size_t)rn(1500);
+    for (size_t op = 0; op < nops; op++) {
+        unsigned k = (unsigned)rn(1000);
+        if (op == phase_end) { quiet = !quiet; phase_end = op + 300 + (size_t)rn(2500); }
+        if (quiet && k >= p_app && k < p_app + 58) k = 0;
+        if (op == covering_at) del(TL_TS_MIN, TL_TS_MAX);   /* everything but records at TL_TS_MAX */
+        if (k < p_app) {
+            tl_ts_t t;
+            if (rn(20) == 0) t = last;                     /* duplicate timestamp */
+            else if (mode == 2) t = base + (tl_ts_t)rn((uint64_t)span);
+            else {
+                cursor += (tl_ts_t)rn(3) * (span / (tl_ts_t)nops + 1) / 2;
+                if (cursor >= base + span) cursor = base + span - 1;
+                t = cursor;
+                if ((mode == 1 && rn(5) == 0) || (mode == 3 && rn(2))) {
+                    t = sat(t, -(int64_t)rn((uint64_t)(mode == 1 ? span / 10 : span / 2) + 1));
+                    if (t < base) t = base;
+                }
+            }
+            if (ext && rn(100) == 0) t = EXT[rn(4)];
+            append(t, rn(33) == 0 ? 7 : (tl_handle_t)(op + 1000)); /* handle 7: identical (ts, h) duplicates */
+            last = t;
+        } else if (k < p_app + 50) { /* bounded delete; most bounds on or next to existing records */
+            unsigned p = (unsigned)rn(100);
+            tl_ts_t a = mn ? M[rn(mn)].ts : base, b = sat(a, 1);              /* point delete */
+            if (p >= 35 && p < 75) { a = sat(a, -(int64_t)rn(40)); b = sat(b, (int64_t)rn(40)); } /* small range */
+            else if (p >= 75 && p < 95) { a = base + (tl_ts_t)rn((uint64_t)span); b = sat(a, 1 + (int64_t)rn((uint64_t)span / 200 + 1)); }
+            else if (p >= 95 && mn) { b = sat(M[rn(mn)].ts, 1); if (b < a) { tl_ts_t x = a; a = sat(b, -1); b = sat(x, 1); } } /* wide */
+            if (ext && rn(20) == 0) { a = rn(2) ? TL_TS_MIN + 1 : TL_TS_MAX - 1; b = rn(2) ? sat(a, 1) : TL_TS_MAX; }
+            del(a, b);
+        } else if (k < p_app + 55) { /* open-ended low: [TL_TS_MIN, c), usually a thin slice */
+            del(TL_TS_MIN, mn && rn(2) ? sample(true) : base + (tl_ts_t)rn((uint64_t)span / 10 + 1));
+        } else if (k < p_app + 58) { /* open-ended high: [x, TL_TS_MAX) */
+            del(mn && rn(2) ? sample(false) : base + span - (tl_ts_t)rn((uint64_t)span / 10 + 1), TL_TS_MAX);
+        } else if (k < p_app + 63) {
+            check(16);
+        } else if (k < p_app + 83) {
+            count_check();
+        } else if (k < p_app + 83 + mp[0]) {
+            flush_all();
+        } else if (k < p_app + 83 + mp[0] + mp[1]) {
+            compact_all();
+        } else {
+            step();
+        }
+    }
+    check(48);
+    quiesce();
+    check(24);
+    tl_close(tl);
+    tl = NULL;
+    alarm(0);
+    if (g_bad) n_badlogs++;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) { fprintf(stderr, "usage: %s <first_seed> <n_logs>\n", argv[0]); return 2; }
+    uint64_t first = strtoull(argv[1], NULL, 10), n = strtoull(argv[2], NULL, 10);
+    signal(SIGALRM, on_signal);
+    signal(SIGABRT, on_signal);
+    for (uint64_t seed = first; seed < first + n; seed++) one_log(seed);
+    printf("diff_model: seeds [%" PRIu64 ", %" PRIu64 ") logs=%" PRIu64 " mismatching=%" PRIu64 " checks=%" PRIu64
+           " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
+           n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
+    free(M);
+    free(E);
+    return n_badlogs ? 1 : 0;
+}
