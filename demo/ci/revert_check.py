@@ -72,8 +72,11 @@ def c_results(log: Path, wt: Path, bd: Path, names: list[str]) -> str:
            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
            "LSAN_OPTIONS": f"suppressions={wt / '.lsan-suppressions'}"}
     rc, out = run(log, nopreload([bd / "test_timelog"]), wt, env, timeout=900)
+    if rc and rc != 124:  # LSan ends the process before stdout is flushed: run again without it so the log shows why
+        rc2, _ = run(log, nopreload([bd / "test_timelog"]), wt, {**env, "ASAN_OPTIONS": "detect_leaks=0"}, timeout=900)
+        return "failed" if rc2 else "failed (a leak only)"
     if rc:
-        return "failed"  # a failed assertion, a sanitizer report, a crash or a hang
+        return "failed"  # a hang
     m = re.search(r"Test Results: (\d+) passed, 0 failed", out)
     return "passed" if m and int(m.group(1)) == len(names) else "not run"
 
@@ -143,7 +146,7 @@ def revert_and_test(a: argparse.Namespace, tip: str, sha: str, ids: list[str], t
                 for i, (_, p) in tests.items():
                     if p:
                         res[i].append(f"py{k} {py_results(log, wt, py, pkg, p)}")
-        per = {i: "KILLED" if any(r.endswith("failed") for r in rs) else
+        per = {i: "KILLED" if any(" failed" in r for r in rs) else
                "SURVIVED" if any(r.endswith("passed") for r in rs) else "NOTEST" for i, rs in res.items() if rs}
         status = "NOTEST" if "NOTEST" in per.values() else "SURVIVED" if "SURVIVED" in per.values() else "KILLED"
         return status, "; ".join(f"F-{i} {per[i]} ({', '.join(res[i])})" for i in per)
