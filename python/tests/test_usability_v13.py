@@ -144,6 +144,35 @@ class TestContainerProtocol:
             operator.contains(log, "ten")
         log.close()
 
+    def test_f089_contains_cost_does_not_grow_with_l1_segments(self):
+        # 1.4.0 visited every L1 segment per point lookup: `in` was ~8x slower
+        # at 5,000 segments than at 500. A ratio, so machine speed cancels.
+        import statistics
+
+        hour = 3_600_000
+
+        def median_contains_ns(segments):
+            log = Timelog(maintenance="disabled", busy_policy="flush")
+            ts = array.array("q", [w * hour + k * 1000 for w in range(segments) for k in range(10)])
+            log.bulk_append(ts, [None] * len(ts))
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            assert log.stats()["storage"]["segments_l1"] == segments  # trigger state
+            ns = []
+            for w in range(400):
+                key = (w * 7919 % segments) * hour + 1000
+                t0 = time.perf_counter_ns()
+                found = key in log
+                ns.append(time.perf_counter_ns() - t0)
+                assert found
+            log.close()
+            return statistics.median(ns)
+
+        few, many = median_contains_ns(500), median_contains_ns(8000)
+        assert many < 4 * few, f"`in` {many / 1000:.1f} us at 8000 L1 segments vs {few / 1000:.1f} us at 500"
+
     def test_reversed_raises_with_guidance(self):
         log = Timelog(maintenance="disabled")
         log[1] = "a"
