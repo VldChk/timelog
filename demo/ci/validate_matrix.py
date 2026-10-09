@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import fcntl
 import json
 import os
 import re
@@ -352,12 +353,36 @@ def run_leg(name: str, a: argparse.Namespace) -> dict:
             "seconds": round(time.monotonic() - t), "log": str(L.log)}
 
 
+def heavy_slot():
+    """Hold one of TL_HEAVY_SLOTS machine-wide slots (lock files in TL_HEAVY_LOCK_DIR) until exit, so parallel agents
+    queue for heavy runs instead of oversubscribing the CPU budget. No-op when the directory is unset or a parent
+    already holds a slot (the full tier's mutation leg runs mutants.py)."""
+    d = os.environ.get("TL_HEAVY_LOCK_DIR")
+    if not d or os.environ.get("TL_HEAVY_SLOT_HELD"):
+        return None
+    Path(d).mkdir(parents=True, exist_ok=True)
+    n, said = int(os.environ.get("TL_HEAVY_SLOTS", "2")), False
+    while True:
+        for i in range(n):
+            f = open(Path(d) / f"slot{i}", "w")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.environ["TL_HEAVY_SLOT_HELD"] = "1"
+                return f
+            except BlockingIOError:
+                f.close()
+        if not said:
+            print(f"waiting for one of {n} heavy-run slots in {d}", file=sys.stderr, flush=True)
+            said = True
+        time.sleep(15)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full"], default="quick")
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
-    ap.add_argument("--jobs", default=str(max(2, (os.cpu_count() or 4) // 4)))
+    ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
     ap.add_argument("--perf-base", type=Path, help="perf leg: A/B this checkout against this tree (else SKIP)")
     a = ap.parse_args()
@@ -372,6 +397,7 @@ def main() -> int:
     for n in names:
         key = {"lab-313": "py-313", "typing": "py-313", "lab-314t": "py-314t"}.get(n, n)
         groups.setdefault(key, []).append(n)
+    slot = heavy_slot() if a.tier != "quick" else None  # noqa: F841 (held until exit)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     with cf.ThreadPoolExecutor(a.parallel) as ex:
         futs = [ex.submit(lambda g: [run_leg(n, a) for n in g], g) for g in groups.values()]

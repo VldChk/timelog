@@ -297,7 +297,7 @@ def main() -> int:
     ap.add_argument("--only", default="", help="comma list of row names")
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
-    ap.add_argument("--jobs", default=str(max(2, (os.cpu_count() or 4) // 4)))
+    ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
     a = ap.parse_args()
     a.work, a.src = a.work.resolve(), a.src.resolve()
     (a.work / "logs").mkdir(parents=True, exist_ok=True)
@@ -316,6 +316,8 @@ def main() -> int:
     if bad and not a.skip_unanchored:
         print("anchors not found exactly once:\n  " + "\n  ".join(bad), file=sys.stderr)
         return 2
+    from validate_matrix import heavy_slot  # same directory
+    slot = heavy_slot()  # noqa: F841 (held until exit)
     t0 = time.monotonic()
     by_suite: dict[str, list[dict]] = {}
     for r in rows:

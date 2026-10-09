@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Interleaved A/B benchmark runner with a regression gate.
 
-    python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 14,15] [--only NAME,...] [--expect IDS|auto]
+    python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 6,7] [--only NAME,...] [--expect IDS|auto]
 
 A and B are source trees (built here in Release) or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and
 libtimelog.a (what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for
@@ -91,8 +91,8 @@ def main() -> int:
     ap.add_argument("--b", type=Path, required=True, help="candidate: source tree or prebuilt dir")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--reps", type=int, default=7)
-    n = os.cpu_count() or 2
-    ap.add_argument("--cores", default=f"{max(0, n - 2)},{n - 1}", help="taskset core list for every run")
+    cpus = sorted(os.sched_getaffinity(0))  # stay inside the CPU budget this process was given
+    ap.add_argument("--cores", default=",".join(map(str, cpus[-2:])), help="taskset core list for every run")
     ap.add_argument("--only", default="", help="comma list of benchmark names")
     ap.add_argument("--expect", default="", help="findings whose benchmarks may change (comma list, or auto)")
     ap.add_argument("--accept", default=os.environ.get("TL_PERF_ACCEPT", ""),
