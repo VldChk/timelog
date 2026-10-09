@@ -153,9 +153,8 @@ mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unboun
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (!t2_unbounded && seg->min_ts >= t2) {", "        if (!t2_unbounded && seg->max_ts >= t2) {"),
     why="stack 04: bounded L1 count loop stops at a segment that straddles t2")
-mut("F-001", "py-ft", "survives:F-001", ("bindings/cpython/include/timelogpy/py_timelog.h", "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
-    why="stack 05/13A: free-threaded core_lock waits attached; the 16-reader test stopped reaching the deadlock "
-        "(survived 4 runs on 9 Oct); bind/U2 (CP3) kills it with a hook test")
+# F-001 has no row until bind/U2 (CP3): its only killer, the 16-reader deadlock test, kills the attached-wait mutant
+# only sometimes (survived 4 runs and was killed once on 9 Oct). revert_check lists F-001 as deferred meanwhile.
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_insert(hctx, {}, tl_py_pin_epoch_now(hctx));"
