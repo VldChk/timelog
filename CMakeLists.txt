@@ -308,6 +308,24 @@ if(TIMELOG_BUILD_CORE_TESTS)
     )
 endif()
 
+# Differential oracles and fuzzers (core/tests/oracle/), built on demand by the
+# matrix legs `oracle` and `fuzz` (demo/ci/validate_matrix.py). The libFuzzer
+# target needs Clang, with CFLAGS=-fsanitize=fuzzer-no-link for the library.
+if(NOT WIN32)
+    set(_tl_oracles diff_model fuzz_ops)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        list(APPEND _tl_oracles lf_ops)
+    endif()
+    foreach(_tl_oracle IN LISTS _tl_oracles)
+        add_executable(oracle_${_tl_oracle} EXCLUDE_FROM_ALL core/tests/oracle/${_tl_oracle}.c)
+        target_link_libraries(oracle_${_tl_oracle} PRIVATE timelog Threads::Threads)
+        target_include_directories(oracle_${_tl_oracle} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
+    endforeach()
+    if(TARGET oracle_lf_ops)
+        target_link_options(oracle_lf_ops PRIVATE -fsanitize=fuzzer)
+    endif()
+endif()
+
 # =============================================================================
 # Demo Targets
 # =============================================================================
