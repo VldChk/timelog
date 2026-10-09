@@ -328,7 +328,7 @@ static tl_seq_t max_tomb_seq_at(const tl_snapshot_t* snap, tl_ts_t ts) {
          i < tl_manifest_l1_count(manifest); i++) {
         const tl_segment_t* l1seg = tl_manifest_l1_get(manifest, i);
         if (l1seg->min_ts > ts) {
-            break;   /* PROTOTYPE: sorted, non-overlapping -> nothing further can cover ts */
+            break;   /* L1 is sorted and non-overlapping: nothing further can cover ts */
         }
         seq = segment_tomb_seq_at(l1seg, ts);
         if (seq > max_seq) {

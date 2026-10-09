@@ -1643,8 +1643,9 @@ PyTimelog_dealloc(PyTimelog* self)
 {
     PyTypeObject* tp = Py_TYPE(self);
 
-    /* REVIEW EXPERIMENT: finalizer first (object still GC-tracked, or re-tracked
-     * when we arrive here from subtype_dealloc), untrack afterwards. */
+    /* Finalizer first, while the object is GC-tracked (re-track it when we
+     * arrive from subtype_dealloc), untrack afterwards: a debug build of
+     * CPython aborts when a finalizer runs on an untracked object (F-093). */
     if (!PyObject_GC_IsTracked((PyObject*)self)) {
         PyObject_GC_Track((PyObject*)self);
     }

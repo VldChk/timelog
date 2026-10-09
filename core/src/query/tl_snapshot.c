@@ -252,7 +252,7 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
          i < tl_manifest_l1_count(manifest); i++) {
         const tl_segment_t* l1seg = tl_manifest_l1_get(manifest, i);
         if (!t2_unbounded && l1seg->min_ts >= t2) {
-            break;   /* PROTOTYPE: past the query range */
+            break;   /* L1 is sorted: the rest starts past the query range */
         }
         st = collect_segment_tombstones(l1seg, out, t1, t2, t2_unbounded);
         if (st != TL_OK) {
@@ -314,7 +314,7 @@ tl_status_t tl_snapshot_count_range_internal(const tl_snapshot_t* snap,
          i < tl_manifest_l1_count(manifest); i++) {
         const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
         if (!t2_unbounded && seg->min_ts >= t2) {
-            break;   /* PROTOTYPE: past the query range */
+            break;   /* L1 is sorted: the rest starts past the query range */
         }
         total += tl__visible_records_in_segment_range(seg, sky_data, sky_len,
                                                        t1, t2, t2_unbounded);

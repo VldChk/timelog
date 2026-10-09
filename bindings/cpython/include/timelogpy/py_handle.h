@@ -198,7 +198,6 @@ typedef struct tl_py_handle_ctx {
     struct tl_py_pin* pin_tail;   /**< youngest live pin; pin_lock */
     _Atomic(tl_py_drop_node_t*) ready_head; /**< releasable, not yet DECREF'd; written under pin_lock */
     tl_py_drop_node_t* ready_tail;
-    uint8_t gate_pure_epoch;      /**< PROTOTYPE knob: 1 = ignore insert epochs (rule as first proposed) */
 
     /**
      * Live handle tracking (multiset by pointer identity).

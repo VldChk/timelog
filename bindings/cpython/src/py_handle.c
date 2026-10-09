@@ -336,7 +336,6 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     ctx->pin_tail = NULL;
     atomic_init(&ctx->ready_head, NULL);
     ctx->ready_tail = NULL;
-    ctx->gate_pure_epoch = (getenv("TL_PY_PROTO_PURE_EPOCH_GATE") != NULL);
 
     /* Store configuration (immutable after init) */
     ctx->drain_batch_limit = drain_batch_limit;
@@ -713,9 +712,12 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
     tl_py_drop_node_t* fresh = atomic_exchange_explicit(
         &ctx->retired_head, NULL, memory_order_acq_rel);
 
-    /* 2. Insert epochs (live_lock only, never under pin_lock). */
+    /* 2. Insert epochs (live_lock only, never under pin_lock). The epoch is
+     *    per payload object, not per record: a payload stored many times
+     *    (None, a shared constant) carries the epoch of its first live
+     *    insert, so its release waits as it did before the interval gate. */
     for (tl_py_drop_node_t* n = fresh; n != NULL; n = n->next) {
-        n->ins = ctx->gate_pure_epoch ? 0 : tl_py_live_first_epoch(ctx, n->obj);
+        n->ins = tl_py_live_first_epoch(ctx, n->obj);
     }
 
     /* 3. Gate. */

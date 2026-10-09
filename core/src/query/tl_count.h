@@ -172,7 +172,7 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
         return 0;
     }
 
-    /* PROTOTYPE: segment fully inside the query range -> cached total, no page touches */
+    /* Segment fully inside the query range: use its cached total, touch no pages. */
     bool covers_all = (eff_lo <= src_start) &&
                       (eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));
     uint64_t gross = covers_all ? seg->record_count
