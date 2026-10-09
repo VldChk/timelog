@@ -563,6 +563,72 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 }
 
 /*
+ * F-092: register n payloads in the live table BEFORE the engine call, with
+ * no lock held (live_lock is a PyMutex and parks detached, so it must never
+ * be taken under core_lock), then take core_lock.
+ *
+ * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
+ * every objs[i] registered in *out_hctx. The caller already owns one strong
+ * reference per payload (the INCREF precedes this call), so the table never
+ * reports a reference that does not exist. A delete can only retire a record
+ * after it is committed, i.e. after it is registered: no drain can meet a
+ * committed-but-unregistered payload. If the engine then rejects the write
+ * the caller must tl_py_live_unnote_n() before rolling the INCREFs back;
+ * TL_EBUSY is NOT a rejection (the records are in the log).
+ *
+ * Failure: returns -1 with an exception set, nothing registered, lock not
+ * held (closed log, or the table could not grow: nothing was inserted).
+ */
+static int
+tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
+                       tl_py_handle_ctx_t** out_hctx)
+{
+    for (;;) {
+        tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
+        if (hctx == NULL) {
+            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            return -1;
+        }
+
+        tl_status_t nst = TL_OK;
+        size_t noted = 0;
+        for (; noted < n; noted++) {
+            nst = tl_py_live_note_insert(hctx, objs[noted]);
+            if (nst != TL_OK) {
+                break;
+            }
+        }
+
+        int reopened = 0;
+        if (nst == TL_OK && tl_py_lock_checked(self) == 0) {
+            if (atomic_load_explicit(&self->handle_ctx,
+                                     memory_order_acquire) == hctx) {
+                *out_hctx = hctx;
+                return 0;
+            }
+            /* close() + reopen between the two lock holds: the engine now
+             * belongs to another context. Undo and redo against that one. */
+            TL_PY_UNLOCK(self);
+            reopened = 1;
+        }
+
+        tl_py_live_unnote_n(hctx, objs, noted);
+        {
+            TL_PY_PRESERVE_EXC_BEGIN;
+            tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
+            TL_PY_PRESERVE_EXC_END;
+        }
+        if (reopened) {
+            continue;
+        }
+        if (nst != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, nst);
+        }
+        return -1;
+    }
+}
+
+/*
  * Opportunistic post-core-call drain. Own a handle_ctx reference (so a
  * concurrent close() cannot free it mid-drain), drain retired Python refs
  * best-effort (force=0), then drop the reference. Runs with no lock held:
@@ -1694,25 +1760,21 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
     tl_handle_t h = tl_py_handle_encode(obj);
     tl_ts_t ts = (tl_ts_t)ts_ll;
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    /* Register obj BEFORE the engine call (F-092); hctx is an owned ref. */
+    tl_py_handle_ctx_t* hctx = NULL;
+    if (tl_py_prenote_and_lock(self, &obj, 1, &hctx) < 0) {
         Py_DECREF(obj);
         return NULL;
     }
-    /* Own handle_ctx under core_lock so post-unlock bookkeeping is immune to a
-     * concurrent close() dropping/freeing the context. */
-    tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_append(self->tl, ts, h);
     TL_PY_UNLOCK(self);
 
     if (st == TL_OK) {
-        (void)tl_py_live_note_insert(hctx, obj);
         goto success;
     }
 
     if (st == TL_EBUSY) {
-        /* Record IS in engine; do NOT rollback INCREF or retry. */
-        (void)tl_py_live_note_insert(hctx, obj);
-
+        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */
         if (tl_py_handle_write_ebusy(self,
                 "Record inserted but backpressure occurred. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
@@ -1722,7 +1784,8 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         goto success;
     }
 
-    /* True failure - rollback INCREF */
+    /* True failure - the engine holds nothing: un-register, rollback INCREF */
+    tl_py_live_unnote_n(hctx, &obj, 1);
     Py_DECREF(obj);
     tl_py_handle_ctx_decref(hctx);
     return TL_PY_RAISE_STATUS(self, st);
@@ -1770,10 +1833,8 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
                           int drain_now, int* deferred_busy)
 {
     if (st == TL_OK || st == TL_EBUSY) {
-        for (size_t i = 0; i < n; i++) {
-            (void)tl_py_live_note_insert(hctx, objs[i]);
-        }
-
+        /* The payloads were registered before the engine call
+         * (tl_py_prenote_and_lock); nothing to note here. */
         if (st == TL_EBUSY && deferred_busy != NULL &&
             self->busy_policy == TL_PY_BUSY_RAISE) {
             atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
@@ -1795,7 +1856,8 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         return 0;
     }
 
-    /* True failure: rollback the batch's INCREFs and raise. */
+    /* True failure: un-register, rollback the batch's INCREFs and raise. */
+    tl_py_live_unnote_n(hctx, objs, n);
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
@@ -1899,7 +1961,8 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
         {
             uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
             tl_status_t st;
-            if (tl_py_lock_checked(self) < 0) {
+            tl_py_handle_ctx_t* hctx = NULL;
+            if (tl_py_prenote_and_lock(self, objs, (size_t)n, &hctx) < 0) {
                 for (Py_ssize_t i = 0; i < n; i++) {
                     Py_DECREF(objs[i]);
                 }
@@ -1908,7 +1971,6 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                 Py_DECREF(seq);
                 return NULL;
             }
-            tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
             st = tl_append_batch(self->tl, records, (size_t)n, flags);
             TL_PY_UNLOCK(self);
 
@@ -2012,10 +2074,10 @@ error_seq:
 
         if (n == chunk_cap) {
             tl_status_t st;
-            if (tl_py_lock_checked(self) < 0) {
+            tl_py_handle_ctx_t* hctx = NULL;
+            if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
                 goto error_stream;
             }
-            tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
             st = tl_append_batch(self->tl, records, n, flags);
             TL_PY_UNLOCK(self);
 
@@ -2035,10 +2097,10 @@ error_seq:
     /* Flush remaining chunk */
     if (n > 0) {
         tl_status_t st;
-        if (tl_py_lock_checked(self) < 0) {
+        tl_py_handle_ctx_t* hctx = NULL;
+        if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
             goto error_stream;
         }
-        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
         st = tl_append_batch(self->tl, records, n, flags);
         TL_PY_UNLOCK(self);
 
@@ -2356,7 +2418,10 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     {
         uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
         tl_status_t st;
-        if (tl_py_lock_checked(self) < 0) {
+        /* seq is OUR tuple: its item array is stable for the whole call. */
+        PyObject* const* items = ((PyTupleObject*)seq)->ob_item;
+        tl_py_handle_ctx_t* hctx = NULL;
+        if (tl_py_prenote_and_lock(self, items, (size_t)bn, &hctx) < 0) {
             for (Py_ssize_t i = 0; i < bn; i++) {
                 Py_DECREF(PyTuple_GET_ITEM(seq, i));
             }
@@ -2364,14 +2429,10 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
             Py_DECREF(seq);
             return NULL;
         }
-        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
         st = tl_append_batch(self->tl, records, (size_t)bn, flags);
         TL_PY_UNLOCK(self);
 
         if (st == TL_OK || st == TL_EBUSY) {
-            for (Py_ssize_t i = 0; i < bn; i++) {
-                (void)tl_py_live_note_insert(hctx, PyTuple_GET_ITEM(seq, i));
-            }
             PyMem_Free(records);
             if (st == TL_EBUSY) {
                 if (tl_py_handle_write_ebusy(self,
@@ -2392,6 +2453,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
         }
 
         /* True failure (ENOMEM/EOVERFLOW/...): engine inserted nothing. */
+        tl_py_live_unnote_n(hctx, items, (size_t)bn);
         for (Py_ssize_t i = 0; i < bn; i++) {
             Py_DECREF(PyTuple_GET_ITEM(seq, i));
         }

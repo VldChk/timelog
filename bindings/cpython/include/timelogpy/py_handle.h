@@ -359,6 +359,13 @@ tl_status_t tl_py_live_note_insert(tl_py_handle_ctx_t* ctx, PyObject* obj);
 void tl_py_live_note_drop(tl_py_handle_ctx_t* ctx, PyObject* obj);
 
 /**
+ * Undo n registrations made by tl_py_live_note_insert for payloads the engine
+ * rejected, then wait out any in-flight lock-free tp_traverse walker, so the
+ * caller may Py_DECREF them. Same preconditions as tl_py_live_note_drop.
+ */
+void tl_py_live_unnote_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n);
+
+/**
  * Release all remaining tracked objects (DECREF counts).
  * Must be called on the owning interpreter with an attached Python thread
  * state. Clears tracking table.

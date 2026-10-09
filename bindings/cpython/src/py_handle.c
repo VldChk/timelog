@@ -859,6 +859,22 @@ void tl_py_live_note_drop(tl_py_handle_ctx_t* ctx, PyObject* obj)
     TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
 }
 
+void tl_py_live_unnote_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n)
+{
+    if (ctx == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        tl_py_live_note_drop(ctx, objs[i]);
+    }
+    /* Same gate as the drain (tl_py_process_retired_list): a walker that saw
+     * an entry before the drop may still hold the borrowed pointer. */
+    while (atomic_load_explicit(&ctx->traverse_readers,
+                                memory_order_seq_cst) != 0) {
+        tl_py_cpu_yield();
+    }
+}
+
 void tl_py_live_release_all(tl_py_handle_ctx_t* ctx)
 {
 #ifndef NDEBUG
