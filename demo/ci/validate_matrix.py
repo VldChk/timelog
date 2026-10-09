@@ -3,9 +3,9 @@
 
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full] [--legs a,b] [--jobs N] [--parallel N]
 
-Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT); each must have pytest, pytest-timeout and
-numpy. The lab legs need TL_LAB_DIR (the owner's untracked lab/). A leg whose prerequisite is missing is SKIP,
-never PASS. Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
+Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
+with --with-thread-sanitizer, whose suppression list TL_TSANFT_SUPP may name); each needs pytest and pytest-timeout.
+The lab legs need TL_LAB_DIR (the owner's untracked lab/). A leg whose prerequisite is missing is SKIP, never PASS. Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft", "py-asan",
-        "ft-tsan", "lab-313", "lab-314t", "static", "typing"]
+        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing"]
 FT_KEYS = {"314t", "dbgft"}
 
 
@@ -93,7 +93,7 @@ class Leg:
         return lines[-1].strip() if lines else ""
 
     def build(self, tag: str, btype: str, py: str | None = None, san: str = "address-undefined",
-              core: bool = False, pytests: bool = False, python: bool = True) -> Path:
+              core: bool = False, pytests: bool = False, python: bool = True, wrap=lambda c: c) -> Path:
         bd = self.a.root / "build" / tag
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         cfg = ["cmake", "-S", SRC, "-B", bd, f"-DCMAKE_BUILD_TYPE={btype}", f"-DTIMELOG_SANITIZER={san}",
@@ -102,7 +102,7 @@ class Leg:
         if py:
             cfg.append(f"-DPython3_EXECUTABLE={py}")
         target = ["--target", "timelog_e2e_build"] if python else []
-        if self.sh(cfg) or self.sh(["cmake", "--build", bd, "-j", self.a.jobs, *target]):
+        if self.sh(wrap(cfg)) or self.sh(wrap(["cmake", "--build", bd, "-j", self.a.jobs, *target])):
             raise Fail(f"build {tag} failed")
         return bd
 
@@ -226,6 +226,40 @@ def leg_ft_tsan(L: Leg) -> None:
         raise Fail(f"pytest rc={rc}, {n} TSan reports")
 
 
+def leg_ft_tsan_full(L: Leg) -> None:
+    """The whole suite and the lab's concurrent domains on a TSan-built free-threaded CPython (TL_PY_TSANFT):
+    unlike ft-tsan, TSan sees the interpreter's own locks, GC and refcounting."""
+    py = interp("tsanft")
+    wrap = lambda c: nopreload(["setarch", "-R", *c])  # noqa: E731  (cmake runs this interpreter too)
+    pkg = L.stage("tsanft", L.build("ft-tsan-full", "RelWithDebInfo", py=py, san="thread", wrap=wrap))
+    rep = L.a.root / "logs" / "tsan-ft-full"
+    shutil.rmtree(rep, ignore_errors=True)
+    rep.mkdir(parents=True)
+    supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython's own free-threading list
+    cpy = Path(os.environ.get("TL_TSANFT_SUPP", ""))
+    supp.write_text((SRC / ".tsan-suppressions").read_text() + (cpy.read_text() if cpy.is_file() else ""))
+    env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
+           "TSAN_OPTIONS": f"halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:suppressions={supp}:"
+                           f"log_path={rep}/report"}
+    L.check_module(py, pkg, env, wrap=wrap)
+    rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "python/tests",
+                    "-m", "not stress"]), env=env, timeout=7200)
+    L.notes.append(L.tail(r"(passed|failed|error)"))
+    lab = Path(os.environ.get("TL_LAB_DIR", ""))
+    if (lab / "run_lab.py").is_file():
+        home = private_home(L.a.root / "labhome-tsanft", pkg, {"lab": lab})
+        # ponytail: two domains, --quick: the whole lab under an instrumented interpreter takes over 30 minutes
+        doms = [a for d in ["concurrency", "lifecycle_concurrent"] for a in ("--domain", d)]
+        rc = L.sh(wrap([py, home / "lab" / "run_lab.py", "--quick", *doms, "--report", rep / "lab.md"]),
+                  env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
+        L.notes.append("lab: " + L.tail(r"TOTAL"))
+    n = sum(len(re.findall(r"(WARNING|ERROR): ThreadSanitizer", f.read_text(errors="replace")))
+            for f in rep.glob("report*"))
+    L.notes.append(f"tsan reports: {n} (in {rep})")
+    if rc or n:
+        raise Fail(f"rc={rc}, {n} TSan reports")
+
+
 def leg_lab(L: Leg, key: str) -> None:
     lab = Path(os.environ.get("TL_LAB_DIR", ""))
     if not (lab / "run_lab.py").is_file():
@@ -272,7 +306,7 @@ def leg_typing(L: Leg) -> None:
 
 
 LEGS = {"c-asan": leg_c_asan, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel, "py-asan": leg_py_asan,
-        "ft-tsan": leg_ft_tsan, "static": leg_static, "typing": leg_typing,
+        "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static, "typing": leg_typing,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
