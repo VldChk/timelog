@@ -171,6 +171,10 @@ mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handl
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
     why="stack 11: dealloc untracks before the finalizer")
 
+# ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
+mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
+    why="binding warnings are non-fatal again (directory-wide -Wno-error)")
+
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),

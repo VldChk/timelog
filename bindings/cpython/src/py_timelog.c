@@ -3487,7 +3487,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "keyword; the 2-positional form is (ts, obj).\n\n"
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
-    {"extend", (PyCFunction)PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
+    {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
      "extend(iterable, *, mostly_ordered=False) -> None\n\n"
      "Append multiple (ts, obj) records from an iterable.\n"
      "For sequences, uses a single batch append (all-or-nothing).\n"
@@ -3614,7 +3614,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "Run snapshot validation; raises TimelogError on invariant failure."},
 
     /* PageSpan factory methods */
-    {"page_spans", (PyCFunction)PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
+    {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
      "page_spans(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
      "Return an iterator yielding PageSpan objects for [t1, t2).\n"
      "Each PageSpan exposes a contiguous slice of page timestamps\n"
@@ -3629,7 +3629,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "Returns:\n"
      "  PageSpanIter yielding PageSpan objects"},
 
-    {"views", (PyCFunction)PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
+    {"views", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
      "views(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
      "Alias for page_spans()."},
 

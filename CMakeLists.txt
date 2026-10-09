@@ -18,7 +18,7 @@ option(TIMELOG_BUILD_PY_TESTS "Build C-level tests for Python bindings" ON)
 option(TIMELOG_STAGE_PYTHON_MODULE
     "Copy built _timelog extension into python/timelog for in-repo imports" ON)
 option(TIMELOG_STRICT_WARNINGS
-    "Treat compiler warnings as errors for core targets" ON)
+    "Treat compiler warnings as errors (core; binding too except on MSVC)" ON)
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
 option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)

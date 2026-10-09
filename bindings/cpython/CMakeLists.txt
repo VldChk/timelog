@@ -15,12 +15,10 @@ if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW)
 endif()
 
-# Root build enables warnings-as-errors globally for core. Disable that policy
-# in bindings so Python/C API header warnings do not break extension builds.
+# TIMELOG_STRICT_WARNINGS makes binding warnings errors too (GCC/Clang). MSVC
+# keeps /WX- until a Windows build shows the binding clean at /W4.
 if(MSVC)
     add_compile_options(/WX-)
-else()
-    add_compile_options(-Wno-error)
 endif()
 
 # =============================================================================
@@ -156,8 +154,10 @@ if(MSVC)
         /experimental:c11atomics
     )
 else()
+    # -Wno-pedantic: the PyType_Slot tables need function pointer <-> void*
+    # conversions, which ISO C does not define; the C-API requires them.
     target_compile_options(_timelog PRIVATE
-        -Wall -Wextra -Wpedantic
+        -Wall -Wextra -Wno-pedantic
         -Wno-unused-parameter
         -fvisibility=hidden
     )
@@ -252,7 +252,7 @@ if(TIMELOG_BUILD_PY_TESTS)
             )
         else()
             target_compile_options(${arg_NAME} PRIVATE
-                -Wall -Wextra -Wpedantic
+                -Wall -Wextra -Wno-pedantic
                 -Wno-unused-parameter
             )
         endif()
@@ -348,6 +348,22 @@ if(TIMELOG_BUILD_PY_TESTS)
         COMMAND test_py_module_exec
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
+
+    # F-080: a compiler warning in binding code fails a strict build. The
+    # canary compiles with _timelog's flags; the test passes only when the
+    # compiler reports the canary's -Wreturn-type warning as an error.
+    if(TIMELOG_STRICT_WARNINGS AND NOT MSVC)
+        add_library(f080_warning_canary OBJECT EXCLUDE_FROM_ALL tests/f080_warning_canary.c)
+        target_compile_options(f080_warning_canary PRIVATE
+            $<TARGET_PROPERTY:_timelog,COMPILE_OPTIONS>)
+        add_test(NAME py_f080_strict_warnings_tests
+            COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+                    --target f080_warning_canary
+        )
+        set_tests_properties(py_f080_strict_warnings_tests PROPERTIES
+            PASS_REGULAR_EXPRESSION "Werror[=,](-W)?return-type"
+        )
+    endif()
 
     set(_timelog_py_test_env "")
     if(TIMELOG_TEST_PYTHONHOME)
