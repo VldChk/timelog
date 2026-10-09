@@ -7,9 +7,9 @@ A and B are source trees (built here in Release) or prebuilt dirs holding pkg/ti
 libtimelog.a (what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for
 both sides) runs N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the
 median of each side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its
-median). A benchmark is a REGRESSION when B/A > 1.10 + spread, unless one of its findings is listed in --expect
-("auto": the F-xxx ids in the subjects of the commits A..B), which marks a change the fixes are meant to make; those
-are reported, not gated. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
+median). A benchmark is a REGRESSION when B/A > 1.10 + spread, unless its name is listed in --accept (a cost the owner
+accepted). --expect ("auto": the F-xxx ids in the subjects of the commits A..B) only labels improvements the fixes are
+meant to make; it never excuses a slowdown. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
 Numbers from a busy machine are indicative only: pin quiet cores and re-measure before quoting them.
 """
 from __future__ import annotations
@@ -95,11 +95,14 @@ def main() -> int:
     ap.add_argument("--cores", default=f"{max(0, n - 2)},{n - 1}", help="taskset core list for every run")
     ap.add_argument("--only", default="", help="comma list of benchmark names")
     ap.add_argument("--expect", default="", help="findings whose benchmarks may change (comma list, or auto)")
+    ap.add_argument("--accept", default=os.environ.get("TL_PERF_ACCEPT", ""),
+                    help="benchmark names whose slowdown the owner accepted (comma list; env TL_PERF_ACCEPT)")
     ap.add_argument("--py", default=os.environ.get("TL_PY_313") or sys.executable, help="interpreter for micro.py")
     ap.add_argument("--jobs", default=str(max(2, n // 4)))
     a = ap.parse_args()
     out = a.out.resolve()
     expect = auto_expect(a.a, a.b) if a.expect == "auto" else [e for e in a.expect.split(",") if e]
+    accept = {x for x in a.accept.split(",") if x}
     if a.expect == "auto" and not expect:
         print("--expect auto: no F-ids in the commits A..B (prebuilt dirs have no history); every change is gated",
               file=sys.stderr)
@@ -151,24 +154,24 @@ def main() -> int:
             verdict = "faster"
         else:
             verdict = "same"
-        exp = any(t in expect for t in tags.split(","))
-        if exp and verdict != "same":
-            verdict = f"expected ({verdict})"
+        if verdict == "faster" and any(t in expect for t in tags.split(",")):
+            verdict = "expected (faster)"
         elif verdict == "slower":
-            verdict = "REGRESSION"
+            verdict = "accepted (slower)" if name in accept else "REGRESSION"
         rows.append({"name": name, "findings": tags, "unit": cmds[name][1], "a": va, "b": vb, "median_a": ma,
                      "median_b": mb, "ratio": round(ratio, 4), "spread": round(sp, 4), "verdict": verdict})
     bad = [r for r in rows if r["verdict"] == "REGRESSION"]
     line = (f"benchmarks: {len(rows)} compared, {len(bad)} regressions, "
-            f"{sum('faster' in r['verdict'] for r in rows)} faster, {sum('slower' in r['verdict'] for r in rows)} "
-            f"expected slower, {len(skipped) - len(errors)} skipped, {len(errors)} errors, {a.reps} reps, "
+            f"{sum('faster' in r['verdict'] for r in rows)} faster, {sum('accepted' in r['verdict'] for r in rows)} "
+            f"accepted slower, {len(skipped) - len(errors)} skipped, {len(errors)} errors, {a.reps} reps, "
             f"{round(time.monotonic() - t0)} s")
     meta = {"a": str(a.a), "b": str(a.b), "cores": a.cores, "py": a.py, "reps": a.reps, "expect": expect,
             "summary": line, "errors": errors}
     (out / "ab.json").write_text(json.dumps({**meta, "rows": rows}, indent=1))
     fmt = lambda x: f"{x:.4g}"  # noqa: E731
     md = [f"# A/B: {a.a} (A) vs {a.b} (B)", "", line, "",
-          (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}. "
+          (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}; "
+           f"accepted slowdowns: {', '.join(sorted(accept)) or 'none'}. "
            f"Gate: B/A > {1 + GATE:.2f} + spread."),
           "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
           "|---|---|---|---|---|---|---|---|"]
