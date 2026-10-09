@@ -18,7 +18,7 @@
  * TL_TS_MIN to TL_TS_MAX and every window origin is legal (the review's
  * fences around F-021, F-022, F-023, F-024, F-027 are gone).
  *
- * Usage: fuzz_ops <cfg_id 0..12> <seed> <n_ops> [fault_pct]
+ * Usage: fuzz_ops <cfg_id 0..13> <seed> <n_ops> [fault_pct]
  *        fault_pct: inject one allocation failure into that share of the
  *        write / maintenance calls (manual configurations only).
  * Env:   FUZZ_TRACE=1  print every op. A failure prints the last 96 ops;
@@ -991,9 +991,14 @@ static void setup(int cfg_id, uint64_t seed) {
         c->max_delta_segments = 6; G.domain = 3; G.max_live = 4000;
         G.p_flush = 15; G.p_maint = 60;
         break;
-    case 12: /* window 1, origin -1, delete debt, window cap: F-025 (debt scan at window id INT64_MAX), F-110 */
+    case 12: /* window 1, origin -1, delete debt: the debt scan reaches window id INT64_MAX (F-025) */
         c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
-        c->window_size = 1; c->window_origin = -1; c->delete_debt_threshold = 0.05; c->max_compaction_windows = 4;
+        c->window_size = 1; c->window_origin = -1; c->delete_debt_threshold = 0.05;
+        G.domain = 0; G.max_live = 3000;
+        break;
+    case 13: /* window 1 with a window cap: window-id spans wider than int64 (F-110) */
+        c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
+        c->window_size = 1; c->max_compaction_windows = 4;
         G.domain = 0; G.max_live = 3000;
         break;
     default:

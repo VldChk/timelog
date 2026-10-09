@@ -337,13 +337,13 @@ def leg_oracle(L: Leg) -> None:
            "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}"}
     runs = {f"diff_model-{s}": (nopreload([bd / "oracle_diff_model", s, 250 * x]), 3600 * x)
             for s in range(1, 2000 * x, 250 * x)}
-    for c in range(13):  # 5 and 10 run the background worker, where injected faults are off
+    for c in range(14):  # 5 and 10 run the background worker, where injected faults are off
         runs[f"fuzz_ops-c{c}"] = (nopreload([bd / "oracle_fuzz_ops", c, 1, 20000 * x]), 1800 * x)
         if c not in (5, 10):
             runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, 2, 10000 * x, 10]), 1800 * x)
     bad = harness_runs(L, runs, env)
-    L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 13 "
-                   f"configurations x {20000 * x} ops + 11 with faults")
+    L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 14 "
+                   f"configurations x {20000 * x} ops + 12 with faults")
     if bad:
         L.notes.append(bad[0])
         raise Fail(f"{len(bad)} oracle runs failed")
