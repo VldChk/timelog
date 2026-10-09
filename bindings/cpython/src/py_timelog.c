@@ -952,8 +952,27 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
     /* core_lock is per-PyObject, not per-engine. A closed instance may be
      * reopened by the Python facade, so preserve an existing lock instead of
      * losing its pointer and leaking it. Fresh tp_alloc memory is already
-     * zeroed, so new instances still start with core_lock == NULL. */
-    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+     * zeroed, so new instances still start with core_lock == NULL.
+     *
+     * A log that was finalizer-closed while readers pinned it (and was then
+     * resurrected) still owns its handle_ctx reference: drop it properly
+     * instead of overwriting the field (no-op for every other caller, where
+     * the field is already NULL). */
+    {
+        tl_py_handle_ctx_t* prev =
+            atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+        uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
+        if (prev_pins != 0) {
+            /* Reopening would orphan the previous context while its readers
+             * still pin payloads that only this object reports to the GC. */
+            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+                "Cannot reopen: %llu reader(s) of the previous engine are "
+                "still open; close them first",
+                (unsigned long long)prev_pins);
+            return -1;
+        }
+    }
+    tl_py_timelog_drop_handle_ctx(self);
     self->engine_ctx = NULL;
 
     if (TlPy_StateFromObject((PyObject*)self) == NULL) {
@@ -1468,8 +1487,21 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
      * either captured a ref before us (keeping the context alive until it
      * decrefs) or sees the field already NULL and skips. Either way there is
      * no torn field read and no teardown racing in-flight bookkeeping.
+     *
+     * EXCEPT on the finalizer path with live pins (V-MEM-6): the readers
+     * inherit the engine, but the payload references held by the context's
+     * live table must stay reported to the cyclic GC, and tp_traverse of THIS
+     * object is the only place that reports them. Detaching here made every
+     * payload look externally referenced after the finalizer ran, so a
+     * garbage cycle payload -> reader -> log was resurrected forever (log,
+     * engine, worker thread and payloads leaked). Keep the canonical
+     * reference; tp_clear (closed log) or tp_dealloc drops it exactly once.
      */
-    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    if (defer_engine_close) {
+        handle_ctx = NULL;      /* not ours to release below */
+    } else {
+        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    }
     TL_PY_UNLOCK(self);
 
     if (!defer_engine_close) {
@@ -1536,6 +1568,13 @@ static PyObject*
 PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     if (atomic_load_explicit(&self->closed, memory_order_acquire)) {
+        /* A finalizer-closed log may still own its handle_ctx (V-MEM-6 fix);
+         * once its readers are gone an explicit close() releases it. */
+        tl_py_handle_ctx_t* left =
+            atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+        if (left != NULL && tl_py_pins_count(left) == 0) {
+            tl_py_timelog_drop_handle_ctx(self);
+        }
         Py_RETURN_NONE;
     }
 
