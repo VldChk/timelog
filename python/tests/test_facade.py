@@ -3,6 +3,7 @@
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 import gc
+import sys
 import tomllib
 import weakref
 import pytest
@@ -1016,6 +1017,8 @@ class TestFinalization:
         log = Timelog(maintenance="disabled")
         box = Box()
         log.append(1, box)
+        p = object()
+        log.append(2, p)
         box.it, box.log = iter(log[0:10]), log
         del log, box
         gc.collect()
@@ -1025,9 +1028,12 @@ class TestFinalization:
 
         with pytest.raises(TimelogError, match="Cannot reopen: 1 reader"):
             log.reopen()
-        assert [ts for ts, _ in it] == [1]  # the old reader still works
+        assert [ts for ts, _ in it] == [1, 2]  # the old reader still works
         del it
         gc.collect()
+        held = sys.getrefcount(p)            # the closed log still holds p...
+        log.close()                          # ...until close() releases what it kept
+        assert sys.getrefcount(p) == held - 1
         log.reopen()
         log.append(2, "x")
         assert list(log) == [(2, "x")]
