@@ -394,8 +394,9 @@ class TestSealDropRelease:
             return dt / last
 
         gc.disable()
-        try:
-            none, many = first_drain_ns_per_node(0), first_drain_ns_per_node(1000)
+        try:  # the best of three per side: a single shot failed under machine load
+            none = min(first_drain_ns_per_node(0) for _ in range(3))
+            many = min(first_drain_ns_per_node(1000) for _ in range(3))
         finally:
             gc.enable()
         assert many < 4 * none, f"drain {many:.0f} ns per payload with 1,000 open readers vs {none:.0f} with none"
