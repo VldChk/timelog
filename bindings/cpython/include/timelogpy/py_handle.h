@@ -9,14 +9,16 @@
  * - Encode PyObject* to tl_handle_t and decode back
  * - Track active snapshot pins to prevent premature release
  * - Queue retired objects for deferred DECREF via lock-free stack
- * - Drain retired objects when safe (pins == 0 on the owning interpreter)
+ * - Drain retired objects on the owning interpreter once no open reader can
+ *   still see them (the interval gate, see pin_epoch below)
  * - Track live handles (multiset) to release all objects on close()
  *
  * Thread safety:
  * - on_drop callback: called from flush/maintenance publisher thread, NO GIL,
  *   NO Python C-API
  * - drain: called on the owning interpreter with an attached Python thread state
- * - pins: atomic counter plus pin_lock for zero-transition/drain handoff
+ * - pins: a list of live pins (stamped by pin_epoch) under pin_lock, plus an
+ *   atomic count of open readers that close() and reopen() consult
  *
  * See: docs/internals/components/python-binding-architecture.md
  *      docs/errors-and-retry-semantics.md
@@ -292,9 +294,15 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx);
 /*===========================================================================
  * Pin Tracking API
  *
- * Used to track active snapshots/iterators. While pins > 0, retired
- * objects cannot be safely DECREF'd because a snapshot might still
- * yield them.
+ * Used to track active snapshots/iterators. A retired object is released
+ * once no live pin can still see it (see pin_epoch above): a pin entered
+ * after the record's insert and before its removal was published blocks it.
+ *
+ * Soundness invariant: pin entry and tl_snapshot_acquire happen in ONE
+ * core_lock hold, and every insert samples its epoch before taking
+ * core_lock. Acquiring the snapshot after unlocking would let a record
+ * appended in between carry ins >= P.stamp, so its removal could be
+ * released while that snapshot still yields it.
  *===========================================================================*/
 
 /**
@@ -307,8 +315,9 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx);
 tl_py_pin_t* tl_py_pins_enter(tl_py_handle_ctx_t* ctx);  /* NULL = out of memory, no pin taken */
 
 /**
- * Exit a pinned region (after snapshot release).
- * If pins drops to 0, triggers opportunistic drain.
+ * Exit a pinned region (after snapshot release). Hands what this pin was
+ * blocking to the next older pin that can still see it, or to the ready
+ * list, then drains (every exit is a drain opportunity).
  *
  * PRECONDITION: Caller runs on the owning interpreter with an attached
  * Python thread state (drain may run).
@@ -355,12 +364,13 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle);
  * Python thread state.
  *
  * Behavior:
- * - If pins > 0 and force=0: returns immediately without draining
- * - If pins == 0 or force=1: drains up to drain_batch_limit objects
- *   (0 = drain all)
+ * - force=0: releases, up to drain_batch_limit objects (0 = all), the
+ *   retired objects that no live pin can still see; the rest stay blocked
+ *   on the pin that sees them
+ * - force=1: releases everything, blocked objects included (teardown only)
  *
  * @param ctx   Handle context
- * @param force If true, drain even if pins > 0 (use only on close)
+ * @param force If true, ignore live pins (use only on close)
  * @return Number of objects drained
  */
 size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);

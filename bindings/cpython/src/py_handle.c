@@ -7,15 +7,16 @@
  *
  * Key design decisions:
  * - Lock-free Treiber stack for retired object queue (MPSC pattern)
- * - Pin counter prevents drain while snapshots are active
+ * - Interval gate: a retired object waits only for the live pins that can
+ *   still see it (snapshot taken after its insert, before its removal)
  * - on_drop callback does NOT acquire GIL or call Python C-API
  * - All Py_DECREF happens in drain() on the owning interpreter's attached
  *   Python thread state
  *
  * Memory ordering model:
- * - Pin increment: RELAXED while holding pin_lock (gating counter; actual
- *   snapshot data sync happens via Timelog snapshot acquisition)
- * - Pin decrement: RELEASE (ensures iterator operations visible to drain)
+ * - pin_epoch: seq_cst fetch_add on pin entry (under pin_lock), so a node
+ *   stamped below a pin's stamp was pushed before that pin's snapshot
+ * - pin list, blocked lists, ready list: under pin_lock
  * - Stack push CAS: ACQ_REL (make node fields visible and chain producers)
  * - Stack exchange (drain): ACQ_REL (see all pushed nodes)
  */
@@ -491,8 +492,9 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
  * Pin Tracking Implementation
  *
  * Memory ordering rationale:
- * - RELAXED on increment: gating counter only; Timelog snapshot provides sync
- * - RELEASE on decrement: ensures drain sees all our iterator operations
+ * - pin_epoch seq_cst: orders a pin's stamp against on_drop's node stamp
+ * - pins count: open readers, consulted by close() and reopen() to defer or
+ *   refuse (relaxed increment, release decrement)
  *
  * Python thread-state requirement:
  * - pins_exit_and_maybe_drain must run on the owning interpreter with an
@@ -971,7 +973,7 @@ void tl_py_live_unnote_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t 
     for (size_t i = 0; i < n; i++) {
         tl_py_live_note_drop(ctx, objs[i]);
     }
-    /* Same gate as the drain (tl_py_process_retired_list): a walker that saw
+    /* Same wait as the drain's release step: a walker that saw
      * an entry before the drop may still hold the borrowed pointer. */
     while (atomic_load_explicit(&ctx->traverse_readers,
                                 memory_order_seq_cst) != 0) {

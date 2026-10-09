@@ -33,6 +33,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.
 - `close()` can raise while active iterators, `PageSpan` objects, memoryview exports, or other snapshot pins are still alive. Release those readers first, then close again.
+- `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the closed engine are alive. Close or drop those readers first. 1.4.0 accepted the call and leaked the old engine.
 - Lifecycle calls (`close()`, `reopen()`, `configure()`) are not synchronization barriers. Serialize them externally against append/query users of the same instance.
 - Non-context-manager usage (`log = Timelog()`) is supported. If explicit `close()` is omitted, the finalizer auto-closes on collection as a best-effort cleanup path.
 - Live `Timelog` objects keep using their originating module state across manual reload/reimport of `timelog._timelog`.

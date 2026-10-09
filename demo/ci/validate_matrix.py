@@ -4,8 +4,10 @@
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full] [--legs a,b] [--jobs N] [--parallel N]
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
-with --with-thread-sanitizer, whose suppression list TL_TSANFT_SUPP may name); each needs pytest and pytest-timeout.
-The lab legs need TL_LAB_DIR (the owner's untracked lab/). A leg whose prerequisite is missing is SKIP, never PASS. Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
+with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
+needs pytest and pytest-timeout. The lab legs need TL_LAB_DIR (the owner's untracked lab/). A leg whose prerequisite
+is missing is SKIP, never PASS. Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1
+if any leg failed.
 """
 from __future__ import annotations
 
@@ -235,9 +237,9 @@ def leg_ft_tsan_full(L: Leg) -> None:
     rep = L.a.root / "logs" / "tsan-ft-full"
     shutil.rmtree(rep, ignore_errors=True)
     rep.mkdir(parents=True)
-    supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython's own free-threading list
-    cpy = Path(os.environ.get("TL_TSANFT_SUPP", ""))
-    supp.write_text((SRC / ".tsan-suppressions").read_text() + (cpy.read_text() if cpy.is_file() else ""))
+    supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython-internal lists
+    extra = [Path(p) for p in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if p]
+    supp.write_text("".join(f.read_text() + "\n" for f in [SRC / ".tsan-suppressions", *extra] if f.is_file()))
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:suppressions={supp}:"
                            f"log_path={rep}/report"}
