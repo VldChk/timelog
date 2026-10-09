@@ -366,17 +366,24 @@ class TestSealDropRelease:
         # payloads and 1,000 readers. A ratio against no reader, so speed cancels.
         import gc
 
-        def first_drain_ns(readers, n=100_000):
+        def first_drain_ns_per_node(readers, n=100_000):
             log = Timelog(delete_debt_threshold=0.01, memtable_max_bytes=64 << 20)
             log.extend([(10**9 + i, i) for i in range(10)])
             log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
             log.flush()
             log.delete_range(0, n)
-            log.flush()                     # the worker compacts and retires n payloads
-            deadline = time.monotonic() + 30
-            while log.retired_queue_len < n and time.monotonic() < deadline:
+            log.flush()                     # the worker compacts and retires the payloads
+            # Wait until the worker stops retiring (the queue holds still for 0.2 s);
+            # the flush's own drain may already have released a part.
+            last, still_since, deadline = -1, time.monotonic(), time.monotonic() + 30
+            while time.monotonic() < deadline:
+                q = log.retired_queue_len
+                if q != last:
+                    last, still_since = q, time.monotonic()
+                elif q > 0 and time.monotonic() - still_since > 0.2:
+                    break
                 time.sleep(0.005)
-            assert log.retired_queue_len >= n, log.retired_queue_len  # trigger state
+            assert last >= n // 2, last     # trigger state: a large backlog waits
             its = [log.range(10**9, 10**9 + 10) for _ in range(readers)]  # younger than every node
             t0 = time.perf_counter_ns()
             log.append(3 * 10**9, None)     # the first drain
@@ -384,14 +391,14 @@ class TestSealDropRelease:
             for it in its:
                 it.close()
             log.close()
-            return dt
+            return dt / last
 
         gc.disable()
         try:
-            none, many = first_drain_ns(0), first_drain_ns(1000)
+            none, many = first_drain_ns_per_node(0), first_drain_ns_per_node(1000)
         finally:
             gc.enable()
-        assert many < 4 * none, f"drain {many / 1e6:.0f} ms with 1,000 open readers vs {none / 1e6:.0f} ms with none"
+        assert many < 4 * none, f"drain {many:.0f} ns per payload with 1,000 open readers vs {none:.0f} with none"
 
     def test_f152_gate_never_releases_what_an_open_reader_can_yield(self):
         # The gate's safety direction: three readers see every row; after the
