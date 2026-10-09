@@ -252,18 +252,35 @@ int tl_py_lock_checked(PyTimelog* self);
 
 /**
  * Serialize core calls. No-op if lock is NULL.
+ *
+ * Free-threaded builds (F-001): never block on core_lock while attached - a
+ * waiter parked attached stalls every stop-the-world (gc.collect(), interpreter
+ * exit) while the holder may be waiting to re-attach - and never re-attach while
+ * owning it (a daemon frozen at re-attach during finalization would keep it).
+ * GIL builds keep the plain blocking acquire: every holder releases core_lock
+ * before re-attaching, and a detached wait there convoys or starves behind the
+ * GIL (FIXSTACK-2, V-FIX-2).
  */
+#ifdef Py_GIL_DISABLED
 #define TL_PY_LOCK(self) \
     do { \
         if ((self)->core_lock) { \
-            /* PATCH (review experiment): never block on core_lock while attached. */ \
-            if (!PyThread_acquire_lock((self)->core_lock, 0)) { \
+            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \
                 Py_BEGIN_ALLOW_THREADS \
                 PyThread_acquire_lock((self)->core_lock, 1); \
+                PyThread_release_lock((self)->core_lock); \
                 Py_END_ALLOW_THREADS \
             } \
         } \
     } while (0)
+#else
+#define TL_PY_LOCK(self) \
+    do { \
+        if ((self)->core_lock) { \
+            PyThread_acquire_lock((self)->core_lock, 1); \
+        } \
+    } while (0)
+#endif
 
 #define TL_PY_UNLOCK(self) \
     do { \
@@ -271,6 +288,17 @@ int tl_py_lock_checked(PyTimelog* self);
             PyThread_release_lock((self)->core_lock); \
         } \
     } while (0)
+
+/**
+ * Non-blocking core_lock acquire. Evaluates to nonzero on success.
+ * Required by tp_traverse: parking on core_lock during a free-threaded
+ * stop-the-world collection deadlocks when the holder is a frozen thread
+ * (it can never run to release; the GC can never finish to unfreeze it).
+ */
+#define TL_PY_TRYLOCK(self) \
+    ((self)->core_lock \
+         ? (PyThread_acquire_lock((self)->core_lock, 0) == 1) \
+         : 1)
 
 #ifdef __cplusplus
 }

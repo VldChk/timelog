@@ -562,6 +562,26 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
     return h;
 }
 
+#ifndef Py_GIL_DISABLED
+/*
+ * Non-blocking variant for tp_traverse, which must never park: during a
+ * free-threaded stop-the-world collection core_lock can be held by a FROZEN
+ * thread that will only run again after the GC finishes — and the GC cannot
+ * finish while traverse is parked on the lock. Returns NULL when the lock
+ * is contended; the caller under-reports for this GC cycle (over-retention
+ * for one cycle, which is always sound).
+ */
+static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
+{
+    if (!TL_PY_TRYLOCK(self)) {
+        return NULL;
+    }
+    tl_py_handle_ctx_t* h = tl_py_own_handle_ctx_locked(self);
+    TL_PY_UNLOCK(self);
+    return h;
+}
+#endif
+
 /*
  * F-092: register n payloads in the live table BEFORE the engine call, with
  * no lock held (live_lock is a PyMutex and parks detached, so it must never
@@ -1653,21 +1673,32 @@ PyTimelog_traverse(PyTimelog* self, visitproc visit, void* arg)
 {
     Py_VISIT(Py_TYPE(self));
 
-    /* MUST be the non-blocking acquire: tp_traverse parking on core_lock
-     * during a stop-the-world collection is a deadlock (the holder may be a
-     * frozen thread). NULL (contended or already closed) => under-report
-     * this cycle, which only over-retains. */
-    /* PATCH (review experiment): no core_lock in tp_traverse. Every tp_traverse
-     * runs under the GIL or under stop-the-world, and handle_ctx is only ever
-     * detached/freed by ATTACHED code, so a plain atomic load is stable for the
-     * whole traversal AND across the collector's passes (a try-lock is not, once
-     * core_lock can be acquired by a detached thread). */
+#ifdef Py_GIL_DISABLED
+    /* No core_lock here (F-001): tp_traverse runs under stop-the-world, and
+     * handle_ctx is only ever detached/freed by ATTACHED code, so a plain
+     * atomic load is stable for the whole traversal AND across the collector's
+     * passes (a try-lock is not, once core_lock is taken by detached threads).
+     * No ctx refcount is needed for the same reason. */
     tl_py_handle_ctx_t* hctx =
         atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
     if (hctx == NULL) {
         return 0;
     }
     return tl_py_handle_ctx_traverse(hctx, visit, arg);
+#else
+    /* MUST be the non-blocking acquire: tp_traverse parking on core_lock
+     * during a stop-the-world collection is a deadlock (the holder may be a
+     * frozen thread). NULL (contended or already closed) => under-report
+     * this cycle, which only over-retains. */
+    tl_py_handle_ctx_t* hctx = tl_py_try_acquire_owned_handle_ctx(self);
+    if (hctx == NULL) {
+        return 0;
+    }
+
+    int rc = tl_py_handle_ctx_traverse(hctx, visit, arg);
+    tl_py_handle_ctx_decref(hctx);
+    return rc;
+#endif
 }
 
 static int

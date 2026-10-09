@@ -425,7 +425,9 @@ void tl_py_live_release_all(tl_py_handle_ctx_t* ctx);
  * Python C-API, and is valid WITHOUT an attached thread state (it runs
  * during late-finalization GC too). Borrowed-pointer lifetime is guaranteed
  * by the traverse_readers handshake (drains defer Py_DECREFs, release_all
- * waits). The caller must hold a ctx refcount across the call.
+ * waits). The caller must hold a ctx refcount across the call, or (free-
+ * threaded PyTimelog_traverse) run under stop-the-world, which keeps the
+ * attached-only ctx teardown from running.
  */
 int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* arg);
 
