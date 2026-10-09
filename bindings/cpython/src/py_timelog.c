@@ -1767,14 +1767,18 @@ success:
 static int
 tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
                           PyObject** objs, size_t n, tl_status_t st,
-                          int drain_now)
+                          int drain_now, int* deferred_busy)
 {
     if (st == TL_OK || st == TL_EBUSY) {
         for (size_t i = 0; i < n; i++) {
             (void)tl_py_live_note_insert(hctx, objs[i]);
         }
 
-        if (st == TL_EBUSY) {
+        if (st == TL_EBUSY && deferred_busy != NULL &&
+            self->busy_policy == TL_PY_BUSY_RAISE) {
+            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+            *deferred_busy = 1;
+        } else if (st == TL_EBUSY) {
             if (tl_py_handle_write_ebusy(self,
                     "Backpressure during batch insert. "
                     "All records were committed. "
@@ -1911,7 +1915,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             /* Committed-or-rolled-back either way: objs must not be touched
              * again, so free the arrays and return directly (no error_seq). */
             int rc = tl_py_finish_batch_insert(self, hctx, objs, (size_t)n,
-                                               st, /*drain_now=*/1);
+                                               st, /*drain_now=*/1, NULL);
             free(records);
             free(objs);
             Py_DECREF(seq);
@@ -1950,6 +1954,7 @@ error_seq:
     }
 
     size_t n = 0;
+    int busy_seen = 0;
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
 
     for (;;) {
@@ -2015,7 +2020,7 @@ error_seq:
             TL_PY_UNLOCK(self);
 
             if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                          /*drain_now=*/0) < 0) {
+                                          /*drain_now=*/0, &busy_seen) < 0) {
                 /* This chunk is committed (EBUSY raise) or already rolled
                  * back (true failure); either way error_stream must not
                  * DECREF it again. */
@@ -2038,7 +2043,7 @@ error_seq:
         TL_PY_UNLOCK(self);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                      /*drain_now=*/0) < 0) {
+                                      /*drain_now=*/0, &busy_seen) < 0) {
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
@@ -2048,6 +2053,14 @@ error_seq:
     free(objs);
     Py_DECREF(it);
     tl_py_drain_owned(self);
+    if (busy_seen) {
+        /* Every record of the stream is committed now, so the message is true. */
+        TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s",
+            "Backpressure during batch insert. "
+            "All records were committed. "
+            "Call flush() or wait for background maintenance to relieve.");
+        return NULL;
+    }
     Py_RETURN_NONE;
 
 error_stream:
