@@ -2371,9 +2371,11 @@ TEST_DECLARE(f110_compact_window1_capped_open_delete) {
     compact_window_rounds(1, 0, 4, 0.0, 5, 5000, TL_TS_MIN, 100);
 }
 
-/* F-025: the delete-debt trigger scan reached window id INT64_MAX and wid++
- * overflowed (UBSan report; an endless loop in release builds). The scan runs
- * in maint_step without an explicit compaction request. */
+/* F-025: the delete-debt trigger scan at the top window id overflowed (UBSan
+ * report; an endless loop in release builds). The total window arithmetic
+ * (stack 03) keeps a bounded tombstone below id INT64_MAX, so this guards that
+ * kernel; the scan's offset loop is extra hardening no input reaches. The scan
+ * runs in maint_step without an explicit compaction request. */
 TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
     compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }
