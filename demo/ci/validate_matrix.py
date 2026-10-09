@@ -23,7 +23,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft", "py-asan",
-        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing"]
+        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "mutation"]
 FT_KEYS = {"314t", "dbgft"}
 
 
@@ -305,8 +305,18 @@ def leg_typing(L: Leg) -> None:
         raise Fail(", ".join(bad))
 
 
+def leg_mutation(L: Leg) -> None:
+    """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents."""
+    out = L.a.root / "mutation"
+    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs], timeout=3600)
+    L.notes.append(L.tail(r"^mutants:"))
+    if rc:
+        raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
+
+
 LEGS = {"c-asan": leg_c_asan, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel, "py-asan": leg_py_asan,
         "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static, "typing": leg_typing,
+        "mutation": leg_mutation,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
