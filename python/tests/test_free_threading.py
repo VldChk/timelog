@@ -69,7 +69,8 @@ def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_pack
 
     v1.4.0 waited attached: the collector waited for that waiter, the waiter
     for the lock holder, the holder (parked on pin_lock) for the collector.
-    This child hung within a second there.
+    One 2 s round of 8 readers hung there only about half the time, so the
+    child runs three rounds of 16.
     """
     compat_runtime.require_free_threaded_build()
 
@@ -78,28 +79,28 @@ def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_pack
         import gc, json, threading, time
         from timelog import Timelog
 
-        log = Timelog()
-        log.extend((i, i) for i in range(100))
-        stop = threading.Event()
-        reads = [0] * 8
+        reads, collections = [0] * 16, 0
+        for _ in range(3):
+            log = Timelog()
+            log.extend((i, i) for i in range(100))
+            stop = threading.Event()
 
-        def reader(k):
-            while not stop.is_set():
-                log.min_ts()
-                reads[k] += 1
+            def reader(k):
+                while not stop.is_set():
+                    log.min_ts()
+                    reads[k] += 1
 
-        threads = [threading.Thread(target=reader, args=(k,)) for k in range(8)]
-        for t in threads:
-            t.start()
-        collections = 0
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            gc.collect()
-            collections += 1
-        stop.set()
-        for t in threads:
-            t.join()
-        log.close()
+            threads = [threading.Thread(target=reader, args=(k,)) for k in range(16)]
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                gc.collect()
+                collections += 1
+            stop.set()
+            for t in threads:
+                t.join()
+            log.close()
         print(json.dumps({"reads": reads, "collections": collections}))
         """
     )
@@ -110,6 +111,49 @@ def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_pack
         pytest.fail("readers + gc.collect() deadlocked (F-001)")
     # Trigger state: every reader ran while the collector stopped the world.
     assert min(out["reads"]) > 0 and out["collections"] >= 10, out
+
+
+def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, compat_package_root):
+    """The other half of F-001: tp_traverse walks the payloads without core_lock.
+
+    A try-lock traverse skips them while another thread holds core_lock (a long
+    flush here), so the collector could free a payload the log still holds.
+    """
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import array, gc, json, threading
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
+        payload = [1, 2, 3]
+        log.append(0, payload)
+        n = 2_000_000
+        log.bulk_append(array.array("q", range(1, n + 1)), [None] * n)
+        started = threading.Event()
+
+        def flusher():
+            started.set()
+            log.flush()                     # holds core_lock for the whole flush
+
+        t = threading.Thread(target=flusher)
+        t.start()
+        started.wait()
+        misses = samples = 0
+        while t.is_alive():
+            samples += 1
+            if not any(r is payload for r in gc.get_referents(log)):
+                misses += 1
+        t.join()
+        log.close()
+        print(json.dumps({"samples": samples, "misses": misses}))
+        """
+    )
+
+    out = _run_child(script, compat_package_root, timeout=60)
+    assert out["samples"] > 0, out          # trigger state: sampled during the flush
+    assert out["misses"] == 0, out
 
 
 def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
