@@ -355,6 +355,53 @@ TEST(multiple_on_drop_concurrent_simulation)
  * Test Runner
  *===========================================================================*/
 
+
+/* F-171 (a): the gate keeps its pin cursor across nodes and restarts from the newest pin only when a stamp rises.
+ * Racing on_drop pushers can leave rising stamps on the claimed list; without the restart a node is checked
+ * against pins older than its stamp and released while a newer reader can still yield it. */
+TEST(f171_cursor_restarts_on_rising_stamps)
+{
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    PyObject* a = PyDict_New();
+    PyObject* b = PyDict_New();
+    ASSERT(a != NULL && b != NULL);
+    Py_INCREF(a);  /* the log's references */
+    Py_INCREF(b);
+    ASSERT_EQ(tl_py_live_note_insert(&ctx, a, 0), TL_OK);  /* inserted before every pin */
+    ASSERT_EQ(tl_py_live_note_insert(&ctx, b, 0), TL_OK);
+
+    tl_py_pin_t* p0 = tl_py_pins_enter(&ctx);
+    tl_py_on_drop_handle(&ctx, 1, tl_py_handle_encode(a));  /* p0 may still yield a */
+    tl_py_pin_t* p1 = tl_py_pins_enter(&ctx);
+    tl_py_on_drop_handle(&ctx, 2, tl_py_handle_encode(b));  /* p0 and p1 may yield b */
+
+    /* The stack is b -> a; reorder it to a -> b, the rising order two racing pushers can leave. */
+    tl_py_drop_node_t* nb = atomic_load(&ctx.retired_head);
+    tl_py_drop_node_t* na = nb->next;
+    ASSERT(na != NULL && na->stamp < nb->stamp);
+    na->next = nb;
+    nb->next = NULL;
+    atomic_store(&ctx.retired_head, na);
+
+    ASSERT_EQ(tl_py_drain_retired(&ctx, 0), 0);  /* both blocked */
+    ASSERT_EQ(Py_REFCNT(a), 2);
+    ASSERT_EQ(Py_REFCNT(b), 2);
+
+    tl_py_pins_exit_and_maybe_drain(&ctx, p0);  /* a has no older reader left; p1 still sees b */
+    ASSERT_EQ(Py_REFCNT(a), 1);
+    ASSERT_EQ(Py_REFCNT(b), 2);
+
+    tl_py_pins_exit_and_maybe_drain(&ctx, p1);
+    ASSERT_EQ(Py_REFCNT(b), 1);
+    ASSERT_EQ(tl_py_retired_queue_len(&ctx), 0);
+
+    tl_py_live_release_all(&ctx);
+    Py_DECREF(a);
+    Py_DECREF(b);
+    tl_py_handle_ctx_destroy(&ctx);
+}
+
 /**
  * Run all py_handle tests. Returns number of failures.
  * Python must already be initialized before calling this.
@@ -378,6 +425,7 @@ int run_py_handle_tests(void)
     run_force_drain_ignores_pins();
     run_batch_limit();
     run_multiple_on_drop_concurrent_simulation();
+    run_f171_cursor_restarts_on_rising_stamps();
 
     return tests_failed;
 }
