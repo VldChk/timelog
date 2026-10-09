@@ -2455,6 +2455,62 @@ TEST_DECLARE(func_flush_build_survives_enomem) {
     tl_close(tl);
 }
 
+/* F-022: a delete that returns TL_ENOMEM must change nothing (timelog.h: "NO
+ * data was inserted"). The first allocation of the covering delete fails, for
+ * every tombstone-set size up to 24: at some size the set has to grow half-way
+ * through the insert. A partial insert deleted rows and left the set
+ * non-canonical, which made every later flush fail with TL_EINVAL. */
+TEST_DECLARE(f022_failed_delete_changes_nothing) {
+    int enomem_seen = 0;
+    for (tl_ts_t n = 1; n <= 24; n++) {
+        func_targeted_fail_ctx_t fail_ctx = {0};
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.allocator.ctx = &fail_ctx;
+        cfg.allocator.malloc_fn = func_targeted_fail_malloc;
+        cfg.allocator.calloc_fn = func_targeted_fail_calloc;
+        cfg.allocator.realloc_fn = func_targeted_fail_realloc;
+        cfg.allocator.free_fn = func_targeted_fail_free;
+
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        for (tl_ts_t ts = 0; ts < 2 * n; ts++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+        }
+        for (tl_ts_t k = 0; k < n; k++) {           /* n fragments [2k, 2k+1) */
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 2 * k, 2 * k + 1));
+        }
+
+        /* Covers all n odd rows: a head piece, n - 1 gaps and a tail piece. */
+        fail_ctx.alloc_count = 0;
+        fail_ctx.fail_after_n = 1;
+        tl_status_t st = tl_delete_range(tl, -1, 2 * n);
+        fail_ctx.fail_after_n = 0;
+        TEST_ASSERT(st == TL_OK || st == TL_ENOMEM);
+        enomem_seen += (st == TL_ENOMEM);
+
+        /* One successful write, so no cached view hides a partial delete. */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000, 1));
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_iter_t* it = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 2 * n, &it));
+        tl_ts_t rows = 0;
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            rows++;
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);
+        TEST_ASSERT_EQ(st == TL_OK ? 0 : n, rows);
+
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        tl_close(tl);
+    }
+    TEST_ASSERT(enomem_seen > 0);   /* the failure hit a delete, not just spare capacity */
+}
+
 #ifdef TL_TEST_HOOKS
 extern volatile int tl_test_force_ebusy_count;
 
@@ -3291,6 +3347,7 @@ void run_functional_tests(void) {
 
     /* Failure handling tests (4 tests) - uses allocator/log hooks */
     RUN_TEST(func_flush_build_survives_enomem);
+    RUN_TEST(f022_failed_delete_changes_nothing);
     RUN_TEST(func_publish_phase_enomem);
     RUN_TEST(func_transient_errors_are_logged);
     RUN_TEST(func_eoverflow_clears_pending_manual_mode);
