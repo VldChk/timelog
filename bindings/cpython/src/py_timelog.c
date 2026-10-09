@@ -570,7 +570,7 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
  * is contended; the caller under-reports for this GC cycle (over-retention
  * for one cycle, which is always sound).
  */
-static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
+__attribute__((unused)) static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 {
     if (!TL_PY_TRYLOCK(self)) {
         return NULL;
@@ -1558,14 +1558,17 @@ PyTimelog_traverse(PyTimelog* self, visitproc visit, void* arg)
      * during a stop-the-world collection is a deadlock (the holder may be a
      * frozen thread). NULL (contended or already closed) => under-report
      * this cycle, which only over-retains. */
-    tl_py_handle_ctx_t* hctx = tl_py_try_acquire_owned_handle_ctx(self);
+    /* PATCH (review experiment): no core_lock in tp_traverse. Every tp_traverse
+     * runs under the GIL or under stop-the-world, and handle_ctx is only ever
+     * detached/freed by ATTACHED code, so a plain atomic load is stable for the
+     * whole traversal AND across the collector's passes (a try-lock is not, once
+     * core_lock can be acquired by a detached thread). */
+    tl_py_handle_ctx_t* hctx =
+        atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
     if (hctx == NULL) {
         return 0;
     }
-
-    int rc = tl_py_handle_ctx_traverse(hctx, visit, arg);
-    tl_py_handle_ctx_decref(hctx);
-    return rc;
+    return tl_py_handle_ctx_traverse(hctx, visit, arg);
 }
 
 static int

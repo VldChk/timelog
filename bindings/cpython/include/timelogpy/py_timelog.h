@@ -256,7 +256,12 @@ int tl_py_lock_checked(PyTimelog* self);
 #define TL_PY_LOCK(self) \
     do { \
         if ((self)->core_lock) { \
-            PyThread_acquire_lock((self)->core_lock, 1); \
+            /* PATCH (review experiment): never block on core_lock while attached. */ \
+            if (!PyThread_acquire_lock((self)->core_lock, 0)) { \
+                Py_BEGIN_ALLOW_THREADS \
+                PyThread_acquire_lock((self)->core_lock, 1); \
+                Py_END_ALLOW_THREADS \
+            } \
         } \
     } while (0)
 
