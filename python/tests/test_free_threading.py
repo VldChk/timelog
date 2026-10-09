@@ -126,29 +126,41 @@ def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, 
         import array, gc, json, threading
         from timelog import Timelog
 
+        gc.disable()                        # a collection would stop the world inside the window
         payload = [1, 2, 3]
-        n = 1_000_000
-        misses = samples = 0
-        for _ in range(20):                 # a full traverse outlasts a flush: about one sample per round
+        in_flush = misses = 0
+        for rounds in range(1, 21):
             log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
             log.append(0, payload)
+            n = 2_000_000
             log.bulk_append(array.array("q", range(1, n + 1)), [None] * n)
-            t = threading.Thread(target=log.flush)   # holds core_lock for the whole flush
+            sampling, flushing = threading.Event(), threading.Event()
+
+            def flusher():
+                sampling.wait()                 # the sampler runs before the flush starts
+                flushing.set()
+                log.flush()                     # holds core_lock for the whole flush
+                flushing.clear()
+
+            t = threading.Thread(target=flusher)
             t.start()
+            sampling.set()
             while t.is_alive():
-                samples += 1
-                if not any(r is payload for r in gc.get_referents(log)):
-                    misses += 1
+                during = flushing.is_set()
+                seen = any(r is payload for r in gc.get_referents(log))
+                if during:                      # only samples that start inside the flush count
+                    in_flush += 1
+                    misses += not seen
             t.join()
             log.close()
-            if samples >= 5:
+            if in_flush >= 3:
                 break
-        print(json.dumps({"samples": samples, "misses": misses}))
+        print(json.dumps({"rounds": rounds, "in_flush_samples": in_flush, "misses": misses}))
         """
     )
 
-    out = _run_child(script, compat_package_root, timeout=60)
-    assert out["samples"] >= 5, out         # trigger state: sampled during flushes
+    out = _run_child(script, compat_package_root, timeout=120)
+    assert out["in_flush_samples"] >= 3, out    # trigger state: sampled while the flush held core_lock
     assert out["misses"] == 0, out
 
 
@@ -172,9 +184,9 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
         import array, json, sys, threading
         from timelog import Timelog
 
-        N, TAIL = 200_000, 1000
+        N, TAIL = 1_000_000, 1000         # 200k let a revert through in 4 of 12 runs on oversubscribed CPUs
         rounds = []
-        for _ in range(5):
+        for _ in range(3):
             log = Timelog(maintenance="disabled", busy_policy="silent")
             objs = [object() for _ in range(N)]
             keep = list(objs)
@@ -205,7 +217,7 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
     )
 
     rounds = _run_child(script, compat_package_root, timeout=120)
-    assert all(r["left"] == 200_000 - 1000 for r in rounds), rounds
+    assert all(r["left"] == 1_000_000 - 1000 for r in rounds), rounds
     # Trigger state: the second writer saw a batch while bulk_append was still running.
     assert any(r["in_flight"] for r in rounds), rounds
     assert [r["short"] for r in rounds] == [0] * len(rounds), rounds
