@@ -298,6 +298,39 @@ class TestSealDropRelease:
         assert list(reader) == [(0, old)]   # the reader's own row stays valid
         log.close()
 
+    def test_f094_limited_drain_cost_does_not_grow_with_the_backlog(self):
+        # With drain_batch_limit, each write drains a few retired payloads. 1.4.0
+        # walked the whole retired list on every write: 80-100x slower per append
+        # with 500k retired than with 5k. A ratio, not a time, so machine speed cancels.
+        import statistics
+
+        limit, k = 10, 50
+
+        def median_append_ns(n):
+            log = Timelog(maintenance="disabled", busy_policy="silent", drain_batch_limit=limit)
+            log.extend((i, object()) for i in range(n))
+            log.flush()
+            log.cutoff(n)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            log.append(n, None)             # the first drain after a drop may cost O(n) once
+            q0 = log.retired_queue_len
+            ns = []
+            for i in range(k):
+                t0 = time.perf_counter_ns()
+                log.append(n + 1 + i, None)
+                ns.append(time.perf_counter_ns() - t0)
+            q1 = log.retired_queue_len
+            log.close()
+            assert q0 > n - 1000, f"backlog not built: {q0} of {n}"
+            assert q0 - q1 == k * limit, f"each append must drain {limit}: {q0} -> {q1}"
+            return statistics.median(ns)
+
+        small, large = median_append_ns(5_000), median_append_ns(500_000)
+        assert large < 10 * small, f"append {large / 1000:.1f} us at 500k retired vs {small / 1000:.1f} us at 5k"
+
 
 class TestExitSilenceWithRetiredQueue:
     def test_exit_after_retention_tick_is_silent(self):
