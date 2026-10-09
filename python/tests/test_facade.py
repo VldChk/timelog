@@ -961,6 +961,27 @@ class TestFinalization:
         assert ref() is None
         assert not gc.garbage
 
+    def test_f006_cycle_through_live_iterator_frees_the_log(self):
+        """The weakref test above passes even when the log leaks: count objects."""
+        from timelog import Timelog
+
+        class Log(Timelog):
+            pass
+
+        class Box:
+            pass
+
+        log = Log(maintenance="disabled")
+        box = Box()
+        log.append(1, box)
+        box.iterator = log.all()            # payload -> pinned reader -> log
+
+        del log, box
+        gc.collect()
+        gc.collect()
+
+        assert not [o for o in gc.get_objects() if type(o) is Log]
+
     def test_gc_cycle_with_live_pagespan_releases_safely(self):
         """A cycle through PageSpan/objects() must preserve snapshot lifetime."""
         from timelog import Timelog
