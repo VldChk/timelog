@@ -360,6 +360,39 @@ class TestSealDropRelease:
         small, large = median_append_ns(5_000), median_append_ns(500_000)
         assert large < 10 * small, f"append {large / 1000:.1f} us at 500k retired vs {small / 1000:.1f} us at 5k"
 
+    def test_f171_gate_cost_does_not_grow_with_open_readers(self):
+        # The drain searched each retired payload's pin from the youngest open
+        # reader backwards: O(payloads x readers) under pin_lock, 1.6 s for 100k
+        # payloads and 1,000 readers. A ratio against no reader, so speed cancels.
+        import gc
+
+        def first_drain_ns(readers, n=100_000):
+            log = Timelog(delete_debt_threshold=0.01, memtable_max_bytes=64 << 20)
+            log.extend([(10**9 + i, i) for i in range(10)])
+            log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+            log.flush()
+            log.delete_range(0, n)
+            log.flush()                     # the worker compacts and retires n payloads
+            deadline = time.monotonic() + 30
+            while log.retired_queue_len < n and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert log.retired_queue_len >= n, log.retired_queue_len  # trigger state
+            its = [log.range(10**9, 10**9 + 10) for _ in range(readers)]  # younger than every node
+            t0 = time.perf_counter_ns()
+            log.append(3 * 10**9, None)     # the first drain
+            dt = time.perf_counter_ns() - t0
+            for it in its:
+                it.close()
+            log.close()
+            return dt
+
+        gc.disable()
+        try:
+            none, many = first_drain_ns(0), first_drain_ns(1000)
+        finally:
+            gc.enable()
+        assert many < 4 * none, f"drain {many / 1e6:.0f} ms with 1,000 open readers vs {none / 1e6:.0f} ms with none"
+
     def test_f152_gate_never_releases_what_an_open_reader_can_yield(self):
         # The gate's safety direction: three readers see every row; after the
         # rows are deleted and flushed, no payload may be finalized while any

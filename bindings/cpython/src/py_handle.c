@@ -750,12 +750,21 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
                 }
             }
         }
+        /* Youngest live pin entered before each node was stamped. The pin
+         * list cannot change under pin_lock, and fresh nodes come off a LIFO
+         * stack with mostly non-increasing stamps, so the search continues
+         * from the previous node's pin and restarts from the tail only when a
+         * stamp goes up: O(nodes + pins) per chunk, not O(nodes x pins). */
+        tl_py_pin_t* p = force ? NULL : ctx->pin_tail;
+        uint64_t last_stamp = UINT64_MAX;
         for (int i = 0; i < TL_PY_GATE_CHUNK && fresh != NULL; i++) {
             tl_py_drop_node_t* n = fresh;
             fresh = n->next;
             n->next = NULL;
-            /* Youngest live pin entered before the node was stamped. */
-            tl_py_pin_t* p = force ? NULL : ctx->pin_tail;
+            if (!force && n->stamp > last_stamp) {
+                p = ctx->pin_tail;
+            }
+            last_stamp = n->stamp;
             while (p != NULL && p->stamp > n->stamp) {
                 p = p->prev;
             }
