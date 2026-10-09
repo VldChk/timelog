@@ -105,14 +105,6 @@ struct tl_timelog {
     tl_seqlock_t    view_seq;
 
     /*-----------------------------------------------------------------------
-     * Lifecycle Flag
-     *
-     * Mutated only on the open/close boundary, when no other thread can
-     * be touching the instance.
-     *-----------------------------------------------------------------------*/
-    bool            is_open;
-
-    /*-----------------------------------------------------------------------
      * Maintenance State
      *
      * Every field in this block is protected by maint_mu and stored as a

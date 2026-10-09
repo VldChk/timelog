@@ -114,7 +114,7 @@ typedef struct tl_record {
  * - TL_EOF:       End of iteration, or no work to do (not an error)
  * - TL_EINVAL:    Invalid argument (NULL pointer, invalid range t1>=t2,
  *                 invalid config value, out-of-bounds index)
- * - TL_ESTATE:    Invalid state (e.g., instance not open, wrong maint mode)
+ * - TL_ESTATE:    Invalid state (e.g., wrong maint mode)
  * - TL_EBUSY:     Resource temporarily busy. Context-dependent:
  *                 - Write APIs (tl_append*, tl_delete*): Write WAS accepted,
  *                   but a seal/maintenance issue occurred:
@@ -332,6 +332,9 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  * Destroy a timelog instance and release all resources.
  *
  * @param tl Instance to close (NULL is safe)
+ *
+ * The call frees the instance: any later use of tl, by any API call
+ * including tl_close() itself, is undefined behaviour.
  *
  * DATA LOSS WARNING:
  * Timelog is an in-memory engine. tl_close() discards all records, flushed or
@@ -610,7 +613,7 @@ TL_API tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  * @param tl Timelog instance
  * @return TL_OK       Worker started successfully (or already running)
  *         TL_EINVAL   tl is NULL
- *         TL_ESTATE   Not open, or mode is not TL_MAINT_BACKGROUND
+ *         TL_ESTATE   Mode is not TL_MAINT_BACKGROUND
  *         TL_EBUSY    Stop in progress (STOPPING state) - retry later
  *         TL_EINTERNAL Thread creation failed
  *
@@ -649,7 +652,7 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  * @return TL_OK       Work was performed
  *         TL_EOF      No work to do
  *         TL_EINVAL   tl is NULL
- *         TL_ESTATE   Not open, or mode is not TL_MAINT_DISABLED
+ *         TL_ESTATE   Mode is not TL_MAINT_DISABLED
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Publish retries exhausted (retry later)
  *

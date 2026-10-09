@@ -24,11 +24,12 @@
 
 #include <string.h>
 
-/* Common precondition check for public API functions. */
+/* Common precondition check for public API functions. There is no "closed"
+ * check: tl_close() frees the instance, so any later call is a use after
+ * free that no flag inside the freed struct could report (F-038). */
 #define TL_CHECK_OPEN(tl) \
     do { \
         if ((tl) == NULL) return TL_EINVAL; \
-        if (!(tl)->is_open) return TL_ESTATE; \
     } while (0)
 
 /*===========================================================================
@@ -318,7 +319,6 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u64(&tl->compaction_select_l1_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_no_work, 0);
 
-    tl->is_open = true;
     tl->maint_state = TL_WORKER_STOPPED;
     tl->maint_shutdown = false;
     tl->flush_pending = false;
@@ -365,10 +365,6 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
-    if (!tl->is_open) {
-        return;
-    }
-
     tl_log_ctx_t* log = &tl->log;
     TL_LOG_INFO("timelog closing");
 
@@ -383,8 +379,6 @@ void tl_close(tl_timelog_t* tl) {
                      tl_strerror(stop_st));
         abort();
     }
-
-    tl->is_open = false;
 
 #ifdef TL_DEBUG
     uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
@@ -1175,9 +1169,6 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     return tl_snapshot_acquire_internal((tl_timelog_t*)tl,
                                         (tl_alloc_ctx_t*)&tl->alloc,
@@ -1432,9 +1423,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     tl_snapshot_t* snap = NULL;
     tl_status_t st = tl_snapshot_acquire(tl, &snap);
@@ -1450,9 +1438,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
 tl_status_t tl_count(const tl_timelog_t* tl, uint64_t* out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
-    }
-    if (!tl->is_open) {
-        return TL_ESTATE;
     }
 
     tl_snapshot_t* snap = NULL;
