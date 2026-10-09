@@ -13,6 +13,10 @@ Focus: correctness fixes from the October 2026 review.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
   raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
   dropped the rest of the input.
+- After `stop_maintenance()`, a write that finds the sealed queue full reports
+  busy at once instead of waiting `sealed_wait_ms` for a worker that does not
+  run; `backpressure_waits` no longer counts those waits. The write is stored,
+  as before.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply

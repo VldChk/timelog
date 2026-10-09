@@ -15,6 +15,9 @@
 
 - Background mode: worker auto-starts at open.
 - Disabled mode: use `flush()` and `maint_step()` manually.
+- After `stop_maintenance()` nothing flushes in the background: a write that
+  finds the sealed queue full reports busy at once (the write is stored) instead
+  of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
 
 ## Snapshot and Iterator Hygiene
 

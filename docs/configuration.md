@@ -19,7 +19,9 @@ Sources of truth:
 - `memtable_max_bytes`
 - `ooo_budget_bytes`
 - `sealed_max_runs`
-- `sealed_wait_ms`
+- `sealed_wait_ms` — how long a write waits for the worker to free a sealed
+  slot; it waits only while the worker runs (manual mode or after
+  `stop_maintenance()`: busy at once)
 - `max_delta_segments` — the tiering↔leveling dial (see the dedicated section below)
 - `window_size`, `window_origin`
 - `delete_debt_threshold`

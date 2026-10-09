@@ -323,6 +323,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl->maint_shutdown = false;
     tl->flush_pending = false;
     tl->compact_pending = false;
+    tl_atomic_init_u32(&tl->maint_running, 0);
     tl_adaptive_state_init(&tl->adaptive);
 
     /* Once any L1 segment exists the window grid must be frozen: L1 segments
@@ -549,7 +550,10 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
         return TL_EBUSY;
     }
 
-    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {
+    /* No worker runs (manual mode, or stopped): nothing can free a slot, so
+     * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
+     * that lands during a wait is still waited out, bounded by the timeout. */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {
         return TL_EBUSY;
     }
 
@@ -1784,6 +1788,7 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
     }
 
     tl->maint_state = TL_WORKER_RUNNING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 1);
 
     /* If any writer queued work before the worker was started, deliver the
      * wake-up now so we don't sleep on a non-empty work set. */
@@ -1826,6 +1831,7 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     }
 
     tl->maint_state = TL_WORKER_STOPPING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 0);
     tl->maint_shutdown = true;
     tl_cond_signal(&tl->maint_cond);
     TL_UNLOCK_MAINT(tl);

@@ -260,7 +260,9 @@ typedef struct tl_config {
     size_t          sealed_max_runs;        /* 0 => default (4) */
     uint32_t        sealed_wait_ms;         /* default: 100ms. Backpressure wait timeout.
                                              * NOTE: 0 = no waiting (immediate TL_EBUSY).
-                                             * Unlike other fields, 0 is NOT "use default". */
+                                             * Unlike other fields, 0 is NOT "use default".
+                                             * Writers wait only while the background
+                                             * worker runs; else TL_EBUSY at once. */
 
     /* Maintenance timing */
     uint32_t        maintenance_wakeup_ms;  /* 0 => default (100ms). Periodic wake interval. */
@@ -374,6 +376,8 @@ TL_API void tl_close(tl_timelog_t* tl);
  * - CRITICAL: TL_EBUSY means ALL data WAS accepted. DO NOT RETRY.
  *   Retrying would create duplicate records. In manual mode, call tl_flush()
  *   to relieve pressure. In background mode, wait for maintenance to catch up.
+ *   A writer waits up to sealed_wait_ms for a free slot only while the worker
+ *   runs; manual mode, or after tl_maint_stop(), returns TL_EBUSY at once.
  *
  * TL_ENOMEM / TL_EOVERFLOW (true failures):
  * - These mean NO data was inserted - operation has all-or-nothing semantics.

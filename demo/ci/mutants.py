@@ -175,12 +175,14 @@ mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
     why="tl_validate is a no-op")
-mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
-    why="background backpressure never waits for the worker")
+mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+    why="background backpressure never waits for the worker (re-anchored after F-031)")
 mut("bp-wait-keeps-writer_mu", "core", "survives:F-136",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
     why="backpressure wait holds writer_mu (COORD-21)")
+mut("F-031", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n", "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {   /* MUTANT */\n        return TL_EBUSY;\n"),
+    why="a write waits sealed_wait_ms for a stopped worker")
 mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),

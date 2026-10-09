@@ -602,6 +602,48 @@ TEST_DECLARE(api_on_drop_handle_not_called_at_close) {
 }
 
 /*===========================================================================
+ * Maintenance Lifecycle
+ *===========================================================================*/
+
+/* F-031: after tl_maint_stop() nothing can free a sealed-queue slot, so a
+ * write that finds the queue full must return TL_EBUSY at once instead of
+ * waiting sealed_wait_ms (2 s here) for a worker that does not run. */
+TEST_DECLARE(f031_backpressure_no_wait_after_maint_stop) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 2000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_stop(tl));
+
+    int busy = 0;
+    for (tl_ts_t ts = 0; ts < 100000 && busy < 2; ts++) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        if (st == TL_EBUSY) {
+            busy++;  /* accepted; the full queue refused the seal */
+        } else {
+            TEST_ASSERT_STATUS(TL_OK, st);
+        }
+    }
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    tl_snapshot_release(snap);
+
+    /* Trigger state: the one queue slot holds a run that nobody flushes. */
+    TEST_ASSERT_MSG(busy == 2 && stats.memtable_sealed_runs == 1,
+                    "trigger not reached: the sealed queue never filled");
+    TEST_ASSERT_EQ_U64(0, stats.backpressure_waits);
+
+    tl_close(tl);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -651,5 +693,6 @@ void run_api_semantics_tests(void) {
     /* on_drop_handle contract verification (1 test) */
     RUN_TEST(api_on_drop_handle_not_called_at_close);
 
-    /* Total: 27 tests */
+    /* Maintenance lifecycle */
+    RUN_TEST(f031_backpressure_no_wait_after_maint_stop);
 }
