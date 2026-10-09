@@ -42,6 +42,11 @@ Focus: correctness fixes from the October 2026 review.
   `TimelogError`; open a new log in the child (see `docs/operations.md`).
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
+- `timelog._timelog.__version__` reports the package version. The version
+  lives only in `pyproject.toml`; CMake reads it from there.
+- Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
+  a compiler warning in the binding, as they already did in the core (GCC and
+  Clang; MSVC unchanged). pip and wheel builds are unaffected.
 
 ## 1.4.0
 

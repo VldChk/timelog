@@ -1,6 +1,8 @@
 from types import TracebackType
 from typing import Any, Iterator
 
+__version__: str
+
 
 class TimelogError(Exception): ...
 

@@ -131,6 +131,16 @@ class TestVersion:
         assert timelog._resolve_version() == "0.9.9"
         assert calls == ["timelog-lib", "timelog"]
 
+    def test_f130_extension_version_single_source(self):
+        """The extension carries the version CMake read from pyproject.toml."""
+        from timelog import _timelog
+
+        # The tests live in <project>/python/tests in every layout that runs them
+        # (source tree, CI, cibuildwheel's {project}), installed wheel or not.
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        assert _timelog.__version__ == expected
+
 
 # =============================================================================
 # Category 3: Coercion

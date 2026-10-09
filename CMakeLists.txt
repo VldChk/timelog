@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 3.15)
-project(timelog VERSION 1.4.0 LANGUAGES C)
+
+# The version lives only in pyproject.toml ([project] version, the one the
+# release tag check reads). TIMELOG_VERSION_STRING keeps it whole (1.5.0rc1);
+# project() takes its leading X.Y.Z. The extension reports it as
+# _timelog.__version__ (F-130).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml" _timelog_version_line
+     REGEX "^version = \"" LIMIT_COUNT 1)
+if(NOT _timelog_version_line MATCHES "^version = \"(([0-9]+\\.[0-9]+\\.[0-9]+)[^\"]*)\"")
+    message(FATAL_ERROR "pyproject.toml has no 'version = \"X.Y.Z...\"' line")
+endif()
+set(TIMELOG_VERSION_STRING "${CMAKE_MATCH_1}")
+project(timelog VERSION ${CMAKE_MATCH_2} LANGUAGES C)
+# A version bump re-runs the configure step of an existing build tree.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS pyproject.toml)
 
 # =============================================================================
 # Build Configuration
@@ -18,7 +31,7 @@ option(TIMELOG_BUILD_PY_TESTS "Build C-level tests for Python bindings" ON)
 option(TIMELOG_STAGE_PYTHON_MODULE
     "Copy built _timelog extension into python/timelog for in-repo imports" ON)
 option(TIMELOG_STRICT_WARNINGS
-    "Treat compiler warnings as errors for core targets" ON)
+    "Treat compiler warnings as errors (core; binding too except on MSVC)" ON)
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
 option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)

@@ -169,7 +169,7 @@ mut("F-092", "py-ft", "killed",
     (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released")
 mut("F-152", "py", "killed",
-    (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */"),
+    (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch;"),
     (PYH, "            while (p != NULL && p->stamp > n->stamp) {\n                p = p->prev;\n            }", "            /* MUTANT: any live pin blocks every release */"),
     why="stack 09: a payload is released only when no pin is live")
 mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handle_ctx = NULL;      /* not ours to release below */\n    } else {\n        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);\n    }", "    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);   /* MUTANT */"),
@@ -190,6 +190,12 @@ mut("F-145-tracked", "ci", "killed", (LA, '"ls-files", "-z"]', '"ls-files", "-z"
 mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static struct PyModuleDef timelog_module = {",
                                    "static PyObject* g_cache = NULL;\nstatic struct PyModuleDef timelog_module = {"),
     why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
+
+# ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
+mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
+    why="binding warnings are non-fatal again (directory-wide -Wno-error)")
+mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule_AddStringConstant(module, \"__version__\", TIMELOG_VERSION) < 0) {\n        return -1;\n    }\n", ""),
+    why="the extension carries no __version__")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
