@@ -2,8 +2,10 @@
 """Production-source regression checks for per-interpreter isolation.
 
 Scans the CPython binding sources for patterns that would break heap-type
-isolation across subinterpreters (static type objects, cached module
-globals, GIL-only claims in docs, etc.).
+isolation across subinterpreters or free-threaded safety (static type and
+Python objects, single-phase init, PyGILState calls, unsynchronized globals,
+GIL-only claims in docs, etc.). Only files that git tracks are scanned, so a
+local run checks exactly what CI checks.
 """
 
 from __future__ import annotations
@@ -11,19 +13,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCAN_ROOTS = (
-    ROOT / "bindings" / "cpython" / "src",
-    ROOT / "bindings" / "cpython" / "include",
-)
-
-EXTRA_TEXT_SCAN_FILES = (
-    ROOT / "python" / "timelog" / "__init__.py",
-    ROOT / "bindings" / "cpython" / "include" / "timelogpy" / "py_timelog.h",
-)
+SOURCE_DIRS = ("bindings/cpython/src/", "bindings/cpython/include/")
+EXTRA_TEXT_FILES = ("python/timelog/__init__.py",)
 
 
 @dataclass(frozen=True)
@@ -85,6 +81,38 @@ RULES = (
         "false no-subinterpreter wording",
         re.compile(r"\bdeclares no subinterpreters\b", re.IGNORECASE),
     ),
+    # Generic rules (F-145): each flags a whole class of regression, not a historical name.
+    Rule(
+        "process-global Python object",
+        re.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
+    ),
+    Rule(
+        "process-global non-atomic C scalar",
+        re.compile(
+            r"^\s*static\s+(?:volatile\s+)?(?:(?:unsigned|signed|short|long|char|int|bool|_Bool|float"
+            r"|double|size_t|Py_ssize_t|u?int(?:8|16|32|64)_t)\s+)+\w+\s*(?:=|;|\[|,)"
+        ),
+    ),
+    Rule(
+        "static type object",
+        re.compile(r"^\s*(?:static\s+|extern\s+)?PyTypeObject\s+\w+\s*(?:=|;|\[)"),
+    ),
+    Rule(
+        "PyGILState call",
+        re.compile(r"\bPyGILState_(?:Ensure|Release|GetThisThreadState)\b"),
+    ),
+    Rule(
+        "single-interpreter module lookup",
+        re.compile(r"\bPyState_(?:FindModule|AddModule|RemoveModule)\b"),
+    ),
+    Rule(
+        "single-phase module init",
+        re.compile(r"\bPyModule_Create2?\b"),
+    ),
+    Rule(
+        "module declares it needs the GIL",
+        re.compile(r"\bPy_MOD_GIL_USED\b"),
+    ),
 )
 
 TEXT_RULES = (
@@ -108,59 +136,63 @@ TEXT_RULES = (
 )
 
 
-def iter_source_files() -> list[Path]:
-    files: list[Path] = []
-    for root in SCAN_ROOTS:
-        files.extend(
-            path
-            for path in root.rglob("*")
-            if path.suffix in {".c", ".h"} and path.is_file()
-        )
-    return sorted(files)
+def tracked_files() -> list[str]:
+    """Paths relative to ROOT of the files git tracks (untracked notes and ignored dirs never count)."""
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z"],
+        capture_output=True, encoding="utf-8", check=True,
+    ).stdout
+    return [rel for rel in out.split("\0") if rel and (ROOT / rel).is_file()]
 
 
-def iter_text_files() -> list[Path]:
-    files = {
-        path for path in EXTRA_TEXT_SCAN_FILES
-        if path.is_file()
-    }
-    files.update(
-        path for path in ROOT.glob("*.md")
-        if path.is_file()
-    )
-    files.update(iter_source_files())
-    docs_root = ROOT / "docs"
-    if docs_root.is_dir():
-        # Scan user-facing docs only. Internal planning/acceptance artifacts
-        # under docs/superpowers/ legitimately quote historical "GIL-required"
-        # criterion names and migration-blocker descriptions, so they would
-        # produce false positives against the stale-claim text rules.
-        plans_root = docs_root / "superpowers"
-        files.update(
-            path for path in docs_root.rglob("*.md")
-            if path.is_file() and plans_root not in path.parents
-        )
-    ideas_root = ROOT / "ideas-lab"
-    if ideas_root.is_dir():
-        files.update(
-            path for path in ideas_root.rglob("*.md")
-            if path.is_file()
-        )
-    return sorted(files)
+def is_source(rel: str) -> bool:
+    return rel.startswith(SOURCE_DIRS) and rel.endswith((".c", ".h"))
+
+
+def iter_source_files() -> list[str]:
+    return [rel for rel in tracked_files() if is_source(rel)]
+
+
+def iter_text_files() -> list[str]:
+    # Root Markdown and user-facing docs only. Internal planning/acceptance
+    # artifacts under docs/superpowers/ legitimately quote historical
+    # "GIL-required" criterion names and migration-blocker descriptions, so
+    # they would produce false positives against the stale-claim text rules.
+    return [
+        rel for rel in tracked_files()
+        if is_source(rel)
+        or rel in EXTRA_TEXT_FILES
+        or (rel.endswith(".md") and ("/" not in rel or rel.startswith("docs/"))
+            and not rel.startswith("docs/superpowers/"))
+    ]
 
 
 def strip_c_comments(text: str) -> str:
-    """Remove C comments so rationale comments can mention forbidden tokens."""
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"//.*", "", text)
-    return text
+    """Blank out C comments so rationale comments can mention forbidden tokens.
+
+    Each comment character becomes a space and newlines stay, so reported line
+    numbers are the real ones.
+    """
+    # ponytail: string literals are not lexed; a "/*" inside one would blank code up to the next "*/".
+    return re.sub(r"/\*.*?\*/|//[^\n]*", lambda m: re.sub(r"[^\n]", " ", m.group()), text, flags=re.DOTALL)
 
 
-def check_heap_traverse_invariants(path: Path, text: str) -> list[str]:
+def scan_c_text(rel: str, text: str) -> list[str]:
+    """Violations of RULES and of the heap-type traverse check in one C file."""
+    text = strip_c_comments(text)
+    violations = [
+        f"{rel}:{lineno}: {rule.name}: {line.strip()}"
+        for lineno, line in enumerate(text.splitlines(), 1)
+        for rule in RULES
+        if rule.pattern.search(line)
+    ]
+    return violations + check_heap_traverse_invariants(rel, text)
+
+
+def check_heap_traverse_invariants(rel: str, text: str) -> list[str]:
     if "PyType_FromModuleAndSpec" not in text:
         return []
 
-    rel = path.relative_to(ROOT)
     violations: list[str] = []
     pattern = re.compile(
         r"static\s+int\s+([A-Za-z0-9_]*traverse)\s*\([^)]*\)\s*\{",
@@ -191,21 +223,18 @@ def check_heap_traverse_invariants(path: Path, text: str) -> list[str]:
 
 
 def main() -> int:
+    sources = iter_source_files()
+    if not sources:  # a moved tree must not pass by scanning nothing
+        print(f"Layer A static regression check failed: no tracked binding sources under {ROOT}",
+              file=sys.stderr)
+        return 1
+
     violations: list[str] = []
+    for rel in sources:
+        violations.extend(scan_c_text(rel, (ROOT / rel).read_text(encoding="utf-8")))
 
-    for path in iter_source_files():
-        rel = path.relative_to(ROOT)
-        raw = path.read_text(encoding="utf-8")
-        text = strip_c_comments(raw)
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for rule in RULES:
-                if rule.pattern.search(line):
-                    violations.append(f"{rel}:{lineno}: {rule.name}: {line.strip()}")
-        violations.extend(check_heap_traverse_invariants(path, text))
-
-    for path in iter_text_files():
-        rel = path.relative_to(ROOT)
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for rel in iter_text_files():
+        for lineno, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
             for rule in TEXT_RULES:
                 if rule.pattern.search(line):
                     violations.append(f"{rel}:{lineno}: {rule.name}: {line.strip()}")
