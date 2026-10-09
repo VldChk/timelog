@@ -3,6 +3,7 @@
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 import gc
+import sys
 import tomllib
 import weakref
 import pytest
@@ -1002,6 +1003,41 @@ class TestFinalization:
         assert gc.is_tracked(saved[0])
         saved.clear()
         gc.collect()
+
+    def test_f006_reopen_refuses_while_old_readers_live(self):
+        """A log its finalizer closed with a reader open refuses reopen() until the reader is gone."""
+        from timelog import Timelog, TimelogError
+
+        keep = []
+
+        class Box:
+            def __del__(self):
+                keep.append(self)            # resurrects the box, its reader and the log
+
+        log = Timelog(maintenance="disabled")
+        box = Box()
+        log.append(1, box)
+        p = object()
+        log.append(2, p)
+        box.it, box.log = iter(log[0:10]), log
+        del log, box
+        gc.collect()
+        assert keep, "the finalizer did not run"
+        log, it = keep[0].log, keep[0].it
+        keep.clear()
+
+        with pytest.raises(TimelogError, match="Cannot reopen: 1 reader"):
+            log.reopen()
+        assert [ts for ts, _ in it] == [1, 2]  # the old reader still works
+        del it
+        gc.collect()
+        held = sys.getrefcount(p)            # the closed log still holds p...
+        log.close()                          # ...until close() releases what it kept
+        assert sys.getrefcount(p) == held - 1
+        log.reopen()
+        log.append(2, "x")
+        assert list(log) == [(2, "x")]
+        log.close()
 
     def test_gc_cycle_with_live_pagespan_releases_safely(self):
         """A cycle through PageSpan/objects() must preserve snapshot lifetime."""

@@ -420,8 +420,11 @@ on_drop_handle: malloc node → push to retired stack (CAS, RELEASE)
 drain_retired:   exchange head (ACQ_REL) → Py_DECREF each → free node
 ```
 
-**Pin Counter**: `pins_enter()` before acquiring snapshot, `pins_exit_and_maybe_drain()`
-after releasing. Drain only runs when `pins == 0`.
+**Pins and the interval gate (F-152)**: `pins_enter()` stamps a pin from `pin_epoch` in the
+same `core_lock` hold as `tl_snapshot_acquire`; `pins_exit_and_maybe_drain()` after releasing.
+A retired node carries its payload's insert epoch (`ins`, sampled before `core_lock`) and its
+removal stamp; it is released unless an open pin P has `ins < P.stamp <= stamp`. The pin list
+lives under `pin_lock`; the atomic `pins` count only gates `close()` and `reopen()`.
 
 ### Reference Counting
 

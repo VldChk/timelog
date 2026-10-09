@@ -717,7 +717,8 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
     /* 2. Insert epochs (live_lock only, never under pin_lock). The epoch is
      *    per payload object, not per record: a payload stored many times
      *    (None, a shared constant) carries the epoch of its first live
-     *    insert, so its release waits as it did before the interval gate. */
+     *    insert, so any reader opened since then keeps every removed record
+     *    of that object (F-170). */
     for (tl_py_drop_node_t* n = fresh; n != NULL; n = n->next) {
         n->ins = tl_py_live_first_epoch(ctx, n->obj);
     }
@@ -749,12 +750,21 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
                 }
             }
         }
+        /* Youngest live pin entered before each node was stamped. The pin
+         * list cannot change under pin_lock, and fresh nodes come off a LIFO
+         * stack with mostly non-increasing stamps, so the search continues
+         * from the previous node's pin and restarts from the tail only when a
+         * stamp goes up: O(nodes + pins) per chunk, not O(nodes x pins). */
+        tl_py_pin_t* p = force ? NULL : ctx->pin_tail;
+        uint64_t last_stamp = UINT64_MAX;
         for (int i = 0; i < TL_PY_GATE_CHUNK && fresh != NULL; i++) {
             tl_py_drop_node_t* n = fresh;
             fresh = n->next;
             n->next = NULL;
-            /* Youngest live pin entered before the node was stamped. */
-            tl_py_pin_t* p = force ? NULL : ctx->pin_tail;
+            if (!force && n->stamp > last_stamp) {
+                p = ctx->pin_tail;
+            }
+            last_stamp = n->stamp;
             while (p != NULL && p->stamp > n->stamp) {
                 p = p->prev;
             }

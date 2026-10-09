@@ -43,14 +43,18 @@
   entrypoints; `log.retired_queue_len` exposes the pending count. Monitor
   reclaim with `stats()["storage"]` (`tombstone_count`, `records_estimate`
   vs `pages_total`).
-- An open reader (iterator, `PageSpan`, view) delays the release only of
-  the deleted records it could still see: those inserted before the reader
-  was opened and removed after it. Readers opened later delay nothing older.
+- An open reader (iterator, `PageSpan`, view) delays the release of
+  payloads whose records were inserted before it opened and physically
+  removed (by a flush or a compaction) after it opened, even when the
+  delete itself came first. Readers opened after the removal delay nothing.
+  Close readers you no longer need before large retention deletes.
 - Limit: release is tracked per payload object, not per record. A payload
-  object stored many times (`None`, a shared sentinel or constant) carries
-  the time of its first insert, so its reference is released only once no
-  reader opened since that first insert is still alive. Store distinct
-  objects if prompt release matters for them.
+  object stored many times (`None`, a shared sentinel, small ints, interned
+  strings) carries the time of its first insert, so its references are
+  released only once no reader opened since that first insert is alive.
+  While such a reader stays open, every removed record of that object keeps
+  a pending entry of about 50 bytes (`retired_queue_len`), without bound.
+  Store distinct objects, or close long-lived readers, if this matters.
 
 ## Process Exit Behavior
 

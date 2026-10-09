@@ -564,12 +564,11 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 
 #ifndef Py_GIL_DISABLED
 /*
- * Non-blocking variant for tp_traverse, which must never park: during a
- * free-threaded stop-the-world collection core_lock can be held by a FROZEN
- * thread that will only run again after the GC finishes — and the GC cannot
- * finish while traverse is parked on the lock. Returns NULL when the lock
- * is contended; the caller under-reports for this GC cycle (over-retention
- * for one cycle, which is always sound).
+ * Non-blocking variant for tp_traverse on GIL builds: a collection holds the
+ * GIL and must not wait behind a long detached engine call that holds
+ * core_lock. Returns NULL when the lock is contended; the caller
+ * under-reports for this GC cycle (over-retention for one cycle, which is
+ * always sound). Free-threaded builds traverse lock-free (F-001).
  */
 static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -729,7 +728,7 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
  *   - own a reference on engine_ctx (so the core tl_timelog_t cannot be
  *     freed by a concurrent close's final engine_ctx_decref while our
  *     snapshot still points into it — tl_close asserts snapshot_count==0);
- *   - enter the pin (blocks retired-object drain while the snapshot lives);
+ *   - enter the pin (the interval gate keeps what this snapshot can yield);
  *   - acquire the snapshot itself.
  *
  * On success returns 0 and the caller owns (snap, hctx, ectx); it MUST
@@ -3496,7 +3495,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "are committed even if a later chunk fails.\n"
      "mostly_ordered is accepted for compatibility and currently ignored;\n"
      "sortedness is always verified, so the flag has no effect.\n\n"
-     "Note: TimelogBusyError means the records WERE committed; do not retry."},
+     "Note: TimelogBusyError means the records WERE committed; do not retry.\n"
+     "Under busy_policy='raise' it comes once, after the whole input is stored."},
 
     {"bulk_append", (PyCFunction)(void(*)(void))PyTimelog_bulk_append,
      METH_VARARGS | METH_KEYWORDS,

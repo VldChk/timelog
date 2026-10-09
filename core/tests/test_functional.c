@@ -1001,6 +1001,9 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
     TEST_ASSERT_EQ_U64(rows, stats.records_estimate);
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 1000, 1100, 0, &count));
     TEST_ASSERT_EQ_U64(0, count);
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 1050, &it));      /* point lookups too */
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
 
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -2368,9 +2371,11 @@ TEST_DECLARE(f110_compact_window1_capped_open_delete) {
     compact_window_rounds(1, 0, 4, 0.0, 5, 5000, TL_TS_MIN, 100);
 }
 
-/* F-025: the delete-debt trigger scan reached window id INT64_MAX and wid++
- * overflowed (UBSan report; an endless loop in release builds). The scan runs
- * in maint_step without an explicit compaction request. */
+/* F-025: the delete-debt trigger scan at the top window id overflowed (UBSan
+ * report; an endless loop in release builds). The total window arithmetic
+ * (stack 03) keeps a bounded tombstone below id INT64_MAX, so this guards that
+ * kernel; the scan's offset loop is extra hardening no input reaches. The scan
+ * runs in maint_step without an explicit compaction request. */
 TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
     compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }

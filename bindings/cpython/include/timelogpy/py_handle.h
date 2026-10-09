@@ -9,8 +9,9 @@
  * - Encode PyObject* to tl_handle_t and decode back
  * - Track active snapshot pins to prevent premature release
  * - Queue retired objects for deferred DECREF via lock-free stack
- * - Drain retired objects on the owning interpreter once no open reader can
- *   still see them (the interval gate, see pin_epoch below)
+ * - Drain retired objects on the owning interpreter once no reader opened
+ *   between an object's first insert and its record's physical removal is
+ *   still open (the interval gate, see pin_epoch below)
  * - Track live handles (multiset) to release all objects on close()
  *
  * Thread safety:
@@ -139,8 +140,9 @@ typedef struct tl_py_handle_ctx {
     _Atomic(tl_py_drop_node_t*) retired_head;
 
     /**
-     * Count of active snapshot pins.
-     * Drain is blocked while pins > 0 (unless force=1).
+     * Count of open readers. close() refuses and reopen() raises while it is
+     * nonzero, the finalizer defers the engine close, teardown warns. The
+     * drain does not consult it: the interval gate below decides.
      */
     _Atomic(uint64_t) pins;
 
@@ -175,12 +177,9 @@ typedef struct tl_py_handle_ctx {
     atomic_flag drain_guard;
 
     /**
-     * Serializes active-pin transitions with retired-list claiming. The pin
-     * counter is still atomic for cheap diagnostics, but the transition from
-     * pins==0 to pins>0 must not race a drainer that has observed zero and is
-     * about to claim retired PyObjects. The drainer takes this lock only long
-     * enough to test pins and exchange the retired stack; Py_DECREF always runs
-     * after unlocking.
+     * Guards the pin list, the blocked lists hanging off pins, pin_epoch
+     * increments and writes of the ready list. The drainer takes it to gate
+     * the nodes it claimed; Py_DECREF always runs after unlocking.
      */
     tl_py_mutex_t pin_lock;
 
@@ -308,7 +307,8 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx);
 /**
  * Enter a pinned region (before snapshot acquire).
  *
- * Thread safety: Safe from any thread.
+ * PRECONDITION: the caller holds core_lock and acquires the snapshot in the
+ * same hold (the soundness invariant above).
  *
  * @param ctx Handle context
  */

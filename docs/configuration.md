@@ -33,7 +33,8 @@ THE WRITE WAS ACCEPTED — the policy only decides what happens next:
 
 - `busy_policy="raise"` — raise `TimelogBusyError` (do not retry the write;
   it is already in the log). Right for latency-sensitive callers that want
-  to shed load explicitly.
+  to shed load explicitly. One `extend()` call stores its whole input and
+  then raises once, so shed load between calls, not inside one.
 - `busy_policy="flush"` — synchronously flush to relieve pressure, then
   continue. The production default for streaming ingest (`for_streaming`).
 - `busy_policy="silent"` — swallow the signal and continue. Use only with

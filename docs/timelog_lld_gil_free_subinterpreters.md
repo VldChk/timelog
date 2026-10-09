@@ -358,6 +358,15 @@ Implementation:
 - `PyMutex` or `PyThread_type_lock`
 - prefer `PyMutex` if already available in minimum supported CPython without portability pain
 
+#### L2b. `handle_ctx.pin_lock` (interval gate, F-152)
+
+Protects: the list of open readers (pins, each stamped from `pin_epoch`), the
+retired nodes blocked on a pin, `pin_epoch` increments and writes of the ready
+list. Taken by `tl_py_pins_enter` inside the `core_lock` hold that acquires the
+snapshot, by `tl_py_pins_exit_and_maybe_drain`, and by the drain while it gates
+claimed nodes. Leaf lock: nothing else is acquired under it, and `Py_DECREF`
+runs only after it is released.
+
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
 
 Purpose:
@@ -365,7 +374,7 @@ Purpose:
 
 Keep:
 - Treiber stack structure;
-- atomic pin counters;
+- the atomic open-reader count (`pins`), consulted by `close()` and `reopen()`;
 - atomic retired/drained metrics.
 
 Change:
@@ -438,7 +447,8 @@ Existing code already releases `core_lock` before reacquiring Python execution a
 |---|---|---|
 | `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | No unlocked production reads unless a dedicated atomic mirror is introduced and documented. |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
-| `tl_py_handle_ctx.retired_head`, `pins`, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
+| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
+| `tl_py_handle_ctx` pin list, blocked lists, ready list writes | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
 | `tl_pagespan_owner.refcnt` | atomic refcount in core | Required for free-threaded `views()` / `PageSpan` lifetime. |
 | `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `remaining_count` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
 | `PyPageSpan.closed`, `exports` | object critical section | `close()`, buffer acquire/release, and property access can overlap in free-threaded builds. |
@@ -486,7 +496,7 @@ This is the most sensitive part of the migration.
 
 - `on_drop_handle()` runs on maintenance thread and must never call Python C API.
 - decref/finalizer execution happens only in a Python-attached drain path.
-- pin counting prevents draining while snapshots/iterators may still expose objects.
+- the interval gate keeps a retired object while an open reader stamped between its insert and its removal is alive (F-152; replaced "drain only when no pin is open").
 
 ### Required redesign
 

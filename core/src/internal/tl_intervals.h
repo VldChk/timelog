@@ -81,7 +81,8 @@ void tl_intervals_clear(tl_intervals_t* iv);
  *
  * @return TL_OK on success (including no-op for t1==t2)
  *         TL_EINVAL if t1 > t2
- *         TL_ENOMEM on allocation failure
+ *         TL_ENOMEM on allocation failure; the set is then unchanged
+ *         (deletes rely on this all-or-nothing guarantee, F-022)
  *
  * Coalescing rules:
  * - Overlapping intervals are merged.
@@ -100,7 +101,7 @@ tl_status_t tl_intervals_insert(tl_intervals_t* iv,
  * When merged with any overlapping/adjacent bounded interval, the result
  * is unbounded.
  *
- * @return TL_OK on success, TL_ENOMEM on allocation failure
+ * @return TL_OK on success, TL_ENOMEM on allocation failure (set unchanged)
  */
 tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv,
                                            tl_ts_t t1,

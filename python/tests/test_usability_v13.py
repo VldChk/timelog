@@ -144,6 +144,35 @@ class TestContainerProtocol:
             operator.contains(log, "ten")
         log.close()
 
+    def test_f089_contains_cost_does_not_grow_with_l1_segments(self):
+        # 1.4.0 visited every L1 segment per point lookup: `in` was ~8x slower
+        # at 5,000 segments than at 500. A ratio, so machine speed cancels.
+        import statistics
+
+        hour = 3_600_000
+
+        def median_contains_ns(segments):
+            log = Timelog(maintenance="disabled", busy_policy="flush")
+            ts = array.array("q", [w * hour + k * 1000 for w in range(segments) for k in range(10)])
+            log.bulk_append(ts, [None] * len(ts))
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            assert log.stats()["storage"]["segments_l1"] == segments  # trigger state
+            ns = []
+            for w in range(400):
+                key = (w * 7919 % segments) * hour + 1000
+                t0 = time.perf_counter_ns()
+                found = key in log
+                ns.append(time.perf_counter_ns() - t0)
+                assert found
+            log.close()
+            return statistics.median(ns)
+
+        few, many = median_contains_ns(500), median_contains_ns(8000)
+        assert many < 4 * few, f"`in` {many / 1000:.1f} us at 8000 L1 segments vs {few / 1000:.1f} us at 500"
+
     def test_reversed_raises_with_guidance(self):
         log = Timelog(maintenance="disabled")
         log[1] = "a"
@@ -297,6 +326,114 @@ class TestSealDropRelease:
         assert alive == 0, f"{alive}/1000 payloads held back by a reader opened before them"
         assert list(reader) == [(0, old)]   # the reader's own row stays valid
         log.close()
+
+    def test_f094_limited_drain_cost_does_not_grow_with_the_backlog(self):
+        # With drain_batch_limit, each write drains a few retired payloads. 1.4.0
+        # walked the whole retired list on every write: 80-100x slower per append
+        # with 500k retired than with 5k. A ratio, not a time, so machine speed cancels.
+        import statistics
+
+        limit, k = 10, 50
+
+        def median_append_ns(n):
+            log = Timelog(maintenance="disabled", busy_policy="silent", drain_batch_limit=limit)
+            log.extend((i, object()) for i in range(n))
+            log.flush()
+            log.cutoff(n)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            log.append(n, None)             # the first drain after a drop may cost O(n) once
+            q0 = log.retired_queue_len
+            ns = []
+            for i in range(k):
+                t0 = time.perf_counter_ns()
+                log.append(n + 1 + i, None)
+                ns.append(time.perf_counter_ns() - t0)
+            q1 = log.retired_queue_len
+            log.close()
+            assert q0 > n - 1000, f"backlog not built: {q0} of {n}"
+            assert q0 - q1 == k * limit, f"each append must drain {limit}: {q0} -> {q1}"
+            return statistics.median(ns)
+
+        small, large = median_append_ns(5_000), median_append_ns(500_000)
+        assert large < 10 * small, f"append {large / 1000:.1f} us at 500k retired vs {small / 1000:.1f} us at 5k"
+
+    def test_f171_gate_cost_does_not_grow_with_open_readers(self):
+        # The drain searched each retired payload's pin from the youngest open
+        # reader backwards: O(payloads x readers) under pin_lock, 1.6 s for 100k
+        # payloads and 1,000 readers. A ratio against no reader, so speed cancels.
+        import gc
+
+        def first_drain_ns(readers, n=100_000):
+            log = Timelog(delete_debt_threshold=0.01, memtable_max_bytes=64 << 20)
+            log.extend([(10**9 + i, i) for i in range(10)])
+            log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+            log.flush()
+            log.delete_range(0, n)
+            log.flush()                     # the worker compacts and retires n payloads
+            deadline = time.monotonic() + 30
+            while log.retired_queue_len < n and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert log.retired_queue_len >= n, log.retired_queue_len  # trigger state
+            its = [log.range(10**9, 10**9 + 10) for _ in range(readers)]  # younger than every node
+            t0 = time.perf_counter_ns()
+            log.append(3 * 10**9, None)     # the first drain
+            dt = time.perf_counter_ns() - t0
+            for it in its:
+                it.close()
+            log.close()
+            return dt
+
+        gc.disable()
+        try:
+            none, many = first_drain_ns(0), first_drain_ns(1000)
+        finally:
+            gc.enable()
+        assert many < 4 * none, f"drain {many / 1e6:.0f} ms with 1,000 open readers vs {none / 1e6:.0f} ms with none"
+
+    def test_f152_gate_never_releases_what_an_open_reader_can_yield(self):
+        # The gate's safety direction: three readers see every row; after the
+        # rows are deleted and flushed, no payload may be finalized while any
+        # reader is open, whatever order they close in. A gate that releases
+        # early is a use-after-free (a broken hand-over segfaults), hence the child.
+        code = (
+            "import itertools\n"
+            "from timelog import Timelog\n"
+            "freed = set()\n"
+            "class P:\n"
+            "    __slots__ = ('k', '__weakref__')\n"
+            "    def __init__(self, k): self.k = k\n"
+            "    def __del__(self): freed.add(self.k)\n"
+            "n = 2000\n"
+            "for order in itertools.permutations(range(3)):\n"
+            "    freed.clear()\n"
+            "    log = Timelog(maintenance='disabled')\n"
+            "    for i in range(n):\n"
+            "        log.append(i, P(i))\n"
+            "    readers = [log.range(0, n) for _ in range(3)]\n"
+            "    log.delete_range(0, n)\n"
+            "    log.flush()\n"
+            "    log.stats()\n"
+            "    assert not freed, (order, 'after flush', len(freed))\n"
+            "    for idx in order[:-1]:\n"
+            "        readers[idx].close()\n"
+            "        log.stats()\n"
+            "        assert not freed, (order, 'after closing', idx, len(freed))\n"
+            "    rows = list(readers[order[-1]])\n"
+            "    assert len(rows) == n and all(p.k == t for t, p in rows), order\n"
+            "    del rows\n"
+            "    readers[order[-1]].close()\n"
+            "    log.stats()\n"
+            "    assert len(freed) == n, (order, 'released', len(freed))\n"
+            "    log.close()\n"
+            "print('ok')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            env=_subprocess_env(), timeout=120, cwd=REPO_ROOT)
+        assert proc.returncode == 0 and proc.stdout.strip() == "ok", (proc.returncode, proc.stderr[-2000:])
 
 
 class TestExitSilenceWithRetiredQueue:

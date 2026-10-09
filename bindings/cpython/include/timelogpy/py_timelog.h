@@ -291,9 +291,9 @@ int tl_py_lock_checked(PyTimelog* self);
 
 /**
  * Non-blocking core_lock acquire. Evaluates to nonzero on success.
- * Required by tp_traverse: parking on core_lock during a free-threaded
- * stop-the-world collection deadlocks when the holder is a frozen thread
- * (it can never run to release; the GC can never finish to unfreeze it).
+ * GIL builds only, for tp_traverse: a collection holds the GIL and must not
+ * wait behind a long detached engine call that holds core_lock. Free-threaded
+ * builds traverse without the lock (F-001).
  */
 #define TL_PY_TRYLOCK(self) \
     ((self)->core_lock \
