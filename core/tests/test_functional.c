@@ -959,6 +959,53 @@ TEST_DECLARE(func_count_ooo_runs_with_tombstones) {
     tl_close(tl);
 }
 
+/* F-021: a sealed, unflushed memrun whose OOO run is older than a tombstone.
+ * Counts must filter each OOO run with its own watermark, as iteration does;
+ * the memrun-wide watermark skipped the tombstone (count 1725, rows 1625). */
+TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.ooo_budget_bytes = 30000;   /* head -> run at 1024 records; seal soon after */
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000000, 1));          /* in-order anchor */
+    for (tl_ts_t i = 0; i < 1024; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + i, 2));     /* OOO head -> run */
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000, 1100));   /* newer than the run */
+    for (tl_ts_t i = 0; i < 700; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5000 + i, 3));     /* OOO budget -> seal */
+    }
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(1, stats.memtable_sealed_runs);             /* trigger state */
+
+    uint64_t rows = 0;
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+    tl_record_t rec;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        rows++;
+    }
+    tl_iter_destroy(it);
+    TEST_ASSERT_EQ_U64(1625, rows);
+
+    uint64_t count = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &count));
+    TEST_ASSERT_EQ_U64(rows, count);
+    TEST_ASSERT_EQ_U64(rows, stats.records_estimate);
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 1000, 1100, 0, &count));
+    TEST_ASSERT_EQ_U64(0, count);
+
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
 TEST_DECLARE(func_stats_active_memtable_filtered) {
     /* Insert records, add tombstone covering some active records,
      * verify tl_stats().records_estimate excludes tombstoned active records. */
@@ -3190,6 +3237,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_matches_iter_scan);
     RUN_TEST(func_count_cross_validate_l1);
     RUN_TEST(func_count_ooo_runs_with_tombstones);
+    RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */
