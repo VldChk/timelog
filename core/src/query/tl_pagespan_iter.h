@@ -156,7 +156,6 @@ enum {
  *
  * @return TL_OK      - Iterator created successfully
  * @return TL_EINVAL  - NULL tl/out, unsupported flags, or flag violation
- * @return TL_ESTATE  - Timelog not open
  * @return TL_ENOMEM  - Allocation failure
  */
 TL_API tl_status_t tl_pagespan_iter_open(

@@ -58,6 +58,10 @@ extern "C" {
  * - Lifecycle (tl_close):
  *   NOT thread-safe. tl_close() must not race with any other API call on
  *   the same instance. Caller must ensure exclusive access during close.
+ *
+ * - fork():
+ *   A child process supports only tl_close() on an instance it inherited
+ *   (see tl_close). Open a new instance in the child.
  *===========================================================================*/
 
 /*===========================================================================
@@ -114,7 +118,7 @@ typedef struct tl_record {
  * - TL_EOF:       End of iteration, or no work to do (not an error)
  * - TL_EINVAL:    Invalid argument (NULL pointer, invalid range t1>=t2,
  *                 invalid config value, out-of-bounds index)
- * - TL_ESTATE:    Invalid state (e.g., instance not open, wrong maint mode)
+ * - TL_ESTATE:    Invalid state (e.g., wrong maint mode)
  * - TL_EBUSY:     Resource temporarily busy. Context-dependent:
  *                 - Write APIs (tl_append*, tl_delete*): Write WAS accepted,
  *                   but a seal/maintenance issue occurred:
@@ -260,7 +264,9 @@ typedef struct tl_config {
     size_t          sealed_max_runs;        /* 0 => default (4) */
     uint32_t        sealed_wait_ms;         /* default: 100ms. Backpressure wait timeout.
                                              * NOTE: 0 = no waiting (immediate TL_EBUSY).
-                                             * Unlike other fields, 0 is NOT "use default". */
+                                             * Unlike other fields, 0 is NOT "use default".
+                                             * Writers wait only while the background
+                                             * worker runs; else TL_EBUSY at once. */
 
     /* Maintenance timing */
     uint32_t        maintenance_wakeup_ms;  /* 0 => default (100ms). Periodic wake interval. */
@@ -333,6 +339,9 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  *
  * @param tl Instance to close (NULL is safe)
  *
+ * The call frees the instance: any later use of tl, by any API call
+ * including tl_close() itself, is undefined behaviour.
+ *
  * DATA LOSS WARNING:
  * Timelog is an in-memory engine. tl_close() discards all records, flushed or
  * not. tl_flush() only materializes pending memtable records into immutable
@@ -353,6 +362,11 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  *   is required for lifecycle transitions.
  * - If internal worker stop does not return TL_OK, close aborts rather than
  *   tearing down state before maintenance quiescence.
+ *
+ * fork(): in a child process that inherited tl, tl_close() returns at once
+ * and frees nothing (the inherited locks may be held by parent threads that
+ * do not exist in the child); process exit reclaims the memory. Close or
+ * drop an inherited instance only; open a new one in the child.
  */
 TL_API void tl_close(tl_timelog_t* tl);
 
@@ -371,6 +385,8 @@ TL_API void tl_close(tl_timelog_t* tl);
  * - CRITICAL: TL_EBUSY means ALL data WAS accepted. DO NOT RETRY.
  *   Retrying would create duplicate records. In manual mode, call tl_flush()
  *   to relieve pressure. In background mode, wait for maintenance to catch up.
+ *   A writer waits up to sealed_wait_ms for a free slot only while the worker
+ *   runs; manual mode, or after tl_maint_stop(), returns TL_EBUSY at once.
  *
  * TL_ENOMEM / TL_EOVERFLOW (true failures):
  * - These mean NO data was inserted - operation has all-or-nothing semantics.
@@ -610,12 +626,14 @@ TL_API tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  * @param tl Timelog instance
  * @return TL_OK       Worker started successfully (or already running)
  *         TL_EINVAL   tl is NULL
- *         TL_ESTATE   Not open, or mode is not TL_MAINT_BACKGROUND
+ *         TL_ESTATE   Mode is not TL_MAINT_BACKGROUND
  *         TL_EBUSY    Stop in progress (STOPPING state) - retry later
- *         TL_EINTERNAL Thread creation failed
+ *         TL_EINTERNAL Thread creation failed (logged at TL_LOG_ERROR; each
+ *                     background instance owns one OS thread)
  *
  * Thread Safety: Safe to call from any thread.
  * Idempotency: If already running, returns TL_OK without action.
+ * fork(): returns TL_ESTATE in a child of the process that opened tl.
  */
 TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
 
@@ -626,7 +644,8 @@ TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
  * Safe to call regardless of mode (allows cleanup in tl_close).
  *
  * @param tl Timelog instance
- * @return TL_OK       Worker stopped or already stopped
+ * @return TL_OK       Worker stopped or already stopped (in a fork() child:
+ *                     at once, there is no worker to join)
  *         TL_EINVAL   tl is NULL
  *         TL_EBUSY    Another thread is already stopping the worker; retry later
  *         TL_EINTERNAL Thread join failed (severe error)
@@ -649,7 +668,7 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  * @return TL_OK       Work was performed
  *         TL_EOF      No work to do
  *         TL_EINVAL   tl is NULL
- *         TL_ESTATE   Not open, or mode is not TL_MAINT_DISABLED
+ *         TL_ESTATE   Mode is not TL_MAINT_DISABLED
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Publish retries exhausted (retry later)
  *

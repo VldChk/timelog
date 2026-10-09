@@ -324,10 +324,6 @@ tl_status_t tl_pagespan_iter_open(
         return TL_EINVAL;
     }
 
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
-
     tl_alloc_ctx_t* alloc = &tl->alloc;
 
     bool empty_range = tl_range_is_empty(t1, t2, false);

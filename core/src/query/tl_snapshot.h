@@ -115,7 +115,7 @@ void tl_snapshot_iter_destroyed(tl_snapshot_t* snap);
 
 /**
  * Acquire a snapshot under writer_mu.
- * Caller validates tl != NULL and tl->is_open.
+ * Caller validates tl != NULL.
  */
 tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
                                           tl_alloc_ctx_t* alloc,

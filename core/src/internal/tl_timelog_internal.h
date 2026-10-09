@@ -69,6 +69,19 @@ struct tl_timelog {
     size_t          effective_ooo_budget;
 
     /*-----------------------------------------------------------------------
+     * Owning Process (immutable after open)
+     *
+     * A fork() child sees another tl_process_id(). It inherits the locks in
+     * whatever state the parent's threads left them and has no worker, so
+     * close, start and stop there must not lock, join or free (F-030).
+     *
+     * ponytail: a pid check; a descendant that reuses the owner's pid (pid
+     * wrap-around, or pid 1 of a new pid namespace) is not detected. A
+     * pthread_atfork generation counter would be, if that ever matters.
+     *-----------------------------------------------------------------------*/
+    uint64_t        owner_pid;
+
+    /*-----------------------------------------------------------------------
      * Subsystem Contexts
      *-----------------------------------------------------------------------*/
     tl_alloc_ctx_t  alloc;
@@ -105,21 +118,14 @@ struct tl_timelog {
     tl_seqlock_t    view_seq;
 
     /*-----------------------------------------------------------------------
-     * Lifecycle Flag
-     *
-     * Mutated only on the open/close boundary, when no other thread can
-     * be touching the instance.
-     *-----------------------------------------------------------------------*/
-    bool            is_open;
-
-    /*-----------------------------------------------------------------------
      * Maintenance State
      *
-     * Every field in this block is protected by maint_mu and stored as a
-     * plain bool, never an atomic. The mutex doubles as the predicate
-     * barrier for maint_cond, which closes the classic lost-wakeup race
-     * that arises with naked atomic flags: a writer can set the flag while
-     * the worker is between predicate check and wait.
+     * Every flag in this block is protected by maint_mu and stored as a
+     * plain bool, never an atomic (maint_running, a mirror for readers that
+     * cannot take maint_mu, is the exception). The mutex doubles as the
+     * predicate barrier for maint_cond, which closes the classic lost-wakeup
+     * race that arises with naked atomic flags: a writer can set the flag
+     * while the worker is between predicate check and wait.
      *
      * Signalling rule: always set the flag, but only signal the condvar
      * when the worker is RUNNING. A flag set before tl_maint_start() is
@@ -130,6 +136,12 @@ struct tl_timelog {
     bool              flush_pending;    /* Sealed memrun(s) await flushing. */
     bool              compact_pending;  /* Explicit compaction was requested. */
     tl_thread_t       maint_thread;     /* Valid while maint_state == RUNNING. */
+
+    /* Lock-free mirror of maint_state == RUNNING. The backpressure path
+     * holds writer_mu and so cannot take maint_mu; it reads this to skip
+     * waiting for a worker that cannot free a slot (F-031). Stored under
+     * maint_mu: 1 once the thread exists, 0 on entering STOPPING. */
+    tl_atomic_u32     maint_running;
 
     /*-----------------------------------------------------------------------
      * Adaptive Segmentation State

@@ -11,6 +11,12 @@ Sources of truth:
 
 `Contract`
 - In background mode, maintenance worker is auto-started by open.
+- Each background instance owns one OS thread that wakes every
+  `maintenance_wakeup_ms` (default 100 ms) even when idle: 2,000 idle logs are
+  2,000 threads and measured 15 % of one core. For many logs use
+  `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a larger
+  `maintenance_wakeup_ms`. Opening a background log fails when the OS refuses
+  the thread (thread limit).
 
 ## Important Parameters
 
@@ -19,7 +25,9 @@ Sources of truth:
 - `memtable_max_bytes`
 - `ooo_budget_bytes`
 - `sealed_max_runs`
-- `sealed_wait_ms`
+- `sealed_wait_ms` — how long a write waits for the worker to free a sealed
+  slot; it waits only while the worker runs (manual mode or after
+  `stop_maintenance()`: busy at once)
 - `max_delta_segments` — the tiering↔leveling dial (see the dedicated section below)
 - `window_size`, `window_origin`
 - `delete_debt_threshold`

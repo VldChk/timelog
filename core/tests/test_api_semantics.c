@@ -22,6 +22,16 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
+
 /*===========================================================================
  * Status Code Tests
  *===========================================================================*/
@@ -602,6 +612,186 @@ TEST_DECLARE(api_on_drop_handle_not_called_at_close) {
 }
 
 /*===========================================================================
+ * Maintenance Lifecycle
+ *===========================================================================*/
+
+/* F-031: after tl_maint_stop() nothing can free a sealed-queue slot, so a
+ * write that finds the queue full must return TL_EBUSY at once instead of
+ * waiting sealed_wait_ms (2 s here) for a worker that does not run. */
+TEST_DECLARE(f031_backpressure_no_wait_after_maint_stop) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 2000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_stop(tl));
+
+    int busy = 0;
+    for (tl_ts_t ts = 0; ts < 100000 && busy < 2; ts++) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        if (st == TL_EBUSY) {
+            busy++;  /* accepted; the full queue refused the seal */
+        } else {
+            TEST_ASSERT_STATUS(TL_OK, st);
+        }
+    }
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    tl_snapshot_release(snap);
+
+    /* Trigger state: the one queue slot holds a run that nobody flushes. */
+    TEST_ASSERT_MSG(busy == 2 && stats.memtable_sealed_runs == 1,
+                    "trigger not reached: the sealed queue never filled");
+    TEST_ASSERT_EQ_U64(0, stats.backpressure_waits);
+
+    tl_close(tl);
+}
+
+#ifndef _WIN32
+/* Run fn(tl) in a fork() child. Returns its exit code, or -1 if it still
+ * runs after 5 s (a hang; the child is killed). _exit skips atexit handlers
+ * and LeakSanitizer: a child may leave an inherited instance unfreed. */
+static int api_run_in_child(tl_timelog_t* tl, int (*fn)(tl_timelog_t*)) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(fn(tl));
+    }
+    if (pid < 0) {
+        return -2;
+    }
+    for (int i = 0; i < 500; i++) {
+        int status = 0;
+        if (waitpid(pid, &status, WNOHANG) == pid) {
+            return WIFEXITED(status) ? WEXITSTATUS(status)
+                                     : 128 + WTERMSIG(status);
+        }
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return -1;
+}
+
+static int f030_child_close(tl_timelog_t* tl) {
+    tl_close(tl);
+    return 0;
+}
+
+static int f030_child_maint(tl_timelog_t* tl) {
+    if (tl_maint_start(tl) != TL_ESTATE) {
+        return 2;  /* there is no worker to start in a fork child */
+    }
+    if (tl_maint_stop(tl) != TL_OK) {
+        return 3;  /* nor one to join */
+    }
+    tl_close(tl);
+    return 0;
+}
+
+/* F-030: a fork() child of a process that owns a background instance can
+ * close it. v1.4.0 hung in tl_close(): pthread_cond_destroy() waited for the
+ * parent's worker, which sat in its condvar wait at fork time. */
+TEST_DECLARE(f030_fork_child_close_does_not_hang) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_wakeup_ms = 60000;  /* the idle worker waits on its condvar */
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 1000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    /* Trigger state: the worker runs (start is idempotent) and has had time
+     * to reach its wait. */
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_start(tl));
+    struct timespec settle = {0, 50 * 1000 * 1000};
+    nanosleep(&settle, NULL);
+
+    int rc_close = api_run_in_child(tl, f030_child_close);
+    int rc_maint = api_run_in_child(tl, f030_child_maint);
+
+    uint64_t n = 0;
+    tl_status_t count_st = tl_count(tl, &n);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(rc_close != -1, "fork child hung in tl_close()");
+    TEST_ASSERT_EQ(0, rc_close);
+    TEST_ASSERT_MSG(rc_maint != 2, "fork child: tl_maint_start() did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc_maint != 3, "fork child: tl_maint_stop() did not return TL_OK");
+    TEST_ASSERT_MSG(rc_maint != -1, "fork child hung in tl_maint_stop() or tl_close()");
+    TEST_ASSERT_EQ(0, rc_maint);
+    /* The parent's instance is untouched by its children. */
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(1000, n);
+}
+#endif /* !_WIN32 */
+
+#ifdef __linux__
+static int g_f154_errors = 0;
+static char g_f154_msg[256];
+
+static void f154_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR) {
+        g_f154_errors++;
+        snprintf(g_f154_msg, sizeof(g_f154_msg), "%s", msg);
+    }
+}
+
+/* Child: RLIMIT_NPROC 1 lets no thread start, so a background open fails. */
+static int f154_child(tl_timelog_t* unused) {
+    (void)unused;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NPROC, &rl) != 0) {
+        return 10;
+    }
+    rl.rlim_cur = 1;
+    if (setrlimit(RLIMIT_NPROC, &rl) != 0) {
+        return 10;
+    }
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.log_fn = f154_log_fn;
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st == TL_OK) {
+        return 77;  /* the worker thread started anyway */
+    }
+    if (st != TL_EINTERNAL || tl != NULL) {
+        return 3;
+    }
+    if (g_f154_errors != 1 || strstr(g_f154_msg, "maintenance thread") == NULL) {
+        return 4;
+    }
+    return 0;
+}
+
+/* F-154 (core half): a failed maintenance-thread start is logged through
+ * log_fn before tl_open()/tl_maint_start() return TL_EINTERNAL. */
+TEST_DECLARE(f154_thread_create_failure_is_logged) {
+    int rc = api_run_in_child(NULL, f154_child);
+    if (rc == 77 && geteuid() == 0) {
+        printf("[SKIP: root ignores RLIMIT_NPROC] ");
+        return;
+    }
+    TEST_ASSERT_MSG(rc != 10, "setrlimit(RLIMIT_NPROC) failed in the child");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: the worker started under RLIMIT_NPROC 1");
+    TEST_ASSERT_MSG(rc != 3, "background tl_open did not fail with TL_EINTERNAL and *out == NULL");
+    TEST_ASSERT_MSG(rc != 4, "no single TL_LOG_ERROR line names the maintenance thread");
+    TEST_ASSERT_EQ(0, rc);
+}
+#endif /* __linux__ */
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -651,5 +841,12 @@ void run_api_semantics_tests(void) {
     /* on_drop_handle contract verification (1 test) */
     RUN_TEST(api_on_drop_handle_not_called_at_close);
 
-    /* Total: 27 tests */
+    /* Maintenance lifecycle */
+    RUN_TEST(f031_backpressure_no_wait_after_maint_stop);
+#ifndef _WIN32
+    RUN_TEST(f030_fork_child_close_does_not_hang);
+#endif
+#ifdef __linux__
+    RUN_TEST(f154_thread_create_failure_is_logged);
+#endif
 }

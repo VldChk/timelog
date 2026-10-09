@@ -13,6 +13,10 @@ Focus: correctness fixes from the October 2026 review.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
   raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
   dropped the rest of the input.
+- After `stop_maintenance()`, a write that finds the sealed queue full reports
+  busy at once instead of waiting `sealed_wait_ms` for a worker that does not
+  run; `backpressure_waits` no longer counts those waits. The write is stored,
+  as before.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
@@ -28,8 +32,14 @@ Focus: correctness fixes from the October 2026 review.
 - Garbage collection frees a log reachable from a live iterator's payload,
   and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
   teardown with an open reader no longer leaks a thread.
+- C API: a failed maintenance-thread start is logged at `TL_LOG_ERROR` through
+  `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- A `fork()` child no longer hangs in `close()`, in the finalizer or at
+  interpreter exit with an inherited background log. The engine's memory is
+  left to the child's exit, and `start_maintenance()` there raises
+  `TimelogError`; open a new log in the child (see `docs/operations.md`).
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
 

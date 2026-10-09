@@ -24,11 +24,12 @@
 
 #include <string.h>
 
-/* Common precondition check for public API functions. */
+/* Common precondition check for public API functions. There is no "closed"
+ * check: tl_close() frees the instance, so any later call is a use after
+ * free that no flag inside the freed struct could report (F-038). */
 #define TL_CHECK_OPEN(tl) \
     do { \
         if ((tl) == NULL) return TL_EINVAL; \
-        if (!(tl)->is_open) return TL_ESTATE; \
     } while (0)
 
 /*===========================================================================
@@ -275,6 +276,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
 
     memset(tl, 0, sizeof(*tl));
     tl->config = *cfg;
+    tl->owner_pid = tl_process_id();
     tl__alloc_init(&tl->alloc, &cfg->allocator);
     tl__log_init(&tl->log, cfg->log_fn, cfg->log_ctx, cfg->log_level);
     normalize_config(tl);
@@ -318,11 +320,11 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u64(&tl->compaction_select_l1_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_no_work, 0);
 
-    tl->is_open = true;
     tl->maint_state = TL_WORKER_STOPPED;
     tl->maint_shutdown = false;
     tl->flush_pending = false;
     tl->compact_pending = false;
+    tl_atomic_init_u32(&tl->maint_running, 0);
     tl_adaptive_state_init(&tl->adaptive);
 
     /* Once any L1 segment exists the window grid must be frozen: L1 segments
@@ -365,11 +367,16 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
-    if (!tl->is_open) {
+    tl_log_ctx_t* log = &tl->log;
+
+    /* fork() child: the inherited locks may be held, or waited on, by parent
+     * threads that do not exist here, so stopping, destroying or freeing could
+     * block forever (pthread_cond_destroy did, F-030). Leave it all to process
+     * exit. */
+    if (tl->owner_pid != tl_process_id()) {
         return;
     }
 
-    tl_log_ctx_t* log = &tl->log;
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -383,8 +390,6 @@ void tl_close(tl_timelog_t* tl) {
                      tl_strerror(stop_st));
         abort();
     }
-
-    tl->is_open = false;
 
 #ifdef TL_DEBUG
     uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
@@ -555,7 +560,10 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
         return TL_EBUSY;
     }
 
-    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {
+    /* No worker runs (manual mode, or stopped): nothing can free a slot, so
+     * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
+     * that lands during a wait is still waited out, bounded by the timeout. */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {
         return TL_EBUSY;
     }
 
@@ -1175,9 +1183,6 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     return tl_snapshot_acquire_internal((tl_timelog_t*)tl,
                                         (tl_alloc_ctx_t*)&tl->alloc,
@@ -1432,9 +1437,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     tl_snapshot_t* snap = NULL;
     tl_status_t st = tl_snapshot_acquire(tl, &snap);
@@ -1450,9 +1452,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
 tl_status_t tl_count(const tl_timelog_t* tl, uint64_t* out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
-    }
-    if (!tl->is_open) {
-        return TL_ESTATE;
     }
 
     tl_snapshot_t* snap = NULL;
@@ -1771,8 +1770,9 @@ static void* tl__maint_worker_entry(void* arg) {
 
 tl_status_t tl_maint_start(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
-    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND) {
-        return TL_ESTATE;
+    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND ||
+        tl->owner_pid != tl_process_id()) {
+        return TL_ESTATE;  /* a fork() child owns no worker (F-030) */
     }
 
     TL_LOCK_MAINT(tl);
@@ -1795,10 +1795,14 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
                                        tl);
     if (st != TL_OK) {
         TL_UNLOCK_MAINT(tl);
+        tl_log_ctx_t* log = &tl->log;
+        TL_LOG_ERROR("could not start the maintenance thread "
+                     "(OS thread limit?); use TL_MAINT_DISABLED for many instances");
         return TL_EINTERNAL;
     }
 
     tl->maint_state = TL_WORKER_RUNNING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 1);
 
     /* If any writer queued work before the worker was started, deliver the
      * wake-up now so we don't sleep on a non-empty work set. */
@@ -1826,6 +1830,9 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl == NULL) {
         return TL_EINVAL;
     }
+    if (tl->owner_pid != tl_process_id()) {
+        return TL_OK;  /* fork() child: no worker to join, no lock to trust */
+    }
 
     TL_LOCK_MAINT(tl);
 
@@ -1841,6 +1848,7 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     }
 
     tl->maint_state = TL_WORKER_STOPPING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 0);
     tl->maint_shutdown = true;
     tl_cond_signal(&tl->maint_cond);
     TL_UNLOCK_MAINT(tl);

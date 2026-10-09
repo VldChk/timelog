@@ -12,10 +12,16 @@ run and fails only if a future change regresses the property:
    is never exposed as numeric zero-copy data -- doing so would disclose/forge
    pointers (UAF). Decoded objects are reachable only as real Python objects.
 3. PageSpan satisfies the PEP 688 buffer protocol (``collections.abc.Buffer``).
+
+Regression tests for review findings follow the same idea (``test_fNNN_*``).
 """
 from __future__ import annotations
 
 import collections.abc
+import os
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
@@ -134,3 +140,64 @@ class TestPep688Buffer:
         finally:
             span.close()
             log.close()
+
+
+# Parent: a background log (its worker thread idles in a condvar wait), then
+# one fork() child per way a child can let go of the inherited log. A child
+# still running after 10 s counts as hung and is killed.
+_FORK_SCRIPT = textwrap.dedent("""
+    import gc, os, signal, sys, time, warnings
+    from timelog import Timelog
+
+    warnings.simplefilter("ignore", DeprecationWarning)  # fork() with threads
+    log = Timelog()
+    log.extend([(i, i) for i in range(1000)])
+    time.sleep(0.05)  # let the worker reach its wait
+    if os.path.isdir("/proc/self/task") and len(os.listdir("/proc/self/task")) < 2:
+        sys.exit("trigger not reached: no maintenance thread at fork time")
+
+    def close():
+        log.close()
+
+    def drop():  # the finalizer path
+        global log
+        del log
+        gc.collect()
+
+    def wait(pid):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(0.01)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return "hung"
+
+    results = {}
+    for name in ("close", "drop", "exit"):
+        pid = os.fork()
+        if pid == 0:
+            if name == "exit":
+                sys.exit(0)  # interpreter finalization closes the log
+            code = 1
+            try:
+                globals()[name]()
+                code = 0
+            finally:
+                os._exit(code)  # no finalization, no LeakSanitizer pass
+        results[name] = wait(pid)
+    log.close()
+    print(results)
+    sys.exit(0 if set(results.values()) == {0} else 1)
+""")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork() on this platform")
+def test_f030_fork_child_close_does_not_hang():
+    # F-030: a fork() child can close, drop or exit with an inherited
+    # background log. v1.4.0 hung in tl_close() in all three.
+    proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]

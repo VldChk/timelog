@@ -14,7 +14,17 @@
 ## Maintenance Modes
 
 - Background mode: worker auto-starts at open.
+- Each background instance owns one OS thread, which wakes every
+  `maintenance_wakeup_ms` (default 100 ms, 10 times per second) even when the
+  log is idle; 2,000 idle logs measured 15 % of one core. For many logs use
+  `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a
+  larger `maintenance_wakeup_ms`. When the OS refuses the thread (a process or
+  container thread limit), opening a background log or `start_maintenance()`
+  fails; C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR` line on `log_fn`.
 - Disabled mode: use `flush()` and `maint_step()` manually.
+- After `stop_maintenance()` nothing flushes in the background: a write that
+  finds the sealed queue full reports busy at once (the write is stored) instead
+  of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
 
 ## Snapshot and Iterator Hygiene
 
@@ -63,6 +73,19 @@
 - A warning is printed to stderr at exit only for genuine anomalies: a
   PageSpan/memoryview export still pinned, or undrained deferred releases.
   Release exported buffers (or call `close()`) before exit to clear it.
+
+## fork()
+
+- A child process created by `fork()` inherits the log but not its maintenance
+  thread, and the inherited locks may be held by parent threads that do not exist
+  in the child. In the child, only `close()` the inherited log or drop it. Close,
+  the finalizer and interpreter exit then leave the engine's memory to the child's
+  exit instead of freeing it. `start_maintenance()` (and `with log:`) raises
+  `TimelogError` there. Open a new `Timelog` in the child.
+- Forking while another thread is inside a call on the log is unsupported: that
+  thread's locks stay held in the child (CPython already warns about `fork()` in a
+  multi-threaded process). With `multiprocessing`, prefer the `spawn` or
+  `forkserver` start method.
 
 ## Common Failure Patterns
 

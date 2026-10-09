@@ -161,4 +161,11 @@ void tl_sleep_ms(uint32_t ms);
  */
 uint64_t tl_monotonic_ms(void);
 
+/*===========================================================================
+ * Process Identity
+ *===========================================================================*/
+
+/** Id of the calling process; a fork() child gets a new one. */
+uint64_t tl_process_id(void);
+
 #endif /* TL_SYNC_H */

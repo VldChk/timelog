@@ -176,6 +176,8 @@ mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handl
     why="stack 10: a finalizer close with live readers drops handle_ctx")
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
     why="stack 11: dealloc untracks before the finalizer")
+mut("F-030", "core", "killed", (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n", "    /* MUTANT: no fork-child check in tl_close */\n"),
+    why="tl_close in a fork child stops, destroys and frees the parent's state")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
@@ -193,12 +195,14 @@ mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static stru
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
     why="tl_validate is a no-op")
-mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
-    why="background backpressure never waits for the worker")
+mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+    why="background backpressure never waits for the worker (re-anchored after F-031)")
 mut("bp-wait-keeps-writer_mu", "core", "survives:F-136",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
     why="backpressure wait holds writer_mu (COORD-21)")
+mut("F-031", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n", "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {   /* MUTANT */\n        return TL_EBUSY;\n"),
+    why="a write waits sealed_wait_ms for a stopped worker")
 mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
@@ -212,6 +216,8 @@ mut("decref-under-lock", "py", "survives:F-143", _DECREF, why="payload released 
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")
 mut("gil-used", "py-ft", "survives:F-070", ("bindings/cpython/src/module.c", "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},", "    {Py_mod_gil, Py_MOD_GIL_USED},"),
     why="module declares that it needs the GIL")
+mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the maintenance thread \"", "        if (0) TL_LOG_ERROR(\"could not start the maintenance thread \""),
+    why="a failed maintenance-thread start is not logged")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
