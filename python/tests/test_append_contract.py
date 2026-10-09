@@ -300,3 +300,16 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError):
             tl[50] = "x"
         tl.close()
+
+
+class TestExtendBackpressure:
+    def test_f091_busy_extend_commits_the_whole_batch(self):
+        # Tiny memtable, 1-slot sealed queue, no wait: a later chunk of the
+        # stream finds the queue full (TL_EBUSY = committed + backpressure).
+        tl = timelog.Timelog(maintenance="disabled", busy_policy="raise",
+                             memtable_max_bytes=4096, sealed_max_runs=1,
+                             sealed_wait_ms=0)
+        with pytest.raises(timelog.TimelogBusyError, match="All records were committed"):
+            tl.extend([(i, i) for i in range(3000)])
+        assert len(tl) == 3000   # the rows after the busy chunk were not dropped
+        tl.close()
