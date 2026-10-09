@@ -66,8 +66,28 @@ static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
 {
     (void)m; /* PyMutex needs no explicit teardown. */
 }
-#define TL_PY_MUTEX_LOCK(m)   PyMutex_Lock(m)
-#define TL_PY_MUTEX_UNLOCK(m) PyMutex_Unlock(m)
+/* PyMutex lives in libpython, which is not TSan-instrumented in CI or in
+ * stock interpreters: without these annotations TSan cannot see that the
+ * mutex orders the plain fields it protects and reports every access to
+ * them as a race. No effect outside TSan builds. */
+#if defined(__SANITIZE_THREAD__)
+#define TL_PY_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define TL_PY_TSAN 1
+#endif
+#endif
+#ifdef TL_PY_TSAN
+#include <sanitizer/tsan_interface.h>
+#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)
+#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)
+#else
+#define TL_PY_TSAN_ACQUIRE(m) ((void)0)
+#define TL_PY_TSAN_RELEASE(m) ((void)0)
+#endif
+
+#define TL_PY_MUTEX_LOCK(m)   (PyMutex_Lock(m), TL_PY_TSAN_ACQUIRE(m))
+#define TL_PY_MUTEX_UNLOCK(m) (TL_PY_TSAN_RELEASE(m), PyMutex_Unlock(m))
 
 /* Non-blocking acquire: succeed only from the fully-unlocked state. This is
  * exactly PyMutex_Lock's documented inline fast path (cpython/lock.h: CAS
@@ -77,7 +97,11 @@ static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
 static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
 {
     uint8_t expected = _Py_UNLOCKED;
-    return _Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED);
+    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {
+        return 0;
+    }
+    TL_PY_TSAN_ACQUIRE(m);
+    return 1;
 }
 
 #else /* PY_VERSION_HEX < 0x030D0000 */
