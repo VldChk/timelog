@@ -339,8 +339,8 @@ def leg_oracle(L: Leg) -> None:
             for s in range(1, 2000 * x, 250 * x)}
     for c in range(14):  # 5 and 10 run the background worker, where injected faults are off
         runs[f"fuzz_ops-c{c}"] = (nopreload([bd / "oracle_fuzz_ops", c, 1, 20000 * x]), 1800 * x)
-        if c not in (5, 10):
-            runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, 2, 10000 * x, 10]), 1800 * x)
+        if c not in (5, 10):  # faults in 30 % of the calls: at 10 % a half-applied delete (F-022) went unseen
+            runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, 2, 10000 * x, 30]), 1800 * x)
     bad = harness_runs(L, runs, env)
     L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 14 "
                    f"configurations x {20000 * x} ops + 12 with faults")
