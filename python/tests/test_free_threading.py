@@ -129,22 +129,22 @@ def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, 
         gc.disable()                        # a collection would stop the world inside the window
         payload = [1, 2, 3]
         in_flush = misses = 0
+        n = 2_000_000                       # scrambled order: the flush sorts, so it outlasts a traverse
+        ts = array.array("q", ((i * 1_000_003) % n + 1 for i in range(n)))
         for rounds in range(1, 21):
             log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
             log.append(0, payload)
-            n = 2_000_000
-            log.bulk_append(array.array("q", range(1, n + 1)), [None] * n)
-            sampling, flushing = threading.Event(), threading.Event()
+            log.bulk_append(ts, [None] * n)
+            flushing = threading.Event()
 
             def flusher():
-                sampling.wait()                 # the sampler runs before the flush starts
                 flushing.set()
                 log.flush()                     # holds core_lock for the whole flush
                 flushing.clear()
 
             t = threading.Thread(target=flusher)
             t.start()
-            sampling.set()
+            flushing.wait()                     # sample only once the flush has begun
             while t.is_alive():
                 during = flushing.is_set()
                 seen = any(r is payload for r in gc.get_referents(log))
