@@ -100,7 +100,10 @@ def main() -> int:
     a = ap.parse_args()
     out = a.out.resolve()
     expect = auto_expect(a.a, a.b) if a.expect == "auto" else [e for e in a.expect.split(",") if e]
-    sides = {s: prepare(p.resolve(), out / s, a.py, a.jobs) for s, p in (("a", a.a), ("b", a.b))}
+    if a.expect == "auto" and not expect:
+        print("--expect auto: no F-ids in the commits A..B (prebuilt dirs have no history); every change is gated",
+              file=sys.stderr)
+    sides ={s: prepare(p.resolve(), out / s, a.py, a.jobs) for s, p in (("a", a.a), ("b", a.b))}
     env = {s: {**os.environ, "PYTHONPATH": str(d / "pkg"), "PYTHONDONTWRITEBYTECODE": "1"} for s, d in sides.items()}
     cmds = {}
     for line in run([out / "a" / "micro", "--list"]).stdout.splitlines():
@@ -165,8 +168,8 @@ def main() -> int:
     (out / "ab.json").write_text(json.dumps({**meta, "rows": rows}, indent=1))
     fmt = lambda x: f"{x:.4g}"  # noqa: E731
     md = [f"# A/B: {a.a} (A) vs {a.b} (B)", "", line, "",
-          f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}. "
-          f"Gate: B/A > {1 + GATE:.2f} + spread.",
+          (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}. "
+           f"Gate: B/A > {1 + GATE:.2f} + spread."),
           "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
           "|---|---|---|---|---|---|---|---|"]
     md += [f"| {r['name']} | {r['findings']} | {r['unit']} | {fmt(r['median_a'])} | {fmt(r['median_b'])} | "
