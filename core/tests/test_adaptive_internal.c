@@ -360,6 +360,14 @@ TEST_DECLARE(adapt_quantum_odd_larger) {
     TEST_ASSERT_EQ(39, result3);  /* 33 -> snapped=26, rem=7, 7>=7 -> 39 */
 }
 
+/* F-026: the half-up threshold was (q + 1) / 2, a signed overflow at
+ * window_quantum = INT64_MAX (UBSan reports it; the value happened to come
+ * out right). The exact midpoint 2^62 rounds up to one quantum. */
+TEST_DECLARE(f026_snap_quantum_int64_max_no_overflow) {
+    double midpoint = (double)((tl_ts_t)1 << 62);
+    TEST_ASSERT_EQ(INT64_MAX, tl__adaptive_snap_to_quantum(midpoint, INT64_MAX, 3600));
+}
+
 /*===========================================================================
  * State Initialization Tests
  *===========================================================================*/
@@ -1083,11 +1091,12 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_quantum_overflow_guard);
     RUN_TEST(adapt_quantum_small_value);
 
-    /* Odd Quantum Values (uses (q+1)/2 threshold) */
+    /* Odd Quantum Values (threshold ceil(q/2)) */
     RUN_TEST(adapt_quantum_odd_round_down);
     RUN_TEST(adapt_quantum_odd_round_up);
     RUN_TEST(adapt_quantum_odd_boundary);
     RUN_TEST(adapt_quantum_odd_larger);
+    RUN_TEST(f026_snap_quantum_int64_max_no_overflow);
 
     /* State Initialization */
     RUN_TEST(adapt_state_init_zeros);

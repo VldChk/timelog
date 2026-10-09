@@ -9,6 +9,7 @@ change that adds a killer test flips its row to "killed" in the same commit, and
 Each suite runs whole, in a private copy of the tracked files of TREE (default: this checkout), rebuilt incrementally
 per row:
   core    Debug test_timelog, no sanitizer         py      Release extension on TL_PY_313: binding ctests + pytest
+  core-san  the same with ASan + UBSan, halt on the first report (defects that are undefined behaviour only)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
 A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
@@ -30,7 +31,9 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}), "py-dbg": ("DBG", {}),
-          "ci": ("313", {})}
+          "ci": ("313", {}),
+          "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+                              "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 TIMEOUT = 300  # per test command; a hang counts as killed
 ROWS: list[dict] = []
 
@@ -173,6 +176,10 @@ mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handl
     why="stack 10: a finalizer close with live readers drops handle_ctx")
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
     why="stack 11: dealloc untracks before the finalizer")
+# F-026 (core/U5, CP2a): the defect is undefined behaviour and changes no value, so its row runs in core-san.
+mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (remainder >= q / 2 + q % 2) {",
+                                    "    if (remainder >= (q + 1) / 2) {"),
+    why="half-up threshold overflows at window_quantum = INT64_MAX")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
@@ -247,9 +254,10 @@ class Suite:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
-        core = self.name == "core"
+        core = self.name.startswith("core")
+        san = "address-undefined" if self.name == "core-san" else "none"
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={'Debug' if core else 'Release'}",
-               "-DTIMELOG_SANITIZER=none", "-DTIMELOG_BUILD_DEMOS=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
+               f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
                f"-DTIMELOG_BUILD_PYTHON={on(not core)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(not core)}"]  # the private tree's python/ is the package
         if self.py:
@@ -260,12 +268,15 @@ class Suite:
     def build(self, log: Path) -> int:
         if self.name == "ci":
             return 0
-        target = ["--target", "test_timelog"] if self.name == "core" else []
+        target = ["--target", "test_timelog"] if self.name.startswith("core") else []
         return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target], log, timeout=1800)
 
     def test(self, log: Path) -> int:
         if self.name == "core":
             return sh([self.bd / "test_timelog"], log)
+        if self.name == "core-san":
+            from validate_matrix import nopreload  # same directory
+            return sh(nopreload([self.bd / "test_timelog"]), log, env=self.env)
         if self.name == "ci":
             return sh([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree)

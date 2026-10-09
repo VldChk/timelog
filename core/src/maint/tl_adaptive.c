@@ -153,12 +153,13 @@ bool tl__adaptive_hysteresis_skip(double candidate,
 
 /**
  * Snap a floating-point candidate window to the nearest multiple of
- * window_quantum using banker-style midpoint rounding (midpoint and above
- * rounds up). Returns current_window for any out-of-range or non-finite
- * input so the adaptive control loop remains stable on bad samples.
+ * window_quantum using half-up rounding (the midpoint rounds up). Returns
+ * current_window for any out-of-range or non-finite input so the adaptive
+ * control loop remains stable on bad samples.
  *
- * The threshold (q+1)/2 produces correct half-up rounding for both even
- * and odd quanta (e.g. q=7 -> threshold 4; q=8 -> threshold 4).
+ * The threshold ceil(q/2) = q/2 + q%2 gives half-up rounding for even and
+ * odd quanta alike (q=7 -> 4; q=8 -> 4) and cannot overflow, unlike
+ * (q+1)/2 at q = INT64_MAX.
  */
 tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
                                      tl_ts_t window_quantum,
@@ -200,9 +201,8 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
     int64_t snapped = qid * q;
     int64_t remainder = wi - snapped;
 
-    /* Half-up rounding: (q+1)/2 produces correct threshold for odd and
-     * even quanta alike. */
-    if (remainder >= (q + 1) / 2) {
+    /* Half-up rounding: round up from ceil(q/2). */
+    if (remainder >= q / 2 + q % 2) {
         if (snapped > TL_TS_MAX - q) {
             return current_window;
         }
