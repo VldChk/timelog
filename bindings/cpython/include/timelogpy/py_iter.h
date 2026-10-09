@@ -77,6 +77,9 @@ typedef struct {
      */
     tl_py_engine_ctx_t* engine_ctx;
 
+    /** This iterator's snapshot pin (valid only when !closed). */
+    tl_py_pin_t* pin;
+
     /**
      * Query range bounds for view() support.
      * Normalized at creation time so view() can create a PageSpanIter

@@ -590,10 +590,17 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
             return -1;
         }
 
+        /* F-152 insert epoch, sampled BEFORE core_lock is taken for the engine
+         * call: a pin whose stamp is <= this sample finished its own core_lock
+         * section (pin entry + snapshot) before ours, so it cannot see these
+         * records; sampling earlier than under the lock only widens the
+         * blocking window (conservative), sampling after the unlock would not
+         * be safe. Re-sampled per attempt (a reopen brings a new context). */
+        uint64_t ins_epoch = tl_py_pin_epoch_now(hctx);
         tl_status_t nst = TL_OK;
         size_t noted = 0;
         for (; noted < n; noted++) {
-            nst = tl_py_live_note_insert(hctx, objs[noted]);
+            nst = tl_py_live_note_insert(hctx, objs[noted], ins_epoch);
             if (nst != TL_OK) {
                 break;
             }
@@ -712,11 +719,13 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
 static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
                                          tl_snapshot_t** out_snap,
                                          tl_py_handle_ctx_t** out_hctx,
-                                         tl_py_engine_ctx_t** out_ectx)
+                                         tl_py_engine_ctx_t** out_ectx,
+                                         tl_py_pin_t** out_pin)
 {
     *out_snap = NULL;
     *out_hctx = NULL;
     *out_ectx = NULL;
+    *out_pin = NULL;
 
     if (tl_py_lock_checked(self) < 0) {
         return -1;
@@ -728,13 +737,16 @@ static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
     tl_py_engine_ctx_t* ectx = self->engine_ctx;
     tl_py_handle_ctx_incref(hctx);
     tl_py_engine_ctx_incref(ectx);
-    tl_py_pins_enter(hctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(hctx);
 
-    tl_status_t st = tl_snapshot_acquire(self->tl, out_snap);
+    tl_status_t st = (pin != NULL)
+        ? tl_snapshot_acquire(self->tl, out_snap) : TL_ENOMEM;
     TL_PY_UNLOCK(self);
 
     if (st != TL_OK) {
-        tl_py_pins_exit_and_maybe_drain(hctx);
+        if (pin != NULL) {
+            tl_py_pins_exit_and_maybe_drain(hctx, pin);
+        }
         tl_py_engine_ctx_decref(ectx);
         tl_py_handle_ctx_decref(hctx);
         TL_PY_RAISE_STATUS(self, st);
@@ -743,12 +755,14 @@ static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
 
     *out_hctx = hctx;
     *out_ectx = ectx;
+    *out_pin = pin;
     return 0;
 }
 
 static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
                                           tl_py_handle_ctx_t* hctx,
-                                          tl_py_engine_ctx_t* ectx)
+                                          tl_py_engine_ctx_t* ectx,
+                                          tl_py_pin_t* pin)
 {
     /* Order: release the snapshot first (drops engine snapshot_count) so
      * that if our engine_ctx_decref below is the last ref and triggers
@@ -757,7 +771,7 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
     if (snap != NULL) {
         tl_snapshot_release(snap);
     }
-    tl_py_pins_exit_and_maybe_drain(hctx);
+    tl_py_pins_exit_and_maybe_drain(hctx, pin);
     tl_py_engine_ctx_decref(ectx);
     tl_py_handle_ctx_decref(hctx);
 }
@@ -2615,14 +2629,15 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_stats_t stats;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = tl_stats(snap, &stats);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
@@ -2713,14 +2728,15 @@ tl_py_snap_query_ts0(PyTimelog* self, tl_py_snap_ts0_fn fn)
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_ts_t out;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = fn(snap, &out);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st == TL_EOF) {
         Py_RETURN_NONE;
@@ -2737,14 +2753,15 @@ tl_py_snap_query_ts1(PyTimelog* self, tl_py_snap_ts1_fn fn, tl_ts_t ts)
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_ts_t out;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = fn(snap, ts, &out);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st == TL_EOF) {
         Py_RETURN_NONE;
@@ -2846,12 +2863,13 @@ PyTimelog_validate(PyTimelog* self, PyObject* Py_UNUSED(args))
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    tl_py_pin_t* pin = NULL;
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = tl_validate(snap);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
@@ -3023,7 +3041,8 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    tl_py_pin_t* pin = NULL;
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
     tl_status_t st;
@@ -3048,13 +3067,13 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
 
         default:
             /* Unreachable: enum covers all cases, but satisfy -Wswitch-default */
-            tl_py_release_snapshot_pinned(snap, hctx, ectx);
+            tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
             PyErr_SetString(PyExc_SystemError, "Invalid iterator mode");
             return NULL;
     }
 
     if (st != TL_OK) {
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
+        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
         return TL_PY_RAISE_STATUS(self, st);
     }
 
@@ -3062,7 +3081,7 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     PyTimelogIter* pyit = (PyTimelogIter*)iter_type->tp_alloc(iter_type, 0);
     if (!pyit) {
         tl_iter_destroy(it);
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
+        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
         return PyErr_NoMemory();
     }
 
@@ -3074,6 +3093,7 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     pyit->iter = it;
     pyit->handle_ctx = hctx;
     pyit->engine_ctx = ectx;
+    pyit->pin = pin;
     pyit->remaining_count = 0;
     pyit->closed = 0;
 
@@ -3133,11 +3153,12 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
         pyit->pinned_snapshot = NULL;
         pyit->handle_ctx = NULL;
         pyit->engine_ctx = NULL;
+        pyit->pin = NULL;
         pyit->closed = 1;
         tl_iter_destroy(it);
         Py_DECREF(pyit->owner);
         pyit->owner = NULL;
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
+        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
         Py_DECREF(pyit);
         return TL_PY_RAISE_STATUS(self, st);
     }

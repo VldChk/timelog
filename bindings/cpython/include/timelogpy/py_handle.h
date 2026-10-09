@@ -87,7 +87,21 @@ static inline PyObject* tl_py_handle_decode(tl_handle_t h) {
 typedef struct tl_py_drop_node {
     struct tl_py_drop_node* next;   /**< Intrusive list link */
     PyObject*               obj;    /**< Object to DECREF */
+    uint64_t                stamp;  /**< pin_epoch when on_drop pushed the node */
+    uint64_t                ins;    /**< pin_epoch when obj was first inserted (0 = unknown) */
 } tl_py_drop_node_t;
+
+/**
+ * One live snapshot pin. Heap node, created by tl_py_pins_enter() and
+ * destroyed by tl_py_pins_exit_and_maybe_drain(). All fields: pin_lock.
+ * ponytail: one malloc per pin; embed the node in the holder if it ever shows up in a profile.
+ */
+typedef struct tl_py_pin {
+    struct tl_py_pin*  prev;     /**< next older live pin */
+    struct tl_py_pin*  next;     /**< next younger live pin */
+    uint64_t           stamp;    /**< pin_epoch value assigned at entry (unique, increasing) */
+    tl_py_drop_node_t* blocked;  /**< retired nodes whose release this pin currently blocks */
+} tl_py_pin_t;
 
 /*===========================================================================
  * Handle Context (Per-Timelog State)
@@ -167,6 +181,24 @@ typedef struct tl_py_handle_ctx {
      * after unlocking.
      */
     tl_py_mutex_t pin_lock;
+
+    /**
+     * Interval gate (replaces "drain only when pins == 0").
+     *
+     * pin_epoch: +1 on every pin entry (under pin_lock); read lock-free by
+     * on_drop (node stamp) and by writers (insert epoch).
+     * A retired node may be released unless a LIVE pin P satisfies
+     *     node.ins < P.stamp <= node.stamp
+     * i.e. P's snapshot was taken after the record was inserted and before
+     * its removal was published. Blocked nodes hang off the youngest such
+     * pin; when it exits they move to the next older one or to `ready`.
+     */
+    _Atomic(uint64_t) pin_epoch;
+    struct tl_py_pin* pin_head;   /**< oldest live pin; pin_lock */
+    struct tl_py_pin* pin_tail;   /**< youngest live pin; pin_lock */
+    _Atomic(tl_py_drop_node_t*) ready_head; /**< releasable, not yet DECREF'd; written under pin_lock */
+    tl_py_drop_node_t* ready_tail;
+    uint8_t gate_pure_epoch;      /**< PROTOTYPE knob: 1 = ignore insert epochs (rule as first proposed) */
 
     /**
      * Live handle tracking (multiset by pointer identity).
@@ -273,7 +305,7 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx);
  *
  * @param ctx Handle context
  */
-void tl_py_pins_enter(tl_py_handle_ctx_t* ctx);
+tl_py_pin_t* tl_py_pins_enter(tl_py_handle_ctx_t* ctx);  /* NULL = out of memory, no pin taken */
 
 /**
  * Exit a pinned region (after snapshot release).
@@ -284,7 +316,7 @@ void tl_py_pins_enter(tl_py_handle_ctx_t* ctx);
  *
  * @param ctx Handle context
  */
-void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx);
+void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx, tl_py_pin_t* pin);
 
 /**
  * Get current pin count (for diagnostics/assertions).
@@ -349,7 +381,21 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
  * @return TL_OK on success, TL_ENOMEM on allocation failure.
  *         On failure, tracking is best-effort; caller should continue.
  */
-tl_status_t tl_py_live_note_insert(tl_py_handle_ctx_t* ctx, PyObject* obj);
+tl_status_t tl_py_live_note_insert(tl_py_handle_ctx_t* ctx, PyObject* obj,
+                                   uint64_t ins_epoch);
+
+/**
+ * Current pin epoch. Writers MUST sample it no later than inside the
+ * core_lock section of the engine insert (never after the unlock) and pass
+ * it to tl_py_live_note_insert(): a pin with stamp <= the sample finished
+ * its own core_lock section (pin entry + snapshot acquisition) before the
+ * insert and provably cannot see the record. Sampling earlier (before the
+ * lock, as tl_py_prenote_and_lock does) is conservative.
+ */
+static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
+    return ctx != NULL
+        ? atomic_load_explicit(&ctx->pin_epoch, memory_order_seq_cst) : 0;
+}
 
 /**
  * Record that a handle was physically dropped (decrements count).

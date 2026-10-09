@@ -107,8 +107,10 @@ static int pytimelogiter_detach_locked(
     tl_snapshot_t** out_snap,
     tl_py_handle_ctx_t** out_handle_ctx,
     tl_py_engine_ctx_t** out_engine_ctx,
-    PyObject** out_owner)
+    PyObject** out_owner,
+    tl_py_pin_t** out_pin)
 {
+    *out_pin = self->closed ? NULL : self->pin;
     if (self->closed) {
         *out_it = NULL;
         *out_snap = NULL;
@@ -135,6 +137,7 @@ static int pytimelogiter_detach_locked(
 
     *out_owner = self->owner;
     self->owner = NULL;
+    self->pin = NULL;
 
     return 1;
 }
@@ -144,7 +147,8 @@ static void pytimelogiter_release_resources(
     tl_snapshot_t* snap,
     tl_py_handle_ctx_t* handle_ctx,
     tl_py_engine_ctx_t* engine_ctx,
-    PyObject* owner)
+    PyObject* owner,
+    tl_py_pin_t* pin)
 {
     /*
      * Release order: iter/snapshot first (C only), then pins_exit/DECREF
@@ -159,8 +163,8 @@ static void pytimelogiter_release_resources(
 
     TL_PY_PRESERVE_EXC_BEGIN;
 
-    if (handle_ctx) {
-        tl_py_pins_exit_and_maybe_drain(handle_ctx);
+    if (handle_ctx && pin) {
+        tl_py_pins_exit_and_maybe_drain(handle_ctx, pin);
     }
     if (engine_ctx) {
         tl_py_engine_ctx_decref(engine_ctx);
@@ -181,15 +185,16 @@ static void pytimelogiter_cleanup(PyTimelogIter* self)
     tl_py_handle_ctx_t* handle_ctx = NULL;
     tl_py_engine_ctx_t* engine_ctx = NULL;
     PyObject* owner = NULL;
+    tl_py_pin_t* pin = NULL;
     int detached;
 
     TL_PY_OBJ_LOCK(self);
     detached = pytimelogiter_detach_locked(
-        self, &it, &snap, &handle_ctx, &engine_ctx, &owner);
+        self, &it, &snap, &handle_ctx, &engine_ctx, &owner, &pin);
     TL_PY_OBJ_UNLOCK();
 
     if (detached) {
-        pytimelogiter_release_resources(it, snap, handle_ctx, engine_ctx, owner);
+        pytimelogiter_release_resources(it, snap, handle_ctx, engine_ctx, owner, pin);
     }
 }
 
@@ -250,6 +255,7 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
     tl_py_handle_ctx_t* handle_ctx = NULL;
     tl_py_engine_ctx_t* engine_ctx = NULL;
     PyObject* owner = NULL;
+    tl_py_pin_t* pin = NULL;
     PyObject* obj = NULL;
 
     TL_PY_OBJ_LOCK(self);
@@ -271,7 +277,7 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
             /* EOF or error — detach under CS so concurrent observers see the
              * closed transition coherently. */
             do_release = pytimelogiter_detach_locked(
-                self, &it, &snap, &handle_ctx, &engine_ctx, &owner);
+                self, &it, &snap, &handle_ctx, &engine_ctx, &owner, &pin);
         }
     }
     TL_PY_OBJ_UNLOCK();
@@ -283,7 +289,7 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
 
     if (st != TL_OK) {
         if (do_release) {
-            pytimelogiter_release_resources(it, snap, handle_ctx, engine_ctx, owner);
+            pytimelogiter_release_resources(it, snap, handle_ctx, engine_ctx, owner, pin);
         }
         if (st == TL_EOF) {
             *out_stop = 1;
