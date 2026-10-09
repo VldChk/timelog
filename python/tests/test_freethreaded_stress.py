@@ -247,6 +247,7 @@ class TestMutableObjectStateOverlap:
         errors: list[Exception] = []
 
         log = Timelog(maintenance="disabled")
+        spans = []
         try:
             log.extend([(i, i) for i in range(n_records)])
             log.flush()
@@ -290,6 +291,8 @@ class TestMutableObjectStateOverlap:
 
             assert not errors, f"overlap surfaced unexpected crashes: {errors!r}"
         finally:
+            for span in spans:  # F-176: a closer that lost every race leaves its span open and pinned
+                span.close()
             log.close()
 
     def test_iter_exhaustion_overlapped_with_close_no_crash(
