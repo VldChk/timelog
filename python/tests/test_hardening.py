@@ -199,5 +199,5 @@ def test_f030_fork_child_close_does_not_hang():
     # F-030: a fork() child can close, drop or exit with an inherited
     # background log. v1.4.0 hung in tl_close() in all three.
     proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
