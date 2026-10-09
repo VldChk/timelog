@@ -170,6 +170,8 @@ mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handl
     why="stack 10: a finalizer close with live readers drops handle_ctx")
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
     why="stack 11: dealloc untracks before the finalizer")
+mut("F-030", "core", "killed", (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n", "    /* MUTANT: no fork-child check in tl_close */\n"),
+    why="tl_close in a fork child stops, destroys and frees the parent's state")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).

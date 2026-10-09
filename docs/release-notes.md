@@ -34,6 +34,10 @@ Focus: correctness fixes from the October 2026 review.
   teardown with an open reader no longer leaks a thread.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- A `fork()` child no longer hangs in `close()`, in the finalizer or at
+  interpreter exit with an inherited background log. The engine's memory is
+  left to the child's exit, and `start_maintenance()` there raises
+  `TimelogError`; open a new log in the child (see `docs/operations.md`).
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
 

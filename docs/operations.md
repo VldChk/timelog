@@ -67,6 +67,19 @@
   PageSpan/memoryview export still pinned, or undrained deferred releases.
   Release exported buffers (or call `close()`) before exit to clear it.
 
+## fork()
+
+- A child process created by `fork()` inherits the log but not its maintenance
+  thread, and the inherited locks may be held by parent threads that do not exist
+  in the child. In the child, only `close()` the inherited log or drop it. Close,
+  the finalizer and interpreter exit then leave the engine's memory to the child's
+  exit instead of freeing it. `start_maintenance()` (and `with log:`) raises
+  `TimelogError` there. Open a new `Timelog` in the child.
+- Forking while another thread is inside a call on the log is unsupported: that
+  thread's locks stay held in the child (CPython already warns about `fork()` in a
+  multi-threaded process). With `multiprocessing`, prefer the `spawn` or
+  `forkserver` start method.
+
 ## Common Failure Patterns
 
 1. Retrying writes after busy: can duplicate records.

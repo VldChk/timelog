@@ -58,6 +58,10 @@ extern "C" {
  * - Lifecycle (tl_close):
  *   NOT thread-safe. tl_close() must not race with any other API call on
  *   the same instance. Caller must ensure exclusive access during close.
+ *
+ * - fork():
+ *   A child process supports only tl_close() on an instance it inherited
+ *   (see tl_close). Open a new instance in the child.
  *===========================================================================*/
 
 /*===========================================================================
@@ -358,6 +362,11 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  *   is required for lifecycle transitions.
  * - If internal worker stop does not return TL_OK, close aborts rather than
  *   tearing down state before maintenance quiescence.
+ *
+ * fork(): in a child process that inherited tl, tl_close() returns at once
+ * and frees nothing (the inherited locks may be held by parent threads that
+ * do not exist in the child); process exit reclaims the memory. Close or
+ * drop an inherited instance only; open a new one in the child.
  */
 TL_API void tl_close(tl_timelog_t* tl);
 
@@ -623,6 +632,7 @@ TL_API tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  *
  * Thread Safety: Safe to call from any thread.
  * Idempotency: If already running, returns TL_OK without action.
+ * fork(): returns TL_ESTATE in a child of the process that opened tl.
  */
 TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
 
@@ -633,7 +643,8 @@ TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
  * Safe to call regardless of mode (allows cleanup in tl_close).
  *
  * @param tl Timelog instance
- * @return TL_OK       Worker stopped or already stopped
+ * @return TL_OK       Worker stopped or already stopped (in a fork() child:
+ *                     at once, there is no worker to join)
  *         TL_EINVAL   tl is NULL
  *         TL_EBUSY    Another thread is already stopping the worker; retry later
  *         TL_EINTERNAL Thread join failed (severe error)

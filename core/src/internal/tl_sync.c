@@ -204,6 +204,10 @@ uint64_t tl_monotonic_ms(void) {
     return GetTickCount64();
 }
 
+uint64_t tl_process_id(void) {
+    return (uint64_t)GetCurrentProcessId();
+}
+
 /*===========================================================================
  * POSIX Implementation
  *===========================================================================*/
@@ -497,6 +501,10 @@ uint64_t tl_monotonic_ms(void) {
     clock_gettime(CLOCK_REALTIME, &ts);
 #endif
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+uint64_t tl_process_id(void) {
+    return (uint64_t)getpid();
 }
 
 #endif /* Platform selection */

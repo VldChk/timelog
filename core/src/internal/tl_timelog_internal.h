@@ -69,6 +69,19 @@ struct tl_timelog {
     size_t          effective_ooo_budget;
 
     /*-----------------------------------------------------------------------
+     * Owning Process (immutable after open)
+     *
+     * A fork() child sees another tl_process_id(). It inherits the locks in
+     * whatever state the parent's threads left them and has no worker, so
+     * close, start and stop there must not lock, join or free (F-030).
+     *
+     * ponytail: a pid check; a descendant that reuses the owner's pid (pid
+     * wrap-around, or pid 1 of a new pid namespace) is not detected. A
+     * pthread_atfork generation counter would be, if that ever matters.
+     *-----------------------------------------------------------------------*/
+    uint64_t        owner_pid;
+
+    /*-----------------------------------------------------------------------
      * Subsystem Contexts
      *-----------------------------------------------------------------------*/
     tl_alloc_ctx_t  alloc;

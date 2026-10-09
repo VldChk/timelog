@@ -276,6 +276,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
 
     memset(tl, 0, sizeof(*tl));
     tl->config = *cfg;
+    tl->owner_pid = tl_process_id();
     tl__alloc_init(&tl->alloc, &cfg->allocator);
     tl__log_init(&tl->log, cfg->log_fn, cfg->log_ctx, cfg->log_level);
     normalize_config(tl);
@@ -367,6 +368,15 @@ void tl_close(tl_timelog_t* tl) {
     }
 
     tl_log_ctx_t* log = &tl->log;
+
+    /* fork() child: the inherited locks may be held, or waited on, by parent
+     * threads that do not exist here, so stopping, destroying or freeing could
+     * block forever (pthread_cond_destroy did, F-030). Leave it all to process
+     * exit. */
+    if (tl->owner_pid != tl_process_id()) {
+        return;
+    }
+
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -1760,8 +1770,9 @@ static void* tl__maint_worker_entry(void* arg) {
 
 tl_status_t tl_maint_start(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
-    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND) {
-        return TL_ESTATE;
+    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND ||
+        tl->owner_pid != tl_process_id()) {
+        return TL_ESTATE;  /* a fork() child owns no worker (F-030) */
     }
 
     TL_LOCK_MAINT(tl);
@@ -1815,6 +1826,9 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
 tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl == NULL) {
         return TL_EINVAL;
+    }
+    if (tl->owner_pid != tl_process_id()) {
+        return TL_OK;  /* fork() child: no worker to join, no lock to trust */
     }
 
     TL_LOCK_MAINT(tl);

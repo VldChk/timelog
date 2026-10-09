@@ -22,6 +22,13 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 /*===========================================================================
  * Status Code Tests
  *===========================================================================*/
@@ -643,6 +650,87 @@ TEST_DECLARE(f031_backpressure_no_wait_after_maint_stop) {
     tl_close(tl);
 }
 
+#ifndef _WIN32
+/* Run fn(tl) in a fork() child. Returns its exit code, or -1 if it still
+ * runs after 5 s (a hang; the child is killed). _exit skips atexit handlers
+ * and LeakSanitizer: a child may leave an inherited instance unfreed. */
+static int api_run_in_child(tl_timelog_t* tl, int (*fn)(tl_timelog_t*)) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(fn(tl));
+    }
+    if (pid < 0) {
+        return -2;
+    }
+    for (int i = 0; i < 500; i++) {
+        int status = 0;
+        if (waitpid(pid, &status, WNOHANG) == pid) {
+            return WIFEXITED(status) ? WEXITSTATUS(status)
+                                     : 128 + WTERMSIG(status);
+        }
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return -1;
+}
+
+static int f030_child_close(tl_timelog_t* tl) {
+    tl_close(tl);
+    return 0;
+}
+
+static int f030_child_maint(tl_timelog_t* tl) {
+    if (tl_maint_start(tl) != TL_ESTATE) {
+        return 2;  /* there is no worker to start in a fork child */
+    }
+    if (tl_maint_stop(tl) != TL_OK) {
+        return 3;  /* nor one to join */
+    }
+    tl_close(tl);
+    return 0;
+}
+
+/* F-030: a fork() child of a process that owns a background instance can
+ * close it. v1.4.0 hung in tl_close(): pthread_cond_destroy() waited for the
+ * parent's worker, which sat in its condvar wait at fork time. */
+TEST_DECLARE(f030_fork_child_close_does_not_hang) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_wakeup_ms = 60000;  /* the idle worker waits on its condvar */
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 1000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    /* Trigger state: the worker runs (start is idempotent) and has had time
+     * to reach its wait. */
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_start(tl));
+    struct timespec settle = {0, 50 * 1000 * 1000};
+    nanosleep(&settle, NULL);
+
+    int rc_close = api_run_in_child(tl, f030_child_close);
+    int rc_maint = api_run_in_child(tl, f030_child_maint);
+
+    uint64_t n = 0;
+    tl_status_t count_st = tl_count(tl, &n);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(rc_close != -1, "fork child hung in tl_close()");
+    TEST_ASSERT_EQ(0, rc_close);
+    TEST_ASSERT_MSG(rc_maint != 2, "fork child: tl_maint_start() did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc_maint != 3, "fork child: tl_maint_stop() did not return TL_OK");
+    TEST_ASSERT_MSG(rc_maint != -1, "fork child hung in tl_maint_stop() or tl_close()");
+    TEST_ASSERT_EQ(0, rc_maint);
+    /* The parent's instance is untouched by its children. */
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(1000, n);
+}
+#endif /* !_WIN32 */
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -695,4 +783,7 @@ void run_api_semantics_tests(void) {
 
     /* Maintenance lifecycle */
     RUN_TEST(f031_backpressure_no_wait_after_maint_stop);
+#ifndef _WIN32
+    RUN_TEST(f030_fork_child_close_does_not_hang);
+#endif
 }
