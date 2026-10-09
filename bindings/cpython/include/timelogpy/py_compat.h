@@ -30,6 +30,33 @@ static inline int tl_py_is_finalizing_compat(void)
 #define TL_PY_IS_FINALIZING() Py_IsFinalizing()
 #endif
 
+#ifndef TL_PY_TSAN_ENABLED
+#  if defined(__has_feature)
+#    if __has_feature(thread_sanitizer)
+#      define TL_PY_TSAN_ENABLED 1
+#    endif
+#  endif
+#  if !defined(TL_PY_TSAN_ENABLED) && defined(__SANITIZE_THREAD__)
+#    define TL_PY_TSAN_ENABLED 1
+#  endif
+#  if !defined(TL_PY_TSAN_ENABLED)
+#    define TL_PY_TSAN_ENABLED 0
+#  endif
+#endif
+
+#if TL_PY_TSAN_ENABLED
+/* PyMutex and CPython critical sections live in libpython, which stock and CI
+ * interpreters do not compile with TSan. Mirror their synchronization edges so
+ * TSan can see the protection around the fields they guard (F-168). */
+void __tsan_acquire(void* addr);
+void __tsan_release(void* addr);
+#define TL_PY_TSAN_ACQUIRE(addr) __tsan_acquire((void*)(addr))
+#define TL_PY_TSAN_RELEASE(addr) __tsan_release((void*)(addr))
+#else
+#define TL_PY_TSAN_ACQUIRE(addr) ((void)(addr))
+#define TL_PY_TSAN_RELEASE(addr) ((void)(addr))
+#endif
+
 /*===========================================================================
  * Mutex compat — PyMutex (3.13+) vs PyThread_type_lock fallback (3.12)
  *
@@ -66,26 +93,7 @@ static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
 {
     (void)m; /* PyMutex needs no explicit teardown. */
 }
-/* PyMutex lives in libpython, which is not TSan-instrumented in CI or in
- * stock interpreters: without these annotations TSan cannot see that the
- * mutex orders the plain fields it protects and reports every access to
- * them as a race. No effect outside TSan builds. */
-#if defined(__SANITIZE_THREAD__)
-#define TL_PY_TSAN 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define TL_PY_TSAN 1
-#endif
-#endif
-#ifdef TL_PY_TSAN
-#include <sanitizer/tsan_interface.h>
-#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)
-#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)
-#else
-#define TL_PY_TSAN_ACQUIRE(m) ((void)0)
-#define TL_PY_TSAN_RELEASE(m) ((void)0)
-#endif
-
+/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */
 #define TL_PY_MUTEX_LOCK(m)   (PyMutex_Lock(m), TL_PY_TSAN_ACQUIRE(m))
 #define TL_PY_MUTEX_UNLOCK(m) (TL_PY_TSAN_RELEASE(m), PyMutex_Unlock(m))
 
@@ -168,33 +176,6 @@ static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
  *       waiting on this CS, and doing so closes the close-vs-iternext UAF
  *       window. Do NOT generalize this to other tl_* calls that may block.
  *===========================================================================*/
-
-#ifndef TL_PY_TSAN_ENABLED
-#  if defined(__has_feature)
-#    if __has_feature(thread_sanitizer)
-#      define TL_PY_TSAN_ENABLED 1
-#    endif
-#  endif
-#  if !defined(TL_PY_TSAN_ENABLED) && defined(__SANITIZE_THREAD__)
-#    define TL_PY_TSAN_ENABLED 1
-#  endif
-#  if !defined(TL_PY_TSAN_ENABLED)
-#    define TL_PY_TSAN_ENABLED 0
-#  endif
-#endif
-
-#if TL_PY_TSAN_ENABLED
-/* CPython critical sections live in libpython, which local/CI pyenv builds may
- * not compile with TSan. Mirror those synchronization edges so TSan can see the
- * protection around Timelog extension-object fields. */
-void __tsan_acquire(void* addr);
-void __tsan_release(void* addr);
-#define TL_PY_TSAN_ACQUIRE(addr) __tsan_acquire((void*)(addr))
-#define TL_PY_TSAN_RELEASE(addr) __tsan_release((void*)(addr))
-#else
-#define TL_PY_TSAN_ACQUIRE(addr) ((void)(addr))
-#define TL_PY_TSAN_RELEASE(addr) ((void)(addr))
-#endif
 
 #if PY_VERSION_HEX >= 0x030D0000
 #define TL_PY_OBJ_LOCK(obj)                                           \
