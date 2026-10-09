@@ -126,33 +126,29 @@ def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, 
         import array, gc, json, threading
         from timelog import Timelog
 
-        log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
         payload = [1, 2, 3]
-        log.append(0, payload)
-        n = 2_000_000
-        log.bulk_append(array.array("q", range(1, n + 1)), [None] * n)
-        started = threading.Event()
-
-        def flusher():
-            started.set()
-            log.flush()                     # holds core_lock for the whole flush
-
-        t = threading.Thread(target=flusher)
-        t.start()
-        started.wait()
+        n = 1_000_000
         misses = samples = 0
-        while t.is_alive():
-            samples += 1
-            if not any(r is payload for r in gc.get_referents(log)):
-                misses += 1
-        t.join()
-        log.close()
+        for _ in range(20):                 # a full traverse outlasts a flush: about one sample per round
+            log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
+            log.append(0, payload)
+            log.bulk_append(array.array("q", range(1, n + 1)), [None] * n)
+            t = threading.Thread(target=log.flush)   # holds core_lock for the whole flush
+            t.start()
+            while t.is_alive():
+                samples += 1
+                if not any(r is payload for r in gc.get_referents(log)):
+                    misses += 1
+            t.join()
+            log.close()
+            if samples >= 5:
+                break
         print(json.dumps({"samples": samples, "misses": misses}))
         """
     )
 
     out = _run_child(script, compat_package_root, timeout=60)
-    assert out["samples"] > 0, out          # trigger state: sampled during the flush
+    assert out["samples"] >= 5, out         # trigger state: sampled during flushes
     assert out["misses"] == 0, out
 
 
