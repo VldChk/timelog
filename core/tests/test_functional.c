@@ -2156,6 +2156,69 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     tl_close(tl);
 }
 
+/* Compaction must keep working at the edges of the int64 domain and for any
+ * window origin. Each case used to disable compaction for good (TL_EINVAL,
+ * TL_EOVERFLOW, a "successful" no-op, or an endless delete-debt scan). */
+TEST_DECLARE(func_compact_window_extremes) {
+    static const struct {
+        tl_ts_t  window_size, window_origin;
+        uint32_t max_windows;
+        double   debt;
+        tl_ts_t  special_ts;        /* one extra record per round */
+        tl_ts_t  del_t1, del_t2;    /* one delete_range per round (hits no record) */
+    } cases[] = {
+        {0,    0,     0, 0.0, TL_TS_MIN, 0, 0},                 /* record in the lowest window */
+        {0,    1000,  0, 0.0, 5000, TL_TS_MIN, 100},            /* origin > 0, tombstone from TL_TS_MIN */
+        {0,    -1000, 0, 0.0, TL_TS_MAX, 0, 0},                 /* origin < 0, record at TL_TS_MAX */
+        {0,    -1000, 0, 0.0, 5000, 2000000, TL_TS_MAX},        /* origin < 0, tombstone up to TL_TS_MAX */
+        {1,    0,     0, 0.0, TL_TS_MAX, 0, 0},                 /* top window starts at TL_TS_MAX */
+        {1024, 1023,  0, 0.0, TL_TS_MAX, 0, 0},                 /* same, wider window */
+        {1,    0,     4, 0.0, 5000, TL_TS_MIN, 100},            /* window-id span wider than int64, capped */
+        {1,    -1,    0, 0.5, 5000, TL_TS_MAX - 10, TL_TS_MAX}, /* delete-debt scan at the top of the id range */
+    };
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.window_size = cases[c].window_size;
+        cfg.window_origin = cases[c].window_origin;
+        cfg.max_compaction_windows = cases[c].max_windows;
+        cfg.delete_debt_threshold = cases[c].debt;
+
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+
+        for (int round = 0; round < 3; round++) {
+            for (int i = 0; i < 5; i++) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + round * 10 + i, 1));
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, cases[c].special_ts, 2));
+            if (cases[c].del_t1 < cases[c].del_t2) {
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, cases[c].del_t1, cases[c].del_t2));
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+            TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+            tl_status_t st;
+            while ((st = tl_maint_step(tl)) == TL_OK) {}
+            TEST_ASSERT_STATUS(TL_EOF, st);
+        }
+
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_stats_t stats;
+        TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+        TEST_ASSERT_EQ_U64(0, stats.segments_l0);
+        TEST_ASSERT_EQ_U64(0, stats.tombstone_count);
+        TEST_ASSERT_EQ_U64(18, stats.records_estimate);
+#ifdef TL_DEBUG
+        TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+#endif
+        tl_snapshot_release(snap);
+        tl_close(tl);
+    }
+}
+
 /*===========================================================================
  * Failure Handling Tests
  *===========================================================================*/
@@ -3176,6 +3239,7 @@ void run_functional_tests(void) {
 
     /* Window grid freeze test (1 test) - verifies L1 non-overlap invariant */
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
+    RUN_TEST(func_compact_window_extremes);
 
     /* Failure handling tests (4 tests) - uses allocator/log hooks */
     RUN_TEST(func_flush_build_survives_enomem);

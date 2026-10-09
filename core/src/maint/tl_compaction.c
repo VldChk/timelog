@@ -248,7 +248,10 @@ static double tl__compute_delete_debt(const tl_timelog_t* tl,
     size_t tomb_len = tl_intervals_len(&tombs);
     size_t idx = 0;
 
-    for (int64_t wid = min_wid; wid <= max_wid; wid++) {
+    /* Count offsets, not ids: wid++ would overflow when max_wid == INT64_MAX
+     * (window_size 1) and the loop would never end. */
+    for (int64_t k = 0; k <= debt_span; k++) {
+        int64_t wid = min_wid + k;
         tl_ts_t w_start, w_end;
         bool w_unbounded;
         tl_window_bounds(wid, window_size, tl->config.window_origin,
@@ -395,8 +398,9 @@ static bool tl__l1_overlaps_window_range(const tl_segment_t* seg,
      * Use half-open intervals: seg window is [window_start, window_end).
      * Output range is [output_first_wstart, output_last_wend) unless unbounded. */
 
-    /* Segment ends before output starts - no overlap */
-    if (seg->window_end <= output_first_wstart) {
+    /* Segment ends before output starts - no overlap. An unbounded segment
+     * never ends: its window_end is only the TL_TS_MAX sentinel. */
+    if (!seg->window_end_unbounded && seg->window_end <= output_first_wstart) {
         return false;
     }
 
@@ -560,7 +564,9 @@ static tl_status_t tl__compact_select_greedy(tl_compact_ctx_t* ctx,
              * extreme window-ID ranges; use the checked helper. */
             int64_t span_diff;
             if (tl_sub_overflow_i64(cand_max_wid, cand_min_wid, &span_diff)) {
-                return TL_EOVERFLOW;
+                /* More than 2^63 windows is over any cap, not an error: the
+                 * first segment is always accepted (see below). */
+                span_diff = INT64_MAX;
             }
             if (span_diff < 0) {
                 return TL_EOVERFLOW;

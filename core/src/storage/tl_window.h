@@ -77,8 +77,11 @@ tl_ts_t tl_window_default_size(tl_time_unit_t unit);
  * @param window_origin Origin for window alignment
  * @param out_id        Output: window ID (may be negative)
  * @return TL_OK on success,
- *         TL_EINVAL if window_size <= 0,
- *         TL_EOVERFLOW if ts - origin overflows
+ *         TL_EINVAL if window_size <= 0
+ *
+ * Total for every (ts, origin). Ids are numbered from the origin reduced into
+ * [0, window_size): the same grid as floor((ts - origin) / window_size), with
+ * every id shifted by the constant floor(origin / window_size).
  *---------------------------------------------------------------------------*/
 
 tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
@@ -93,6 +96,11 @@ tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
  * When window_end would exceed INT64_MAX, end_unbounded is set to true
  * and out_end is set to TL_TS_MAX. Callers must check end_unbounded
  * when comparing timestamps against window_end.
+ *
+ * Returns the exact window clipped to the int64 range: the window containing
+ * TL_TS_MIN starts at TL_TS_MIN, a window entirely below TL_TS_MIN is empty.
+ * Bounds are consistent with tl_window_id_for_ts(): ts lies in the window of
+ * its own id, and consecutive ids tile the range without gap or overlap.
  *
  * If window_size <= 0, returns degenerate empty window [origin, origin)
  * with end_unbounded = false. Callers should validate window_size > 0

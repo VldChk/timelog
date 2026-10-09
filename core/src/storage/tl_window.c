@@ -22,6 +22,42 @@ tl_ts_t tl_window_default_size(tl_time_unit_t unit) {
 }
 
 /*===========================================================================
+ * Window Grid Kernel
+ *
+ * The grid is { [origin + k*size, origin + (k+1)*size) : k in Z }. Reducing
+ * the origin into [0, size) gives the same grid with every id shifted by the
+ * constant floor(origin / size). With a reduced origin neither function below
+ * has to form ts - origin, which does not fit in int64 for every pair, and
+ * the exact start of a window can be told apart from "below TL_TS_MIN" and
+ * "above TL_TS_MAX" with checked arithmetic alone.
+ *===========================================================================*/
+
+/* origin mod size, in [0, size). Two statements on purpose: the one-expression
+ * form ((origin % size) + size) % size overflows for size > 2^62. */
+static int64_t tl__window_norm_origin(int64_t origin, int64_t size) {
+    int64_t r = origin % size;
+    if (r < 0) r += size;
+    return r;
+}
+
+typedef enum { TL__WPOS_BELOW, TL__WPOS_VAL, TL__WPOS_ABOVE } tl__wpos_t;
+
+/* Exact start origin + id*size for 0 <= origin < size. An overflow report
+ * means the exact start is outside int64: below for id < 0, above otherwise. */
+static tl__wpos_t tl__window_start_exact(int64_t id, int64_t size, int64_t origin,
+                                         int64_t* out) {
+    int64_t p;
+    if (id >= 0) {
+        if (tl_mul_overflow_i64(id, size, &p)) return TL__WPOS_ABOVE;
+        if (tl_add_overflow_i64(p, origin, out)) return TL__WPOS_ABOVE;
+        return TL__WPOS_VAL;
+    }
+    if (tl_mul_overflow_i64(id + 1, size, &p)) return TL__WPOS_BELOW;
+    if (tl_add_overflow_i64(p, origin - size, out)) return TL__WPOS_BELOW;
+    return TL__WPOS_VAL;
+}
+
+/*===========================================================================
  * Window ID Computation
  *===========================================================================*/
 
@@ -29,20 +65,19 @@ tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
                                  tl_ts_t window_origin, int64_t* out_id) {
     TL_ASSERT(out_id != NULL);
 
-    /* Reject non-positive window sizes in release builds; the floor division
+    /* Reject non-positive window sizes in release builds; the division
      * would otherwise hit UB. */
     if (window_size <= 0) {
         return TL_EINVAL;
     }
 
-    int64_t diff;
-    if (tl_sub_overflow_i64(ts, window_origin, &diff)) {
-        return TL_EOVERFLOW;
-    }
-
-    /* tl_floor_div_i64 rounds toward -infinity so windows align consistently
-     * for timestamps on both sides of window_origin. */
-    *out_id = tl_floor_div_i64(diff, window_size);
+    /* floor((ts - origin) / size) for the reduced origin, from the floored
+     * quotient and remainder of ts alone. Total: nothing here can overflow. */
+    int64_t origin = tl__window_norm_origin(window_origin, window_size);
+    int64_t q = ts / window_size;
+    int64_t r = ts % window_size;
+    if (r < 0) { q -= 1; r += window_size; }
+    *out_id = (r >= origin) ? q : q - 1;
     return TL_OK;
 }
 
@@ -65,50 +100,41 @@ void tl_window_bounds(int64_t window_id, tl_ts_t window_size, tl_ts_t window_ori
         return;
     }
 
-    /* start = origin + id*size, end = start + size. Every step is overflow-
-     * checked; on overflow we either saturate to TL_TS_MAX/MIN or, if only
-     * end overflows, mark the window as unbounded so callers know the window
-     * has no finite upper bound. */
-    int64_t product;
-    int64_t start;
-    int64_t end;
-
-    if (tl_mul_overflow_i64(window_id, window_size, &product)) {
-        if (window_id > 0) {
-            *out_start = TL_TS_MAX;
-            *out_end = TL_TS_MAX;
-            *end_unbounded = true;
-        } else {
-            *out_start = TL_TS_MIN;
-            *out_end = TL_TS_MIN;
-            *end_unbounded = false;
-        }
+    /* The exact window clipped to the int64 range. */
+    int64_t origin = tl__window_norm_origin(window_origin, window_size);
+    int64_t s = 0;
+    int64_t e = 0;
+    tl__wpos_t ps = tl__window_start_exact(window_id, window_size, origin, &s);
+    if (ps == TL__WPOS_ABOVE) {
+        /* No timestamp has such an id. */
+        *out_start = TL_TS_MAX;
+        *out_end = TL_TS_MAX;
+        *end_unbounded = true;
         return;
     }
-
-    if (tl_add_overflow_i64(window_origin, product, &start)) {
-        if (product > 0) {
-            *out_start = TL_TS_MAX;
-            *out_end = TL_TS_MAX;
-            *end_unbounded = true;
-        } else {
-            *out_start = TL_TS_MIN;
-            *out_end = TL_TS_MIN;
-            *end_unbounded = false;
-        }
-        return;
-    }
-
-    /* Only the end overflows: this is the trailing window that extends to
-     * +infinity. Encode it as (start, TL_TS_MAX, end_unbounded=true). */
-    if (tl_add_overflow_i64(start, window_size, &end)) {
+    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;
+    if (window_id == INT64_MAX) {
         *out_start = start;
         *out_end = TL_TS_MAX;
         *end_unbounded = true;
         return;
     }
 
-    *out_start = start;
-    *out_end = end;
-    *end_unbounded = false;
+    tl__wpos_t pe = tl__window_start_exact(window_id + 1, window_size, origin, &e);
+    if (pe == TL__WPOS_BELOW) {
+        /* The whole window lies below TL_TS_MIN: empty. */
+        *out_start = TL_TS_MIN;
+        *out_end = TL_TS_MIN;
+        *end_unbounded = false;
+    } else if (pe == TL__WPOS_ABOVE) {
+        /* Trailing window that extends to +infinity. Encode it as
+         * (start, TL_TS_MAX, end_unbounded=true). */
+        *out_start = start;
+        *out_end = TL_TS_MAX;
+        *end_unbounded = true;
+    } else {
+        *out_start = start;
+        *out_end = e;
+        *end_unbounded = false;
+    }
 }

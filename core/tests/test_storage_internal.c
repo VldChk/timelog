@@ -121,8 +121,17 @@ TEST_DECLARE(storage_window_id_at_origin) {
     int64_t id;
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(0, 10, 0, &id));
     TEST_ASSERT_EQ(0, id);
+
+    /* Ids are numbered from the reduced origin (100 mod 10 = 0). The grid is
+     * the same: a timestamp equal to the origin starts a window. */
+    tl_ts_t start, end;
+    bool unbounded;
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(100, 10, 100, &id));
-    TEST_ASSERT_EQ(0, id);
+    TEST_ASSERT_EQ(10, id);
+    tl_window_bounds(id, 10, 100, &start, &end, &unbounded);
+    TEST_ASSERT_EQ(100, start);
+    TEST_ASSERT_EQ(110, end);
+    TEST_ASSERT(!unbounded);
 }
 
 TEST_DECLARE(storage_window_bounds_basic) {
@@ -157,12 +166,22 @@ TEST_DECLARE(storage_window_ts_max_unbounded) {
 
 TEST_DECLARE(storage_window_id_overflow_underflow) {
     int64_t id;
+    tl_ts_t start, end;
+    bool unbounded;
 
-    /* Case 1: ts = INT64_MAX, origin = INT64_MIN => overflow */
-    TEST_ASSERT_STATUS(TL_EOVERFLOW, tl_window_id_for_ts(INT64_MAX, 1000, INT64_MIN, &id));
+    /* ts - origin does not fit in int64: the id is still computed (a failure
+     * here used to disable compaction for good) and names the exact window,
+     * clipped to the int64 range. */
+    TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MAX, 1000, INT64_MIN, &id));
+    tl_window_bounds(id, 1000, INT64_MIN, &start, &end, &unbounded);
+    TEST_ASSERT(unbounded);
+    TEST_ASSERT_EQ(INT64_MAX - 615, start);     /* INT64_MIN + k*1000 <= INT64_MAX */
 
-    /* Case 2: ts = INT64_MIN, origin = INT64_MAX => underflow */
-    TEST_ASSERT_STATUS(TL_EOVERFLOW, tl_window_id_for_ts(INT64_MIN, 1000, INT64_MAX, &id));
+    TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MIN, 1000, INT64_MAX, &id));
+    tl_window_bounds(id, 1000, INT64_MAX, &start, &end, &unbounded);
+    TEST_ASSERT(!unbounded);
+    TEST_ASSERT_EQ(INT64_MIN, start);
+    TEST_ASSERT_EQ(INT64_MIN + 615, end);       /* INT64_MAX - k*1000 > INT64_MIN */
 
     /* Valid edge case: ts = 0, origin = 0 => should work */
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(0, 1000, 0, &id));
@@ -170,6 +189,69 @@ TEST_DECLARE(storage_window_id_overflow_underflow) {
 
     /* Valid edge case: large but valid subtraction */
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MAX, 1000, 0, &id));
+}
+
+/* The window helpers are total and consistent over the whole int64 domain:
+ * every ts has a window, that window's bounds contain it, and neighbouring
+ * windows tile without gap or overlap - also at TL_TS_MIN / TL_TS_MAX and
+ * for origins where ts - origin does not fit in int64. */
+TEST_DECLARE(storage_window_grid_total_and_consistent) {
+    static const struct { tl_ts_t size, origin; } grids[] = {
+        {1, 0}, {1, 1}, {1, -1}, {1, INT64_MAX}, {1, INT64_MIN},
+        {10, 0}, {1000, 137}, {3600, -5000}, {3600000, 0}, {1024, 1023},
+        {(tl_ts_t)1 << 62, 0}, {INT64_MAX, 0}, {INT64_MAX, INT64_MAX},
+        {INT64_MAX, INT64_MIN}, {1000, INT64_MAX}, {1000, INT64_MIN},
+        {1000, (tl_ts_t)1 << 62}, {1000, -((tl_ts_t)1 << 62)},
+    };
+    static const tl_ts_t probes[] = {   /* ascending */
+        TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MIN + 999, TL_TS_MIN + 1000,
+        TL_TS_MIN + 3600000, -((tl_ts_t)1 << 62) - 1, -((tl_ts_t)1 << 62),
+        -5001, -5000, -1001, -1000, -1, 0, 1, 136, 137, 999, 1000, 1023, 1024,
+        ((tl_ts_t)1 << 62) - 1, (tl_ts_t)1 << 62, TL_TS_MAX - 5000,
+        TL_TS_MAX - 1000, TL_TS_MAX - 1, TL_TS_MAX,
+    };
+
+    for (size_t g = 0; g < sizeof(grids) / sizeof(grids[0]); g++) {
+        tl_ts_t w = grids[g].size, o = grids[g].origin;
+        int64_t prev_id = INT64_MIN;
+
+        for (size_t p = 0; p < sizeof(probes) / sizeof(probes[0]); p++) {
+            tl_ts_t ts = probes[p], start, end, nstart, nend;
+            bool unbounded, nunbounded;
+            int64_t id, nid;
+
+            TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(ts, w, o, &id));
+            TEST_ASSERT(id >= prev_id);                     /* monotone */
+            prev_id = id;
+
+            /* ts lies in its own window; TL_TS_MIN therefore starts the
+             * lowest window and TL_TS_MAX is in the unbounded one. */
+            tl_window_bounds(id, w, o, &start, &end, &unbounded);
+            TEST_ASSERT(start <= ts);
+            TEST_ASSERT(unbounded ? (end == TL_TS_MAX) : (ts < end));
+
+            /* Exact grid: no window is wider than the window size, and only
+             * the clipped first and last ones are narrower. */
+            if (unbounded) {
+                TEST_ASSERT((uint64_t)TL_TS_MAX - (uint64_t)start < (uint64_t)w);
+            } else if (start == TL_TS_MIN) {
+                TEST_ASSERT((uint64_t)end - (uint64_t)start <= (uint64_t)w);
+            } else {
+                TEST_ASSERT_EQ(w, end - start);
+            }
+
+            if (!unbounded) {       /* next window starts where this ends */
+                TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(end, w, o, &nid));
+                TEST_ASSERT_EQ(id + 1, nid);
+                tl_window_bounds(nid, w, o, &nstart, &nend, &nunbounded);
+                TEST_ASSERT_EQ(end, nstart);
+            }
+            if (start > TL_TS_MIN) { /* previous window ends where this starts */
+                TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(start - 1, w, o, &nid));
+                TEST_ASSERT_EQ(id - 1, nid);
+            }
+        }
+    }
 }
 
 /* window_size <= 0 should return TL_EINVAL or safe values. */
@@ -1898,6 +1980,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_negative_id);
     RUN_TEST(storage_window_ts_max_unbounded);
     RUN_TEST(storage_window_id_overflow_underflow);
+    RUN_TEST(storage_window_grid_total_and_consistent);
     RUN_TEST(storage_window_id_zero_size_invalid);
     RUN_TEST(storage_window_id_negative_size_invalid);
     RUN_TEST(storage_window_bounds_zero_size_degenerate);
