@@ -195,7 +195,7 @@ TEST_DECLARE(storage_window_id_overflow_underflow) {
  * every ts has a window, that window's bounds contain it, and neighbouring
  * windows tile without gap or overlap - also at TL_TS_MIN / TL_TS_MAX and
  * for origins where ts - origin does not fit in int64. */
-TEST_DECLARE(storage_window_grid_total_and_consistent) {
+TEST_DECLARE(f023_f024_window_grid_total_and_consistent) {
     static const struct { tl_ts_t size, origin; } grids[] = {
         {1, 0}, {1, 1}, {1, -1}, {1, INT64_MAX}, {1, INT64_MIN},
         {10, 0}, {1000, 137}, {3600, -5000}, {3600000, 0}, {1024, 1023},
@@ -1980,7 +1980,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_negative_id);
     RUN_TEST(storage_window_ts_max_unbounded);
     RUN_TEST(storage_window_id_overflow_underflow);
-    RUN_TEST(storage_window_grid_total_and_consistent);
+    RUN_TEST(f023_f024_window_grid_total_and_consistent);
     RUN_TEST(storage_window_id_zero_size_invalid);
     RUN_TEST(storage_window_id_negative_size_invalid);
     RUN_TEST(storage_window_bounds_zero_size_degenerate);

@@ -5,6 +5,10 @@ Importing the timelog C extension on a free-threaded CPython build
 The module's PyModuleDef declares Py_mod_gil = Py_MOD_GIL_NOT_USED,
 which the runtime honors only when the extension is correctly
 synchronized for genuine parallelism.
+
+The thread tests run in a child interpreter with a timeout: on a
+regression they hang or corrupt reference counts, and the parent must
+survive to report it.
 """
 
 from __future__ import annotations
@@ -19,6 +23,21 @@ import pytest
 
 
 pytestmark = [pytest.mark.freethreading]
+
+
+def _run_child(script: str, package_root: str, timeout: float):
+    """Run `script` on a GIL-less child; return the JSON of its last stdout line."""
+    env = os.environ.copy()
+    if package_root:
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = package_root + (os.pathsep + existing if existing else "")
+    env["PYTHON_GIL"] = "0"
+    completed = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, env=env, text=True,
+        timeout=timeout, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
 def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
@@ -36,27 +55,114 @@ def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
         """
     )
 
-    env = os.environ.copy()
-    if compat_package_root:
-        existing = env.get("PYTHONPATH", "")
-        if existing:
-            env["PYTHONPATH"] = compat_package_root + os.pathsep + existing
-        else:
-            env["PYTHONPATH"] = compat_package_root
-    env["PYTHON_GIL"] = "0"
-
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        check=True,
-        capture_output=True,
-        env=env,
-        text=True,
-    )
-
-    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+    payload = _run_child(script, compat_package_root, timeout=60)
     assert payload["before"] is False, "PYTHON_GIL=0 should disable GIL before import"
     assert payload["after"] is False, (
         "Importing timelog re-enabled the GIL on a free-threaded build. "
         "This indicates Py_mod_gil = Py_MOD_GIL_NOT_USED was not set, or "
         "the runtime refused the declaration."
     )
+
+
+def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_package_root):
+    """A reader waiting for core_lock must not block a stop-the-world.
+
+    v1.4.0 waited attached: the collector waited for that waiter, the waiter
+    for the lock holder, the holder (parked on pin_lock) for the collector.
+    This child hung within a second there.
+    """
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import gc, json, threading, time
+        from timelog import Timelog
+
+        log = Timelog()
+        log.extend((i, i) for i in range(100))
+        stop = threading.Event()
+        reads = [0] * 8
+
+        def reader(k):
+            while not stop.is_set():
+                log.min_ts()
+                reads[k] += 1
+
+        threads = [threading.Thread(target=reader, args=(k,)) for k in range(8)]
+        for t in threads:
+            t.start()
+        collections = 0
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            gc.collect()
+            collections += 1
+        stop.set()
+        for t in threads:
+            t.join()
+        log.close()
+        print(json.dumps({"reads": reads, "collections": collections}))
+        """
+    )
+
+    try:
+        out = _run_child(script, compat_package_root, timeout=60)
+    except subprocess.TimeoutExpired:
+        pytest.fail("readers + gc.collect() deadlocked (F-001)")
+    # Trigger state: every reader ran while the collector stopped the world.
+    assert min(out["reads"]) > 0 and out["collections"] >= 10, out
+
+
+def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
+    """A second writer deletes + flushes each batch the moment it is visible.
+
+    Out of the README contract (writes must be serialised), but it must not
+    corrupt memory. v1.4.0 registered payloads in the live table after
+    releasing core_lock, so the drain could release a payload before its
+    registration and close() released it again: thousands per round. Each
+    payload has two test-held references, so a double release shows as a
+    short refcount instead of freeing a live object.
+    """
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import array, json, sys, threading
+        from timelog import Timelog
+
+        N = 200_000
+        rounds = []
+        for _ in range(5):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            objs = [object() for _ in range(N)]
+            keep = list(objs)
+            before = [sys.getrefcount(o) for o in objs]
+            returned = threading.Event()
+            in_flight = []
+
+            def deleter():
+                while len(log) < N:
+                    pass
+                in_flight.append(not returned.is_set())
+                log.delete_range(0, N)
+                log.flush()
+
+            t = threading.Thread(target=deleter)
+            t.start()
+            log.bulk_append(array.array("q", range(N)), objs)
+            returned.set()
+            t.join()
+            left = len(log)
+            log.close()
+            after = [sys.getrefcount(o) for o in objs]   # same expression as `before`
+            short = sum(1 for a, b in zip(after, before) if a < b)
+            rounds.append({"in_flight": in_flight[0], "left": left, "short": short})
+            del objs, keep
+        print(json.dumps(rounds))
+        """
+    )
+
+    rounds = _run_child(script, compat_package_root, timeout=120)
+    assert all(r["left"] == 0 for r in rounds), rounds
+    # Trigger state: the second writer saw a batch while bulk_append was still running.
+    assert any(r["in_flight"] for r in rounds), rounds
+    assert [r["short"] for r in rounds] == [0] * len(rounds), rounds

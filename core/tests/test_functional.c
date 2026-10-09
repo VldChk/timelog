@@ -959,6 +959,138 @@ TEST_DECLARE(func_count_ooo_runs_with_tombstones) {
     tl_close(tl);
 }
 
+/* F-021: a sealed, unflushed memrun whose OOO run is older than a tombstone.
+ * Counts must filter each OOO run with its own watermark, as iteration does;
+ * the memrun-wide watermark skipped the tombstone (count 1725, rows 1625). */
+TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.ooo_budget_bytes = 30000;   /* head -> run at 1024 records; seal soon after */
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000000, 1));          /* in-order anchor */
+    for (tl_ts_t i = 0; i < 1024; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + i, 2));     /* OOO head -> run */
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000, 1100));   /* newer than the run */
+    for (tl_ts_t i = 0; i < 700; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5000 + i, 3));     /* OOO budget -> seal */
+    }
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(1, stats.memtable_sealed_runs);             /* trigger state */
+
+    uint64_t rows = 0;
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+    tl_record_t rec;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        rows++;
+    }
+    tl_iter_destroy(it);
+    TEST_ASSERT_EQ_U64(1625, rows);
+
+    uint64_t count = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &count));
+    TEST_ASSERT_EQ_U64(rows, count);
+    TEST_ASSERT_EQ_U64(rows, stats.records_estimate);
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 1000, 1100, 0, &count));
+    TEST_ASSERT_EQ_U64(0, count);
+
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+static uint64_t f089_rows(tl_iter_t* it) {
+    uint64_t n = 0;
+    tl_record_t rec;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        n++;
+    }
+    tl_iter_destroy(it);
+    return n;
+}
+
+/* F-089: counts and stats stop their L1 loop at the query range and count a
+ * fully covered segment by its record_count; point lookups and tombstone
+ * collection bound the same loop. All must agree with iteration, which takes
+ * none of these shortcuts: ranges that start and end on segment edges, around
+ * them and in the gaps, tombstones over L1, a record at TL_TS_MAX. */
+TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 10;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    enum { W = 12 };                        /* window w holds 10w + {2, 5, 7} */
+    for (tl_ts_t w = 0; w < W; w++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 2, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 5, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 7, 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 99));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 24, 47));     /* -> L0, over 3 L1 segments */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 105, 106));   /* memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 33, 98));           /* memtable, inside the first */
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(W + 1, stats.segments_l1);                /* one per window */
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+    TEST_ASSERT_EQ_U64(f089_rows(it), stats.records_estimate);
+
+    tl_ts_t probes[8 * W + 4];
+    size_t np = 0;
+    probes[np++] = TL_TS_MIN;
+    for (tl_ts_t w = 0; w < W; w++) {       /* window edges, record edges and gaps */
+        static const tl_ts_t off[8] = {0, 1, 2, 3, 6, 7, 8, 9};
+        for (size_t k = 0; k < 8; k++) {
+            probes[np++] = 10 * w + off[k];
+        }
+    }
+    probes[np++] = 10 * W;
+    probes[np++] = TL_TS_MAX - 1;
+    probes[np++] = TL_TS_MAX;
+
+    for (size_t i = 0; i < np; i++) {
+        uint64_t count = 0;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, probes[i], 0, 1, &count));
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, probes[i], &it));
+        TEST_ASSERT_EQ_U64(f089_rows(it), count);
+
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, probes[i], &it));
+        uint64_t point = f089_rows(it);
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, probes[i], &it));
+        TEST_ASSERT_EQ_U64(f089_rows(it), point);
+
+        for (size_t j = i + 1; j < np; j++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, probes[i], probes[j], 0, &count));
+            TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, probes[i], probes[j], &it));
+            TEST_ASSERT_EQ_U64(f089_rows(it), count);
+        }
+    }
+
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
 TEST_DECLARE(func_stats_active_memtable_filtered) {
     /* Insert records, add tombstone covering some active records,
      * verify tl_stats().records_estimate excludes tombstoned active records. */
@@ -2157,66 +2289,90 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
 }
 
 /* Compaction must keep working at the edges of the int64 domain and for any
- * window origin. Each case used to disable compaction for good (TL_EINVAL,
- * TL_EOVERFLOW, a "successful" no-op, or an endless delete-debt scan). */
-TEST_DECLARE(func_compact_window_extremes) {
-    static const struct {
-        tl_ts_t  window_size, window_origin;
-        uint32_t max_windows;
-        double   debt;
-        tl_ts_t  special_ts;        /* one extra record per round */
-        tl_ts_t  del_t1, del_t2;    /* one delete_range per round (hits no record) */
-    } cases[] = {
-        {0,    0,     0, 0.0, TL_TS_MIN, 0, 0},                 /* record in the lowest window */
-        {0,    1000,  0, 0.0, 5000, TL_TS_MIN, 100},            /* origin > 0, tombstone from TL_TS_MIN */
-        {0,    -1000, 0, 0.0, TL_TS_MAX, 0, 0},                 /* origin < 0, record at TL_TS_MAX */
-        {0,    -1000, 0, 0.0, 5000, 2000000, TL_TS_MAX},        /* origin < 0, tombstone up to TL_TS_MAX */
-        {1,    0,     0, 0.0, TL_TS_MAX, 0, 0},                 /* top window starts at TL_TS_MAX */
-        {1024, 1023,  0, 0.0, TL_TS_MAX, 0, 0},                 /* same, wider window */
-        {1,    0,     4, 0.0, 5000, TL_TS_MIN, 100},            /* window-id span wider than int64, capped */
-        {1,    -1,    0, 0.5, 5000, TL_TS_MAX - 10, TL_TS_MAX}, /* delete-debt scan at the top of the id range */
-    };
+ * window origin. Three rounds, each: `ordinary` records plus one special
+ * record (and one delete that hits no record), flush, maintenance until it
+ * has no work (automatic triggers such as delete debt), then an explicit
+ * compaction until it has no work. Afterwards no L0 segment and no tombstone
+ * is left. Each case below used to disable compaction for good. */
+static void compact_window_rounds(tl_ts_t window_size, tl_ts_t window_origin,
+                                  uint32_t max_windows, double debt, int ordinary,
+                                  tl_ts_t special_ts, tl_ts_t del_t1, tl_ts_t del_t2) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = window_size;
+    cfg.window_origin = window_origin;
+    cfg.max_compaction_windows = max_windows;
+    cfg.delete_debt_threshold = debt;
 
-    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        tl_config_t cfg;
-        tl_config_init_defaults(&cfg);
-        cfg.maintenance_mode = TL_MAINT_DISABLED;
-        cfg.window_size = cases[c].window_size;
-        cfg.window_origin = cases[c].window_origin;
-        cfg.max_compaction_windows = cases[c].max_windows;
-        cfg.delete_debt_threshold = cases[c].debt;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
 
-        tl_timelog_t* tl = NULL;
-        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-        for (int round = 0; round < 3; round++) {
-            for (int i = 0; i < 5; i++) {
-                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + round * 10 + i, 1));
-            }
-            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, cases[c].special_ts, 2));
-            if (cases[c].del_t1 < cases[c].del_t2) {
-                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, cases[c].del_t1, cases[c].del_t2));
-            }
-            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-            TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
-            tl_status_t st;
-            while ((st = tl_maint_step(tl)) == TL_OK) {}
-            TEST_ASSERT_STATUS(TL_EOF, st);
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < ordinary; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + round * 10 + i, 1));
         }
-
-        tl_snapshot_t* snap = NULL;
-        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-        tl_stats_t stats;
-        TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-        TEST_ASSERT_EQ_U64(0, stats.segments_l0);
-        TEST_ASSERT_EQ_U64(0, stats.tombstone_count);
-        TEST_ASSERT_EQ_U64(18, stats.records_estimate);
-#ifdef TL_DEBUG
-        TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
-#endif
-        tl_snapshot_release(snap);
-        tl_close(tl);
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, special_ts, 2));
+        if (del_t1 < del_t2) {
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, del_t1, del_t2));
+        }
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        tl_status_t st;
+        while ((st = tl_maint_step(tl)) == TL_OK) {}
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+        while ((st = tl_maint_step(tl)) == TL_OK) {}
+        TEST_ASSERT_STATUS(TL_EOF, st);
     }
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(0, stats.segments_l0);
+    TEST_ASSERT_EQ_U64(0, stats.tombstone_count);
+    TEST_ASSERT_EQ_U64(3 * (ordinary + 1), stats.records_estimate);
+#ifdef TL_DEBUG
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+#endif
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* F-024: a record in the lowest window (numpy NaT is TL_TS_MIN): its window
+ * collapsed to [TL_TS_MIN, TL_TS_MIN) and every compaction failed (TL_EINVAL). */
+TEST_DECLARE(f024_compact_record_in_lowest_window) {
+    compact_window_rounds(0, 0, 0, 0.0, 5, TL_TS_MIN, 0, 0);
+}
+
+/* F-023: non-zero origin: ts - origin overflowed for a tombstone from
+ * TL_TS_MIN (origin > 0) and for a record or tombstone end at TL_TS_MAX
+ * (origin < 0), and selection failed with TL_EOVERFLOW. */
+TEST_DECLARE(f023_compact_nonzero_origin_at_domain_edges) {
+    compact_window_rounds(0, 1000, 0, 0.0, 5, 5000, TL_TS_MIN, 100);
+    compact_window_rounds(0, -1000, 0, 0.0, 5, TL_TS_MAX, 0, 0);
+    compact_window_rounds(0, -1000, 0, 0.0, 5, 5000, 2000000, TL_TS_MAX);
+}
+
+/* F-027: a top window that starts exactly at TL_TS_MAX, compacted alone: its
+ * L1 segment was not re-selected, and the next compaction failed (TL_EINVAL).
+ * An input with a lower timestamp hides it, so no ordinary records here. */
+TEST_DECLARE(f027_compact_top_window_at_ts_max) {
+    compact_window_rounds(1, 0, 0, 0.0, 0, TL_TS_MAX, 0, 0);
+    compact_window_rounds(1024, 1023, 0, 0.0, 0, TL_TS_MAX, 0, 0);
+}
+
+/* F-110: window size 1 with a window cap: the window-id span of a tombstone
+ * from TL_TS_MIN does not fit in int64 (TL_EOVERFLOW). */
+TEST_DECLARE(f110_compact_window1_capped_open_delete) {
+    compact_window_rounds(1, 0, 4, 0.0, 5, 5000, TL_TS_MIN, 100);
+}
+
+/* F-025: the delete-debt trigger scan reached window id INT64_MAX and wid++
+ * overflowed (UBSan report; an endless loop in release builds). The scan runs
+ * in maint_step without an explicit compaction request. */
+TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
+    compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }
 
 /*===========================================================================
@@ -2406,6 +2562,62 @@ TEST_DECLARE(func_flush_build_survives_enomem) {
     tl_snapshot_release(snap);
 
     tl_close(tl);
+}
+
+/* F-022: a delete that returns TL_ENOMEM must change nothing (timelog.h: "NO
+ * data was inserted"). The first allocation of the covering delete fails, for
+ * every tombstone-set size up to 24: at some size the set has to grow half-way
+ * through the insert. A partial insert deleted rows and left the set
+ * non-canonical, which made every later flush fail with TL_EINVAL. */
+TEST_DECLARE(f022_failed_delete_changes_nothing) {
+    int enomem_seen = 0;
+    for (tl_ts_t n = 1; n <= 24; n++) {
+        func_targeted_fail_ctx_t fail_ctx = {0};
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.allocator.ctx = &fail_ctx;
+        cfg.allocator.malloc_fn = func_targeted_fail_malloc;
+        cfg.allocator.calloc_fn = func_targeted_fail_calloc;
+        cfg.allocator.realloc_fn = func_targeted_fail_realloc;
+        cfg.allocator.free_fn = func_targeted_fail_free;
+
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        for (tl_ts_t ts = 0; ts < 2 * n; ts++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+        }
+        for (tl_ts_t k = 0; k < n; k++) {           /* n fragments [2k, 2k+1) */
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 2 * k, 2 * k + 1));
+        }
+
+        /* Covers all n odd rows: a head piece, n - 1 gaps and a tail piece. */
+        fail_ctx.alloc_count = 0;
+        fail_ctx.fail_after_n = 1;
+        tl_status_t st = tl_delete_range(tl, -1, 2 * n);
+        fail_ctx.fail_after_n = 0;
+        TEST_ASSERT(st == TL_OK || st == TL_ENOMEM);
+        enomem_seen += (st == TL_ENOMEM);
+
+        /* One successful write, so no cached view hides a partial delete. */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000, 1));
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_iter_t* it = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 2 * n, &it));
+        tl_ts_t rows = 0;
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            rows++;
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);
+        TEST_ASSERT_EQ(st == TL_OK ? 0 : n, rows);
+
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        tl_close(tl);
+    }
+    TEST_ASSERT(enomem_seen > 0);   /* the failure hit a delete, not just spare capacity */
 }
 
 #ifdef TL_TEST_HOOKS
@@ -3190,6 +3402,8 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_matches_iter_scan);
     RUN_TEST(func_count_cross_validate_l1);
     RUN_TEST(func_count_ooo_runs_with_tombstones);
+    RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
+    RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */
@@ -3239,10 +3453,15 @@ void run_functional_tests(void) {
 
     /* Window grid freeze test (1 test) - verifies L1 non-overlap invariant */
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
-    RUN_TEST(func_compact_window_extremes);
+    RUN_TEST(f024_compact_record_in_lowest_window);
+    RUN_TEST(f023_compact_nonzero_origin_at_domain_edges);
+    RUN_TEST(f027_compact_top_window_at_ts_max);
+    RUN_TEST(f110_compact_window1_capped_open_delete);
+    RUN_TEST(f025_delete_debt_scan_at_top_window_id);
 
     /* Failure handling tests (4 tests) - uses allocator/log hooks */
     RUN_TEST(func_flush_build_survives_enomem);
+    RUN_TEST(f022_failed_delete_changes_nothing);
     RUN_TEST(func_publish_phase_enomem);
     RUN_TEST(func_transient_errors_are_logged);
     RUN_TEST(func_eoverflow_clears_pending_manual_mode);
