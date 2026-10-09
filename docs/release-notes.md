@@ -4,6 +4,35 @@ Concise user-facing summary of the current release line. Deeper behavior
 contracts live in `docs/python-api.md`, `docs/configuration.md`, and
 `docs/performance.md`.
 
+## Unreleased
+
+Focus: correctness fixes from the October 2026 review.
+
+- Free-threaded 3.14t: concurrent readers next to `gc.collect()` no longer
+  deadlock the process.
+- `extend()` under `busy_policy="raise"` now stores its whole input and then
+  raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
+  dropped the rest of the input.
+- `len()`, `in` and range counts agree with iteration when a sealed,
+  unflushed memtable holds out-of-order records.
+- A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
+  part of it and leave every later flush failing.
+- Compaction works with records or deletes at the edges of the timestamp
+  range (`NaT`, `TL_TS_MIN`, `TL_TS_MAX`) and with a non-zero
+  `window_origin`; 1.4.0 raised from `maint_step()` and stopped compacting.
+- An open reader no longer holds back payloads written after it opened; it
+  delays only payloads inserted before it and removed after it (see
+  `docs/operations.md`).
+- Point lookups and narrow counts no longer scan every L1 segment: 30-240x
+  faster at 20,000 segments.
+- Garbage collection frees a log reachable from a live iterator's payload,
+  and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
+  teardown with an open reader no longer leaks a thread.
+- `reopen()` raises while readers of a finalizer-closed engine are still
+  alive.
+- Known cost: a single `append()` is about 30 % slower than in 1.4.0
+  (payload registration now happens before the write); batch writes 3-15 %.
+
 ## 1.4.0
 
 Focus: export APIs and a large internal simplification at zero regression.

@@ -393,6 +393,8 @@ class Timelog(_CTimelog):
 
         Note:
             TimelogBusyError means the records WERE committed; do not retry.
+            Under busy_policy="raise" it comes once, after the whole input
+            is stored.
         """
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default

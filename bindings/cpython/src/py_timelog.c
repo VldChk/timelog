@@ -3496,7 +3496,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "are committed even if a later chunk fails.\n"
      "mostly_ordered is accepted for compatibility and currently ignored;\n"
      "sortedness is always verified, so the flag has no effect.\n\n"
-     "Note: TimelogBusyError means the records WERE committed; do not retry."},
+     "Note: TimelogBusyError means the records WERE committed; do not retry.\n"
+     "Under busy_policy='raise' it comes once, after the whole input is stored."},
 
     {"bulk_append", (PyCFunction)(void(*)(void))PyTimelog_bulk_append,
      METH_VARARGS | METH_KEYWORDS,
