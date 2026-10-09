@@ -172,7 +172,10 @@ def main() -> int:
             sha = git("rev-parse", "--verify", words[0] + "^{commit}").stdout.strip()
             mapped[sha] = [w[2:] for w in words[1:] if re.fullmatch(r"F-\d{3}", w)]
     results = []
-    for line in git("log", "--reverse", "--format=%H%x09%s", a.range).stdout.splitlines():
+    log = git("log", "--reverse", "--format=%H%x09%s", a.range).stdout.splitlines()
+    for sha in mapped.keys() - {line.split("\t")[0] for line in log}:
+        print(f"warning: mapped commit {sha[:9]} is not in {a.range}, not checked", file=sys.stderr)
+    for line in log:
         sha, subject = line.split("\t", 1)
         if sha in mapped:
             ids = mapped[sha]
