@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Binding micro-benchmarks for interleaved A/B runs (benchmarks/ab.py), on the timelog package found on sys.path.
+
+    python3 benchmarks/micro.py --list     one line per benchmark: <name> <findings> <unit>
+    python3 benchmarks/micro.py <name>     run it and print one number, lower is better (SKIP when not applicable)
+
+Each benchmark is tagged with the review finding(s) it measures; shapes follow the review's harnesses
+(review-scratch/perf/retired.py, ft_scale.py, bpstall.py, tomb.py, sparse.py; sec/pin_leak_bg.py).
+"""
+import array
+import sys
+import threading
+import time
+import weakref
+
+from timelog import Timelog
+
+pc = time.perf_counter
+BENCH = {}
+
+
+def bench(tags, unit):
+    def reg(fn):
+        BENCH[fn.__name__] = (tags, unit, fn)
+        return fn
+    return reg
+
+
+class P:
+    """A payload that can be counted: alive while the binding still holds it."""
+    __slots__ = ("__weakref__",)
+
+
+def manual(**kw):
+    return Timelog(maintenance="disabled", busy_policy="flush", **kw)
+
+
+def settle(log):
+    log.flush()
+    log.compact()
+    while log.maint_step():
+        pass
+
+
+def ints(n, start=0):
+    return array.array("q", range(start, start + n))
+
+
+@bench("F-092,F-152", "ns/op")
+def py_append():
+    log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
+    ap = log.append
+    t0 = pc()
+    for i, o in enumerate(objs):
+        ap(i, o)
+    return (pc() - t0) / len(objs) * 1e9
+
+
+@bench("F-092,F-091,F-152", "ns/record")
+def py_extend():
+    log, pairs = manual(memtable_max_bytes=64 << 20), [(i, P()) for i in range(200_000)]
+    t0 = pc()
+    log.extend(pairs)
+    return (pc() - t0) / len(pairs) * 1e9
+
+
+@bench("F-092,F-152", "ns/record")
+def py_bulk_append():
+    log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(500_000)]
+    ts = ints(len(objs))
+    t0 = pc()
+    log.bulk_append(ts, objs)
+    return (pc() - t0) / len(objs) * 1e9
+
+
+def loaded(n=100_000, **kw):
+    log = manual(memtable_max_bytes=64 << 20, **kw)
+    log.bulk_append(ints(n), [1.0] * n)
+    settle(log)
+    return log
+
+
+@bench("F-152,F-089", "us/op")
+def py_iter_small():
+    log, q = loaded(), 20_000
+    t0 = pc()
+    for k in range(0, 5 * q, 5):
+        for _ in log[k:k + 10]:
+            pass
+    return (pc() - t0) / q * 1e6
+
+
+@bench("F-152", "us/op")
+def py_point():
+    log, q = loaded(), 50_000
+    t0 = pc()
+    for k in range(q):
+        it = log.point(k)
+        next(it)
+        it.close()
+    return (pc() - t0) / q * 1e6
+
+
+@bench("F-049", "us/op")
+def py_contains():
+    log, q = loaded(), 50_000
+    t0 = pc()
+    for k in range(q):
+        if k not in log:
+            raise SystemExit("missing record")
+    return (pc() - t0) / q * 1e6
+
+
+def many_l1(n=20_000):
+    log = manual(memtable_max_bytes=64 << 20, window_size=1)
+    log.bulk_append(ints(n), [1.0] * n)
+    settle(log)
+    return log
+
+
+@bench("F-089", "us/op")
+def py_len_l1():
+    log, q = many_l1(), 200
+    t0 = pc()
+    for _ in range(q):
+        len(log)
+    return (pc() - t0) / q * 1e6
+
+
+@bench("F-089", "us/op")
+def py_iter_l1():
+    log, q = many_l1(), 2_000
+    t0 = pc()
+    for k in range(q):
+        log[k:k + 1].close()
+    return (pc() - t0) / q * 1e6
+
+
+def retention_ticks(log, ticks, per_tick, keep=None):
+    """Append per_tick fresh payloads, delete them, flush and compact; returns the weakrefs."""
+    refs, t = [], 1_000
+    for _ in range(ticks):
+        objs = [P() for _ in range(per_tick)]
+        refs += [weakref.ref(o) for o in objs]
+        log.bulk_append(ints(per_tick, t), objs)
+        del objs
+        t += per_tick
+        log.cutoff(t)
+        settle(log)
+        log.append(t, None)   # an engine entry point after the publish: drains what may be released
+    return refs
+
+
+@bench("F-152", "ns/payload")
+def py_retire():
+    log = manual()
+    t0 = pc()
+    retention_ticks(log, 5, 20_000)
+    return (pc() - t0) / 100_000 * 1e9
+
+
+@bench("F-152", "payloads")
+def py_parked_reader():
+    log = manual()
+    log.append(0, 1.0)
+    it = iter(log[0:1])   # parked reader, never advanced
+    refs = retention_ticks(log, 5, 20_000)
+    alive = sum(r() is not None for r in refs)
+    it.close()
+    return float(alive)
+
+
+@bench("F-108", "ms")
+def py_drain_pause():
+    log, n = manual(), 200_000
+    log.bulk_append(ints(n), [P() for _ in range(n)])
+    log.flush()
+    it = iter(log[0:10])   # reader pin held across the delete and its compaction
+    log.cutoff(n)
+    settle(log)
+    t0 = pc()
+    it.close()   # the release of every retired payload happens here
+    return (pc() - t0) * 1e3
+
+
+@bench("F-102", "us/op")
+def py_tomb_iter():
+    log, q = loaded(200_000), 5_000
+    for k in range(10_000):
+        del log[20 * k + 7]
+    t0 = pc()
+    for k in range(0, 40 * q, 40):
+        for _ in log[k:k + 10]:
+            pass
+    return (pc() - t0) / q * 1e6
+
+
+@bench("F-164", "ns/op")
+def py_ft_scale():
+    if getattr(sys, "_is_gil_enabled", lambda: True)():
+        return None
+    log, threads, counts, stop = loaded(), 4, [0] * 4, threading.Event()
+
+    def reader(i):
+        k, n = i, 0
+        while not stop.is_set():
+            log.point(k % 100_000).close()
+            k += 7
+            n += 1
+        counts[i] = n
+    ths = [threading.Thread(target=reader, args=(i,)) for i in range(threads)]
+    t0 = pc()
+    for t in ths:
+        t.start()
+    time.sleep(0.5)
+    stop.set()
+    for t in ths:
+        t.join()
+    return (pc() - t0) / sum(counts) * 1e9
+
+
+@bench("F-043,F-001,F-092", "ns/op")
+def py_rw_append():
+    """Append cost next to a thread polling point(): each fresh snapshot copies the memtable under writer_mu.
+    Free-threaded only (bpstall.py point mode on 3.14t, as the perf plan runs it). With a GIL the number is
+    the 5 ms switch interval plus scheduler wake-up latency, not F-043."""
+    if getattr(sys, "_is_gil_enabled", lambda: True)():
+        return None
+    log, stop, n = Timelog(busy_policy="silent"), threading.Event(), 100_000   # defaults: background maintenance
+
+    def reader():
+        while not stop.is_set():
+            log.point(12_345).close()
+    th = threading.Thread(target=reader)
+    th.start()
+    ap = log.append
+    t0 = pc()
+    for t in range(n):
+        ap(t, 7)
+    dt = pc() - t0
+    stop.set()
+    th.join()
+    log.close()
+    return dt / n * 1e9
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        for name, (tags, unit, _) in BENCH.items():
+            print(name, tags, unit)
+        return 0
+    if len(sys.argv) != 2 or sys.argv[1] not in BENCH:
+        print(__doc__, file=sys.stderr)
+        return 1
+    v = BENCH[sys.argv[1]][2]()
+    print("SKIP" if v is None else f"{v:.6g}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
