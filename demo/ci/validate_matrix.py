@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Local validation matrix: build and run every timelog suite on every interpreter and sanitizer.
 
-    python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full] [--legs a,b] [--jobs N] [--parallel N]
+    python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full|rigor] [--legs a,b] [--jobs N] [--parallel N]
+                                       [--fuzz-seconds S]
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
 with --with-thread-sanitizer, whose suppression list TL_TSANFT_SUPP may name); each needs pytest and pytest-timeout.
@@ -24,6 +25,7 @@ SRC = Path(__file__).resolve().parents[2]
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft", "py-asan",
         "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing"]
+FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
 FT_KEYS = {"314t", "dbgft"}
 
 
@@ -182,9 +184,9 @@ def leg_py(L: Leg, key: str) -> None:
     py = interp(key)
     pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
     env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
-    marks = [] if L.a.tier == "full" else ["-m", "not stress"]
+    marks = [] if L.a.tier != "quick" else ["-m", "not stress"]
     L.pytest(py, pkg, env, ["python/tests", *marks])
-    if L.a.tier == "full" and (SRC / "demo" / "tests").is_dir() and key == "313":
+    if L.a.tier != "quick" and (SRC / "demo" / "tests").is_dir() and key == "313":
         # demo modules put <repo>/python first on sys.path
         home = private_home(L.a.root / "demohome", pkg, {"demo": SRC / "demo", "pyproject.toml": SRC / "pyproject.toml"})
         L.pytest(py, pkg, env, ["demo/tests"], cwd=home)
@@ -305,8 +307,88 @@ def leg_typing(L: Leg) -> None:
         raise Fail(", ".join(bad))
 
 
+def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
+    """Run {name: (cmd, timeout)} --jobs at a time, one log each in logs/<leg>/<name>.log; returns the failures."""
+    (L.a.root / "logs" / L.name).mkdir(parents=True, exist_ok=True)
+
+    def one(item: tuple) -> str:
+        name, (cmd, timeout) = item
+        sub = Leg(f"{L.name}/{name}", L.a)
+        sub.log.write_text("")
+        rc = sub.sh(cmd, env=env, timeout=timeout)
+        return f"{name} rc={rc}: {sub.tail(r'MISMATCH|FUZZ FAILURE|ERROR:|runtime error|TIMEOUT')}" if rc else ""
+
+    with cf.ThreadPoolExecutor(int(L.a.jobs)) as ex:
+        bad = [r for r in ex.map(one, runs.items()) if r]
+    with open(L.log, "a") as f:
+        f.write(f"\n{len(runs) - len(bad)} of {len(runs)} runs clean; logs in {L.a.root / 'logs' / L.name}\n")
+        f.writelines(b + "\n" for b in bad)
+    return bad
+
+
+def leg_oracle(L: Leg) -> None:
+    """core/tests/oracle under ASan+UBSan: diff_model over random logs, every fuzz_ops configuration (x10 in rigor)."""
+    bd = L.build("oracle", "Debug", python=False)
+    if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_diff_model", "oracle_fuzz_ops"]):
+        raise Fail("build of the oracle targets failed")
+    x = 10 if L.a.tier == "rigor" else 1
+    env = {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=1",
+           "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:abort_on_error=1",
+           "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}"}
+    runs = {f"diff_model-{s}": (nopreload([bd / "oracle_diff_model", s, 250 * x]), 3600 * x)
+            for s in range(1, 2000 * x, 250 * x)}
+    for c in range(13):  # 5 and 10 run the background worker, where injected faults are off
+        runs[f"fuzz_ops-c{c}"] = (nopreload([bd / "oracle_fuzz_ops", c, 1, 20000 * x]), 1800 * x)
+        if c not in (5, 10):
+            runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, 2, 10000 * x, 10]), 1800 * x)
+    bad = harness_runs(L, runs, env)
+    L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 13 "
+                   f"configurations x {20000 * x} ops + 11 with faults")
+    if bad:
+        L.notes.append(bad[0])
+        raise Fail(f"{len(bad)} oracle runs failed")
+
+
+def leg_fuzz(L: Leg) -> None:
+    """libFuzzer on core/tests/oracle/lf_ops.c (background worker): ASan+UBSan, then TSan; corpus under the root."""
+    cc = shutil.which("clang-18") or shutil.which("clang")
+    if not cc:
+        raise Skip("clang not found")
+    secs = L.a.fuzz_seconds or (1800 if L.a.tier == "rigor" else 120)
+    corpus = L.a.root / "fuzz" / "corpus"
+    corpus.mkdir(parents=True, exist_ok=True)
+    bad = []
+    for flavour, san, env, wrap in [
+            ("asan", "address-undefined", {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+                                           "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}, nopreload),
+            ("tsan", "thread", {"TSAN_OPTIONS": f"halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0:"
+                                                f"suppressions={SRC / '.tsan-suppressions'}"},
+             lambda c: nopreload(["setarch", "-R", *c]))]:
+        bd = L.build(f"fuzz-{flavour}", "Debug", san=san, python=False,
+                     wrap=lambda c: inside({"CC": cc, "CFLAGS": "-fsanitize=fuzzer-no-link"}, c))
+        if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_lf_ops"]):
+            raise Fail(f"build of oracle_lf_ops ({flavour}) failed")
+        art = L.a.root / "fuzz" / f"artifacts-{flavour}"
+        shutil.rmtree(art, ignore_errors=True)
+        art.mkdir(parents=True)
+        # long inputs from the start: 60 s reach more coverage than the default slow length ramp
+        rc = L.sh(wrap([bd / "oracle_lf_ops", f"-max_total_time={secs}", "-max_len=2048", "-len_control=0",
+                        "-timeout=120", "-rss_limit_mb=4000", "-seed=1", f"-artifact_prefix={art}/",
+                        "-print_final_stats=1", corpus]),
+                  env=env, timeout=secs + 900)
+        found = sorted(art.iterdir())
+        L.notes.append(f"{flavour} {secs}s: {L.tail(r'stat::number_of_executed_units').split(':')[-1].strip()} "
+                       f"execs, artifacts {len(found)}")
+        if rc or found:
+            bad.append(f"{flavour} rc={rc} {L.tail(r'LF-FAIL|ERROR:|runtime error')} {found[0] if found else ''}")
+    L.notes.append(f"corpus {len(list(corpus.iterdir()))} inputs in {corpus}")
+    if bad:
+        raise Fail("; ".join(bad))
+
+
 LEGS = {"c-asan": leg_c_asan, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel, "py-asan": leg_py_asan,
         "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static, "typing": leg_typing,
+        "oracle": leg_oracle, "fuzz": leg_fuzz,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
@@ -331,14 +413,15 @@ def run_leg(name: str, a: argparse.Namespace) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
-    ap.add_argument("--tier", choices=["quick", "full"], default="quick")
+    ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")
+    ap.add_argument("--fuzz-seconds", type=int, help="libFuzzer time per flavour (default 120, rigor 1800)")
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=str(max(2, (os.cpu_count() or 4) // 4)))
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
     a = ap.parse_args()
     a.root = a.root.resolve()
     (a.root / "logs").mkdir(parents=True, exist_ok=True)
-    names = [n for n in a.legs.split(",") if n] or (FULL if a.tier == "full" else QUICK)
+    names = [n for n in a.legs.split(",") if n] or (QUICK if a.tier == "quick" else FULL)
     unknown = [n for n in names if n not in LEGS]
     if unknown:
         ap.error(f"unknown legs: {unknown}; known: {sorted(LEGS)}")
