@@ -14,6 +14,13 @@
 ## Maintenance Modes
 
 - Background mode: worker auto-starts at open.
+- Each background instance owns one OS thread, which wakes every
+  `maintenance_wakeup_ms` (default 100 ms, 10 times per second) even when the
+  log is idle; 2,000 idle logs measured 15 % of one core. For many logs use
+  `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a
+  larger `maintenance_wakeup_ms`. When the OS refuses the thread (a process or
+  container thread limit), opening a background log or `start_maintenance()`
+  fails; C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR` line on `log_fn`.
 - Disabled mode: use `flush()` and `maint_step()` manually.
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead

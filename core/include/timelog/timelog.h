@@ -628,7 +628,8 @@ TL_API tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  *         TL_EINVAL   tl is NULL
  *         TL_ESTATE   Mode is not TL_MAINT_BACKGROUND
  *         TL_EBUSY    Stop in progress (STOPPING state) - retry later
- *         TL_EINTERNAL Thread creation failed
+ *         TL_EINTERNAL Thread creation failed (logged at TL_LOG_ERROR; each
+ *                     background instance owns one OS thread)
  *
  * Thread Safety: Safe to call from any thread.
  * Idempotency: If already running, returns TL_OK without action.

@@ -32,6 +32,8 @@ Focus: correctness fixes from the October 2026 review.
 - Garbage collection frees a log reachable from a live iterator's payload,
   and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
   teardown with an open reader no longer leaks a thread.
+- C API: a failed maintenance-thread start is logged at `TL_LOG_ERROR` through
+  `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at

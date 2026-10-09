@@ -1795,6 +1795,9 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
                                        tl);
     if (st != TL_OK) {
         TL_UNLOCK_MAINT(tl);
+        tl_log_ctx_t* log = &tl->log;
+        TL_LOG_ERROR("could not start the maintenance thread "
+                     "(OS thread limit?); use TL_MAINT_DISABLED for many instances");
         return TL_EINTERNAL;
     }
 

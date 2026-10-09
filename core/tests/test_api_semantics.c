@@ -28,6 +28,9 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 /*===========================================================================
  * Status Code Tests
@@ -731,6 +734,63 @@ TEST_DECLARE(f030_fork_child_close_does_not_hang) {
 }
 #endif /* !_WIN32 */
 
+#ifdef __linux__
+static int g_f154_errors = 0;
+static char g_f154_msg[256];
+
+static void f154_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR) {
+        g_f154_errors++;
+        snprintf(g_f154_msg, sizeof(g_f154_msg), "%s", msg);
+    }
+}
+
+/* Child: RLIMIT_NPROC 1 lets no thread start, so a background open fails. */
+static int f154_child(tl_timelog_t* unused) {
+    (void)unused;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NPROC, &rl) != 0) {
+        return 10;
+    }
+    rl.rlim_cur = 1;
+    if (setrlimit(RLIMIT_NPROC, &rl) != 0) {
+        return 10;
+    }
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.log_fn = f154_log_fn;
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st == TL_OK) {
+        return 77;  /* the worker thread started anyway */
+    }
+    if (st != TL_EINTERNAL || tl != NULL) {
+        return 3;
+    }
+    if (g_f154_errors != 1 || strstr(g_f154_msg, "maintenance thread") == NULL) {
+        return 4;
+    }
+    return 0;
+}
+
+/* F-154 (core half): a failed maintenance-thread start is logged through
+ * log_fn before tl_open()/tl_maint_start() return TL_EINTERNAL. */
+TEST_DECLARE(f154_thread_create_failure_is_logged) {
+    int rc = api_run_in_child(NULL, f154_child);
+    if (rc == 77 && geteuid() == 0) {
+        printf("[SKIP: root ignores RLIMIT_NPROC] ");
+        return;
+    }
+    TEST_ASSERT_MSG(rc != 10, "setrlimit(RLIMIT_NPROC) failed in the child");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: the worker started under RLIMIT_NPROC 1");
+    TEST_ASSERT_MSG(rc != 3, "background tl_open did not fail with TL_EINTERNAL and *out == NULL");
+    TEST_ASSERT_MSG(rc != 4, "no single TL_LOG_ERROR line names the maintenance thread");
+    TEST_ASSERT_EQ(0, rc);
+}
+#endif /* __linux__ */
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -785,5 +845,8 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f031_backpressure_no_wait_after_maint_stop);
 #ifndef _WIN32
     RUN_TEST(f030_fork_child_close_does_not_hang);
+#endif
+#ifdef __linux__
+    RUN_TEST(f154_thread_create_failure_is_logged);
 #endif
 }

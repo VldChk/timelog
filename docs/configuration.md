@@ -11,6 +11,12 @@ Sources of truth:
 
 `Contract`
 - In background mode, maintenance worker is auto-started by open.
+- Each background instance owns one OS thread that wakes every
+  `maintenance_wakeup_ms` (default 100 ms) even when idle: 2,000 idle logs are
+  2,000 threads and measured 15 % of one core. For many logs use
+  `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a larger
+  `maintenance_wakeup_ms`. Opening a background log fails when the OS refuses
+  the thread (thread limit).
 
 ## Important Parameters
 

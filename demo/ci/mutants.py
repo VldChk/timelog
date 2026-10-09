@@ -198,6 +198,8 @@ mut("decref-under-lock", "py", "survives:F-143", _DECREF, why="payload released 
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")
 mut("gil-used", "py-ft", "survives:F-070", ("bindings/cpython/src/module.c", "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},", "    {Py_mod_gil, Py_MOD_GIL_USED},"),
     why="module declares that it needs the GIL")
+mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the maintenance thread \"", "        if (0) TL_LOG_ERROR(\"could not start the maintenance thread \""),
+    why="a failed maintenance-thread start is not logged")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
