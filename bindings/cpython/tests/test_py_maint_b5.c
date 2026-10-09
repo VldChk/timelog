@@ -427,8 +427,8 @@ TEST(dealloc_with_pins_warning)
     PyTimelog* tl = create_timelog_custom("disabled", "raise");
     ASSERT_NOT_NULL(tl);
 
-    /* Simulate active snapshot by incrementing pins */
-    tl_py_pins_enter(tl->handle_ctx);
+    /* Simulate active snapshot by incrementing pins (pin leaked by design) */
+    (void)tl_py_pins_enter(tl->handle_ctx);
     ASSERT_EQ(tl_py_pins_count(tl->handle_ctx), 1);
 
     /*

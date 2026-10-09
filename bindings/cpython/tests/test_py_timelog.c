@@ -190,7 +190,8 @@ TEST(engine_ctx_finalizer_deferred_by_active_pin)
     tl_py_handle_ctx_t* handle_ctx = tl->handle_ctx;
     tl_py_engine_ctx_incref(engine_ctx);
     tl_py_handle_ctx_incref(handle_ctx);
-    tl_py_pins_enter(handle_ctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(handle_ctx);
+    ASSERT(pin != NULL);
 
     ASSERT_EQ(atomic_load_explicit(&engine_ctx->refcnt, memory_order_acquire), 2);
 
@@ -199,7 +200,7 @@ TEST(engine_ctx_finalizer_deferred_by_active_pin)
     ASSERT_NOT_NULL(engine_ctx->tl);
     ASSERT_EQ(atomic_load_explicit(&engine_ctx->refcnt, memory_order_acquire), 1);
 
-    tl_py_pins_exit_and_maybe_drain(handle_ctx);
+    tl_py_pins_exit_and_maybe_drain(handle_ctx, pin);
     tl_py_handle_ctx_decref(handle_ctx);
     tl_py_engine_ctx_decref(engine_ctx);
 }
@@ -414,7 +415,8 @@ TEST(close_refuses_with_pins)
     ASSERT_NOT_NULL(tl);
 
     /* Simulate active snapshot by incrementing pins */
-    tl_py_pins_enter(tl->handle_ctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(tl->handle_ctx);
+    ASSERT(pin != NULL);
     ASSERT_EQ(tl_py_pins_count(tl->handle_ctx), 1);
 
     PyObject* close_method = PyObject_GetAttrString((PyObject*)tl, "close");
@@ -429,7 +431,7 @@ TEST(close_refuses_with_pins)
     ASSERT_EQ(tl->closed, 0);
 
     /* Release pin and close properly */
-    tl_py_pins_exit_and_maybe_drain(tl->handle_ctx);
+    tl_py_pins_exit_and_maybe_drain(tl->handle_ctx, pin);
     result = PyObject_CallNoArgs(close_method);
     ASSERT_NOT_NULL(result);
     Py_DECREF(result);

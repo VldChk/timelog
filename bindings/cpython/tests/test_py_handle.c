@@ -103,7 +103,7 @@ TEST(ctx_last_decref_releases_live_table)
     Py_INCREF(obj);  /* Simulating engine-owned ref. */
     Py_ssize_t refcnt_with_engine_ref = Py_REFCNT(obj);
 
-    ASSERT_EQ(tl_py_live_note_insert(ctx, obj), TL_OK);
+    ASSERT_EQ(tl_py_live_note_insert(ctx, obj, tl_py_pin_epoch_now(ctx)), TL_OK);
     ASSERT_EQ(ctx->live_len, 1);
 
     tl_py_handle_ctx_decref(ctx);
@@ -119,16 +119,18 @@ TEST(pins_enter_exit)
 
     ASSERT_EQ(tl_py_pins_count(&ctx), 0);
 
-    tl_py_pins_enter(&ctx);
+    tl_py_pin_t* p1 = tl_py_pins_enter(&ctx);
+    ASSERT(p1 != NULL);
     ASSERT_EQ(tl_py_pins_count(&ctx), 1);
 
-    tl_py_pins_enter(&ctx);
+    tl_py_pin_t* p2 = tl_py_pins_enter(&ctx);
+    ASSERT(p2 != NULL);
     ASSERT_EQ(tl_py_pins_count(&ctx), 2);
 
-    tl_py_pins_exit_and_maybe_drain(&ctx);
+    tl_py_pins_exit_and_maybe_drain(&ctx, p2);
     ASSERT_EQ(tl_py_pins_count(&ctx), 1);
 
-    tl_py_pins_exit_and_maybe_drain(&ctx);
+    tl_py_pins_exit_and_maybe_drain(&ctx, p1);
     ASSERT_EQ(tl_py_pins_count(&ctx), 0);
 
     tl_py_handle_ctx_destroy(&ctx);
@@ -221,7 +223,8 @@ TEST(drain_blocked_by_pins)
     Py_INCREF(obj);  /* Simulating append */
 
     /* Enter pinned region (simulating active iterator) */
-    tl_py_pins_enter(&ctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(&ctx);
+    ASSERT(pin != NULL);
 
     /* Enqueue via on_drop */
     tl_handle_t h = tl_py_handle_encode(obj);
@@ -235,7 +238,7 @@ TEST(drain_blocked_by_pins)
     ASSERT_EQ(tl_py_retired_queue_len(&ctx), 1);
 
     /* Exit pin - should trigger drain */
-    tl_py_pins_exit_and_maybe_drain(&ctx);
+    tl_py_pins_exit_and_maybe_drain(&ctx, pin);
     ASSERT_EQ(tl_py_retired_queue_len(&ctx), 0);
 
     /* Clean up */
@@ -254,7 +257,8 @@ TEST(force_drain_ignores_pins)
     Py_INCREF(obj);
 
     /* Enter pinned region */
-    tl_py_pins_enter(&ctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(&ctx);
+    ASSERT(pin != NULL);
 
     /* Enqueue */
     tl_handle_t h = tl_py_handle_encode(obj);
@@ -265,7 +269,7 @@ TEST(force_drain_ignores_pins)
     ASSERT_EQ(drained, 1);
 
     /* Exit pin */
-    tl_py_pins_exit_and_maybe_drain(&ctx);
+    tl_py_pins_exit_and_maybe_drain(&ctx, pin);
 
     Py_DECREF(obj);
     tl_py_handle_ctx_destroy(&ctx);
