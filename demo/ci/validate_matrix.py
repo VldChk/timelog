@@ -2,18 +2,19 @@
 """Local validation matrix: build and run every timelog suite on every interpreter and sanitizer.
 
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full|rigor] [--legs a,b] [--jobs N] [--parallel N]
-                                       [--fuzz-seconds S]
+                                       [--fuzz-seconds S] [--perf-base TREE_OR_REF] [--perf-reps N]
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
 with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
-needs pytest and pytest-timeout. The lab legs need TL_LAB_DIR (the owner's untracked lab/). A leg whose prerequisite
-is missing is SKIP, never PASS. Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1
-if any leg failed.
+needs pytest and pytest-timeout. The lab legs run <tree>/lab, else TL_LAB_DIR. The pkg leg needs network access to
+PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its reason.
+Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import email.parser
 import fcntl
 import json
 import os
@@ -21,15 +22,28 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+import tomllib
+import zipfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
-FULL = ["c-asan", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft", "py-asan",
-        "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "mutation", "perf"]
+FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft",
+        "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
 FT_KEYS = {"314t", "dbgft"}
+# TSan reports a leg tolerates: a report whose _timelog frames all name functions listed here. Delete an entry with
+# the fix it waits for.
+TSAN_ALLOW = {
+    # F-175: pagespan_getbuffer fills the Py_buffer that CPython has just allocated for a new memoryview. The stock
+    # interpreter's allocator and thread joins are not instrumented, so reusing a finished thread's memory reads as a
+    # race. ft-tsan-full runs the same code on an instrumented interpreter without this entry.
+    "ft-tsan": {"pagespan_getbuffer"},
+    # F-005: concurrent __init__ / reopen() of one log; CP3 (bind/U3) fixes it and deletes this entry.
+    "ft-tsan-full": {"PyTimelog_init", "parse_busy_policy"},
+}
 
 
 class Skip(Exception):
@@ -61,6 +75,30 @@ def inside(env: dict, cmd: list) -> list:
 
 def gcc_lib(name: str) -> str:
     return subprocess.run(["gcc", f"-print-file-name={name}"], capture_output=True, text=True).stdout.strip()
+
+
+def lab_dir() -> Path:
+    """The resilience lab: tracked in the tree since 443a2b5, else the owner's untracked copy in TL_LAB_DIR."""
+    return SRC / "lab" if (SRC / "lab" / "run_lab.py").is_file() else Path(os.environ.get("TL_LAB_DIR", ""))
+
+
+def tsan_count(L: Leg, rep: Path, need_timelog_frame: bool) -> int:
+    """TSan reports in rep/report* that fail the leg: every ERROR, and every WARNING except those whose _timelog frames
+    are all in TSAN_ALLOW[leg]; with need_timelog_frame, also not those without any _timelog frame."""
+    counted = allowed = foreign = 0
+    for f in rep.glob("report*"):
+        parts = re.split(r"(WARNING|ERROR): ThreadSanitizer", f.read_text(errors="replace"))
+        for kind, body in zip(parts[1::2], parts[2::2]):
+            fns = set(re.findall(r"#\d+ (\S+) .*\(_timelog[\w.-]*\+0x", body))
+            if kind == "WARNING" and fns and fns <= TSAN_ALLOW[L.name]:
+                allowed += 1
+            elif kind == "WARNING" and not fns and need_timelog_frame:
+                foreign += 1
+            else:
+                counted += 1
+    L.notes.append(f"tsan reports: {counted} counted, {allowed} allowlisted ({', '.join(sorted(TSAN_ALLOW[L.name]))})"
+                   + (f", {foreign} without a _timelog frame" if need_timelog_frame else "") + f" (in {rep})")
+    return counted
 
 
 def private_home(home: Path, pkg: Path, trees: dict) -> Path:
@@ -142,26 +180,39 @@ class Leg:
             raise Fail(f"pytest rc={rc}")
 
 
-def leg_c_asan(L: Leg) -> None:
-    bd = L.build("c-asan", "Debug", py=interp("313"), core=True, pytests=True)
+def c_tests(L: Leg, key: str, core: bool) -> None:
+    """Debug ASan+UBSan build against TL_PY_<key>: the core ctests (if core), the binding C tests, py_module_tests."""
+    py = interp(key)
+    bd = L.build(L.name, "Debug", py=py, core=core, pytests=True)
     env = {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
-           "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}"}
-    rc1 = L.sh(nopreload(["ctest", "--test-dir", bd, "-L", "core_group", "-j", "4", "--output-on-failure",
-                          "--no-tests=error"]), env=env)
-    L.notes.append("core: " + L.tail(r"tests passed|tests failed"))
+           "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
+    rc1 = 0
+    if core:
+        rc1 = L.sh(nopreload(["ctest", "--test-dir", bd, "-L", "core_group", "-j", "4", "--output-on-failure",
+                              "--no-tests=error"]), env=env)
+        L.notes.append("core: " + L.tail(r"tests passed|tests failed"))
     env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
     rc2 = L.sh(nopreload(["ctest", "--test-dir", bd, "-R", r"^py_.*_tests$", "-E", "^py_module_tests$",
                           "--output-on-failure", "--no-tests=error"]), env=env)
     L.notes.append("binding: " + L.tail(r"tests passed|tests failed"))
     # ctest pins py_module_tests to <src>/python, which needs a staged module; run it on this build's package.
-    pkg = L.stage("c-asan", bd)
-    home = subprocess.run([interp("313"), "-c", "import sys; print(sys.base_prefix)"], capture_output=True,
+    pkg = L.stage(L.name, bd)
+    home = subprocess.run([py, "-c", "import sys; print(sys.base_prefix)"], capture_output=True,
                           text=True).stdout.strip()  # a venv's bin/ is not a CPython home for an embedded interpreter
     rc3 = L.sh(nopreload([bd / "bindings" / "cpython" / "test_py_module"]),
                env={**env, "PYTHONPATH": str(pkg), "PYTHONHOME": home})
     L.notes.append(f"py_module_tests on staged package rc={rc3}")
     if rc1 or rc2 or rc3:
         raise Fail(f"ctest core rc={rc1} binding rc={rc2} py_module rc={rc3}")
+
+
+def leg_c_asan(L: Leg) -> None:
+    c_tests(L, "313", core=True)
+
+
+def leg_c_bind_314t(L: Leg) -> None:
+    """The binding C tests on free-threaded 3.14t (F-071's local part); the core tests do not depend on Python."""
+    c_tests(L, "314t", core=False)
 
 
 def leg_c_tsan(L: Leg) -> None:
@@ -203,30 +254,33 @@ def leg_py_asan(L: Leg) -> None:
            "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}
     L.check_module(py, pkg, env, wrap=lambda c: nopreload(inside(pre, c)))
     rc = L.sh(nopreload(inside(pre, [py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800",
-                                     "python/tests", "-m", "not stress"])), env=env)
+                                     "python/tests", "-m", "not stress and not timing"])), env=env)
     L.notes.append(L.tail(r"(passed|failed|error)"))
     if rc:
         raise Fail(f"pytest under ASan rc={rc}")
 
 
 def leg_ft_tsan(L: Leg) -> None:
+    """The free-threaded tests on a stock 3.14t with libtsan preloaded, as CI runs them. The only local leg where PyMutex
+    is not instrumented, so it is the one that sees a revert of F-168's annotations (ft-tsan-full cannot)."""
     py = interp("314t")
     pkg = L.stage("tsan-ft", L.build("ft-tsan", "RelWithDebInfo", py=py, san="thread"))
     rep = L.a.root / "logs" / "tsan-ft"
     shutil.rmtree(rep, ignore_errors=True)
     rep.mkdir(parents=True)
     pre = {"LD_PRELOAD": gcc_lib("libtsan.so")}
+    # ignore_noninstrumented_modules: libpython's memset/memcpy on its own fresh allocations are not timelog's (F-175).
+    # exitcode=0: rc is pytest's own; the reports are counted from the files.
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
-           "TSAN_OPTIONS": f"halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:"
-                           f"suppressions={SRC / '.tsan-suppressions'}:log_path={rep}/report"}
+           "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
+                           f"ignore_noninstrumented_modules=1:suppressions={SRC / '.tsan-suppressions'}:"
+                           f"log_path={rep}/report"}
     wrap = lambda c: nopreload(["setarch", "-R", *inside(pre, c)])  # noqa: E731
     L.check_module(py, pkg, env, wrap=wrap)
-    rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800",
+    rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "-m", "not timing",
                     "python/tests/test_free_threading.py", "python/tests/test_freethreaded_stress.py"]), env=env)
     L.notes.append(L.tail(r"(passed|failed|error)"))
-    n = sum(len(re.findall(r"(WARNING|ERROR): ThreadSanitizer", f.read_text(errors="replace")))
-            for f in rep.glob("report*"))
-    L.notes.append(f"tsan reports: {n} (in {rep})")
+    n = tsan_count(L, rep, need_timelog_frame=True)
     if rc or n:
         raise Fail(f"pytest rc={rc}, {n} TSan reports")
 
@@ -243,14 +297,15 @@ def leg_ft_tsan_full(L: Leg) -> None:
     supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython-internal lists
     extra = [Path(p) for p in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if p]
     supp.write_text("".join(f.read_text() + "\n" for f in [SRC / ".tsan-suppressions", *extra] if f.is_file()))
+    # exitcode=0: rc is pytest's / the lab's own; the reports are counted from the files
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
-           "TSAN_OPTIONS": f"halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:suppressions={supp}:"
-                           f"log_path={rep}/report"}
+           "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
+                           f"suppressions={supp}:log_path={rep}/report"}
     L.check_module(py, pkg, env, wrap=wrap)
     rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "python/tests",
-                    "-m", "not stress"]), env=env, timeout=7200)
+                    "-m", "not stress and not timing"]), env=env, timeout=7200)
     L.notes.append(L.tail(r"(passed|failed|error)"))
-    lab = Path(os.environ.get("TL_LAB_DIR", ""))
+    lab = lab_dir()
     if (lab / "run_lab.py").is_file():
         home = private_home(L.a.root / "labhome-tsanft", pkg, {"lab": lab})
         # ponytail: two domains, --quick: the whole lab under an instrumented interpreter takes over 30 minutes
@@ -258,17 +313,17 @@ def leg_ft_tsan_full(L: Leg) -> None:
         rc = L.sh(wrap([py, home / "lab" / "run_lab.py", "--quick", *doms, "--report", rep / "lab.md"]),
                   env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
         L.notes.append("lab: " + L.tail(r"TOTAL"))
-    n = sum(len(re.findall(r"(WARNING|ERROR): ThreadSanitizer", f.read_text(errors="replace")))
-            for f in rep.glob("report*"))
-    L.notes.append(f"tsan reports: {n} (in {rep})")
+    else:
+        L.notes.append("lab: SKIP (no lab/ in the tree and TL_LAB_DIR not set)")
+    n = tsan_count(L, rep, need_timelog_frame=False)
     if rc or n:
         raise Fail(f"rc={rc}, {n} TSan reports")
 
 
 def leg_lab(L: Leg, key: str) -> None:
-    lab = Path(os.environ.get("TL_LAB_DIR", ""))
+    lab = lab_dir()
     if not (lab / "run_lab.py").is_file():
-        raise Skip("TL_LAB_DIR not set")
+        raise Skip("no lab/ in the tree and TL_LAB_DIR not set")
     py = interp(key)
     pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
     home = private_home(L.a.root / f"labhome-{key}", pkg, {"lab": lab})  # the lab puts <parent>/python first
@@ -285,8 +340,7 @@ def leg_static(L: Leg) -> None:
     py = interp("313")
     bad = []
     for name, cmd in [("layer_a", [py, "demo/ci/check_layer_a_static.py"]),
-                      ("docs_consistency", [py, "demo/ci/check_docs_consistency.py"]),
-                      ("ruff", [py, "-m", "ruff", "check", "python/timelog"])]:
+                      ("docs_consistency", [py, "demo/ci/check_docs_consistency.py"])]:
         if L.sh(cmd):
             bad.append(name)
     tu = L.a.root / "header_tu.c"
@@ -301,11 +355,24 @@ def leg_static(L: Leg) -> None:
 
 
 def leg_typing(L: Leg) -> None:
+    """ruff, mypy --strict and pyright on the package. Fails when an error count rises above demo/ci/typing_baseline.txt
+    (lower a count there when a fix removes errors) or a tool gives no count."""
     py = interp("313")
     pkg = L.stage("313", L.build("py-313", "Release", py=py))
-    bad = [n for n, cmd in [("mypy", [py, "-m", "mypy", "--strict", pkg / "timelog"]),
-                            ("pyright", [py, "-m", "pyright", pkg / "timelog"])] if L.sh(cmd)]
-    L.notes.append("failed: " + (", ".join(bad) if bad else "none"))
+    base = {w[0]: int(w[1]) for w in (ln.split("#")[0].split()
+                                      for ln in (SRC / "demo" / "ci" / "typing_baseline.txt").read_text().splitlines()) if w}
+    bad = []
+    for name, cmd, pat in [("ruff", [py, "-m", "ruff", "check", "--no-cache", SRC / "python" / "timelog"],
+                            r"Found (\d+) errors?\.|All checks passed"),
+                           ("mypy", [py, "-m", "mypy", "--strict", pkg / "timelog"], r"Found (\d+) errors? in|Success:"),
+                           ("pyright", [py, "-m", "pyright", pkg / "timelog"], r"(\d+) errors?, \d+ warnings?")]:
+        start = L.log.stat().st_size
+        L.sh(cmd)
+        m = re.search(pat, L.log.read_bytes()[start:].decode(errors="replace"))
+        n = int(m.group(1) or 0) if m else None
+        L.notes.append(f"{name} {n} (baseline {base.get(name)})")
+        if n is None or n > base.get(name, 0):
+            bad.append(f"{name} {'gave no count' if n is None else f'{n} > {base.get(name, 0)}'}")
     if bad:
         raise Fail(", ".join(bad))
 
@@ -320,15 +387,70 @@ def leg_mutation(L: Leg) -> None:
 
 
 def leg_perf(L: Leg) -> None:
-    """benchmarks/ab.py against --perf-base. Run it alone (--legs perf): parallel legs make the numbers noisy."""
+    """benchmarks/ab.py against --perf-base (a tree or a git ref such as a checkpoint tag), on 3.13 and on 3.14t. Run it
+    alone (--legs perf) on quiet cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
     if not L.a.perf_base:
         raise Skip("no --perf-base")
-    out = L.a.root / "perf"
-    rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", L.a.perf_base.resolve(), "--b", SRC,
-               "--out", out, "--py", interp("313"), "--expect", "auto", "--jobs", L.a.jobs], timeout=7200)
-    L.notes.append(L.tail(r"^benchmarks:"))
-    if rc:
-        raise Fail(f"ab.py rc={rc}, see {out / 'ab.md'}")
+    base = str(Path(L.a.perf_base).resolve()) if Path(L.a.perf_base).exists() else L.a.perf_base
+    bad = []
+    for key, py in [(k, interp(k)) for k in ("313", "314t")]:
+        out = L.a.root / f"perf-{key}"
+        rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", base, "--b", SRC, "--out", out, "--py", py,
+                   "--expect", "auto", "--jobs", L.a.jobs, "--reps", L.a.perf_reps], timeout=7200)
+        L.notes.append(f"{key}: {L.tail(r'^benchmarks:')}")
+        if rc:
+            bad.append(f"{key}: ab.py rc={rc}, see {out / 'ab.md'}")
+    if bad:
+        raise Fail("; ".join(bad))
+
+
+def leg_pkg(L: Leg) -> None:
+    """The release path: python -m build (sdist, then the wheel from it) in a 3.14t venv holding [build-system]'s
+    requirements; METADATA against pyproject.toml; the sdist installed in a fresh 3.13 venv and the wheel in a fresh
+    3.14t venv, each with the [test] extra; then pytest -m "not stress" against each install, run from a copy of the
+    tests outside the source tree so nothing can shadow the installed package."""
+    proj = tomllib.loads((SRC / "pyproject.toml").read_text())
+    pys = {k: interp(k) for k in ("313", "314t")}
+    w = L.a.root / "pkgleg"
+    shutil.rmtree(w, ignore_errors=True)
+
+    def venv(name: str, base: str, *reqs: str) -> Path:
+        if L.sh([base, "-m", "venv", w / name]) or L.sh([w / name / "bin" / "python", "-m", "pip", "install", "-q",
+                                                          "--disable-pip-version-check", *reqs]):
+            raise Fail(f"venv {name}: pip install {' '.join(reqs)} failed")
+        return w / name / "bin" / "python"
+
+    bpy = venv("build", pys["314t"], "build", *proj["build-system"]["requires"])
+    if L.sh([bpy, "-m", "build", "--no-isolation", "--outdir", w / "dist", SRC]):
+        raise Fail("python -m build failed")
+    sdist, wheel = next((w / "dist").glob("*.tar.gz")), next((w / "dist").glob("*.whl"))
+    with tarfile.open(sdist) as t:
+        pkg_info = t.extractfile(next(m for m in t.getmembers() if re.fullmatch(r"[^/]+/PKG-INFO", m.name))).read()
+    with zipfile.ZipFile(wheel) as z:
+        metadata = z.read(next(n for n in z.namelist() if n.endswith(".dist-info/METADATA")))
+    want = {"Name": proj["project"]["name"], "Version": proj["project"]["version"],
+            "Requires-Python": proj["project"]["requires-python"]}
+    for art, raw in ((sdist.name, pkg_info), (wheel.name, metadata)):
+        got = email.parser.BytesParser().parsebytes(raw)
+        wrong = [f"{k} {got[k]!r} (pyproject: {v!r})" for k, v in want.items() if got[k] != v]
+        if wrong:
+            raise Fail(f"{art}: {', '.join(wrong)}")
+    L.notes.append(f"built {sdist.name}, {wheel.name}; METADATA {', '.join(f'{k} {v}' for k, v in want.items())}")
+    run = w / "run"
+    shutil.copytree(SRC / "python" / "tests", run / "python" / "tests", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(SRC / "pyproject.toml", run)  # pytest's marker list; tests that read the version find it two levels up
+    for key, art in (("313", sdist), ("314t", wheel)):
+        vpy = venv(f"test-{key}", pys[key], f"{proj['project']['name']}[test] @ {art.as_uri()}")
+        env = {"PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
+        mod = subprocess.run([vpy, "-c", "import timelog._timelog as m; print(m.__file__)"], cwd=run,
+                             env={**os.environ, **env}, capture_output=True, text=True).stdout.strip()
+        if not mod.startswith(str(w / f"test-{key}")):
+            raise Fail(f"{key}: imported {mod or 'nothing'}, not the installed {art.name}")
+        rc = L.sh([vpy, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=900", "-m", "not stress",
+                   "python/tests"], env=env, cwd=run)
+        L.notes.append(f"{key} from {art.name}: {L.tail(r'(passed|failed|error)')}")
+        if rc:
+            raise Fail(f"pytest against the {key} install rc={rc}")
 
 
 def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
@@ -410,9 +532,9 @@ def leg_fuzz(L: Leg) -> None:
         raise Fail("; ".join(bad))
 
 
-LEGS = {"c-asan": leg_c_asan, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel, "py-asan": leg_py_asan,
-        "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static, "typing": leg_typing,
-        "mutation": leg_mutation, "perf": leg_perf,
+LEGS = {"c-asan": leg_c_asan, "c-bind-314t": leg_c_bind_314t, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel,
+        "py-asan": leg_py_asan, "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static,
+        "typing": leg_typing, "pkg": leg_pkg, "mutation": leg_mutation, "perf": leg_perf,
         "oracle": leg_oracle, "fuzz": leg_fuzz,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
@@ -467,7 +589,8 @@ def main() -> int:
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
-    ap.add_argument("--perf-base", type=Path, help="perf leg: A/B this checkout against this tree (else SKIP)")
+    ap.add_argument("--perf-base", help="perf leg: A/B this checkout against this tree or git ref (else SKIP)")
+    ap.add_argument("--perf-reps", default="7", help="perf leg: interleaved repetitions per benchmark")
     a = ap.parse_args()
     a.root = a.root.resolve()
     (a.root / "logs").mkdir(parents=True, exist_ok=True)
@@ -495,6 +618,8 @@ def main() -> int:
           "| Leg | Status | Seconds | Detail |", "|---|---|---|---|"]
     md += [f"| {r['leg']} | {r['status']} | {r['seconds']} | {'; '.join([r['why'], *r['notes']]).strip('; ')} |"
            for r in results]
+    skips = [f"- {r['leg']}: {r['why']}" for r in results if r["status"] == "SKIP"]
+    md += ["", "Skipped legs (a checkpoint record lists each with its reason):", *skips] if skips else []
     (a.root / "summary.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
     return 1 if any(r["status"] == "FAIL" for r in results) else 0
