@@ -1006,6 +1006,91 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
     tl_close(tl);
 }
 
+static uint64_t f089_rows(tl_iter_t* it) {
+    uint64_t n = 0;
+    tl_record_t rec;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        n++;
+    }
+    tl_iter_destroy(it);
+    return n;
+}
+
+/* F-089: counts and stats stop their L1 loop at the query range and count a
+ * fully covered segment by its record_count; point lookups and tombstone
+ * collection bound the same loop. All must agree with iteration, which takes
+ * none of these shortcuts: ranges that start and end on segment edges, around
+ * them and in the gaps, tombstones over L1, a record at TL_TS_MAX. */
+TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 10;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    enum { W = 12 };                        /* window w holds 10w + {2, 5, 7} */
+    for (tl_ts_t w = 0; w < W; w++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 2, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 5, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 7, 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 99));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 24, 47));     /* -> L0, over 3 L1 segments */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 105, 106));   /* memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 33, 98));           /* memtable, inside the first */
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(W + 1, stats.segments_l1);                /* one per window */
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+    TEST_ASSERT_EQ_U64(f089_rows(it), stats.records_estimate);
+
+    tl_ts_t probes[8 * W + 4];
+    size_t np = 0;
+    probes[np++] = TL_TS_MIN;
+    for (tl_ts_t w = 0; w < W; w++) {       /* window edges, record edges and gaps */
+        static const tl_ts_t off[8] = {0, 1, 2, 3, 6, 7, 8, 9};
+        for (size_t k = 0; k < 8; k++) {
+            probes[np++] = 10 * w + off[k];
+        }
+    }
+    probes[np++] = 10 * W;
+    probes[np++] = TL_TS_MAX - 1;
+    probes[np++] = TL_TS_MAX;
+
+    for (size_t i = 0; i < np; i++) {
+        uint64_t count = 0;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, probes[i], 0, 1, &count));
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, probes[i], &it));
+        TEST_ASSERT_EQ_U64(f089_rows(it), count);
+
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, probes[i], &it));
+        uint64_t point = f089_rows(it);
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, probes[i], &it));
+        TEST_ASSERT_EQ_U64(f089_rows(it), point);
+
+        for (size_t j = i + 1; j < np; j++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, probes[i], probes[j], 0, &count));
+            TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, probes[i], probes[j], &it));
+            TEST_ASSERT_EQ_U64(f089_rows(it), count);
+        }
+    }
+
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
 TEST_DECLARE(func_stats_active_memtable_filtered) {
     /* Insert records, add tombstone covering some active records,
      * verify tl_stats().records_estimate excludes tombstoned active records. */
@@ -3318,6 +3403,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_cross_validate_l1);
     RUN_TEST(func_count_ooo_runs_with_tombstones);
     RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
+    RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */
