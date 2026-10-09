@@ -11,8 +11,11 @@ from timelog import Timelog
 
 1. Distribution name: `timelog-lib`
 2. Import package: `timelog`
-3. Current project version is read from `pyproject.toml`; release tags must use
-   the matching `vX.Y.Z` form.
+3. The version lives only in `pyproject.toml` (`[project] version`); release
+   tags must use the matching `vX.Y.Z` form. To bump it, edit `pyproject.toml`
+   only: CMake reads it at configure time (the leading `X.Y.Z` becomes the CMake
+   project version) and the extension reports it as
+   `timelog._timelog.__version__`.
 
 ## Local Packaging Commands
 

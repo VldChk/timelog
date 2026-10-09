@@ -58,6 +58,10 @@ if(TIMELOG_PY_GIL_DISABLED)
     message(STATUS "Python3 free-threaded build detected: defining Py_GIL_DISABLED=1 for CPython bindings")
 endif()
 
+# _timelog.__version__: the package version the root CMakeLists.txt read from
+# pyproject.toml.
+add_compile_definitions(TIMELOG_VERSION=\"${TIMELOG_VERSION_STRING}\")
+
 # Ensure embedded-Python test executables can locate the Python runtime DLL.
 if(WIN32)
     set(_PYTHON_RUNTIME_DLL_RELEASE "")

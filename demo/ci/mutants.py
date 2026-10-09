@@ -174,6 +174,8 @@ mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject
 # ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
 mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
     why="binding warnings are non-fatal again (directory-wide -Wno-error)")
+mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule_AddStringConstant(module, \"__version__\", TIMELOG_VERSION) < 0) {\n        return -1;\n    }\n", ""),
+    why="the extension carries no __version__")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).

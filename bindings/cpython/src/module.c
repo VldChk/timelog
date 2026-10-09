@@ -440,6 +440,12 @@ static int timelog_exec(PyObject* module)
         return -1;
     }
 
+    /* The pyproject.toml version, defined by CMake (F-130). Nothing has been
+     * modified yet, and both exec paths below pass through here. */
+    if (PyModule_AddStringConstant(module, "__version__", TIMELOG_VERSION) < 0) {
+        return -1;
+    }
+
     if (timelog_state_is_invalid(st)) {
         timelog_remove_managed_exports(module);
         timelog_clear_state_refs(st);
