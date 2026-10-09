@@ -172,7 +172,7 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
             return current_window;
         }
         long long wi = llround(candidate);
-        return (wi > 0) ? (tl_ts_t)wi : current_window;
+        return (wi > 0) ? (tl_ts_t)wi : 1;  /* never below one unit */
     }
 
     if (candidate <= 0.0 || isnan(candidate) || isinf(candidate)) {
@@ -184,10 +184,7 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
         return current_window;
     }
 
-    long long wi = llround(candidate);
-    if (wi <= 0) {
-        return current_window;
-    }
+    long long wi = llround(candidate);  /* >= 0; 0 snaps to one quantum */
 
     int64_t q = (int64_t)window_quantum;
     int64_t qid = tl_floor_div_i64(wi, q);
@@ -209,7 +206,9 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
         snapped += q;
     }
 
-    return (snapped > 0) ? (tl_ts_t)snapped : current_window;
+    /* Never below one quantum: keeping current_window here pinned a dense
+     * log at its configured window. */
+    return (snapped > 0) ? (tl_ts_t)snapped : q;
 }
 
 /*===========================================================================

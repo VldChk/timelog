@@ -66,7 +66,8 @@ CODEX = {
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
-for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
+# The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a).
+for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
@@ -79,6 +80,15 @@ for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-nev
                ("delete-wipes-all", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("enomem-wipes-data", "survives:F-118")]:
     mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut")
+# F-032 (core/U5, CP2a): the manual-flush density feed and the one-quantum floor of the quantum snap.
+mut("F-032-flush", "core", "killed", (TL, "        flush_metrics_add(mr, &metrics);\n", ""),
+    why="tl_flush feeds no density sample: a manually flushed log keeps its configured window")
+mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;",
+                                     "    return (snapped > 0) ? (tl_ts_t)snapped : current_window;"),
+    why="a candidate below half a quantum keeps the current window instead of one quantum")
+mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "        return (wi > 0) ? (tl_ts_t)wi : 1;",
+                                        "        return (wi > 0) ? (tl_ts_t)wi : current_window;"),
+    why="without a quantum, a candidate below 0.5 keeps the current window instead of 1")
 
 # ---- R/verify-algo/mut.py (S*: tests named for a contract; M*: planted for the fuzz harness), C suite --------------
 # Left out: S3 (= eoverflow-keeps-pending), S7 and M19 (withdrawn by their author as equivalent; stack patch 03 also

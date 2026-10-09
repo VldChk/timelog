@@ -30,6 +30,14 @@ Focus: correctness fixes from the October 2026 review.
   teardown with an open reader no longer leaks a thread.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- Adaptive window sizing now learns from `flush()` (and the flushes of
+  `busy_policy="flush"`), one sample per call that flushed records; 1.4.0
+  learned only from background and `maint_step()` flushes, so a manually
+  flushed log, such as `for_bulk_ingest(adaptive=...)`, kept its configured
+  window.
+- A computed adaptive window below half a `window_quantum` (below 0.5
+  without a quantum) now shrinks the window to one quantum instead of
+  keeping the current one.
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
 

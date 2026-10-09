@@ -19,6 +19,7 @@
 #include "query/tl_filter.h"
 #include "query/tl_point.h"
 #include "query/tl_segment_range.h"
+#include "query/tl_count.h"
 #include "maint/tl_compaction.h"
 #include "maint/tl_adaptive.h"
 
@@ -960,6 +961,20 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     return TL_EBUSY;
 }
 
+/* Add a memrun's records to the adaptive density sample m. Raw bounds, read
+ * before the flush: the post-tombstone counts are not known yet, and the
+ * flush may free mr. */
+static void flush_metrics_add(const tl_memrun_t* mr, tl_flush_metrics_t* m) {
+    tl_ts_t lo;
+    tl_ts_t hi;
+    if (!tl__memrun_record_bounds(mr, &lo, &hi)) {
+        return;  /* tombstones only */
+    }
+    m->min_ts = (m->record_count == 0) ? lo : TL_MIN(m->min_ts, lo);
+    m->max_ts = (m->record_count == 0) ? hi : TL_MAX(m->max_ts, hi);
+    m->record_count += (uint64_t)(tl_memrun_run_len(mr) + tl_memrun_ooo_len(mr));
+}
+
 /*===========================================================================
  * tl__flush_one
  *
@@ -982,33 +997,8 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
         return TL_EOF;
     }
 
-    /* Capture the memrun's raw bounds before flushing so the adaptive sizer
-     * sees pre-tombstone metrics (post-tombstone counts are not yet known). */
     tl_flush_metrics_t metrics = { 0 };
-    if (tl->config.adaptive.target_records > 0) {
-        size_t run_len = tl_memrun_run_len(mr);
-        size_t ooo_len = tl_memrun_ooo_len(mr);
-        metrics.record_count = (uint64_t)(run_len + ooo_len);
-
-        if (metrics.record_count > 0) {
-            const tl_record_t* run = tl_memrun_run_data(mr);
-            tl_ts_t ooo_min = mr->ooo_min_ts;
-            tl_ts_t ooo_max = mr->ooo_max_ts;
-
-            /* The in-order run is sorted; the OOO portion carries
-             * precomputed min/max so we avoid a second pass. */
-            if (run_len > 0 && ooo_len > 0) {
-                metrics.min_ts = TL_MIN(run[0].ts, ooo_min);
-                metrics.max_ts = TL_MAX(run[run_len - 1].ts, ooo_max);
-            } else if (run_len > 0) {
-                metrics.min_ts = run[0].ts;
-                metrics.max_ts = run[run_len - 1].ts;
-            } else {  /* ooo_len > 0 */
-                metrics.min_ts = ooo_min;
-                metrics.max_ts = ooo_max;
-            }
-        }
-    }
+    flush_metrics_add(mr, &metrics);
 
     st = flush_one_memrun(tl, mr);
     if (st != TL_OK) {
@@ -1034,6 +1024,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
 
     tl_status_t st;
+    tl_flush_metrics_t metrics = { 0 };  /* one density sample per call */
 
     TL_LOCK_FLUSH(tl);
 
@@ -1089,6 +1080,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
             continue;
         }
 
+        flush_metrics_add(mr, &metrics);
         st = flush_one_memrun(tl, mr);
         if (st != TL_OK) {
             tl_memrun_release(mr);
@@ -1098,6 +1090,15 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
     }
 
     TL_UNLOCK_FLUSH(tl);
+
+    /* Feed the adaptive sizer as the worker does, after flush_mu (maint_mu
+     * sits to its left in the lock order). A call that flushed no record
+     * does not count toward warmup_flushes. */
+    if (metrics.record_count > 0 && tl->config.adaptive.target_records > 0) {
+        TL_LOCK_MAINT(tl);
+        tl_adaptive_update_density(&tl->adaptive, &tl->config.adaptive, &metrics);
+        TL_UNLOCK_MAINT(tl);
+    }
 
     /* A user-driven flush publishes L0 segments outside the worker loop, so
      * nudge the worker if that pushed a compaction trigger over threshold.
