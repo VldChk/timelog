@@ -120,7 +120,10 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
     releasing core_lock, so the drain could release a payload before its
     registration and close() released it again: thousands per round. Each
     payload has two test-held references, so a double release shows as a
-    short refcount instead of freeing a live object.
+    short refcount instead of freeing a live object. The deleter removes the
+    batch's tail, the payloads a late registration would reach last; a
+    whole-batch delete makes the drain's per-node epoch lookups as slow as
+    the registration, and then even the 1.4.0 order never races.
     """
     compat_runtime.require_free_threaded_build()
 
@@ -129,7 +132,7 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
         import array, json, sys, threading
         from timelog import Timelog
 
-        N = 200_000
+        N, TAIL = 200_000, 1000
         rounds = []
         for _ in range(5):
             log = Timelog(maintenance="disabled", busy_policy="silent")
@@ -143,7 +146,7 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
                 while len(log) < N:
                     pass
                 in_flight.append(not returned.is_set())
-                log.delete_range(0, N)
+                log.delete_range(N - TAIL, N)
                 log.flush()
 
             t = threading.Thread(target=deleter)
@@ -162,7 +165,7 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
     )
 
     rounds = _run_child(script, compat_package_root, timeout=120)
-    assert all(r["left"] == 0 for r in rounds), rounds
+    assert all(r["left"] == 200_000 - 1000 for r in rounds), rounds
     # Trigger state: the second writer saw a batch while bulk_append was still running.
     assert any(r["in_flight"] for r in rounds), rounds
     assert [r["short"] for r in rounds] == [0] * len(rounds), rounds
