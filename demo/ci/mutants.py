@@ -10,7 +10,7 @@ Each suite runs whole, in a private copy of the tracked files of TREE (default: 
 per row:
   core    Debug test_timelog, no sanitizer         py      Release extension on TL_PY_313: binding ctests + pytest
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
-  ci      no build: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
+  ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
 A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
 pristine suite fails, an anchor does not occur exactly once, a mutant does not build). Writes DIR/mutants.json,
 DIR/mutants.md and one log per row in DIR/logs.
@@ -181,6 +181,9 @@ mut("F-145-lines", "ci", "killed", (LA, 'lambda m: re.sub(r"[^\\n]", " ", m.grou
     why="comment stripping deletes newlines, so line numbers are too small")
 mut("F-145-tracked", "ci", "killed", (LA, '"ls-files", "-z"]', '"ls-files", "-z", "--cached", "--others"]'),
     why="the Layer A gate scans untracked and ignored files")
+mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static struct PyModuleDef timelog_module = {",
+                                   "static PyObject* g_cache = NULL;\nstatic struct PyModuleDef timelog_module = {"),
+    why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
@@ -237,8 +240,11 @@ class Suite:
             if src.is_file():
                 (self.tree / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, self.tree / rel, follow_symlinks=False)
-        if self.name == "ci":
-            return  # nothing to configure
+        if self.name == "ci":  # the CI gates scan what git tracks: the copy becomes a git tree, nothing to configure
+            for cmd in (["git", "init", "-q"], ["git", "add", "-A", "-f"]):
+                if sh(cmd, self.a.work / "logs" / "ci-configure.log", cwd=self.tree):
+                    raise RuntimeError("ci: git init of the private tree failed")
+            return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         core = self.name == "core"
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={'Debug' if core else 'Release'}",
