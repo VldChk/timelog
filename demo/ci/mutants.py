@@ -163,7 +163,7 @@ mut("F-092", "py-ft", "killed",
     (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released")
 mut("F-152", "py", "killed",
-    (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */"),
+    (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch;"),
     (PYH, "            while (p != NULL && p->stamp > n->stamp) {\n                p = p->prev;\n            }", "            /* MUTANT: any live pin blocks every release */"),
     why="stack 09: a payload is released only when no pin is live")
 mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handle_ctx = NULL;      /* not ours to release below */\n    } else {\n        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);\n    }", "    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);   /* MUTANT */"),
