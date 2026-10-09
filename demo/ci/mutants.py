@@ -137,7 +137,7 @@ ALGO_M = [
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1", "killed"),
     ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "survives:F-118"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
-    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "survives:F-118"),
+    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "killed"),
 ]
 for n, f, old, new, why, exp in ALGO_M:
     mut(n, "core", exp, (f, old, new), why=why)
