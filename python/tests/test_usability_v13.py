@@ -360,6 +360,48 @@ class TestSealDropRelease:
         small, large = median_append_ns(5_000), median_append_ns(500_000)
         assert large < 10 * small, f"append {large / 1000:.1f} us at 500k retired vs {small / 1000:.1f} us at 5k"
 
+    def test_f152_gate_never_releases_what_an_open_reader_can_yield(self):
+        # The gate's safety direction: three readers see every row; after the
+        # rows are deleted and flushed, no payload may be finalized while any
+        # reader is open, whatever order they close in. A gate that releases
+        # early is a use-after-free (a broken hand-over segfaults), hence the child.
+        code = (
+            "import itertools\n"
+            "from timelog import Timelog\n"
+            "freed = set()\n"
+            "class P:\n"
+            "    __slots__ = ('k', '__weakref__')\n"
+            "    def __init__(self, k): self.k = k\n"
+            "    def __del__(self): freed.add(self.k)\n"
+            "n = 2000\n"
+            "for order in itertools.permutations(range(3)):\n"
+            "    freed.clear()\n"
+            "    log = Timelog(maintenance='disabled')\n"
+            "    for i in range(n):\n"
+            "        log.append(i, P(i))\n"
+            "    readers = [log.range(0, n) for _ in range(3)]\n"
+            "    log.delete_range(0, n)\n"
+            "    log.flush()\n"
+            "    log.stats()\n"
+            "    assert not freed, (order, 'after flush', len(freed))\n"
+            "    for idx in order[:-1]:\n"
+            "        readers[idx].close()\n"
+            "        log.stats()\n"
+            "        assert not freed, (order, 'after closing', idx, len(freed))\n"
+            "    rows = list(readers[order[-1]])\n"
+            "    assert len(rows) == n and all(p.k == t for t, p in rows), order\n"
+            "    del rows\n"
+            "    readers[order[-1]].close()\n"
+            "    log.stats()\n"
+            "    assert len(freed) == n, (order, 'released', len(freed))\n"
+            "    log.close()\n"
+            "print('ok')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            env=_subprocess_env(), timeout=120, cwd=REPO_ROOT)
+        assert proc.returncode == 0 and proc.stdout.strip() == "ok", (proc.returncode, proc.stderr[-2000:])
+
 
 class TestExitSilenceWithRetiredQueue:
     def test_exit_after_retention_tick_is_silent(self):
