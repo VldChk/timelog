@@ -1001,6 +1001,9 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
     TEST_ASSERT_EQ_U64(rows, stats.records_estimate);
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 1000, 1100, 0, &count));
     TEST_ASSERT_EQ_U64(0, count);
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 1050, &it));      /* point lookups too */
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
 
     tl_snapshot_release(snap);
     tl_close(tl);
