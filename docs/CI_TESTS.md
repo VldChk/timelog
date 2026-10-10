@@ -4,7 +4,7 @@ This repository includes a dedicated PR workflow at `.github/workflows/tests-pr.
 
 ## What It Runs
 
-1. Pure C core tests split by group via labeled CTest entries (`ctest -L core_group`), one `core_group_<name>` test per `TL_TEST_GROUPS` group.
+1. Pure C core tests split by group via labeled CTest entries (`ctest -L core_group`), one `core_group_<name>` test per `TL_TEST_GROUPS` group; `core_group_stress` runs the short stress mode (4 tests, about 10 s).
 2. Production-source Layer A static regression check.
 3. C-level CPython binding tests via `ctest -R ^py_.*_tests$`.
 4. Python facade tests in `python/tests` via `pytest`.
@@ -55,7 +55,9 @@ Compatibility markers:
 The grouped core run uses these 13 groups, registered as `core_group_<name>`
 CTest entries in the root `CMakeLists.txt` and defined by the `k_test_suites[]`
 table in `core/tests/test_main.c` (the binary rejects unknown group names, so
-list drift fails loudly):
+list drift fails loudly). `test_timelog` also exits 1 when a `TL_TEST_GROUPS`
+or `TL_TEST_FILTER` selection runs no test (`core_f060_empty_selection` checks
+it), so a skipped group cannot pass with 0 tests:
 
 1. `internal_sync`
 2. `internal_data`

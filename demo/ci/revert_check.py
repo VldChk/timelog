@@ -93,6 +93,8 @@ def c_results(log: Path, wt: Path, bd: Path, names: list[str]) -> str:
            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
            "LSAN_OPTIONS": f"suppressions={wt / '.lsan-suppressions'}"}
     rc, out = run(log, nopreload([bd / "test_timelog"]), wt, env, timeout=900)
+    if "no tests ran" in out:  # test_timelog exits 1 when the filter selects nothing (F-060)
+        return "not run"
     if rc and rc != 124:  # LSan ends the process before stdout is flushed: run again without it so the log shows why
         rc2, _ = run(log, nopreload([bd / "test_timelog"]), wt, {**env, "ASAN_OPTIONS": "detect_leaks=0"}, timeout=900)
         return "failed" if rc2 else "failed (a leak only)"

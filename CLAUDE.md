@@ -507,9 +507,10 @@ TSan requires a separate build (incompatible with ASan).
 cmake -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build
 ctest --test-dir build --output-on-failure
 
-# ThreadSanitizer (separate build, no ASan)
+# ThreadSanitizer (separate build, no ASan). setarch -R (Linux) turns ASLR off:
+# on kernels with high mmap entropy TSan aborts with "unexpected memory mapping"
 cmake -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS="-fsanitize=thread -g"
-cmake --build build-tsan && ctest --test-dir build-tsan --output-on-failure
+cmake --build build-tsan && setarch -R ctest --test-dir build-tsan --output-on-failure
 ```
 
 ---
@@ -728,7 +729,7 @@ cmake --build build-rel -j$(nproc)
 
 # Sanitizers (explicit, separate build)
 cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug   # ASan+UBSan (default in Debug)
-cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g"  # TSan (separate)
+cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g"  # TSan (separate; run it under setarch -R)
 ```
 
 ### Windows
@@ -762,7 +763,8 @@ Markers defined: `subinterpreters`, `freethreading`, `stress`.
 PYTHONPATH=python python3.14t -m pytest python/tests/test_free_threading.py -v
 
 # Compatibility-baseline legs (same harness CI uses; legs: subinterpreters, freethreading, stress)
-PYTHONPATH=python python3 demo/ci/run_compat_baseline.py --legs subinterpreters,freethreading
+PYTHONPATH=python python3 demo/ci/run_compat_baseline.py --legs subinterpreters,freethreading \
+  --summary-json demo/benchmark_runs/compat.local.json --summary-md demo/benchmark_runs/compat.local.md
 
 # Static phase checks (run in tests-pr.yml / docs-check.yml)
 python3 demo/ci/check_layer_a_static.py      # Layer A interpreter-isolation contract

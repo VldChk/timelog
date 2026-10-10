@@ -19,7 +19,6 @@
 #include "internal/tl_alloc.h"
 #include "internal/tl_sync.h"
 #include "internal/tl_atomic.h"
-#include "internal/tl_seqlock.h"
 #include "internal/tl_platform.h"  /* TL_THREAD_LOCAL */
 
 #include <string.h>
@@ -28,10 +27,10 @@
 /*===========================================================================
  * Coverage Notes
  *
- * This suite covers snapshot stability (flush/compaction), snapshot acquisition
- * during publication, concurrent readers with maintenance, writer/reader
- * interleaving, and view_seq validation. Low-level seqlock correctness is
- * validated in tests/test_internal_sync.c.
+ * This suite covers snapshot stability (flush/compaction, later deletes),
+ * snapshot acquisition during publication, oracle-checked readers during
+ * background maintenance, and writer/reader interleaving. Low-level seqlock
+ * correctness is validated in tests/test_internal_sync.c.
  *===========================================================================*/
 
 /*===========================================================================
@@ -66,6 +65,36 @@ static inline void wait_for_start(concurrency_test_ctx_t* ctx) {
     }
 }
 
+/* Records a full scan of snap yields, or SIZE_MAX if the scan fails or
+ * yields them out of timestamp order. */
+static size_t conc_scan(const tl_snapshot_t* snap) {
+    tl_iter_t* it = NULL;
+    if (tl_iter_since(snap, TL_TS_MIN, &it) != TL_OK) {
+        return SIZE_MAX;
+    }
+    size_t n = 0;
+    tl_record_t rec;
+    tl_ts_t prev_ts = TL_TS_MIN;
+    tl_status_t st;
+    while ((st = tl_iter_next(it, &rec)) == TL_OK && rec.ts >= prev_ts) {
+        prev_ts = rec.ts;
+        n++;
+    }
+    tl_iter_destroy(it);
+    return (st == TL_EOF) ? n : SIZE_MAX;
+}
+
+static tl_stats_t conc_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
 /*===========================================================================
  * Concurrency Tests
  *===========================================================================*/
@@ -95,42 +124,25 @@ static void* snapshot_reader_thread(void* arg) {
     tl_atomic_fetch_add_u32(&ctx->ready_count, 1, TL_MO_RELEASE);
     wait_for_start(ctx);
 
-    /* Iterate through snapshot multiple times to detect instability */
+    /* Set once; only a failure below changes it */
+    rctx->success = true;
+
+    /* Iterate through snapshot multiple times to detect instability: it sees
+     * exactly expected_count records, in order (frozen at acquire time) */
     for (int round = 0; round < 10; round++) {
-        tl_iter_t* it = NULL;
-        if (tl_iter_since(rctx->snap, TL_TS_MIN, &it) != TL_OK) {
-            tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-            rctx->success = false;
-            return NULL;
-        }
-
-        size_t count = 0;
-        tl_record_t rec;
-        tl_ts_t prev_ts = TL_TS_MIN;
-        while (tl_iter_next(it, &rec) == TL_OK) {
-            /* Verify ordering */
-            if (rec.ts < prev_ts) {
-                tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-                rctx->success = false;
-            }
-            prev_ts = rec.ts;
-            count++;
-        }
-        tl_iter_destroy(it);
-
-        /* Snapshot should see exactly expected_count (frozen at acquire time) */
-        if (count != rctx->expected_count) {
+        if (conc_scan(rctx->snap) != rctx->expected_count) {
             tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
             rctx->success = false;
         }
-
         tl_atomic_fetch_add_u64(&ctx->operations, 1, TL_MO_RELAXED);
     }
 
-    rctx->success = true;
     return NULL;
 }
 
+/* Appends 100 batches of 10 records from ts 1,000,000, each followed by a
+ * flush and a delete of one 100-wide slice of [0, 10000), where the tests
+ * put their initial records: by the end every initial record is deleted. */
 static void* flush_writer_thread(void* arg) {
     concurrency_test_ctx_t* ctx = (concurrency_test_ctx_t*)arg;
 
@@ -138,7 +150,6 @@ static void* flush_writer_thread(void* arg) {
     tl_atomic_fetch_add_u32(&ctx->ready_count, 1, TL_MO_RELEASE);
     wait_for_start(ctx);
 
-    /* Continuously append and flush */
     tl_ts_t ts = 1000000;  /* Start after initial data */
     for (int i = 0; i < 100; i++) {
         /* Append a batch */
@@ -151,6 +162,10 @@ static void* flush_writer_thread(void* arg) {
 
         /* Trigger flush - TL_OK expected (no-op if nothing to flush) */
         if (tl_flush(ctx->tl) != TL_OK) {
+            tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
+        }
+
+        if (tl_delete_range(ctx->tl, (tl_ts_t)i * 100, (tl_ts_t)i * 100 + 100) != TL_OK) {
             tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
         }
 
@@ -235,9 +250,18 @@ TEST_DECLARE(conc_snapshot_stability_during_flush) {
     tl_thread_join(&reader, NULL);
     tl_thread_join(&writer, NULL);
 
+    /* After the writer: the frozen snapshot still sees its 100 records, the
+     * log only the writer's 1,000 (the deletes removed the initial ones) */
+    size_t frozen = conc_scan(snap);
+    uint64_t live = 0;
+    tl_status_t count_st = tl_count(tl, &live);
+
     /* Verify no errors */
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&ctx.error_count));
     TEST_ASSERT(reader_ctx.success);
+    TEST_ASSERT_EQ_SIZE(initial_count, frozen);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(1000, live);
 
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -246,7 +270,9 @@ TEST_DECLARE(conc_snapshot_stability_during_flush) {
 /*---------------------------------------------------------------------------
  * Test: conc_snapshot_stability_during_compaction
  *
- * Similar to flush test but with compaction running.
+ * A snapshot taken over 4 L0 segments keeps seeing exactly their records
+ * while the background worker compacts them, and after it has (F-116: the
+ * test now waits until the worker has compacted).
  *---------------------------------------------------------------------------*/
 TEST_DECLARE(conc_snapshot_stability_during_compaction) {
     /* Configure for background maintenance */
@@ -275,32 +301,21 @@ TEST_DECLARE(conc_snapshot_stability_during_compaction) {
 
     const size_t total_expected = records_per_flush * num_flushes;
 
-    /* Start background maintenance (will do compaction) */
-    TEST_ASSERT_STATUS(TL_OK, tl_maint_start(tl));
-
-    /* Verify snapshot consistency during maintenance */
-    for (int round = 0; round < 5; round++) {
-        tl_iter_t* it = NULL;
-        TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
-
-        size_t count = 0;
-        tl_record_t rec;
-        tl_ts_t prev_ts = TL_TS_MIN;
-        while (tl_iter_next(it, &rec) == TL_OK) {
-            TEST_ASSERT(rec.ts >= prev_ts);  /* Sorted */
-            prev_ts = rec.ts;
-            count++;
+    /* The worker runs since tl_open; below the L0 threshold it compacts only
+     * on request. The snapshot is read while the worker compacts. */
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    uint64_t compactions = 0;
+    for (int i = 0; i < 1000 && compactions == 0; i++) {  /* liveness poll, up to 10 s */
+        TEST_ASSERT_EQ_SIZE(total_expected, conc_scan(snap));
+        compactions = conc_stats(tl).compactions_total;
+        if (compactions == 0) {
+            tl_sleep_ms(10);
         }
-        tl_iter_destroy(it);
-
-        TEST_ASSERT_EQ(total_expected, count);
-
-        /* Request compaction and wait a bit */
-        tl_status_t compact_st = tl_compact(tl);
-        /* TL_OK or TL_EBUSY (if compaction already in progress) are acceptable */
-        TEST_ASSERT(compact_st == TL_OK || compact_st == TL_EBUSY);
-        tl_sleep_ms(10);
     }
+    TEST_ASSERT_MSG(compactions > 0, "the worker did not compact on request within 10 s");
+
+    /* After the compaction: the snapshot still sees its records, in order */
+    TEST_ASSERT_EQ_SIZE(total_expected, conc_scan(snap));
 
     TEST_ASSERT_STATUS(TL_OK, tl_maint_stop(tl));
     tl_snapshot_release(snap);
@@ -351,101 +366,136 @@ TEST_DECLARE(conc_snapshot_acquire_during_publication) {
 }
 
 /*---------------------------------------------------------------------------
- * Test: conc_multiple_readers_during_maintenance
+ * Test: f116_oracle_readers_during_maintenance
  *
- * Multiple reader threads with background maintenance.
+ * Readers during background seals, flushes and compactions, checked against a
+ * model (F-116; replaces a test that gave the worker nothing to do). A small
+ * memtable and a low L0 threshold keep the worker busy while the main thread
+ * writes a fixed schedule of in-order and out-of-order appends, deletes and
+ * flushes, mirroring every stored write in the model. Each reader checks, on
+ * its own snapshots, timestamp order and that the count equals the scan. At
+ * the end a full scan must equal the model, and the worker must have
+ * compacted.
  *---------------------------------------------------------------------------*/
+#define F116_READERS 3
+#define F116_ROUNDS  40
+
 typedef struct {
-    concurrency_test_ctx_t* ctx;
-    int                     reader_id;
-    size_t                  reads_completed;
-} multi_reader_ctx_t;
+    tl_timelog_t* tl;
+    test_model_t  model;    /* the writer's; read by the test after the joins */
+    tl_handle_t   handles;  /* last handle used */
+    tl_atomic_u32 stop;
+    tl_atomic_u32 errors;
+    tl_atomic_u32 reads;
+} f116_ctx_t;
 
-static void* multi_reader_thread(void* arg) {
-    multi_reader_ctx_t* rctx = (multi_reader_ctx_t*)arg;
-    concurrency_test_ctx_t* ctx = rctx->ctx;
-
-    /* Signal ready and wait */
-    tl_atomic_fetch_add_u32(&ctx->ready_count, 1, TL_MO_RELEASE);
-    wait_for_start(ctx);
-
-    rctx->reads_completed = 0;
-
-    for (int i = 0; i < 50; i++) {
-        /* Each iteration: acquire snapshot, iterate, release */
+static void* f116_reader(void* arg) {
+    f116_ctx_t* c = (f116_ctx_t*)arg;
+    do {  /* at least one read, even when the writer is done first */
         tl_snapshot_t* snap = NULL;
-        if (tl_snapshot_acquire(ctx->tl, &snap) != TL_OK) {
-            tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-            continue;
+        size_t n = SIZE_MAX;
+        uint64_t count = UINT64_MAX;
+        if (tl_snapshot_acquire(c->tl, &snap) == TL_OK) {
+            n = conc_scan(snap);
+            (void)tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &count);
+            tl_snapshot_release(snap);
         }
-
-        tl_iter_t* it = NULL;
-        if (tl_iter_since(snap, 0, &it) == TL_OK) {
-            tl_record_t rec;
-            while (tl_iter_next(it, &rec) == TL_OK) {
-            }
-            tl_iter_destroy(it);
-            rctx->reads_completed++;
+        if (n == SIZE_MAX || count != (uint64_t)n) {
+            tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
         }
-
-        tl_snapshot_release(snap);
-        tl_atomic_fetch_add_u64(&ctx->operations, 1, TL_MO_RELAXED);
-    }
-
+        tl_atomic_fetch_add_u32(&c->reads, 1, TL_MO_RELAXED);
+    } while (tl_atomic_load_acquire_u32(&c->stop) == 0);
     return NULL;
 }
 
-TEST_DECLARE(conc_multiple_readers_during_maintenance) {
+/* One write of the schedule. A stored write (TL_OK, or TL_EBUSY: stored under
+ * backpressure) goes into the model; any other status is an error. */
+static void f116_append(f116_ctx_t* c, tl_ts_t ts) {
+    tl_handle_t h = ++c->handles;
+    tl_status_t st = tl_append(c->tl, ts, h);
+    if (st == TL_OK || st == TL_EBUSY) {
+        c->model.recs[c->model.len++] = (tl_record_t){ .ts = ts, .handle = h };
+    } else {
+        tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
+    }
+}
+
+static void f116_delete(f116_ctx_t* c, tl_ts_t t1, tl_ts_t t2) {
+    tl_status_t st = (t1 == TL_TS_MIN) ? tl_delete_before(c->tl, t2)
+                                       : tl_delete_range(c->tl, t1, t2);
+    if (st == TL_OK || st == TL_EBUSY) {
+        test_model_delete(&c->model, t1, t2);
+    } else {
+        tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
+    }
+}
+
+TEST_DECLARE(f116_oracle_readers_during_maintenance) {
     tl_config_t cfg;
-    TEST_ASSERT_STATUS(TL_OK, tl_config_init_defaults(&cfg));
-    cfg.maintenance_mode = TL_MAINT_BACKGROUND;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 16 * 1024;  /* a seal every few hundred records */
+    cfg.max_delta_segments = 4;          /* compactions while the writer runs */
 
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    f116_ctx_t c = { .model = { .recs = malloc(F116_ROUNDS * 250 * sizeof(tl_record_t)) } };
+    TEST_ASSERT_NOT_NULL(c.model.recs);
+    tl_atomic_init_u32(&c.stop, 0);
+    tl_atomic_init_u32(&c.errors, 0);
+    tl_atomic_init_u32(&c.reads, 0);
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &c.tl));
 
-    /* Insert initial data */
-    for (int i = 0; i < 100; i++) {
-        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)(i * 100), (tl_handle_t)(i + 1)));
-    }
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-
-    /* Start maintenance */
-    TEST_ASSERT_STATUS(TL_OK, tl_maint_start(tl));
-
-    concurrency_test_ctx_t ctx = {0};
-    ctx.tl = tl;
-    tl_atomic_init_u32(&ctx.ready_count, 0);
-    tl_atomic_init_u32(&ctx.start_flag, 0);
-    tl_atomic_init_u32(&ctx.error_count, 0);
-    tl_atomic_init_u64(&ctx.operations, 0);
-
-    const int num_readers = 4;
-    multi_reader_ctx_t reader_ctx[4];
-    tl_thread_t readers[4];
-
-    for (int i = 0; i < num_readers; i++) {
-        reader_ctx[i].ctx = &ctx;
-        reader_ctx[i].reader_id = i;
-        reader_ctx[i].reads_completed = 0;
-        TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&readers[i], multi_reader_thread, &reader_ctx[i]));
+    tl_thread_t readers[F116_READERS];
+    int started = 0;
+    while (started < F116_READERS &&
+           tl_thread_create(&readers[started], f116_reader, &c) == TL_OK) {
+        started++;
     }
 
-    wait_for_threads_ready(&ctx, num_readers);
-    signal_start(&ctx);
+    /* Per round: 50 out-of-order records back in the previous round's span,
+     * 200 in order, a delete of both kinds; a flush every 4th round. */
+    for (int r = 0; r < F116_ROUNDS; r++) {
+        tl_ts_t base = (tl_ts_t)r * 1000;
+        for (int i = 0; r > 0 && i < 50; i++) {
+            f116_append(&c, base - 998 + i * 16);
+        }
+        for (int i = 0; i < 200; i++) {
+            f116_append(&c, base + i * 4);
+        }
+        tl_status_t fst = (r % 4 == 3) ? tl_flush(c.tl) : TL_OK;
+        if (fst != TL_OK && fst != TL_EBUSY) {  /* EBUSY: publish raced, data kept */
+            tl_atomic_fetch_add_u32(&c.errors, 1, TL_MO_RELAXED);
+        }
+        f116_delete(&c, base - 600, base - 500);
+    }
+    f116_delete(&c, TL_TS_MIN, 1000);  /* tl_delete_before at a stored timestamp */
 
-    for (int i = 0; i < num_readers; i++) {
+    tl_atomic_store_release_u32(&c.stop, 1);
+    for (int i = 0; i < started; i++) {
         tl_thread_join(&readers[i], NULL);
     }
 
-    TEST_ASSERT_STATUS(TL_OK, tl_maint_stop(tl));
-
-    /* Verify all readers completed successfully */
-    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&ctx.error_count));
-    for (int i = 0; i < num_readers; i++) {
-        TEST_ASSERT(reader_ctx[i].reads_completed > 0);
+    uint64_t compactions = conc_stats(c.tl).compactions_total;
+    for (int i = 0; i < 1000 && compactions == 0; i++) {  /* liveness poll, up to 10 s */
+        tl_sleep_ms(10);
+        compactions = conc_stats(c.tl).compactions_total;
     }
+    tl_snapshot_t* snap = NULL;
+    bool matches = false;
+    uint64_t count = 0;
+    if (tl_snapshot_acquire(c.tl, &snap) == TL_OK) {
+        matches = test_model_matches(&c.model, snap);
+        (void)tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &count);
+        tl_snapshot_release(snap);
+    }
+    size_t expected = c.model.len;
+    free(c.model.recs);
+    tl_close(c.tl);
 
-    tl_close(tl);
+    TEST_ASSERT_EQ(F116_READERS, started);
+    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
+    TEST_ASSERT(tl_atomic_load_relaxed_u32(&c.reads) >= F116_READERS);
+    TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
+    TEST_ASSERT_EQ_U64(expected, count);
+    TEST_ASSERT_MSG(compactions > 0, "the worker did not compact within 10 s");
 }
 
 /*---------------------------------------------------------------------------
@@ -530,49 +580,6 @@ TEST_DECLARE(conc_writer_reader_interleave) {
     tl_close(tl);
 }
 
-/*---------------------------------------------------------------------------
- * Test: conc_view_seq_validation
- *
- * Verify seqlock (view_seq) is always even when idle.
- *---------------------------------------------------------------------------*/
-TEST_DECLARE(conc_view_seq_validation) {
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
-
-    /* Insert data and do various operations */
-    for (int round = 0; round < 10; round++) {
-        /* Append */
-        for (int i = 0; i < 100; i++) {
-            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)(round * 1000 + i), (tl_handle_t)(i + 1)));
-        }
-
-        /* Acquire snapshot (uses seqlock) */
-        tl_snapshot_t* snap = NULL;
-        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-
-        /* Verify snapshot is valid */
-        TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
-
-        tl_snapshot_release(snap);
-
-        /* Flush */
-        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-    }
-
-    /* Final validation */
-    tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
-
-    tl_stats_t stats;
-    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    /* records_estimate is approximate per spec - use lower bound check */
-    TEST_ASSERT(stats.records_estimate >= 1000);
-
-    tl_snapshot_release(snap);
-    tl_close(tl);
-}
-
 /*===========================================================================
  * Backpressure Wait (F-003)
  *
@@ -594,17 +601,6 @@ static void* bp_malloc(void* c, size_t n) { (void)c; bp_gate(); return malloc(n)
 static void* bp_calloc(void* c, size_t k, size_t n) { (void)c; bp_gate(); return calloc(k, n); }
 static void* bp_realloc(void* c, void* p, size_t n) { (void)c; bp_gate(); return realloc(p, n); }
 static void bp_free(void* c, void* p) { (void)c; free(p); }
-
-static tl_stats_t bp_stats(tl_timelog_t* tl) {
-    tl_stats_t s;
-    memset(&s, 0, sizeof(s));
-    tl_snapshot_t* snap = NULL;
-    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
-        (void)tl_stats(snap, &s);
-        tl_snapshot_release(snap);
-    }
-    return s;
-}
 
 /* Opens a background log the way a binding does (sealed_wait_ms = 0: no
  * write waits), parks its worker and appends until a write returns TL_EBUSY.
@@ -657,7 +653,7 @@ TEST_DECLARE(f003_zero_wait_write_counts_no_wait) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
     TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
-    uint64_t waits = bp_stats(tl).backpressure_waits;
+    uint64_t waits = conc_stats(tl).backpressure_waits;
     bool stored = bp_finish(tl, n);
     TEST_ASSERT_EQ_U64(0, waits);
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
@@ -673,7 +669,7 @@ typedef struct {
 static void* bp_releaser(void* arg) {
     bp_releaser_t* r = (bp_releaser_t*)arg;
     g_bp_test_thread = 1;
-    while (bp_stats(r->tl).backpressure_waits == 0 &&
+    while (conc_stats(r->tl).backpressure_waits == 0 &&
            tl_atomic_load_acquire_u32(&r->done) == 0) {
         tl_sleep_ms(1);
     }
@@ -697,7 +693,7 @@ TEST_DECLARE(f003_wait_backpressure_relieved) {
     if (th_st == TL_OK) {
         tl_thread_join(&th, NULL);
     }
-    tl_stats_t s = bp_stats(tl);
+    tl_stats_t s = conc_stats(tl);
     bool stored = bp_finish(tl, n);
 
     TEST_ASSERT_STATUS(TL_OK, st);
@@ -714,7 +710,7 @@ TEST_DECLARE(f003_wait_backpressure_timeout) {
     TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
 
     tl_status_t st = tl_wait_backpressure(tl, 20);
-    tl_stats_t s = bp_stats(tl);
+    tl_stats_t s = conc_stats(tl);
     bool stored = bp_finish(tl, n);
 
     TEST_ASSERT_STATUS(TL_EBUSY, st);
@@ -734,13 +730,13 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
     tl_status_t stop_st = tl_maint_stop(tl);
     tl_status_t stopped = tl_wait_backpressure(tl, 50);
-    uint64_t stopped_waits = bp_stats(tl).backpressure_waits;
+    uint64_t stopped_waits = conc_stats(tl).backpressure_waits;
     tl_close(tl);
 
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
     tl_status_t manual = tl_wait_backpressure(tl, 50);
-    uint64_t manual_waits = bp_stats(tl).backpressure_waits;
+    uint64_t manual_waits = conc_stats(tl).backpressure_waits;
     tl_close(tl);
 
     TEST_ASSERT_STATUS(TL_OK, stop_st);
@@ -755,17 +751,16 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
  *===========================================================================*/
 
 void run_concurrency_tests(void) {
-    /* Concurrency tests */
-    RUN_TEST(conc_snapshot_stability_during_flush);
-    RUN_TEST(conc_snapshot_stability_during_compaction);
-    RUN_TEST(conc_snapshot_acquire_during_publication);
-    RUN_TEST(conc_multiple_readers_during_maintenance);
-    RUN_TEST(conc_writer_reader_interleave);
-    RUN_TEST(conc_view_seq_validation);
+    /* Every test here runs threads: a failure ends the run */
+    RUN_TEST_OR_EXIT(conc_snapshot_stability_during_flush);
+    RUN_TEST_OR_EXIT(conc_snapshot_stability_during_compaction);
+    RUN_TEST_OR_EXIT(conc_snapshot_acquire_during_publication);
+    RUN_TEST_OR_EXIT(f116_oracle_readers_during_maintenance);
+    RUN_TEST_OR_EXIT(conc_writer_reader_interleave);
 
     /* Backpressure wait (F-003) */
-    RUN_TEST(f003_zero_wait_write_counts_no_wait);
-    RUN_TEST(f003_wait_backpressure_relieved);
-    RUN_TEST(f003_wait_backpressure_timeout);
-    RUN_TEST(f003_wait_backpressure_no_worker);
+    RUN_TEST_OR_EXIT(f003_zero_wait_write_counts_no_wait);
+    RUN_TEST_OR_EXIT(f003_wait_backpressure_relieved);
+    RUN_TEST_OR_EXIT(f003_wait_backpressure_timeout);
+    RUN_TEST_OR_EXIT(f003_wait_backpressure_no_worker);
 }

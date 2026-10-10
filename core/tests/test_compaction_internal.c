@@ -185,9 +185,14 @@ TEST_DECLARE(cint_needed_below_threshold) {
     tl_close(tl);
 }
 
+/* Manual mode (F-178): with the default background worker, the second flush
+ * wakes the worker, which can compact before the check and failed this test
+ * under load. The neighbours keep the worker: below their thresholds (and
+ * with delete debt off) it has nothing to compact. */
 TEST_DECLARE(cint_needed_at_threshold) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
     cfg.max_delta_segments = 2;  /* Low threshold for testing */
 
     tl_timelog_t* tl = NULL;
@@ -196,8 +201,10 @@ TEST_DECLARE(cint_needed_at_threshold) {
     /* Create 2 L0 segments (at threshold) */
     compact_flush_n_times(tl, 2, 1000, 10);
 
-    /* Should need compaction now */
+    /* Should need compaction now; one compaction step clears it */
     TEST_ASSERT(tl_compact_needed(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));
+    TEST_ASSERT(!tl_compact_needed(tl));
 
     tl_close(tl);
 }

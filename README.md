@@ -293,7 +293,7 @@ PRs are welcome. Run core validation locally:
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON
 cmake --build build --target timelog_e2e_build --config Release -j 2
-ctest --test-dir build -C Release --output-on-failure -R '^py_.*_tests$'
+ctest --test-dir build -C Release --output-on-failure
 cmake -E env PYTHONPATH="$PWD/python" python -m pytest python/tests -q
 ```
 
