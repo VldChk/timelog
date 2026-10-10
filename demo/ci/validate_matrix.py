@@ -290,11 +290,12 @@ def leg_c_bind_314t(L: Leg) -> None:
 
 
 def leg_c_tsan(L: Leg) -> None:
-    bd = L.build("c-tsan", "Debug", san="thread", core=True, python=False)
-    env = {"TSAN_OPTIONS": f"halt_on_error=1:report_signal_unsafe=0:second_deadlock_stack=1:"
-                           f"suppressions={SRC / '.tsan-suppressions'}"}
+    """The core groups under TSan as CI's thread-sanitizer-core job runs them: RelWithDebInfo (-O2, the shipped code
+    shape), no suppressions, any report fails its group (F-059)."""
+    bd = L.build("c-tsan", "RelWithDebInfo", san="thread", core=True, python=False)
     rc = L.sh(nopreload(["setarch", "-R", "ctest", "--test-dir", bd, "-L", "core_group", "-j", L.a.jobs,
-                         "--output-on-failure", "--no-tests=error"]), env=env)
+                         "--output-on-failure", "--no-tests=error"]),
+              env={"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
     L.notes.append(L.tail(r"tests passed|tests failed"))
     if rc:
         raise Fail(f"ctest rc={rc}")

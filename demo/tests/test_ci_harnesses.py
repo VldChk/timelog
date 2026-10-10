@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -176,6 +177,38 @@ class CompatRunnerTests(unittest.TestCase):
         r, _, err = self.run_leg("def test_ok():\n    pass\n", self.CRASH)
         self.assertEqual(r.summary["passed"], 1, "trigger not reached: the leg did not run to its teardown")
         self.assertIn("TEARDOWN-REPORT-146", err)
+
+
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+
+def _jobs(workflow: str) -> dict[str, str]:
+    """A workflow's jobs, name -> text: a job starts at a key indented two spaces under jobs:."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    return {m.group(1): m.group(2) for m in re.finditer(r"^  ([\w-]+):\n((?:(?:   .*)?\n)*)", text, re.M)}
+
+
+def _steps(job: str) -> dict[str, str]:
+    """A job's steps, name -> text."""
+    return {m.group(1): m.group(0) for m in re.finditer(r"^      - name: (.*)\n(?:(?:       .*)?\n)*", job, re.M)}
+
+
+class WorkflowTests(unittest.TestCase):
+    """The TSan gates of .github/workflows: GitHub runs them, these tests check what they run."""
+
+    def test_f059_ci_runs_the_core_suite_under_tsan_and_every_tsan_job_gates(self) -> None:
+        jobs = _jobs("sanitizers.yml")
+        core = jobs.get("thread-sanitizer-core", "")
+        for part in ("-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DTIMELOG_SANITIZER=thread", "--target test_timelog",
+                     "setarch -R ctest", "-L core_group", "--no-tests=error", "TSAN_OPTIONS: halt_on_error=1"):
+            with self.subTest(part=part):
+                self.assertIn(part, core, "thread-sanitizer-core does not run the core groups under TSan")
+        tsan = [n for n in jobs if n.startswith("thread-sanitizer-")]
+        self.assertEqual(sorted(tsan), ["thread-sanitizer-core", "thread-sanitizer-freethreaded",
+                                        "thread-sanitizer-subinterpreters"])
+        for name in tsan:
+            with self.subTest(job=name):
+                self.assertNotIn("continue-on-error", jobs[name], "an advisory TSan job gates nothing")
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",

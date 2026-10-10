@@ -114,10 +114,50 @@ jobs:
             ${{ runner.temp }}/sanitizers-pyfacade.log
             ${{ runner.temp }}/sanitizers-demo.log
 
+  thread-sanitizer-core:
+    # The C core suite under ThreadSanitizer (F-059): RelWithDebInfo (-O2, the
+    # shipped code shape), no suppressions file, any report fails its group.
+    # validate_matrix.py's c-tsan leg runs the same build and command locally.
+    name: thread-sanitizer-core (ubuntu-latest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (RelWithDebInfo + ThreadSanitizer, core only)
+        run: >
+          cmake -S . -B build-tsan-core -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DTIMELOG_SANITIZER=thread
+          -DTIMELOG_BUILD_PYTHON=OFF
+          -DTIMELOG_BUILD_PY_TESTS=OFF
+          -DTIMELOG_BUILD_DEMOS=OFF
+
+      - name: Build core tests
+        run: cmake --build build-tsan-core --target test_timelog -j 2
+
+      - name: Run core groups under ThreadSanitizer
+        shell: bash
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        # setarch -R disables ASLR: TSan otherwise fails with "unexpected
+        # memory mapping" on recent kernels. bash runs with pipefail: ctest's
+        # status is the step's.
+        run: >
+          setarch -R ctest --test-dir build-tsan-core -L core_group -j 4
+          --output-on-failure --no-tests=error
+          2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"
+
+      - name: Upload ThreadSanitizer artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsan-core
+          path: ${{ runner.temp }}/tsan-core.log
+
   thread-sanitizer-subinterpreters:
     name: thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)
     runs-on: ubuntu-latest
-    continue-on-error: true
     env:
       TSAN_OPTIONS: halt_on_error=1:report_signal_unsafe=0
 
@@ -184,12 +224,9 @@ jobs:
     # ThreadSanitizer + free-threaded CPython 3.14t. This is the only CI
     # leg that combines genuine Py_GIL_DISABLED parallelism with TSan
     # instrumentation — the right place to surface free-threading races
-    # in the Layer B synchronization primitives. Marked continue-on-error
-    # while 3.14t runner availability and TSan/CPython interaction
-    # stabilize; will become required once consistently green.
+    # in the Layer B synchronization primitives.
     name: thread-sanitizer-freethreaded (ubuntu-latest, 3.14t)
     runs-on: ubuntu-latest
-    continue-on-error: true
 
     steps:
       - name: Checkout
@@ -232,7 +269,7 @@ jobs:
             echo "LIBTSAN=${libtsan}" >> "${GITHUB_ENV}"
           fi
 
-      - name: Run freethreading + stress legs under ThreadSanitizer
+      - name: Run freethreading leg under ThreadSanitizer
         shell: bash
         env:
           TIMELOG_SHORT_STRESS: "1"

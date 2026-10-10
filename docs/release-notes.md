@@ -146,6 +146,10 @@ Focus: correctness fixes from the October 2026 review.
 - C test suite: `ctest` on a Debug (ASan) tree applies the LeakSanitizer
   suppressions to the core tests itself; 1.4.0 failed `timelog_tests` and
   `core_group_snapshot_lifetime` unless `LSAN_OPTIONS` was set by hand.
+- CI: a new `thread-sanitizer-core` job runs the C core groups under
+  ThreadSanitizer (RelWithDebInfo, no suppressions), and both Python TSan jobs
+  now fail the workflow. In 1.4.0 the two TSan jobs were advisory and the C
+  suite never ran under TSan.
 
 ## 1.4.0
 
