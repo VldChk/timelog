@@ -33,6 +33,7 @@ QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft",
         "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
+FULL += ["py-314t-hooks"]
 FT_KEYS = {"314t", "dbgft"}
 # TSan reports a leg tolerates: a report whose _timelog frames all name functions listed here. Delete an entry with
 # the fix it waits for.
@@ -244,6 +245,16 @@ def leg_py(L: Leg, key: str) -> None:
         # demo modules put <repo>/python first on sys.path
         home = private_home(L.a.root / "demohome", pkg, {"demo": SRC / "demo", "pyproject.toml": SRC / "pyproject.toml"})
         L.pytest(py, pkg, env, ["demo/tests"], cwd=home)
+
+
+def leg_py_314t_hooks(L: Leg) -> None:
+    """3.14t with the test seams compiled in (-DTL_PY_MODULE_TEST_HOOKS; wheels never define it): the seam tests run
+    here, and TL_REQUIRE_TEST_HOOKS=1 makes them fail, not skip, if the build lacks the seams."""
+    py = interp("314t")
+    seams = lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
+    pkg = L.stage("314t-hooks", L.build("py-314t-hooks", "Release", py=py, wrap=seams))
+    L.pytest(py, pkg, {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1", "TIMELOG_STRESS_TESTS": "1"},
+             ["python/tests", "-m", "freethreading or stress"])
 
 
 def leg_py_asan(L: Leg) -> None:
@@ -535,7 +546,7 @@ def leg_fuzz(L: Leg) -> None:
 LEGS = {"c-asan": leg_c_asan, "c-bind-314t": leg_c_bind_314t, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel,
         "py-asan": leg_py_asan, "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static,
         "typing": leg_typing, "pkg": leg_pkg, "mutation": leg_mutation, "perf": leg_perf,
-        "oracle": leg_oracle, "fuzz": leg_fuzz,
+        "oracle": leg_oracle, "fuzz": leg_fuzz, "py-314t-hooks": leg_py_314t_hooks,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
