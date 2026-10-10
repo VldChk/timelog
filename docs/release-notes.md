@@ -162,6 +162,27 @@ Focus: correctness fixes from the October 2026 review.
 - `append(ts, obj, ts=X)` raises `TypeError` (the timestamp is given twice);
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
+- Linux wheels are hardened: full RELRO, a stack protector
+  (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
+  partial RELRO and neither of the other two. Every GCC/Clang Release build
+  now compiles with the last two.
+- A build for 32-bit x86 stops with "timelog requires 8-byte alignment of
+  int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
+  performance note. Debug builds on Windows with MinGW or clang-gnu compile;
+  1.4.0 declared the debug lock tracker in an MSVC-only form.
+- C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
+  installed only the headers). With GCC its objects carry machine code next to
+  the LTO bytecode, so the archive links with Clang or without GCC's LTO
+  plugin, and Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE`.
+- C library: a project that embeds timelog with `add_subdirectory()` keeps its
+  own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
+  there); 1.4.0 forced `Release` on a parent with no build type and broke a
+  Debug parent's link with thousands of sanitizer references.
+- C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
+  `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
+  library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
+  unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
+  library must be rebuilt.
 
 ### For contributors
 
@@ -174,6 +195,13 @@ Focus: correctness fixes from the October 2026 review.
 - C test suite: `ctest` on a Debug (ASan) tree applies the LeakSanitizer
   suppressions to the core tests itself; 1.4.0 failed `timelog_tests` and
   `core_group_snapshot_lifetime` unless `LSAN_OPTIONS` was set by hand.
+- Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
+  first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
+  printed the report and went on, so a local run could pass where CI failed.
+- Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
+  instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
+  memory orders the wheels ship instead of seq_cst. gdb may show some locals
+  as `<optimized out>`.
 
 ## 1.4.0
 

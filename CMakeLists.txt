@@ -35,15 +35,27 @@ option(TIMELOG_STRICT_WARNINGS
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
 option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)
-set(TIMELOG_SANITIZER "address-undefined" CACHE STRING
+if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)
+    message(FATAL_ERROR "TIMELOG_BUILD_SHARED=ON needs -DTIMELOG_BUILD_CORE_TESTS=OFF: "
+        "the core tests call internal functions that the shared library does not export.")
+endif()
+
+# A top-level build defaults to Release and to sanitized Debug builds. A project
+# that embeds timelog with add_subdirectory() keeps its own build type and gets
+# no sanitizer: sanitizer flags on the library alone break the parent's link
+# (F-156). (PROJECT_IS_TOP_LEVEL needs CMake 3.21.)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_timelog_default_sanitizer address-undefined)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    endif()
+else()
+    set(_timelog_default_sanitizer none)
+endif()
+set(TIMELOG_SANITIZER "${_timelog_default_sanitizer}" CACHE STRING
     "Sanitizer set for non-MSVC Debug builds: address-undefined, thread, or none")
 set_property(CACHE TIMELOG_SANITIZER PROPERTY STRINGS
     address-undefined thread none)
-
-# Build type defaults to Release
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
-endif()
 
 # =============================================================================
 # Compiler Flags
@@ -101,18 +113,39 @@ else()
     # _POSIX_C_SOURCE=200809L enables POSIX.1-2008 features
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
-    # Release optimizations
-    set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -flto")
+    # Release optimizations, appended: a packager's flags and CMake's
+    # -O3 -DNDEBUG stay. Fat LTO objects (GCC) let the installed libtimelog.a
+    # link without GCC's LTO plugin, e.g. with Clang (F-156).
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -flto")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
+    endif()
+
+    # Hardening (F-085): stack protector and FORTIFY_SOURCE, which needs
+    # optimisation, so Release only. -U first: some compilers predefine it
+    # (Ubuntu's GCC: 3). Full RELRO for the shared objects on Linux.
+    string(APPEND CMAKE_C_FLAGS_RELEASE
+        " -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
+        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
+    endif()
 
     # Optional native architecture tuning
     if(TIMELOG_NATIVE_OPT)
         set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -march=native")
     endif()
 
-    # Debug flags
-    set(CMAKE_C_FLAGS_DEBUG "-O0 -g3 -DTL_DEBUG=1")
+    # Debug flags. -Og, not -O0: the always_inline atomic wrappers then see a
+    # constant memory order, so Debug and sanitizer runs use the shipped
+    # orders instead of seq_cst (F-159). Frame pointers stay, as at -O0:
+    # ASan's malloc stacks need them, and .lsan-suppressions matches on the
+    # test functions in those stacks.
+    set(CMAKE_C_FLAGS_DEBUG "-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1")
     if(TIMELOG_SANITIZER STREQUAL "address-undefined")
-        set(_timelog_sanitizer_flags "-fsanitize=address,undefined")
+        # No recovery: a UBSan report ends the run whatever UBSAN_OPTIONS says,
+        # so a local run fails the way CI does (F-149).
+        set(_timelog_sanitizer_flags "-fsanitize=address,undefined -fno-sanitize-recover=undefined")
     elseif(TIMELOG_SANITIZER STREQUAL "thread")
         set(_timelog_sanitizer_flags "-fsanitize=thread")
     elseif(TIMELOG_SANITIZER STREQUAL "none")
@@ -214,11 +247,17 @@ target_include_directories(timelog
 # This exposes tl_test_force_ebusy_count in tl_compaction.c
 target_compile_definitions(timelog PRIVATE TL_TEST_HOOKS)
 
-# Export/import macros for shared builds
+# Export/import macros for shared builds. The soname carries MAJOR.MINOR: a
+# minor release may change the C ABI (1.5.0 appends maint_failures to
+# tl_stats_t), so C code linked against libtimelog.so.X.Y needs that release.
 if(TIMELOG_BUILD_SHARED)
     target_compile_definitions(timelog
         PUBLIC  TL_BUILD_SHARED
         PRIVATE TL_EXPORTS
+    )
+    set_target_properties(timelog PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     )
 endif()
 
@@ -335,6 +374,38 @@ if(TIMELOG_BUILD_CORE_TESTS)
         TIMEOUT 60
     )
 
+    # Undefined behaviour ends a sanitizer Debug run whatever UBSAN_OPTIONS
+    # says (F-149): the canary overflows an int and returns 0 only if UBSan
+    # recovers. Built with test_timelog, so `ctest -L core_group` finds it.
+    if(NOT MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+       TIMELOG_SANITIZER STREQUAL "address-undefined")
+        add_executable(ub_canary core/tests/ub_canary.c)
+        add_dependencies(test_timelog ub_canary)
+        add_test(NAME core_f149_ub_canary COMMAND ub_canary)
+        set_tests_properties(core_f149_ub_canary PROPERTIES
+            WILL_FAIL TRUE
+            ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"
+            LABELS core_group
+            TIMEOUT 60
+        )
+    endif()
+
+    # A 32-bit x86 build stops with a sentence that says so (F-160). Clang
+    # checks tl_defs.h for i686 without 32-bit libc headers: glibc's stdlib.h
+    # and string.h are skipped by their include guards.
+    find_program(TIMELOG_CLANG clang)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TIMELOG_CLANG)
+        add_test(NAME core_f160_i686_unsupported
+            COMMAND ${TIMELOG_CLANG} --target=i686-linux-gnu -ffreestanding -D_STDLIB_H -D_STRING_H
+                    -fsyntax-only -x c -I ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+                    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/internal/tl_defs.h)
+        set_tests_properties(core_f160_i686_unsupported PROPERTIES
+            PASS_REGULAR_EXPRESSION "32-bit x86 is not supported"
+            LABELS core_group
+            TIMEOUT 60
+        )
+    endif()
+
     add_executable(bench_search_lower_bound EXCLUDE_FROM_ALL
         core/tests/bench_search_lower_bound.c
     )
@@ -391,6 +462,15 @@ if(TIMELOG_BUILD_PYTHON)
 
     add_subdirectory(bindings/cpython)
 
+    # Linux Release builds link the extension with full RELRO (F-085). The
+    # stack protector and FORTIFY are checked on the manylinux wheel
+    # (packaging-pr): Ubuntu's GCC enables both by default.
+    if(TIMELOG_BUILD_PY_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME py_f085_full_relro_tests COMMAND readelf -d $<TARGET_FILE:_timelog>)
+        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW")
+    endif()
+
     set(_timelog_e2e_build_deps timelog _timelog)
     if(TIMELOG_BUILD_CORE_TESTS)
         list(APPEND _timelog_e2e_build_deps test_timelog)
@@ -426,10 +506,12 @@ endif()
 # Installation (optional)
 # =============================================================================
 
+# COMPONENT after each kind: written once at the end it binds to the last kind
+# only, and `cmake --install --component core` skipped libtimelog.a (F-156).
 install(TARGETS timelog
-    ARCHIVE DESTINATION lib
-    LIBRARY DESTINATION lib
-    COMPONENT core
+    ARCHIVE DESTINATION lib COMPONENT core
+    LIBRARY DESTINATION lib COMPONENT core
+    RUNTIME DESTINATION bin COMPONENT core
 )
 
 install(DIRECTORY core/include/timelog DESTINATION include COMPONENT core)

@@ -52,6 +52,11 @@ jobs:
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
 
+      - name: C consumer smoke
+        if: (success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.13'
+        shell: bash
+        run: python core/tests/consumer/smoke.py build "${RUNNER_TEMP}/consumer"
+
       - name: Run C-level CPython binding tests
         if: success() || failure()
         shell: bash

@@ -78,7 +78,7 @@ _Static_assert(sizeof(tl_handle_t) == 8,
 _Static_assert(sizeof(tl_record_t) == 16,
     "tl_record_t must be 16 bytes (ts + handle, no padding)");
 _Static_assert(_Alignof(tl_record_t) == 8,
-    "tl_record_t must be 8-byte aligned for efficient access");
+    "timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)");
 
 /*===========================================================================
  * Window Defaults (in time units)

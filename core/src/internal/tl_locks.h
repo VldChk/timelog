@@ -38,12 +38,9 @@ typedef struct tl_lock_tracker {
     int depth;
 } tl_lock_tracker_t;
 
-/* Thread-local lock tracker */
-#if defined(TL_PLATFORM_WINDOWS)
-    extern __declspec(thread) tl_lock_tracker_t tl__lock_tracker;
-#else
-    extern __thread tl_lock_tracker_t tl__lock_tracker;
-#endif
+/* Thread-local lock tracker; the same macro as its definition in tl_sync.c
+ * (MinGW and clang-gnu are Windows without MSVC's __declspec(thread)). */
+extern TL_THREAD_LOCAL tl_lock_tracker_t tl__lock_tracker;
 
 /**
  * Record that a lock is being acquired.
