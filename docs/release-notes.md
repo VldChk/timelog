@@ -193,8 +193,10 @@ Focus: correctness fixes from the October 2026 review.
   rebases (each a cheap manifest rebuild); an exhausted step still adds 3 and 2.
 - A compaction that removes and re-adds many L1 segments (a late record in a
   log of sparse windows) now validates its manifest in O(n log n) of the
-  segment count instead of O(n^2); in 1.4.0 one late record in a log of
-  100,000 one-record windows held the background worker for 13 to 24 s.
+  segment count instead of O(n^2). In 1.4.0 one late record in a log of
+  100,000 one-record windows cost tens of billions of pointer comparisons,
+  while the background worker could not flush and writes raised
+  `TimelogBusyError`.
 
 ### For contributors
 
