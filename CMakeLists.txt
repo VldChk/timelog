@@ -390,6 +390,22 @@ if(TIMELOG_BUILD_CORE_TESTS)
         )
     endif()
 
+    # A 32-bit x86 build stops with a sentence that says so (F-160). Clang
+    # checks tl_defs.h for i686 without 32-bit libc headers: glibc's stdlib.h
+    # and string.h are skipped by their include guards.
+    find_program(TIMELOG_CLANG clang)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TIMELOG_CLANG)
+        add_test(NAME core_f160_i686_unsupported
+            COMMAND ${TIMELOG_CLANG} --target=i686-linux-gnu -ffreestanding -D_STDLIB_H -D_STRING_H
+                    -fsyntax-only -x c -I ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+                    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/internal/tl_defs.h)
+        set_tests_properties(core_f160_i686_unsupported PROPERTIES
+            PASS_REGULAR_EXPRESSION "32-bit x86 is not supported"
+            LABELS core_group
+            TIMEOUT 60
+        )
+    endif()
+
     add_executable(bench_search_lower_bound EXCLUDE_FROM_ALL
         core/tests/bench_search_lower_bound.c
     )

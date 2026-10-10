@@ -450,6 +450,10 @@ mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame
 # packaging-pr step checks all three on the manylinux wheel.
 mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")\n', ""),
     why="the extension links with partial RELRO again (v1.4.0); killed by py_f085_full_relro_tests")
+# F-160's tl_locks.h half (MinGW) has no local test (D20: a Windows CI run); this row guards the i686 half.
+mut("F-160", "core-san", "killed", ("core/src/internal/tl_defs.h", '"timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)"',
+                                    '"tl_record_t must be 8-byte aligned for efficient access"'),
+    why="a 32-bit x86 build stops with v1.4.0's performance-note wording; killed by core_f160_i686_unsupported")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

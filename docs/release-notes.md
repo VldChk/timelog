@@ -138,6 +138,10 @@ Focus: correctness fixes from the October 2026 review.
   (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
   partial RELRO and neither of the other two. Every GCC/Clang Release build
   now compiles with the last two.
+- A build for 32-bit x86 stops with "timelog requires 8-byte alignment of
+  int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
+  performance note. Debug builds on Windows with MinGW or clang-gnu compile;
+  1.4.0 declared the debug lock tracker in an MSVC-only form.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
   installed only the headers). With GCC its objects carry machine code next to
   the LTO bytecode, so the archive links with Clang or without GCC's LTO
