@@ -92,15 +92,6 @@ static void step(void) {
     tl_status_t st = tl_maint_step(tl);
     if (st != TL_OK && st != TL_EOF) bad("tl_maint_step -> %s", tl_strerror(st));
 }
-static void compact_all(void) {
-    tl_status_t st = tl_compact(tl);
-    if (st != TL_OK) { bad("tl_compact -> %s", tl_strerror(st)); return; }
-    for (int i = 0; i < 100000; i++) {
-        if ((st = tl_maint_step(tl)) == TL_EOF) return;
-        if (st != TL_OK) { bad("tl_maint_step after tl_compact -> %s", tl_strerror(st)); return; }
-    }
-    bad("tl_maint_step after tl_compact never returned EOF");
-}
 static tl_stats_t stats(void) {
     tl_snapshot_t* sn = NULL;
     tl_stats_t s;
@@ -108,6 +99,22 @@ static tl_stats_t stats(void) {
     if (tl_snapshot_acquire(tl, &sn) != TL_OK || tl_stats(sn, &s) != TL_OK) bad("tl_snapshot_acquire / tl_stats failed");
     tl_snapshot_release(sn);
     return s;
+}
+/* One compact() request covers all L0 work, over several steps with caps: EOF leaves no L0 and no sealed run (F-155). */
+static void compact_all(void) {
+    tl_status_t st = tl_compact(tl);
+    if (st != TL_OK) { bad("tl_compact -> %s", tl_strerror(st)); return; }
+    for (int i = 0; i < 100000; i++) {
+        if ((st = tl_maint_step(tl)) == TL_EOF) {
+            tl_stats_t s = stats();
+            if (s.segments_l0 || s.memtable_sealed_runs)
+                bad("tl_compact + tl_maint_step until EOF left l0=%" PRIu64 " sealed=%" PRIu64, s.segments_l0,
+                    s.memtable_sealed_runs);
+            return;
+        }
+        if (st != TL_OK) { bad("tl_maint_step after tl_compact -> %s", tl_strerror(st)); return; }
+    }
+    bad("tl_maint_step after tl_compact never returned EOF");
 }
 /* Writes: OK and EBUSY both mean "stored"; on EBUSY relieve the sealed queue as the docs say. */
 static bool stored(tl_status_t st, const char* what) {
