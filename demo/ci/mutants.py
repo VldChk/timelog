@@ -21,15 +21,21 @@ per row:
           python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
-A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
-build as its kill; any other mutant that does not build is a harness error.
-Threaded rows (suites py-ft and py-dbg, and rows marked threaded=True because their killer depends on thread timing):
-an expected-killed row that survives runs up to twice more, and a kill in any run counts. Flip rule: a threaded row
-flips to "killed" only after 3 kills in 3 runs; --repeat 3 runs every selected row three times and reports KILLED only
-when all three runs kill it (the proof a flip needs).
-Exit 0: every row as expected; 1: a row differs; 2: harness error (a pristine suite fails, an anchor does not occur
-exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE, for revert_check.py
---ratchet), DIR/mutants.md and one log per row in DIR/logs.
+A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
+message it expects, and a failed build that prints it is the kill; any other mutant that does not build is a harness
+error. Each kill records its killer: the first failing test (pytest -rfE, the C runner's failure line, a ctest
+failure, the test frame of a crash or timeout dump), else the exit status and last line. pytest runs with
+--capture=sys, so a crash's message reaches the log.
+Kills must hold up: a kill of a row expected to survive counts only if a second run kills too (one flaky test anywhere
+in a suite killed such rows), and a failed pristine run is retried once before the suite is an ERROR. Threaded rows
+(suites py-ft and py-dbg, and rows marked threaded=True because their killer depends on thread timing) that expect
+"killed" run three times and are KILLED only when all three kill (PLAN 4: threaded 3 of 3; revert_check.py takes no
+less as coverage). --repeat N runs every selected row N times, KILLED only when all N kill. Hangs end through
+pytest-timeout (120 s per test); a whole test command is cut off only at 3x its suite's pristine run (at least 600 s),
+which counts as a kill.
+Exit 0: every row as expected; 1: a row differs; 2: harness error (a pristine suite fails twice, an anchor does not
+occur exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE, for revert_check.py
+--ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run).
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,13 +61,14 @@ SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1
 THREADED = {"py-ft", "py-dbg"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
-TIMEOUT = 300  # per test command; a hang counts as killed
+PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
 
 
 def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", threaded: bool = False,
-        build_kills: bool = False) -> None:
-    """One row: edits = (file, anchor, replacement), each anchor exactly once in the pristine tree."""
+        build_kills: str = "") -> None:
+    """One row: edits = (file, anchor, replacement), each anchor exactly once in the pristine tree; build_kills: the
+    compiler message of a mutant whose failed build is its kill."""
     ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
                  "threaded": threaded or suite in THREADED, "build_kills": build_kills})
 
@@ -267,7 +275,8 @@ mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (rem
 # F-169's mutant only adds a build warning; since F-080 the binding builds with -Werror, so the failed build is its
 # kill (build_kills).
 mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", "/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */\n", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n"),
-    build_kills=True, why="the F-168 TSan macros defined a second time: 'macro redefined' in every binding build")
+    build_kills='"TL_PY_TSAN_ACQUIRE" redefined',
+    why="the F-168 TSan macros defined a second time: 'macro redefined' in every binding build")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
@@ -320,6 +329,15 @@ mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and
 mut("F-186-mutation-skips", "ci", "killed",
     (VM, '    by = Counter(r["suite"] for r in summary["rows"] if r["result"] == "SKIP")\n', "    by = Counter()\n"),
     why="the mutation leg passes with ratchet rows skipped (cp0-a-10)")
+MU = "demo/ci/mutants.py"
+mut("F-187-any-kill", "ci", "killed",
+    (MU, '                    r["result"] = "KILLED" if all(k for k, _ in runs) else "SURVIVED"\n',
+     '                    r["result"] = "KILLED" if any(k for k, _ in runs) else "SURVIVED"\n'),
+    why="one kill in any run counts: a threaded killer decays to 1 in 3 unseen (cp0-c-3)")
+mut("F-187-no-retry", "ci", "killed",
+    (MU, "                        runs.append(self.attempt(log))  # a surprising kill must reproduce\n",
+     "                        pass\n"),
+    why="one flaky test anywhere kills a row expected to survive (cp0-c-4)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
@@ -423,6 +441,20 @@ mut("F-042", "core", "killed",
     why="a stopping worker flushes every sealed memrun before it exits")
 
 
+def killer(out: str, rc: int) -> str:
+    """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the C runner's failing or
+    crashed test, a ctest failure, the test frame of a crash or timeout dump, a C or CPython assertion or a sanitizer
+    error (a crash in a dealloc after the test frame is gone); else the exit status and the last line."""
+    for pat in (r"^(?:FAILED|ERROR) (\S+)", r"^SUBFAILED.*? (\S+::\S+)", r"Running: (\S+) \.\.\. (?!PASSED)",
+                r"^\s*\d+ - (\S+) \(", r'File "[^"]*/(test_\w+\.py)", line \d+,? in (test_\w+)',
+                r"^(.*(?:ASSERT FAILED|: Assertion .* failed|ERROR: \w+Sanitizer).*)$"):
+        m = re.search(pat, out, re.M)
+        if m:
+            return "::".join(m.groups())[:160]
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("$ ")]
+    return f"rc={rc}" + (f": {lines[-1][:160]}" if lines else "")
+
+
 class Suite:
     def __init__(self, name: str, a: argparse.Namespace):
         key, self.env = SUITES[name]
@@ -430,9 +462,12 @@ class Suite:
         self.py = (os.environ.get("TL_PY_" + key) or (sys.executable if key == "313" else "")) if key else None
         self.dir = a.work / name
         self.tree, self.bd = self.dir / "tree", self.dir / "build"
+        self.timeout = PRISTINE_TIMEOUT
 
     def setup(self, files: list[str]) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
+        for log in ("configure", "pristine"):  # fresh logs: they were appended across runs of one --work dir
+            (self.a.work / "logs" / f"{self.name}-{log}.log").write_text("")
         for rel in files:
             src = self.a.src / rel
             if src.is_file():
@@ -440,7 +475,7 @@ class Suite:
                 shutil.copy2(src, self.tree / rel, follow_symlinks=False)
         if self.name == "ci":  # the CI gates scan what git tracks: the copy becomes a git tree, nothing to configure
             for cmd in (["git", "init", "-q"], ["git", "add", "-A", "-f"]):
-                if run(cmd, self.a.work / "logs" / "ci-configure.log", cwd=self.tree)[0]:
+                if run(cmd, self.a.work / "logs" / f"{self.name}-configure.log", cwd=self.tree)[0]:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
@@ -466,28 +501,36 @@ class Suite:
         return run(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])], log, timeout=1800)[0]
 
     def test(self, log: Path) -> int:
+        to = self.timeout
         if self.name == "core":
-            return run([self.bd / "test_timelog"], log, timeout=TIMEOUT)[0]
+            return run([self.bd / "test_timelog"], log, timeout=to)[0]
         if self.name == "core-san":
-            return run(nopreload([self.bd / "test_timelog"]), log, env=self.env, timeout=TIMEOUT)[0]
+            return run(nopreload([self.bd / "test_timelog"]), log, env=self.env, timeout=to)[0]
         if self.name == "oracle":  # first failing run ends the row: a kill
-            return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=TIMEOUT)[0])), 0)
+            return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=to)[0])), 0)
+        pytest = [self.py, "-m", "pytest", "-q", "-rfE", "--capture=sys", "-p", "no:cacheprovider"]
         if self.name == "ci":
-            return run([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
-                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree, timeout=TIMEOUT)[0]
-        if self.name == "py" and run(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log,
-                                     timeout=TIMEOUT)[0]:
+            return run([*pytest, "demo/tests/test_ci_harnesses.py"], log, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                       cwd=self.tree, timeout=to)[0]
+        if self.name == "py" and run(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", 300], log,
+                                     timeout=to)[0]:
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
                 "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]]}  # the smoke tests run in py-ft
         for tests in runs.get(self.name, [["python/tests"]]):
-            rc = run([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                      "--timeout-method=thread", *tests], log, env=env, cwd=self.tree, timeout=TIMEOUT)[0]
+            rc = run([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests], log, env=env, cwd=self.tree,
+                     timeout=to)[0]
             if rc:  # --timeout-method=thread: ends C deadlocks
                 return rc
         return 0
+
+    def attempt(self, log: Path) -> tuple[bool, str]:
+        """One run of the suite: (killed, its killer)."""
+        start = log.stat().st_size
+        rc = self.test(log)
+        return rc != 0, killer(log.read_bytes()[start:].decode(errors="replace"), rc) if rc else ""
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"
@@ -504,11 +547,19 @@ class Suite:
             print(f"[{self.name}] {e}", flush=True)
             return
         base = logs / f"{self.name}-pristine.log"
-        if self.build(base) or self.test(base):
+        if self.build(base):
+            why = "the build"
+        else:
+            t0, why = time.monotonic(), self.attempt(base)[1]
+            if why:  # one flaky test must not turn every row of the suite into an ERROR
+                print(f"[{self.name}] pristine run failed ({why}), retrying once", flush=True)
+                t0, why = time.monotonic(), self.attempt(base)[1]
+        if why:
             for r in rows:
                 r["result"] = "ERROR"
-            print(f"[{self.name}] pristine suite fails, see {base}", flush=True)
+            print(f"[{self.name}] pristine suite fails ({why}), see {base}", flush=True)
             return
+        self.timeout = max(600, 3 * round(time.monotonic() - t0))
         for r in rows:
             r["log"] = str(logs / f"{self.name}-{r['name']}.log")
             log, orig, t = Path(r["log"]), {}, time.monotonic()
@@ -519,20 +570,22 @@ class Suite:
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
                 if self.build(log):
-                    r["result"] = "KILLED" if r["build_kills"] else "ERROR"
+                    expected = r["build_kills"] and r["build_kills"] in log.read_text(errors="replace")
+                    r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:
-                    n = self.a.repeat
-                    kills = [self.test(log) != 0 for _ in range(n)]
-                    while n == 1 and r["threaded"] and r["expect"] == "killed" and not any(kills) and len(kills) < 3:
-                        kills.append(self.test(log) != 0)  # a threaded kill depends on timing: two more chances
-                    r["runs"] = f"{sum(kills)}/{len(kills)}"
-                    r["result"] = "KILLED" if (all(kills) if n > 1 else any(kills)) else "SURVIVED"
+                    n = max(self.a.repeat, 3 if r["threaded"] and r["expect"] == "killed" else 1)
+                    runs = [self.attempt(log) for _ in range(n)]
+                    if n == 1 and runs[0][0] and r["expect"] != "killed":
+                        runs.append(self.attempt(log))  # a surprising kill must reproduce
+                    r["runs"] = f"{sum(k for k, _ in runs)}/{len(runs)}"
+                    r["result"] = "KILLED" if all(k for k, _ in runs) else "SURVIVED"
+                    r["killer"] = next((w for k, w in runs if k), "")
             finally:
                 for rel, text in orig.items():  # rewrite, never copy back: a fresh mtime forces the rebuild
                     (self.tree / rel).write_text(text)
             r["seconds"] = round(time.monotonic() - t, 1)
             print(f"[{self.name}] {r['name']}: {r['result']} {r.get('runs', '')} (expect {r['expect']}, "
-                  f"{r['seconds']} s)", flush=True)
+                  f"{r['seconds']} s){', first kill: ' + r['killer'] if r.get('killer') else ''}", flush=True)
 
 
 def main() -> int:
@@ -589,12 +642,14 @@ def main() -> int:
     (a.work / "mutants.json").write_text(json.dumps({"src": str(a.src), "head": head + ("+dirty" if dirty else ""),
                                                      "repeat": a.repeat, "summary": line, "rows": rows}, indent=1))
     md = [f"# Mutation ratchet: {a.src} at {head[:9]}{'+dirty' if dirty else ''}", "", line, "",
-          "| Row | Suite | Expect | Result | Kills | OK | s | Mutant |", "|---|---|---|---|---|---|---|---|"]
+          "| Row | Suite | Expect | Result | Kills | OK | s | First kill | Mutant |", "|" + "---|" * 9]
     md += [f"| {r['name']} | {r['suite']} | {r['expect']} | {r['result']} | {r.get('runs', '')} | "
-           f"{'yes' if r['ok'] else '**NO**'} | {r.get('seconds', '')} | {r['why']} |" for r in rows]
+           f"{'yes' if r['ok'] else '**NO**'} | {r.get('seconds', '')} | {r.get('killer', '').replace('|', '/')} | {r['why']} |"
+           for r in rows]
     (a.work / "mutants.md").write_text("\n".join(md) + "\n")
     for r in differ:
-        print(f"DIFFERS: {r['name']} [{r['suite']}] expected {r['expect']}, got {r['result']} ({r['log']})")
+        print(f"DIFFERS: {r['name']} [{r['suite']}] expected {r['expect']}, got {r['result']} {r.get('runs', '')}"
+              f"{', first kill: ' + r['killer'] if r.get('killer') else ''} ({r['log']})")
     print(line)
     return 2 if n("ERROR") else (1 if differ else 0)
 

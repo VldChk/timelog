@@ -366,6 +366,74 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.mutation_skips({"rows": rows}), "rows skipped: py-dbg 1, py-ft 2")  # cp0-a-10
         self.assertEqual(vm.mutation_skips({"rows": rows[3:]}), "")
 
+    def test_f187_a_kill_names_its_killer(self) -> None:
+        import mutants
+        outputs = {
+            "FAILED python/tests/test_x.py::test_y - AssertionError: boom\n": "python/tests/test_x.py::test_y",
+            "  Running: f022_failed_delete ... FAILED\n    x.c:12: Expected 4 != 1\n": "f022_failed_delete",
+            "  Running: f003_a ... PASSED\n  Running: f003_b ... ==9==ERROR: AddressSanitizer: SEGV\n": "f003_b",
+            "The following tests FAILED:\n\t  3 - py_handle_tests (Failed)\n": "py_handle_tests",
+            'Fatal Python error: Aborted\n  File "/t/python/tests/test_fastcall_methods.py", line 33 in test_append\n':
+                "test_fastcall_methods.py::test_append",  # a crash pytest could not report (--capture=sys shows it)
+            "SUBFAILED[case a] (leg='x') demo/tests/test_ci_harnesses.py::T::test_z\n":
+                "demo/tests/test_ci_harnesses.py::T::test_z",  # a unittest subTest under pytest
+            "..\nObjects/object.c:609: PyObject_CallFinalizerFromDealloc: Assertion \"x\" failed\nFatal Python error: "
+            "_PyObject_AssertFailed\n  File \"/v/_pytest/python.py\", line 167 in pytest_pyfunc_call\n":
+                'Objects/object.c:609: PyObject_CallFinalizerFromDealloc: Assertion "x" failed',  # in a dealloc
+            "$ /b/oracle_fuzz_ops 1 1 4000\nfuzz_ops cfg=1\nMISMATCH at op 77: engine 1194, model 1195\n":
+                "rc=1: MISMATCH at op 77: engine 1194, model 1195",
+        }
+        for out, want in outputs.items():
+            with self.subTest(want=want):
+                self.assertEqual(mutants.killer(out, 1), want)
+
+    def test_f187_kills_must_hold_up(self) -> None:
+        import mutants
+
+        class Fake(mutants.Suite):  # the row logic of Suite.run, with scripted test and build outcomes
+            def __init__(self, a: argparse.Namespace, kills: list[bool], build_out: str = "") -> None:
+                super().__init__("core", a)
+                self.kills, self.build_out, self.builds = iter(kills), build_out, 0
+
+            def setup(self, files: list[str]) -> None:
+                pass
+
+            def build(self, log: Path) -> int:
+                self.builds += 1
+                if self.builds > 1 and self.build_out:  # the pristine build passes, the mutant's fails
+                    log.write_text(log.read_text() + self.build_out)
+                    return 1
+                return 0
+
+            def attempt(self, log: Path) -> tuple[bool, str]:
+                k = next(self.kills)
+                return k, "test_x" if k else ""
+
+        def row(expect: str, threaded: bool = False, build_kills: str = "") -> dict:
+            return {"name": "r", "suite": "core", "expect": expect, "edits": (), "why": "", "threaded": threaded,
+                    "build_kills": build_kills}
+
+        cases = [  # row, pristine + row outcomes, (result, runs)
+            (row("survives:F-1"), [False, True, False], ("SURVIVED", "1/2")),  # a flaky kill does not count (cp0-c-4)
+            (row("survives:F-1"), [False, True, True], ("KILLED", "2/2")),
+            (row("killed", threaded=True), [False, True, True, False], ("SURVIVED", "2/3")),  # decayed (cp0-c-3)
+            (row("killed", threaded=True), [False, True, True, True], ("KILLED", "3/3")),
+            (row("killed"), [True, False, True], ("KILLED", "1/1")),  # a pristine flake is retried once
+            (row("killed"), [True, True], ("ERROR", None)),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            (Path(td) / "logs").mkdir()
+            for r, kills, want in cases:
+                with self.subTest(expect=r["expect"], threaded=r["threaded"], kills=kills):
+                    Fake(a, kills).run([r], [])
+                    self.assertEqual((r["result"], r.get("runs")), want)
+            for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: unknown type name\n", "ERROR")):
+                with self.subTest(build=out):  # cp0-a-13: a build_kills row needs its own compiler message
+                    r = row("killed", build_kills='"X" redefined')
+                    Fake(a, [False], build_out=out).run([r], [])
+                    self.assertEqual(r["result"], want)
+
 
 if __name__ == "__main__":
     unittest.main()
