@@ -32,9 +32,16 @@ Focus: correctness fixes from the October 2026 review.
   `docs/operations.md`).
 - Point lookups and narrow counts no longer scan every L1 segment: 30-240x
   faster at 20,000 segments.
+- C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
+  set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
+  `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
+  libc for every allocation.
 - Garbage collection frees a log reachable from a live iterator's payload,
   and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
   teardown with an open reader no longer leaks a thread.
+- C API: `tl_open()` rejects a NaN `delete_debt_threshold` with `TL_EINVAL`;
+  1.4.0 accepted it and silently switched the delete-debt trigger off (Python
+  already rejected it).
 - C API: a failed maintenance-thread start is logged at `TL_LOG_ERROR` through
   `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
 - C API: new `tl_wait_backpressure(tl, timeout_ms)` performs the bounded
@@ -44,6 +51,11 @@ Focus: correctness fixes from the October 2026 review.
   `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
+  `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
+  256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller
+  sizes, which sealed and flushed on almost every append, and any run count
+  (`sealed_max_runs=2**33` reserved 64 GiB at open).
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises

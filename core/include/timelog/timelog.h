@@ -195,6 +195,12 @@ typedef enum tl_log_level {
 /**
  * Custom allocator interface.
  *
+ * All or nothing: leave every function NULL to use libc, or set malloc_fn,
+ * realloc_fn and free_fn (calloc_fn is optional; without it, calloc is
+ * malloc + memset). tl_open() rejects any other combination with TL_EINVAL.
+ * The engine's internal sorts call libc qsort, which may allocate memory of
+ * its own outside this allocator.
+ *
  * Allocator callbacks may run on writer, reader, or maintenance threads and
  * some internal paths call them while holding timelog mutexes. Implementations
  * must therefore be thread-safe, non-reentrant, bounded, and C-only: they must
@@ -261,11 +267,11 @@ typedef struct tl_adaptive_config {
 typedef struct tl_config {
     tl_time_unit_t  time_unit;
 
-    size_t          target_page_bytes;      /* 0 => default (64 KiB) */
-    size_t          memtable_max_bytes;     /* 0 => default (1 MiB) */
-    size_t          ooo_budget_bytes;       /* 0 => memtable_max_bytes / 10 */
+    size_t          target_page_bytes;      /* 0 => default (64 KiB); else >= 256 */
+    size_t          memtable_max_bytes;     /* 0 => default (1 MiB); else >= 256 */
+    size_t          ooo_budget_bytes;       /* 0 => memtable_max_bytes / 10; else >= 256 */
 
-    size_t          sealed_max_runs;        /* 0 => default (4) */
+    size_t          sealed_max_runs;        /* 0 => default (4); at most 65536 */
     uint32_t        sealed_wait_ms;         /* default: 100ms. Backpressure wait timeout.
                                              * NOTE: 0 = no waiting (immediate TL_EBUSY;
                                              * wait later with tl_wait_backpressure).
@@ -294,10 +300,11 @@ typedef struct tl_config {
     tl_ts_t         window_size;            /* 0 => default window (1 hour) */
     tl_ts_t         window_origin;          /* default: 0 */
 
-    double          delete_debt_threshold;  /* 0.0 => disabled. Counts only
-                                             * tombstones flushed to L0 segments:
-                                             * on an idle instance call tl_flush()
-                                             * after large deletes. */
+    double          delete_debt_threshold;  /* [0.0, 1.0], NaN rejected; 0.0 =>
+                                             * disabled. Counts only tombstones
+                                             * flushed to L0 segments: on an idle
+                                             * instance call tl_flush() after large
+                                             * deletes. */
     size_t          compaction_target_bytes;/* optional cap */
     uint32_t        max_compaction_inputs;  /* optional cap */
     uint32_t        max_compaction_windows; /* default: 0 (unlimited) */

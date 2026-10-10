@@ -379,7 +379,7 @@ static void quiesce(void) { /* background mode: one synchronous flush, then let 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     static const size_t MEMT[4] = {480, 2400, 24000, 0}, PAGE[4] = {256, 512, 4096, 0}, SEALED[4] = {1, 2, 4, 0}, MDS[4] = {1, 2, 3, 8};
     static const tl_ts_t WIN[8] = {16, 64, 100, 1000, 4096, (tl_ts_t)1 << 20, (tl_ts_t)1 << 40, 0};
-    static const size_t OOO[4] = {0, 240, 2400, 24};
+    static const size_t OOO[4] = {0, 256, 2400, 384}; /* 0 or >= 256 bytes (F-153) */
     static const double DEBT[4] = {0.0, 0.0, 0.1, 0.5};
     static const uint32_t WAIT[4] = {0, 1, 2, 5};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 137, -1, -5000, 1023};

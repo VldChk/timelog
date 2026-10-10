@@ -142,6 +142,17 @@ class TestPep688Buffer:
             log.close()
 
 
+def test_f153_degenerate_sizes_rejected():
+    # F-153: v1.4.0 accepted these: a 1-byte memtable sealed on every append,
+    # and sealed_max_runs reserved its whole queue at open.
+    for kwargs in ({"memtable_max_bytes": 1}, {"ooo_budget_bytes": 255},
+                   {"sealed_max_runs": 65537}):
+        with pytest.raises(ValueError):
+            Timelog(maintenance="disabled", **kwargs)
+    Timelog(maintenance="disabled", memtable_max_bytes=256, ooo_budget_bytes=256,
+            sealed_max_runs=65536).close()
+
+
 # Parent: a background log (its worker thread idles in a condvar wait), then
 # one fork() child per way a child can let go of the inherited log. A child
 # still running after 10 s counts as hung and is killed.

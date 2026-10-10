@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 
 #ifndef _WIN32
 #include <signal.h>
@@ -101,6 +102,63 @@ TEST_DECLARE(api_config_defaults) {
 TEST_DECLARE(api_config_null_returns_einval) {
     tl_status_t s = tl_config_init_defaults(NULL);
     TEST_ASSERT_STATUS(TL_EINVAL, s);
+}
+
+/* tl_open(cfg) and, when it succeeds, tl_close at once; returns tl_open's status. */
+static tl_status_t api_try_open(const tl_config_t* cfg) {
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(cfg, &tl);
+    if (st == TL_OK) {
+        tl_close(tl);
+    }
+    return st;
+}
+
+/* F-114: NaN fails every comparison, so v1.4.0's `< 0.0 || > 1.0` let it
+ * through and the delete-debt trigger was silently off. */
+TEST_DECLARE(f114_config_rejects_nan_threshold) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.delete_debt_threshold = NAN;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.delete_debt_threshold = -NAN;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.delete_debt_threshold = 0.0;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+    cfg.delete_debt_threshold = 1.0;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+}
+
+/* F-153: sizes v1.4.0 accepted although they wreck the engine: a memtable or
+ * OOO budget under 256 bytes seals on (almost) every append, and the sealed
+ * queue is allocated at open (2^33 runs reserved 64 GiB). 0 = the default. */
+TEST_DECLARE(f153_config_rejects_degenerate_sizes) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 1;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.memtable_max_bytes = 255;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.memtable_max_bytes = 256;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.ooo_budget_bytes = 1;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.ooo_budget_bytes = 255;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.ooo_budget_bytes = 256;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.sealed_max_runs = 65537;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.sealed_max_runs = 65536;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
 }
 
 /*===========================================================================
@@ -240,6 +298,35 @@ TEST_DECLARE(api_custom_allocator) {
 
     tl_close(tl);
     TEST_ASSERT(api_free_call_count > 0);   /* Should have freed something */
+}
+
+/* F-113: a custom allocator is all or nothing. v1.4.0 accepted a partial set
+ * and silently served every allocation from libc instead. */
+TEST_DECLARE(f113_config_rejects_partial_allocator) {
+    const tl_allocator_t partial[] = {
+        {.malloc_fn = api_test_malloc, .realloc_fn = api_test_realloc},
+        {.free_fn = api_test_free},
+        {.realloc_fn = api_test_realloc, .free_fn = api_test_free},
+        {.calloc_fn = api_test_calloc, .realloc_fn = api_test_realloc, .free_fn = api_test_free},
+    };
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    for (size_t i = 0; i < sizeof(partial) / sizeof(partial[0]); i++) {
+        cfg.allocator = partial[i];
+        TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    }
+
+    /* calloc_fn stays optional (emulated with malloc + memset). */
+    api_alloc_call_count = 0;
+    api_free_call_count = 0;
+    cfg.allocator = (tl_allocator_t){.malloc_fn = api_test_malloc,
+                                     .realloc_fn = api_test_realloc,
+                                     .free_fn = api_test_free};
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+    TEST_ASSERT(api_alloc_call_count > 0 && api_free_call_count > 0);
+    cfg.allocator.calloc_fn = api_test_calloc;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
 }
 
 /*===========================================================================
@@ -1070,9 +1157,11 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_strerror_returns_non_null);
     RUN_TEST(api_strerror_unknown_code);
 
-    /* Configuration (2 tests) */
+    /* Configuration (4 tests) */
     RUN_TEST(api_config_defaults);
     RUN_TEST(api_config_null_returns_einval);
+    RUN_TEST(f114_config_rejects_nan_threshold);
+    RUN_TEST(f153_config_rejects_degenerate_sizes);
 
     /* Lifecycle (7 tests) */
     RUN_TEST(api_open_null_out_returns_einval);
@@ -1084,8 +1173,9 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_open_invalid_maint_mode);
     RUN_TEST(api_open_negative_time_unit);
 
-    /* Custom allocator (1 test) */
+    /* Custom allocator (2 tests) */
     RUN_TEST(api_custom_allocator);
+    RUN_TEST(f113_config_rejects_partial_allocator);
 
     /* Custom logger (1 test) */
     RUN_TEST(api_custom_logger);

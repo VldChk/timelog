@@ -115,6 +115,22 @@ mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return
 mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "        return (wi > 0) ? (tl_ts_t)wi : 1;",
                                         "        return (wi > 0) ? (tl_ts_t)wi : current_window;"),
     why="without a quantum, a candidate below 0.5 keeps the current window instead of 1")
+# core/U3 (CP2a): validate_config; killed by the f113 / f114 / f153 tests in test_api_semantics.c.
+mut("F-113", "core", "killed", (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||\n         a->realloc_fn != NULL || a->free_fn != NULL) &&\n        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
+                                "    if (a->malloc_fn != NULL && a->realloc_fn == NULL) {   /* MUTANT: v1.4.0's rule */"),
+    why="a partial custom allocator is accepted, and libc serves every allocation")
+mut("F-114", "core", "killed", (TL, "    if (!(cfg->delete_debt_threshold >= 0.0 && cfg->delete_debt_threshold <= 1.0)) {",
+                                "    if (cfg->delete_debt_threshold < 0.0 || cfg->delete_debt_threshold > 1.0) {   /* MUTANT */"),
+    why="a NaN delete_debt_threshold passes and switches the delete-debt trigger off")
+mut("F-153-memtable", "core", "killed",
+    (TL, "        (cfg->memtable_max_bytes > 0 && cfg->memtable_max_bytes < min_bytes) ||", "        /* MUTANT */"),
+    why="a 1-byte memtable is accepted: one seal per append")
+mut("F-153-ooo", "core", "killed",
+    (TL, "        (cfg->ooo_budget_bytes > 0 && cfg->ooo_budget_bytes < min_bytes) ||", "        /* MUTANT */"),
+    why="a 1-byte OOO budget is accepted: one seal per out-of-order append")
+mut("F-153-sealed", "core", "killed",
+    (TL, "        cfg->sealed_max_runs > TL_MAX_SEALED_RUNS) {", "        0) {   /* MUTANT */"),
+    why="sealed_max_runs is unbounded: 2^33 runs reserve 64 GiB at open")
 
 # ---- R/verify-algo/mut.py (S*: tests named for a contract; M*: planted for the fuzz harness), C suite --------------
 # Left out: S3 (= eoverflow-keeps-pending), S7 and M19 (withdrawn by their author as equivalent; stack patch 03 also
@@ -341,11 +357,12 @@ mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    re
 mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
-                    ("kw-ooo-budget", "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
                     ("kw-window-origin", "        cfg.window_origin = (tl_ts_t)window_origin;", "        (void)window_origin;"),
                     ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
     mut(n, "py", "survives:F-137", (PYT, old, new), why="kwarg not applied (verify-drift)")
+mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
+    why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")
 mut("decref-under-lock", "py", "survives:F-143", _DECREF, why="payload released under pin_lock")
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")
