@@ -91,8 +91,10 @@ callables around): `range(t1, t2)`, `since(t1)`, `until(t2)`, `all()`,
 `point(ts)` / `equal(ts)` (iterators over one timestamp's records).
 
 Timestamp navigation: `min_ts()` / `max_ts()` return the smallest/largest
-visible data timestamp or `None` when empty (`max_ts()` is O(n) — prefer
-`stats()["storage"]["max_ts"]` for monitoring); `next_ts(ts)` / `prev_ts(ts)`
+visible data timestamp or `None` when empty (`max_ts()` is O(n)). For cheap
+monitoring, `stats()["storage"]["min_ts"]` / `["max_ts"]` bound the stored
+records instead: deletes never widen them, but a deleted record counts until
+a flush or compaction reclaims it. `next_ts(ts)` / `prev_ts(ts)`
 return the nearest strictly-greater / strictly-smaller visible timestamp.
 For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
@@ -150,8 +152,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 ## Introspection
 
 - `stats()` -> nested dict: `storage` / `memtable` / `operational` /
-  `compaction_selection` / `adaptive` / `config`. Empty-log bounds read as
-  `None`; `operational.busy_events` counts write-path backpressure under
+  `compaction_selection` / `adaptive` / `config`. `storage.min_ts` /
+  `max_ts` bound the stored records and read as `None` when no record is
+  stored (an empty log, or one that holds only deletes);
+  `operational.busy_events` counts write-path backpressure under
   EVERY `busy_policy` (including `"silent"`); `config` echoes the effective
   instance configuration (`time_unit`, `maintenance`, `busy_policy`,
   `min_ts`, `mostly_ordered_default`) for dashboards.

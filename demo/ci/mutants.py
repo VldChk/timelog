@@ -397,6 +397,14 @@ mut("F-042", "core", "killed",
     (TL, "            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&\n                   (st = tl__flush_one(tl)) == TL_OK) {", "            while ((st = tl__flush_one(tl)) == TL_OK) {   /* MUTANT */"),
     why="a stopping worker flushes every sealed memrun before it exits")
 
+# ---- core/U4 (CP2a): stats bounds are the stored records' bounds (F-039) -------------------------------------------
+_F039 = (TL, "    out->min_ts = TL_TS_MAX;\n    out->max_ts = TL_TS_MIN;\n",
+         "    out->min_ts = snap->has_data ? snap->min_ts : TL_TS_MAX;   /* MUTANT: v1.4.0's pruning bounds */\n"
+         "    out->max_ts = snap->has_data ? snap->max_ts : TL_TS_MIN;\n")
+mut("F-039", "core", "killed", _F039, why="stats min_ts/max_ts span tombstones (f039_stats_bounds_are_record_bounds)")
+mut("F-039-oracle", "oracle", "killed", _F039,
+    why="the same, killed by diff_model: stats bounds must lie within the records stored")
+
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
     with open(log, "a") as f:

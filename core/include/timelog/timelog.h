@@ -746,8 +746,11 @@ typedef struct tl_stats {
     uint64_t segments_l1;       /* L1 (main) segments */
     uint64_t pages_total;       /* Total pages across all segments */
     uint64_t records_estimate;  /* Snapshot-time tombstone-aware visible record count */
-    tl_ts_t  min_ts;            /* Minimum timestamp (TL_TS_MAX if empty) */
-    tl_ts_t  max_ts;            /* Maximum timestamp (TL_TS_MIN if empty) */
+    /* Bounds of the stored records: tombstones never widen them, but a deleted
+     * record counts until a flush or compaction reclaims it. tl_min_ts() and
+     * tl_max_ts() give the bounds of the visible records. */
+    tl_ts_t  min_ts;            /* Smallest stored timestamp (TL_TS_MAX if none) */
+    tl_ts_t  max_ts;            /* Largest stored timestamp (TL_TS_MIN if none) */
     uint64_t tombstone_count;   /* Number of tombstone intervals */
 
     /* Memtable/delta layer metrics (snapshot-time values) */

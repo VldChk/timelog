@@ -1990,6 +1990,42 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
  * Statistics and Diagnostics
  *===========================================================================*/
 
+/* Widen the stats bounds to include records in [lo, hi]. */
+static void stats_widen(tl_stats_t* out, tl_ts_t lo, tl_ts_t hi) {
+    out->min_ts = TL_MIN(out->min_ts, lo);
+    out->max_ts = TL_MAX(out->max_ts, hi);
+}
+
+/* Bounds of the memview's records, tombstones excluded. The active run and
+ * the OOO head are sorted (the head in every snapshot); OOO runs and sealed
+ * memruns carry their own record bounds. */
+static void stats_memview_record_bounds(const tl_memview_t* mv, tl_stats_t* out) {
+    const tl_record_t* r = tl_memview_run_data(mv);
+    size_t n = tl_memview_run_len(mv);
+    if (n > 0) {
+        stats_widen(out, r[0].ts, r[n - 1].ts);
+    }
+    r = tl_memview_ooo_head_data(mv);
+    n = tl_memview_ooo_head_len(mv);
+    if (n > 0) {
+        stats_widen(out, r[0].ts, r[n - 1].ts);
+    }
+    const tl_ooorunset_t* runs = tl_memview_ooo_runs(mv);
+    for (size_t i = 0; i < tl_ooorunset_count(runs); i++) {
+        const tl_ooorun_t* run = tl_ooorunset_run_at(runs, i);
+        if (tl_ooorun_len(run) > 0) {
+            stats_widen(out, tl_ooorun_min_ts(run), tl_ooorun_max_ts(run));
+        }
+    }
+    for (size_t i = 0; i < tl_memview_sealed_len(mv); i++) {
+        tl_ts_t lo;
+        tl_ts_t hi;
+        if (tl__memrun_record_bounds(tl_memview_sealed_get(mv, i), &lo, &hi)) {
+            stats_widen(out, lo, hi);
+        }
+    }
+}
+
 tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
     if (snap == NULL || out == NULL) {
         return TL_EINVAL;
@@ -2003,13 +2039,27 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
     out->segments_l0 = tl_manifest_l0_count(manifest);
     out->segments_l1 = tl_manifest_l1_count(manifest);
 
-    /* Count pages without scanning rows. */
+    /* Bounds of the stored records (F-039), not the snapshot's pruning
+     * bounds, which span tombstones too. No record leaves the sentinels. */
+    out->min_ts = TL_TS_MAX;
+    out->max_ts = TL_TS_MIN;
+    stats_memview_record_bounds(memview, out);
+
+    /* Count pages and segment record bounds without scanning rows. */
     uint64_t total_pages = 0;
     for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
-        total_pages += tl_manifest_l0_get(manifest, i)->page_count;
+        const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
+        total_pages += seg->page_count;
+        if (tl_segment_has_records(seg)) {
+            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
+        }
     }
     for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        total_pages += tl_manifest_l1_get(manifest, i)->page_count;
+        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
+        total_pages += seg->page_count;
+        if (tl_segment_has_records(seg)) {
+            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
+        }
     }
     out->pages_total = total_pages;
 
@@ -2024,16 +2074,6 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
                                                             &out->records_estimate);
     if (count_st != TL_OK) {
         return count_st;
-    }
-
-    /* Reports the raw, pre-tombstone min/max stored on the snapshot. For
-     * the bounds of currently-visible records call tl_min_ts/tl_max_ts. */
-    if (tl_snapshot_has_data(snap)) {
-        out->min_ts = tl_snapshot_min_ts(snap);
-        out->max_ts = tl_snapshot_max_ts(snap);
-    } else {
-        out->min_ts = TL_TS_MAX;
-        out->max_ts = TL_TS_MIN;
     }
 
     /* Aggregate raw tombstone counts from every component. Not deduplicated

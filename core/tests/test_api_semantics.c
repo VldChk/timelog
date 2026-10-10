@@ -1149,6 +1149,49 @@ TEST_DECLARE(f042_stop_returns_after_step_in_flight) {
 }
 
 /*===========================================================================
+ * Statistics Bounds (F-039)
+ *===========================================================================*/
+
+/* F-039: stats min_ts/max_ts are the bounds of the stored records; tombstones
+ * do not widen them. v1.4.0 reported the snapshot's pruning bounds, which
+ * include tombstone extents: [INT64_MIN, 1999] below instead of [50, 99], and
+ * [INT64_MIN, 99] for a log that holds only a delete. */
+TEST_DECLARE(f039_stats_bounds_are_record_bounds) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000, 2000));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, 50));
+    tl_stats_t mem = api_stats(tl);  /* 0..49 deleted but still stored */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_stats_t seg = api_stats(tl);  /* the flush dropped 0..49 */
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(mem.tombstone_count == 2 && seg.tombstone_count == 2,
+                    "trigger not reached: no tombstones beyond the records");
+    TEST_ASSERT_EQ(50, seg.min_ts);
+    TEST_ASSERT_EQ(99, seg.max_ts);
+    TEST_ASSERT(mem.min_ts >= 0 && mem.min_ts <= 50);
+    TEST_ASSERT_EQ(99, mem.max_ts);
+
+    /* Only a tombstone: the empty sentinels. */
+    tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, 100));
+    tl_stats_t none = api_stats(tl);
+    tl_close(tl);
+    TEST_ASSERT_MSG(none.tombstone_count == 1, "trigger not reached: no tombstone");
+    TEST_ASSERT_EQ(TL_TS_MAX, none.min_ts);
+    TEST_ASSERT_EQ(TL_TS_MIN, none.max_ts);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -1217,4 +1260,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f028_compaction_failure_warns_once_per_streak);
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
+
+    /* Statistics bounds */
+    RUN_TEST(f039_stats_bounds_are_record_bounds);
 }

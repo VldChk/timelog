@@ -100,6 +100,13 @@ Focus: correctness fixes from the October 2026 review.
   full check in Release builds instead of returning `TL_OK`.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
   for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
+- `stats()["storage"]["min_ts"]` / `["max_ts"]` and the span in `repr()` now
+  bound the stored records; deletes no longer widen them. 1.4.0 included the
+  deleted ranges: `cutoff(1000)` on an empty log reported
+  `[-9223372036854775808..999]`, as did every new `Timelog(min_ts=1000)`;
+  such a log now reports `None`. A deleted record still counts until a flush
+  or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
+  `max_ts`.
 
 ## 1.4.0
 
