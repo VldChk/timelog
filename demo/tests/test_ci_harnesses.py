@@ -228,6 +228,21 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("${{ runner.temp }}/tsan/", steps["Upload ThreadSanitizer artifacts"])
         self.assertIn("tsan-core.log", _steps(jobs["thread-sanitizer-core"])["Upload ThreadSanitizer artifacts"])
 
+    def test_f083_ci_runs_the_stress_tests_at_full_depth_and_claims_no_soak(self) -> None:
+        steps = _steps(_jobs("sanitizers.yml")["thread-sanitizer-freethreaded"])
+        run = [s for s in steps.values() if "--legs freethreading" in s]
+        self.assertEqual(len(run), 1, "trigger not reached: no step runs the freethreading leg")
+        self.assertNotIn("TIMELOG_SHORT_STRESS", run[0])
+        for workflow in ("compatibility-baseline-pr.yml", "compatibility-baseline-main.yml"):
+            with self.subTest(workflow=workflow):
+                leg = re.search(r"leg-label: freethreading-3\.14t-ubuntu\n((?:            .*\n)*)",
+                                (WORKFLOWS / workflow).read_text(encoding="utf-8"))
+                self.assertIsNotNone(leg, "trigger not reached: no freethreading leg")
+                self.assertIn('short-stress: "0"', leg.group(1))
+        for path in (REPO_ROOT / "pyproject.toml", WORKFLOWS / "packaging-pr.yml"):
+            with self.subTest(path=path.name):
+                self.assertNotIn("full-depth soak", path.read_text(encoding="utf-8").lower())
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:

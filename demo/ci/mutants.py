@@ -362,6 +362,14 @@ mut("F-084-upload", "ci", "killed",
     (SAN, "            ${{ runner.temp }}/tsan-freethreaded.log\n            ${{ runner.temp }}/tsan/\n",
      "            ${{ runner.temp }}/tsan-freethreaded.log\n"),
     why="the free-threaded TSan job keeps its report files to itself (v1.4.0: a 0-byte log was all it uploaded)")
+mut("F-083", "ci", "killed", (SAN, "          # The stress tests run at full depth (F-083).",
+                              '          TIMELOG_SHORT_STRESS: "1"\n          # The stress tests run at full depth (F-083).'),
+    why="the free-threaded TSan job runs the stress tests at their short counts again")
+mut("F-083-compat", "ci", "killed",
+    (".github/workflows/compatibility-baseline-pr.yml", 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
+     '            short-stress: "0"\n', 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
+     '            short-stress: "1"\n'),
+    why="the compat freethreading leg runs the stress tests at their short counts again")
 mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
     why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
 mut("F-186-mutation-skips", "ci", "killed",

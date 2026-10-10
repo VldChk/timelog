@@ -156,6 +156,9 @@ Focus: correctness fixes from the October 2026 review.
   are uploaded with the job's artifacts but do not fail it. In 1.4.0 the
   name-based rules could hide a race between timelog and CPython, and no report
   file was uploaded.
+- CI: the free-threaded TSan job and the compat freethreading leg run the
+  stress tests at full depth; only the wheel and packaging smoke runs set
+  `TIMELOG_SHORT_STRESS=1`.
 
 ## 1.4.0
 

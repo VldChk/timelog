@@ -375,7 +375,8 @@ def leg_ft_tsan(L: Leg) -> None:
     pre = {"LD_PRELOAD": gcc_lib("libtsan.so")}
     # ignore_noninstrumented_modules: libpython's memset/memcpy on its own fresh allocations are not timelog's (F-175).
     # exitcode=0: rc is pytest's own; tsan_count reads the reports and any TSan death from the files and the log.
-    env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
+    # Full stress depth, as in CI (F-083).
+    env = {"PYTHON_GIL": "0", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
                            f"ignore_noninstrumented_modules=1:log_path={rep}/report"}
     wrap = lambda c: nopreload(["setarch", "-R", *inside(pre, c)])  # noqa: E731

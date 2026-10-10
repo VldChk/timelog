@@ -279,7 +279,7 @@ jobs:
       - name: Run freethreading leg under ThreadSanitizer
         shell: bash
         env:
-          TIMELOG_SHORT_STRESS: "1"
+          # The stress tests run at full depth (F-083).
           # log_path: the reports go to files (pytest's capture swallows
           # stderr). exitcode=0: the leg's status stays pytest's (a crash still
           # fails it) and the gate below counts timelog's reports
