@@ -88,6 +88,11 @@ class LayerAStaticCheckTests(unittest.TestCase):
         self.assertEqual(got, ["README.md", "bindings/cpython/src/m.c", "docs/guide.md",
                                "python/timelog/__init__.py"])
 
+    def test_f001_core_lock_is_taken_only_by_the_macros(self) -> None:
+        line = "    PyThread_acquire_lock(self->core_lock, 1);\n"  # an attached wait: F-001's deadlock
+        self.assertTrue(layer_a.scan_c_text("bindings/cpython/src/py_timelog.c", line), "bypass not flagged")
+        self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_timelog.h", line), [])
+
     def test_f145_live_tree_is_clean(self) -> None:
         if not (layer_a.ROOT / ".git").exists():
             self.skipTest("not a git checkout (the matrix runs demo/tests in a copy without the binding "

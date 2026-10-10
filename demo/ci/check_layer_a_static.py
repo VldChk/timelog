@@ -26,6 +26,7 @@ EXTRA_TEXT_FILES = ("python/timelog/__init__.py",)
 class Rule:
     name: str
     pattern: re.Pattern[str]
+    allowed_in: tuple[str, ...] = ()  # files where the pattern is the sanctioned implementation
 
 
 RULES = (
@@ -113,6 +114,13 @@ RULES = (
         "module declares it needs the GIL",
         re.compile(r"\bPy_MOD_GIL_USED\b"),
     ),
+    # F-001: on free-threaded builds a core_lock waiter must detach, which only the TL_PY_LOCK macro does.
+    # ponytail: one line at a time; a call split over lines, or the lock reached through an alias, passes.
+    Rule(
+        "core_lock acquired outside the py_timelog.h lock macros",
+        re.compile(r"\bPyThread_acquire_lock(?:_timed)?\s*\([^;]*\bcore_lock\b"),
+        allowed_in=("bindings/cpython/include/timelogpy/py_timelog.h",),
+    ),
 )
 
 TEXT_RULES = (
@@ -184,7 +192,7 @@ def scan_c_text(rel: str, text: str) -> list[str]:
         f"{rel}:{lineno}: {rule.name}: {line.strip()}"
         for lineno, line in enumerate(text.splitlines(), 1)
         for rule in RULES
-        if rule.pattern.search(line)
+        if rule.pattern.search(line) and rel not in rule.allowed_in
     ]
     return violations + check_heap_traverse_invariants(rel, text)
 

@@ -202,8 +202,8 @@ mut("F-171-walk", "py", "killed",
     ("bindings/cpython/src/py_handle.c", "            if (!force && n->stamp > last_stamp) {",
      "            if (!force && (1 || n->stamp > last_stamp)) {   /* MUTANT: each node searches from the youngest pin again */"),
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
-# F-001 has no row until bind/U2 (CP3): its only killer, the 16-reader deadlock test, kills the attached-wait mutant
-# only sometimes (survived 4 runs and was killed once on 9 Oct). revert_check lists F-001 as deferred meanwhile.
+mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
+    why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_insert(hctx, {}, tl_py_pin_epoch_now(hctx));"
