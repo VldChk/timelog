@@ -216,12 +216,13 @@ class TestTeachingErrors:
         log.close()
 
     def test_extend_skip_warns(self):
+        # F-019: the default policy warns with FutureWarning (2.0 raises); insert_on_error=True keeps RuntimeWarning.
         log = Timelog(maintenance="disabled")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             log.extend([(1, "a"), ("bad", "b"), (2, "c")])
         msgs = [str(w.message) for w in caught
-                if issubclass(w.category, RuntimeWarning)]
+                if issubclass(w.category, FutureWarning)]
         assert any("skipped 1" in m for m in msgs)
         assert list(log[0:10]) == [(1, "a"), (2, "c")]
         log.close()

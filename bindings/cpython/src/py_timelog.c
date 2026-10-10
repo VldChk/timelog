@@ -1899,9 +1899,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     PyObject* iterable = NULL;
     int mostly_ordered = 0;
-    static char* kwlist[] = {"iterable", "mostly_ordered", NULL};
+    static char* kwlist[] = {"", "mostly_ordered", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|p", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|$p:extend", kwlist,
                                      &iterable, &mostly_ordered)) {
         return NULL;
     }
@@ -2006,6 +2006,7 @@ error_seq:
     }
 
     size_t n = 0;
+    size_t committed = 0;   /* records of committed chunks, for the error note */
     int busy_seen = 0;
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
 
@@ -2048,6 +2049,7 @@ error_seq:
                 n = 0;
                 goto error_stream;
             }
+            committed += n;
             n = 0;
             continue;
         }
@@ -2091,6 +2093,23 @@ error_stream:
     free(records);
     free(objs);
     Py_DECREF(it);
+    if (committed > 0) {
+        /* PEP 678 note: the records committed before this error (F-007).
+         * No internal lock is held: add_note may run Python code. If adding
+         * the note fails, the original exception is raised without it. */
+        PyObject* exc = PyErr_GetRaisedException();
+        PyObject* note = PyUnicode_FromFormat(
+            "extend(): %zu record(s) from this iterable were committed "
+            "before this error; later records were not inserted", committed);
+        PyObject* r = (exc != NULL && note != NULL)
+            ? PyObject_CallMethod(exc, "add_note", "O", note) : NULL;
+        if (r == NULL) {
+            PyErr_Clear();
+        }
+        Py_XDECREF(r);
+        Py_XDECREF(note);
+        PyErr_SetRaisedException(exc);
+    }
     return NULL;
 }
 
@@ -3382,11 +3401,12 @@ static PyMethodDef PyTimelog_methods[] = {
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
     {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
-     "extend(iterable, *, mostly_ordered=False) -> None\n\n"
+     "extend(iterable, /, *, mostly_ordered=False) -> None\n\n"
      "Append multiple (ts, obj) records from an iterable.\n"
-     "For sequences, uses a single batch append (all-or-nothing).\n"
-     "For generators, uses chunked batches; records from completed chunks\n"
-     "are committed even if a later chunk fails.\n"
+     "For a list or tuple, uses a single batch append (all-or-nothing).\n"
+     "Any other iterable is read in chunks of 1024 records; the chunks\n"
+     "committed before an error stay, and the error carries a note with\n"
+     "their count.\n"
      "mostly_ordered is accepted for compatibility and currently ignored;\n"
      "sortedness is always verified, so the flag has no effect.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry.\n"

@@ -30,11 +30,7 @@ ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `PageSpan` 
 ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `TimelogIter` usually return `self` at runtime
 ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `Timelog` usually return `self` at runtime
 ruff timelog/_timelog.pyi UP035 Import from `collections.abc` instead: `Iterator`
-mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
-mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
-mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
-mypy timelog/__init__.py no-untyped-call Call to untyped function "_filtered_pairs" in typed context
-mypy timelog/__init__.py no-untyped-call Call to untyped function "gen" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "_valid_pairs" in typed context
 mypy timelog/__init__.py no-untyped-call Call to untyped function "reopen" in typed context
 mypy timelog/__init__.py no-untyped-call Call to untyped function "stats" in typed context
 mypy timelog/__init__.py no-untyped-call Call to untyped function "stats" in typed context
@@ -42,9 +38,6 @@ mypy timelog/__init__.py no-untyped-def Function is missing a return type annota
 mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
 mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
 mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
-mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
-mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
-mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
 mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
 mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
 mypy timelog/__init__.py no-untyped-def Function is missing a type annotation

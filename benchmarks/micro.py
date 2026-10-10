@@ -56,7 +56,16 @@ def py_append():
     return (pc() - t0) / len(objs) * 1e9
 
 
-@bench("F-092,F-091,F-152", "ns/record")
+@bench("F-107", "ns/op")
+def py_setitem():
+    log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
+    t0 = pc()
+    for i, o in enumerate(objs):
+        log[i] = o
+    return (pc() - t0) / len(objs) * 1e9
+
+
+@bench("F-092,F-091,F-152,F-107", "ns/record")
 def py_extend():
     log, pairs = manual(memtable_max_bytes=64 << 20), [(i, P()) for i in range(200_000)]
     t0 = pc()
