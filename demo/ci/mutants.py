@@ -138,10 +138,11 @@ mut("F-153-sealed", "core", "killed",
 # ---- R/verify-algo/mut.py (S*: tests named for a contract; M*: planted for the fuzz harness), C suite --------------
 # Left out: S3 (= eoverflow-keeps-pending), S7 and M19 (withdrawn by their author as equivalent; stack patch 03 also
 # moved their anchor), M19b (= S7b), M21 (= S4a), M05 / M05b / M05c (equivalent on the stack per the docs_tests plan).
-mut("S1", "oracle", "killed", (A, "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL) {", "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL && 0) {"),
-    why="count ignores the active out-of-order runs")
+_S1 = (A, "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL) {", "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL && 0) {")
+mut("S1", "oracle", "killed", _S1, why="count ignores the active out-of-order runs")
+mut("S1", "core", "killed", _S1, why="F-068: count ignores the active out-of-order runs; killed by f068_count_ooo_runs_with_tombstones")
 mut("S2", "core", "killed", (A, "    size_t run_count = tl_memrun_ooo_run_count(mr);\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm(", "    size_t run_count = 0;\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm("),
-    why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01)")
+    why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01); f021 and f068 tests")
 mut("S4a", "core", "survives:F-118", (CMP, "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = TL_MAX(t->start, last_w_end);", "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = last_w_end;"),
     why="bounded residual tombstone widened to the window end")
 mut("S4b", "core", "survives:F-118", (CMP, "                tl_ts_t res_start = TL_MAX(t->start, last_w_end);\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,", "                tl_ts_t res_start = last_w_end;\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,"),

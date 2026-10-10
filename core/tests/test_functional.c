@@ -30,6 +30,18 @@
 #include <string.h>
 #include <stdint.h>
 
+/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
+static tl_stats_t func_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
 /*===========================================================================
  * Snapshot Tests
  *===========================================================================*/
@@ -904,58 +916,78 @@ TEST_DECLARE(func_count_cross_validate_l1) {
     tl_close(tl);
 }
 
-TEST_DECLARE(func_count_ooo_runs_with_tombstones) {
-    /* Verify count correctly handles OOO runs in active buffer with tombstones.
-     * OOO runs use per-record cursor scan with run-level watermark. */
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
-
-    /* Insert in-order records first */
-    for (tl_ts_t ts = 0; ts < 20; ts++) {
-        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts * 10, (tl_handle_t)(ts + 1)));
+/* Count == iteration on five ranges, the unbounded one included. */
+static void f068_counts_match_rows(const tl_snapshot_t* snap) {
+    static const tl_ts_t ranges[5][2] = {
+        {TL_TS_MIN, TL_TS_MAX}, {0, 500}, {100, 400}, {950, 2100}, {2000, 40000}};
+    for (int r = 0; r < 5; r++) {
+        bool unbounded = (ranges[r][1] == TL_TS_MAX);
+        uint64_t count = 0;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, ranges[r][0], ranges[r][1],
+                                                          unbounded, &count));
+        tl_iter_t* it = NULL;
+        TEST_ASSERT_STATUS(TL_OK, unbounded ? tl_iter_since(snap, ranges[r][0], &it)
+                                            : tl_iter_range(snap, ranges[r][0], ranges[r][1], &it));
+        uint64_t rows = 0;
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            rows++;
+        }
+        tl_iter_destroy(it);
+        TEST_ASSERT_EQ_U64(rows, count);
     }
+}
 
-    /* Insert OOO records that fall between in-order records */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5, 100));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 15, 101));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 25, 102));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 35, 103));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 45, 104));
+/* F-068: counts over out-of-order runs. A run forms only at 1024 late records
+ * (the old test appended 5, so a count that ignored every run passed). Checked
+ * with the run in the active memtable, then in a sealed memrun under a newer
+ * delete (F-021: each run is filtered with its own watermark). */
+TEST_DECLARE(f068_count_ooo_runs_with_tombstones) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 128 * 1024;
+    cfg.ooo_budget_bytes = 24 * 1024;   /* 1100 late records stay under it */
 
-    /* Delete range covering some OOO and some in-order records */
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 10, 40));
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t i = 0; i < 3000; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, i * 10, 1));
+    }
+    for (tl_ts_t k = 0; k < 1100; k++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5 + k * 10, 2));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 400));
 
-    /* Compare optimized count vs scan */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-
-    /* Full range cross-validate */
-    uint64_t opt_count = 0;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, 0, 200,
-                                                       false, &opt_count));
-
-    tl_iter_t* it = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 200, &it));
-    uint64_t scan_count = 0;
-    tl_record_t rec;
-    while (tl_iter_next(it, &rec) == TL_OK) { scan_count++; }
-    tl_iter_destroy(it);
-
-    TEST_ASSERT_EQ((long long)scan_count, (long long)opt_count);
-
-    /* Targeted range that's purely inside tombstoned area */
-    uint64_t tomb_count = 0;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, 10, 40,
-                                                       false, &tomb_count));
-    tl_iter_t* it2 = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 10, 40, &it2));
-    uint64_t tomb_scan = 0;
-    while (tl_iter_next(it2, &rec) == TL_OK) { tomb_scan++; }
-    tl_iter_destroy(it2);
-
-    TEST_ASSERT_EQ((long long)tomb_scan, (long long)tomb_count);
-
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool active_run = tl_ooorunset_count(tl_memview_ooo_runs(mv)) > 0 &&
+                      tl_memview_sealed_len(mv) == 0;
+    if (active_run) {
+        f068_counts_match_rows(snap);
+    }
     tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(active_run, "trigger not reached: no OOO run in the active memtable");
+
+    /* In-order appends until the memtable seals with the run inside it. */
+    for (tl_ts_t ts = 30000; ts < 40000 && func_stats(tl).memtable_sealed_runs == 0; ts += 64) {
+        for (tl_ts_t j = 0; j < 64; j++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts + j, 3));
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 950, 2100));   /* newer than the run */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    mv = tl_snapshot_memview(snap);
+    bool sealed_run = tl_memview_sealed_len(mv) == 1 &&
+                      tl_memrun_ooo_run_count(tl_memview_sealed_get(mv, 0)) > 0;
+    if (sealed_run) {
+        f068_counts_match_rows(snap);
+    }
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(sealed_run, "trigger not reached: no sealed memrun holding an OOO run");
+
     tl_close(tl);
 }
 
@@ -2413,18 +2445,6 @@ TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
     compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }
 
-/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
-static tl_stats_t func_stats(tl_timelog_t* tl) {
-    tl_stats_t s;
-    memset(&s, 0, sizeof(s));
-    tl_snapshot_t* snap = NULL;
-    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
-        (void)tl_stats(snap, &s);
-        tl_snapshot_release(snap);
-    }
-    return s;
-}
-
 /* F-155 setup (window 1000): six data segments in six windows, then one
  * delete of all of them flushed on its own: 7 L0 segments, 1 tombstone.
  * Returns false if the log did not reach that state. */
@@ -3528,7 +3548,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_range_empty);
     RUN_TEST(func_count_matches_iter_scan);
     RUN_TEST(func_count_cross_validate_l1);
-    RUN_TEST(func_count_ooo_runs_with_tombstones);
+    RUN_TEST(f068_count_ooo_runs_with_tombstones);
     RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
