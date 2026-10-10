@@ -339,6 +339,44 @@ def test_f005_reentrant_reopen_from_a_conversion_is_refused():
         assert (opened, closed) == (base + 1, base), out
 
 
+# RLIMIT_NPROC=1: the OS refuses every new thread of this user. The first log starts its worker before the limit.
+_F154_SCRIPT = textwrap.dedent("""
+    import json, resource
+    from timelog import Timelog
+
+    def outcome(fn):
+        try:
+            fn()
+            return "ok"
+        except Exception as e:  # noqa: BLE001 - the parent judges the type and the text
+            return f"{type(e).__name__}: {e}"
+
+    running = Timelog()
+    running.stop_maintenance()
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
+    out = {"open": outcome(Timelog), "start": outcome(running.start_maintenance),
+           "enter": outcome(running.__enter__)}
+    manual = Timelog(maintenance="disabled")
+    manual.append(1, "x")
+    out["manual_len"] = len(manual)
+    manual.close()
+    running.close()
+    print(json.dumps(out))
+""")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_NPROC limits threads only on Linux")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="root is exempt from RLIMIT_NPROC")
+def test_f154_thread_limit_raises_timelog_error():
+    # F-154: a background log whose worker thread cannot start raised SystemError("internal error").
+    out = _child(_F154_SCRIPT)
+    assert out["open"] != "ok", f"trigger not reached: a worker thread started under RLIMIT_NPROC=1 {out}"
+    for key in ("open", "start", "enter"):
+        assert out[key].startswith("TimelogError: could not start the background maintenance thread"), out
+    assert out["manual_len"] == 1, out
+
+
 def test_f028_stats_count_maintenance_failures():
     # F-028: stats() exposes the worker's failed flush/compaction attempts
     # (v1.4.0 had no such counter); a healthy log reports none.

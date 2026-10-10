@@ -428,6 +428,10 @@ mut("F-174", "py-ft-hooks", "killed", (PYT, "        TL_PY_LOCK(self);\n        
     (PYT, "        TL_PY_UNLOCK(self);\n        tl_py_handle_ctx_decref(left);", "        tl_py_handle_ctx_decref(left);"),
     why="close() on a finalizer-closed log detaches its kept handle_ctx without core_lock; the incref seam test kills it",
     threaded=True)
+mut("F-154", "py", "killed", (PYT, "    return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,\n        \"could not start the background",
+                              "    return TL_PY_RAISE_STATUS_FMT(self, TL_EINTERNAL,   /* MUTANT: SystemError */\n"
+                              "        \"could not start the background"),
+    why="a maintenance thread the OS refuses surfaces as SystemError instead of TimelogError")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

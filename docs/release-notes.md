@@ -73,6 +73,11 @@ Focus: correctness fixes from the October 2026 review.
 - Free-threaded 3.14t: `close()` or `reopen()` on a log its finalizer closed
   while a reader was open no longer frees the payload bookkeeping under a
   call running in another thread.
+- When the OS refuses the maintenance thread (thread limit), `Timelog()`,
+  `start_maintenance()` and `with log:` raise `TimelogError("could not start
+  the background maintenance thread (OS thread limit?); use
+  maintenance=\"disabled\" for many instances")`; 1.4.0 raised
+  `SystemError: internal error`.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

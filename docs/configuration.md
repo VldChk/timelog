@@ -15,8 +15,9 @@ Sources of truth:
   `maintenance_wakeup_ms` (default 100 ms) even when idle: 2,000 idle logs are
   2,000 threads and measured 15 % of one core. For many logs use
   `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a larger
-  `maintenance_wakeup_ms`. Opening a background log fails when the OS refuses
-  the thread (thread limit).
+  `maintenance_wakeup_ms`. When the OS refuses the thread (thread limit),
+  opening a background log, `start_maintenance()` and `with log:` raise
+  `TimelogError` ("could not start the background maintenance thread ...").
 
 ## Important Parameters
 

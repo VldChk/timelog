@@ -78,6 +78,17 @@ static void tl_py_timelog_drop_engine_ctx(PyTimelog* self);
 #define TL_PY_RAISE_STATUS_FMT(self, status, ...) \
     TlPy_RaiseFromObjectFmt((PyObject*)(self), (status), __VA_ARGS__)
 
+/* F-154: tl_maint_start returns TL_EINTERNAL only when the OS refuses the
+ * worker thread, and so does tl_open in background mode (its lock setup
+ * cannot fail on glibc). A TimelogError that names the cause and the way
+ * out, not SystemError("internal error"). */
+static PyObject* tl_py_raise_no_worker(PyTimelog* self)
+{
+    return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+        "could not start the background maintenance thread (OS thread "
+        "limit?); use maintenance=\"disabled\" for many instances");
+}
+
 static void tl_py_timelog_drop_handle_ctx(PyTimelog* self)
 {
     if (self == NULL) {
@@ -1302,7 +1313,11 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) {
         tl_py_handle_ctx_decref(hctx);
-        TL_PY_RAISE_STATUS(self, st);
+        if (st == TL_EINTERNAL && cfg.maintenance_mode == TL_MAINT_BACKGROUND) {
+            tl_py_raise_no_worker(self);
+        } else {
+            TL_PY_RAISE_STATUS(self, st);
+        }
         return -1;
     }
     tl_py_engine_ctx_t* ectx = tl_py_engine_ctx_new(tl);
@@ -2891,6 +2906,9 @@ tl_py_maint_start_locked(PyTimelog* self)
 
     /* TL_OK = started or already running (idempotent);
      * TL_EBUSY = stop in progress, caller should retry. */
+    if (st == TL_EINTERNAL) {
+        return tl_py_raise_no_worker(self);
+    }
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
