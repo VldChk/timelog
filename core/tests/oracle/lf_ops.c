@@ -13,12 +13,16 @@
  *
  * The BACKGROUND maintenance worker runs (the library's default mode): one application thread, so
  * the oracle stays exact; the worker flushes and compacts concurrently, drop callbacks arrive on the
- * worker thread (the state they touch is under a mutex), a full sealed queue makes a write wait.
+ * worker thread (the state they touch is under a mutex), a full sealed queue makes a write wait,
+ * and a write's TL_EBUSY is followed by tl_wait_backpressure (TL_OK or TL_EBUSY; TL_EBUSY at once
+ * with the worker stopped).
  * Each input ends with a flush and the worker's compaction to quiescence (no L0, no tombstone),
  * which must converge. Window origins, window sizes 1 and 7 (the top window), records at
  * TL_TS_MIN / TL_TS_MAX and open-ended deletes are all in the input domain (the review's fences
  * around F-023, F-024, F-025, F-027, F-110 are gone). Runs are not deterministic (worker timing):
  * an artifact may need several replays. Build with ASan+UBSan or with TSan (matrix leg `fuzz`).
+ * lf_seeds/ keeps the inputs that failed on v1.4.0 and on one-fix knock-outs; the leg reads them
+ * next to its shared corpus.
  */
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
@@ -301,8 +305,12 @@ static void worker(bool on) { /* start or stop the background worker */
 }
 
 static void accepted(const char* what, tl_status_t st) { /* OK and EBUSY both mean "stored" */
-    if (st == TL_EBUSY) { /* with the worker running, leave half of the backpressure events to it */
-        if (!worker_on || (u8() & 1)) flush();
+    if (st == TL_EBUSY) {
+        /* F-003: TL_OK when relieved, TL_EBUSY on timeout, and at once with the worker stopped */
+        tl_status_t w = tl_wait_backpressure(tl, 1);
+        if (w != TL_OK && w != TL_EBUSY) FAIL("tl_wait_backpressure -> %s", tl_strerror(w));
+        if (!worker_on && w != TL_EBUSY) FAIL("tl_wait_backpressure -> TL_OK with the worker stopped");
+        if (!worker_on || (u8() & 1)) flush(); /* with the worker running, leave half of the events to it */
         return;
     }
     if (st != TL_OK) FAIL("%s -> %s", what, tl_strerror(st));
