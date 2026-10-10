@@ -164,6 +164,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   attempts per second), so a growing value means maintenance is stuck. An
   explicit `compact()` whose step fails with anything but busy or
   out-of-memory is counted once and dropped.
+- `validate()` -> `None`: checks every invariant of a snapshot of the log
+  (O(N), with the GIL released while it walks) and raises `TimelogError` on a
+  violation. It holds a reader pin meanwhile, so a concurrent `close()`
+  raises.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records dropped by `extend(insert_on_error=True)` skips. The
