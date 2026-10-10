@@ -9,7 +9,9 @@ change that adds a killer test flips its row to "killed" in the same commit, and
 Each suite runs whole, in a private copy of the tracked files of TREE (default: this checkout), rebuilt incrementally
 per row:
   core    Debug test_timelog, no sanitizer
-  core-san  the same with ASan + UBSan, halt on the first report (defects that are undefined behaviour only)
+  core-san  Debug ASan + UBSan, halt on the first report, run as ctest -L core_group with leak detection on and no
+          LSAN_OPTIONS of its own, as on a developer's tree: undefined behaviour, leaks, and the environment the
+          CTest entries set (stress switches, LSan suppressions)
   oracle  Debug core/tests/oracle targets, no sanitizer: diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order
           runs), 9 (delete-heavy), 10 (background worker) and 0 with faults in 30 % of the calls; seeded, so one run
           is a verdict (about 10 s for a survivor)
@@ -46,7 +48,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
           "py-dbg": ("DBG", {}), "ci": ("313", {}), "e2e": ("313", {}),
-          "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+          "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "LSAN_OPTIONS": "",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
 THREADED = {"py-ft", "py-dbg"}
@@ -397,6 +399,22 @@ mut("F-042", "core", "killed",
     (TL, "            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&\n                   (st = tl__flush_one(tl)) == TL_OK) {", "            while ((st = tl__flush_one(tl)) == TL_OK) {   /* MUTANT */"),
     why="a stopping worker flushes every sealed memrun before it exits")
 
+# ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
+CM = "CMakeLists.txt"
+mut("F-055", "core-san", "killed", (CM, '"TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})', '"TL_TEST_GROUPS=${_tl_group}")'),
+    why="the core_group entries lose the LSan suppressions: a bare ctest on a Debug tree reports the by-design leaks")
+mut("F-060", "core-san", "killed",
+    ("core/tests/test_main.c", "    if (g_test_ctx.passed + g_test_ctx.failed == 0) {", "    if (0) {   /* MUTANT */"),
+    why="a selection that runs no test passes; killed by the core_f060_empty_selection entry")
+mut("F-060-env", "core-san", "killed", (CM, "_tl_env TIMELOG_STRESS_TESTS=1 TIMELOG_SHORT_STRESS=1)", "_tl_env TIMELOG_SHORT_STRESS=1)"),
+    why="core_group_stress without TIMELOG_STRESS_TESTS runs no test (v1.4.0 passed it with 0)")
+mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"), threaded=True,
+    why="M17 (delete_before also deletes ts == cutoff), a core-suite survivor until f116_oracle_readers_during_maintenance")
+mut("F-178", "core", "killed",
+    ("core/tests/test_compaction_internal.c", "    cfg.maintenance_mode = TL_MAINT_DISABLED;\n    cfg.max_delta_segments = 2;",
+     "    cfg.max_delta_segments = 2;"),
+    why="cint_needed_at_threshold back on the default worker, which can compact before its check (flaky under load)")
+
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
     with open(log, "a") as f:
@@ -458,9 +476,10 @@ class Suite:
     def test(self, log: Path) -> int:
         if self.name == "core":
             return sh([self.bd / "test_timelog"], log)
-        if self.name == "core-san":
+        if self.name == "core-san":  # bare ctest: the entries' own environment is under test
             from validate_matrix import nopreload  # same directory
-            return sh(nopreload([self.bd / "test_timelog"]), log, env=self.env)
+            return sh(nopreload(["ctest", "--test-dir", self.bd, "-L", "core_group", "-j", self.a.jobs,
+                                 "--output-on-failure", "--no-tests=error"]), log, env=self.env)
         if self.name == "oracle":  # first failing run ends the row: a kill
             return next((rc for cmd in ORACLE_RUNS if (rc := sh([self.bd / cmd[0], *cmd[1:]], log))), 0)
         if self.name == "ci":
