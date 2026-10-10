@@ -51,6 +51,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `log[ts] = obj`
 
 `Contract`
+- `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend(..., insert_on_error=True)` (the default) SKIPS records whose

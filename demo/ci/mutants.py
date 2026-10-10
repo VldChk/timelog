@@ -474,6 +474,9 @@ mut("F-154", "py", "killed", (PYT, "    return TL_PY_RAISE_STATUS_FMT(self, TL_E
 mut("F-015", "py", "killed", (PYT, "    if (tl_py_coerce_ts(args[0], out1) < 0) {",
                               "    if ((*out1 = PyLong_AsLongLong(args[0])) == -1 && PyErr_Occurred()) {   /* MUTANT */"),
     why="the query and delete methods parse their timestamp with 1.4.0's PyLong_AsLongLong: True reads as 1")
+mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */",
+                              "        if (0 && ts_kw != NULL) {   /* MUTANT */"),
+    why="append(ts, obj, ts=X) ignores ts=X and stores the record at ts")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

@@ -1643,9 +1643,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
      *   append(obj, ts=X)    -> explicit keyword timestamp
      *   append(ts, obj)      -> legacy 2-positional
      * Matches the (now-deleted) Python override, including: ts=None means
-     * auto-timestamp; a ts= kw is IGNORED when the object is provided via the
-     * second positional/obj_or_none path; and the old exposed parameter names
-     * obj_or_ts / obj_or_none remain accepted for compatibility. */
+     * auto-timestamp; and the old exposed parameter names obj_or_ts /
+     * obj_or_none remain accepted for compatibility. A non-None ts= kw with
+     * the second positional/obj_or_none form raises TypeError (F-123: 1.4.0
+     * ignored it); ts=None stays accepted there. */
     Py_ssize_t n = PyVectorcall_NARGS(nargs);
     Py_ssize_t nkw = (kwnames == NULL) ? 0 : PyTuple_GET_SIZE(kwnames);
 
@@ -1714,7 +1715,12 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
                 return NULL;
             }
         }
-    } else {                                       /* append(ts, obj); ts= kw ignored, like the facade */
+    } else {                                       /* append(ts, obj) */
+        if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */
+            PyErr_SetString(PyExc_TypeError,
+                "append() got multiple values for argument 'ts'");
+            return NULL;
+        }
         if (tl_py_coerce_ts(obj_or_ts, &ts_ll) < 0) {
             return NULL;
         }
