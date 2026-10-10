@@ -482,6 +482,13 @@ for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n >
 mut("F-030-stop", "core", "killed",
     (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
     why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
+mut("F-113-no-realloc", "core", "killed",
+    (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
+     "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),
+    why="cp2a-c-7: {malloc, free} without realloc is accepted (f113)")
+mut("F-113-calloc-only", "core", "killed",
+    (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||", "    if ((a->malloc_fn != NULL ||   /* MUTANT */"),
+    why="cp2a-c-7: calloc_fn alone is accepted and libc serves every allocation (f113)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

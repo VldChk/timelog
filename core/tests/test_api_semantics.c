@@ -309,6 +309,8 @@ TEST_DECLARE(f113_config_rejects_partial_allocator) {
         {.free_fn = api_test_free},
         {.realloc_fn = api_test_realloc, .free_fn = api_test_free},
         {.calloc_fn = api_test_calloc, .realloc_fn = api_test_realloc, .free_fn = api_test_free},
+        {.malloc_fn = api_test_malloc, .free_fn = api_test_free},   /* no realloc (cp2a-c-7) */
+        {.calloc_fn = api_test_calloc},                             /* calloc alone */
     };
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
