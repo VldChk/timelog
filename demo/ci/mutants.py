@@ -663,6 +663,22 @@ mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_Non
                               "        if (0 && ts_kw != NULL) {   /* MUTANT */"),
     why="append(ts, obj, ts=X) ignores ts=X and stores the record at ts")
 
+# ---- perf/ooo-sort (CP5): the OOO head sort is an in-tree merge sort (F-166) ----------------------------------------
+RV = "core/src/internal/tl_recvec.c"
+mut("F-166-tiebreak", "core", "killed", (RV, "    return s[a] <= s[b];", "    return true;   /* MUTANT */"),
+    why="equal (ts, handle) records keep their input order instead of seq order")
+mut("F-166-skip-check", "core", "killed",
+    (RV, "!recseq_le(r, s, mid - 1, mid)", "!recseq_le(r, s, lo, mid)   /* MUTANT */"),
+    why="a merge is skipped when the runs' first records are in order, so the output is unsorted")
+mut("F-166-tail", "core", "killed",
+    (RV, "memcpy(&r2[k], &r[j], (hi - j) * sizeof(*r));", "memcpy(&r2[k], &r[j], 0);   /* MUTANT */"),
+    why="the right run's remaining records are never copied")
+mut("F-166-order-oracle", "oracle", "killed",
+    (RV, "!recseq_le(r, s, mid - 1, mid)", "!recseq_le(r, s, lo, mid)   /* MUTANT */"),
+    why="the head sort leaves out-of-order runs unsorted: reads over them miss records")
+mut("F-166-pairing-oracle", "oracle", "killed",
+    (RV, "                    s2[k++] = s[t];", "                    s2[k] = s[k]; k++;   /* MUTANT */"),
+    why="a merged record gets the seq of another record, so deletes apply to the wrong records")
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
