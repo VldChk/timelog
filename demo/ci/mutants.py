@@ -235,7 +235,7 @@ mut("F-171-walk", "py", "killed",
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
 PYTL = "bindings/cpython/include/timelogpy/py_timelog.h"
 mut("F-001", "py-ft-hooks", "killed", (PYTL, "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
-    why="stack 05/13A: free-threaded core_lock waits attached; the drain-hold seam test kills it every run")
+    why="stack 05/13A: free-threaded core_lock waits attached; the call-hold seam test kills it every run")
 mut("F-001-traverse", "py-ft-hooks", "killed",
     (PYT, "#ifndef Py_GIL_DISABLED\n/*\n * Non-blocking variant for tp_traverse", "#if 1   /* MUTANT */\n/*\n * Non-blocking variant for tp_traverse"),
     (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),

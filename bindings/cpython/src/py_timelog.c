@@ -654,6 +654,11 @@ tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_
 
     Py_BEGIN_ALLOW_THREADS
     *out_status = fn(self->tl);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Test seam (F-001): TL_PY_TEST_CALL_HOLD_US stretches the engine call,
+     * detached with core_lock held. Read on every call. */
+    tl_py_test_hold_env("TL_PY_TEST_CALL_HOLD_US");
+#endif
     /* Release core_lock before re-attaching the thread state to prevent an
      * ABBA deadlock on GIL builds. */
     PyThread_release_lock(self->core_lock);

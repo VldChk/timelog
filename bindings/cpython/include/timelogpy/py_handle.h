@@ -283,6 +283,11 @@ tl_py_handle_ctx_t* tl_py_handle_ctx_new(uint32_t drain_batch_limit);
 void tl_py_handle_ctx_incref(tl_py_handle_ctx_t* ctx);
 void tl_py_handle_ctx_decref(tl_py_handle_ctx_t* ctx);
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/** Test seams (test builds only): sleep for the microseconds in env var `name`, if set. Pure C. */
+void tl_py_test_hold_env(const char* name);
+#endif
+
 /**
  * Destroy a handle context.
  *

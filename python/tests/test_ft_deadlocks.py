@@ -2,7 +2,8 @@
 
 The seams exist only in a _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks, ratchet suite
 py-ft-hooks); wheels never define it. TL_PY_TEST_DRAIN_HOLD_US makes the drain hold pin_lock that long, the effect of
-the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first.
+the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first;
+TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() with core_lock held.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
 
@@ -129,6 +130,74 @@ def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime
     assert t["r0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: steps out of order {out}"
     assert t["r1"] > t["g0"] and t["x1"] > t["g0"], f"trigger not reached: nobody waited on core_lock {out}"
     assert out["seen"], f"tp_traverse missed the payload while a reader held core_lock {out}"
+
+
+_LONG_CALL = dedent(
+    """
+    import faulthandler, gc, json, os, threading, time
+
+    HOLD, D = 1.5, 0.25
+    faulthandler.dump_traceback_later(30, exit=True)
+    from timelog import Timelog
+
+    gc.disable()                                    # the only stop-the-world is the one below
+    log = Timelog(maintenance="disabled")
+    payload = [1, 2, 3]                             # referenced only by the log
+    log.append(0, payload)
+    t, seen = {}, []
+    calling, x_in = threading.Event(), threading.Event()
+
+    def waiter():                                   # waits for core_lock while the flush holds it
+        calling.wait()
+        time.sleep(D)
+        t["x0"] = time.monotonic()
+        x_in.set()
+        log.min_ts()
+        t["x1"] = time.monotonic()
+
+    def stopper():                                  # stops the world while the waiter waits
+        x_in.wait()
+        time.sleep(D)
+        t["g0"] = time.monotonic()
+        seen.append(any(r is payload for r in gc.get_referents(log)))
+        t["g1"] = time.monotonic()
+
+    threads = [threading.Thread(target=f) for f in (waiter, stopper)]
+    for th in threads:
+        th.start()
+    os.environ["TL_PY_TEST_CALL_HOLD_US"] = str(int(HOLD * 1e6))   # the flush holds core_lock HOLD s, detached
+    calling.set()
+    t["w0"] = time.monotonic()
+    log.flush()
+    t["w1"] = time.monotonic()
+    for th in threads:
+        th.join()
+    log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "seen": seen[0], "hold": HOLD}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, compat_package_root):
+    """F-001 (13A), forced: a flush holds core_lock, detached, for 1.5 s (the seam); a reader waits for core_lock;
+    then gc.get_referents(log) stops the world.
+
+    The 13A fix waits for core_lock detached, so the stop completes while the flush still runs, and its tp_traverse
+    reads the live table without the lock. v1.4.0 waited attached: the stop lasted as long as the engine call
+    (F-002's free-threaded half), and the deadlock of the test above once pin_lock parked. Its try-lock tp_traverse
+    skipped the payloads while the flush held core_lock.
+    """
+    _require_hooks(compat_runtime)
+    out = _run_child(_LONG_CALL, compat_package_root)
+    t, hold = out["t"], out["hold"]
+    # Trigger state: the flush held core_lock for the hold; the reader waited for it from before the stop request
+    # until the flush ended (with GC off nothing else stops the world).
+    assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the flush did not hold core_lock {out}"
+    assert t["w0"] < t["x0"] < t["g0"] < t["w0"] + hold <= t["x1"], f"trigger not reached: {out}"
+    assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the engine call: core_lock waited attached {out}"
+    assert out["seen"], f"tp_traverse missed the payload while the flush held core_lock {out}"
 
 
 _KEPT_CONTEXT = dedent(
