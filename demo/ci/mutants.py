@@ -407,6 +407,23 @@ mut("F-039", "core", "killed", _F039, why="stats min_ts/max_ts span tombstones (
 mut("F-039-oracle", "oracle", "killed", _F039,
     why="the same, killed by diff_model: stats bounds must lie within the records stored")
 
+# ---- CP0 fix-up b (F-188): what the oracle's new reach kills: faults armed around reads (fuzz_ops), adaptive sizing
+# with a quantum (diff_model), a held worker (fuzz_ops cfg 14, added to the runs here). F-026 dies only under UBSan: the
+# matrix oracle leg kills it (diff_model seed 10, quantum TL_TS_MAX); its row stays in core-san. no-grid-freeze dies
+# in this suite now; its core and py rows still survive (F-118).
+ORACLE_RUNS += [["oracle_fuzz_ops", 14, 1, 3000]]  # held worker: tl_wait_backpressure must time out
+_ITER = ("    st = tl_kmerge_iter_init(&it->kmerge, &it->plan, alloc);\n    if (st != TL_OK) {\n"
+         "        tl_plan_destroy(&it->plan);\n        tl__free(alloc, it);\n        return ")
+mut("iter-enomem-ok", "oracle", "killed", (TL, _ITER + "st;", _ITER + "TL_OK;   /* MUTANT */"),
+    why="a range iterator whose k-way merge cannot allocate returns TL_OK and no iterator (CP0-B-4)")
+mut("bp-wait-never-times-out", "oracle", "killed", (TL, "timeout_ms);", "UINT32_MAX);   /* MUTANT */"),
+    why="tl_wait_backpressure ignores its timeout and waits until the worker makes room (CP0-B-3)")
+mut("no-grid-freeze-oracle", "oracle", "killed", *CODEX["no-grid-freeze"],
+    why="the window grid never freezes: the adaptive window moves after the first L1 segment, compaction fails")
+_SNAP = ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;")
+mut("snap-no-floor", "oracle", "killed", (*_SNAP, "    return (tl_ts_t)snapped;   /* MUTANT */"),
+    why="the quantum snap returns 0 for a candidate below half a quantum: every compaction then fails (EINVAL)")
+
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
 mut("F-055", "core-san", "killed", (CM, '"TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})', '"TL_TEST_GROUPS=${_tl_group}")'),
