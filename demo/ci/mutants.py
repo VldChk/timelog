@@ -24,6 +24,8 @@ per row:
           ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); any report fails
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
+  consumer  Release library without Python: core/tests/consumer/smoke.py, as tests-pr runs it (the installed archive
+          linked with clang -fno-lto, then Debug and no-build-type parents that embed timelog)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
 build as its kill; any other mutant that does not build is a harness error.
 Threaded rows (suites py-ft and py-dbg, and rows marked threaded=True because their killer depends on thread timing):
@@ -54,6 +56,7 @@ SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": 
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
 SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
+SUITES["consumer"] = (None, {})
 THREADED = {"py-ft", "py-dbg", "py-tsanft"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
@@ -450,6 +453,19 @@ mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame
 # packaging-pr step checks all three on the manylinux wheel.
 mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")\n', ""),
     why="the extension links with partial RELRO again (v1.4.0); killed by py_f085_full_relro_tests")
+# F-156: the C library outside the wheel build; the consumer suite runs the tests-pr step's script.
+mut("F-156-install", "consumer", "killed", (CM, "    ARCHIVE DESTINATION lib COMPONENT core\n", "    ARCHIVE DESTINATION lib\n"),
+    why="cmake --install --component core leaves libtimelog.a out (v1.4.0)")
+mut("F-156-fat-lto", "consumer", "killed", (CM, '        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")\n', ""),
+    why="the archive holds LTO bytecode only: clang -fno-lto cannot link it (v1.4.0)")
+mut("F-156-embed-sanitizer", "consumer", "killed",
+    (CM, "    set(_timelog_default_sanitizer none)\n", "    set(_timelog_default_sanitizer address-undefined)\n"),
+    why="an embedded timelog defaults to ASan+UBSan, which breaks a Debug parent's link (v1.4.0)")
+mut("F-156-embed-build-type", "consumer", "killed",
+    (CM, "else()\n    set(_timelog_default_sanitizer none)\nendif()",
+     "else()\n    set(_timelog_default_sanitizer none)\n    if(NOT CMAKE_BUILD_TYPE)   # MUTANT\n"
+     "        set(CMAKE_BUILD_TYPE Release CACHE STRING \"Build type\" FORCE)\n    endif()\nendif()"),
+    why="an embedded timelog writes Release into a parent's cache that has no build type (v1.4.0)")
 # F-160's tl_locks.h half (MinGW) has no local test (D20: a Windows CI run); this row guards the i686 half.
 mut("F-160", "core-san", "killed", ("core/src/internal/tl_defs.h", '"timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)"',
                                     '"tl_record_t must be 8-byte aligned for efficient access"'),
@@ -525,13 +541,14 @@ class Suite:
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         core = self.name in ("core", "core-san", "oracle")
+        python = not core and self.name != "consumer"
         san = {"core-san": "address-undefined", "py-tsanft": "thread"}.get(self.name, "none")
         btype = "Debug" if core else "RelWithDebInfo" if san == "thread" else "Release"  # TSan skips Release builds
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={btype}",
                f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF",
                f"-DTIMELOG_BUILD_CORE_TESTS={on(self.name in ('core', 'core-san'))}",
-               f"-DTIMELOG_BUILD_PYTHON={on(not core)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
-               f"-DTIMELOG_STAGE_PYTHON_MODULE={on(not core)}"]  # the private tree's python/ is the package
+               f"-DTIMELOG_BUILD_PYTHON={on(python)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
+               f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
@@ -554,7 +571,7 @@ class Suite:
         if self.name == "ci":
             return 0
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
-                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"]}
+                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"]}
         return sh(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
                   timeout=1800)
 
@@ -570,6 +587,9 @@ class Suite:
         if self.name == "ci":
             return sh([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree)
+        if self.name == "consumer":  # the tests-pr step's script
+            smoke = self.tree / "core" / "tests" / "consumer" / "smoke.py"
+            return sh([sys.executable, smoke, self.bd, self.dir / "smoke"], log, timeout=1800)
         if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
