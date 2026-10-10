@@ -24,11 +24,11 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <math.h>
+#include <time.h>
 
 #ifndef _WIN32
 #include <signal.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
@@ -1054,6 +1054,49 @@ TEST_DECLARE(f028_compaction_failure_warns_once_per_streak) {
                     "trigger not reached: no flushes between failed compactions");
     TEST_ASSERT_EQ(1, warns);
 }
+
+/* F-028 (cp2a-c-2): an explicit compact() whose publish keeps failing is
+ * retried with backoff, at most about 10 times per second, and the worker
+ * waits between attempts instead of spinning a core. */
+TEST_DECLARE(f028_failing_compaction_backs_off) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.max_delta_segments = 100;   /* only the explicit request compacts */
+
+    tl_test_force_ebusy_count = 1 << 30;   /* as above: no worker yet */
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) {
+        tl_test_force_ebusy_count = 0;
+        TEST_ASSERT_STATUS(TL_OK, st);
+    }
+    for (tl_ts_t ts = 0; ts < 2; ts++) {   /* two L0 segments */
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        (void)tl_flush(tl);
+    }
+    (void)tl_compact(tl);
+    tl_stats_t s = api_stats(tl);
+    for (int i = 0; i < 500 && s.maint_failures == 0; i++) {
+        tl_sleep_ms(10);  /* until the first failure is counted (up to 5 s) */
+        s = api_stats(tl);
+    }
+    uint64_t first = s.maint_failures;
+    clock_t cpu0 = clock();
+    tl_sleep_ms(500);  /* about 5 attempts with backoff; thousands without */
+    clock_t cpu = clock() - cpu0;
+    tl_stats_t failing = api_stats(tl);
+    tl_close(tl);
+    tl_test_force_ebusy_count = 0;
+
+    TEST_ASSERT_MSG(first >= 1, "trigger not reached: the compaction never failed");
+    TEST_ASSERT_MSG(failing.maint_failures - first <= 25,
+                    "over 25 failed compactions in 0.5 s: no backoff");
+#ifndef _WIN32  /* clock() is process CPU time on POSIX, wall time on Windows */
+    TEST_ASSERT_MSG(cpu < CLOCKS_PER_SEC / 4, "the worker spins while the compaction backs off");
+#else
+    (void)cpu;
+#endif
+}
 #endif /* TL_TEST_HOOKS */
 
 /* F-136's gated allocator (bpwait.c): while the gate is closed, every
@@ -1258,6 +1301,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f028_maint_step_reports_flush_failure);
     RUN_TEST(f028_worker_backs_off_on_persistent_failure);
     RUN_TEST(f028_compaction_failure_warns_once_per_streak);
+    RUN_TEST(f028_failing_compaction_backs_off);
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
 
