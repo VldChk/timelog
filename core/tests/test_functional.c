@@ -3489,7 +3489,7 @@ void run_functional_tests(void) {
     /* Compaction callback tests (1 test) - uses on_drop callback */
     RUN_TEST(func_compact_on_drop_handle_invoked);
 
-    /* Window grid freeze test (1 test) - verifies L1 non-overlap invariant */
+    /* Window grid tests - L1 non-overlap, grid freeze, L1 selection, window edges */
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
     RUN_TEST(f118_adaptive_grid_freeze);
     RUN_TEST(f118_compact_l1_selection_by_window);
@@ -3502,7 +3502,7 @@ void run_functional_tests(void) {
     RUN_TEST(f155_explicit_compact_with_cap_completes);
     RUN_TEST(f155_background_compact_with_cap_completes);
 
-    /* Failure handling tests (4 tests) - uses allocator/log hooks */
+    /* Failure handling tests - use allocator hooks */
     RUN_TEST(func_flush_build_survives_enomem);
     RUN_TEST(f022_failed_delete_changes_nothing);
     RUN_TEST(f069_compaction_enomem_sweep);
