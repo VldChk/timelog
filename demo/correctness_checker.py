@@ -1012,20 +1012,28 @@ class CorrectnessRunner:
             flush=True,
         )
 
-    def _close_all(self) -> None:
+    def _close_engine(self) -> None:
+        """Runs before the outcome is computed: a failing flush() or close() is an issue of this run."""
         try:
             if self.csv_source is not None:
                 self.csv_source.close()
         except Exception:
             pass
-        try:
-            self.log.flush()
-        except Exception:
-            pass
-        try:
-            self.log.close()
-        except Exception:
-            pass
+        for name, call in (("flush", self.log.flush), ("close", self.log.close)):
+            try:
+                call()
+            except Exception as exc:
+                if name == "flush" and isinstance(exc, TimelogBusyError):
+                    continue  # retry-safe by contract, and tolerated during the run too (_safe_flush)
+                self._register_runtime_issue(
+                    kind="LIFECYCLE_CONTRACT",
+                    title=f"{name}() raised at shutdown",
+                    evidence={"exception": repr(exc), "traceback": traceback.format_exc()},
+                    severity="HIGH",
+                    status=ISSUE_STATUS_CONFIRMED,
+                )
+
+    def _close_writers(self) -> None:
         self.ops_writer.close()
         self.checks_writer.close()
         self.issues_writer.close()
@@ -1039,8 +1047,6 @@ class CorrectnessRunner:
 
         started = time.monotonic()
         last_progress = started
-        summary: dict[str, Any] | None = None
-        outcome: RunOutcome | None = None
         try:
             while True:
                 elapsed = time.monotonic() - started
@@ -1112,17 +1118,12 @@ class CorrectnessRunner:
 
                 if self.issue_registry.count >= self.cfg.max_issues:
                     self.stop_reason = "max_issues_reached"
-
-            outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
-            summary = self._finalize_summary(started, outcome)
         finally:
-            self._close_all()
+            self._close_engine()
 
-        if outcome is None:
-            outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
-        if summary is None:
-            summary = self._build_summary(started, outcome)
-
+        outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
+        summary = self._finalize_summary(started, outcome)
+        self._close_writers()
         self._finalize_artifacts(summary, outcome)
         self._write_summary_files(summary)
         self._print_summary(summary)

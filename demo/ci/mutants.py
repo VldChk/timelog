@@ -11,6 +11,7 @@ per row:
   core    Debug test_timelog, no sanitizer         py      Release extension on TL_PY_313: binding ctests + pytest
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
+  e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
 pristine suite fails, an anchor does not occur exactly once, a mutant does not build). Writes DIR/mutants.json,
 DIR/mutants.md and one log per row in DIR/logs.
@@ -30,7 +31,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}), "py-dbg": ("DBG", {}),
-          "ci": ("313", {})}
+          "ci": ("313", {}), "e2e": ("313", {})}
 TIMEOUT = 300  # per test command; a hang counts as killed
 ROWS: list[dict] = []
 
@@ -206,6 +207,25 @@ mut("F-146-stderr", "ci", "killed", (RC, "        stdout=subprocess.PIPE,\n",
                                      "        stdout=subprocess.PIPE,\n        stderr=subprocess.PIPE,\n"),
     why="the compat runner captures and drops the leg's stderr (v1.4.0)")
 
+# ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
+CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
+mut("F-138-driver", "e2e", "killed",
+    (CC, '    passed = proc.returncode == 0 and summary is not None and summary.get("result") == "pass"\n'
+         '    result = "pass" if passed else "fail"\n',
+     '    result = "fail" if proc.returncode != 0 else "pass"\n'
+     '    if summary is not None and summary.get("result") in {"pass", "fail"}:\n'
+     '        result = str(summary["result"])\n'),
+    why="the summary's verdict overrides the checker's exit status (v1.4.0)")
+mut("F-138-close", "e2e", "killed", (CK, '                if name == "flush" and isinstance(exc, TimelogBusyError):\n',
+                                     "                if True:  # MUTANT: shutdown failures swallowed\n"),
+    why="flush() and close() failures at shutdown are swallowed (v1.4.0)")
+mut("F-138-order", "e2e", "killed",
+    (CK, "        finally:\n            self._close_engine()\n\n", "        finally:\n            pass\n\n"),
+    (CK, "        self._close_writers()\n        self._finalize_artifacts(",
+     "        self._close_engine()  # MUTANT: after the outcome\n        self._close_writers()\n"
+     "        self._finalize_artifacts("),
+    why="the engine is closed after the outcome is computed, so a close() failure cannot fail the run")
+
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
@@ -292,8 +312,9 @@ class Suite:
         if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
+        tests = "demo/tests/test_correctness_ci.py" if self.name == "e2e" else "python/tests"
         return sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                   "--timeout-method=thread", "python/tests"], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
+                   "--timeout-method=thread", tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"
