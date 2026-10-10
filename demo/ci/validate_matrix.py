@@ -239,8 +239,8 @@ def c_tests(L: Leg, key: str, core: bool) -> None:
            "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
     rc1 = 0
     if core:
-        rc1 = L.sh(nopreload(["ctest", "--test-dir", bd, "-L", "core_group", "-j", "4", "--output-on-failure",
-                              "--no-tests=error"]), env=env)
+        rc1 = L.sh(nopreload(["ctest", "--test-dir", bd, "-L", "core_group", "-j", L.a.jobs,
+                              "--output-on-failure", "--no-tests=error"]), env=env)
         L.notes.append("core: " + L.tail(r"tests passed|tests failed"))
     env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
     rc2 = L.sh(nopreload(["ctest", "--test-dir", bd, "-R", r"^py_.*_tests$", "-E", "^py_module_tests$",
@@ -269,7 +269,7 @@ def leg_c_tsan(L: Leg) -> None:
     bd = L.build("c-tsan", "Debug", san="thread", core=True, python=False)
     env = {"TSAN_OPTIONS": f"halt_on_error=1:report_signal_unsafe=0:second_deadlock_stack=1:"
                            f"suppressions={SRC / '.tsan-suppressions'}"}
-    rc = L.sh(nopreload(["setarch", "-R", "ctest", "--test-dir", bd, "-L", "core_group", "-j", "4",
+    rc = L.sh(nopreload(["setarch", "-R", "ctest", "--test-dir", bd, "-L", "core_group", "-j", L.a.jobs,
                          "--output-on-failure", "--no-tests=error"]), env=env)
     L.notes.append(L.tail(r"tests passed|tests failed"))
     if rc:
@@ -278,7 +278,8 @@ def leg_c_tsan(L: Leg) -> None:
 
 def leg_c_rel(L: Leg) -> None:
     bd = L.build("c-rel", "Release", core=True, python=False)
-    rc = L.sh(["ctest", "--test-dir", bd, "-L", "core_group", "-j", "4", "--output-on-failure", "--no-tests=error"])
+    rc = L.sh(["ctest", "--test-dir", bd, "-L", "core_group", "-j", L.a.jobs, "--output-on-failure",
+               "--no-tests=error"])
     L.notes.append(L.tail(r"tests passed|tests failed"))
     if rc:
         raise Fail(f"ctest rc={rc}")
@@ -440,7 +441,8 @@ def leg_typing(L: Leg) -> None:
 def leg_mutation(L: Leg) -> None:
     """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents."""
     out = L.a.root / "mutation"
-    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs], timeout=7200)
+    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs,
+               "--parallel", L.a.parallel], timeout=7200)
     L.notes.append(L.tail(r"^mutants:"))
     if rc:
         raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
@@ -617,27 +619,33 @@ def run_leg(name: str, a: argparse.Namespace) -> dict:
             "seconds": round(time.monotonic() - t), "log": str(L.log)}
 
 
-def heavy_slot():
+def heavy_slot(root: Path):
     """Hold one of TL_HEAVY_SLOTS machine-wide slots (lock files in TL_HEAVY_LOCK_DIR) until exit, so parallel agents
-    queue for heavy runs instead of oversubscribing the CPU budget. No-op when the directory is unset or a parent
-    already holds a slot (the full tier's mutation leg runs mutants.py)."""
+    queue for heavy runs instead of oversubscribing the CPU budget. The slot file names its holder (pid, root, start)
+    and a waiting run prints the holders whenever they change. No-op when the directory is unset or a parent already
+    holds a slot (the full tier's mutation leg runs mutants.py)."""
     d = os.environ.get("TL_HEAVY_LOCK_DIR")
     if not d or os.environ.get("TL_HEAVY_SLOT_HELD"):
         return None
     Path(d).mkdir(parents=True, exist_ok=True)
-    n, said = int(os.environ.get("TL_HEAVY_SLOTS", "2")), False
+    n, said = int(os.environ.get("TL_HEAVY_SLOTS", "2")), ""
     while True:
         for i in range(n):
-            f = open(Path(d) / f"slot{i}", "w")
+            f = open(Path(d) / f"slot{i}", "a+")  # never "w": that would wipe the holder's line
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                os.environ["TL_HEAVY_SLOT_HELD"] = "1"
-                return f
             except BlockingIOError:
                 f.close()
-        if not said:
-            print(f"waiting for one of {n} heavy-run slots in {d}", file=sys.stderr, flush=True)
-            said = True
+                continue
+            f.truncate(0)
+            f.write(f"pid {os.getpid()}, root {root}, since {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.flush()
+            os.environ["TL_HEAVY_SLOT_HELD"] = "1"
+            return f
+        held = "; ".join(f"slot{i}: {(Path(d) / f'slot{i}').read_text().strip() or '?'}" for i in range(n))
+        if held != said:
+            print(f"waiting for one of {n} heavy-run slots in {d} ({held})", file=sys.stderr, flush=True)
+            said = held
         time.sleep(15)
 
 
@@ -664,7 +672,7 @@ def main() -> int:
     for n in names:
         key = {"lab-313": "py-313", "typing": "py-313", "lab-314t": "py-314t"}.get(n, n)
         groups.setdefault(key, []).append(n)
-    slot = heavy_slot() if a.tier != "quick" else None  # noqa: F841 (held until exit)
+    slot = heavy_slot(a.root) if a.tier != "quick" else None  # noqa: F841 (held until exit)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     with cf.ThreadPoolExecutor(a.parallel) as ex:
         futs = [ex.submit(lambda g: [run_leg(n, a) for n in g], g) for g in groups.values()]

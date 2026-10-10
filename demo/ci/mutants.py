@@ -2,6 +2,7 @@
 """Mutation ratchet: plant one known defect per row and check that the test suites kill it.
 
     python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--skip-unanchored] [--jobs N] [--repeat N]
+                               [--parallel N]
 
 Every row names a suite and an expectation: "killed", or "survives:F-xxx" for a survivor that the review ledger
 (findings.md) documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
@@ -518,7 +519,9 @@ def main() -> int:
     ap.add_argument("--only", default="", help="comma list of row names")
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
-    ap.add_argument("--jobs", default=JOBS)
+    ap.add_argument("--jobs", default=JOBS, help="build jobs per suite")
+    ap.add_argument("--parallel", type=int, default=min(4, max(1, len(os.sched_getaffinity(0)) // 4)),
+                    help="suites at once (default: a quarter of the CPUs, at most 4)")
     ap.add_argument("--repeat", type=int, default=1, help="run each row N times; KILLED only if every run kills it")
     a = ap.parse_args()
     kill_live_on_signals()  # a matrix timeout must reach the suites, each in a session of its own
@@ -539,13 +542,13 @@ def main() -> int:
     if bad and not a.skip_unanchored:
         print("anchors not found exactly once:\n  " + "\n  ".join(bad), file=sys.stderr)
         return 2
-    slot = heavy_slot()  # noqa: F841 (held until exit)
+    slot = heavy_slot(a.work)  # noqa: F841 (held until exit)
     t0 = time.monotonic()
     by_suite: dict[str, list[dict]] = {}
     for r in rows:
         if "result" not in r:
             by_suite.setdefault(r["suite"], []).append(r)
-    with cf.ThreadPoolExecutor(len(SUITES)) as ex:
+    with cf.ThreadPoolExecutor(a.parallel) as ex:
         for f in [ex.submit(Suite(s, a).run, rs, files) for s, rs in by_suite.items()]:
             f.result()
     for r in rows:

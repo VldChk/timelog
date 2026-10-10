@@ -205,6 +205,29 @@ class MatrixMachineryTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(_alive(pid), "the inner suite's process outlived the outer timeout")
 
+    def test_f193_a_heavy_slot_names_its_holder_to_a_waiting_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.dict(os.environ, {"TL_HEAVY_LOCK_DIR": td, "TL_HEAVY_SLOTS": "1"}):
+            os.environ.pop("TL_HEAVY_SLOT_HELD", None)
+            slot = vm.heavy_slot(Path("/runs/A"))
+            holder = f"pid {os.getpid()}, root /runs/A, since "
+            try:
+                self.assertIn(holder, (Path(td) / "slot0").read_text())
+                env = {k: v for k, v in os.environ.items() if k != "TL_HEAVY_SLOT_HELD"}
+                code = (f"import sys, pathlib; sys.path.insert(0, {str(CI)!r}); import validate_matrix as vm; "
+                        "vm.heavy_slot(pathlib.Path('/runs/B'))")
+                waiter = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE, text=True, env=env)
+                try:
+                    line = waiter.stderr.readline()  # printed before its first 15 s sleep
+                finally:
+                    waiter.kill()
+                    waiter.wait()
+                    waiter.stderr.close()
+                self.assertIn("waiting for one of 1 heavy-run slots", line)
+                self.assertIn(holder, line)
+            finally:
+                slot.close()
+
 
 if __name__ == "__main__":
     unittest.main()
