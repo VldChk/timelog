@@ -34,6 +34,21 @@ Sources of truth:
 - `compaction={target_bytes,max_inputs,max_windows}`
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
 
+Valid values, checked when the log opens (anything else raises `ValueError`;
+C: `tl_open()` returns `TL_EINVAL`):
+
+| Parameter | Valid values |
+|---|---|
+| `target_page_bytes`, `memtable_max_bytes`, `ooo_budget_bytes` | 0 (the default) or at least 256 bytes |
+| `sealed_max_runs` | 0 (default 4) or 1 to 65,536 |
+| `sealed_wait_ms`, `maintenance_wakeup_ms` | 0 to 4,294,967,295 ms, default 100; `maintenance_wakeup_ms=0` means the default, `sealed_wait_ms=0` busy at once |
+| `max_delta_segments` | 0 (default 8) or any count |
+| `window_size` | 0 (one hour in `time_unit`) or positive |
+| `window_origin` | any timestamp (default 0) |
+| `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
+| `compaction` caps | 0 (unlimited, the default) or any count |
+| `adaptive` | `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100, no negative window, `min_window` at most `max_window` |
+
 ## Backpressure: `busy_policy`
 
 How write-path backpressure (engine `TL_EBUSY`) is surfaced. In every case

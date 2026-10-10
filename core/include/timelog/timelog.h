@@ -263,11 +263,11 @@ typedef struct tl_adaptive_config {
 typedef struct tl_config {
     tl_time_unit_t  time_unit;
 
-    size_t          target_page_bytes;      /* 0 => default (64 KiB) */
-    size_t          memtable_max_bytes;     /* 0 => default (1 MiB) */
-    size_t          ooo_budget_bytes;       /* 0 => memtable_max_bytes / 10 */
+    size_t          target_page_bytes;      /* 0 => default (64 KiB); else >= 256 */
+    size_t          memtable_max_bytes;     /* 0 => default (1 MiB); else >= 256 */
+    size_t          ooo_budget_bytes;       /* 0 => memtable_max_bytes / 10; else >= 256 */
 
-    size_t          sealed_max_runs;        /* 0 => default (4) */
+    size_t          sealed_max_runs;        /* 0 => default (4); at most 65536 */
     uint32_t        sealed_wait_ms;         /* default: 100ms. Backpressure wait timeout.
                                              * NOTE: 0 = no waiting (immediate TL_EBUSY).
                                              * Unlike other fields, 0 is NOT "use default".

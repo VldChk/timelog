@@ -2387,6 +2387,13 @@ TEST_DECLARE(f023_compact_nonzero_origin_at_domain_edges) {
     compact_window_rounds(0, -1000, 0, 0.0, 5, 5000, 2000000, TL_TS_MAX);
 }
 
+/* F-153: window_origin needs no bound: the origins at the ends of the int64
+ * range compact like any other (v1.4.0 never compacted them). */
+TEST_DECLARE(f153_compact_extreme_window_origin) {
+    compact_window_rounds(0, TL_TS_MAX, 0, 0.0, 5, TL_TS_MAX, TL_TS_MIN, 100);
+    compact_window_rounds(0, TL_TS_MIN, 0, 0.0, 5, TL_TS_MIN, 2000000, TL_TS_MAX);
+}
+
 /* F-027: a top window that starts exactly at TL_TS_MAX, compacted alone: its
  * L1 segment was not re-selected, and the next compaction failed (TL_EINVAL).
  * An input with a lower timestamp hides it, so no ordinary records here. */
@@ -3491,6 +3498,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
     RUN_TEST(f024_compact_record_in_lowest_window);
     RUN_TEST(f023_compact_nonzero_origin_at_domain_edges);
+    RUN_TEST(f153_compact_extreme_window_origin);
     RUN_TEST(f027_compact_top_window_at_ts_max);
     RUN_TEST(f110_compact_window1_capped_open_delete);
     RUN_TEST(f025_delete_debt_scan_at_top_window_id);

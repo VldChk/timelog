@@ -280,11 +280,12 @@ mut("F-031", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->mai
 mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
-                    ("kw-ooo-budget", "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
                     ("kw-window-origin", "        cfg.window_origin = (tl_ts_t)window_origin;", "        (void)window_origin;"),
                     ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
     mut(n, "py", "survives:F-137", (PYT, old, new), why="kwarg not applied (verify-drift)")
+mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
+    why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")
 mut("decref-under-lock", "py", "survives:F-143", _DECREF, why="payload released under pin_lock")
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")

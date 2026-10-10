@@ -579,7 +579,7 @@ TEST(ebusy_raise_triggers_exception)
      * Trigger a real TL_EBUSY by forcing frequent seals in manual mode.
      * With busy_policy="raise", append must raise TimelogBusyError.
      */
-    PyTimelog* tl = create_timelog_custom_with_memtable("disabled", "raise", 64);
+    PyTimelog* tl = create_timelog_custom_with_memtable("disabled", "raise", 256);  /* the floor (F-153) */
     ASSERT_NOT_NULL(tl);
 
     PyObject* append_method = PyObject_GetAttrString((PyObject*)tl, "append");

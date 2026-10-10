@@ -27,6 +27,7 @@ typedef uint64_t tl_seq_t;
 #define TL_DEFAULT_TARGET_PAGE_BYTES      ((size_t)64 * 1024)   /* 64 KiB */
 #define TL_DEFAULT_MEMTABLE_MAX_BYTES     ((size_t)1024 * 1024) /* 1 MiB */
 #define TL_DEFAULT_SEALED_MAX_RUNS        4
+#define TL_MAX_SEALED_RUNS                ((size_t)65536) /* queue array is allocated at open */
 #define TL_DEFAULT_SEALED_WAIT_MS         100
 #define TL_DEFAULT_MAINTENANCE_WAKEUP_MS  100   /* Periodic wake interval */
 #define TL_DEFAULT_MAX_DELTA_SEGMENTS     8

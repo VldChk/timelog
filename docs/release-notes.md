@@ -46,6 +46,11 @@ Focus: correctness fixes from the October 2026 review.
   `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
+  `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
+  256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller
+  sizes, which sealed and flushed on almost every append, and any run count
+  (`sealed_max_runs=2**33` reserved 64 GiB at open).
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises

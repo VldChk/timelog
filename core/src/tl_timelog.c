@@ -125,8 +125,14 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return TL_EINVAL;
     }
 
-    if (cfg->target_page_bytes > 0 &&
-        cfg->target_page_bytes < TL_RECORD_SIZE * TL_MIN_PAGE_ROWS) {
+    /* Byte sizes are 0 (the default) or at least 256: below that a page
+     * degenerates and a memtable or OOO budget seals on (almost) every
+     * append. The sealed queue is allocated at open, hence its cap (F-153). */
+    const size_t min_bytes = TL_RECORD_SIZE * TL_MIN_PAGE_ROWS;
+    if ((cfg->target_page_bytes > 0 && cfg->target_page_bytes < min_bytes) ||
+        (cfg->memtable_max_bytes > 0 && cfg->memtable_max_bytes < min_bytes) ||
+        (cfg->ooo_budget_bytes > 0 && cfg->ooo_budget_bytes < min_bytes) ||
+        cfg->sealed_max_runs > TL_MAX_SEALED_RUNS) {
         return TL_EINVAL;
     }
 

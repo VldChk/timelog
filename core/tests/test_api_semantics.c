@@ -128,6 +128,37 @@ TEST_DECLARE(f114_config_rejects_nan_threshold) {
     TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
 }
 
+/* F-153: sizes v1.4.0 accepted although they wreck the engine: a memtable or
+ * OOO budget under 256 bytes seals on (almost) every append, and the sealed
+ * queue is allocated at open (2^33 runs reserved 64 GiB). 0 = the default. */
+TEST_DECLARE(f153_config_rejects_degenerate_sizes) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 1;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.memtable_max_bytes = 255;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.memtable_max_bytes = 256;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.ooo_budget_bytes = 1;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.ooo_budget_bytes = 255;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.ooo_budget_bytes = 256;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.sealed_max_runs = 65537;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.sealed_max_runs = 65536;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+}
+
 /*===========================================================================
  * Lifecycle Tests
  *===========================================================================*/
@@ -856,10 +887,11 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_strerror_returns_non_null);
     RUN_TEST(api_strerror_unknown_code);
 
-    /* Configuration (3 tests) */
+    /* Configuration (4 tests) */
     RUN_TEST(api_config_defaults);
     RUN_TEST(api_config_null_returns_einval);
     RUN_TEST(f114_config_rejects_nan_threshold);
+    RUN_TEST(f153_config_rejects_degenerate_sizes);
 
     /* Lifecycle (7 tests) */
     RUN_TEST(api_open_null_out_returns_einval);
