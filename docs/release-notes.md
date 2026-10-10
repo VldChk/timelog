@@ -63,6 +63,23 @@ Focus: correctness fixes from the October 2026 review.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected.
+- `maint_step()` raises when its flush fails (`TimelogBusyError` and
+  `MemoryError` are transient: call again); 1.4.0 returned `False` ("no work")
+  and left the data queued. A background worker whose flush or compaction
+  keeps failing now retries with backoff, at most about 10 attempts per second,
+  instead of spinning a core; it logs one `TL_LOG_WARN` per failure streak
+  (1.4.0: nothing, or a line per attempt) and counts the failures in
+  `stats()["operational"]["maintenance_failures"]`.
+- C API: `tl_stats_t` gains `maint_failures` at the end. C code that uses
+  `tl_stats_t` must be rebuilt against the new header; wheels are unaffected.
+- With compaction caps (`compaction={...}`), one `compact()` now compacts all
+  L0 work over several steps: `maint_step()` keeps returning `True` until it is
+  done, and the background worker keeps going. 1.4.0 did one capped step and
+  left the rest.
+- `close()` and `stop_maintenance()` return after the maintenance step in
+  flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
+  Runs left behind stay readable, and `flush()` or the next
+  `start_maintenance()` flushes them.
 
 ## 1.4.0
 

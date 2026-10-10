@@ -212,6 +212,7 @@ struct tl_timelog {
     tl_atomic_u64   compaction_select_l0_inputs;
     tl_atomic_u64   compaction_select_l1_inputs;
     tl_atomic_u64   compaction_select_no_work;
+    tl_atomic_u64   maint_failures;             /* Failed worker flush/compaction attempts. */
 
 #ifdef TL_DEBUG
     /*-----------------------------------------------------------------------

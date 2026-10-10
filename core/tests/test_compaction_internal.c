@@ -955,7 +955,7 @@ TEST_DECLARE(cint_one_exhausts_retries) {
         tl_atomic_load_relaxed_u64(&tl->compaction_retries);
 
     /* Should exhaust retries and return EBUSY */
-    tl_status_t st = tl_compact_one(tl, 3);
+    tl_status_t st = tl_compact_one(tl, 3, NULL);
     TEST_ASSERT_STATUS(TL_EBUSY, st);
 
     TEST_ASSERT_EQ_U64(ebusy_before + 3,
@@ -976,7 +976,7 @@ TEST_DECLARE(cint_one_exhausts_retries) {
 
     /* Reset hook and verify compaction now succeeds */
     tl_test_force_ebusy_count = 0;
-    st = tl_compact_one(tl, 3);
+    st = tl_compact_one(tl, 3, NULL);
     TEST_ASSERT_STATUS(TL_OK, st);
 
     /* Verify compaction actually happened (L1 created) */
@@ -1045,6 +1045,52 @@ TEST_DECLARE(cint_maint_step_keeps_pending_on_exhaustion) {
 
     tl_close(tl);
 }
+
+static size_t g_f118_drops = 0;
+
+static void f118_count_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
+    (void)ctx;
+    (void)ts;
+    (void)h;
+    g_f118_drops++;
+}
+
+/* F-118 (ratchet row M10d): on_drop_handle fires only after a successful
+ * compaction publish. A compaction whose every publish attempt fails reports
+ * no drop; the one that publishes reports each dropped record exactly once. */
+TEST_DECLARE(f118_compaction_drops_only_after_publish) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.max_delta_segments = 100;  /* only the explicit request compacts */
+    cfg.on_drop_handle = f118_count_drop;
+    g_f118_drops = 0;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 0, 40));  /* drops 40 at compaction */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    size_t drops_before = g_f118_drops;
+
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_test_force_ebusy_count = 3;  /* every publish attempt of one step fails */
+    tl_status_t st_failed = tl_maint_step(tl);
+    size_t drops_failed = g_f118_drops;
+    tl_test_force_ebusy_count = 0;
+    tl_status_t st_ok = tl_maint_step(tl);
+    size_t drops_total = g_f118_drops;
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(drops_before == 0, "trigger not reached: records dropped before compaction");
+    TEST_ASSERT_STATUS(TL_EBUSY, st_failed);
+    TEST_ASSERT_EQ(0, (long long)drops_failed);  /* nothing was published */
+    TEST_ASSERT_STATUS(TL_OK, st_ok);
+    TEST_ASSERT_EQ(40, (long long)drops_total);  /* each drop exactly once */
+}
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
@@ -1086,5 +1132,6 @@ void run_compaction_internal_tests(void) {
     /* Retry limit tests */
     RUN_TEST(cint_one_exhausts_retries);
     RUN_TEST(cint_maint_step_keeps_pending_on_exhaustion);
+    RUN_TEST(f118_compaction_drops_only_after_publish);
 #endif
 }

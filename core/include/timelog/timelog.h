@@ -209,7 +209,11 @@ typedef struct tl_allocator {
     void  (*free_fn)(void* ctx, void* ptr);
 } tl_allocator_t;
 
-/** Log callback */
+/**
+ * Log callback. Called from API callers' threads and from the maintenance
+ * worker (its failures log one TL_LOG_WARN per failure streak), so it must be
+ * thread-safe.
+ */
 typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
 
 /**
@@ -290,7 +294,10 @@ typedef struct tl_config {
     tl_ts_t         window_size;            /* 0 => default window (1 hour) */
     tl_ts_t         window_origin;          /* default: 0 */
 
-    double          delete_debt_threshold;  /* 0.0 => disabled */
+    double          delete_debt_threshold;  /* 0.0 => disabled. Counts only
+                                             * tombstones flushed to L0 segments:
+                                             * on an idle instance call tl_flush()
+                                             * after large deletes. */
     size_t          compaction_target_bytes;/* optional cap */
     uint32_t        max_compaction_inputs;  /* optional cap */
     uint32_t        max_compaction_windows; /* default: 0 (unlimited) */
@@ -469,7 +476,11 @@ TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
  */
 TL_API tl_status_t tl_flush(tl_timelog_t* tl);
 
-/** Request compaction. Sets compact_pending flag; actual merge runs in maintenance. */
+/**
+ * Request compaction. Sets compact_pending flag; actual merge runs in
+ * maintenance (the worker, or tl_maint_step in manual mode). The request
+ * covers all L0 work: with compaction caps it takes several steps.
+ */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
 /*===========================================================================
@@ -674,7 +685,10 @@ TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
 /**
  * Stop the background maintenance worker thread.
  *
- * Signals the worker to exit and blocks until it terminates.
+ * Signals the worker to exit and blocks until it terminates. The worker
+ * finishes the flush or compaction step in flight and starts no other: sealed
+ * memruns it did not flush stay queued and readable, and tl_flush() or a
+ * restarted worker flushes them.
  * Safe to call regardless of mode (allows cleanup in tl_close).
  *
  * @param tl Timelog instance
@@ -696,7 +710,10 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
 /**
  * Perform one unit of maintenance work (manual mode only).
  *
- * Priority: flush one sealed memrun, else compact one step.
+ * Priority: flush one sealed memrun, else compact one step. Call it until it
+ * returns TL_EOF: an explicit tl_compact() request stays pending while
+ * compaction caps leave L0 work (one capped step per call) and after
+ * TL_ENOMEM or TL_EBUSY; any other failure consumes it.
  *
  * @param tl Timelog instance
  * @return TL_OK       Work was performed
@@ -705,6 +722,8 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *         TL_ESTATE   Mode is not TL_MAINT_DISABLED
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Publish retries exhausted (retry later)
+ *         Any other status: the flush or compaction step failed; its inputs
+ *         (the sealed memrun, the L0 segments) stay in place.
  *
  * Thread Safety: NOT thread-safe. Caller must ensure single-threaded access.
  */
@@ -751,6 +770,11 @@ typedef struct tl_stats {
     double   adaptive_ewma_density;    /* EWMA density (records per time unit) */
     uint64_t adaptive_flush_count;     /* Flush count for density tracking */
     uint32_t adaptive_failures;        /* Consecutive compaction failures */
+
+    /* Added in 1.5.0 at the end, so older fields keep their offsets; code
+     * built against an older header must be rebuilt (the struct grew). */
+    uint64_t maint_failures;           /* Failed background flush/compaction
+                                        * attempts; each one backed off */
 } tl_stats_t;
 
 /** Gather aggregate statistics from a snapshot into out. */

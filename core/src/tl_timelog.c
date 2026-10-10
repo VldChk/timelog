@@ -320,6 +320,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u64(&tl->compaction_select_l0_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_l1_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_no_work, 0);
+    tl_atomic_init_u64(&tl->maint_failures, 0);
 
     tl->maint_state = TL_WORKER_STOPPED;
     tl->maint_shutdown = false;
@@ -891,6 +892,12 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     tl_atomic_inc_u64(&tl->flushes_total);
 }
 
+#ifdef TL_TEST_HOOKS
+/* Test-only failpoint: when non-zero, every flush fails with this status
+ * before it does any work. Atomic: the worker reads it while a test writes it. */
+tl_atomic_u32 tl_test_flush_fail_status = 0;
+#endif
+
 /**
  * Build an L0 segment from a single memrun and publish it.
  *
@@ -902,6 +909,13 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     TL_ASSERT(mr != NULL);
 
     tl_status_t st;
+
+#ifdef TL_TEST_HOOKS
+    st = (tl_status_t)tl_atomic_load_relaxed_u32(&tl_test_flush_fail_status);
+    if (st != TL_OK) {
+        return st;
+    }
+#endif
 
     /* Generation numbers must be globally unique and monotonically increasing
      * to give the merge iterator a deterministic tie-break. Allocate under
@@ -1638,8 +1652,8 @@ tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
  * eliminating the classic lost-wakeup race between set-flag and signal.
  *===========================================================================*/
 
-/* Exponential backoff bounds for transient maintenance failures. Keeps the
- * worker from busy-spinning on persistent ENOMEM/EBUSY conditions. */
+/* Exponential backoff bounds for failed maintenance steps: a step that keeps
+ * failing runs at most about 10 times per second instead of spinning. */
 #define TL_MAINT_BACKOFF_INIT_MS   10
 #define TL_MAINT_BACKOFF_MAX_MS    100
 
@@ -1650,9 +1664,26 @@ typedef enum tl_work_t {
     TL_WORK_COMPACT_HEURISTIC  = 1u << 2
 } tl_work_t;
 
+/* The one error arm of the worker, for any failure of a flush or compaction
+ * step: count it, log the first failure of a streak, then sleep and double
+ * the backoff (capped). The caller resets *backoff_ms when a step succeeds. */
+static void tl__maint_backoff(tl_timelog_t* tl, const char* what,
+                              tl_status_t st, uint32_t* backoff_ms) {
+    tl_atomic_inc_u64(&tl->maint_failures);
+    if (*backoff_ms == TL_MAINT_BACKOFF_INIT_MS) {
+        tl_log_ctx_t* log = &tl->log;
+        TL_LOG_WARN("%s failed (%s); retrying with backoff", what, tl_strerror(st));
+    }
+    tl_sleep_ms(*backoff_ms);
+    *backoff_ms = TL_MIN(*backoff_ms * 2, TL_MAINT_BACKOFF_MAX_MS);
+}
+
 static void* tl__maint_worker_entry(void* arg) {
     tl_timelog_t* tl = (tl_timelog_t*)arg;
-    uint32_t backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
+    /* One streak per operation: a flush that succeeds must not restart the
+     * streak of a compaction that keeps failing (one WARN per streak). */
+    uint32_t flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
+    uint32_t compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
 
     for (;;) {
         tl_work_t work = TL_WORK_NONE;
@@ -1703,8 +1734,10 @@ static void* tl__maint_worker_entry(void* arg) {
         /* Evaluate the compaction heuristic on EVERY wake-up, not only when
          * this worker is about to flush. Triggers can change without worker
          * flush activity: a user-called tl_flush() publishes L0 segments
-         * directly, and delete-debt grows from tombstone insertion alone
-         * (delete-heavy retention workloads with no new writes). The check
+         * directly, and its tombstones then add delete debt with no new
+         * writes. Delete debt counts only tombstones already in L0 segments:
+         * a delete that is never flushed adds none, so an idle instance
+         * reclaims nothing until tl_flush() (docs/operations.md). The check
          * is cheap (manifest counters + cursor sweep) and runs at most once
          * per maintenance_wakeup_ms when idle. Previously this was gated on
          * pending flush work, which let user-flushed L0 grow unboundedly and
@@ -1716,37 +1749,28 @@ static void* tl__maint_worker_entry(void* arg) {
             }
         }
 
-        /* Drain flushes but break out as soon as compaction becomes due.
-         * This keeps L0 from growing unboundedly when ingest is heavy: we
-         * interleave flush and compaction rather than starving compaction. */
+        /* Drain flushes, but stop as soon as compaction becomes due (so L0
+         * cannot grow unbounded under heavy ingest) or a stop is requested
+         * (so tl_maint_stop waits for one step at most; the sealed runs left
+         * stay readable, F-042). */
         if (work & TL_WORK_FLUSH) {
-            tl_status_t st;
-            while ((st = tl__flush_one(tl)) == TL_OK) {
+            tl_status_t st = TL_EOF;
+            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&
+                   (st = tl__flush_one(tl)) == TL_OK) {
                 if (tl_compact_needed(tl)) {
                     work |= TL_WORK_COMPACT_HEURISTIC;
                     break;
                 }
             }
 
-            /* Transient failure (allocator pressure, manifest contention):
-             * sleep with exponential backoff so we don't peg a CPU core. */
-            if (st == TL_ENOMEM || st == TL_EBUSY || st == TL_EINTERNAL) {
-                tl_sleep_ms(backoff_ms);
-                backoff_ms = (backoff_ms * 2 > TL_MAINT_BACKOFF_MAX_MS)
-                           ? TL_MAINT_BACKOFF_MAX_MS : backoff_ms * 2;
-
-                {
-                    tl_log_ctx_t* log = &tl->log;
-                    TL_LOG_WARN("Flush failed (%s), retrying after %u ms backoff",
-                                tl_strerror(st), backoff_ms);
-                    (void)log;
-                }
+            if (st == TL_OK || st == TL_EOF) {
+                flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
             } else {
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
+                tl__maint_backoff(tl, "Flush", st, &flush_backoff);
             }
 
             /* Anything other than TL_EOF means we stopped early (compaction
-             * cut-in, or transient error); ensure the worker will revisit
+             * cut-in, a stop, or a failure); ensure the worker will revisit
              * the flush queue on the next iteration. */
             if (st != TL_EOF) {
                 TL_LOCK_MEMTABLE(tl);
@@ -1760,33 +1784,24 @@ static void* tl__maint_worker_entry(void* arg) {
             }
         }
 
-        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {
-            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&
+            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {
+            bool capped = false;
+            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
 
-            if (st == TL_ENOMEM || st == TL_EBUSY || st == TL_EINTERNAL) {
-                tl_sleep_ms(backoff_ms);
-                backoff_ms = (backoff_ms * 2 > TL_MAINT_BACKOFF_MAX_MS)
-                           ? TL_MAINT_BACKOFF_MAX_MS : backoff_ms * 2;
+            if (st == TL_OK || st == TL_EOF) {
+                compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
+            } else {
+                tl__maint_backoff(tl, "Compaction", st, &compact_backoff);
+            }
 
-                {
-                    tl_log_ctx_t* log = &tl->log;
-                    TL_LOG_WARN("Compaction failed (%s), retrying after %u ms backoff",
-                                tl_strerror(st), backoff_ms);
-                    (void)log;
-                }
-
+            /* Retry transient failures; keep an explicit request armed while
+             * a cap left L0 work, so one tl_compact() runs to the end (F-155). */
+            if (st == TL_ENOMEM || st == TL_EBUSY ||
+                (st == TL_OK && capped && (work & TL_WORK_COMPACT_EXPLICIT))) {
                 TL_LOCK_MAINT(tl);
                 tl->compact_pending = true;
                 TL_UNLOCK_MAINT(tl);
-            } else if (st == TL_EOVERFLOW) {
-                /* Window span exceeds tl_ts_t range — not retryable.
-                 * Reset the backoff and let any pending request stay clear. */
-                tl_log_ctx_t* log = &tl->log;
-                TL_LOG_ERROR("Compaction failed: window span overflow (TL_EOVERFLOW)");
-                (void)log;
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
-            } else if (st == TL_OK) {
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
             }
         }
     }
@@ -1908,7 +1923,8 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
  *
  * Manual-mode entry point: perform exactly one unit of maintenance work
  * (flush a sealed memrun if any is pending, otherwise advance compaction
- * by one step). Returns TL_EOF when no work is currently due.
+ * by one step). Returns TL_EOF when no work is currently due, and the
+ * status of a failed step (its inputs stay in place for the next call).
  *===========================================================================*/
 
 tl_status_t tl_maint_step(tl_timelog_t* tl) {
@@ -1923,8 +1939,8 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
 
     if (has_sealed) {
         tl_status_t st = tl__flush_one(tl);
-        if (st == TL_OK || st == TL_ENOMEM) {
-            return st;
+        if (st != TL_EOF) {
+            return st;  /* TL_OK, or the failure: the memrun stays queued */
         }
     }
 
@@ -1940,21 +1956,16 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     bool do_compact = was_explicit || tl_compact_needed(tl);
 
     if (do_compact) {
-        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+        bool capped = false;
+        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
 
-        /* For explicit requests, consume the flag on success, on no-work, or
-         * on non-retryable failure. On transient errors we leave it armed so
-         * the next tl_maint_step() will pick the request up again. */
-        if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) {
+        /* An explicit request stays armed while a cap left L0 work (F-155)
+         * and after a transient failure; anything else consumes it. */
+        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;
+        if (was_explicit && !keep) {
             TL_LOCK_MAINT(tl);
             tl->compact_pending = false;
             TL_UNLOCK_MAINT(tl);
-        }
-
-        if (st == TL_EOVERFLOW) {
-            tl_log_ctx_t* log = &tl->log;
-            TL_LOG_ERROR("Compaction failed: window span overflow (TL_EOVERFLOW)");
-            (void)log;
         }
 
         return st;
@@ -2057,6 +2068,7 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->compaction_select_l0_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l0_inputs);
         out->compaction_select_l1_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l1_inputs);
         out->compaction_select_no_work = tl_atomic_load_relaxed_u64(&tl->compaction_select_no_work);
+        out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
         /* Adaptive metrics live behind maint_mu; when adaptive sizing is
          * disabled the fields are left at zero. */

@@ -21,7 +21,17 @@
   larger `maintenance_wakeup_ms`. When the OS refuses the thread (a process or
   container thread limit), opening a background log or `start_maintenance()`
   fails; C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR` line on `log_fn`.
-- Disabled mode: use `flush()` and `maint_step()` manually.
+- Disabled mode: use `flush()` and `maint_step()` manually. `maint_step()`
+  raises when its step fails (the data stays in place); `TimelogBusyError` and
+  `MemoryError` are transient, so call it again.
+- A worker whose flush or compaction keeps failing retries with backoff (at
+  most about 10 attempts per second), logs one `TL_LOG_WARN` per failure streak
+  on `log_fn` (C) and counts the failures in
+  `stats()["operational"]["maintenance_failures"]`. Alert on that counter
+  growing; meanwhile the sealed queue fills and writes report busy.
+- `stop_maintenance()` and `close()` wait only for the maintenance step in
+  flight. Sealed data the worker did not flush stays readable; `flush()` or the
+  next `start_maintenance()` flushes it.
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
@@ -48,7 +58,8 @@
   no flush and no further writes, on an idle instance) stays
   memtable-resident and reclaims nothing — call `flush()` after large
   deletes. In `maintenance="disabled"` mode run `flush()`, `compact()`,
-  then `maint_step()` yourself.
+  then `maint_step()` until it returns `False`; with `compaction` caps one
+  `compact()` takes several steps.
 - Released objects are freed via a deferred queue drained on engine
   entrypoints; `log.retired_queue_len` exposes the pending count. Monitor
   reclaim with `stats()["storage"]` (`tombstone_count`, `records_estimate`
@@ -86,6 +97,15 @@
   thread's locks stay held in the child (CPython already warns about `fork()` in a
   multi-threaded process). With `multiprocessing`, prefer the `spawn` or
   `forkserver` start method.
+
+## Known Limits
+
+- Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
+  selections. Only the order of records with equal timestamps (never
+  promised) and Debug-build validators can notice.
+- On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
+  clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
+  the worker's `maintenance_wakeup_ms`); signals still wake it.
 
 ## Common Failure Patterns
 

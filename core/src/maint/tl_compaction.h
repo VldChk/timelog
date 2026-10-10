@@ -47,8 +47,9 @@
  * The worker evaluates tl_compact_needed() on every wake-up (periodic or
  * signalled). Trigger state can change without worker-driven flushes: a
  * user-called tl_flush() publishes L0 segments directly (and nudges the
- * worker via tl__maint_request_compact), and delete-debt grows from
- * tombstone insertion alone on otherwise-idle instances. The check is
+ * worker via tl__maint_request_compact). Delete debt counts only tombstones
+ * already in L0 segments, so a delete that is never flushed adds no debt:
+ * an idle instance reclaims nothing until tl_flush(). The check is
  * cheap (manifest counters + capped O(T+W) cursor sweep) and runs at
  * most once per maintenance_wakeup_ms when idle.
  *
@@ -85,6 +86,7 @@ typedef struct tl_compact_ctx {
     size_t              input_l0_len;
     tl_segment_t**      input_l1;        /* Selected L1 segments */
     size_t              input_l1_len;
+    bool                capped;          /* A cap left L0 segments unselected */
 
     /* Manifest snapshot at selection time */
     tl_manifest_t*      base_manifest;   /* Pinned base manifest */
@@ -250,13 +252,16 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx);
  *
  * @param tl          Timelog instance
  * @param max_retries Max publish retries (>= 1)
+ * @param capped      Optional (NULL allowed): set to true on TL_OK when a cap
+ *                    left L0 segments for a later step, false otherwise.
+ *                    Each TL_OK step consumes at least one L0 segment.
  * @return TL_OK on success
  *         TL_EOF if no work needed
  *         TL_EBUSY if all retries exhausted
  *         TL_ENOMEM on allocation failure
  *         TL_EOVERFLOW if window span too large
  */
-tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries);
+tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped);
 
 #ifdef TL_TEST_HOOKS
 /**

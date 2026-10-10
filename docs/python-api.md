@@ -134,10 +134,17 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 ## Maintenance API
 
 - `flush()` — synchronously seal + materialize all pending writes into segments.
-- `compact()` — request compaction (background worker performs it; in
-  `maintenance="disabled"` follow with `maint_step()`).
-- `maint_step()` — perform one unit of maintenance manually (disabled mode).
+- `compact()` — request compaction of all L0 work (background worker performs
+  it; in `maintenance="disabled"` follow with `maint_step()`). With
+  `compaction` caps it takes several steps.
+- `maint_step()` — perform one unit of maintenance manually (disabled mode):
+  returns `True` when it did work, `False` when none is due, and raises when
+  the step failed; its inputs stay in place. `TimelogBusyError` and
+  `MemoryError` are transient: call again. Loop `while log.maint_step(): pass`.
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
+  `stop_maintenance()` (and `close()`) waits for the step in flight only;
+  pending sealed data stays readable and is flushed by `flush()` or the next
+  `start_maintenance()`.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.
 
 ## Introspection
@@ -148,6 +155,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   EVERY `busy_policy` (including `"silent"`); `config` echoes the effective
   instance configuration (`time_unit`, `maintenance`, `busy_policy`,
   `min_ts`, `mostly_ordered_default`) for dashboards.
+  `operational.maintenance_failures` counts failed background flush and
+  compaction attempts: the worker retries with backoff (at most about 10
+  attempts per second), so a growing value means maintenance is stuck.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records dropped by `extend(insert_on_error=True)` skips. The

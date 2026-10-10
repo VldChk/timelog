@@ -611,6 +611,9 @@ static tl_status_t tl__compact_select_greedy(tl_compact_ctx_t* ctx,
         return TL_EOF;
     }
 
+    /* A cap stopped selection with L0 segments left over (F-155). */
+    ctx->capped = (ctx->input_l0_len < (size_t)n_l0);
+
     ctx->output_min_ts = min_ts;
     ctx->output_max_ts = max_ts;
 
@@ -1304,9 +1307,12 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
  * Main Entry Point
  *===========================================================================*/
 
-tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries) {
+tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
     TL_ASSERT(tl != NULL);
     TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */
+    if (capped != NULL) {
+        *capped = false;
+    }
 
     /* Compute the adaptive candidate window under maint_mu, but do NOT
      * commit it yet. Committing before publish would change the live
@@ -1365,6 +1371,9 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries) {
                 }
 
                 tl_atomic_inc_u64(&tl->compactions_total);
+                if (capped != NULL) {
+                    *capped = ctx.capped;
+                }
 
                 /* Grid freeze and adaptive commit happen under a single
                  * maint_mu acquisition. */
