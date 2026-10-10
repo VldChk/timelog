@@ -431,10 +431,9 @@ TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate memtable invariants.
  * @return true if valid, false if invariants violated
@@ -447,6 +446,5 @@ TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
  * - sealed_len <= sealed_max_runs
  */
 bool tl_memtable_validate(const tl_memtable_t* mt);
-#endif
 
 #endif /* TL_MEMTABLE_H */

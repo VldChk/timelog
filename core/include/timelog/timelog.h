@@ -756,7 +756,8 @@ typedef struct tl_stats {
 /** Gather aggregate statistics from a snapshot into out. */
 TL_API tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out);
 
-/** Validate snapshot invariants. Debug builds run full checks; release returns TL_OK. */
+/** Validate snapshot invariants. Walks every component of the snapshot (O(N))
+ *  in every build; returns TL_EINTERNAL on an invariant violation. */
 TL_API tl_status_t tl_validate(const tl_snapshot_t* snap);
 
 #ifdef __cplusplus

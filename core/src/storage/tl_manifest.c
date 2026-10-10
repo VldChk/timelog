@@ -582,10 +582,8 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_manifest_validate(const tl_manifest_t* m) {
     if (m == NULL) {
@@ -666,5 +664,3 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

@@ -141,10 +141,8 @@ void tl_memrun_release(tl_memrun_t* mr) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 static bool is_records_sorted_ts(const tl_record_t* arr, size_t len) {
     if (len <= 1) {
@@ -302,5 +300,3 @@ bool tl_memrun_validate(const tl_memrun_t* mr) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

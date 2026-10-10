@@ -268,8 +268,15 @@ mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule
 # Not written yet: memview-skips-sealed (lands with F-163's check).
 mut("flush-seal-uncounted", "core", "killed", (TL, "                tl_atomic_inc_u64(&tl->seals_total);\n", ""),
     why="F-050 item 7: tl_flush does not count the seal it does itself")
-mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
-    why="tl_validate is a no-op")
+_VALIDATE = "    /* Validate from the leaves up, in every build: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */"
+mut("validate-noop", "core", "killed", (TL, _VALIDATE, "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
+    why="tl_validate is a no-op (re-anchored after F-135); killed by f135_/f163_ tests in test_invariants.c")
+# F-135: the Release no-op and the SystemError, killed in a Release build by test_py_timelog.c's f135 test.
+mut("F-135", "py", "killed", (TL, _VALIDATE, "#ifndef TL_DEBUG\n    return TL_OK;   /* MUTANT: v1.4.0's release no-op */\n#endif"),
+    why="tl_validate returns TL_OK outside Debug builds")
+mut("F-135-error-type", "py", "killed",
+    (PYT, "    if (st == TL_EINTERNAL) {\n        /* TimelogError, as documented;", "    if (0 && st == TL_EINTERNAL) {   /* MUTANT */\n        /* TimelogError, as documented;"),
+    why="validate() raises SystemError, not TimelogError, on an invariant violation")
 mut("bp-wait-skipped", "core", "survives:F-136", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
     why="background backpressure never waits for the worker (re-anchored after F-031 and F-003)")
 mut("bp-wait-keeps-writer_mu", "core", "survives:F-136",

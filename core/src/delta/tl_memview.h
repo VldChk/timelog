@@ -278,10 +278,9 @@ TL_INLINE size_t tl_memview_tomb_len(const tl_memview_t* mv) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate memview invariants.
  *
@@ -298,6 +297,5 @@ TL_INLINE size_t tl_memview_tomb_len(const tl_memview_t* mv) {
  * @return true if valid, false if any invariant violated
  */
 bool tl_memview_validate(const tl_memview_t* mv);
-#endif
 
 #endif /* TL_MEMVIEW_H */

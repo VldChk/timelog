@@ -63,6 +63,11 @@ Focus: correctness fixes from the October 2026 review.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected.
+- `validate()` now checks the log in the wheels: it walks every component of
+  a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
+  invariant violation. 1.4.0 wheels returned `None` without checking, and
+  Debug builds raised `SystemError`. C API: `tl_validate()` runs the same
+  full check in Release builds instead of returning `TL_OK`.
 
 ## 1.4.0
 

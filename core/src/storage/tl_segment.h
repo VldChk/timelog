@@ -316,10 +316,9 @@ TL_INLINE tl_intervals_imm_t tl_segment_tombstones_imm(const tl_segment_t* seg) 
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate segment invariants.
  * @return true if valid, false if invariants violated
@@ -332,6 +331,5 @@ TL_INLINE tl_intervals_imm_t tl_segment_tombstones_imm(const tl_segment_t* seg) 
  * - min_ts/max_ts correct
  */
 bool tl_segment_validate(const tl_segment_t* seg);
-#endif
 
 #endif /* TL_SEGMENT_H */

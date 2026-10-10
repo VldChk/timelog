@@ -746,9 +746,7 @@ TEST_DECLARE(delta_memtable_insert_batch_slow_path) {
     size_t total = tl_memtable_run_len(&mt) + tl_memtable_ooo_total_len(&mt);
     TEST_ASSERT_EQ(3, total);  /* All records accounted for */
     TEST_ASSERT(tl_memtable_epoch(&mt) > 0);  /* At least one epoch tick */
-#ifdef TL_DEBUG
     TEST_ASSERT(tl_memtable_validate(&mt));  /* Sortedness invariants hold */
-#endif
 
     tl_memtable_destroy(&mt);
     tl__alloc_destroy(&alloc);
@@ -811,9 +809,7 @@ TEST_DECLARE(delta_memtable_insert_batch_full_sort_check) {
     size_t total = tl_memtable_run_len(&mt) + tl_memtable_ooo_total_len(&mt);
     TEST_ASSERT_EQ(5, total);  /* All records accounted for */
     TEST_ASSERT(tl_memtable_ooo_total_len(&mt) > 0);  /* OOO used because unsorted */
-#ifdef TL_DEBUG
     TEST_ASSERT(tl_memtable_validate(&mt));  /* Sortedness invariants hold */
-#endif
 
     tl_memtable_destroy(&mt);
     tl__alloc_destroy(&alloc);
@@ -2769,13 +2765,10 @@ TEST_DECLARE(delta_flush_tombstone_half_open_boundary) {
 }
 
 /*===========================================================================
- * Debug Validation Tests (Internal API)
+ * Validation Tests (Internal API)
  *
- * These validation functions are only available in debug builds.
  * They test internal invariants that may change with implementation.
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 TEST_DECLARE(delta_memrun_validate_correct) {
     tl_alloc_ctx_t alloc;
@@ -2841,8 +2834,6 @@ TEST_DECLARE(delta_memview_validate_bounds) {
     tl_mutex_destroy(&mu);
     tl__alloc_destroy(&alloc);
 }
-
-#endif /* TL_DEBUG */
 
 /*===========================================================================
  * Coverage:
@@ -3356,12 +3347,10 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_flush_unbounded_tombstone);
     RUN_TEST(delta_flush_tombstone_half_open_boundary);
 
-#ifdef TL_DEBUG
-    /* Debug validation tests (3 tests) */
+    /* Validation tests (3 tests) */
     RUN_TEST(delta_memrun_validate_correct);
     RUN_TEST(delta_memtable_validate_correct);
     RUN_TEST(delta_memview_validate_bounds);
-#endif
 
     /* Deferred OOO sort tests (2 tests) */
     RUN_TEST(delta_memtable_c14_ooo_unsorted_during_append);

@@ -8,6 +8,7 @@
  * - Validation after flush (single and multiple)
  * - TL_TS_MAX edge cases (no sentinel assumption)
  * - NULL pointer handling
+ * - Corruption of a segment page is reported (every build)
  *
  * NOTE: Other invariants are verified in:
  * - test_storage_internal.c: Page sortedness, segment bounds, L1 non-overlap
@@ -296,6 +297,48 @@ TEST_DECLARE(inv_l0_generation_ordering_after_flush) {
 }
 
 /*===========================================================================
+ * Corruption Detection (F-135)
+ *
+ * Each test corrupts a published structure in place through its snapshot,
+ * checks that tl_validate() reports it, and restores it before asserting.
+ * Manual maintenance, one thread: nothing else reads it meanwhile.
+ *===========================================================================*/
+
+/* F-135: outside Debug builds tl_validate() was `return TL_OK`, so this failed
+ * in Release (the c-rel leg and every Windows leg). */
+TEST_DECLARE(f135_validate_detects_unsorted_segment_page) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 100; ts < 110; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    TEST_ASSERT_MSG(tl_manifest_l0_count(m) == 1 &&
+                    tl_manifest_l0_get(m, 0)->catalog.n_pages == 1,
+                    "trigger not reached: one L0 segment with one page");
+    tl_page_t* page = tl_manifest_l0_get(m, 0)->catalog.pages[0].page;
+    TEST_ASSERT_MSG(page->count == 10, "trigger not reached: page of 10 records");
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+
+    tl_ts_t first = page->ts[0];
+    page->ts[0] = page->ts[9];   /* page unsorted, its min_ts stale */
+    tl_status_t st = tl_validate(snap);
+    page->ts[0] = first;
+
+    TEST_ASSERT_STATUS(TL_EINTERNAL, st);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -317,5 +360,8 @@ void run_invariants_tests(void) {
     /* L0 generation ordering (1 test) */
     RUN_TEST(inv_l0_generation_ordering_after_flush);
 
-    /* Total: 11 tests */
+    /* Corruption detection, every build (1 test) */
+    RUN_TEST(f135_validate_detects_unsorted_segment_page);
+
+    /* Total: 12 tests */
 }

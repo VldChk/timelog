@@ -130,10 +130,8 @@ size_t tl_page_lower_bound(const tl_page_t* page, tl_ts_t target) {
 }
 
 /*===========================================================================
- * Page Validation (Debug Only)
+ * Page Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_page_validate(const tl_page_t* page) {
     if (page == NULL) {
@@ -159,8 +157,6 @@ bool tl_page_validate(const tl_page_t* page) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */
 
 /*===========================================================================
  * Page Catalog
@@ -299,10 +295,8 @@ size_t tl_page_catalog_find_start_ge(const tl_page_catalog_t* cat, tl_ts_t ts) {
 }
 
 /*===========================================================================
- * Catalog Validation (Debug Only)
+ * Catalog Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_page_catalog_validate(const tl_page_catalog_t* cat) {
     if (cat == NULL) {
@@ -352,5 +346,3 @@ bool tl_page_catalog_validate(const tl_page_catalog_t* cat) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

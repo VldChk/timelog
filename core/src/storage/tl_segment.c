@@ -409,10 +409,8 @@ void tl_segment_release(tl_segment_t* seg) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_segment_validate(const tl_segment_t* seg) {
     if (seg == NULL) {
@@ -583,5 +581,3 @@ bool tl_segment_validate(const tl_segment_t* seg) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

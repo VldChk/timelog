@@ -464,10 +464,8 @@ bool tl_memview_overlaps(const tl_memview_t* mv, tl_ts_t t1, tl_ts_t t2,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 #include "../internal/tl_intervals.h"
 #include "../internal/tl_recvec.h"
@@ -578,5 +576,3 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */
