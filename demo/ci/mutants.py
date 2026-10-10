@@ -489,6 +489,14 @@ mut("F-113-no-realloc", "core", "killed",
 mut("F-113-calloc-only", "core", "killed",
     (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||", "    if ((a->malloc_fn != NULL ||   /* MUTANT */"),
     why="cp2a-c-7: calloc_fn alone is accepted and libc serves every allocation (f113)")
+mut("F-028-py-counter", "py", "killed",
+    (PYT, "            \"maintenance_failures\", (unsigned long long)stats.maint_failures,",
+     "            \"maintenance_failures\", (unsigned long long)stats.compaction_publish_ebusy,   /* MUTANT */"),
+    why="cp2a-c-6: stats()['operational']['maintenance_failures'] reads another counter (f028_failing_flush_reaches_python)")
+mut("F-028-py-raise", "py", "killed",
+    (PYT, "    if (st == TL_EOF) {\n        Py_RETURN_FALSE;\n    }\n    return TL_PY_RAISE_STATUS(self, st);",
+     "    if (st != TL_OK) {   /* MUTANT: 1.4.0's False */\n        Py_RETURN_FALSE;\n    }\n    return TL_PY_RAISE_STATUS(self, st);"),
+    why="cp2a-c-6: maint_step() returns False for a failed step (f028_failing_flush_reaches_python)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
