@@ -23,8 +23,8 @@ ONE_ARG = ["point", "since", "until", "equal", "next_ts", "prev_ts", "delete_bef
 TWO_ARG = ["range", "delete_range"]
 ITER_METHODS = ["point", "equal", "range", "since", "until"]      # parse-first (arg error wins when closed)
 CLOSED_FIRST = ["next_ts", "prev_ts", "delete_before", "delete_range"]  # closed error wins
-# F-015: True or False in every timestamp position of every C method. A deque is neither a list nor a tuple, so
-# raw extend takes its streaming path.
+# F-015: True or False in every timestamp position of the methods above, page_spans and raw extend (append's bool
+# tests are in test_append_contract.py). A deque is neither a list nor a tuple, so raw extend takes its streaming path.
 BOOL_CALLS = ([(m, (b,)) for m in ONE_ARG for b in (True, False)]
               + [(m, a) for m in TWO_ARG + ["page_spans"] for a in ((True, 5), (0, True), (False, True))]
               + [("extend", ([(True, "x")],)), ("extend", (deque([(True, "x")]),))])
