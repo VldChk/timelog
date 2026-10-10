@@ -63,6 +63,8 @@ Focus: correctness fixes from the October 2026 review.
 - Free-threaded 3.14t: another thread changing an `adaptive={...}` or
   `compaction={...}` dict while `Timelog(...)` reads it no longer crashes the
   process; the constructor checks a private copy of its keys.
+- Free-threaded 3.14t: `close()` called just as another thread closes the last
+  reader no longer frees the engine while that reader still reads it.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

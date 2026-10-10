@@ -506,7 +506,7 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
  * Memory ordering rationale:
  * - pin_epoch seq_cst: orders a pin's stamp against on_drop's node stamp
  * - pins count: open readers, consulted by close() and reopen() to defer or
- *   refuse (relaxed increment, release decrement)
+ *   refuse (relaxed increment, release decrement, acquire read: F-177)
  *
  * Python thread-state requirement:
  * - pins_exit_and_maybe_drain must run on the owning interpreter with an
@@ -604,10 +604,14 @@ void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx, tl_py_pin_t* pin)
 
 uint64_t tl_py_pins_count(const tl_py_handle_ctx_t* ctx)
 {
-    /* Cast away const: atomic_load does not modify semantic state. */
+    /* Acquire pairs with the release decrement in pins_exit (F-177): a caller
+     * that reads 0 and then frees the engine (close) or the context (reopen)
+     * is ordered after the leaving reader's last use of them, e.g. the
+     * tl_snapshot_release that reads tl->alloc. Cast away const: atomic_load
+     * does not modify semantic state. */
     return atomic_load_explicit(
         (_Atomic(uint64_t)*)&ctx->pins,
-        memory_order_relaxed);
+        memory_order_acquire);
 }
 
 /*===========================================================================
