@@ -105,6 +105,9 @@ Focus: correctness fixes from the October 2026 review.
 - C test suite: a `TL_TEST_GROUPS` or `TL_TEST_FILTER` selection that runs no
   test exits 1 (1.4.0 passed with 0 tests), and `ctest` runs the stress group
   in short mode (`core_group_stress`, 4 tests, about 10 s; 1.4.0 ran none).
+- C test suite: `ctest` on a Debug (ASan) tree applies the LeakSanitizer
+  suppressions to the core tests itself; 1.4.0 failed `timelog_tests` and
+  `core_group_snapshot_lifetime` unless `LSAN_OPTIONS` was set by hand.
 
 ## 1.4.0
 
