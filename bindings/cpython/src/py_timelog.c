@@ -271,9 +271,8 @@ tl_py_dict_has_key_string(PyObject* dict, const char* key, int* out)
 /**
  * Validate timestamp range (defense-in-depth).
  *
- * PyArg_ParseTuple("L") already enforces LLONG range; this keeps
- * error handling consistent with append() and future-proofs if
- * TL_TS_* diverge from LLONG limits.
+ * The timestamp parsers already enforce the LLONG range; this
+ * future-proofs if TL_TS_* diverge from LLONG limits.
  */
 static int tl_py_validate_ts(long long v, const char* name)
 {
@@ -286,81 +285,12 @@ static int tl_py_validate_ts(long long v, const char* name)
 }
 
 /**
- * Extract an int64 from a single METH_FASTCALL argument, matching
- * PyArg_ParseTuple "L" semantics exactly. PyLong_AsLongLong, like "L", is
- * __index__-based since CPython 3.10 (requires-python >= 3.12, so always):
- * it accepts int and __index__-able objects, rejects float/str/None with
- * TypeError, and raises OverflowError beyond the int64 range. Returns 0 on
- * success (*out set), or -1 with a Python exception set on failure.
- */
-static int tl_py_fast_i64(PyObject* arg, long long* out)
-{
-    long long v = PyLong_AsLongLong(arg);
-    if (v == -1 && PyErr_Occurred()) {
-        return -1;
-    }
-    *out = v;
-    return 0;
-}
-
-/**
- * Parse the METH_FASTCALL argument vector shared by the timestamp query and
- * delete methods: exact-arity TypeError, tl_py_fast_i64 coercion ("L"
- * semantics), tl_py_validate_ts range check, and (for 2-argument methods)
- * the t1 <= t2 ordering check. `name` is the Python method name used in the
- * arity TypeError; arg1/arg2 are the per-method ARGUMENT names embedded in
- * the validate_ts OverflowError ('t', 'ts', 'cutoff', 't1'/'t2'), so every
- * message stays byte-identical to the pre-fold longhand. Pass arg2/out2 as
- * NULL for 1-argument methods.
- *
- * NOTE: deliberately does NOT touch closed state — the callers' CHECK_CLOSED
- * asymmetry (present in delete_range, delete_before, next_ts, prev_ts,
- * min_ts, max_ts; absent in since, until, equal, point, range, where
- * make_iter enforces it) stays at the call sites.
- */
-static int
-tl_py_parse_ts_args(const char* name, PyObject *const *args, Py_ssize_t nargs,
-                    const char* arg1, long long* out1,
-                    const char* arg2, long long* out2)
-{
-    Py_ssize_t expected = (out2 != NULL) ? 2 : 1;
-    Py_ssize_t n = PyVectorcall_NARGS(nargs);
-    if (n != expected) {
-        PyErr_Format(PyExc_TypeError,
-            "%s() takes exactly %zd argument%s (%zd given)",
-            name, expected, expected == 2 ? "s" : "", n);
-        return -1;
-    }
-    if (tl_py_fast_i64(args[0], out1) < 0) {
-        return -1;
-    }
-    if (out2 != NULL && tl_py_fast_i64(args[1], out2) < 0) {
-        return -1;
-    }
-    if (tl_py_validate_ts(*out1, arg1) < 0) {
-        return -1;
-    }
-    if (out2 != NULL) {
-        if (tl_py_validate_ts(*out2, arg2) < 0) {
-            return -1;
-        }
-        /* t1 > t2 is invalid; t1 == t2 is an empty range (no-op). */
-        if (*out1 > *out2) {
-            PyErr_Format(PyExc_ValueError,
-                "t1 (%lld) must be <= t2 (%lld)", *out1, *out2);
-            return -1;
-        }
-    }
-    return 0;
-}
-
-/**
  * Coerce a timestamp argument matching the facade _coerce_ts EXACTLY:
  * reject bool -> TypeError("timestamp must be int (bool not allowed)");
  * coerce via __index__ (PyNumber_Index) so float/str/None -> TypeError; and on
- * out-of-int64 raise OverflowError with the facade's exact message. Used by the
- * append fold's explicit-ts paths. (Distinct from tl_py_fast_i64, which ACCEPTS
- * bool, for the idea-2 query/delete methods.) Returns 0 (*out set) or -1 w/ exc.
+ * out-of-int64 raise OverflowError with the facade's exact message. The one
+ * policy for every timestamp argument of the C methods (F-015): append,
+ * extend, page_spans and tl_py_parse_ts_args. Returns 0 (*out set) or -1 w/ exc.
  */
 static int tl_py_coerce_ts(PyObject* x, long long* out)
 {
@@ -406,6 +336,56 @@ static int tl_py_coerce_ts(PyObject* x, long long* out)
     }
     Py_DECREF(idx);
     *out = v;
+    return 0;
+}
+
+/**
+ * Parse the METH_FASTCALL argument vector shared by the timestamp query and
+ * delete methods: exact-arity TypeError, tl_py_coerce_ts coercion,
+ * tl_py_validate_ts range check, and (for 2-argument methods)
+ * the t1 <= t2 ordering check. `name` is the Python method name used in the
+ * arity TypeError; arg1/arg2 are the per-method ARGUMENT names embedded in
+ * the validate_ts OverflowError ('t', 'ts', 'cutoff', 't1'/'t2'). Pass
+ * arg2/out2 as NULL for 1-argument methods.
+ *
+ * NOTE: deliberately does NOT touch closed state — the callers' CHECK_CLOSED
+ * asymmetry (present in delete_range, delete_before, next_ts, prev_ts,
+ * min_ts, max_ts; absent in since, until, equal, point, range, where
+ * make_iter enforces it) stays at the call sites.
+ */
+static int
+tl_py_parse_ts_args(const char* name, PyObject *const *args, Py_ssize_t nargs,
+                    const char* arg1, long long* out1,
+                    const char* arg2, long long* out2)
+{
+    Py_ssize_t expected = (out2 != NULL) ? 2 : 1;
+    Py_ssize_t n = PyVectorcall_NARGS(nargs);
+    if (n != expected) {
+        PyErr_Format(PyExc_TypeError,
+            "%s() takes exactly %zd argument%s (%zd given)",
+            name, expected, expected == 2 ? "s" : "", n);
+        return -1;
+    }
+    if (tl_py_coerce_ts(args[0], out1) < 0) {
+        return -1;
+    }
+    if (out2 != NULL && tl_py_coerce_ts(args[1], out2) < 0) {
+        return -1;
+    }
+    if (tl_py_validate_ts(*out1, arg1) < 0) {
+        return -1;
+    }
+    if (out2 != NULL) {
+        if (tl_py_validate_ts(*out2, arg2) < 0) {
+            return -1;
+        }
+        /* t1 > t2 is invalid; t1 == t2 is an empty range (no-op). */
+        if (*out1 > *out2) {
+            PyErr_Format(PyExc_ValueError,
+                "t1 (%lld) must be <= t2 (%lld)", *out1, *out2);
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -1663,9 +1643,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
      *   append(obj, ts=X)    -> explicit keyword timestamp
      *   append(ts, obj)      -> legacy 2-positional
      * Matches the (now-deleted) Python override, including: ts=None means
-     * auto-timestamp; a ts= kw is IGNORED when the object is provided via the
-     * second positional/obj_or_none path; and the old exposed parameter names
-     * obj_or_ts / obj_or_none remain accepted for compatibility. */
+     * auto-timestamp; and the old exposed parameter names obj_or_ts /
+     * obj_or_none remain accepted for compatibility. A non-None ts= kw with
+     * the second positional/obj_or_none form raises TypeError (F-123: 1.4.0
+     * ignored it); ts=None stays accepted there. */
     Py_ssize_t n = PyVectorcall_NARGS(nargs);
     Py_ssize_t nkw = (kwnames == NULL) ? 0 : PyTuple_GET_SIZE(kwnames);
 
@@ -1734,7 +1715,12 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
                 return NULL;
             }
         }
-    } else {                                       /* append(ts, obj); ts= kw ignored, like the facade */
+    } else {                                       /* append(ts, obj) */
+        if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */
+            PyErr_SetString(PyExc_TypeError,
+                "append() got multiple values for argument 'ts'");
+            return NULL;
+        }
         if (tl_py_coerce_ts(obj_or_ts, &ts_ll) < 0) {
             return NULL;
         }
@@ -1926,10 +1912,12 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
         for (Py_ssize_t i = 0; i < n; i++) {
             PyObject* item = PyTuple_GET_ITEM(seq, i); /* borrowed from our tuple */
             long long ts_ll;
+            PyObject* ts_obj;
             PyObject* obj;
             int obj_is_strong = 0;
 
-            if (PyArg_ParseTuple(item, "LO", &ts_ll, &obj)) {
+            if (PyArg_ParseTuple(item, "OO", &ts_obj, &obj)
+                && tl_py_coerce_ts(ts_obj, &ts_ll) == 0) {
                 /* Parsed tuple directly */
             } else {
                 PyErr_Clear();
@@ -1943,10 +1931,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                         "extend() expects (ts, obj) pairs");
                     goto error_seq;
                 }
-                PyObject* ts_obj = PyTuple_GET_ITEM(pair, 0);
+                ts_obj = PyTuple_GET_ITEM(pair, 0);
                 obj = PyTuple_GET_ITEM(pair, 1);
-                ts_ll = PyLong_AsLongLong(ts_obj);
-                if (PyErr_Occurred()) {
+                if (tl_py_coerce_ts(ts_obj, &ts_ll) < 0) {
                     Py_DECREF(pair);
                     goto error_seq;
                 }
@@ -2042,8 +2029,10 @@ error_seq:
         }
 
         long long ts_ll;
+        PyObject* ts_obj;
         PyObject* obj;
-        if (PyArg_ParseTuple(item, "LO", &ts_ll, &obj)) {
+        if (PyArg_ParseTuple(item, "OO", &ts_obj, &obj)
+            && tl_py_coerce_ts(ts_obj, &ts_ll) == 0) {
             /* INCREF obj before DECREF item: obj is borrowed from tuple. */
             Py_INCREF(obj);
         } else {
@@ -2060,17 +2049,16 @@ error_seq:
                     "extend() expects (ts, obj) pairs");
                 goto error_stream;
             }
-            PyObject* ts_obj = PyTuple_GET_ITEM(pair, 0);
+            ts_obj = PyTuple_GET_ITEM(pair, 0);
             obj = PyTuple_GET_ITEM(pair, 1);
-            ts_ll = PyLong_AsLongLong(ts_obj);
-            /* INCREF obj before DECREF pair: obj is borrowed from pair. */
-            Py_INCREF(obj);
-            Py_DECREF(pair);
-            if (PyErr_Occurred()) {
-                Py_DECREF(obj);
+            if (tl_py_coerce_ts(ts_obj, &ts_ll) < 0) {
+                Py_DECREF(pair);
                 Py_DECREF(item);
                 goto error_stream;
             }
+            /* INCREF obj before DECREF pair: obj is borrowed from pair. */
+            Py_INCREF(obj);
+            Py_DECREF(pair);
         }
         /* obj is a strong reference from either path above. */
         Py_DECREF(item);
@@ -3289,16 +3277,21 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
                                        PyObject* kwds)
 {
     static char* kwlist[] = {"t1", "t2", "kind", NULL};
+    PyObject* t1_obj;
+    PyObject* t2_obj;
     long long t1, t2;
     const char* kind = "segment";
 
     CHECK_CLOSED(self);
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "LL|s", kwlist,
-                                     &t1, &t2, &kind)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|s", kwlist,
+                                     &t1_obj, &t2_obj, &kind)) {
         return NULL;
     }
 
+    if (tl_py_coerce_ts(t1_obj, &t1) < 0 || tl_py_coerce_ts(t2_obj, &t2) < 0) {
+        return NULL;
+    }
     if (tl_py_validate_ts(t1, "t1") < 0 ||
         tl_py_validate_ts(t2, "t2") < 0) {
         return NULL;

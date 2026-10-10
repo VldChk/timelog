@@ -61,12 +61,14 @@ class TestAppendSignatures:
         assert got[0][1] == "obj"
         tl.close()
 
-    def test_two_positional_with_ts_kw_ignores_kw(self):
-        # Quirk of the current override: 2-positional path ignores a ts= kwarg.
+    def test_f123_two_positional_with_ts_kw_raises(self):
+        # 1.4.0 ignored ts=9 and stored the record at 5.
         tl = timelog.Timelog()
-        tl.append(5, "obj", ts=9)           # inserts at ts=5, NOT 9
-        assert list(tl.point(5)) == [(5, "obj")]
-        assert list(tl.point(9)) == []
+        with pytest.raises(TypeError, match="multiple values"):
+            tl.append(5, "obj", ts=9)
+        assert list(tl.all()) == []
+        tl.append(5, "obj", ts=None)        # code that forwards ts=None keeps working
+        assert list(tl.all()) == [(5, "obj")]
         tl.close()
 
     def test_legacy_parameter_name_keywords_preserved(self):
@@ -83,8 +85,12 @@ class TestAppendSignatures:
         assert auto[0][1] == "auto"
 
         tl.append(obj_or_ts="kw-ts", ts=7)
-        tl.append(obj_or_ts=5, obj_or_none="both-kw", ts=9)
-        tl.append(6, obj_or_none="mixed", ts=10)
+        with pytest.raises(TypeError, match="multiple values"):   # F-123: two timestamps
+            tl.append(obj_or_ts=5, obj_or_none="both-kw", ts=9)
+        with pytest.raises(TypeError, match="multiple values"):
+            tl.append(6, obj_or_none="mixed", ts=10)
+        tl.append(obj_or_ts=5, obj_or_none="both-kw")
+        tl.append(6, obj_or_none="mixed")
         assert list(tl.point(7)) == [(7, "kw-ts")]
         assert list(tl.point(5)) == [(5, "both-kw")]
         assert list(tl.point(6)) == [(6, "mixed")]

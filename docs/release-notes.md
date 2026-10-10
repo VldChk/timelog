@@ -134,6 +134,15 @@ Focus: correctness fixes from the October 2026 review.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- `point`, `equal`, `range`, `since`, `until`, `next_ts`, `prev_ts`,
+  `delete_range`, `delete_before`, `page_spans` and the raw
+  `_timelog.Timelog.extend` reject a `bool` timestamp with `TypeError`, as
+  `append()` and `log[ts]` already did; 1.4.0 read `True` and `False` as 1
+  and 0. A float or datetime timestamp there gets the hint `append()` gives,
+  and a value outside int64 the same `OverflowError` text.
+- `append(ts, obj, ts=X)` raises `TypeError` (the timestamp is given twice);
+  1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
+  accepted.
 
 ### For contributors
 
