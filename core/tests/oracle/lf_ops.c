@@ -365,8 +365,8 @@ static void quiesce(void) { /* background mode: one synchronous flush, then let 
         tl_snapshot_release(snap);
         uint64_t in_mem = stats.memtable_active_records + stats.memtable_ooo_records + stats.memtable_sealed_runs;
         if (in_mem == 0 && stats.segments_l0 == 0 && stats.tombstone_count == 0) break;
-        /* Flush only while something is left in the memtable (a flush discards a compaction in
-         * flight). Tombstones without any L0 segment can only sit in the active memtable. */
+        /* Flush only while something is left in the memtable. Tombstones without any L0 segment
+         * can only sit in the active memtable. */
         if (in_mem > 0 || (stats.tombstone_count > 0 && stats.segments_l0 == 0)) flush();
         if ((st = tl_compact(tl)) != TL_OK) FAIL("tl_compact -> %s", tl_strerror(st));
         uint64_t left = in_mem + stats.segments_l0 + stats.tombstone_count;

@@ -923,8 +923,8 @@ static size_t undropped(void) { /* deleted records whose drop callback has not b
 
 static void msleep(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
-/* Background mode: one synchronous flush while the memtable holds data (a flush discards a compaction in
- * flight, F-044), compaction requests, and the worker must converge and report every drop. */
+/* Background mode: one synchronous flush while the memtable holds data, compaction requests, and the worker must
+ * converge and report every drop. */
 static void converge_background(void) {
     uint64_t prev = UINT64_MAX; int idle = 0;
     for (;;) {
