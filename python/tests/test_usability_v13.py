@@ -368,22 +368,17 @@ class TestSealDropRelease:
 
         def first_drain_ns_per_node(readers, n=100_000):
             log = Timelog(delete_debt_threshold=0.01, memtable_max_bytes=64 << 20)
+            log.stop_maintenance()          # nothing retires while the calls below drain
             log.extend([(10**9 + i, i) for i in range(10)])
             log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
             log.flush()
             log.delete_range(0, n)
-            log.flush()                     # the worker compacts and retires the payloads
-            # Wait until the worker stops retiring (the queue holds still for 0.2 s);
-            # the flush's own drain may already have released a part.
-            last, still_since, deadline = -1, time.monotonic(), time.monotonic() + 30
-            while time.monotonic() < deadline:
-                q = log.retired_queue_len
-                if q != last:
-                    last, still_since = q, time.monotonic()
-                elif q > 0 and time.monotonic() - still_since > 0.2:
-                    break
+            log.flush()
+            log.start_maintenance()         # the worker compacts and retires all n; no drain runs
+            deadline = time.monotonic() + 30
+            while log.retired_queue_len < n and time.monotonic() < deadline:
                 time.sleep(0.005)
-            assert last >= n // 2, last     # trigger state: a large backlog waits
+            assert log.retired_queue_len == n, log.retired_queue_len  # trigger state: the whole backlog waits
             its = [log.range(10**9, 10**9 + 10) for _ in range(readers)]  # younger than every node
             t0 = time.perf_counter_ns()
             log.append(3 * 10**9, None)     # the first drain
@@ -391,7 +386,7 @@ class TestSealDropRelease:
             for it in its:
                 it.close()
             log.close()
-            return dt / last
+            return dt / n
 
         gc.disable()
         try:  # the best of three per side: a single shot failed under machine load
