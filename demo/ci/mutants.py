@@ -12,6 +12,7 @@ per row:
   core-san  the same with ASan + UBSan, halt on the first report (defects that are undefined behaviour only)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
+  e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
 pristine suite fails, an anchor does not occur exactly once, a mutant does not build). Writes DIR/mutants.json,
 DIR/mutants.md and one log per row in DIR/logs.
@@ -31,7 +32,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}), "py-dbg": ("DBG", {}),
-          "ci": ("313", {}),
+          "ci": ("313", {}), "e2e": ("313", {}),
           "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 TIMEOUT = 300  # per test command; a hang counts as killed
@@ -211,6 +212,50 @@ mut("F-145-tracked", "ci", "killed", (LA, '"ls-files", "-z"]', '"ls-files", "-z"
 mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static struct PyModuleDef timelog_module = {",
                                    "static PyObject* g_cache = NULL;\nstatic struct PyModuleDef timelog_module = {"),
     why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
+RC = "demo/ci/run_compat_baseline.py"
+mut("F-058-status", "ci", "killed", (RC, '    if summary["exit_code"] != 0:\n        return "fail"\n', ""),
+    why="a compat leg is classified without its process's exit status")
+_EXIT = '    summary["exit_code"] = exit_code\n'
+mut("F-058-overwrite", "ci", "killed", (RC, _EXIT + "    return summary\n", "    return summary\n"),
+    (RC, "    summary = dict(SUMMARY_SCHEMA)\n\n", "    summary = dict(SUMMARY_SCHEMA)\n" + _EXIT + "\n"),
+    why="the child's pytest status overwrites the process exit status (v1.4.0)")
+mut("F-058-watchdog", "ci", "killed", (RC, "faulthandler.dump_traceback_later(%d, exit=True, file=os.dup(2))",
+                                       "LEG_TIMEOUT = %d  # MUTANT: no watchdog"),
+    why="a hung compat leg runs forever")
+mut("F-058-stacks", "ci", "killed", (RC, ", exit=True, file=os.dup(2))", ", exit=True)"),
+    why="the watchdog's stack dump goes to pytest's capture of fd 2 and is lost")
+mut("F-146-stdout", "ci", "killed", (RC, '    print(completed.stdout, end="", flush=True)', "    pass"),
+    why="the compat runner drops pytest's output (v1.4.0)")
+mut("F-146-stderr", "ci", "killed", (RC, "        stdout=subprocess.PIPE,\n",
+                                     "        stdout=subprocess.PIPE,\n        stderr=subprocess.PIPE,\n"),
+    why="the compat runner captures and drops the leg's stderr (v1.4.0)")
+
+# ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
+CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
+mut("F-138-driver", "e2e", "killed",
+    (CC, '    passed = proc.returncode == 0 and summary is not None and summary.get("result") == "pass"\n'
+         '    result = "pass" if passed else "fail"\n',
+     '    result = "fail" if proc.returncode != 0 else "pass"\n'
+     '    if summary is not None and summary.get("result") in {"pass", "fail"}:\n'
+     '        result = str(summary["result"])\n'),
+    why="the summary's verdict overrides the checker's exit status (v1.4.0)")
+mut("F-138-close", "e2e", "killed", (CK, '                if name == "flush" and isinstance(exc, TimelogBusyError):\n',
+                                     "                if True:  # MUTANT: shutdown failures swallowed\n"),
+    why="flush() and close() failures at shutdown are swallowed (v1.4.0)")
+mut("F-138-order", "e2e", "killed",
+    (CK, "        finally:\n            self._close_engine()\n\n", "        finally:\n            pass\n\n"),
+    (CK, "        self._close_writers()\n        self._finalize_artifacts(",
+     "        self._close_engine()  # MUTANT: after the outcome\n        self._close_writers()\n"
+     "        self._finalize_artifacts("),
+    why="the engine is closed after the outcome is computed, so a close() failure cannot fail the run")
+mut("F-139", "e2e", "killed", (CC, 'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"',
+                               'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"'),
+    why="a wrong result that heals on a rerun passes the E2E gate (v1.4.0)")
+mut("F-139-depth", "e2e", "killed",
+    (CK, "if self.op_index % 100 == 0:\n                    self._boundary_probe()",
+     "if self.op_index % 500 == 0:\n                    self._boundary_probe()"),
+    (CK, "if self.op_index % 200 == 0:  # by operations", "if now - started >= 600:  # by operations"),
+    why="v1.4.0's probe cadence: boundary every 500 operations, side probes after 600 s that no CI leg reaches")
 
 # ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
 mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
@@ -314,8 +359,9 @@ class Suite:
         if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
+        tests = "demo/tests/test_correctness_ci.py" if self.name == "e2e" else "python/tests"
         return sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                   "--timeout-method=thread", "python/tests"], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
+                   "--timeout-method=thread", tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"

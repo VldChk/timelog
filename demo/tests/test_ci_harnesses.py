@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "demo" / "ci"))
 
 import check_layer_a_static as layer_a  # noqa: E402
+import run_compat_baseline as compat  # noqa: E402
 
 # The eight lines v1.4.0's rules did not flag (F-145, review verifier verify-drift).
 F145_SAMPLES = (
@@ -93,6 +96,74 @@ class LayerAStaticCheckTests(unittest.TestCase):
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             rc = layer_a.main()
         self.assertEqual(rc, 0, err.getvalue())
+
+
+@contextlib.contextmanager
+def _fd2_into(path: Path):
+    """Point file descriptor 2 at path, as the job log is for the CI runner: a leg's process inherits it."""
+    saved = os.dup(2)
+    with open(path, "wb") as f:
+        os.dup2(f.fileno(), 2)
+    try:
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+
+
+class CompatRunnerTests(unittest.TestCase):
+    """run_compat_baseline.py on temporary legs (F-058, F-146)."""
+
+    # The test passes and pytest prints its counts; then the interpreter dies at teardown, the way a crash in a
+    # finalizer or a sanitizer report at exit ends it.
+    CRASH = ("import atexit, os, sys\n\n"
+             "def _die():\n"
+             "    sys.stdout.flush()\n"
+             "    os.write(2, b'TEARDOWN-REPORT-146\\n')\n"
+             "    os._exit(134)\n\n"
+             "atexit.register(_die)\n")
+
+    def run_leg(self, test_body: str, conftest: str = "") -> tuple[compat.LegResult, str, str]:
+        """Run test_body as a compat leg; return the result and what reached the runner's stdout and stderr."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "test_leg.py").write_text("import pytest\npytestmark = pytest.mark.leg\n" + test_body,
+                                           encoding="utf-8")
+            (d / "conftest.py").write_text(conftest, encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.dict(compat.LEG_CONFIG, {"tmp": {"paths": [str(d)], "marker": "leg"}}), \
+                    contextlib.redirect_stdout(out), _fd2_into(d / "stderr.txt"):
+                result = compat._run_leg("tmp")
+            return result, out.getvalue(), (d / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+
+    def test_f058_exit_status_decides_the_leg(self) -> None:
+        counts = "COMPAT_BASELINE_COUNTS " + json.dumps(dict(compat.SUMMARY_SCHEMA, collected=12, passed=12))
+        self.assertEqual(compat._classify_leg(compat._summary_from_stdout(counts, 0)), "pass")
+        for rc in (-11, 66, 134):  # SIGSEGV at teardown, TSan's exit status, abort()
+            with self.subTest(rc=rc):
+                self.assertEqual(compat._classify_leg(compat._summary_from_stdout(counts, rc)), "fail")
+
+    def test_f058_leg_that_crashes_after_its_tests_fails(self) -> None:
+        r, _, _ = self.run_leg("def test_ok():\n    pass\n", self.CRASH)
+        self.assertEqual(r.summary["passed"], 1, "trigger not reached: pytest reported no passing test")
+        self.assertEqual((r.status, r.summary["exit_code"]), ("fail", 134))
+
+    def test_f058_hung_leg_is_stopped_with_its_stacks(self) -> None:
+        with mock.patch.object(compat, "LEG_TIMEOUT_SECONDS", 3):
+            r, _, err = self.run_leg("import time\n\ndef test_hang():\n    time.sleep(30)\n")
+        self.assertIn("Timeout (0:00:03)!", err, "the watchdog did not stop the leg")
+        self.assertIn("most recent call first", err)
+        self.assertEqual((r.status, r.summary["exit_code"]), ("fail", 1))
+
+    def test_f146_failing_test_output_reaches_the_log(self) -> None:
+        r, out, _ = self.run_leg("def test_bad():\n    assert 'UNIQUE-MARKER-146' == 'x'\n")
+        self.assertEqual(r.summary["failed"], 1, "trigger not reached: the test did not fail")
+        self.assertIn("UNIQUE-MARKER-146", out)
+
+    def test_f146_crash_report_reaches_the_log(self) -> None:
+        r, _, err = self.run_leg("def test_ok():\n    pass\n", self.CRASH)
+        self.assertEqual(r.summary["passed"], 1, "trigger not reached: the leg did not run to its teardown")
+        self.assertIn("TEARDOWN-REPORT-146", err)
 
 
 if __name__ == "__main__":

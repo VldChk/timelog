@@ -48,6 +48,8 @@ SUMMARY_SCHEMA: dict[str, Any] = {
     "exit_code": 0,
 }
 
+LEG_TIMEOUT_SECONDS = 1200  # a hung leg exits 1 after dumping every thread's stack to stderr
+
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -101,7 +103,6 @@ def _parse_report_line(line: str, prefix: str) -> list[str] | None:
 
 def _summary_from_stdout(stdout: str, exit_code: int) -> dict[str, Any]:
     summary = dict(SUMMARY_SCHEMA)
-    summary["exit_code"] = exit_code
 
     for line in stdout.splitlines():
         line = line.strip()
@@ -123,14 +124,21 @@ def _summary_from_stdout(stdout: str, exit_code: int) -> dict[str, Any]:
         if xpassed is not None:
             summary["xpassed_nodeids"] = xpassed
 
+    # The process's own status, not pytest's: they differ only after a crash, a sanitizer exit or os._exit.
+    summary["exit_code"] = exit_code
     return summary
 
 
 def _subprocess_pytest_script() -> str:
     return """
+import faulthandler
 import json
+import os
 import pytest
 import sys
+
+# os.dup(2): pytest captures fd 2 during each test, so the dump would be lost with the process.
+faulthandler.dump_traceback_later(%d, exit=True, file=os.dup(2))
 
 SUMMARY_SCHEMA = %s
 
@@ -176,7 +184,7 @@ if capture.summary["error_nodeids"]:
 if capture.summary["xpassed_nodeids"]:
     print("COMPAT_BASELINE_XPASSED " + ", ".join(capture.summary["xpassed_nodeids"]))
 raise SystemExit(int(exit_code))
-""" % json.dumps(SUMMARY_SCHEMA, sort_keys=True)
+""" % (LEG_TIMEOUT_SECONDS, json.dumps(SUMMARY_SCHEMA, sort_keys=True))
 
 
 @dataclass(frozen=True)
@@ -188,6 +196,8 @@ class LegResult:
 
 
 def _classify_leg(summary: dict[str, Any]) -> str:
+    if summary["exit_code"] != 0:
+        return "fail"
     if summary["collected"] == 0:
         return "fail"
     if summary["failed"] > 0 or summary["errors"] > 0 or summary["xpassed"] > 0:
@@ -212,13 +222,15 @@ def _run_leg(name: str) -> LegResult:
     ]
 
     started = time.perf_counter()
+    # stderr is inherited: crash, sanitizer and faulthandler reports go straight to the job log.
     completed = subprocess.run(
         [sys.executable, "-c", _subprocess_pytest_script(), *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
         env=os.environ.copy(),
     )
     duration = time.perf_counter() - started
+    print(completed.stdout, end="", flush=True)  # pytest's output, failure tracebacks included
 
     summary = _summary_from_stdout(completed.stdout, completed.returncode)
     return LegResult(
@@ -262,8 +274,8 @@ def _write_markdown(path: Path, payload: dict[str, Any]) -> None:
         f"- runner_os: `{payload['runner_os']}`",
         f"- python: `{payload['python'].splitlines()[0]}`",
         "",
-        "| Leg | Status | Collected | Pass | Skip | XFail | XPass | Fail | Error |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Leg | Status | Exit | Collected | Pass | Skip | XFail | XPass | Fail | Error |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     for leg in payload["legs"]:
@@ -272,6 +284,7 @@ def _write_markdown(path: Path, payload: dict[str, Any]) -> None:
             "| "
             f"{leg['name']} | "
             f"{leg['status']} | "
+            f"{summary['exit_code']} | "
             f"{summary['collected']} | "
             f"{summary['passed']} | "
             f"{summary['skipped']} | "
