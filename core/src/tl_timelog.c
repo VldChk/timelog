@@ -135,7 +135,8 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return TL_EINVAL;
     }
 
-    if (cfg->delete_debt_threshold < 0.0 || cfg->delete_debt_threshold > 1.0) {
+    /* Written so that NaN fails too: every comparison with NaN is false. */
+    if (!(cfg->delete_debt_threshold >= 0.0 && cfg->delete_debt_threshold <= 1.0)) {
         return TL_EINVAL;
     }
 

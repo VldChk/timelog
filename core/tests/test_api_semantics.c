@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 
 #ifndef _WIN32
 #include <signal.h>
@@ -99,6 +100,32 @@ TEST_DECLARE(api_config_defaults) {
 TEST_DECLARE(api_config_null_returns_einval) {
     tl_status_t s = tl_config_init_defaults(NULL);
     TEST_ASSERT_STATUS(TL_EINVAL, s);
+}
+
+/* tl_open(cfg) and, when it succeeds, tl_close at once; returns tl_open's status. */
+static tl_status_t api_try_open(const tl_config_t* cfg) {
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(cfg, &tl);
+    if (st == TL_OK) {
+        tl_close(tl);
+    }
+    return st;
+}
+
+/* F-114: NaN fails every comparison, so v1.4.0's `< 0.0 || > 1.0` let it
+ * through and the delete-debt trigger was silently off. */
+TEST_DECLARE(f114_config_rejects_nan_threshold) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.delete_debt_threshold = NAN;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.delete_debt_threshold = -NAN;
+    TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    cfg.delete_debt_threshold = 0.0;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+    cfg.delete_debt_threshold = 1.0;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
 }
 
 /*===========================================================================
@@ -800,9 +827,10 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_strerror_returns_non_null);
     RUN_TEST(api_strerror_unknown_code);
 
-    /* Configuration (2 tests) */
+    /* Configuration (3 tests) */
     RUN_TEST(api_config_defaults);
     RUN_TEST(api_config_null_returns_einval);
+    RUN_TEST(f114_config_rejects_nan_threshold);
 
     /* Lifecycle (7 tests) */
     RUN_TEST(api_open_null_out_returns_einval);
