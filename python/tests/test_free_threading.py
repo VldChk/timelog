@@ -218,3 +218,18 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
     # Trigger state: the second writer saw a batch while bulk_append was still running.
     assert any(r["in_flight"] for r in rounds), rounds
     assert [r["short"] for r in rounds] == [0] * len(rounds), rounds
+
+
+def test_f070_import_keeps_the_gil_off_without_python_gil(compat_runtime, compat_package_root):
+    """F-070: the GIL stays off after the import with no PYTHON_GIL override.
+    The other tests force PYTHON_GIL=0, which keeps the GIL off whatever the
+    module declares, so a module declaring Py_MOD_GIL_USED passed them."""
+    compat_runtime.require_free_threaded_build()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
+    if compat_package_root:
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, env.get("PYTHONPATH")]))
+    proc = subprocess.run(
+        [sys.executable, "-c", "import sys, timelog._timelog; print(sys._is_gil_enabled())"],
+        capture_output=True, env=env, text=True, timeout=60, check=False,
+    )
+    assert (proc.returncode, proc.stdout.strip()) == (0, "False"), proc.stdout + proc.stderr[-2000:]

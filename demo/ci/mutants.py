@@ -384,10 +384,11 @@ for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||",
 mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
     why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")
-mut("decref-under-lock", "py", "survives:F-143", _DECREF, why="payload released under pin_lock")
+mut("decref-under-lock", "py", "killed", _DECREF,
+    why="payload released under pin_lock: test_f143_payload_del_reenters_the_log_during_release deadlocks")
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")
-mut("gil-used", "py-ft", "survives:F-070", ("bindings/cpython/src/module.c", "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},", "    {Py_mod_gil, Py_MOD_GIL_USED},"),
-    why="module declares that it needs the GIL")
+mut("gil-used", "py-ft", "killed", ("bindings/cpython/src/module.c", "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},", "    {Py_mod_gil, Py_MOD_GIL_USED},"),
+    why="module declares that it needs the GIL; killed by test_f070_import_keeps_the_gil_off_without_python_gil")
 mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the maintenance thread \"", "        if (0) TL_LOG_ERROR(\"could not start the maintenance thread \""),
     why="a failed maintenance-thread start is not logged")
 

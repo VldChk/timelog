@@ -247,3 +247,39 @@ def test_f039_stats_bounds_ignore_tombstones():
         assert repr(log).endswith(" [150..160]>")
     finally:
         log.close()
+
+
+# Payloads whose __del__ calls back into the log (max_ts takes a reader pin,
+# so pin_lock) are released by the drain that follows the flush dropping them.
+# A release under any internal lock deadlocks there (the binding's hard
+# invariant), so the child runs under a timeout.
+_REENTRANT_DEL_SCRIPT = textwrap.dedent("""
+    from timelog import Timelog
+
+    log = Timelog(maintenance="disabled")
+    seen = []
+
+    class Payload:
+        def __del__(self):
+            seen.append(log.max_ts())
+
+    for t in range(100):
+        log.append(t, Payload())
+    log.append(1000, "kept")
+    log.cutoff(100)   # deletes the 100 payload rows
+    log.flush()       # drops them; the drain after it runs each __del__
+    assert len(seen) == 100, ("trigger not reached: payloads released", len(seen))
+    assert seen == [1000] * 100, seen[:3]
+    assert len(log) == 1
+    log.close()
+    print("ok")
+""")
+
+
+def test_f143_payload_del_reenters_the_log_during_release():
+    # F-143: dropped payloads are released with no internal lock held, so a
+    # __del__ may use the log. A release under pin_lock deadlocks on every
+    # build, but the only test of it ran on 3.14t alone.
+    proc = subprocess.run([sys.executable, "-c", _REENTRANT_DEL_SCRIPT], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "ok"), proc.stdout + proc.stderr[-2000:]
