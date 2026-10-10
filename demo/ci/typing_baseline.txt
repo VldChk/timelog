@@ -1,6 +1,70 @@
-# Error counts of the typing leg (demo/ci/validate_matrix.py) at CP0, 828727c: ruff check python/timelog, then
-# mypy --strict and pyright on the staged package (ruff 0.16.10, mypy 2.4.0, pyright 1.1.414 in TL_PY_313).
-# The leg fails when a count rises. Lower a count here in the commit that removes errors (F-119, F-120, F-132).
-ruff 24
-mypy 34
-pyright 7
+# Typing errors the typing leg (demo/ci/validate_matrix.py) accepts, at fdfe463 (CP0 fix-up): exactly these, one line
+# per error: tool, file, rule, the message's first line (no line numbers). ruff checks python/timelog; mypy --strict
+# and pyright check the staged package from its directory, so pyright resolves the timelog._timelog stub (TL_PY_313).
+# The leg fails on an error not listed here, on a listed error that no longer occurs, and on a tool version other than
+# the "version" lines. It writes the current list to <root>/logs/typing_baseline.txt: copy that file here in the commit
+# that changes the errors on purpose (F-119, F-120, F-132 empty this list).
+version ruff 0.16.10
+version mypy 2.4.0
+version pyright 1.1.414
+ruff timelog/__init__.py BLE001 Do not catch blind exception: `Exception`
+ruff timelog/__init__.py C408 Unnecessary `dict()` call (rewrite as a literal)
+ruff timelog/__init__.py C408 Unnecessary `dict()` call (rewrite as a literal)
+ruff timelog/__init__.py C408 Unnecessary `dict()` call (rewrite as a literal)
+ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
+ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
+ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
+ruff timelog/__init__.py RUF022 `__all__` is not sorted
+ruff timelog/__init__.py RUF023 `Timelog.__slots__` is not sorted
+ruff timelog/__init__.py RUF100 Unused `noqa` directive (non-enabled: `E402`)
+ruff timelog/__init__.py RUF100 Unused `noqa` directive (non-enabled: `E402`)
+ruff timelog/__init__.py RUF100 Unused `noqa` directive (non-enabled: `E402`)
+ruff timelog/__init__.py SIM102 Use a single `if` statement instead of nested `if` statements
+ruff timelog/__init__.py UP035 Import from `collections.abc` instead: `Iterator`
+ruff timelog/__init__.py UP037 Remove quotes from type annotation
+ruff timelog/__init__.py UP037 Remove quotes from type annotation
+ruff timelog/__init__.py UP037 Remove quotes from type annotation
+ruff timelog/_api.py SIM102 Use a single `if` statement instead of nested `if` statements
+ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `PageSpanIter` usually return `self` at runtime
+ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `PageSpan` usually return `self` at runtime
+ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `TimelogIter` usually return `self` at runtime
+ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `Timelog` usually return `self` at runtime
+ruff timelog/_timelog.pyi UP035 Import from `collections.abc` instead: `Iterator`
+mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "_coerce_and_guard" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "_filtered_pairs" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "gen" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "reopen" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "stats" in typed context
+mypy timelog/__init__.py no-untyped-call Call to untyped function "stats" in typed context
+mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a return type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation for one or more parameters
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation for one or more parameters
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation for one or more parameters
+mypy timelog/__init__.py no-untyped-def Function is missing a type annotation for one or more parameters
+mypy timelog/__init__.py var-annotated Need type annotation for "d" (hint: "d: dict[<type>, <type>] = ...")
+pyright timelog/__init__.py reportArgumentType Argument of type "str | int" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
+pyright timelog/__init__.py reportArgumentType Argument of type "str | int" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
+pyright timelog/__init__.py reportArgumentType Argument of type "str" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
+pyright timelog/__init__.py reportIncompatibleMethodOverride Method "extend" overrides class "Timelog" in an incompatible manner

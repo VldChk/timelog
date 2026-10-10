@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -10,15 +11,21 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "demo" / "ci"))
+CI = REPO_ROOT / "demo" / "ci"
+sys.path.insert(0, str(CI))
 
 import check_layer_a_static as layer_a  # noqa: E402
 import run_compat_baseline as compat  # noqa: E402
+
+LINUX = sys.platform == "linux"
+if LINUX:  # the matrix machinery uses fcntl, sched_getaffinity and process groups; CI also runs this file on Windows
+    import validate_matrix as vm  # noqa: E402
 
 # The eight lines v1.4.0's rules did not flag (F-145, review verifier verify-drift).
 F145_SAMPLES = (
@@ -169,6 +176,318 @@ class CompatRunnerTests(unittest.TestCase):
         r, _, err = self.run_leg("def test_ok():\n    pass\n", self.CRASH)
         self.assertEqual(r.summary["passed"], 1, "trigger not reached: the leg did not run to its teardown")
         self.assertIn("TEARDOWN-REPORT-146", err)
+
+
+def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
+          alloc_by_finished: bool = False) -> str:
+    """A TSan data-race report shaped like the ft-tsan ones (thread T8 runs, T7's state is prev_state)."""
+    thread = "  Thread {} 'Thread-{} (work' (tid={}, {}) created by main thread at:\n    #0 pthread_create x.cpp:1 " \
+             "(libtsan.so+0x5ac1a)\n\n"
+    alloc = ("  Location is heap block of size 32 at 0x7208 allocated by thread T5:\n    #0 malloc x.cpp:2 "
+             "(libtsan.so+0x54b3f)\n\n") if alloc_by_finished else ""
+    return ("==================\nWARNING: ThreadSanitizer: data race (pid=7)\n"
+            f"  Write of size 8 at 0x7208 by thread T8:\n    #0 {cur} src.c:10 ({lib}+0x14c95)\n\n"
+            f"  Previous write of size 8 at 0x7208 by thread T7:\n    #0 {prev} src.c:20 ({lib}+0x14e61)\n\n"
+            + alloc + thread.format("T8", 8, 11, "running") + thread.format("T7", 7, 10, prev_state)
+            + ("" if not alloc else thread.format("T5", 5, 9, "finished"))
+            + f"SUMMARY: ThreadSanitizer: data race src.c:10 in {cur}\n==================\n")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+@unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")
+class MatrixMachineryTests(unittest.TestCase):
+    """demo/ci/validate_matrix.py, mutants.py and revert_check.py on planted inputs."""
+
+    def test_f192_a_timeout_reaches_the_grandchildren_of_a_nested_driver(self) -> None:
+        # The matrix runs mutants.py, which runs each suite in a session of its own: the outer timeout must still end
+        # the suite's processes (and a shell's background child).
+        with tempfile.TemporaryDirectory() as td:
+            pidfile, inner_log = Path(td) / "pid", Path(td) / "inner.log"
+            inner = (f"import sys, pathlib; sys.path.insert(0, {str(CI)!r}); import validate_matrix as vm; "
+                     f"vm.kill_live_on_signals(); vm.run(['sh', '-c', 'sleep 30 & echo $! > {pidfile}; wait'], "
+                     f"pathlib.Path({str(inner_log)!r}))")
+            rc, out = vm.run([sys.executable, "-c", inner], Path(td) / "outer.log", timeout=3)
+            self.assertEqual(rc, 124, out)
+            self.assertTrue(pidfile.exists(), "trigger not reached: the inner command never started")
+            pid = int(pidfile.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(_alive(pid), "the inner suite's process outlived the outer timeout")
+
+    def test_f193_a_heavy_slot_names_its_holder_to_a_waiting_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.dict(os.environ, {"TL_HEAVY_LOCK_DIR": td, "TL_HEAVY_SLOTS": "1"}):
+            os.environ.pop("TL_HEAVY_SLOT_HELD", None)
+            slot = vm.heavy_slot(Path("/runs/A"))
+            holder = f"pid {os.getpid()}, root /runs/A, since "
+            try:
+                self.assertIn(holder, (Path(td) / "slot0").read_text())
+                env = {k: v for k, v in os.environ.items() if k != "TL_HEAVY_SLOT_HELD"}
+                code = (f"import sys, pathlib; sys.path.insert(0, {str(CI)!r}); import validate_matrix as vm; "
+                        "vm.heavy_slot(pathlib.Path('/runs/B'))")
+                waiter = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE, text=True, env=env)
+                try:
+                    line = waiter.stderr.readline()  # printed before its first 15 s sleep
+                finally:
+                    waiter.kill()
+                    waiter.wait()
+                    waiter.stderr.close()
+                self.assertIn("waiting for one of 1 heavy-run slots", line)
+                self.assertIn(holder, line)
+            finally:
+                slot.close()
+
+    def test_f182_the_typing_gate_compares_errors_not_counts(self) -> None:
+        pkg = Path("/pkg")
+        mypy = "\n".join(json.dumps(d) for d in (
+            {"file": "timelog/__init__.py", "line": 7, "message": "Function is missing a type annotation",
+             "code": "no-untyped-def", "severity": "error"},
+            {"file": "timelog/__init__.py", "line": 8, "message": "a note", "code": None, "severity": "note"}))
+        pyright = "WARNING: a line before the report\n" + json.dumps({"generalDiagnostics": [
+            {"file": "/pkg/timelog/_api.py", "severity": "error", "rule": "reportArgumentType",
+             "message": "Argument of type \"str\"\n  more detail", "range": {}}]})
+        ruff = json.dumps([{"filename": "/src/python/timelog/__init__.py", "code": "F841",
+                            "message": "Local variable `x` is assigned to but never used", "location": {"row": 3}}])
+        got = (vm.typing_errors("mypy", mypy, pkg) + vm.typing_errors("pyright", pyright, pkg)
+               + vm.typing_errors("ruff", ruff, Path("/src/python")))
+        self.assertEqual(got, ["mypy timelog/__init__.py no-untyped-def Function is missing a type annotation",
+                               "pyright timelog/_api.py reportArgumentType Argument of type \"str\"",
+                               "ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
+        versions = {"mypy": "2.4.0"}
+        base = "# header\nversion mypy 2.4.0\n" + "".join(e + "\n" for e in got)
+        self.assertEqual(vm.typing_gate(base, got, versions), [])
+        # cp0-a-2's swap: one error fixed pays for a new one at the same count
+        swapped = [got[0], got[1], "mypy timelog/__init__.py assignment Incompatible types in assignment"]
+        self.assertEqual(vm.typing_gate(base, swapped, versions),
+                         ["new: mypy timelog/__init__.py assignment Incompatible types in assignment",
+                          "gone: ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
+        self.assertEqual(vm.typing_gate(base, got, {"mypy": "2.5.0"}),
+                         ["mypy 2.5.0 installed, the baseline is for 2.4.0"])
+        with self.assertRaises(ValueError):
+            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg)
+
+    def test_f183_a_lab_leg_needs_every_scenario(self) -> None:
+        total = "  TOTAL: {0} passed, 0 failed, 0 skipped (of {0}) | 2858 cases | 83.3s wall"
+        self.assertEqual(vm.lab_count(total.format(112), 112), "")
+        self.assertEqual(vm.lab_count(total.format(106), 112), "the lab ran 106 scenarios, not 112")  # cp0-a-5
+        self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
+        self.assertEqual(vm.LAB_ALL, 112)
+        self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
+
+    def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
+        run_lab = REPO_ROOT / "lab" / "run_lab.py"
+        if not run_lab.is_file():
+            self.skipTest("no lab/ in this copy")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)  # a stub lab: the real run_lab.py, a two-scenario harness, a stub timelog package
+            for d in ("lab/workflows", "python/timelog"):
+                (root / d).mkdir(parents=True)
+            (root / "lab" / "run_lab.py").write_bytes(run_lab.read_bytes())
+            (root / "python" / "timelog" / "__init__.py").write_text("__version__ = 'stub'\n")
+            (root / "lab" / "harness.py").write_text(
+                "from types import SimpleNamespace as NS\nREGISTRY = []\n"
+                "def run_one(s):\n    return NS(domain=s.domain, name=s.name, skipped=False, passed=True, cases=1, "
+                "duration_s=0.0, detail='')\n")
+            (root / "lab" / "workflows" / "domain_ok.py").write_text(
+                "import harness\nharness.REGISTRY += [harness.NS(domain=d, name=d + '_1') for d in "
+                "('concurrency', 'edge')]\n")
+
+            def lab(*args: str) -> tuple[int, str]:
+                p = subprocess.run([sys.executable, str(root / "lab" / "run_lab.py"), "--report", str(root / "r.md"),
+                                    *args], capture_output=True, text=True, timeout=120)
+                return p.returncode, p.stdout
+
+            rc, out = lab()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("(of 2)", out)
+            self.assertEqual(lab("--domain", "edge")[0], 0)
+            for args in (("--domain", "concurrencyy"), ("--quick", "--domain", "concurrency")):  # cp0-a-4, cp0-a-5
+                with self.subTest(args=args):
+                    rc, out = lab(*args)
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn("FATAL", out)
+            (root / "lab" / "workflows" / "domain_bad.py").write_text("from harness import compare_strict\n")
+            rc, out = lab()
+            self.assertEqual(rc, 2, out)
+            self.assertIn("failed to import domain_bad", out)
+
+    @staticmethod
+    def _tsan(leg: str, report: str, log: str = "") -> int:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "logs").mkdir()
+            (Path(td) / "rep").mkdir()
+            L = vm.Leg(leg, argparse.Namespace(root=Path(td)))
+            L.log.write_text(log)
+            (Path(td) / "rep" / "report.1").write_text(report)
+            return vm.tsan_count(L, Path(td) / "rep", stock=leg == "ft-tsan")
+
+    def test_f185_tsan_counting_on_the_stock_and_the_instrumented_interpreter(self) -> None:
+        cases = {  # report: counted on ft-tsan (stock 3.14t), counted on ft-tsan-full (TSan-built 3.14t)
+            "F-175: a new memoryview in memory a finished thread used":
+                (_race("pagespan_getbuffer", "pagespan_getbuffer", "finished"), 0, 1),
+            "cp0-a-3: two live threads race in pagespan_getbuffer":
+                (_race("pagespan_getbuffer", "pagespan_getbuffer", "running"), 1, 1),
+            "cp0-c-6: a new iterator in memory a finished thread's iterator used":
+                (_race("pytimelog_make_iter", "pytimelogiter_detach_locked", "finished"), 0, 1),
+            "F-168: a live race on a block that a finished thread allocated":
+                (_race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running",
+                       alloc_by_finished=True), 1, 1),
+            "the interpreter's own race": (_race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so"),
+                                           0, 1),
+        }
+        for name, (report, on_stock, on_full) in cases.items():
+            for leg, want in (("ft-tsan", on_stock), ("ft-tsan-full", on_full)):
+                with self.subTest(name, leg=leg):
+                    self.assertEqual(self._tsan(leg, report + "ThreadSanitizer: reported 1 warnings\n"), want)
+        for log, report in (("FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", ""),  # cp0-a-14
+                            ("", "ThreadSanitizer: CHECK failed: tsan_rtl.cpp:1 \"((x)) != (0)\" (0x0, 0x0)\n"),
+                            ("ThreadSanitizer: main thread finished with ignores enabled\n", "")):
+            with self.subTest(log=log, report=report):
+                self.assertEqual(self._tsan("ft-tsan", report, log), 1)
+
+    def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
+        def legs(*pairs: str) -> list[dict]:
+            return [{"leg": n, "status": s} for n, s in zip(pairs[::2], pairs[1::2])]
+        self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", None), 0)  # no --perf-base
+        self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", "v1.4.0"), 3)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "rigor", None), 3)  # cp0-c-8
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 0)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "FAIL"), "full", None), 1)
+        rows = [{"name": n, "suite": s, "result": r} for n, s, r in (
+            ("F-093", "py-dbg", "SKIP"), ("F-092", "py-ft", "SKIP"), ("F-152", "py-ft", "SKIP"),
+            ("F-094", "py", "KILLED"))]
+        self.assertEqual(vm.mutation_skips({"rows": rows}), "rows skipped: py-dbg 1, py-ft 2")  # cp0-a-10
+        self.assertEqual(vm.mutation_skips({"rows": rows[3:]}), "")
+
+    def test_f187_a_kill_names_its_killer(self) -> None:
+        import mutants
+        outputs = {
+            "FAILED python/tests/test_x.py::test_y - AssertionError: boom\n": "python/tests/test_x.py::test_y",
+            "  Running: f022_failed_delete ... FAILED\n    x.c:12: Expected 4 != 1\n": "f022_failed_delete",
+            "  Running: a ...  Got 8\nPASSED\n  Running: f028_b ... FAILED\n    t.c:9: no trigger\n\n"  # a prints
+            "Test Results: 1 passed, 1 failed\n\nFailed tests:\n  - f028_b: no trigger\n": "f028_b",
+            "  Running: f003_a ... PASSED\n  Running: f003_b ... ==9==ERROR: AddressSanitizer: SEGV\n": "f003_b",
+            "The following tests FAILED:\n\t  3 - py_handle_tests (Failed)\n": "py_handle_tests",
+            'Fatal Python error: Aborted\n  File "/t/python/tests/test_fastcall_methods.py", line 33 in test_append\n':
+                "test_fastcall_methods.py::test_append",  # a crash pytest could not report (--capture=sys shows it)
+            "SUBFAILED[case a] (leg='x') demo/tests/test_ci_harnesses.py::T::test_z\n":
+                "demo/tests/test_ci_harnesses.py::T::test_z",  # a unittest subTest under pytest
+            "..\nObjects/object.c:609: PyObject_CallFinalizerFromDealloc: Assertion \"x\" failed\nFatal Python error: "
+            "_PyObject_AssertFailed\n  File \"/v/_pytest/python.py\", line 167 in pytest_pyfunc_call\n":
+                'Objects/object.c:609: PyObject_CallFinalizerFromDealloc: Assertion "x" failed',  # in a dealloc
+            "$ /b/oracle_fuzz_ops 1 1 4000\nfuzz_ops cfg=1\nMISMATCH at op 77: engine 1194, model 1195\n":
+                "rc=1: MISMATCH at op 77: engine 1194, model 1195",
+        }
+        for out, want in outputs.items():
+            with self.subTest(want=want):
+                self.assertEqual(mutants.killer(out, 1), want)
+
+    def test_f187_kills_must_hold_up(self) -> None:
+        import mutants
+
+        class Fake(mutants.Suite):  # the row logic of Suite.run, with scripted test and build outcomes
+            def __init__(self, a: argparse.Namespace, kills: list[bool], build_out: str = "") -> None:
+                super().__init__("core", a)
+                self.kills, self.build_out, self.builds = iter(kills), build_out, 0
+
+            def setup(self, files: list[str]) -> None:
+                pass
+
+            def build(self, log: Path) -> int:
+                self.builds += 1
+                if self.builds > 1 and self.build_out:  # the pristine build passes, the mutant's fails
+                    log.write_text(log.read_text() + self.build_out)
+                    return 1
+                return 0
+
+            def attempt(self, log: Path) -> tuple[bool, str]:
+                k = next(self.kills)
+                return k, "test_x" if k else ""
+
+        def row(expect: str, threaded: bool = False, build_kills: str = "") -> dict:
+            return {"name": "r", "suite": "core", "expect": expect, "edits": (), "why": "", "threaded": threaded,
+                    "build_kills": build_kills}
+
+        cases = [  # row, pristine + row outcomes, (result, runs)
+            (row("survives:F-1"), [False, True, False], ("SURVIVED", "1/2")),  # a flaky kill does not count (cp0-c-4)
+            (row("survives:F-1"), [False, True, True], ("KILLED", "2/2")),
+            (row("killed", threaded=True), [False, True, True, False], ("SURVIVED", "2/3")),  # decayed (cp0-c-3)
+            (row("killed", threaded=True), [False, True, True, True], ("KILLED", "3/3")),
+            (row("killed"), [True, False, True], ("KILLED", "1/1")),  # a pristine flake is retried once
+            (row("killed"), [True, True], ("ERROR", None)),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            (Path(td) / "logs").mkdir()
+            for r, kills, want in cases:
+                with self.subTest(expect=r["expect"], threaded=r["threaded"], kills=kills):
+                    Fake(a, kills).run([r], [])
+                    self.assertEqual((r["result"], r.get("runs")), want)
+            for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: unknown type name\n", "ERROR")):
+                with self.subTest(build=out):  # cp0-a-13: a build_kills row needs its own compiler message
+                    r = row("killed", build_kills='"X" redefined')
+                    Fake(a, [False], build_out=out).run([r], [])
+                    self.assertEqual(r["result"], want)
+
+    def test_f038_is_open_stays_deleted(self) -> None:
+        if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)
+            self.assertEqual(vm.f038_hits(REPO_ROOT), [])
+        with tempfile.TemporaryDirectory() as td:  # the static leg's scan sees it come back
+            (Path(td) / "core" / "src" / "q").mkdir(parents=True)
+            (Path(td) / "core" / "src" / "q" / "a.h").write_text("int x;\nbool is_open;\nint is_opened;\n")
+            self.assertEqual(vm.f038_hits(Path(td)), [f"{Path('core/src/q/a.h')}:2"])
+
+    def test_f181_deferrals_name_checks_a_leg_runs(self) -> None:
+        import mutants
+        import revert_check as rc
+        rows = [{"name": n, "suite": "s", "expect": e, "result": r, "threaded": th, "runs": k} for n, e, r, th, k in (
+            ("R1", "killed", "KILLED", False, "1/1"), ("R2", "killed", "KILLED", True, "3/3"),
+            ("R3", "killed", "KILLED", True, "1/1"), ("R4", "survives:F-1", "SURVIVED", False, "0/1"))]
+        cases = {("ft-tsan",): 0, ("R1", "R2"): 0, ("R3",): 1, ("R4",): 1, ("no-leg",): 1, (): 1, ("perf", "R9"): 1}
+        for guards, n in cases.items():  # R3: a threaded row killed once is no proof (3 of 3)
+            with self.subTest(guards=guards):
+                self.assertEqual(len(rc.guard_problems(list(guards), rows)), n)
+        killed = {r["name"] for r in mutants.ROWS if r["expect"] == "killed"}
+        for line in (CI / "revert_deferred.txt").read_text().splitlines():  # the tracked list names real checks only
+            w = line.split("#")[0].split()
+            if w:
+                with self.subTest(line=w[0]):
+                    self.assertTrue(len(w) > 1 and all(g in vm.FULL or g in killed for g in w[1].split(",")), line)
+
+    def test_f181_a_ratchet_must_be_whole_and_of_the_tip(self) -> None:
+        import revert_check as rc
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "mutants.json"
+            for data, ok in (({"head": "T", "only": [], "rows": []}, True),
+                             ({"head": "T", "only": ["R1"], "rows": []}, False),  # an --only run
+                             ({"head": "T", "rows": []}, False),  # from before --only was recorded
+                             ({"head": "U", "only": [], "rows": []}, False)):
+                with self.subTest(data=data), contextlib.redirect_stderr(io.StringIO()):
+                    p.write_text(json.dumps(data))
+                    self.assertEqual(rc.load_ratchet(p, "T") is not None, ok)
+
+    def test_f181_every_product_commit_is_checked_and_its_tests_pass_first(self) -> None:
+        import revert_check as rc
+        mapped = {"aaa": ["021"], "bbb": []}
+        self.assertEqual(rc.finding_ids("aaa", "test(F-001): x", mapped), ["021"])
+        self.assertEqual(rc.finding_ids("bbb", "fix(F-002): x", mapped), [])  # the map wins: none
+        self.assertEqual(rc.finding_ids("ccc", "fix(F-023, F-110): x", mapped), ["023", "110"])
+        self.assertIsNone(rc.finding_ids("ccc", "test(F-001): x", mapped))
+        for paths, ships in ((["core/src/tl_timelog.c"], True), (["CMakeLists.txt"], True), (["pyproject.toml"], True),
+                             (["core/tests/test_x.c", "docs/a.md"], False), (["core/srcx/a.c"], False)):
+            with self.subTest(paths=paths):  # a shipped file: UNCHECKED unless named fix(F-...) or mapped
+                self.assertEqual(rc.ships(paths), ships)
+        self.assertEqual(rc.verdict(["c passed"], ["c failed"])[0], "KILLED")
+        self.assertEqual(rc.verdict(["c passed", "py0 passed"], ["c passed", "py0 passed"])[0], "SURVIVED")
+        self.assertEqual(rc.verdict(["py0 failed"], ["py0 failed"])[0], "UNSTABLE")  # red with the fix proves nothing
+        self.assertEqual(rc.verdict(["c not run"], ["c not run"])[0], "NOTEST")
 
 
 if __name__ == "__main__":
