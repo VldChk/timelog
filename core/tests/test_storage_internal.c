@@ -1853,13 +1853,10 @@ TEST_DECLARE(storage_segment_build_l1_enomem_every_alloc_cleanup) {
 }
 
 /*===========================================================================
- * Debug Validation Tests (Internal API)
+ * Validation Tests (Internal API)
  *
- * These validation functions are only available in debug builds.
  * They test internal invariants that may change with implementation.
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 TEST_DECLARE(storage_page_validate_correct) {
     tl_alloc_ctx_t alloc;
@@ -1961,8 +1958,6 @@ TEST_DECLARE(storage_manifest_validate_correct) {
     tl__alloc_destroy(&alloc);
 }
 
-#endif /* TL_DEBUG */
-
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -2054,12 +2049,10 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_segment_build_l0_enomem_every_alloc_cleanup);
     RUN_TEST(storage_segment_build_l1_enomem_every_alloc_cleanup);
 
-#ifdef TL_DEBUG
-    /* Debug validation tests (5 tests) */
+    /* Validation tests (5 tests) */
     RUN_TEST(storage_page_validate_correct);
     RUN_TEST(storage_catalog_validate_correct);
     RUN_TEST(storage_segment_validate_l0);
     RUN_TEST(storage_segment_validate_l1);
     RUN_TEST(storage_manifest_validate_correct);
-#endif
 }

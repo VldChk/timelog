@@ -1055,10 +1055,8 @@ bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 static bool debug_records_sorted(const tl_record_t* arr, size_t len) {
     if (len <= 1) return true;
@@ -1107,5 +1105,3 @@ bool tl_memtable_validate(const tl_memtable_t* mt) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

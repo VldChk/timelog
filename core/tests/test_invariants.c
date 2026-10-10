@@ -8,6 +8,7 @@
  * - Validation after flush (single and multiple)
  * - TL_TS_MAX edge cases (no sentinel assumption)
  * - NULL pointer handling
+ * - Corruption of a segment page or a sealed memrun is reported (every build)
  *
  * NOTE: Other invariants are verified in:
  * - test_storage_internal.c: Page sortedness, segment bounds, L1 non-overlap
@@ -296,6 +297,108 @@ TEST_DECLARE(inv_l0_generation_ordering_after_flush) {
 }
 
 /*===========================================================================
+ * Corruption Detection (F-135, F-163)
+ *
+ * Each test corrupts a published structure in place through its snapshot,
+ * checks that tl_validate() reports it, and restores it before asserting.
+ * Manual maintenance, one thread: nothing else reads it meanwhile.
+ *===========================================================================*/
+
+/* F-135: outside Debug builds tl_validate() was `return TL_OK`, so this failed
+ * in Release (the c-rel leg and every Windows leg). */
+TEST_DECLARE(f135_validate_detects_unsorted_segment_page) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 100; ts < 110; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    TEST_ASSERT_MSG(tl_manifest_l0_count(m) == 1 &&
+                    tl_manifest_l0_get(m, 0)->catalog.n_pages == 1,
+                    "trigger not reached: one L0 segment with one page");
+    tl_page_t* page = tl_manifest_l0_get(m, 0)->catalog.pages[0].page;
+    TEST_ASSERT_MSG(page->count == 10, "trigger not reached: page of 10 records");
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+
+    tl_ts_t first = page->ts[0];
+    page->ts[0] = page->ts[9];   /* page unsorted, its min_ts stale */
+    tl_status_t st = tl_validate(snap);
+    page->ts[0] = first;
+
+    TEST_ASSERT_STATUS(TL_EINTERNAL, st);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* F-163: tl_validate() never looked inside sealed memruns: an unsorted run,
+ * tombstones out of order (the state F-022 left) and wrong bounds passed. */
+TEST_DECLARE(f163_validate_detects_corrupt_sealed_memrun) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 480;   /* seals after a few dozen records */
+    cfg.sealed_wait_ms = 0;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 5000, 5010));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 6000, 6010));
+    tl_status_t st = TL_OK;
+    for (int i = 0; i < 200 && st == TL_OK; i++) {
+        st = tl_append(tl, 1000 + i, (tl_handle_t)(i + 1));
+    }
+    TEST_ASSERT_MSG(st == TL_OK || st == TL_EBUSY, "append failed");
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    TEST_ASSERT_MSG(tl_memview_sealed_len(mv) > 0,
+                    "trigger not reached: no sealed memrun");
+    tl_memrun_t* mr = tl_memview_sealed_get(mv, 0);
+    TEST_ASSERT_MSG(mr->run_len >= 4 && mr->tombs_len == 2,
+                    "trigger not reached: memrun 0 holds records and both tombstones");
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+
+    /* Each corruption trips one check of tl_memrun_validate only: the swap
+     * keeps the first and last record, so the bounds still match. */
+    tl_status_t got[3];
+    size_t a = 1;
+    size_t b = mr->run_len - 2;
+    tl_record_t ra = mr->run[a];
+    mr->run[a] = mr->run[b];             /* 1. run unsorted */
+    mr->run[b] = ra;
+    got[0] = tl_validate(snap);
+    mr->run[b] = mr->run[a];
+    mr->run[a] = ra;
+
+    tl_interval_t t0 = mr->tombs[0];
+    mr->tombs[0] = mr->tombs[1];         /* 2. tombstones out of order */
+    mr->tombs[1] = t0;
+    got[1] = tl_validate(snap);
+    mr->tombs[1] = mr->tombs[0];
+    mr->tombs[0] = t0;
+
+    tl_ts_t max_ts = mr->max_ts;
+    mr->max_ts = mr->min_ts;             /* 3. bounds below the data */
+    got[2] = tl_validate(snap);
+    mr->max_ts = max_ts;
+
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[0]);
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[1]);
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[2]);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -317,5 +420,9 @@ void run_invariants_tests(void) {
     /* L0 generation ordering (1 test) */
     RUN_TEST(inv_l0_generation_ordering_after_flush);
 
-    /* Total: 11 tests */
+    /* Corruption detection, every build (2 tests) */
+    RUN_TEST(f135_validate_detects_unsorted_segment_page);
+    RUN_TEST(f163_validate_detects_corrupt_sealed_memrun);
+
+    /* Total: 13 tests */
 }

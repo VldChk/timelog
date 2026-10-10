@@ -961,7 +961,6 @@ TEST_DECLARE(ds_intervals_destroy_idempotent) {
     tl__alloc_destroy(&alloc);
 }
 
-#ifdef TL_DEBUG
 TEST_DECLARE(ds_intervals_validate_correct) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -976,7 +975,6 @@ TEST_DECLARE(ds_intervals_validate_correct) {
     tl_intervals_destroy(&iv);
     tl__alloc_destroy(&alloc);
 }
-#endif
 
 /*===========================================================================
  * Min-Heap Tests
@@ -1252,9 +1250,7 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(ds_intervals_cursor_skip_to);
     RUN_TEST(ds_intervals_cursor_skip_to_unbounded);
     RUN_TEST(ds_intervals_destroy_idempotent);
-#ifdef TL_DEBUG
     RUN_TEST(ds_intervals_validate_correct);
-#endif
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);

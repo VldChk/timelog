@@ -464,10 +464,8 @@ bool tl_memview_overlaps(const tl_memview_t* mv, tl_ts_t t1, tl_ts_t t2,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 #include "../internal/tl_intervals.h"
 #include "../internal/tl_recvec.h"
@@ -561,7 +559,8 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     size_t sealed_len = tl_memview_sealed_len(mv);
     for (size_t i = 0; i < sealed_len; i++) {
-        if (tl_memview_sealed_get(mv, i) == NULL) {
+        const tl_memrun_t* mr = tl_memview_sealed_get(mv, i);
+        if (mr == NULL || !tl_memrun_validate(mr)) {
             return false;
         }
     }
@@ -578,5 +577,3 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

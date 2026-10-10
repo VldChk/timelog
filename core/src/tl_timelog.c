@@ -2090,11 +2090,7 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
         return TL_EINVAL;
     }
 
-#ifndef TL_DEBUG
-    (void)snap;
-    return TL_OK;
-#else
-    /* Debug builds validate from the leaves up: each component checks its
+    /* Validate from the leaves up, in every build: each component checks its
      * own invariants, then we verify cross-component bounds at the top. */
     const tl_manifest_t* manifest = tl_snapshot_manifest(snap);
     const tl_memview_t* memview = tl_snapshot_memview(snap);
@@ -2114,7 +2110,6 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
     }
 
     return TL_OK;
-#endif /* TL_DEBUG */
 }
 
 /* Manifest publication keeps writer_mu acquisition and seqlock entry as

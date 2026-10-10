@@ -136,10 +136,9 @@ TL_INLINE void tl_page_get_record(const tl_page_t* page, size_t idx,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate page invariants.
  * @return true if valid, false if invariants violated
@@ -150,7 +149,6 @@ TL_INLINE void tl_page_get_record(const tl_page_t* page, size_t idx,
  * - max_ts == ts[count-1] when count > 0
  */
 bool tl_page_validate(const tl_page_t* page);
-#endif
 
 /*===========================================================================
  * Page Metadata (Catalog Entry)
@@ -280,10 +278,9 @@ TL_INLINE uint32_t tl_page_catalog_count(const tl_page_catalog_t* cat) {
 }
 
 /*---------------------------------------------------------------------------
- * Validation (Debug Only)
+ * Validation
  *---------------------------------------------------------------------------*/
 
-#ifdef TL_DEBUG
 /**
  * Validate catalog invariants.
  * @return true if valid, false if invariants violated
@@ -294,6 +291,5 @@ TL_INLINE uint32_t tl_page_catalog_count(const tl_page_catalog_t* cat) {
  * - all page pointers non-NULL
  */
 bool tl_page_catalog_validate(const tl_page_catalog_t* cat);
-#endif
 
 #endif /* TL_PAGE_H */

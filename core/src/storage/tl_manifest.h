@@ -225,10 +225,9 @@ TL_INLINE tl_segment_t* tl_manifest_l1_get(const tl_manifest_t* m, size_t idx) {
 size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1);
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate manifest invariants.
  * @return true if valid, false if invariants violated
@@ -240,6 +239,5 @@ size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1);
  * - Cached bounds correct (if has_bounds)
  */
 bool tl_manifest_validate(const tl_manifest_t* m);
-#endif
 
 #endif /* TL_MANIFEST_H */

@@ -2312,9 +2312,7 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
 
     /* Validation confirms the L1 non-overlap invariant holds. */
-#ifdef TL_DEBUG
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
-#endif
 
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
@@ -2365,9 +2363,7 @@ static void compact_window_rounds(tl_ts_t window_size, tl_ts_t window_origin,
     TEST_ASSERT_EQ_U64(0, stats.segments_l0);
     TEST_ASSERT_EQ_U64(0, stats.tombstone_count);
     TEST_ASSERT_EQ_U64(3 * (ordinary + 1), stats.records_estimate);
-#ifdef TL_DEBUG
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
-#endif
     tl_snapshot_release(snap);
     tl_close(tl);
 }

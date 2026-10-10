@@ -233,10 +233,9 @@ TL_INLINE tl_intervals_imm_t tl_memrun_tombs_imm(const tl_memrun_t* mr) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate memrun invariants.
  * @return true if valid, false if invariants violated
@@ -250,6 +249,5 @@ TL_INLINE tl_intervals_imm_t tl_memrun_tombs_imm(const tl_memrun_t* mr) {
  * - refcnt > 0
  */
 bool tl_memrun_validate(const tl_memrun_t* mr);
-#endif
 
 #endif /* TL_MEMRUN_H */

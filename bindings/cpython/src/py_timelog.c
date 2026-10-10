@@ -2937,9 +2937,17 @@ PyTimelog_validate(PyTimelog* self, PyObject* Py_UNUSED(args))
         return NULL;
     }
 
-    tl_status_t st = tl_validate(snap);
+    /* O(N) walk of a pinned snapshot; no internal lock is held. */
+    tl_status_t st;
+    Py_BEGIN_ALLOW_THREADS
+    st = tl_validate(snap);
+    Py_END_ALLOW_THREADS
     tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
+    if (st == TL_EINTERNAL) {
+        /* TimelogError, as documented; TL_EINTERNAL maps to SystemError elsewhere. */
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "snapshot validation failed");
+    }
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
@@ -3612,7 +3620,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"validate", (PyCFunction)PyTimelog_validate, METH_NOARGS,
      "validate() -> None\n\n"
-     "Run snapshot validation; raises TimelogError on invariant failure."},
+     "Walk the snapshot (O(N)); raises TimelogError on an invariant violation."},
 
     /* PageSpan factory methods */
     {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,

@@ -13,6 +13,7 @@
 #include "timelogpy/py_errors.h"
 #include "timelogpy/py_module_state.h"
 #include "timelog/timelog.h"
+#include "query/tl_snapshot.h"   /* F-135 test corrupts a flushed page */
 
 static PyObject* test_module = NULL;
 static PyObject* test_timelog_type = NULL;
@@ -1280,6 +1281,46 @@ TEST(validate_empty)
     close_and_dealloc(tl);
 }
 
+/* F-135: validate() returned None in Release builds (tl_validate was a no-op
+ * there) and raised SystemError in Debug builds, not TimelogError. */
+TEST(f135_validate_raises_timelog_error)
+{
+    PyTimelog* tl = create_timelog_custom("disabled", NULL);
+    ASSERT_NOT_NULL(tl);
+    for (long long ts = 100; ts < 110; ts++) {
+        PyObject* r = PyObject_CallMethod((PyObject*)tl, "append", "LO", ts, Py_None);
+        ASSERT_NOT_NULL(r);
+        Py_DECREF(r);
+    }
+    PyObject* flushed = PyObject_CallMethod((PyObject*)tl, "flush", NULL);
+    ASSERT_NOT_NULL(flushed);
+    Py_DECREF(flushed);
+
+    /* Corrupt the flushed page in place through a core snapshot (shared with
+     * the snapshot validate() takes), then restore it. */
+    tl_snapshot_t* snap = NULL;
+    ASSERT(tl_snapshot_acquire(tl->tl, &snap) == TL_OK);
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    if (tl_manifest_l0_count(m) != 1) {
+        tl_snapshot_release(snap);
+        ASSERT(!"trigger not reached: one flushed L0 segment");
+    }
+    tl_page_t* page = tl_manifest_l0_get(m, 0)->catalog.pages[0].page;
+    tl_ts_t first = page->ts[0];
+    page->ts[0] = page->ts[page->count - 1];   /* page unsorted */
+    PyObject* res = PyObject_CallMethod((PyObject*)tl, "validate", NULL);
+    page->ts[0] = first;
+    tl_snapshot_release(snap);
+
+    ASSERT_NULL(res);
+    ASSERT_EXCEPTION(test_timelog_error);
+
+    res = PyObject_CallMethod((PyObject*)tl, "validate", NULL);
+    ASSERT(res == Py_None);
+    Py_DECREF(res);
+    close_and_dealloc(tl);
+}
+
 TEST(start_maintenance_disabled_fails)
 {
     /* start_maintenance in disabled mode raises TimelogError */
@@ -1641,6 +1682,7 @@ int main(int argc, char* argv[])
     run_next_prev_ts_empty();
     run_next_prev_ts_out_of_range();
     run_validate_empty();
+    run_f135_validate_raises_timelog_error();
 
     /* Overflow validation tests */
     printf("\n[Overflow Validation]\n");
