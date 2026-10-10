@@ -99,6 +99,9 @@ Focus: correctness fixes from the October 2026 review.
   full check in Release builds instead of returning `TL_OK`.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
   for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
+- C test suite (`test_timelog`): a failed threaded test ends the run (1.4.0
+  kept going while its threads ran on), and on POSIX a test still running
+  after 300 s ends it with exit code 124.
 
 ## 1.4.0
 

@@ -2,6 +2,10 @@
 #include "timelog/timelog.h"
 #include <inttypes.h>
 #include <stdbool.h>
+#ifndef _WIN32
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 /*===========================================================================
  * Global Test Context
@@ -11,12 +15,31 @@ test_context_t g_test_ctx;
 static const char* g_test_filter;
 static bool test_name_in_list(const char* list, const char* name);
 
+/* Per-test watchdog (POSIX): a test still running after this long ends the
+ * run with exit code 124 instead of hanging until ctest's group timeout. The
+ * stuck test is the last "Running:" line, flushed before the test starts.
+ * The slowest test, the full-mode stress run, takes about 60 s. */
+#define TEST_WATCHDOG_SECONDS 300
+
+#ifndef _WIN32
+static void test_watchdog(int sig) {
+    static const char msg[] = "TIMEOUT: the test ran past the per-test watchdog\n";
+    (void)sig;
+    ssize_t n = write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+    (void)n;
+    _exit(124);
+}
+#endif
+
 /*===========================================================================
  * Test Framework Implementation
  *===========================================================================*/
 
 void test_init(void) {
     memset(&g_test_ctx, 0, sizeof(g_test_ctx));
+#ifndef _WIN32
+    signal(SIGALRM, test_watchdog);
+#endif
 }
 
 void test_run(const char* name, test_fn fn) {
@@ -31,7 +54,13 @@ void test_run(const char* name, test_fn fn) {
     int prev_failed = g_test_ctx.failed;
 
     /* Run the test */
+#ifndef _WIN32
+    alarm(TEST_WATCHDOG_SECONDS);
+#endif
     fn();
+#ifndef _WIN32
+    alarm(0);
+#endif
 
     /* If no failure was recorded, the test passed */
     if (g_test_ctx.failed == prev_failed) {
@@ -126,6 +155,19 @@ int test_report(void) {
     }
 
     return g_test_ctx.failed > 0 ? 1 : 0;
+}
+
+/* Prints the report and returns its status; after a failure it ends the
+ * process at once. A failed TEST_ASSERT returns without closing its
+ * instance, so its threads may still run, and the exit-time leak check would
+ * only report that instance again (CP1-C-11). */
+int test_finish(void) {
+    int rc = test_report();
+    if (rc != 0) {
+        fflush(stdout);
+        _Exit(rc);
+    }
+    return rc;
 }
 
 /*===========================================================================
@@ -350,5 +392,5 @@ int main(int argc, char* argv[]) {
         s->runner();
     }
 
-    return test_report();
+    return test_finish();
 }
