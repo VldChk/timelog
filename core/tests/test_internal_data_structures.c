@@ -288,6 +288,58 @@ TEST_DECLARE(ds_recvec_sort_with_seqs_tie_breaker) {
     tl__alloc_destroy(&alloc);
 }
 
+typedef struct { tl_record_t rec; tl_seq_t seq; } ds_recseq_t;
+
+static int ds_recseq_cmp(const void* a, const void* b) {
+    const ds_recseq_t* x = a;
+    const ds_recseq_t* y = b;
+    if (x->rec.ts != y->rec.ts) return x->rec.ts < y->rec.ts ? -1 : 1;
+    if (x->rec.handle != y->rec.handle) return x->rec.handle < y->rec.handle ? -1 : 1;
+    return (x->seq > y->seq) - (x->seq < y->seq);
+}
+
+/* F-166: (ts, handle, seq) order with each seq kept on its record, for every size and input shape. */
+TEST_DECLARE(ds_recvec_sort_with_seqs_shapes) {
+    static const size_t sizes[] = {0, 1, 2, 1023, 1024, 1025, 4097, 100000};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    uint64_t x = 88172645463325252ull;
+    for (size_t si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+        size_t n = sizes[si];
+        for (int shape = 0; shape < 7; shape++) {
+            tl_recvec_t rv;
+            tl_recvec_init(&rv, &alloc);
+            tl_seq_t* seqs = malloc((n + 1) * sizeof *seqs);
+            ds_recseq_t* want = malloc((n + 1) * sizeof *want);
+            TEST_ASSERT(seqs != NULL && want != NULL);
+            for (size_t i = 0; i < n; i++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                tl_ts_t ts = shape == 0 ? (tl_ts_t)(x % (n + 1))                  /* random */
+                           : shape == 1 ? (tl_ts_t)i                              /* sorted */
+                           : shape == 2 ? (tl_ts_t)(n - i)                        /* reverse */
+                           : shape == 3 ? 42                                      /* all equal */
+                           : shape == 4 ? (tl_ts_t)(x % 4)                        /* few distinct */
+                           : shape == 5 ? (tl_ts_t)(i < n / 2 ? i : n - i)        /* organ pipe */
+                           : (tl_ts_t)(i % 64);                                   /* sawtooth */
+                tl_handle_t h = (tl_handle_t)((x >> 32) % 3);   /* equal (ts, handle) pairs: seq decides */
+                seqs[i] = (tl_seq_t)((i * 7919u) % 1000003u);   /* unique: 1000003 is prime */
+                want[i] = (ds_recseq_t){{ts, h}, seqs[i]};
+                TEST_ASSERT_STATUS(TL_OK, tl_recvec_push(&rv, ts, h));
+            }
+            qsort(want, n, sizeof *want, ds_recseq_cmp);
+            TEST_ASSERT_STATUS(TL_OK, tl_recvec_sort_with_seqs(&rv, seqs));
+            for (size_t i = 0; i < n; i++) {
+                const tl_record_t* r = tl_recvec_get(&rv, i);
+                TEST_ASSERT(r->ts == want[i].rec.ts && r->handle == want[i].rec.handle && seqs[i] == want[i].seq);
+            }
+            free(seqs);
+            free(want);
+            tl_recvec_destroy(&rv);
+        }
+    }
+    tl__alloc_destroy(&alloc);
+}
+
 /*===========================================================================
  * Interval Set Tests
  *===========================================================================*/
@@ -1215,6 +1267,7 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(ds_recvec_push_n_zero);
     RUN_TEST(ds_recvec_destroy_idempotent);
     RUN_TEST(ds_recvec_sort_with_seqs_tie_breaker);
+    RUN_TEST(ds_recvec_sort_with_seqs_shapes);
 
     /* Math helper tests */
     RUN_TEST(ds_math_overflow_i64);

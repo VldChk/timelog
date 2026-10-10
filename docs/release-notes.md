@@ -183,6 +183,10 @@ Focus: correctness fixes from the October 2026 review.
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- Out-of-order records are sorted with an in-tree merge sort when the
+  memtable flushes or seals and when a snapshot copies the out-of-order
+  buffer: O(n log n) on every platform C library, and its temporary memory
+  comes from the configured allocator. 1.4.0 used the C library's `qsort`.
 
 ### For contributors
 
