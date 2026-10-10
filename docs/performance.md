@@ -29,6 +29,10 @@ CPython `3.13.12`, median of 5:
 | `delete_range(t1, t2)` | 18,059.6 ns | 13,289.3 ns | 1.36x |
 | `delete_before(ts)` | 109.7 ns | 80.8 ns | 1.36x |
 
+The `delete_range` row is not a per-delete constant: it averages 100,000 point deletes, and up to
+v1.4.0 each one cost O(T) in the T tombstones already pending, so the figure grew with the length of
+the run (F-048). Deletes now cost O(log T + k); the row has not been re-measured since.
+
 `bulk_append` measured provenance:
 
 | Path | ns/record | Relative |
@@ -60,7 +64,7 @@ not a hardware-independent guarantee and should not be mixed with historical
 Use conditional wording tied to measured conditions:
 
 - Insert path: amortized O(1) on memtable ingest path under bounded maintenance contention.
-- Delete path: tombstone insertion complexity depends on tombstone interval state; avoid universal O(1) claim.
+- Delete path: a delete costs O(log T + k) with T tombstone intervals pending and k of them touched, plus one O(T) shift when it lands before pending tombstones (deletes in append order shift nothing); avoid a universal O(1) claim.
 - Point lookup: near O(log N) when fan-out is bounded.
 - Range query: near O(log N + M) with bounded fan-out and linear scan in output size `M`.
 

@@ -199,7 +199,10 @@ Tombstone operations and filtering.
 | D3 | 10,000 | 0.274 | 36.5K | O(N) + O(log T) | Point query on deleted timestamp |
 | D4 | 50,000 | 1.393 | 35.9K | O(N) + O(K·log P + M) | Range query after deletion |
 
-**Note:** Measurements include data loading. Tombstone insertion itself is O(log T) and sub-millisecond.
+**Note:** Measurements include data loading. Tombstone insertion was not O(log T) at the time of
+this report: up to v1.4.0 a delete cost O(T) in the T tombstone intervals already pending, and one
+delete over k of them O(k x T) (F-048). It now costs O(log T + k), plus one O(T) shift when the
+delete lands before pending tombstones.
 
 **Observations:**
 - Tombstone insertion time is negligible compared to data loading

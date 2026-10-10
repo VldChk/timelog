@@ -21,6 +21,7 @@
 #include "internal/tl_math.h"
 
 #include <string.h>
+#include <time.h>
 
 static tl_status_t intervals_insert_seq(tl_intervals_t* iv,
                                         tl_ts_t t1,
@@ -976,6 +977,231 @@ TEST_DECLARE(ds_intervals_validate_correct) {
     tl__alloc_destroy(&alloc);
 }
 
+/*---------------------------------------------------------------------------
+ * Random inserts against a per-cell model (F-048, F-022)
+ *
+ * Bounds come from {TL_TS_MIN, 0..64, TL_TS_MAX}, so a set is constant on
+ * each of 67 cells: 0 = [TL_TS_MIN, 0), 1..64 = the timestamps 0..63,
+ * 65 = [64, TL_TS_MAX), 66 = TL_TS_MAX. The model holds the max seq per cell.
+ *---------------------------------------------------------------------------*/
+
+#define MODEL_CELLS 67
+
+/* Allocator that fails its countdown-th call from now (0: never) and counts
+ * the failed calls that were a growth of the watched array. */
+typedef struct {
+    int         countdown;
+    const void* watch;
+    int         failed_growths;
+} fail_alloc_t;
+
+static bool fail_now(fail_alloc_t* fa) {
+    return fa->countdown > 0 && --fa->countdown == 0;
+}
+
+static void* fail_malloc(void* ctx, size_t n) {
+    return fail_now(ctx) ? NULL : malloc(n);
+}
+
+static void* fail_calloc(void* ctx, size_t count, size_t n) {
+    return fail_now(ctx) ? NULL : calloc(count, n);
+}
+
+static void* fail_realloc(void* ctx, void* p, size_t n) {
+    fail_alloc_t* fa = ctx;
+    if (fail_now(fa)) {
+        fa->failed_growths += (p == fa->watch);
+        return NULL;
+    }
+    return realloc(p, n);
+}
+
+static void fail_free(void* ctx, void* p) {
+    (void)ctx;
+    free(p);
+}
+
+static uint64_t model_rand(uint64_t* r) {
+    *r ^= *r << 13;
+    *r ^= *r >> 7;
+    *r ^= *r << 17;
+    return *r;
+}
+
+static tl_ts_t model_bound(uint64_t* r) {   /* mostly 0..64, sometimes an extreme */
+    uint64_t x = model_rand(r) % 72;
+    return x < 2 ? (x ? TL_TS_MAX : TL_TS_MIN) : (tl_ts_t)((x - 2) % 65);
+}
+
+static size_t model_cell(tl_ts_t bound) {   /* the first cell at or after a bound */
+    return bound == TL_TS_MIN ? 0
+         : bound == TL_TS_MAX ? MODEL_CELLS - 1 : (size_t)bound + 1;
+}
+
+/* True if iv is canonical and equals the model at both ends of every cell. */
+static bool model_matches(const tl_intervals_t* iv, const tl_seq_t* model) {
+    tl_intervals_imm_t imm = tl_intervals_as_imm(iv);
+    size_t runs = 0;
+    for (size_t c = 0; c < MODEL_CELLS; c++) {
+        tl_ts_t first = c == 0 ? TL_TS_MIN
+                      : c == MODEL_CELLS - 1 ? TL_TS_MAX : (tl_ts_t)c - 1;
+        tl_ts_t last = c == 0 ? -1 : c == MODEL_CELLS - 2 ? TL_TS_MAX - 1 : first;
+        if (tl_intervals_imm_max_seq(imm, first) != model[c] ||
+            tl_intervals_imm_max_seq(imm, last) != model[c]) {
+            return false;
+        }
+        runs += model[c] != 0 && (c == 0 || model[c - 1] != model[c]);
+    }
+    return tl_intervals_validate(iv) && iv->len == runs;
+}
+
+static bool same_intervals(const tl_intervals_t* iv, const tl_interval_t* saved,
+                           size_t len) {
+    if (iv->len != len) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        const tl_interval_t* a = &iv->data[i];
+        if (a->start != saved[i].start || a->end != saved[i].end ||
+            a->end_unbounded != saved[i].end_unbounded ||
+            a->max_seq != saved[i].max_seq) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 300 random sets of 40 inserts each (a quarter unbounded; seqs 1..4, so
+ * neighbours with equal seqs must merge), checked against the model after
+ * every insert. With fail set, each insert first fails each of its
+ * allocations in turn, and every failure must leave the set unchanged
+ * (F-022). Returns the number of failed growths of the set's own array, or
+ * -1 on a mismatch. */
+static int model_run(bool fail) {
+    fail_alloc_t fa = {0};
+    tl_allocator_t user = {&fa, fail_malloc, fail_calloc, fail_realloc, fail_free};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, &user);
+    uint64_t r = 88172645463325252ull;
+    bool bad = false;
+
+    for (int set = 0; set < 300 && !bad; set++) {
+        tl_intervals_t iv;
+        tl_intervals_init(&iv, &alloc);
+        tl_seq_t model[MODEL_CELLS] = {0};
+
+        for (int op = 0; op < 40 && !bad; op++) {
+            tl_ts_t a = model_bound(&r);
+            tl_ts_t b = model_bound(&r);
+            bool unbounded = model_rand(&r) % 4 == 0;
+            tl_seq_t seq = 1 + model_rand(&r) % 4;
+            tl_ts_t t1 = (unbounded || a < b) ? a : b;
+            tl_ts_t t2 = a < b ? b : a;
+
+            tl_interval_t saved[MODEL_CELLS];   /* len <= cells: checked below */
+            size_t saved_len = iv.len;
+            if (saved_len > 0) {
+                memcpy(saved, iv.data, saved_len * sizeof(tl_interval_t));
+            }
+            tl_status_t st;
+            int nth = fail ? 1 : 0;
+            do {   /* fail the nth allocation of the call, then the next one */
+                fa.countdown = nth++;
+                fa.watch = iv.data;
+                st = unbounded ? intervals_insert_unbounded_seq(&iv, t1, seq)
+                               : intervals_insert_seq(&iv, t1, t2, seq);
+                bad = st == TL_ENOMEM && !same_intervals(&iv, saved, saved_len);
+            } while (st == TL_ENOMEM && !bad);
+            fa.countdown = 0;
+
+            size_t to = unbounded ? MODEL_CELLS : model_cell(t2);
+            for (size_t c = model_cell(t1); c < to; c++) {
+                model[c] = model[c] > seq ? model[c] : seq;
+            }
+            if (bad || st != TL_OK || !model_matches(&iv, model)) {
+                printf("\n    set %d op %d: t1 %lld t2 %lld unbounded %d seq %llu -> %s%s\n",
+                       set, op, (long long)t1, (long long)t2, (int)unbounded,
+                       (unsigned long long)seq, tl_strerror(st),
+                       bad ? ", and the failed insert changed the set" : "");
+                bad = true;
+            }
+        }
+        tl_intervals_destroy(&iv);
+    }
+    tl__alloc_destroy(&alloc);
+    return bad ? -1 : fa.failed_growths;
+}
+
+/* F-048: the splice that replaced split + per-gap insert + full coalesce
+ * gives the canonical set of the pointwise max, bounded and unbounded. */
+TEST_DECLARE(f048_splice_matches_cell_model) {
+    TEST_ASSERT(model_run(false) >= 0);
+}
+
+/* F-022 on the splice: an insert whose allocation fails changes nothing. The
+ * run must fail some growths of the set itself: a write before the reserve
+ * would show there. */
+TEST_DECLARE(f022_splice_enomem_changes_nothing) {
+    int failed_growths = model_run(true);
+    TEST_ASSERT(failed_growths >= 0);
+    TEST_ASSERT_MSG(failed_growths > 0, "trigger not reached: no growth of the set failed");
+}
+
+/* n disjoint 1-tick inserts in append order, then one insert covering them
+ * all. v1.4.0 coalesced the whole set on every insert and gave every gap of
+ * the covering insert its own memmove: O(n^2). */
+static bool splice_workload(tl_alloc_ctx_t* alloc, size_t n) {
+    tl_intervals_t iv;
+    tl_intervals_init(&iv, alloc);
+    bool ok = true;
+    for (size_t i = 0; i < n && ok; i++) {
+        ok = intervals_insert_seq(&iv, (tl_ts_t)(2 * i), (tl_ts_t)(2 * i + 1),
+                                  (tl_seq_t)(i + 1)) == TL_OK;
+    }
+    ok = ok && iv.len == n &&
+         intervals_insert_seq(&iv, -1, (tl_ts_t)(2 * n), (tl_seq_t)(n + 1)) == TL_OK &&
+         iv.len == 1;
+    tl_intervals_destroy(&iv);
+    return ok;
+}
+
+/* clock() ticks per run of the workload, over at least 20 ms of runs, since
+ * clock() counts in coarse ticks on some platforms. */
+static double splice_cost(tl_alloc_ctx_t* alloc, size_t n, bool* ok) {
+    clock_t t0 = clock();
+    clock_t t;
+    double runs = 0.0;
+    do {
+        *ok = splice_workload(alloc, n) && *ok;
+        runs += 1.0;
+    } while ((t = clock()) - t0 < CLOCKS_PER_SEC / 50);
+    return (double)(t - t0) / runs;
+}
+
+/* F-048: a delete cost O(T) at T pending tombstones, and a delete over k of
+ * them O(k x T). The workload's cost at 10n against n is about 12 for
+ * O(n log n) and about 100 for O(n^2): a ratio of CPU time, no wall-clock
+ * bound (PLAN 4a). */
+TEST_DECLARE(f048_splice_cost_is_flat) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    bool ok = true;
+    double ratio = 0.0;
+    for (int attempt = 0; attempt < 3; attempt++) {   /* retry a noisy sample */
+        ratio = splice_cost(&alloc, 40960, &ok) / splice_cost(&alloc, 4096, &ok);
+        if (ratio < 40.0) {
+            break;
+        }
+    }
+    tl__alloc_destroy(&alloc);
+    TEST_ASSERT(ok);
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "cost(10n) / cost(n) = %.1f, want < 40 (O(n log n): about 12, O(n^2): about 100)",
+             ratio);
+    TEST_ASSERT_MSG(ratio < 40.0, msg);
+}
+
 /*===========================================================================
  * Min-Heap Tests
  *===========================================================================*/
@@ -1251,6 +1477,9 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(ds_intervals_cursor_skip_to_unbounded);
     RUN_TEST(ds_intervals_destroy_idempotent);
     RUN_TEST(ds_intervals_validate_correct);
+    RUN_TEST(f048_splice_matches_cell_model);
+    RUN_TEST(f022_splice_enomem_changes_nothing);
+    RUN_TEST(f048_splice_cost_is_flat);
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);
