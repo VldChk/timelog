@@ -1,5 +1,7 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
+import time
+
 import pytest
 from timelog import Timelog
 
@@ -93,6 +95,40 @@ class TestAdaptiveDict:
         """adaptive alpha rejects NaN/Inf (dict kwarg)."""
         with pytest.raises(ValueError, match="adaptive_alpha must be finite"):
             Timelog(adaptive={"alpha": val})
+
+    def test_f118_adaptive_window_follows_density_then_freezes(self):
+        """F-118: adaptive sizing works end to end. The worker's flush path
+        (maint_step) samples the density, the first compaction moves the window
+        to target_records / density, and once L1 segments exist the window
+        stays put at another density (invariant 9). A density never sampled,
+        a candidate never computed, a window never committed and a grid never
+        frozen each passed every Python test."""
+        with Timelog(maintenance="disabled", busy_policy="raise", window_size=5000,
+                     memtable_max_bytes=64 * 1024,
+                     adaptive={"target_records": 1000, "min_window": 10,
+                               "max_window": 1_000_000, "warmup_flushes": 1,
+                               "alpha": 1.0}) as log:
+            for t in range(10_000):              # 1 record per unit: 2 seals
+                log.append(t, t)
+            while log.maint_step():               # flushed by maint_step only
+                pass
+            assert log.stats()["adaptive"]["flush_count"] > 0
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            s = log.stats()
+            assert s["storage"]["segments_l1"] > 0, "trigger not reached: no L1 segment"
+            window = s["adaptive"]["window"]
+            assert window != 5000                 # moved off the configured window
+            for t in range(10_000, 110_000, 50):  # density 1/50: candidate 50000
+                log.append(t, t)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            assert log.stats()["adaptive"]["window"] == window
+            assert len(log) == 12_000
 
 
 # =============================================================================
@@ -284,6 +320,20 @@ class TestPresets:
         Recorder.for_bulk_ingest(memtable_max_bytes=4096, time_unit="ns").close()
         assert seen.pop() == {"maintenance": "disabled", "busy_policy": "flush",
                               "memtable_max_bytes": 4096, "time_unit": "ns"}
+
+    def test_f118_for_streaming_worker_flushes_on_its_own(self):
+        """F-118: the background worker flushes with no flush() call. A worker
+        that never flushed passed every Python test. Liveness poll, up to 10 s;
+        it takes milliseconds."""
+        with Timelog.for_streaming(memtable_max_bytes=64 * 1024) as log:
+            for t in range(10_000):              # 2 seals; the queue never fills
+                log.append(t, t)
+            deadline = time.monotonic() + 10
+            while (log.stats()["operational"]["flushes_total"] == 0
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+            assert log.stats()["operational"]["flushes_total"] > 0
+            assert len(log) == 10_000
 
     def test_preset_with_dict_kwargs(self):
         """Presets accept dict kwargs too."""

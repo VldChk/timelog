@@ -106,10 +106,13 @@ for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commi
     mut(n, "oracle" if n in ORACLE else "core", exp, *CODEX[n], why="verify-codex-ci")
 mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
     why="F-069: a failed compaction wipes the data; killed by f069_compaction_enomem_sweep")
-for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
-               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
-               ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
-               ("delete-wipes-all", "killed"), ("no-grid-freeze", "survives:F-118"),
+# The Python suite: the adaptive rows and no-grid-freeze die to test_f118_adaptive_window_follows_density_then_freezes,
+# bg-never-flushes to test_f118_for_streaming_worker_flushes_on_its_own (test_api_simplification.py). enomem-wipes-data
+# stays: Python has no allocation hook to fail a compaction with; the core and oracle suites kill it.
+for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
+               ("adaptive-no-density", "killed"), ("bg-never-compacts", "killed"),
+               ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
+               ("delete-wipes-all", "killed"), ("no-grid-freeze", "killed"),
                ("enomem-wipes-data", "survives:F-118")]:
     mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut", threaded=n == "bg-never-compacts")
 # F-032 (core/U5, CP2a): the manual-flush density feed and the one-quantum floor of the quantum snap.
