@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import gc
+import json
+import os
+import subprocess
+import sys
 import threading
 import time
 import weakref
+from textwrap import dedent
 
 import pytest
 
@@ -87,3 +92,59 @@ def test_snapshot_and_pagespan_lifecycle_harness(compat_runtime):
             gc.collect()
 
         assert all(ref() is None for ref in refs)
+
+
+# The for_streaming() retention loop of the review (perf_streaming_starvation.py), shortened: writes that never wait
+# (sealed_wait_ms=0) and a small memtable make busy_policy="flush" flush from the application thread whenever the two
+# sealed slots are full, i.e. during most compactions. Prints [L0 segments, compactions, rebases] every 250k appends.
+_STREAMING_RETENTION = dedent(
+    """
+    import faulthandler, json, sys
+    faulthandler.dump_traceback_later(240, exit=True)
+    from timelog import Timelog, TimelogBusyError
+
+    n, retention = int(sys.argv[1]), int(sys.argv[2])
+    log = Timelog.for_streaming(sealed_wait_ms=0, memtable_max_bytes=256 * 1024, sealed_max_runs=2)
+    t, samples = 1_700_000_000_000, []
+    for i in range(n):
+        t += 100
+        try:
+            log.append(t, None)
+        except TimelogBusyError:
+            pass
+        if i % 100_000 == 99_999:
+            try:
+                log.cutoff(t - retention * 100)
+            except TimelogBusyError:
+                pass
+        if i % 250_000 == 249_999:
+            op = log.stats()["operational"]
+            samples.append([log.stats()["storage"]["segments_l0"], op["compactions_total"],
+                            op["compaction_publish_ebusy"]])
+    log.close()
+    print(json.dumps(samples))
+    """
+)
+
+
+def test_f044_streaming_compaction_keeps_up(compat_runtime, compat_package_root):
+    """F-044: a flush from the application thread during a compaction only adds newer L0 segments; the compaction
+    rebases onto it and lands. 1.4.0 threw the merge away: here compactions stopped at 6 after 750k appends while L0
+    climbed past 300 segments. Now compactions keep coming and L0 stays near the trigger (8)."""
+    # One size, short_stress or not: 4M appends stay quick even on a debug interpreter, where the first 2M race no
+    # compaction (the races start once the cutoffs drop whole L1 windows).
+    compat_runtime.require_stress_enabled()
+    env = os.environ.copy()
+    if compat_package_root:
+        env["PYTHONPATH"] = compat_package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    try:
+        p = subprocess.run([sys.executable, "-c", _STREAMING_RETENTION, "4000000", "1000000"],
+                           capture_output=True, env=env, text=True, timeout=300, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the child outlived its own faulthandler bound")
+    assert p.returncode == 0, f"child failed (rc={p.returncode}):\n{p.stderr[-4000:]}"
+    samples = json.loads(p.stdout.strip().splitlines()[-1])
+    assert samples[-1][2] > 0, f"trigger not reached: no application flush raced a compaction: {samples}"
+    mid = samples[len(samples) // 2]
+    assert samples[-1][1] > mid[1], f"compactions stopped landing (L0, compactions, rebases): {samples}"
+    assert max(s[0] for s in samples) <= 64, f"L0 grew without bound (L0, compactions, rebases): {samples}"
