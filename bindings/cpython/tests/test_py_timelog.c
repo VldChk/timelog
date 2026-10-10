@@ -14,6 +14,7 @@
 #include "timelogpy/py_module_state.h"
 #include "timelog/timelog.h"
 #include "query/tl_snapshot.h"   /* F-135 test corrupts a flushed page */
+#include "internal/tl_timelog_internal.h"   /* F-137 reads the engine config */
 
 static PyObject* test_module = NULL;
 static PyObject* test_timelog_type = NULL;
@@ -206,77 +207,98 @@ TEST(engine_ctx_finalizer_deferred_by_active_pin)
     tl_py_engine_ctx_decref(engine_ctx);
 }
 
-TEST(init_extended_config)
+/* F-137: every constructor kwarg reaches the engine, once flat (adaptive_*
+ * and the compaction kwargs) and once grouped (adaptive=, compaction=). Each
+ * value is distinct and non-default, so a kwarg dropped or stored into another
+ * field fails. The old test passed 0 for most kwargs and asserted only that
+ * the log opened: six mapping mutants passed it. */
+#define F137_COMMON \
+    "'time_unit': 'us', 'maintenance': 'disabled', 'busy_policy': 'silent', " \
+    "'memtable_max_bytes': 3145728, 'target_page_bytes': 32784, 'sealed_max_runs': 7, " \
+    "'drain_batch_limit': 11, 'ooo_budget_bytes': 307208, 'sealed_wait_ms': 13, " \
+    "'maintenance_wakeup_ms': 17, 'max_delta_segments': 19, 'window_size': 5003, " \
+    "'window_origin': -7, 'delete_debt_threshold': 0.375, "
+
+static const char* const k_f137_flat = "{" F137_COMMON
+    "'compaction_target_bytes': 1048599, 'max_compaction_inputs': 29, "
+    "'max_compaction_windows': 31, 'adaptive_target_records': 37, "
+    "'adaptive_min_window': 41, 'adaptive_max_window': 43000, "
+    "'adaptive_hysteresis_pct': 47, 'adaptive_window_quantum': 53, 'adaptive_alpha': 0.625, "
+    "'adaptive_warmup_flushes': 59, 'adaptive_stale_flushes': 61, "
+    "'adaptive_failure_backoff_threshold': 67, 'adaptive_failure_backoff_pct': 71}";
+
+static const char* const k_f137_grouped = "{" F137_COMMON
+    "'compaction': {'target_bytes': 1048599, 'max_inputs': 29, 'max_windows': 31}, "
+    "'adaptive': {'target_records': 37, 'min_window': 41, 'max_window': 43000, "
+    "'hysteresis_pct': 47, 'window_quantum': 53, 'alpha': 0.625, 'warmup_flushes': 59, "
+    "'stale_flushes': 61, 'failure_backoff_threshold': 67, 'failure_backoff_pct': 71}}";
+
+/* Timelog(**kwargs) for a dict literal; NULL with an exception on failure. */
+static PyTimelog* f137_open(const char* kwargs_literal)
 {
+    PyObject* globals = PyDict_New();
+    PyObject* kwargs = globals ? PyRun_String(kwargs_literal, Py_eval_input, globals, globals) : NULL;
     PyObject* args = PyTuple_New(0);
-    PyObject* kwargs = PyDict_New();
-    ASSERT_NOT_NULL(args);
-    ASSERT_NOT_NULL(kwargs);
+    PyTimelog* tl = (kwargs != NULL && args != NULL)
+        ? (PyTimelog*)PyObject_Call(test_timelog_type, args, kwargs) : NULL;
+    Py_XDECREF(args);
+    Py_XDECREF(kwargs);
+    Py_XDECREF(globals);
+    return tl;
+}
 
-    PyObject* val = NULL;
+/* 0 if the engine and the binding hold every value above, else the line of
+ * the first one that differs. */
+static int f137_mismatch(PyTimelog* tl)
+{
+    const tl_timelog_t* engine = tl->tl;
+    const tl_config_t* c = &engine->config;
+    const tl_py_handle_ctx_t* h = atomic_load_explicit(&tl->handle_ctx, memory_order_acquire);
+#define F137_EXPECT(cond) do { if (!(cond)) return __LINE__; } while (0)
+    F137_EXPECT(c->time_unit == TL_TIME_US);
+    F137_EXPECT(c->maintenance_mode == TL_MAINT_DISABLED && tl->maint_mode == TL_MAINT_DISABLED);
+    F137_EXPECT(tl->busy_policy == TL_PY_BUSY_SILENT);
+    F137_EXPECT(c->memtable_max_bytes == 3145728);
+    F137_EXPECT(c->target_page_bytes == 32784);
+    F137_EXPECT(c->sealed_max_runs == 7);
+    F137_EXPECT(h != NULL && h->drain_batch_limit == 11);
+    F137_EXPECT(c->ooo_budget_bytes == 307208);
+    F137_EXPECT(c->sealed_wait_ms == 13);
+    F137_EXPECT(c->maintenance_wakeup_ms == 17);
+    F137_EXPECT(c->max_delta_segments == 19);
+    F137_EXPECT(c->window_size == 5003);
+    F137_EXPECT(c->window_origin == -7);
+    F137_EXPECT(c->delete_debt_threshold == 0.375);
+    F137_EXPECT(c->compaction_target_bytes == 1048599);
+    F137_EXPECT(c->max_compaction_inputs == 29);
+    F137_EXPECT(c->max_compaction_windows == 31);
+    F137_EXPECT(c->adaptive.target_records == 37);
+    F137_EXPECT(c->adaptive.min_window == 41);
+    F137_EXPECT(c->adaptive.max_window == 43000);
+    F137_EXPECT(c->adaptive.hysteresis_pct == 47);
+    F137_EXPECT(c->adaptive.window_quantum == 53);
+    F137_EXPECT(c->adaptive.alpha == 0.625);
+    F137_EXPECT(c->adaptive.warmup_flushes == 59);
+    F137_EXPECT(c->adaptive.stale_flushes == 61);
+    F137_EXPECT(c->adaptive.failure_backoff_threshold == 67);
+    F137_EXPECT(c->adaptive.failure_backoff_pct == 71);
+#undef F137_EXPECT
+    return 0;
+}
 
-    val = PyUnicode_FromString("background");
-    PyDict_SetItemString(kwargs, "maintenance", val);
-    Py_DECREF(val);
+TEST(f137_every_kwarg_reaches_the_engine)
+{
+    PyTimelog* flat = f137_open(k_f137_flat);
+    ASSERT_NOT_NULL(flat);
+    int flat_line = f137_mismatch(flat);
+    close_and_dealloc(flat);
+    ASSERT_EQ(0, flat_line);
 
-    val = PyUnicode_FromString("raise");
-    PyDict_SetItemString(kwargs, "busy_policy", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(0);
-    PyDict_SetItemString(kwargs, "memtable_max_bytes", val);
-    PyDict_SetItemString(kwargs, "target_page_bytes", val);
-    PyDict_SetItemString(kwargs, "sealed_max_runs", val);
-    PyDict_SetItemString(kwargs, "ooo_budget_bytes", val);
-    PyDict_SetItemString(kwargs, "sealed_wait_ms", val);
-    PyDict_SetItemString(kwargs, "maintenance_wakeup_ms", val);
-    PyDict_SetItemString(kwargs, "max_delta_segments", val);
-    PyDict_SetItemString(kwargs, "compaction_target_bytes", val);
-    PyDict_SetItemString(kwargs, "max_compaction_inputs", val);
-    PyDict_SetItemString(kwargs, "max_compaction_windows", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(3600);
-    PyDict_SetItemString(kwargs, "window_size", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(0);
-    PyDict_SetItemString(kwargs, "window_origin", val);
-    Py_DECREF(val);
-
-    val = PyFloat_FromDouble(0.25);
-    PyDict_SetItemString(kwargs, "delete_debt_threshold", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(1000);
-    PyDict_SetItemString(kwargs, "adaptive_target_records", val);
-    PyDict_SetItemString(kwargs, "adaptive_min_window", val);
-    PyDict_SetItemString(kwargs, "adaptive_window_quantum", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(10000);
-    PyDict_SetItemString(kwargs, "adaptive_max_window", val);
-    Py_DECREF(val);
-
-    val = PyLong_FromLongLong(10);
-    PyDict_SetItemString(kwargs, "adaptive_hysteresis_pct", val);
-    PyDict_SetItemString(kwargs, "adaptive_warmup_flushes", val);
-    PyDict_SetItemString(kwargs, "adaptive_stale_flushes", val);
-    PyDict_SetItemString(kwargs, "adaptive_failure_backoff_threshold", val);
-    PyDict_SetItemString(kwargs, "adaptive_failure_backoff_pct", val);
-    Py_DECREF(val);
-
-    val = PyFloat_FromDouble(0.5);
-    PyDict_SetItemString(kwargs, "adaptive_alpha", val);
-    Py_DECREF(val);
-
-    PyTimelog* tl = (PyTimelog*)PyObject_Call(test_timelog_type, args, kwargs);
-    ASSERT_NOT_NULL(tl);
-    ASSERT_NOT_NULL(tl->tl);
-
-    Py_DECREF(args);
-    Py_DECREF(kwargs);
-    close_and_dealloc(tl);
+    PyTimelog* grouped = f137_open(k_f137_grouped);
+    ASSERT_NOT_NULL(grouped);
+    int grouped_line = f137_mismatch(grouped);
+    close_and_dealloc(grouped);
+    ASSERT_EQ(0, grouped_line);
 }
 
 TEST(reinit_fails)
@@ -1621,7 +1643,7 @@ int main(int argc, char* argv[])
     run_init_defaults();
     run_init_custom_config();
     run_engine_ctx_finalizer_deferred_by_active_pin();
-    run_init_extended_config();
+    run_f137_every_kwarg_reaches_the_engine();
     run_reinit_fails();
     run_init_ignores_shadowed_sys_modules_entry();
     run_close_idempotent();

@@ -370,13 +370,14 @@ mut("F-003-no-wait", "core", "killed", (TL, "                                   
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
-mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
-    why="for_bulk_ingest loses its 16 MiB memtable")
+mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
+    why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
+# The kwarg rows: f137_every_kwarg_reaches_the_engine (binding ctest py_timelog_tests) reads the engine's config.
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
                     ("kw-window-origin", "        cfg.window_origin = (tl_ts_t)window_origin;", "        (void)window_origin;"),
                     ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
-    mut(n, "py", "survives:F-137", (PYT, old, new), why="kwarg not applied (verify-drift)")
+    mut(n, "py", "killed", (PYT, old, new), why="kwarg not applied (verify-drift)")
 mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
     why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")

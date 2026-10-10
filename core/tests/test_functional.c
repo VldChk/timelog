@@ -1768,21 +1768,27 @@ static bool func_flush_n_times_checked(tl_timelog_t* tl, int n, tl_ts_t base_ts,
     return true;
 }
 
-TEST_DECLARE(func_compaction_safety_valve_config) {
-    /* Verify safety valve config: max_delta_segments sets hard limit for L0.
-     * When L0 >= max_delta_segments, compaction must run. */
+/* F-137: max_delta_segments is the L0 count at which compaction is due: with
+ * 4, three flushed segments leave tl_maint_step() idle and the fourth makes it
+ * compact. The old test only opened the log. */
+TEST_DECLARE(f137_compaction_safety_valve) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
-    cfg.max_delta_segments = 4;   /* Low limit for testing */
-    cfg.sealed_max_runs = 4;
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.max_delta_segments = 4;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT(func_flush_n_times_checked(tl, 3, 0, 10));
+    TEST_ASSERT_STATUS(TL_EOF, tl_maint_step(tl));   /* 3 < 4: not due */
+    TEST_ASSERT_EQ_U64(3, func_stats(tl).segments_l0);
 
-    /* Verify timelog functional */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));
-
+    TEST_ASSERT(func_flush_n_times_checked(tl, 1, 3000, 10));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));    /* 4 >= 4: compacts */
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT(s.segments_l1 > 0);
+    TEST_ASSERT_EQ_U64(40, s.records_estimate);
     tl_close(tl);
 }
 
@@ -3464,7 +3470,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_stats_null_checks);
 
     /* Maintenance config tests (2 tests) */
-    RUN_TEST(func_compaction_safety_valve_config);
+    RUN_TEST(f137_compaction_safety_valve);
     RUN_TEST(f118_background_worker_liveness);
 
     /* Compaction end-to-end tests (6 tests) - uses tl_compact + tl_maint_step */
