@@ -1,5 +1,8 @@
-/* Engine micro-benchmarks for interleaved A/B runs (benchmarks/ab.py). Public API only, so one source builds
- * against any version of the static library.
+/* Engine micro-benchmarks for interleaved A/B runs (benchmarks/ab.py), which builds this one source against every
+ * tag from v1.4.0 on. So: v1.4.0's public API only. A benchmark of a newer function declares it weak
+ * (`extern tl_status_t tl_new_fn(...) __attribute__((weak));`) and returns NAN when it is NULL: main prints
+ * "SKIP absent" and ab.py reports the benchmark as new. A struct field added after v1.4.0 cannot be detected: never
+ * read one.
  *
  *   micro --list      one line per benchmark: <name> <findings> <unit>
  *   micro <name>      run it and print one number; lower is better
@@ -339,7 +342,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     for (size_t i = 0; argc == 2 && i < n; i++) {
-        if (strcmp(argv[1], BENCH[i].name) == 0) { printf("%.6g\n", BENCH[i].fn()); return 0; }
+        if (strcmp(argv[1], BENCH[i].name) != 0) continue;
+        double v = BENCH[i].fn();
+        if (v != v) puts("SKIP absent"); else printf("%.6g\n", v);   /* NAN: the library lacks the API */
+        return 0;
     }
     fprintf(stderr, "usage: micro --list | micro <name>\n");
     return 1;

@@ -398,21 +398,25 @@ def leg_mutation(L: Leg) -> None:
 
 
 def leg_perf(L: Leg) -> None:
-    """benchmarks/test_ab.py (the gate's own tests, no timing), then benchmarks/ab.py against --perf-base (a tree or a
-    git ref such as a checkpoint tag), on 3.13 and on 3.14t. Run it alone (--legs perf) on quiet cores: parallel legs
-    make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
+    """benchmarks/test_ab.py (the gate's own tests, no timing), then benchmarks/ab.py on 3.13 and on 3.14t: this
+    checkout against --perf-base (a tree or a git ref such as a checkpoint tag), or one ref against another with
+    --perf-base A..B (the 1.4.1 run: --perf-base v1.4.0..cp-1 --perf-reps 15). Run it alone (--legs perf) on quiet
+    cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
     rc = L.sh([sys.executable, SRC / "benchmarks" / "test_ab.py"])
     L.notes.append("gate tests: " + L.tail(r"^Ran \d+ tests?"))
     if rc:
         raise Fail(f"benchmarks/test_ab.py rc={rc}")
     if not L.a.perf_base:
         raise Skip("no --perf-base")
-    base = str(Path(L.a.perf_base).resolve()) if Path(L.a.perf_base).exists() else L.a.perf_base
+    base, cand = L.a.perf_base, str(SRC)
+    if not Path(base).exists() and ".." in base:
+        base, cand = base.split("..", 1)
+    base = str(Path(base).resolve()) if Path(base).exists() else base
     bad = []
     for key, py in [(k, interp(k)) for k in ("313", "314t")]:
         out = L.a.root / f"perf-{key}"
-        rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", base, "--b", SRC, "--out", out, "--py", py,
-                   "--expect", "auto", "--jobs", L.a.jobs, "--reps", L.a.perf_reps], timeout=7200)
+        rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", base, "--b", cand, "--out", out, "--py", py,
+                   "--jobs", L.a.jobs, "--reps", L.a.perf_reps], timeout=7200)
         L.notes.append(f"{key}: {L.tail(r'^benchmarks:')}")
         if rc:
             bad.append(f"{key}: ab.py rc={rc}, see {out / 'ab.md'}")

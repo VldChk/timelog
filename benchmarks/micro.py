@@ -6,9 +6,12 @@
 
 Each benchmark is tagged with the review finding(s) it measures; shapes follow the review's harnesses
 (review-scratch/perf/retired.py, ft_scale.py, bpstall.py, tomb.py, sparse.py; sec/pin_leak_bg.py).
+ab.py runs these against every tag from v1.4.0 on, so they use v1.4.0's facade; a benchmark of a newer method returns
+ABSENT where the method is missing (printed "SKIP absent": ab.py reports the benchmark as new).
 """
 import array
 import sys
+import sysconfig
 import threading
 import time
 import weakref
@@ -17,6 +20,17 @@ from timelog import Timelog
 
 pc = time.perf_counter
 BENCH = {}
+ABSENT = "absent"
+
+
+def gil_off():
+    """Whether the GIL is off. On a free-threaded build a GIL that is on was asked for by the module (a lost
+    Py_mod_gil slot): an error, not a SKIP that ab.py would drop (F-184)."""
+    if not getattr(sys, "_is_gil_enabled", lambda: True)():
+        return True
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        raise SystemExit("the GIL is enabled on a free-threaded build: the module re-enabled it")
+    return False
 
 
 def bench(tags, unit):
@@ -197,7 +211,7 @@ def py_tomb_iter():
 
 @bench("F-164", "ns/op")
 def py_ft_scale():
-    if getattr(sys, "_is_gil_enabled", lambda: True)():
+    if not gil_off():
         return None
     log, threads, counts, stop = loaded(), 4, [0] * 4, threading.Event()
 
@@ -224,7 +238,7 @@ def py_rw_append():
     """Append cost next to a thread polling point(): each fresh snapshot copies the memtable under writer_mu.
     Free-threaded only (bpstall.py point mode on 3.14t, as the perf plan runs it). With a GIL the number is
     the 5 ms switch interval plus scheduler wake-up latency, not F-043."""
-    if getattr(sys, "_is_gil_enabled", lambda: True)():
+    if not gil_off():
         return None
     log, stop, n = Timelog(busy_policy="silent"), threading.Event(), 100_000   # defaults: background maintenance
 
@@ -253,7 +267,7 @@ def main():
         print(__doc__, file=sys.stderr)
         return 1
     v = BENCH[sys.argv[1]][2]()
-    print("SKIP" if v is None else f"{v:.6g}")
+    print("SKIP" if v is None else "SKIP absent" if v == ABSENT else f"{v:.6g}")
     return 0
 
 
