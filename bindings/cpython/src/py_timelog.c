@@ -820,6 +820,13 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
     PyObject *key, *value;
     Py_ssize_t pos = 0;
     while (PyDict_Next(copy, &pos, &key, &value)) {
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        {   /* Test seam (F-200): TL_PY_TEST_DICT_WALK_HOLD_US waits that long
+             * after each key, as if the walking thread were preempted there. */
+            const char* hold = getenv("TL_PY_TEST_DICT_WALK_HOLD_US");
+            tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
+        }
+#endif
         if (!PyUnicode_Check(key)) {
             PyErr_Format(PyExc_TypeError,
                 "%s keys must be str", dict_name);

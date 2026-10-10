@@ -466,6 +466,11 @@ uint64_t tl_py_retired_queue_len(const tl_py_handle_ctx_t* ctx);
  */
 uint64_t tl_py_alloc_failures(const tl_py_handle_ctx_t* ctx);
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/** Test seams only (never wheels): sleep `us` microseconds; 0 returns at once. */
+void tl_py_test_hold(uint32_t us);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

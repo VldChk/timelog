@@ -3,6 +3,7 @@
 The seams exist only in a _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks, ratchet suite
 py-ft-hooks); wheels never define it. TL_PY_TEST_DRAIN_HOLD_US makes the drain hold pin_lock that long, the effect of
 the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first.
+TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
 
@@ -194,3 +195,52 @@ def test_f174_dropping_a_kept_handle_ctx_waits_for_core_lock(compat_runtime, com
     t, hold = out["t"], out["hold"]
     assert t["g0"] < t["a0"] < t["g1"], f"trigger not reached: {action}() did not start inside the getter {out}"
     assert t["a1"] >= t["g0"] + hold, f"{action}() dropped handle_ctx while the getter held core_lock {out}"
+
+
+_CONFIG_WALK = dedent(
+    """
+    import faulthandler, gc, json, os, threading, time
+    from timelog import Timelog
+
+    faulthandler.dump_traceback_later(50, exit=True)
+    gc.disable()                                    # no stop-the-world waits on the walker's hold
+    HOLD, GAP = 1.0, 0.3
+    d = {"target_records": 1000}
+    d["".join(["zz_", "victim"])] = 1               # an unknown key that only d references
+    t, out = {}, {}
+
+    def builder():                                  # the walk waits after each key (the seam)
+        t["b0"] = time.monotonic()
+        try:
+            Timelog(adaptive=d, maintenance="disabled").close()
+            out["result"] = "built"
+        except ValueError as e:
+            out["result"] = str(e)
+        t["b1"] = time.monotonic()
+
+    os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"] = str(int(HOLD * 1e6))
+    th = threading.Thread(target=builder)
+    th.start()
+    time.sleep(GAP)
+    t["c0"] = time.monotonic()
+    d.clear()                                       # inside the walk's first hold
+    t["c1"] = time.monotonic()
+    th.join()
+    del os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"]
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "hold": HOLD, **out}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f004_config_walk_reads_its_own_copy(compat_runtime, compat_package_root):
+    """F-004, forced (F-200): the walk over an adaptive dict waits after each key (the seam) while another thread
+    clears the dict. The walk reads the copy it took first, so it still meets the unknown key and raises. Walking the
+    caller's dict, as 1.4.0 did, finds the dict emptied under it and builds the log (or reads a freed key on 3.14t).
+    The racing version without seams is test_free_threading.py's test_f004_config_dict_mutated_during_construction."""
+    _require_hooks(compat_runtime)
+    out = _run_child(_CONFIG_WALK, compat_package_root)
+    t, hold = out["t"], out["hold"]
+    assert t["b0"] < t["c0"] and t["c1"] < t["b0"] + hold, f"trigger not reached: the clear missed the first hold {out}"
+    assert out["result"] == "Unknown key 'zz_victim' in adaptive dict", out
