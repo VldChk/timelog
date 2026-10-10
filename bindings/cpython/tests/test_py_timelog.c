@@ -301,6 +301,18 @@ TEST(f137_every_kwarg_reaches_the_engine)
     ASSERT_EQ(0, grouped_line);
 }
 
+/* tp_init through the type's __init__: PyTimelog_init takes PyTimelog*, so a
+ * call through the initproc pointer is undefined behaviour, which Clang's
+ * UBSan (-fsanitize=function) reports and the no-recover build aborts on. */
+static int call_init(PyTimelog* tl, PyObject* args, PyObject* kwargs)
+{
+    PyObject* init = PyObject_GetAttrString((PyObject*)tl, "__init__");
+    PyObject* r = init != NULL ? PyObject_Call(init, args, kwargs) : NULL;
+    Py_XDECREF(init);
+    Py_XDECREF(r);
+    return r != NULL ? 0 : -1;
+}
+
 TEST(reinit_fails)
 {
     /* Re-init on open instance fails with TypeError */
@@ -310,7 +322,7 @@ TEST(reinit_fails)
     PyObject* args = PyTuple_New(0);
     PyObject* kwargs = PyDict_New();
 
-    int result = Py_TYPE(tl)->tp_init((PyObject*)tl, args, kwargs);
+    int result = call_init(tl, args, kwargs);
     ASSERT_EQ(result, -1);
     ASSERT_EXCEPTION(PyExc_TypeError);
 
@@ -401,7 +413,7 @@ TEST(reopen_reuses_core_lock)
     ASSERT(PyDict_SetItemString(kwargs, "maintenance", maint) == 0);
     Py_DECREF(maint);
 
-    int init_result = Py_TYPE(tl)->tp_init((PyObject*)tl, args, kwargs);
+    int init_result = call_init(tl, args, kwargs);
     ASSERT_EQ(init_result, 0);
     ASSERT_NOT_NULL(tl->tl);
     ASSERT_EQ(tl->closed, 0);
