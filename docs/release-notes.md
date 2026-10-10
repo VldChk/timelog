@@ -32,6 +32,10 @@ Focus: correctness fixes from the October 2026 review.
   `docs/operations.md`).
 - Point lookups and narrow counts no longer scan every L1 segment: 30-240x
   faster at 20,000 segments.
+- C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
+  set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
+  `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
+  libc for every allocation.
 - Garbage collection frees a log reachable from a live iterator's payload,
   and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
   teardown with an open reader no longer leaks a thread.

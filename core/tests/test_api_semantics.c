@@ -267,6 +267,35 @@ TEST_DECLARE(api_custom_allocator) {
     TEST_ASSERT(api_free_call_count > 0);   /* Should have freed something */
 }
 
+/* F-113: a custom allocator is all or nothing. v1.4.0 accepted a partial set
+ * and silently served every allocation from libc instead. */
+TEST_DECLARE(f113_config_rejects_partial_allocator) {
+    const tl_allocator_t partial[] = {
+        {.malloc_fn = api_test_malloc, .realloc_fn = api_test_realloc},
+        {.free_fn = api_test_free},
+        {.realloc_fn = api_test_realloc, .free_fn = api_test_free},
+        {.calloc_fn = api_test_calloc, .realloc_fn = api_test_realloc, .free_fn = api_test_free},
+    };
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    for (size_t i = 0; i < sizeof(partial) / sizeof(partial[0]); i++) {
+        cfg.allocator = partial[i];
+        TEST_ASSERT_STATUS(TL_EINVAL, api_try_open(&cfg));
+    }
+
+    /* calloc_fn stays optional (emulated with malloc + memset). */
+    api_alloc_call_count = 0;
+    api_free_call_count = 0;
+    cfg.allocator = (tl_allocator_t){.malloc_fn = api_test_malloc,
+                                     .realloc_fn = api_test_realloc,
+                                     .free_fn = api_test_free};
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+    TEST_ASSERT(api_alloc_call_count > 0 && api_free_call_count > 0);
+    cfg.allocator.calloc_fn = api_test_calloc;
+    TEST_ASSERT_STATUS(TL_OK, api_try_open(&cfg));
+}
+
 /*===========================================================================
  * Custom Logger Tests
  *===========================================================================*/
@@ -842,8 +871,9 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_open_invalid_maint_mode);
     RUN_TEST(api_open_negative_time_unit);
 
-    /* Custom allocator (1 test) */
+    /* Custom allocator (2 tests) */
     RUN_TEST(api_custom_allocator);
+    RUN_TEST(f113_config_rejects_partial_allocator);
 
     /* Custom logger (1 test) */
     RUN_TEST(api_custom_logger);

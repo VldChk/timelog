@@ -155,9 +155,14 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return adapt_st;
     }
 
-    /* Custom allocators must provide realloc; heap, recvec, and intervals all
-     * grow via realloc and cannot fall back to a malloc/copy/free dance. */
-    if (cfg->allocator.malloc_fn != NULL && cfg->allocator.realloc_fn == NULL) {
+    /* A custom allocator is all or nothing: no hook at all (libc), or
+     * malloc_fn, realloc_fn and free_fn together. calloc_fn is optional
+     * (emulated with malloc + memset); realloc cannot be emulated without the
+     * old size. A partial set used to fall back to libc silently (F-113). */
+    const tl_allocator_t* a = &cfg->allocator;
+    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||
+         a->realloc_fn != NULL || a->free_fn != NULL) &&
+        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {
         return TL_EINVAL;
     }
 

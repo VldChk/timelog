@@ -195,6 +195,12 @@ typedef enum tl_log_level {
 /**
  * Custom allocator interface.
  *
+ * All or nothing: leave every function NULL to use libc, or set malloc_fn,
+ * realloc_fn and free_fn (calloc_fn is optional; without it, calloc is
+ * malloc + memset). tl_open() rejects any other combination with TL_EINVAL.
+ * The engine's internal sorts call libc qsort, which may allocate memory of
+ * its own outside this allocator.
+ *
  * Allocator callbacks may run on writer, reader, or maintenance threads and
  * some internal paths call them while holding timelog mutexes. Implementations
  * must therefore be thread-safe, non-reentrant, bounded, and C-only: they must
