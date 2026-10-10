@@ -7,7 +7,8 @@
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
 with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
 needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab. The pkg leg needs network access
-to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its reason.
+to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its
+reason.
 Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
 """
 from __future__ import annotations
@@ -46,13 +47,10 @@ LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
 # TSan reports a leg tolerates: a report whose _timelog frames all name functions listed here. Delete an entry with
 # the fix it waits for.
 TSAN_ALLOW = {
-    # F-175: pagespan_getbuffer fills the Py_buffer that CPython has just allocated for a new memoryview. The stock
-    # interpreter's allocator and thread joins are not instrumented, so reusing a finished thread's memory reads as a
-    # race. ft-tsan-full runs the same code on an instrumented interpreter without this entry.
-    "ft-tsan": {"pagespan_getbuffer"},
     # F-005: concurrent __init__ / reopen() of one log; CP3 (bind/U3) fixes it and deletes this entry.
     "ft-tsan-full": {"PyTimelog_init", "parse_busy_policy"},
 }
+TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadSanitizer: reported \d+ warnings")
 
 
 class Skip(Exception):
@@ -158,23 +156,37 @@ def lab_count(total: str, want: int) -> str:
     return "" if m and int(m.group(1)) == want else f"the lab ran {m.group(1) if m else 'no'} scenarios, not {want}"
 
 
-def tsan_count(L: Leg, rep: Path, need_timelog_frame: bool) -> int:
-    """TSan reports in rep/report* that fail the leg: every ERROR, and every WARNING except those whose _timelog frames
-    are all in TSAN_ALLOW[leg]; with need_timelog_frame, also not those without any _timelog frame."""
-    counted = allowed = foreign = 0
-    for f in rep.glob("report*"):
-        parts = re.split(r"(WARNING|ERROR): ThreadSanitizer", f.read_text(errors="replace"))
+def tsan_count(L: Leg, rep: Path, stock: bool) -> int:
+    """TSan findings in the leg log and rep/report* that fail the leg: any other ThreadSanitizer line than a report's
+    header, summary or final count (a FATAL, a CHECK failure, ignores left enabled: with exitcode=0 such a death exits
+    0 mid-run), every ERROR, and every WARNING but those whose _timelog frames are all in TSAN_ALLOW[leg]. On a stock
+    interpreter (stock: ft-tsan), whose allocator and thread joins TSan cannot see, two kinds are not counted: a WARNING
+    without a _timelog frame (the interpreter's own), and a data race whose previous access is by a finished thread,
+    which is how memory a joined thread's object used looks when a new object reuses it (F-175's reports, and the same
+    in iterator code, cp0-c-6). ft-tsan-full's instrumented interpreter sees joins and counts both."""
+    counted = died = allowed = foreign = joined = 0
+    allow = TSAN_ALLOW.get(L.name, set())
+    for f in [L.log, *sorted(rep.glob("report*"))]:
+        text = f.read_text(errors="replace")
+        died += sum("ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln) for ln in text.splitlines())
+        parts = re.split(r"(WARNING|ERROR): ThreadSanitizer", text)
         for kind, body in zip(parts[1::2], parts[2::2]):
             fns = set(re.findall(r"#\d+ (\S+) .*\(_timelog[\w.-]*\+0x", body))
-            if kind == "WARNING" and fns and fns <= TSAN_ALLOW[L.name]:
+            prev = re.search(r"Previous (?:atomic )?(?:read|write) of size \d+ at \S+ by thread (T\d+)", body)
+            if kind == "WARNING" and fns and fns <= allow:
                 allowed += 1
-            elif kind == "WARNING" and not fns and need_timelog_frame:
+            elif kind == "WARNING" and stock and not fns:
                 foreign += 1
+            elif (kind == "WARNING" and stock and body.startswith(": data race") and prev
+                  and re.search(rf"Thread {prev.group(1)} .*\(tid=\d+, finished\)", body)):
+                joined += 1
             else:
                 counted += 1
-    L.notes.append(f"tsan reports: {counted} counted, {allowed} allowlisted ({', '.join(sorted(TSAN_ALLOW[L.name]))})"
-                   + (f", {foreign} without a _timelog frame" if need_timelog_frame else "") + f" (in {rep})")
-    return counted
+    L.notes.append(f"tsan: {counted} reports and {died} other TSan lines counted, {allowed} allowlisted "
+                   f"({', '.join(sorted(allow)) or 'none'})"
+                   + (f", {foreign} without a _timelog frame, {joined} after a finished thread" if stock else "")
+                   + f" (in {rep})")
+    return counted + died
 
 
 def private_home(home: Path, pkg: Path, paths: list[str]) -> Path:
@@ -342,7 +354,7 @@ def leg_ft_tsan(L: Leg) -> None:
     rep.mkdir(parents=True)
     pre = {"LD_PRELOAD": gcc_lib("libtsan.so")}
     # ignore_noninstrumented_modules: libpython's memset/memcpy on its own fresh allocations are not timelog's (F-175).
-    # exitcode=0: rc is pytest's own; the reports are counted from the files.
+    # exitcode=0: rc is pytest's own; tsan_count reads the reports and any TSan death from the files and the log.
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
                            f"ignore_noninstrumented_modules=1:suppressions={SRC / '.tsan-suppressions'}:"
@@ -352,9 +364,9 @@ def leg_ft_tsan(L: Leg) -> None:
     rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "-m", "not timing",
                     "python/tests/test_free_threading.py", "python/tests/test_freethreaded_stress.py"]), env=env)
     L.notes.append(L.tail(r"(passed|failed|error)"))
-    n = tsan_count(L, rep, need_timelog_frame=True)
+    n = tsan_count(L, rep, stock=True)
     if rc or n:
-        raise Fail(f"pytest rc={rc}, {n} TSan reports")
+        raise Fail(f"pytest rc={rc}, {n} TSan findings")
 
 
 def leg_ft_tsan_full(L: Leg) -> None:
@@ -369,7 +381,7 @@ def leg_ft_tsan_full(L: Leg) -> None:
     supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython-internal lists
     extra = [Path(p) for p in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if p]
     supp.write_text("".join(f.read_text() + "\n" for f in [SRC / ".tsan-suppressions", *extra] if f.is_file()))
-    # exitcode=0: rc is pytest's / the lab's own; the reports are counted from the files
+    # exitcode=0: rc is pytest's / the lab's own; tsan_count reads the reports and any TSan death
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
                            f"suppressions={supp}:log_path={rep}/report"}
@@ -384,9 +396,9 @@ def leg_ft_tsan_full(L: Leg) -> None:
               env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
     L.notes.append("lab: " + L.tail(r"TOTAL:"))
     short = lab_count(L.tail(r"TOTAL:"), sum(LAB_CONCURRENT.values()))
-    n = tsan_count(L, rep, need_timelog_frame=False)
+    n = tsan_count(L, rep, stock=False)
     if rc or n or short:
-        raise Fail(f"rc={rc}, {n} TSan reports" + (f"; {short}" if short else ""))
+        raise Fail(f"rc={rc}, {n} TSan findings" + (f"; {short}" if short else ""))
 
 
 def leg_lab(L: Leg, key: str) -> None:
@@ -447,7 +459,8 @@ def typing_gate(baseline: str, got: list[str], versions: dict[str, str]) -> list
     want = Counter(ln.strip() for ln in baseline.splitlines()
                    if ln.strip() and not ln.startswith(("#", "version ")))
     have = Counter(got)
-    return ([f"{t} {v} installed, the baseline is for {pinned.get(t)}" for t, v in versions.items() if pinned.get(t) != v]
+    return ([f"{t} {v} installed, the baseline is for {pinned.get(t)}"
+             for t, v in versions.items() if pinned.get(t) != v]
             + [f"new: {e}" for e in sorted((have - want).elements())]
             + [f"gone: {e}" for e in sorted((want - have).elements())])
 

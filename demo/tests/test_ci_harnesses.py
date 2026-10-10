@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -177,6 +178,21 @@ class CompatRunnerTests(unittest.TestCase):
         self.assertIn("TEARDOWN-REPORT-146", err)
 
 
+def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
+          alloc_by_finished: bool = False) -> str:
+    """A TSan data-race report shaped like the ft-tsan ones (thread T8 runs, T7's state is prev_state)."""
+    thread = "  Thread {} 'Thread-{} (work' (tid={}, {}) created by main thread at:\n    #0 pthread_create x.cpp:1 " \
+             "(libtsan.so+0x5ac1a)\n\n"
+    alloc = ("  Location is heap block of size 32 at 0x7208 allocated by thread T5:\n    #0 malloc x.cpp:2 "
+             "(libtsan.so+0x54b3f)\n\n") if alloc_by_finished else ""
+    return ("==================\nWARNING: ThreadSanitizer: data race (pid=7)\n"
+            f"  Write of size 8 at 0x7208 by thread T8:\n    #0 {cur} src.c:10 ({lib}+0x14c95)\n\n"
+            f"  Previous write of size 8 at 0x7208 by thread T7:\n    #0 {prev} src.c:20 ({lib}+0x14e61)\n\n"
+            + alloc + thread.format("T8", 8, 11, "running") + thread.format("T7", 7, 10, prev_state)
+            + ("" if not alloc else thread.format("T5", 5, 9, "finished"))
+            + f"SUMMARY: ThreadSanitizer: data race src.c:10 in {cur}\n==================\n")
+
+
 def _alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
@@ -301,6 +317,40 @@ class MatrixMachineryTests(unittest.TestCase):
             rc, out = lab()
             self.assertEqual(rc, 2, out)
             self.assertIn("failed to import domain_bad", out)
+
+    @staticmethod
+    def _tsan(leg: str, report: str, log: str = "") -> int:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "logs").mkdir()
+            (Path(td) / "rep").mkdir()
+            L = vm.Leg(leg, argparse.Namespace(root=Path(td)))
+            L.log.write_text(log)
+            (Path(td) / "rep" / "report.1").write_text(report)
+            return vm.tsan_count(L, Path(td) / "rep", stock=leg == "ft-tsan")
+
+    def test_f185_tsan_counting_on_the_stock_and_the_instrumented_interpreter(self) -> None:
+        cases = {  # report: counted on ft-tsan (stock 3.14t), counted on ft-tsan-full (TSan-built 3.14t)
+            "F-175: a new memoryview in memory a finished thread used":
+                (_race("pagespan_getbuffer", "pagespan_getbuffer", "finished"), 0, 1),
+            "cp0-a-3: two live threads race in pagespan_getbuffer":
+                (_race("pagespan_getbuffer", "pagespan_getbuffer", "running"), 1, 1),
+            "cp0-c-6: a new iterator in memory a finished thread's iterator used":
+                (_race("pytimelog_make_iter", "pytimelogiter_detach_locked", "finished"), 0, 1),
+            "F-168: a live race on a block that a finished thread allocated":
+                (_race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running",
+                       alloc_by_finished=True), 1, 1),
+            "the interpreter's own race": (_race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so"),
+                                           0, 1),
+        }
+        for name, (report, on_stock, on_full) in cases.items():
+            for leg, want in (("ft-tsan", on_stock), ("ft-tsan-full", on_full)):
+                with self.subTest(name, leg=leg):
+                    self.assertEqual(self._tsan(leg, report + "ThreadSanitizer: reported 1 warnings\n"), want)
+        for log, report in (("FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", ""),  # cp0-a-14
+                            ("", "ThreadSanitizer: CHECK failed: tsan_rtl.cpp:1 \"((x)) != (0)\" (0x0, 0x0)\n"),
+                            ("ThreadSanitizer: main thread finished with ignores enabled\n", "")):
+            with self.subTest(log=log, report=report):
+                self.assertEqual(self._tsan("ft-tsan", report, log), 1)
 
 
 if __name__ == "__main__":

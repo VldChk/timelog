@@ -306,6 +306,15 @@ mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(1)) == want else", "int
     why="a lab leg passes with scenarios missing (cp0-a-5: 106 of 112)")
 mut("F-183-lab-import", "ci", "killed", ("lab/run_lab.py", "            failed.append(path.stem)\n", "            pass\n"),
     why="a lab domain that fails to import is a warning again")
+mut("F-185-finished-any", "ci", "killed",
+    (VM, r'and re.search(rf"Thread {prev.group(1)} .*\(tid=\d+, finished\)", body)):', 'and "finished)" in body):'),
+    why="ft-tsan drops a live race when any thread of the report has finished")
+mut("F-185-frames", "ci", "killed", (VM, r"\(_timelog[\w.-]*\+0x", r"\(_timelog_X[\w.-]*\+0x"),
+    why="the _timelog frame pattern stops matching: ft-tsan files every report as the interpreter's own (cp0-b-6)")
+mut("F-185-deaths", "ci", "killed",
+    (VM, '        died += sum("ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln) for ln in text.splitlines())\n',
+     "        died += 0\n"),
+    why="a TSan FATAL or CHECK failure mid-run passes (exitcode=0, no report file: cp0-a-14)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
