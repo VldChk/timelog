@@ -59,9 +59,12 @@ from timelog import Timelog
 
 - Regular CPython **3.12-3.14**.
 - Isolated subinterpreters with a per-interpreter GIL.
-- Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`) on the supported wheel set;
+- Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`), Linux wheels only;
   importing Timelog does not re-enable the GIL.
 - Typed package metadata is included (`py.typed` and `_timelog.pyi`).
+- Platforms: 64-bit Linux (x86-64 and aarch64, glibc), macOS (x86-64 and
+  arm64) and Windows x64. Not supported: 32-bit x86, and targets without
+  native 64-bit atomics (mips32, ppc32, riscv32).
 - The C library builds as a static archive by default.
   `-DTIMELOG_BUILD_SHARED=ON` needs `-DTIMELOG_BUILD_CORE_TESTS=OFF`. The
   shared library's soname carries the minor version
