@@ -636,9 +636,10 @@ mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n
                               "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
                               "    return ok;"),
     why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
-mut("F-004", "py-ft", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
+mut("F-004", "py-ft-hooks", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
                                  "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
-    why="config-dict keys validated by walking the caller's dict while another thread mutates it")
+    why="config-dict keys validated by walking the caller's dict while another thread mutates it; py-ft-hooks: "
+        "the forced seam test kills it every time, the py-ft race only most of the time (F-200)", threaded=True)
 _PINS = "        (_Atomic(uint64_t)*)&ctx->pins,\n        memory_order_"
 mut("F-177", "py-tsanft", "killed", (PYH, _PINS + "acquire);", _PINS + "relaxed);   /* MUTANT */"),
     why="close() reads the pin count relaxed: the engine free races the last reader's snapshot release (TSan only)")

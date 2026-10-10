@@ -41,10 +41,10 @@ static void tl_py_cpu_yield(void) { sched_yield(); }
  * makes the drain hold pin_lock that long in its gate, as if the drainer were
  * preempted there. Read once per context, in tl_py_handle_ctx_init. */
 #  ifdef MS_WINDOWS
-static void tl_py_test_hold(uint32_t us) { if (us != 0) { Sleep((DWORD)((us + 999) / 1000)); } }
+void tl_py_test_hold(uint32_t us) { if (us != 0) { Sleep((DWORD)((us + 999) / 1000)); } }
 #  else
 #    include <time.h>
-static void tl_py_test_hold(uint32_t us)
+void tl_py_test_hold(uint32_t us)
 {
     if (us != 0) {
         struct timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000L };

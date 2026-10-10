@@ -167,6 +167,8 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_pac
 
     Mutating a config dict during construction is misuse, but it must end in a ValueError or a log, never a
     crash. v1.4.0 walked the caller's dict with PyDict_Next and no lock: segfault within about a second.
+    A race, so it kills its mutant only most of the time under load; the forced version, which always does, is
+    test_ft_deadlocks.py's test_f004_config_walk_reads_its_own_copy (F-200).
     """
     compat_runtime.require_free_threaded_build()  # with a GIL nothing mutates the dict during the walk
 
