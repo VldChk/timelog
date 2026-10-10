@@ -533,6 +533,13 @@ mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_Non
                               "        if (0 && ts_kw != NULL) {   /* MUTANT */"),
     why="append(ts, obj, ts=X) ignores ts=X and stores the record at ts")
 
+# ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
+# overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
+mut("F-099", "py", "killed", (PYT, "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||",
+                              "    if ((tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 && (PyErr_Clear(),   /* MUTANT */\n"
+                              "         tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0)) ||"),
+    why="raw extend clears an item's conversion error and converts it a second time")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

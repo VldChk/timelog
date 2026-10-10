@@ -308,6 +308,27 @@ class TestAppendMinTsGuard:
         tl.close()
 
 
+class TestRawExtendItemParse:
+    @pytest.mark.parametrize("shape", ["sequence", "stream"])
+    def test_f099_item_conversion_error_propagates_after_one_call(self, shape):
+        # 1.4.0 cleared the first error and converted again: two __index__ calls, (7, 'x') stored.
+        calls = []
+
+        class TS:
+            def __index__(self):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise ZeroDivisionError("first conversion")
+                return 7
+        raw = timelog._timelog.Timelog()
+        items = [(TS(), "x")]
+        with pytest.raises(ZeroDivisionError, match="first conversion"):
+            raw.extend(items if shape == "sequence" else iter(items))
+        assert len(calls) == 1
+        assert list(raw.all()) == []
+        raw.close()
+
+
 class TestExtendBackpressure:
     def test_f091_busy_extend_commits_the_whole_batch(self):
         # Tiny memtable, 1-slot sealed queue, no wait: a later chunk of the

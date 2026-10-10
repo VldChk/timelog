@@ -143,6 +143,9 @@ Focus: correctness fixes from the October 2026 review.
 - `append(ts, obj, ts=X)` raises `TypeError` (the timestamp is given twice);
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
+- Raw `_timelog.Timelog.extend`: an item whose timestamp conversion raises
+  propagates that error, and `__index__` runs once per item; 1.4.0 cleared the
+  first error and converted again.
 
 ### For contributors
 
