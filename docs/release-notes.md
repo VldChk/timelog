@@ -54,6 +54,12 @@ Focus: correctness fixes from the October 2026 review.
 - CPython 3.12: when an allocation fails while `Timelog(...)` reads its
   arguments, the constructor raises `MemoryError`; 1.4.0 could silently use
   the default for a value you passed, and debug builds raised `SystemError`.
+- A numeric option passed at its minimum value is no longer mistaken for
+  "not passed": `window_origin=-2**63` is applied, and `-2**63` for an option
+  that must be non-negative raises the usual `ValueError`, as a keyword or
+  inside `adaptive={...}` / `compaction={...}`. 1.4.0 silently used the
+  default. Values in those dicts are converted like the keywords (an object
+  with `__index__` is accepted).
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

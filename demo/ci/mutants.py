@@ -368,9 +368,10 @@ mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
-                    ("kw-window-origin", "        cfg.window_origin = (tl_ts_t)window_origin;", "        (void)window_origin;"),
                     ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
     mut(n, "py", "survives:F-137", (PYT, old, new), why="kwarg not applied (verify-drift)")
+mut("kw-window-origin", "py", "killed", (PYT, "        cfg.window_origin = (tl_ts_t)window_origin.v;", "        (void)window_origin;"),
+    why="kwarg not applied (verify-drift); killed by test_f011's grid check since bind/U3")
 mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
     why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")
@@ -405,6 +406,11 @@ mut("F-162", "py", "killed", (PYC, "    return PyDict_GetItemStringRef(dict, key
                               "    int r = PyDict_GetItemStringRef(dict, key, out);   /* MUTANT: 3.12's PyDict_GetItemString */\n"
                               "    if (r < 0) { PyErr_Clear(); r = 0; }\n    return r;"),
     why="a config-dict lookup that fails reads as 'key absent': the passed value is dropped under MemoryError")
+mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set;",
+                              "    int ok = PyArg_Parse(o, \"L\", &p->v);\n"
+                              "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
+                              "    return ok;"),
+    why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

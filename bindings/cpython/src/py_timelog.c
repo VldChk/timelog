@@ -257,30 +257,6 @@ tl_py_dict_has_key_string(PyObject* dict, const char* key, int* out)
 }
 
 /**
- * Check whether a kwarg was provided (positional or keyword).
- *
- * Returns 0 on success, -1 on error (exception set).
- */
-static int
-kwarg_was_provided(PyObject* args, PyObject* kwds,
-                   int index, const char* name, int* out)
-{
-    *out = 0;
-    if (kwds != NULL) {
-        if (tl_py_dict_has_key_string(kwds, name, out) < 0) {
-            return -1;
-        }
-        if (*out) return 0;
-    }
-    if (args != NULL) {
-        Py_ssize_t nargs = PyTuple_GET_SIZE(args);
-        if (nargs > index) {
-            *out = 1;
-        }
-    }
-    return 0;
-}
-/**
  * Validate timestamp range (defense-in-depth).
  *
  * PyArg_ParseTuple("L") already enforces LLONG range; this keeps
@@ -780,65 +756,56 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
 }
 
 /*===========================================================================
- * Dict kwarg helpers for grouped config (adaptive={...}, compaction={...})
+ * Optional numeric options (PyTimelog_init)
+ *
+ * F-011: an option carries whether the caller passed it; no value stands for
+ * "omitted" (1.4.0 used the minimum int and -1.0, which swallowed those values
+ * when they were passed). Each converter runs the getargs conversion ("n",
+ * "L", "d"), so conversion errors are the usual ones. The same converters read
+ * the values of the adaptive={...} / compaction={...} dicts.
  *===========================================================================*/
 
-/**
- * Get an optional integer value from a Python dict.
- * Returns 0 on success, -1 on error (exception set).
- * If key is not present, *out is unchanged.
- */
-static int
-dict_get_ssize(PyObject* dict, const char* key, Py_ssize_t* out)
+typedef struct { Py_ssize_t v; int set; } tl_py_opt_ssize_t;
+typedef struct { long long v; int set; } tl_py_opt_ll_t;
+typedef struct { double v; int set; } tl_py_opt_double_t;
+
+static int tl_py_opt_ssize(PyObject* o, void* out)
 {
-    PyObject* val = NULL;
-    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
-        return -1;
-    }
-    if (val == NULL) {
-        return 0;
-    }
-    Py_ssize_t v = PyLong_AsSsize_t(val);
-    Py_DECREF(val);
-    if (v == -1 && PyErr_Occurred()) return -1;
-    *out = v;
-    return 0;
+    tl_py_opt_ssize_t* p = out;
+    p->set = PyArg_Parse(o, "n", &p->v);
+    return p->set;
+}
+
+static int tl_py_opt_ll(PyObject* o, void* out)
+{
+    tl_py_opt_ll_t* p = out;
+    p->set = PyArg_Parse(o, "L", &p->v);
+    return p->set;
+}
+
+static int tl_py_opt_double(PyObject* o, void* out)
+{
+    tl_py_opt_double_t* p = out;
+    p->set = PyArg_Parse(o, "d", &p->v);
+    return p->set;
 }
 
 /**
- * Get an optional long long value from a Python dict.
+ * Read an optional key of a config dict through an option converter.
+ * Returns 0 on success (an absent key leaves *out unchanged), -1 with an
+ * exception set.
  */
 static int
-dict_get_llong(PyObject* dict, const char* key, long long* out)
+dict_get_opt(PyObject* dict, const char* key, int (*conv)(PyObject*, void*), void* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
-        return -1;
+    int found = tl_py_dict_get_string_ref(dict, key, &val);
+    if (found <= 0) {
+        return found;
     }
-    if (val == NULL) return 0;
-    long long v = PyLong_AsLongLong(val);
+    int ok = conv(val, out);
     Py_DECREF(val);
-    if (v == -1 && PyErr_Occurred()) return -1;
-    *out = v;
-    return 0;
-}
-
-/**
- * Get an optional double value from a Python dict.
- */
-static int
-dict_get_double(PyObject* dict, const char* key, double* out)
-{
-    PyObject* val = NULL;
-    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
-        return -1;
-    }
-    if (val == NULL) return 0;
-    double v = PyFloat_AsDouble(val);
-    Py_DECREF(val);
-    if (v == -1.0 && PyErr_Occurred()) return -1;
-    *out = v;
-    return 0;
+    return ok ? 0 : -1;
 }
 
 /**
@@ -875,8 +842,8 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
 /*===========================================================================
  * Numeric config-override shapes (PyTimelog_init)
  *
- * Each helper is a no-op when the kwarg was omitted (sentinel), validates the
- * range, and stores into the tl_config_t field. Error messages are preserved
+ * Each helper is a no-op when the option was not passed, validates the range,
+ * and stores into the tl_config_t field. Error messages are preserved
  * byte-for-byte from the pre-fold longhand blocks. Stragglers with their own
  * shapes (window_origin, the two doubles, adaptive_target_records) stay
  * hand-written at the call site.
@@ -884,51 +851,51 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
 
 /* size_t shape: >= 0, must fit in size_t on this platform. */
 static int
-apply_size_kwarg(Py_ssize_t value, const char* name, size_t* dest)
+apply_size_kwarg(tl_py_opt_ssize_t o, const char* name, size_t* dest)
 {
-    if (value == PY_SSIZE_T_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0) {
+    if (o.v < 0) {
         PyErr_Format(PyExc_ValueError, "%s must be >= 0", name);
         return -1;
     }
-    if ((size_t)value != (uint64_t)value) {
+    if ((size_t)o.v != (uint64_t)o.v) {
         PyErr_Format(PyExc_OverflowError,
                      "%s too large for this platform", name);
         return -1;
     }
-    *dest = (size_t)value;
+    *dest = (size_t)o.v;
     return 0;
 }
 
 /* u32 shape: 0..UINT32_MAX. */
 static int
-apply_u32_kwarg(Py_ssize_t value, const char* name, uint32_t* dest)
+apply_u32_kwarg(tl_py_opt_ssize_t o, const char* name, uint32_t* dest)
 {
-    if (value == PY_SSIZE_T_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0 || (uint64_t)value > UINT32_MAX) {
+    if (o.v < 0 || (uint64_t)o.v > UINT32_MAX) {
         PyErr_Format(PyExc_ValueError, "%s must be 0-4294967295", name);
         return -1;
     }
-    *dest = (uint32_t)value;
+    *dest = (uint32_t)o.v;
     return 0;
 }
 
 /* ts shape: non-negative timestamp domain [0, INT64_MAX]. */
 static int
-apply_ts_kwarg(long long value, const char* name, tl_ts_t* dest)
+apply_ts_kwarg(tl_py_opt_ll_t o, const char* name, tl_ts_t* dest)
 {
-    if (value == LLONG_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0 || value > (long long)TL_TS_MAX) {
+    if (o.v < 0 || o.v > (long long)TL_TS_MAX) {
         PyErr_Format(PyExc_ValueError, "%s must be in [0, INT64_MAX]", name);
         return -1;
     }
-    *dest = (tl_ts_t)value;
+    *dest = (tl_ts_t)o.v;
     return 0;
 }
 
@@ -990,14 +957,6 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         }
     }
 
-    /* Positional indexes into kwlist below, consumed by kwarg_was_provided
-     * for the two double kwargs (doubles have no clean unset sentinel).
-     * MUST stay in lockstep with the kwlist order. */
-    enum {
-        KW_DELETE_DEBT_THRESHOLD = 13,
-        KW_ADAPTIVE_ALPHA = 22
-    };
-
     static char* kwlist[] = {
         "time_unit",             /* s - string */
         "maintenance",           /* s - string */
@@ -1033,63 +992,40 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     const char* time_unit_str = NULL;
     const char* maint_str = NULL;
-    Py_ssize_t memtable_max_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t target_page_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t sealed_max_runs = PY_SSIZE_T_MIN;
-    Py_ssize_t drain_batch_limit = PY_SSIZE_T_MIN;
     const char* busy_policy_str = NULL;
-    Py_ssize_t ooo_budget_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t sealed_wait_ms = PY_SSIZE_T_MIN;
-    Py_ssize_t maintenance_wakeup_ms = PY_SSIZE_T_MIN;
-    Py_ssize_t max_delta_segments = PY_SSIZE_T_MIN;
-    long long window_size = LLONG_MIN;
-    long long window_origin = LLONG_MIN;
-    double delete_debt_threshold = -1.0;
-    Py_ssize_t compaction_target_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t max_compaction_inputs = PY_SSIZE_T_MIN;
-    Py_ssize_t max_compaction_windows = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_target_records = PY_SSIZE_T_MIN;
-    long long adaptive_min_window = LLONG_MIN;
-    long long adaptive_max_window = LLONG_MIN;
-    Py_ssize_t adaptive_hysteresis_pct = PY_SSIZE_T_MIN;
-    long long adaptive_window_quantum = LLONG_MIN;
-    double adaptive_alpha = -1.0;
-    Py_ssize_t adaptive_warmup_flushes = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_stale_flushes = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_failure_backoff_threshold = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_failure_backoff_pct = PY_SSIZE_T_MIN;
+    tl_py_opt_ssize_t memtable_max_bytes = {0}, target_page_bytes = {0}, sealed_max_runs = {0},
+        drain_batch_limit = {0}, ooo_budget_bytes = {0}, sealed_wait_ms = {0},
+        maintenance_wakeup_ms = {0}, max_delta_segments = {0}, compaction_target_bytes = {0},
+        max_compaction_inputs = {0}, max_compaction_windows = {0}, adaptive_target_records = {0},
+        adaptive_hysteresis_pct = {0}, adaptive_warmup_flushes = {0}, adaptive_stale_flushes = {0},
+        adaptive_failure_backoff_threshold = {0}, adaptive_failure_backoff_pct = {0};
+    tl_py_opt_ll_t window_size = {0}, window_origin = {0}, adaptive_min_window = {0},
+        adaptive_max_window = {0}, adaptive_window_quantum = {0};
+    tl_py_opt_double_t delete_debt_threshold = {0}, adaptive_alpha = {0};
     PyObject* adaptive_dict = NULL;
     PyObject* compaction_dict = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|ssnnnnsnnnnLLdnnnnLLnLdnnnnOO", kwlist,
+            "|ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO", kwlist,
             &time_unit_str, &maint_str,
-            &memtable_max_bytes, &target_page_bytes, &sealed_max_runs,
-            &drain_batch_limit, &busy_policy_str,
-            &ooo_budget_bytes, &sealed_wait_ms, &maintenance_wakeup_ms,
-            &max_delta_segments, &window_size, &window_origin,
-            &delete_debt_threshold, &compaction_target_bytes,
-            &max_compaction_inputs, &max_compaction_windows,
-            &adaptive_target_records, &adaptive_min_window, &adaptive_max_window,
-            &adaptive_hysteresis_pct, &adaptive_window_quantum,
-            &adaptive_alpha, &adaptive_warmup_flushes, &adaptive_stale_flushes,
-            &adaptive_failure_backoff_threshold, &adaptive_failure_backoff_pct,
+            tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
+            tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
+            &busy_policy_str,
+            tl_py_opt_ssize, &ooo_budget_bytes, tl_py_opt_ssize, &sealed_wait_ms,
+            tl_py_opt_ssize, &maintenance_wakeup_ms, tl_py_opt_ssize, &max_delta_segments,
+            tl_py_opt_ll, &window_size, tl_py_opt_ll, &window_origin,
+            tl_py_opt_double, &delete_debt_threshold,
+            tl_py_opt_ssize, &compaction_target_bytes, tl_py_opt_ssize, &max_compaction_inputs,
+            tl_py_opt_ssize, &max_compaction_windows, tl_py_opt_ssize, &adaptive_target_records,
+            tl_py_opt_ll, &adaptive_min_window, tl_py_opt_ll, &adaptive_max_window,
+            tl_py_opt_ssize, &adaptive_hysteresis_pct, tl_py_opt_ll, &adaptive_window_quantum,
+            tl_py_opt_double, &adaptive_alpha,
+            tl_py_opt_ssize, &adaptive_warmup_flushes, tl_py_opt_ssize, &adaptive_stale_flushes,
+            tl_py_opt_ssize, &adaptive_failure_backoff_threshold,
+            tl_py_opt_ssize, &adaptive_failure_backoff_pct,
             &adaptive_dict, &compaction_dict)) {
         return -1;
     }
-
-    int delete_debt_threshold_set = 0;
-    int adaptive_alpha_flat_set = 0;
-    int adaptive_alpha_set = 0;
-    if (kwarg_was_provided(args, kwds, KW_DELETE_DEBT_THRESHOLD,
-                           "delete_debt_threshold", &delete_debt_threshold_set) < 0) {
-        return -1;
-    }
-    if (kwarg_was_provided(args, kwds, KW_ADAPTIVE_ALPHA,
-                           "adaptive_alpha", &adaptive_alpha_flat_set) < 0) {
-        return -1;
-    }
-    adaptive_alpha_set = adaptive_alpha_flat_set;
 
     /*
      * Parse adaptive={...} dict kwarg.
@@ -1114,9 +1050,9 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             return -1;
 
         /* Conflict detection: flat kwarg vs dict key */
-#define CHECK_ADAPTIVE_CONFLICT(flat_var, sentinel, key_name)           \
+#define CHECK_ADAPTIVE_CONFLICT(flat_var, key_name)                     \
         do {                                                            \
-            if ((flat_var) != (sentinel)) {                             \
+            if ((flat_var).set) {                                       \
                 int _present = 0;                                       \
                 if (tl_py_dict_has_key_string(                          \
                         adaptive_dict, key_name, &_present) < 0) {      \
@@ -1131,52 +1067,32 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             }                                                           \
         } while (0)
 
-        CHECK_ADAPTIVE_CONFLICT(adaptive_target_records, PY_SSIZE_T_MIN, "target_records");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_min_window, LLONG_MIN, "min_window");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_max_window, LLONG_MIN, "max_window");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_hysteresis_pct, PY_SSIZE_T_MIN, "hysteresis_pct");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_window_quantum, LLONG_MIN, "window_quantum");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_warmup_flushes, PY_SSIZE_T_MIN, "warmup_flushes");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_stale_flushes, PY_SSIZE_T_MIN, "stale_flushes");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_threshold, PY_SSIZE_T_MIN, "failure_backoff_threshold");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_pct, PY_SSIZE_T_MIN, "failure_backoff_pct");
-
-        if (adaptive_alpha_flat_set) {
-            int _present = 0;
-            if (tl_py_dict_has_key_string(adaptive_dict, "alpha",
-                                          &_present) < 0) {
-                return -1;
-            }
-            if (_present) {
-                PyErr_Format(PyExc_ValueError,
-                    "Cannot specify both adaptive_alpha and "
-                    "adaptive={'alpha': ...}");
-                return -1;
-            }
-        }
+        CHECK_ADAPTIVE_CONFLICT(adaptive_target_records, "target_records");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_min_window, "min_window");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_max_window, "max_window");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_hysteresis_pct, "hysteresis_pct");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_window_quantum, "window_quantum");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_warmup_flushes, "warmup_flushes");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_stale_flushes, "stale_flushes");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_threshold, "failure_backoff_threshold");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_pct, "failure_backoff_pct");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_alpha, "alpha");
 #undef CHECK_ADAPTIVE_CONFLICT
 
         /* Extract values from dict into the flat variables */
-        if (dict_get_ssize(adaptive_dict, "target_records", &adaptive_target_records) < 0 ||
-            dict_get_llong(adaptive_dict, "min_window", &adaptive_min_window) < 0 ||
-            dict_get_llong(adaptive_dict, "max_window", &adaptive_max_window) < 0 ||
-            dict_get_ssize(adaptive_dict, "hysteresis_pct", &adaptive_hysteresis_pct) < 0 ||
-            dict_get_llong(adaptive_dict, "window_quantum", &adaptive_window_quantum) < 0 ||
-            dict_get_double(adaptive_dict, "alpha", &adaptive_alpha) < 0 ||
-            dict_get_ssize(adaptive_dict, "warmup_flushes", &adaptive_warmup_flushes) < 0 ||
-            dict_get_ssize(adaptive_dict, "stale_flushes", &adaptive_stale_flushes) < 0 ||
-            dict_get_ssize(adaptive_dict, "failure_backoff_threshold", &adaptive_failure_backoff_threshold) < 0 ||
-            dict_get_ssize(adaptive_dict, "failure_backoff_pct", &adaptive_failure_backoff_pct) < 0) {
+        if (dict_get_opt(adaptive_dict, "target_records", tl_py_opt_ssize, &adaptive_target_records) < 0 ||
+            dict_get_opt(adaptive_dict, "min_window", tl_py_opt_ll, &adaptive_min_window) < 0 ||
+            dict_get_opt(adaptive_dict, "max_window", tl_py_opt_ll, &adaptive_max_window) < 0 ||
+            dict_get_opt(adaptive_dict, "hysteresis_pct", tl_py_opt_ssize, &adaptive_hysteresis_pct) < 0 ||
+            dict_get_opt(adaptive_dict, "window_quantum", tl_py_opt_ll, &adaptive_window_quantum) < 0 ||
+            dict_get_opt(adaptive_dict, "alpha", tl_py_opt_double, &adaptive_alpha) < 0 ||
+            dict_get_opt(adaptive_dict, "warmup_flushes", tl_py_opt_ssize, &adaptive_warmup_flushes) < 0 ||
+            dict_get_opt(adaptive_dict, "stale_flushes", tl_py_opt_ssize, &adaptive_stale_flushes) < 0 ||
+            dict_get_opt(adaptive_dict, "failure_backoff_threshold", tl_py_opt_ssize,
+                         &adaptive_failure_backoff_threshold) < 0 ||
+            dict_get_opt(adaptive_dict, "failure_backoff_pct", tl_py_opt_ssize,
+                         &adaptive_failure_backoff_pct) < 0) {
             return -1;
-        }
-
-        int alpha_present = 0;
-        if (tl_py_dict_has_key_string(adaptive_dict, "alpha",
-                                      &alpha_present) < 0) {
-            return -1;
-        }
-        if (alpha_present) {
-            adaptive_alpha_set = 1;
         }
     }
 
@@ -1198,9 +1114,9 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             return -1;
 
         /* Conflict detection */
-#define CHECK_COMPACTION_CONFLICT(flat_var, sentinel, key_name, flat_name) \
+#define CHECK_COMPACTION_CONFLICT(flat_var, key_name, flat_name)        \
         do {                                                              \
-            if ((flat_var) != (sentinel)) {                               \
+            if ((flat_var).set) {                                         \
                 int _present = 0;                                         \
                 if (tl_py_dict_has_key_string(                            \
                         compaction_dict, key_name, &_present) < 0) {      \
@@ -1215,34 +1131,27 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             }                                                             \
         } while (0)
 
-        CHECK_COMPACTION_CONFLICT(compaction_target_bytes, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(compaction_target_bytes,
             "target_bytes", "compaction_target_bytes");
-        CHECK_COMPACTION_CONFLICT(max_compaction_inputs, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(max_compaction_inputs,
             "max_inputs", "max_compaction_inputs");
-        CHECK_COMPACTION_CONFLICT(max_compaction_windows, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(max_compaction_windows,
             "max_windows", "max_compaction_windows");
 #undef CHECK_COMPACTION_CONFLICT
 
         /* Extract values */
-        if (dict_get_ssize(compaction_dict, "target_bytes", &compaction_target_bytes) < 0 ||
-            dict_get_ssize(compaction_dict, "max_inputs", &max_compaction_inputs) < 0 ||
-            dict_get_ssize(compaction_dict, "max_windows", &max_compaction_windows) < 0) {
+        if (dict_get_opt(compaction_dict, "target_bytes", tl_py_opt_ssize, &compaction_target_bytes) < 0 ||
+            dict_get_opt(compaction_dict, "max_inputs", tl_py_opt_ssize, &max_compaction_inputs) < 0 ||
+            dict_get_opt(compaction_dict, "max_windows", tl_py_opt_ssize, &max_compaction_windows) < 0) {
             return -1;
         }
     }
 
-    /* Validate drain_batch_limit range */
-    if (drain_batch_limit != PY_SSIZE_T_MIN) {
-        if (drain_batch_limit < 0 || (uint64_t)drain_batch_limit > UINT32_MAX) {
-            PyErr_SetString(PyExc_ValueError,
-                "drain_batch_limit must be 0-4294967295");
-            return -1;
-        }
+    /* drain_batch_limit: 0 (unlimited) unless passed */
+    uint32_t drain_limit = 0;
+    if (apply_u32_kwarg(drain_batch_limit, "drain_batch_limit", &drain_limit) < 0) {
+        return -1;
     }
-
-    /* Map unset to 0 (unlimited) for ctx init */
-    uint32_t drain_limit = (drain_batch_limit == PY_SSIZE_T_MIN) ? 0
-        : (uint32_t)drain_batch_limit;
 
     /* Build tl_config_t */
     tl_config_t cfg;
@@ -1288,28 +1197,28 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Straggler shape: window_origin spans the FULL int64 domain (may be
      * negative), unlike the [0, INT64_MAX] ts shape. */
-    if (window_origin != LLONG_MIN) {
-        if (window_origin < (long long)TL_TS_MIN ||
-            window_origin > (long long)TL_TS_MAX) {
+    if (window_origin.set) {
+        if (window_origin.v < (long long)TL_TS_MIN ||
+            window_origin.v > (long long)TL_TS_MAX) {
             PyErr_SetString(PyExc_OverflowError,
                 "window_origin out of int64 range");
             return -1;
         }
-        cfg.window_origin = (tl_ts_t)window_origin;
+        cfg.window_origin = (tl_ts_t)window_origin.v;
     }
 
-    if (delete_debt_threshold_set) {
-        if (!isfinite(delete_debt_threshold)) {
+    if (delete_debt_threshold.set) {
+        if (!isfinite(delete_debt_threshold.v)) {
             PyErr_SetString(PyExc_ValueError,
                 "delete_debt_threshold must be finite");
             return -1;
         }
-        if (delete_debt_threshold < 0.0 || delete_debt_threshold > 1.0) {
+        if (delete_debt_threshold.v < 0.0 || delete_debt_threshold.v > 1.0) {
             PyErr_SetString(PyExc_ValueError,
                 "delete_debt_threshold must be in [0.0, 1.0]");
             return -1;
         }
-        cfg.delete_debt_threshold = delete_debt_threshold;
+        cfg.delete_debt_threshold = delete_debt_threshold.v;
     }
 
     if (apply_size_kwarg(compaction_target_bytes, "compaction_target_bytes",
@@ -1322,13 +1231,13 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
     }
 
     /* Straggler shape: >= 0 only, into uint64 (no platform-overflow arm). */
-    if (adaptive_target_records != PY_SSIZE_T_MIN) {
-        if (adaptive_target_records < 0) {
+    if (adaptive_target_records.set) {
+        if (adaptive_target_records.v < 0) {
             PyErr_SetString(PyExc_ValueError,
                 "adaptive_target_records must be >= 0");
             return -1;
         }
-        cfg.adaptive.target_records = (uint64_t)adaptive_target_records;
+        cfg.adaptive.target_records = (uint64_t)adaptive_target_records.v;
     }
 
     if (apply_ts_kwarg(adaptive_min_window, "adaptive_min_window",
@@ -1342,18 +1251,18 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    if (adaptive_alpha_set) {
-        if (!isfinite(adaptive_alpha)) {
+    if (adaptive_alpha.set) {
+        if (!isfinite(adaptive_alpha.v)) {
             PyErr_SetString(PyExc_ValueError,
                 "adaptive_alpha must be finite");
             return -1;
         }
-        if (adaptive_alpha < 0.0 || adaptive_alpha > 1.0) {
+        if (adaptive_alpha.v < 0.0 || adaptive_alpha.v > 1.0) {
             PyErr_SetString(PyExc_ValueError,
                 "adaptive_alpha must be in [0.0, 1.0]");
             return -1;
         }
-        cfg.adaptive.alpha = adaptive_alpha;
+        cfg.adaptive.alpha = adaptive_alpha.v;
     }
 
     if (apply_u32_kwarg(adaptive_warmup_flushes, "adaptive_warmup_flushes",

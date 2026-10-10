@@ -270,6 +270,31 @@ def test_f162_config_values_survive_one_allocation_failure():
         assert set(seen) <= allowed, f"{name}: {seen}"
 
 
+def test_f011_extreme_config_values_are_honoured_or_rejected():
+    # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
+    # minimum of every other numeric option passed its range check unseen and left the default.
+    def l1_segments(origin):
+        log = Timelog(maintenance="disabled", window_size=3600, window_origin=origin, time_unit="s")
+        try:
+            for i in range(20):  # 1_700_000_000 is 800 s into an hour: one window at offset 0, two at offset 1792
+                log.append(1_700_000_000 + 100 * i, i)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            return log.stats()["storage"]["segments_l1"]
+        finally:
+            log.close()
+
+    assert l1_segments(-2**63 + 3600) == 2, "trigger not reached: the grid at offset 1792 splits the records"
+    assert l1_segments(-2**63) == 2  # the same grid; v1.4.0 dropped the origin: 1 segment
+    for kwargs in ({"memtable_max_bytes": -2**63}, {"window_size": -2**63},
+                   {"adaptive": {"min_window": -2**63}}, {"compaction": {"max_inputs": -2**63}},
+                   {"delete_debt_threshold": -1.0}, {"adaptive_alpha": -1.0}):
+        with pytest.raises(ValueError):
+            Timelog(maintenance="disabled", **kwargs)
+
+
 def test_f028_stats_count_maintenance_failures():
     # F-028: stats() exposes the worker's failed flush/compaction attempts
     # (v1.4.0 had no such counter); a healthy log reports none.
