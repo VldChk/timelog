@@ -688,9 +688,12 @@ def main():
     names = [n for n in PROBES if (not only or n.startswith(tuple(only))) and not (skip and n.startswith(tuple(skip)))]
     print(f"lock_probes: python {sys.version.split()[0]} {'free-threaded' if FT else 'GIL'}"
           f"{', test hooks' if HOOKS else ''}; {a.runs} runs of {len(names)} probes, {a.jobs} at a time", flush=True)
-    jobs = [(n, r) for r in range(a.runs) for n in names]
+    def one(job):
+        status, detail = run_one(*job)
+        print(f"    {job[0]} run {job[1]}: {status} {detail}", flush=True)   # every run, for the margins
+        return job[0], status, detail
     with ThreadPoolExecutor(a.jobs) as ex:
-        out = list(ex.map(lambda j: (j[0], *run_one(*j)), jobs))
+        out = list(ex.map(one, [(n, r) for r in range(a.runs) for n in names]))
     failed = []
     for n in names:
         rs = [(s, d) for m, s, d in out if m == n]
