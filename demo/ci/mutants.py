@@ -34,8 +34,8 @@ less as coverage). --repeat N runs every selected row N times, KILLED only when 
 pytest-timeout (120 s per test); a whole test command is cut off only at 3x its suite's pristine run (at least 600 s),
 which counts as a kill.
 Exit 0: every row as expected; 1: a row differs; 2: harness error (a pristine suite fails twice, an anchor does not
-occur exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE, for revert_check.py
---ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run).
+occur exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE and the --only rows, for
+revert_check.py --ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run).
 """
 from __future__ import annotations
 
@@ -338,6 +338,18 @@ mut("F-187-no-retry", "ci", "killed",
     (MU, "                        runs.append(self.attempt(log))  # a surprising kill must reproduce\n",
      "                        pass\n"),
     why="one flaky test anywhere kills a row expected to survive (cp0-c-4)")
+RC = "demo/ci/revert_check.py"
+mut("F-181-deferral", "ci", "killed", (RC, "        if g not in FULL and not named:\n", "        if False:\n"),
+    why="a deferral passes whatever check it names (F-038's grep ran in no leg)")
+mut("F-181-threaded", "ci", "killed",
+    (RC, '    return r["result"] == "KILLED" and (not r["threaded"] or int(k) == int(n) >= 3)\n',
+     '    return r["result"] == "KILLED"\n'),
+    why="a threaded ratchet row killed once covers its finding (PLAN 4: 3 of 3)")
+mut("F-181-only", "ci", "killed", (RC, '    if data.get("only") != []:\n', "    if False:\n"),
+    why="the summary of an --only run covers findings whose other rows never ran")
+mut("F-181-unchecked", "ci", "killed",
+    (RC, '    return any(p == s or p.startswith(s + "/") for p in paths for s in PRODUCT)\n', "    return False\n"),
+    why="a product commit neither named fix(F-...) nor mapped is skipped silently (11 in e5797e6..fdfe463)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
@@ -640,7 +652,8 @@ def main() -> int:
     dirty = subprocess.run(["git", "-C", a.src, "status", "--porcelain", "--untracked-files=no"], capture_output=True,
                            text=True).stdout.strip()
     (a.work / "mutants.json").write_text(json.dumps({"src": str(a.src), "head": head + ("+dirty" if dirty else ""),
-                                                     "repeat": a.repeat, "summary": line, "rows": rows}, indent=1))
+                                                     "repeat": a.repeat, "only": only, "summary": line, "rows": rows},
+                                                    indent=1))  # revert_check.py refuses a summary of --only rows
     md = [f"# Mutation ratchet: {a.src} at {head[:9]}{'+dirty' if dirty else ''}", "", line, "",
           "| Row | Suite | Expect | Result | Kills | OK | s | First kill | Mutant |", "|" + "---|" * 9]
     md += [f"| {r['name']} | {r['suite']} | {r['expect']} | {r['result']} | {r.get('runs', '')} | "

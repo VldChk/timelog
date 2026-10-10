@@ -1,6 +1,7 @@
-# Findings revert_check.py does not revert: it reports them DEFERRED with the reason given here and they never fail
-# the run. One line each: F-xxx <where the fix is verified instead>. Delete a line when a test here can judge it.
-F-001 bind/U2's hook test in the py-314t-hooks leg (CP3); reverting stack 13A alone left stack 05's fix active, and the full 13A revert hung the old test 4 of 4
-F-038 no runtime test can exist (it was a read after free); the gate is `git grep -n is_open core/src`, empty since 61d0fcd
-F-168 the ft-tsan leg (stock 3.14t, PyMutex not instrumented): d074506 reverted gives 35 reports (cp1-c), 22 in this unit's check; ft-tsan-full cannot see it
-F-172 count_sealed_ooo in the isolated CP11 perf run (PLAN 4a)
+# Findings revert_check.py does not revert. One line each: F-xxx <guard>[,<guard>...] <why>.
+# A guard is a leg of the full tier (validate_matrix.FULL) or a demo/ci/mutants.py row that expects "killed"; the
+# deferral holds only while every guard is a full-tier leg or a row the --ratchet summary shows KILLED (a threaded
+# row in 3 of 3 runs). Delete a line when a test here can judge the finding.
+F-001 py-314t-hooks,F-001,F-001-traverse reverting stack 13A alone left stack 05's fix active, and the full 13A revert hung the old test 4 of 4; bind/U2's seam tests run in the py-314t-hooks leg and kill the py-ft-hooks rows
+F-168 ft-tsan the stock 3.14t TSan leg (PyMutex not instrumented): d074506 reverted gives 35 reports (cp1-c), 22 in the CP0 check; ft-tsan-full cannot see it
+F-172 perf count_sealed_ooo in the isolated CP11 perf run (PLAN 4a)

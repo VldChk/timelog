@@ -426,6 +426,12 @@ def leg_lab(L: Leg, key: str) -> None:
         raise Fail(f"lab rc={rc}" + (f"; {short}" if short else ""))
 
 
+def f038_hits(tree: Path) -> list[str]:
+    """F-038: is_open could only be read after free and was deleted (61d0fcd); no runtime test can see it come back."""
+    return [f"{p.relative_to(tree)}:{n}" for p in sorted((tree / "core" / "src").rglob("*.[ch]"))
+            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1) if re.search(r"\bis_open\b", line)]
+
+
 def leg_static(L: Leg) -> None:
     py = interp("313")
     bad = []
@@ -433,6 +439,8 @@ def leg_static(L: Leg) -> None:
                       ("docs_consistency", [py, "demo/ci/check_docs_consistency.py"])]:
         if L.sh(cmd):
             bad.append(name)
+    if hits := f038_hits(SRC):
+        bad.append(f"is_open is back (F-038): {', '.join(hits[:3])}")
     tu = L.a.root / "header_tu.c"
     tu.write_text('#include "timelog/timelog.h"\nint main(void) { return 0; }\n')
     for std in ["c89", "c99", "c11", "c17", "c2x"]:

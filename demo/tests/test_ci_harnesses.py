@@ -434,6 +434,59 @@ class MatrixMachineryTests(unittest.TestCase):
                     Fake(a, [False], build_out=out).run([r], [])
                     self.assertEqual(r["result"], want)
 
+    def test_f038_is_open_stays_deleted(self) -> None:
+        if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)
+            self.assertEqual(vm.f038_hits(REPO_ROOT), [])
+        with tempfile.TemporaryDirectory() as td:  # the static leg's scan sees it come back
+            (Path(td) / "core" / "src" / "q").mkdir(parents=True)
+            (Path(td) / "core" / "src" / "q" / "a.h").write_text("int x;\nbool is_open;\nint is_opened;\n")
+            self.assertEqual(vm.f038_hits(Path(td)), [f"{Path('core/src/q/a.h')}:2"])
+
+    def test_f181_deferrals_name_checks_a_leg_runs(self) -> None:
+        import mutants
+        import revert_check as rc
+        rows = [{"name": n, "suite": "s", "expect": e, "result": r, "threaded": th, "runs": k} for n, e, r, th, k in (
+            ("R1", "killed", "KILLED", False, "1/1"), ("R2", "killed", "KILLED", True, "3/3"),
+            ("R3", "killed", "KILLED", True, "1/1"), ("R4", "survives:F-1", "SURVIVED", False, "0/1"))]
+        cases = {("ft-tsan",): 0, ("R1", "R2"): 0, ("R3",): 1, ("R4",): 1, ("no-leg",): 1, (): 1, ("perf", "R9"): 1}
+        for guards, n in cases.items():  # R3: a threaded row killed once is no proof (3 of 3)
+            with self.subTest(guards=guards):
+                self.assertEqual(len(rc.guard_problems(list(guards), rows)), n)
+        killed = {r["name"] for r in mutants.ROWS if r["expect"] == "killed"}
+        for line in (CI / "revert_deferred.txt").read_text().splitlines():  # the tracked list names real checks only
+            w = line.split("#")[0].split()
+            if w:
+                with self.subTest(line=w[0]):
+                    self.assertTrue(len(w) > 1 and all(g in vm.FULL or g in killed for g in w[1].split(",")), line)
+
+    def test_f181_a_ratchet_must_be_whole_and_of_the_tip(self) -> None:
+        import revert_check as rc
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "mutants.json"
+            for data, ok in (({"head": "T", "only": [], "rows": []}, True),
+                             ({"head": "T", "only": ["R1"], "rows": []}, False),  # an --only run
+                             ({"head": "T", "rows": []}, False),  # from before --only was recorded
+                             ({"head": "U", "only": [], "rows": []}, False)):
+                with self.subTest(data=data), contextlib.redirect_stderr(io.StringIO()):
+                    p.write_text(json.dumps(data))
+                    self.assertEqual(rc.load_ratchet(p, "T") is not None, ok)
+
+    def test_f181_every_product_commit_is_checked_and_its_tests_pass_first(self) -> None:
+        import revert_check as rc
+        mapped = {"aaa": ["021"], "bbb": []}
+        self.assertEqual(rc.finding_ids("aaa", "test(F-001): x", mapped), ["021"])
+        self.assertEqual(rc.finding_ids("bbb", "fix(F-002): x", mapped), [])  # the map wins: none
+        self.assertEqual(rc.finding_ids("ccc", "fix(F-023, F-110): x", mapped), ["023", "110"])
+        self.assertIsNone(rc.finding_ids("ccc", "test(F-001): x", mapped))
+        for paths, ships in ((["core/src/tl_timelog.c"], True), (["CMakeLists.txt"], True), (["pyproject.toml"], True),
+                             (["core/tests/test_x.c", "docs/a.md"], False), (["core/srcx/a.c"], False)):
+            with self.subTest(paths=paths):  # a shipped file: UNCHECKED unless named fix(F-...) or mapped
+                self.assertEqual(rc.ships(paths), ships)
+        self.assertEqual(rc.verdict(["c passed"], ["c failed"])[0], "KILLED")
+        self.assertEqual(rc.verdict(["c passed", "py0 passed"], ["c passed", "py0 passed"])[0], "SURVIVED")
+        self.assertEqual(rc.verdict(["py0 failed"], ["py0 failed"])[0], "UNSTABLE")  # red with the fix proves nothing
+        self.assertEqual(rc.verdict(["c not run"], ["c not run"])[0], "NOTEST")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,32 @@
+# Commit -> finding IDs for demo/ci/revert_check.py (its default --map). One line per commit:
+#   <sha> F-xxx [F-yyy ...]   a fix whose subject is not "fix(F-...)": revert_check reverts it and runs those tests
+#   <sha> none                it changes shipped files (revert_check.PRODUCT) but no behaviour: nothing to revert
+# A commit that changes shipped files, is not named "fix(F-...)" and has no line here is UNCHECKED and fails
+# revert_check: add its line in the same change. # starts a comment.
+
+# The review's fix stack (audit/review-2026-10/evidence/fixstack/README.md)
+86e7179 F-021
+0f8ceff F-022
+ad225ba F-023 F-024 F-025 F-027 F-110
+90bceb6 F-089
+a5e2349 F-001
+164f8ca F-091
+6845295 F-092
+106376c F-152 F-094
+c3cd4e4 F-006
+e925ddb F-093
+e29513c F-001
+d074506 F-168
+149949f F-028  # the failpoint and the public maint_failures counter that the F-028 fix (828edd3) counts into
+
+# Shipped files without a behaviour change
+e9b263b none  # stack 06: deletes the dead TL_PY_TRYLOCK helper
+fb42b70 none  # comments; drops the review's prototype switch TL_PY_PROTO_PURE_EPOCH_GATE (an env var, off by default)
+6ff9b06 none  # comments: the interval gate, reopen, payload retention
+bab759b none  # docstrings: extend() under busy_policy="raise"
+690bdfa none  # comments: the interval gate
+e9d4d42 none  # CMakeLists.txt: the oracle and fuzz test targets
+f0c45d7 none  # comments: the stack after 13A and stack 03
+518b77a none  # pyproject.toml: the timing pytest marker
+0781d2c none  # comments: delete debt counts only tombstones flushed to L0 segments
+a6663a4 none  # the drain-hold test seam, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
