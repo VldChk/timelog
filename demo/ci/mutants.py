@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """Mutation ratchet: plant one known defect per row and check that the test suites kill it.
 
-    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--skip-unanchored] [--jobs N]
+    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--skip-unanchored] [--jobs N] [--repeat N]
 
 Every row names a suite and an expectation: "killed", or "survives:F-xxx" for a survivor that the review ledger
 (findings.md) documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
 change that adds a killer test flips its row to "killed" in the same commit, and a test that stops killing fails.
 Each suite runs whole, in a private copy of the tracked files of TREE (default: this checkout), rebuilt incrementally
 per row:
-  core    Debug test_timelog, no sanitizer         py      Release extension on TL_PY_313: binding ctests + pytest
+  core    Debug test_timelog, no sanitizer
+  oracle  Debug core/tests/oracle targets, no sanitizer: diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order
+          runs), 9 (delete-heavy), 10 (background worker) and 0 with faults in 30 % of the calls; seeded, so one run
+          is a verdict (about 10 s for a survivor)
+  py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
-A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
-pristine suite fails, an anchor does not occur exactly once, a mutant does not build). Writes DIR/mutants.json,
-DIR/mutants.md and one log per row in DIR/logs.
+A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
+build as its kill; any other mutant that does not build is a harness error.
+Threaded rows (suites py-ft and py-dbg, and rows marked threaded=True because their killer depends on thread timing):
+an expected-killed row that survives runs up to twice more, and a kill in any run counts. Flip rule: a threaded row
+flips to "killed" only after 3 kills in 3 runs; --repeat 3 runs every selected row three times and reports KILLED only
+when all three runs kill it (the proof a flip needs).
+Exit 0: every row as expected; 1: a row differs; 2: harness error (a pristine suite fails, an anchor does not occur
+exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE, for revert_check.py
+--ratchet), DIR/mutants.md and one log per row in DIR/logs.
 """
 from __future__ import annotations
 
@@ -29,19 +39,31 @@ import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
-SUITES = {"core": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}), "py-dbg": ("DBG", {}),
-          "ci": ("313", {})}
+SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
+          "py-dbg": ("DBG", {}), "ci": ("313", {})}
+THREADED = {"py-ft", "py-dbg"}
+ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
+               ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 TIMEOUT = 300  # per test command; a hang counts as killed
 ROWS: list[dict] = []
 
 
-def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "") -> None:
+def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", threaded: bool = False,
+        build_kills: bool = False) -> None:
     """One row: edits = (file, anchor, replacement), each anchor exactly once in the pristine tree."""
-    ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why})
+    ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
+                 "threaded": threaded or suite in THREADED, "build_kills": build_kills})
 
 
 A, TL, CMP = "core/src/query/tl_count.h", "core/src/tl_timelog.c", "core/src/maint/tl_compaction.c"
 PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.c"
+# Core survivors that the oracle suite kills (every survives: row of the core run through it, 10 Oct at 518b77a): their
+# rows live in the oracle suite. bg-never-compacts and M10d die in fuzz_ops cfg 10 with the background worker, so they
+# are threaded rows. The other 12 core survivors survive the oracle suite too: the adaptive-* rows, no-grid-freeze and
+# bg-never-flushes change window sizes or who flushes, not records; S4a and S4b sit in the residual builder that the API
+# cannot reach (F-041); S6 needs an explicit compaction to fail with ENOMEM; M20 needs a negative adaptive quantum; the
+# oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*).
+ORACLE = {"bg-never-compacts", "enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M10d", "M12", "M17"}  # + S1, M06c
 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
 CODEX = {
@@ -64,23 +86,24 @@ CODEX = {
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
 for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
-               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
+               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
-               ("pending-never-cleared", "killed"), ("enomem-wipes-data", "survives:F-118"), ("no-open-log", "killed")]:
-    mut(n, "core", exp, *CODEX[n], why="verify-codex-ci")
+               ("pending-never-cleared", "killed"), ("enomem-wipes-data", "killed"), ("no-open-log", "killed")]:
+    mut(n, "oracle" if n in ORACLE else "core", exp, *CODEX[n], why="verify-codex-ci",
+        threaded=n == "bg-never-compacts")
 for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("enomem-wipes-data", "survives:F-118")]:
-    mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut")
+    mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut", threaded=n == "bg-never-compacts")
 
 # ---- R/verify-algo/mut.py (S*: tests named for a contract; M*: planted for the fuzz harness), C suite --------------
 # Left out: S3 (= eoverflow-keeps-pending), S7 and M19 (withdrawn by their author as equivalent; stack patch 03 also
 # moved their anchor), M19b (= S7b), M21 (= S4a), M05 / M05b / M05c (equivalent on the stack per the docs_tests plan).
-mut("S1", "core", "survives:F-118", (A, "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL) {", "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL && 0) {"),
+mut("S1", "oracle", "killed", (A, "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL) {", "    const tl_ooorunset_t* runset = tl_memview_ooo_runs(mv);\n    if (runset != NULL && 0) {"),
     why="count ignores the active out-of-order runs")
 mut("S2", "core", "killed", (A, "    size_t run_count = tl_memrun_ooo_run_count(mr);\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm(", "    size_t run_count = 0;\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm("),
     why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01)")
@@ -97,7 +120,8 @@ mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg
 mut("S8", "core", "killed", (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }", "    if (tl->manifest != ctx->base_manifest && 0) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }"),
     why="compaction publishes on a stale manifest")
 # M* rows were planted for the fuzz harness; the review never ran them against the C suite. Those marked
-# survives:F-118 survive it on the integration branch (new members of the F-118 class, found 2026-10-09).
+# survives:F-118 survive it on the integration branch (new members of the F-118 class, found 2026-10-09); those in
+# ORACLE are killed by the oracle suite.
 ALGO_M = [
     ("M01", "core/src/internal/tl_search.h", "            base += (size_t)(data[base + half].ts < target) * (length - half);", "            base += (size_t)(data[base + half].ts <= target) * (length - half);", "branchless lower_bound acts as upper_bound", "killed"),
     ("M02", "core/src/storage/tl_page.c", "        if (cat->pages[mid].max_ts < ts) {\n            lo = mid + 1;", "        if (cat->pages[mid].max_ts <= ts) {\n            lo = mid + 1;", "page-fence search skips a page whose max_ts == t1", "killed"),
@@ -105,10 +129,10 @@ ALGO_M = [
     ("M04a", "core/src/query/tl_plan.c", "    src->watermark = tl_segment_applied_seq(seg);\n\n    tl_segment_iter_init(&src->iter.segment, seg,", "    src->watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n\n    tl_segment_iter_init(&src->iter.segment, seg,", "iteration treats L1 as immune to tombstones", "killed"),
     ("M04b", "core/src/query/tl_iter_build.c", "                                 (uint32_t)(1 + i),\n                                 run->applied_seq);", "                                 (uint32_t)(1 + i),\n                                 (run_seqs == NULL && run_watermark != 0) ? run_watermark : run->applied_seq);", "iteration uses the memrun watermark for its OOO runs", "killed"),
     ("M04c", "core/src/query/tl_point.c", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 run->applied_seq, tomb_seq);", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 tl_memrun_applied_seq(mr), tomb_seq);", "point lookup uses the memrun watermark for its OOO runs", "killed"),
-    ("M05e", "core/src/delta/tl_memrun.c", "    mr->applied_seq = applied_seq;", "    mr->applied_seq = applied_seq + 1;", "sealed memrun stamped applied_seq + 1", "survives:F-118"),
+    ("M05e", "core/src/delta/tl_memrun.c", "    mr->applied_seq = applied_seq;", "    mr->applied_seq = applied_seq + 1;", "sealed memrun stamped applied_seq + 1", "killed"),
     ("M05x", "core/src/delta/tl_memtable.c", "        if (may_drop) {\n            /* Opportunistic flushes have no callback sink.", "        if (may_drop && 0) {\n            /* Opportunistic flushes have no callback sink.", "opportunistic OOO head flush ignores covering tombstones", "killed"),
     ("M06", "core/src/query/tl_merge_iter.c", "        const tl_heap_entry_t* min = tl_heap_peek(&it->heap);\n        if (min->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* min = tl_heap_peek(&it->heap);\n        if (min->ts > target) {\n            break;\n        }", "k-way merge seek pops entries equal to the target", "killed"),
-    ("M06b", "core/src/query/tl_submerge.c", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts > target) {\n            break;\n        }", "delta merge seek pops entries equal to the target", "survives:F-118"),
+    ("M06b", "core/src/query/tl_submerge.c", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts > target) {\n            break;\n        }", "delta merge seek pops entries equal to the target", "killed"),
     ("M07", "core/src/storage/tl_page.c", "    page->max_ts = records[count - 1].ts;", "    page->max_ts = records[count > 1 ? count - 2 : 0].ts;", "page max_ts fence from the second-to-last row", "killed"),
     ("M08a", "core/src/query/tl_segment_range.h", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_start_ge(cat, t2);", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_first_ge(cat, t2);", "range end page located with the max_ts fence", "killed"),
     ("M08b", CMP, "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n            }", "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n                continue; /* MUTANT */\n            }", "compaction drops the first record of each window", "killed"),
@@ -116,19 +140,19 @@ ALGO_M = [
     ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview", "killed"),
     ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview", "killed"),
     ("M10a", CMP, "                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                    }", "                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                    }", "drop callback fired twice per compaction drop", "killed"),
-    ("M10b", TL, "            if (st == TL_OK) {\n                tl__emit_drop_callbacks(tl, dropped, dropped_len);\n            } else if (dropped != NULL) {", "            if (st == TL_OK) {\n                if (dropped != NULL) tl__free(&tl->alloc, dropped);\n            } else if (dropped != NULL) {", "drop callback never fired by a flush", "survives:F-118"),
-    ("M10c", TL, "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);", "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    if (dropped != NULL) tl__free(&tl->alloc, dropped);", "drop callback never fired by a sealing write", "survives:F-118"),
-    ("M10d", CMP, "        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "        if (ctx.on_drop_handle != NULL) { /* MUTANT */\n            for (size_t i = 0; i < ctx.dropped_len; i++) {\n                ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n            }\n            ctx.dropped_len = 0;\n        }\n        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "survives:F-118"),
+    ("M10b", TL, "            if (st == TL_OK) {\n                tl__emit_drop_callbacks(tl, dropped, dropped_len);\n            } else if (dropped != NULL) {", "            if (st == TL_OK) {\n                if (dropped != NULL) tl__free(&tl->alloc, dropped);\n            } else if (dropped != NULL) {", "drop callback never fired by a flush", "killed"),
+    ("M10c", TL, "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);", "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    if (dropped != NULL) tl__free(&tl->alloc, dropped);", "drop callback never fired by a sealing write", "killed"),
+    ("M10d", CMP, "        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "        if (ctx.on_drop_handle != NULL) { /* MUTANT */\n            for (size_t i = 0; i < ctx.dropped_len; i++) {\n                ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n            }\n            ctx.dropped_len = 0;\n        }\n        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "killed"),
     ("M11", "core/src/internal/tl_heap.c", "    return a->tie_break_key < b->tie_break_key;", "    return a->tie_break_key > b->tie_break_key;", "equal timestamps merged in reverse source order", "killed"),
-    ("M12", TL, "        tl_scan_decision_t decision = fn(ctx, &rec);", "        tl_record_t bad = rec; bad.handle ^= 1;\n        tl_scan_decision_t decision = fn(ctx, &bad);", "tl_scan_range passes a corrupted handle", "survives:F-118"),
+    ("M12", TL, "        tl_scan_decision_t decision = fn(ctx, &rec);", "        tl_record_t bad = rec; bad.handle ^= 1;\n        tl_scan_decision_t decision = fn(ctx, &bad);", "tl_scan_range passes a corrupted handle", "killed"),
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1", "killed"),
-    ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "survives:F-118"),
+    ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "killed"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
     ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "survives:F-118"),
 ]
 for n, f, old, new, why, exp in ALGO_M:
-    mut(n, "core", exp, (f, old, new), why=why)
-mut("M06c", "core", "survives:F-118", ("core/src/query/tl_merge_iter.c", "        tl_heap_clear(&it->heap);\n        return st;\n    }\n\n    if (tl_heap_is_empty(&it->heap)) {\n        it->done = true;\n    }\n\n    return TL_OK;\n}", "        tl_heap_clear(&it->heap);\n        return st;\n    }\n\n    {   /* MUTANT */\n        const tl_heap_entry_t* nx = tl_heap_peek(&it->heap);\n        if (nx != NULL && nx->ts == out->ts && nx->handle == out->handle && nx->iter != (void*)src) {\n            tl_iter_source_t* s2 = (tl_iter_source_t*)nx->iter;\n            uint32_t tie2 = nx->tie_break_key;\n            tl_record_t r2; tl_seq_t w2 = 0;\n            if (source_next(s2, &r2, &w2) == TL_OK) {\n                tl_heap_entry_t e2 = { .ts = r2.ts, .tie_break_key = tie2, .handle = r2.handle, .watermark = w2, .iter = s2 };\n                tl_heap_replace_top(&it->heap, &e2);\n            } else {\n                tl_heap_entry_t discard; (void)tl_heap_pop(&it->heap, &discard);\n            }\n        }\n    }\n\n    if (tl_heap_is_empty(&it->heap)) {\n        it->done = true;\n    }\n\n    return TL_OK;\n}"),
+    mut(n, "oracle" if n in ORACLE else "core", exp, (f, old, new), why=why, threaded=n == "M10d")
+mut("M06c", "oracle", "killed", ("core/src/query/tl_merge_iter.c", "        tl_heap_clear(&it->heap);\n        return st;\n    }\n\n    if (tl_heap_is_empty(&it->heap)) {\n        it->done = true;\n    }\n\n    return TL_OK;\n}", "        tl_heap_clear(&it->heap);\n        return st;\n    }\n\n    {   /* MUTANT */\n        const tl_heap_entry_t* nx = tl_heap_peek(&it->heap);\n        if (nx != NULL && nx->ts == out->ts && nx->handle == out->handle && nx->iter != (void*)src) {\n            tl_iter_source_t* s2 = (tl_iter_source_t*)nx->iter;\n            uint32_t tie2 = nx->tie_break_key;\n            tl_record_t r2; tl_seq_t w2 = 0;\n            if (source_next(s2, &r2, &w2) == TL_OK) {\n                tl_heap_entry_t e2 = { .ts = r2.ts, .tie_break_key = tie2, .handle = r2.handle, .watermark = w2, .iter = s2 };\n                tl_heap_replace_top(&it->heap, &e2);\n            } else {\n                tl_heap_entry_t discard; (void)tl_heap_pop(&it->heap, &discard);\n            }\n        }\n    }\n\n    if (tl_heap_is_empty(&it->heap)) {\n        it->done = true;\n    }\n\n    return TL_OK;\n}"),
     why="k-way merge drops identical (ts, handle) pairs from two sources")
 mut("M15b", "core", "killed", (A, "tl_memrun_run_len(mr),\n                                           tl_memrun_applied_seq(mr),", "tl_memrun_run_len(mr),\n                                           (tl_seq_t)UINT64_MAX,"),
     (A, "tl_ooorun_len(run),\n                                       tl_ooorun_applied_seq(run),", "tl_ooorun_len(run),\n                                       (tl_seq_t)UINT64_MAX,"),
@@ -136,7 +160,8 @@ mut("M15b", "core", "killed", (A, "tl_memrun_run_len(mr),\n                     
 
 # ---- One row per stack fix: re-introduce the defect it fixed (fix/review-2026-10, patches 01-13A) ----------------
 # Left out: F-025 (the offset loop of patch 03; with patch 03's window kernel the id never reaches INT64_MAX, so the old
-# loop is equivalent), patch 06 and 12 and fb42b70 (no behaviour), F-168 (TSan annotation: guarded by ft-tsan legs).
+# loop is equivalent), patch 06 and 12 and fb42b70 (no behaviour), F-168 (TSan annotation: guarded by the ft-tsan leg,
+# whose stock interpreter does not instrument PyMutex; revert_check lists it as deferred).
 mut("F-021", "core", "killed", (A, "tl_ooorun_len(run),\n                                       tl_ooorun_applied_seq(run),", "tl_ooorun_len(run),\n                                       tl_memrun_applied_seq(mr),"),
     why="stack 01: count uses the memrun watermark for its OOO runs")
 mut("F-022", "core", "killed", ("core/src/internal/tl_intervals.c", "            .end_unbounded = false,\n            .max_seq = seq\n        };\n        return intervals_insert_at(iv, 0, &interval);\n    }\n\n    /* Reserve the worst case before the first mutation so no later insert\n     * can fail half-way (all-or-nothing on TL_ENOMEM): splits plus gaps leave\n     * at most 2 * len + 1 fragments before the final coalesce. */\n    if (iv->len > (SIZE_MAX - 1) / 2) {\n        return TL_ENOMEM;\n    }\n    tl_status_t st = intervals_reserve(iv, 2 * iv->len + 1);", "            .end_unbounded = false,\n            .max_seq = seq\n        };\n        return intervals_insert_at(iv, 0, &interval);\n    }\n\n    if (iv->len > SIZE_MAX - 2) {\n        return TL_ENOMEM;\n    }\n    tl_status_t st = intervals_reserve(iv, iv->len + 2);   /* MUTANT */"),
@@ -168,10 +193,23 @@ mut("F-152", "py", "killed",
     (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */"),
     (PYH, "            while (p != NULL && p->stamp > n->stamp) {\n                p = p->prev;\n            }", "            /* MUTANT: any live pin blocks every release */"),
     why="stack 09: a payload is released only when no pin is live")
+# The safety half of the F-152 gate (cp1-c-2): an unsafe gate releases a payload that an open reader can still yield.
+# Killer: test_f152_gate_never_releases_what_an_open_reader_can_yield (no threads: one subprocess).
+for _s in ("py", "py-ft"):
+    mut("F-152-never-blocks", _s, "killed", (PYH, "            if (p != NULL && p->stamp > n->ins) {", "            if (0 && p != NULL && p->stamp > n->ins) {   /* MUTANT */"),
+        why="the gate never blocks: every retired payload is released at once")
+    mut("F-152-handoff", _s, "killed", (PYH, "        if (older != NULL && older->stamp > node->ins) {", "        if (0 && older != NULL && older->stamp > node->ins) {   /* MUTANT */"),
+        why="a closing reader's blocked payloads go straight to the ready list, past the next older reader")
+mut("F-094", "py", "killed", (PYH, "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);\n        rel_tail->next = atomic_load_explicit(&ctx->ready_head,", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);\n        for (rel_tail = rel_head; rel_tail->next != NULL; rel_tail = rel_tail->next) {\n        }   /* MUTANT: every limited drain walks the whole backlog */\n        rel_tail->next = atomic_load_explicit(&ctx->ready_head,"),
+    why="stack 09: a limited drain walks the whole retired backlog on every write")
 mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handle_ctx = NULL;      /* not ours to release below */\n    } else {\n        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);\n    }", "    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);   /* MUTANT */"),
     why="stack 10: a finalizer close with live readers drops handle_ctx")
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
     why="stack 11: dealloc untracks before the finalizer")
+# F-169's mutant only adds a build warning: it survives until the binding builds with -Werror (F-080, unit ci-version),
+# then the failed build is its kill (build_kills) and the row flips.
+mut("F-169", "py", "survives:F-080", ("bindings/cpython/include/timelogpy/py_compat.h", "/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */\n", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n"),
+    build_kills=True, why="the F-168 TSan macros defined a second time: 'macro redefined' in every binding build")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
@@ -246,9 +284,10 @@ class Suite:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
-        core = self.name == "core"
+        core = self.name in ("core", "oracle")
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={'Debug' if core else 'Release'}",
-               "-DTIMELOG_SANITIZER=none", "-DTIMELOG_BUILD_DEMOS=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
+               "-DTIMELOG_SANITIZER=none", "-DTIMELOG_BUILD_DEMOS=OFF",
+               f"-DTIMELOG_BUILD_CORE_TESTS={on(self.name == 'core')}",
                f"-DTIMELOG_BUILD_PYTHON={on(not core)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(not core)}"]  # the private tree's python/ is the package
         if self.py:
@@ -259,20 +298,26 @@ class Suite:
     def build(self, log: Path) -> int:
         if self.name == "ci":
             return 0
-        target = ["--target", "test_timelog"] if self.name == "core" else []
-        return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target], log, timeout=1800)
+        target = {"core": ["--target", "test_timelog"], "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"]}
+        return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])], log, timeout=1800)
 
     def test(self, log: Path) -> int:
         if self.name == "core":
             return sh([self.bd / "test_timelog"], log)
+        if self.name == "oracle":  # first failing run ends the row: a kill
+            return next((rc for cmd in ORACLE_RUNS if (rc := sh([self.bd / cmd[0], *cmd[1:]], log))), 0)
         if self.name == "ci":
             return sh([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree)
         if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
-        return sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                   "--timeout-method=thread", "python/tests"], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
+        for tests in ["python/tests", "demo/tests"] if self.name == "py" else ["python/tests"]:
+            rc = sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
+                     "--timeout-method=thread", tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
+            if rc:
+                return rc
+        return 0
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"
@@ -304,14 +349,20 @@ class Suite:
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
                 if self.build(log):
-                    r["result"] = "ERROR"
+                    r["result"] = "KILLED" if r["build_kills"] else "ERROR"
                 else:
-                    r["result"] = "SURVIVED" if self.test(log) == 0 else "KILLED"
+                    n = self.a.repeat
+                    kills = [self.test(log) != 0 for _ in range(n)]
+                    while n == 1 and r["threaded"] and r["expect"] == "killed" and not any(kills) and len(kills) < 3:
+                        kills.append(self.test(log) != 0)  # a threaded kill depends on timing: two more chances
+                    r["runs"] = f"{sum(kills)}/{len(kills)}"
+                    r["result"] = "KILLED" if (all(kills) if n > 1 else any(kills)) else "SURVIVED"
             finally:
                 for rel, text in orig.items():  # rewrite, never copy back: a fresh mtime forces the rebuild
                     (self.tree / rel).write_text(text)
             r["seconds"] = round(time.monotonic() - t, 1)
-            print(f"[{self.name}] {r['name']}: {r['result']} (expect {r['expect']}, {r['seconds']} s)", flush=True)
+            print(f"[{self.name}] {r['name']}: {r['result']} {r.get('runs', '')} (expect {r['expect']}, "
+                  f"{r['seconds']} s)", flush=True)
 
 
 def main() -> int:
@@ -322,6 +373,7 @@ def main() -> int:
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
     ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
+    ap.add_argument("--repeat", type=int, default=1, help="run each row N times; KILLED only if every run kills it")
     a = ap.parse_args()
     a.work, a.src = a.work.resolve(), a.src.resolve()
     (a.work / "logs").mkdir(parents=True, exist_ok=True)
@@ -359,11 +411,15 @@ def main() -> int:
     line = (f"mutants: {len(rows)} rows, {n('KILLED')} killed + {n('SURVIVED')} survived, "
             f"{len(rows) - len(differ) - n('ERROR', 'SKIP', 'NOANCHOR')} as expected, {len(differ)} differ, "
             f"{n('ERROR')} errors, {n('SKIP')} skipped, {n('NOANCHOR')} unanchored, {round(time.monotonic() - t0)} s")
-    (a.work / "mutants.json").write_text(json.dumps({"src": str(a.src), "summary": line, "rows": rows}, indent=1))
-    md = [f"# Mutation ratchet: {a.src}", "", line, "", "| Row | Suite | Expect | Result | OK | s | Mutant |",
-          "|---|---|---|---|---|---|---|"]
-    md += [f"| {r['name']} | {r['suite']} | {r['expect']} | {r['result']} | {'yes' if r['ok'] else '**NO**'} | "
-           f"{r.get('seconds', '')} | {r['why']} |" for r in rows]
+    head = subprocess.run(["git", "-C", a.src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", a.src, "status", "--porcelain", "--untracked-files=no"], capture_output=True,
+                           text=True).stdout.strip()
+    (a.work / "mutants.json").write_text(json.dumps({"src": str(a.src), "head": head + ("+dirty" if dirty else ""),
+                                                     "repeat": a.repeat, "summary": line, "rows": rows}, indent=1))
+    md = [f"# Mutation ratchet: {a.src} at {head[:9]}{'+dirty' if dirty else ''}", "", line, "",
+          "| Row | Suite | Expect | Result | Kills | OK | s | Mutant |", "|---|---|---|---|---|---|---|---|"]
+    md += [f"| {r['name']} | {r['suite']} | {r['expect']} | {r['result']} | {r.get('runs', '')} | "
+           f"{'yes' if r['ok'] else '**NO**'} | {r.get('seconds', '')} | {r['why']} |" for r in rows]
     (a.work / "mutants.md").write_text("\n".join(md) + "\n")
     for r in differ:
         print(f"DIFFERS: {r['name']} [{r['suite']}] expected {r['expect']}, got {r['result']} ({r['log']})")

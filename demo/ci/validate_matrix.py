@@ -380,7 +380,7 @@ def leg_typing(L: Leg) -> None:
 def leg_mutation(L: Leg) -> None:
     """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents."""
     out = L.a.root / "mutation"
-    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs], timeout=3600)
+    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs], timeout=7200)
     L.notes.append(L.tail(r"^mutants:"))
     if rc:
         raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
