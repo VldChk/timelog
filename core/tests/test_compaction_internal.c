@@ -578,94 +578,196 @@ TEST_DECLARE(cint_publish_basic) {
 }
 
 /*===========================================================================
- * Compaction EBUSY Handling Tests (Internal API)
+ * Publish Against a Moved Manifest (F-044)
  *
- * These test the internal retry logic when manifest changes mid-compaction.
+ * A flush is the only other publisher, and it only adds newer L0 segments:
+ * publish rebases the merge onto the live manifest. These tests drive the
+ * select / merge / publish steps by hand to put a flush between them.
  *===========================================================================*/
 
-/* Helper thread context for EBUSY test */
-typedef struct {
-    tl_timelog_t* tl;
-    tl_mutex_t    mu;
-    tl_cond_t     cond;
-    bool          start;
-    bool          done;
-} compact_flush_thread_ctx_t;
-
-/* Helper thread that performs a flush to change the manifest */
-static void* compact_flush_thread_entry(void* arg) {
-    compact_flush_thread_ctx_t* ctx = (compact_flush_thread_ctx_t*)arg;
-
-    tl_mutex_lock(&ctx->mu);
-    while (!ctx->start) {
-        tl_cond_wait(&ctx->cond, &ctx->mu);
-    }
-    tl_mutex_unlock(&ctx->mu);
-
-    /* Insert and flush to change the manifest */
-    for (int i = 0; i < 5; i++) {
-        tl_append(ctx->tl, 9000 + i, (tl_handle_t)(uintptr_t)(9000 + i));
-    }
-    tl_flush(ctx->tl);
-
-    tl_mutex_lock(&ctx->mu);
-    ctx->done = true;
-    tl_cond_signal(&ctx->cond);
-    tl_mutex_unlock(&ctx->mu);
-
-    return NULL;
+/* The newest L0 segment of the live manifest (the tests run single-threaded). */
+static tl_segment_t* f044_newest_l0(const tl_timelog_t* tl) {
+    return tl_manifest_l0_get(tl->manifest, tl_manifest_l0_count(tl->manifest) - 1);
 }
 
-/**
- * Test: compaction publish returns EBUSY when manifest changes mid-merge.
- *
- * Uses a helper thread to publish a new L0 segment between merge and publish,
- * which changes ctx->base_manifest. Since the manifest has changed, publish
- * must return TL_EBUSY to signal retry (the compacted inputs might be stale).
- */
-TEST_DECLARE(cint_publish_ebusy_on_manifest_change) {
+/* True if a snapshot of tl reads exactly the model and passes tl_validate. */
+static bool f044_reads_model(tl_timelog_t* tl, test_model_t* model) {
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return false;
+    }
+    bool ok = test_model_matches(model, snap) && tl_validate(snap) == TL_OK;
+    tl_snapshot_release(snap);
+    return ok;
+}
+
+static void f044_append(tl_timelog_t* tl, test_model_t* model, tl_ts_t ts, tl_handle_t h) {
+    if (tl_append(tl, ts, h) == TL_OK) {
+        model->recs[model->len++] = (tl_record_t){ts, h};
+    }
+}
+
+/* F-044: a flush that publishes between merge and publish adds a newer L0
+ * segment and nothing else. The first publish finds the manifest moved and
+ * returns TL_EBUSY with the context rebased onto the live manifest; the next
+ * publishes the same merge. v1.4.0 returned TL_EBUSY for good (a strict
+ * pointer compare), so with periodic application flushes no compaction
+ * landed. */
+TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Create L0 segments to compact */
-    compact_flush_n_times(tl, 2, 1000, 10);
+    tl_record_t recs[32];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 1000; ts < 3000; ts += 100) {   /* two L0 segments */
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+        if (ts == 1900) {
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
     tl_compact_ctx_t ctx;
     tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
     TEST_ASSERT_STATUS(TL_OK, tl_compact_select(&ctx));
     TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
+    TEST_ASSERT_EQ(2, (long long)ctx.input_l0_len);
 
-    /* Start helper thread that will change the manifest */
-    compact_flush_thread_ctx_t fctx = {0};
-    fctx.tl = tl;
-    TEST_ASSERT_STATUS(TL_OK, tl_mutex_init(&fctx.mu));
-    TEST_ASSERT_STATUS(TL_OK, tl_cond_init(&fctx.cond));
-
-    tl_thread_t th;
-    TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th, compact_flush_thread_entry, &fctx));
-
-    tl_mutex_lock(&fctx.mu);
-    fctx.start = true;
-    tl_cond_signal(&fctx.cond);
-    while (!fctx.done) {
-        tl_cond_wait(&fctx.cond, &fctx.mu);
+    for (tl_ts_t ts = 9000; ts < 9005; ts++) {   /* the application flushes meanwhile */
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
     }
-    tl_mutex_unlock(&fctx.mu);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_MSG(tl->manifest != ctx.base_manifest, "trigger not reached: the flush published nothing");
+    tl_segment_t* flushed = f044_newest_l0(tl);
 
-    TEST_ASSERT_STATUS(TL_OK, tl_thread_join(&th, NULL));
-
-    /* Manifest changed mid-compaction, so publish returns EBUSY.
-     * Caller must retry with a fresh select/merge cycle. */
     TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&ctx));
-
+    TEST_ASSERT_MSG(ctx.base_manifest == tl->manifest, "publish did not rebase onto the live manifest");
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
     tl_compact_ctx_destroy(&ctx);
-    tl_cond_destroy(&fctx.cond);
-    tl_mutex_destroy(&fctx.mu);
+
+    TEST_ASSERT_EQ(1, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 0));
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));   /* windows 1 and 2 */
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
     tl_close(tl);
+}
+
+/* F-044, H-19: after a rebase, the compaction's residual tombstone segment and
+ * the L0 segment a flush added during the merge stay in generation order. The
+ * residual is attached by hand, as tl_compact_merge builds one for a tombstone
+ * past the merged windows: selection never leaves one (F-041). Records
+ * appended after the delete, inside the deleted range and inside the
+ * residual's range, stay visible; the deleted ones stay deleted. */
+TEST_DECLARE(f044_rebase_keeps_generation_order) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[128];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 20, 40));
+    test_model_delete(&model, 20, 40);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_compact_ctx_t ctx;
+    tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_select(&ctx));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
+    TEST_ASSERT_NULL(ctx.residual_tomb);
+    tl_interval_t past = {5000, 6000, false, ctx.applied_seq};
+    TEST_ASSERT_STATUS(TL_OK, test_segment_build_l0_with_seq(&tl->alloc, NULL, 0, &past, 1, cfg.target_page_bytes,
+                                                              ctx.generation, ctx.applied_seq, &ctx.residual_tomb));
+    tl_segment_t* residual = ctx.residual_tomb;
+
+    f044_append(tl, &model, 25, 1025);
+    f044_append(tl, &model, 30, 1030);
+    f044_append(tl, &model, 5500, 6500);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_segment_t* flushed = f044_newest_l0(tl);
+    uint32_t step = flushed->generation - ctx.generation;
+    TEST_ASSERT_MSG(step != 0 && step <= UINT32_MAX / 2,
+                    "trigger not reached: the flushed segment is not newer than the compaction");
+
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&ctx));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
+    tl_compact_ctx_destroy(&ctx);
+
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_PTR_EQ(residual, tl_manifest_l0_get(tl->manifest, 0));
+    TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 1));
+    TEST_ASSERT(tl_manifest_validate(tl->manifest));
+    TEST_ASSERT_EQ(83, (long long)model.len);
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
+/* Two contexts select the same inputs and merge; A publishes, then B. B's
+ * first publish rebases onto A's manifest, the second finds its inputs gone
+ * and fails with TL_EINVAL (validate_removals), leaving A's manifest. Within
+ * the contract one compactor runs at a time (timelog.h: tl_maint_step is not
+ * thread-safe), so this is the white-box form of two tl_maint_step callers.
+ * all_deleted: no record survives, so B has no L1 output for the L1 overlap
+ * check to refuse; only the presence check stands. */
+static void f044_conflict_case(bool all_deleted) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[64];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 0; ts < 50; ts++) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_ts_t del_from = all_deleted ? 0 : 10;
+    tl_ts_t del_to = all_deleted ? 50 : 20;
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, del_from, del_to));
+    test_model_delete(&model, del_from, del_to);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_compact_ctx_t a, b;
+    tl_compact_ctx_init(&a, tl, &tl->alloc, tl->effective_window_size);
+    tl_compact_ctx_init(&b, tl, &tl->alloc, tl->effective_window_size);
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_select(&a));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_select(&b));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&a));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&b));
+    TEST_ASSERT_EQ(2, (long long)b.input_l0_len);
+    TEST_ASSERT_EQ(all_deleted ? 0 : 1, (long long)b.output_l1_len);
+
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&a));
+    const tl_manifest_t* after_a = tl->manifest;
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&b));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_compact_publish(&b));
+    TEST_ASSERT_PTR_EQ(after_a, tl->manifest);
+    tl_compact_ctx_destroy(&a);
+    tl_compact_ctx_destroy(&b);
+
+    TEST_ASSERT_EQ(0, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
+/* F-044: a rebased publish whose inputs another compaction took is refused
+ * (the planner's TL_EBUSY was rejected by plan-b-9: it would hide the bug that
+ * made two compactors run), and no record is duplicated. */
+TEST_DECLARE(f044_conflicting_publish_is_refused) {
+    f044_conflict_case(false);
+    f044_conflict_case(true);
 }
 
 #ifdef TL_TEST_HOOKS
@@ -1085,8 +1187,10 @@ void run_compaction_internal_tests(void) {
     /* Compaction publication tests (1 test) */
     RUN_TEST(cint_publish_basic);
 
-    /* Compaction EBUSY handling tests (1 test) */
-    RUN_TEST(cint_publish_ebusy_on_manifest_change);
+    /* Publish against a moved manifest (F-044) */
+    RUN_TEST(f044_publish_rebases_over_a_flush);
+    RUN_TEST(f044_rebase_keeps_generation_order);
+    RUN_TEST(f044_conflicting_publish_is_refused);
 
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);

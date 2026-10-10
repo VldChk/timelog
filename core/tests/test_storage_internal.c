@@ -1793,6 +1793,50 @@ TEST_DECLARE(f047_builder_cost_is_flat) {
     TEST_ASSERT_MSG(0, msg);
 }
 
+/* F-044: an L0 addition goes in by generation among the kept L0 segments, not
+ * at the end. A compaction that rebased over a flush adds its residual
+ * tombstone segment, older than the flushed one; a flush can publish after a
+ * compaction that selected later. Generations wrap modulo 2^32 (F-197): base
+ * L0 {MAX - 1, 1}, additions 0 and MAX, in that order. */
+TEST_DECLARE(f044_builder_places_l0_by_generation) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r[1] = {{10, 1}};
+    const uint32_t gens[4] = {UINT32_MAX - 1, UINT32_MAX, 0, 1};   /* oldest first */
+    tl_segment_t* s[4] = {NULL, NULL, NULL, NULL};
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, gens[i], &s[i]));
+    }
+
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_t* m = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[0]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[3]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[2]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[1]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    TEST_ASSERT_EQ(4, tl_manifest_l0_count(m));
+    for (uint32_t i = 0; i < 4; i++) {
+        TEST_ASSERT_PTR_EQ(s[i], tl_manifest_l0_get(m, i));
+    }
+    TEST_ASSERT(tl_manifest_validate(m));
+
+    tl_manifest_release(m);
+    tl_manifest_release(base);
+    for (int i = 0; i < 4; i++) {
+        tl_segment_release(s[i]);
+    }
+    tl__alloc_destroy(&alloc);
+}
+
 /*===========================================================================
  * Edge Case Tests
  *===========================================================================*/
@@ -2237,6 +2281,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_manifest_builder_remove_duplicate);
     RUN_TEST(f047_builder_rejects_every_invalid_list);
     RUN_TEST(f047_builder_cost_is_flat);
+    RUN_TEST(f044_builder_places_l0_by_generation);
 
     /* Edge case tests */
     RUN_TEST(storage_segment_build_l0_invalid_tombstone_interval);

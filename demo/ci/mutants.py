@@ -178,8 +178,11 @@ mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) ||
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
     why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); f118_compact_l1_selection_by_window")
-mut("S8", "core", "killed", (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }", "    if (tl->manifest != ctx->base_manifest && 0) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }"),
-    why="compaction publishes on a stale manifest")
+_S8 = (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);",
+       "    if (tl->manifest != ctx->base_manifest && 0) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);")
+mut("S8", "core", "killed", _S8,
+    why="compaction publishes on a stale manifest, dropping the newer L0 segment a flush added (re-anchored by F-044's "
+        "rebase); f044_publish_rebases_over_a_flush")
 # M* rows were planted for the fuzz harness; the review never ran them against the C suite. Those marked
 # survives:F-118 survive it on the integration branch (new members of the F-118 class, found 2026-10-09); those in
 # ORACLE are killed by the oracle suite.
@@ -669,6 +672,26 @@ mut("F-047", "core", "killed",
      "    for (size_t i = 0; i < len; i++) {   /* MUTANT: v1.4.0's linear membership */\n"
      "        if (arr[i] == seg) return true;\n    }\n    return false;"),
     why="builder membership is a linear scan again: O(n^2) per remove-and-re-add (f047_builder_cost_is_flat)")
+mut("F-044", "core", "killed",
+    (CMP, "        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);\n        TL_UNLOCK_WRITER(tl);\n"
+          "        tl_manifest_release(new_manifest);\n        tl_manifest_release(ctx->base_manifest);\n"
+          "        ctx->base_manifest = live;\n        return TL_EBUSY;",
+     "        TL_UNLOCK_WRITER(tl);   /* MUTANT: v1.4.0's strict publish, the merge never lands */\n"
+     "        tl_manifest_release(new_manifest);\n        return TL_EBUSY;"),
+    why="publish discards the merge after any flush instead of rebasing (f044_publish_rebases_over_a_flush)")
+mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
+    why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
+        "took (f044_conflicting_publish_is_refused; the oracle has one compactor and cannot see it)")
+mut("F-044-order", "core", "killed",
+    (MS, "            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {",
+     "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
+    why="L0 additions appended: a residual lands after the newer L0 a flush added during the merge "
+        "(f044_builder_places_l0_by_generation, f044_rebase_keeps_generation_order)")
+# The oracle reaches the rebase: fuzz_ops cfg 14 (background, the application thread flushes) rebases about 50 times
+# per 3000-op run, so S8's stale publish loses flushed records there. Thread timing decides which flush races which
+# compaction: threaded, 3 kills of 3.
+mut("S8", "oracle", "killed", _S8, threaded=True,
+    why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
 
 
 def killer(out: str, rc: int) -> str:

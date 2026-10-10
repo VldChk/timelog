@@ -15,7 +15,7 @@
  * Invariants:
  * - L1 segments sorted by window_start
  * - L1 segments non-overlapping by window
- * - L0 segments in flush order (oldest first)
+ * - L0 segments in generation order (oldest first, modulo 2^32)
  * - version monotonically increasing
  *
  * Ownership:
@@ -32,7 +32,7 @@ typedef struct tl_manifest {
     tl_segment_t** l1;
     uint32_t       n_l1;
 
-    /* L0 segments: may overlap, in flush order */
+    /* L0 segments: may overlap, in generation order */
     tl_segment_t** l0;
     uint32_t       n_l0;
 

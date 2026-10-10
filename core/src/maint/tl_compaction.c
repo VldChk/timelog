@@ -113,7 +113,7 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx) {
         ctx->residual_tomb = NULL;
     }
 
-    /* Free deferred drop records (not fired - compaction failed/retrying) */
+    /* Free deferred drop records (fired only if the publish succeeded) */
     if (ctx->dropped_records != NULL) {
         tl__free(ctx->alloc, ctx->dropped_records);
         ctx->dropped_records = NULL;
@@ -131,8 +131,9 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx) {
  * Assert that L0 segments are ordered by ascending generation, modulo 2^32
  * (the counter wraps; see tl_manifest_validate, F-197).
  *
- * L0 segments are appended in flush order, and merge tie-breaking relies
- * on this ordering to choose the newer record on timestamp ties.
+ * The manifest builder places each L0 addition by generation (F-044), and
+ * merge tie-breaking relies on this ordering to choose the newer record on
+ * timestamp ties.
  */
 static void tl__validate_l0_generation_order(const tl_manifest_t* m) {
     uint32_t n = tl_manifest_l0_count(m);
@@ -1265,12 +1266,18 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
     /* Validate and swap under lock. No allocation beyond this point. */
     TL_LOCK_WRITER(tl);
 
-    /* Manifest changed since selection (concurrent flush/compaction):
-     * our base no longer matches reality. Discard the new manifest
-     * and return EBUSY so the caller can retry from a fresh selection. */
+    /* The manifest moved since the base was pinned: a flush published, the
+     * only other publisher. It added L0 segments newer than every input and
+     * whose tombstones up to applied_seq the merge applied, so the merge
+     * stays valid: rebase onto the live manifest and let the caller publish
+     * again (F-044). That build's validate_removals is the presence check:
+     * every input must still be there. */
     if (tl->manifest != ctx->base_manifest) {
+        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);
         TL_UNLOCK_WRITER(tl);
         tl_manifest_release(new_manifest);
+        tl_manifest_release(ctx->base_manifest);
+        ctx->base_manifest = live;
         return TL_EBUSY;
     }
 
@@ -1339,25 +1346,25 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
     }
     TL_UNLOCK_MAINT(tl);
 
-    /* Bounded retry loop: each attempt runs select -> merge -> publish
-     * against the manifest current at selection time. TL_EBUSY from
-     * publish means the manifest moved under us, so the merge result is
-     * discarded and the whole cycle redone from a fresh selection.
-     * Exhaustion always returns TL_EBUSY per the header contract;
-     * select/merge failures on any attempt propagate as-is. */
+    tl_compact_ctx_t ctx;
+    tl_compact_ctx_init(&ctx, tl, &tl->alloc, candidate_window);
+
+    tl_status_t st = tl_compact_select(&ctx);
+    if (st == TL_OK) {
+        st = tl_compact_merge(&ctx);
+    }
+    if (st != TL_OK) {
+        tl_compact_ctx_destroy(&ctx);
+        return st;
+    }
+
+    /* Bounded publish loop over one merge. TL_EBUSY from publish: a flush
+     * published since the attempt's base was taken (at selection for the
+     * first attempt), and publish rebased ctx onto the live manifest, so the
+     * next attempt publishes the same merge (F-044). Exhaustion always
+     * returns TL_EBUSY per the header contract; any other failure propagates
+     * as-is. */
     for (int attempt = 0; attempt < max_retries; attempt++) {
-        tl_compact_ctx_t ctx;
-        tl_compact_ctx_init(&ctx, tl, &tl->alloc, candidate_window);
-
-        tl_status_t st = tl_compact_select(&ctx);
-        if (st == TL_OK) {
-            st = tl_compact_merge(&ctx);
-        }
-        if (st != TL_OK) {
-            tl_compact_ctx_destroy(&ctx);
-            return st;
-        }
-
         st = tl_compact_publish(&ctx);
         if (st != TL_EBUSY) {
             if (st == TL_OK) {
@@ -1407,8 +1414,8 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
         if (attempt + 1 < max_retries) {
             tl_atomic_inc_u64(&tl->compaction_retries);
         }
-        tl_compact_ctx_destroy(&ctx);
     }
+    tl_compact_ctx_destroy(&ctx);
 
     /* Retries exhausted: tell the adaptive policy to back off next time. */
     if (tl->config.adaptive.target_records > 0) {

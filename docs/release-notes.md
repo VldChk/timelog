@@ -183,6 +183,14 @@ Focus: correctness fixes from the October 2026 review.
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- Compaction no longer stalls while the application flushes: a `flush()` that
+  lands during a compaction (as `busy_policy="flush"` and `for_streaming()`
+  issue on backpressure) only adds newer data, so the finished merge is now
+  published on top of it. 1.4.0 threw the merge away and started over, so a
+  steady stream of such flushes could stop compaction for as long as the writes
+  went on, while L0 segments and deleted payloads piled up.
+  `compaction_publish_ebusy` and `compaction_retries` now count these
+  rebases (each a cheap manifest rebuild); an exhausted step still adds 3 and 2.
 - A compaction that removes and re-adds many L1 segments (a late record in a
   log of sparse windows) now validates its manifest in O(n log n) of the
   segment count instead of O(n^2); in 1.4.0 one late record in a log of
