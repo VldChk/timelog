@@ -3,13 +3,15 @@
 
     python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 6,7] [--only NAME,...] [--expect IDS|auto]
 
-A and B are source trees (built here in Release) or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and
-libtimelog.a (what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for
-both sides) runs N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the
-median of each side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its
-median). A benchmark is a REGRESSION when B/A > 1.10 + spread, unless its name is listed in --accept (a cost the owner
-accepted). --expect ("auto": the F-xxx ids in the subjects of the commits A..B) only labels improvements the fixes are
-meant to make; it never excuses a slowdown. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
+A and B are source trees (built here in Release), git refs of this repository such as checkpoint tags (exported to
+DIR/a/src and DIR/b/src, then built), or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and libtimelog.a
+(what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for both sides) runs
+N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the median of each
+side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its median). A
+benchmark is a REGRESSION when B/A > 1.10 + spread, unless benchmarks/accepted.txt lists it (a slowdown the owner
+accepts, D29: benchmark, F-id, the checkpoint that removes it, owner sign-off) or --accept names it. --expect ("auto":
+the F-xxx ids in the subjects of the commits A..B) only labels improvements the fixes are meant to make; it never excuses
+a slowdown. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
 Numbers from a busy machine are indicative only: pin quiet cores and re-measure before quoting them.
 """
 from __future__ import annotations
@@ -31,6 +33,34 @@ GATE = 0.10
 
 def run(cmd: list, **kw) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+
+
+def source(arg: str, out: Path) -> tuple[Path, str]:
+    """The tree for --a / --b and its commit ("" if unknown): a directory as given, else a git ref exported to out/src."""
+    if Path(arg).is_dir():
+        return Path(arg).resolve(), run(["git", "-C", arg, "rev-parse", "HEAD"]).stdout.strip()
+    rev = run(["git", "-C", HERE.parent, "rev-parse", "--verify", "--quiet", arg + "^{commit}"]).stdout.strip()
+    if not rev:
+        sys.exit(f"{arg}: neither a directory nor a git ref of {HERE.parent}")
+    src = out / "src"
+    shutil.rmtree(src, ignore_errors=True)
+    src.mkdir(parents=True)
+    if run(["git", "-C", HERE.parent, "archive", "-o", out / "src.tar", rev]).returncode or \
+            run(["tar", "-xf", out / "src.tar", "-C", src]).returncode:
+        sys.exit(f"{arg}: git archive of {rev} failed")
+    return src, rev
+
+
+def accepted(extra: str) -> dict[str, str]:
+    """benchmarks/accepted.txt, one '<benchmark> <F-id> <checkpoint that removes it> <owner sign-off>' per line (#
+    comments), plus the --accept names."""
+    acc = {x: "--accept" for x in extra.split(",") if x}
+    f = HERE / "accepted.txt"
+    for line in f.read_text().splitlines() if f.is_file() else []:
+        w = line.split("#")[0].split()
+        if w:
+            acc[w[0]] = " ".join(w[1:])
+    return acc
 
 
 def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
@@ -69,9 +99,8 @@ def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
     return path
 
 
-def auto_expect(a: Path, b: Path) -> list[str]:
-    ra = run(["git", "-C", a, "rev-parse", "HEAD"]).stdout.strip()
-    log = run(["git", "-C", b, "log", "--format=%s", f"{ra}..HEAD"]) if ra else None
+def auto_expect(ra: str, rb: str) -> list[str]:
+    log = run(["git", "-C", HERE.parent, "log", "--format=%s", f"{ra}..{rb}"]) if ra and rb else None
     return sorted(set(re.findall(r"F-\d{3}", log.stdout))) if log and log.returncode == 0 else []
 
 
@@ -87,26 +116,26 @@ def spread(v: list[float]) -> float:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--a", type=Path, required=True, help="base: source tree or prebuilt dir")
-    ap.add_argument("--b", type=Path, required=True, help="candidate: source tree or prebuilt dir")
+    ap.add_argument("--a", required=True, help="base: source tree, git ref (a checkpoint tag) or prebuilt dir")
+    ap.add_argument("--b", required=True, help="candidate: source tree, git ref (a checkpoint tag) or prebuilt dir")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--reps", type=int, default=7)
     cpus = sorted(os.sched_getaffinity(0))  # stay inside the CPU budget this process was given
     ap.add_argument("--cores", default=",".join(map(str, cpus[-2:])), help="taskset core list for every run")
     ap.add_argument("--only", default="", help="comma list of benchmark names")
     ap.add_argument("--expect", default="", help="findings whose benchmarks may change (comma list, or auto)")
-    ap.add_argument("--accept", default=os.environ.get("TL_PERF_ACCEPT", ""),
-                    help="benchmark names whose slowdown the owner accepted (comma list; env TL_PERF_ACCEPT)")
+    ap.add_argument("--accept", default="", help="more accepted slowdowns besides benchmarks/accepted.txt (comma list)")
     ap.add_argument("--py", default=os.environ.get("TL_PY_313") or sys.executable, help="interpreter for micro.py")
-    ap.add_argument("--jobs", default=str(max(2, n // 4)))
+    ap.add_argument("--jobs", default=str(max(2, len(cpus) // 4)))
     a = ap.parse_args()
     out = a.out.resolve()
-    expect = auto_expect(a.a, a.b) if a.expect == "auto" else [e for e in a.expect.split(",") if e]
-    accept = {x for x in a.accept.split(",") if x}
+    trees = {s: source(arg, out / s) for s, arg in (("a", a.a), ("b", a.b))}
+    expect = auto_expect(trees["a"][1], trees["b"][1]) if a.expect == "auto" else [e for e in a.expect.split(",") if e]
+    accept = accepted(a.accept)
     if a.expect == "auto" and not expect:
         print("--expect auto: no F-ids in the commits A..B (prebuilt dirs have no history); every change is gated",
               file=sys.stderr)
-    sides ={s: prepare(p.resolve(), out / s, a.py, a.jobs) for s, p in (("a", a.a), ("b", a.b))}
+    sides = {s: prepare(p, out / s, a.py, a.jobs) for s, (p, _) in trees.items()}
     env = {s: {**os.environ, "PYTHONPATH": str(d / "pkg"), "PYTHONDONTWRITEBYTECODE": "1"} for s, d in sides.items()}
     cmds = {}
     for line in run([out / "a" / "micro", "--list"]).stdout.splitlines():
@@ -157,7 +186,7 @@ def main() -> int:
         if verdict == "faster" and any(t in expect for t in tags.split(",")):
             verdict = "expected (faster)"
         elif verdict == "slower":
-            verdict = "accepted (slower)" if name in accept else "REGRESSION"
+            verdict = f"accepted (slower; {accept[name]})" if name in accept else "REGRESSION"
         rows.append({"name": name, "findings": tags, "unit": cmds[name][1], "a": va, "b": vb, "median_a": ma,
                      "median_b": mb, "ratio": round(ratio, 4), "spread": round(sp, 4), "verdict": verdict})
     bad = [r for r in rows if r["verdict"] == "REGRESSION"]
@@ -171,7 +200,7 @@ def main() -> int:
     fmt = lambda x: f"{x:.4g}"  # noqa: E731
     md = [f"# A/B: {a.a} (A) vs {a.b} (B)", "", line, "",
           (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}; "
-           f"accepted slowdowns: {', '.join(sorted(accept)) or 'none'}. "
+           f"accepted slowdowns: {', '.join(f'{k} ({v})' for k, v in sorted(accept.items())) or 'none'}. "
            f"Gate: B/A > {1 + GATE:.2f} + spread."),
           "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
           "|---|---|---|---|---|---|---|---|"]

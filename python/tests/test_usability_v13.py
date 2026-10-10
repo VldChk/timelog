@@ -144,6 +144,7 @@ class TestContainerProtocol:
             operator.contains(log, "ten")
         log.close()
 
+    @pytest.mark.timing
     def test_f089_contains_cost_does_not_grow_with_l1_segments(self):
         # 1.4.0 visited every L1 segment per point lookup: `in` was ~8x slower
         # at 5,000 segments than at 500. A ratio, so machine speed cancels.
@@ -327,6 +328,7 @@ class TestSealDropRelease:
         assert list(reader) == [(0, old)]   # the reader's own row stays valid
         log.close()
 
+    @pytest.mark.timing
     def test_f094_limited_drain_cost_does_not_grow_with_the_backlog(self):
         # With drain_batch_limit, each write drains a few retired payloads. 1.4.0
         # walked the whole retired list on every write: 80-100x slower per append
@@ -360,6 +362,7 @@ class TestSealDropRelease:
         small, large = median_append_ns(5_000), median_append_ns(500_000)
         assert large < 10 * small, f"append {large / 1000:.1f} us at 500k retired vs {small / 1000:.1f} us at 5k"
 
+    @pytest.mark.timing
     def test_f171_gate_cost_does_not_grow_with_open_readers(self):
         # The drain searched each retired payload's pin from the youngest open
         # reader backwards: O(payloads x readers) under pin_lock, 1.6 s for 100k

@@ -1,0 +1,6 @@
+# Error counts of the typing leg (demo/ci/validate_matrix.py) at CP0, 828727c: ruff check python/timelog, then
+# mypy --strict and pyright on the staged package (ruff 0.16.10, mypy 2.4.0, pyright 1.1.414 in TL_PY_313).
+# The leg fails when a count rises. Lower a count here in the commit that removes errors (F-119, F-120, F-132).
+ruff 24
+mypy 34
+pyright 7

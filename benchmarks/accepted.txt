@@ -1,0 +1,4 @@
+# Accepted slowdowns (PLAN D29), read by benchmarks/ab.py: a listed benchmark that is slower is reported as
+# "accepted" with this line's reason instead of REGRESSION. Judged in the isolated CP11 perf run.
+# <benchmark> <F-id> <checkpoint that removes it> <owner sign-off>
+py_append F-173 CP4 pending
