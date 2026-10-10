@@ -265,12 +265,14 @@ mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule
     why="the extension carries no __version__")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
-# Not written yet: memview-skips-sealed (lands with F-163's check).
+mut("memview-skips-sealed", "core", "killed",
+    ("core/src/delta/tl_memview.c", "        if (mr == NULL || !tl_memrun_validate(mr)) {", "        if (mr == NULL) {   /* MUTANT */"),
+    why="F-163: tl_memview_validate checks only that each sealed memrun pointer is non-NULL")
 mut("flush-seal-uncounted", "core", "killed", (TL, "                tl_atomic_inc_u64(&tl->seals_total);\n", ""),
     why="F-050 item 7: tl_flush does not count the seal it does itself")
 _VALIDATE = "    /* Validate from the leaves up, in every build: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */"
 mut("validate-noop", "core", "killed", (TL, _VALIDATE, "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
-    why="tl_validate is a no-op (re-anchored after F-135); killed by f135_/f163_ tests in test_invariants.c")
+    why="tl_validate is a no-op (re-anchored after F-135); killed by the f135 and f163 tests in test_invariants.c")
 # F-135: the Release no-op and the SystemError, killed in a Release build by test_py_timelog.c's f135 test.
 mut("F-135", "py", "killed", (TL, _VALIDATE, "#ifndef TL_DEBUG\n    return TL_OK;   /* MUTANT: v1.4.0's release no-op */\n#endif"),
     why="tl_validate returns TL_OK outside Debug builds")

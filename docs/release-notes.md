@@ -68,6 +68,8 @@ Focus: correctness fixes from the October 2026 review.
   invariant violation. 1.4.0 wheels returned `None` without checking, and
   Debug builds raised `SystemError`. C API: `tl_validate()` runs the same
   full check in Release builds instead of returning `TL_OK`.
+- `validate()` and `tl_validate()` also check the sealed memtables that wait
+  for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
 
 ## 1.4.0
 

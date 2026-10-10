@@ -559,7 +559,8 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     size_t sealed_len = tl_memview_sealed_len(mv);
     for (size_t i = 0; i < sealed_len; i++) {
-        if (tl_memview_sealed_get(mv, i) == NULL) {
+        const tl_memrun_t* mr = tl_memview_sealed_get(mv, i);
+        if (mr == NULL || !tl_memrun_validate(mr)) {
             return false;
         }
     }

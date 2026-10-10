@@ -289,7 +289,7 @@ TL_INLINE size_t tl_memview_tomb_len(const tl_memview_t* mv) {
  * 2. active_ooo_head is sorted (by ts, handle)
  * 3. active_ooo_runs (if any) are valid and sorted
  * 4. active_tombs is valid (sorted, non-overlapping, coalesced)
- * 5. sealed memrun pointers non-NULL
+ * 5. sealed memruns non-NULL and valid (tl_memrun_validate)
  * 6. has_data consistent with actual content
  *
  * Uses accessor functions for field access.
