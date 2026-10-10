@@ -403,7 +403,7 @@ mut("F-028-step", "core", "killed",
     (TL, "        if (st != TL_EOF) {\n            return st;  /* TL_OK, or the failure", "        if (st == TL_OK || st == TL_ENOMEM) {   /* MUTANT */\n            return st;  /* TL_OK, or the failure"),
     why="tl_maint_step reports a failed flush as TL_EOF (no work) while the memrun stays queued")
 mut("F-028-spin", "core", "killed",
-    (TL, "                tl__maint_backoff(tl, \"Flush\", st, &flush_backoff);", "                (void)flush_backoff;   /* MUTANT: no backoff, no count, no log */"),
+    (TL, "                tl_sleep_ms(tl__maint_backoff(tl, \"Flush\", st, &flush_backoff));", "                (void)flush_backoff;   /* MUTANT: no backoff, no count, no log */"),
     why="the worker retries a failing flush at once, forever, without a log line")
 mut("F-028-streak", "core", "killed",
     (TL, "                flush_backoff = TL_MAINT_BACKOFF_INIT_MS;\n", "                flush_backoff = compact_backoff = TL_MAINT_BACKOFF_INIT_MS;   /* MUTANT */\n"),
@@ -427,6 +427,23 @@ mut("F-042-compact", "core", "killed",
     (TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {",
      "        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {   /* MUTANT */"),
     why="cp2a-c-1: a stopping worker still runs a due compaction (f042_stop_skips_due_compaction)")
+_COMPACT_FAILED = "                compact_at = tl_monotonic_ms() +\n                             tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff);"
+mut("F-198", "core", "killed",
+    (TL, _COMPACT_FAILED, "                tl_sleep_ms(tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff));   /* MUTANT */"),
+    why="a failed compaction sleeps the worker again (4a0be50): one flush per failure (f198)")
+mut("F-198-drain", "core", "killed",
+    (TL, "                if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {", "                if (tl_compact_needed(tl)) {   /* MUTANT */"),
+    why="the drain loop stops for a compaction that backs off (f198)")
+mut("F-198-wake", "core", "killed",
+    (TL, "        if (!(work & TL_WORK_COMPACT_EXPLICIT)) {\n            if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {",
+     "        if (!(work & TL_WORK_COMPACT_EXPLICIT)) {\n            if (tl_compact_needed(tl)) {   /* MUTANT */"),
+    why="every wake-up retries a compaction that backs off (f198)")
+mut("F-198-wait", "core", "killed",
+    (TL, "               !compact_due) {", "               !tl->compact_pending) {   /* MUTANT */"),
+    why="an explicit request that backs off counts as work: the worker spins (f028_failing_compaction_backs_off, CPU)")
+mut("F-028-compact", "core", "killed",
+    (TL, _COMPACT_FAILED, "                (void)tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff);   /* MUTANT */"),
+    why="cp2a-c-2: a failed compaction does not back off (f028_failing_compaction_backs_off, f198)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

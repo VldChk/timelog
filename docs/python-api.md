@@ -161,7 +161,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   `min_ts`, `mostly_ordered_default`) for dashboards.
   `operational.maintenance_failures` counts failed background flush and
   compaction attempts: the worker retries with backoff (at most about 10
-  attempts per second), so a growing value means maintenance is stuck.
+  attempts per second), so a growing value means maintenance is stuck. An
+  explicit `compact()` whose step fails with anything but busy or
+  out-of-memory is counted once and dropped.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records dropped by `extend(insert_on_error=True)` skips. The

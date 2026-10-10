@@ -30,7 +30,10 @@
   most about 10 attempts per second), logs one `TL_LOG_WARN` per failure streak
   on `log_fn` (C) and counts the failures in
   `stats()["operational"]["maintenance_failures"]`. Alert on that counter
-  growing; meanwhile the sealed queue fills and writes report busy.
+  growing. While a flush keeps failing the sealed queue fills and writes report
+  busy; a failing compaction does not hold flushes back. An explicit
+  `compact()` whose step fails with anything but busy or out-of-memory is
+  counted once and dropped.
 - `stop_maintenance()` and `close()` wait only for the maintenance step in
   flight. Sealed data the worker did not flush stays readable; `flush()` or the
   next `start_maintenance()` flushes it.

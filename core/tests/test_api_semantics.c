@@ -1097,6 +1097,46 @@ TEST_DECLARE(f028_failing_compaction_backs_off) {
     (void)cpu;
 #endif
 }
+
+/* F-198: while every compaction fails, the worker keeps flushing: a failed
+ * compaction backs off until a deadline instead of sleeping the worker, and
+ * the drain loop does not stop for it before then. A writer in lock step with
+ * the worker (seal one memrun, wait for its flush) makes each round one
+ * wake-up. 4a0be50 attempted (and failed) a compaction after every flush and
+ * then slept up to 100 ms: one failure per flush, writers in backpressure. */
+TEST_DECLARE(f198_failing_compaction_keeps_flushing) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.max_delta_segments = 1;   /* compaction is due after every flush */
+
+    tl_test_force_ebusy_count = 1 << 30;   /* as above: no worker yet */
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) {
+        tl_test_force_ebusy_count = 0;
+        TEST_ASSERT_STATUS(TL_OK, st);
+    }
+    tl_ts_t ts = 0;
+    for (int round = 0; round < 40; round++) {
+        uint64_t seals = api_stats(tl).seals_total;
+        while (ts < 100000 && api_stats(tl).seals_total == seals) {
+            (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));   /* TL_EBUSY: stored */
+            ts++;
+        }
+        for (int i = 0; i < 5000 && api_stats(tl).flushes_total <= seals; i++) {
+            tl_sleep_ms(1);   /* until the worker flushed this round's run (5 s) */
+        }
+    }
+    tl_stats_t s = api_stats(tl);
+    tl_close(tl);
+    tl_test_force_ebusy_count = 0;
+
+    TEST_ASSERT_MSG(s.flushes_total >= 40 && s.maint_failures >= 1,
+                    "trigger not reached: 40 flushes while compaction fails");
+    TEST_ASSERT_MSG(s.maint_failures * 2 <= s.flushes_total,
+                    "a failed compaction per flush: the backoff throttles flushing");
+}
 #endif /* TL_TEST_HOOKS */
 
 /* F-136's gated allocator (bpwait.c): while the gate is closed, every
@@ -1350,6 +1390,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f028_worker_backs_off_on_persistent_failure);
     RUN_TEST(f028_compaction_failure_warns_once_per_streak);
     RUN_TEST(f028_failing_compaction_backs_off);
+    RUN_TEST(f198_failing_compaction_keeps_flushing);
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
     RUN_TEST(f042_stop_skips_due_compaction);

@@ -109,7 +109,10 @@ Focus: correctness fixes from the October 2026 review.
   keeps failing now retries with backoff, at most about 10 attempts per second,
   instead of spinning a core; it logs one `TL_LOG_WARN` per failure streak
   (1.4.0: nothing, or a line per attempt) and counts the failures in
-  `stats()["operational"]["maintenance_failures"]`.
+  `stats()["operational"]["maintenance_failures"]`. A failing compaction does
+  not slow flushing: the worker keeps flushing while it waits out the backoff.
+  An explicit `compact()` that fails with anything but busy or out-of-memory
+  is counted once and dropped.
 - C API: `tl_stats_t` gains `maint_failures` at the end. C code that uses
   `tl_stats_t` must be rebuilt against the new header; wheels are unaffected.
 - With compaction caps (`compaction={...}`), one `compact()` now compacts all
