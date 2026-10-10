@@ -6,4 +6,3 @@ F-168 the ft-tsan leg (stock 3.14t, PyMutex not instrumented): d074506 reverted 
 F-172 count_sealed_ooo in the isolated CP11 perf run (PLAN 4a)
 F-162 3.12-only, and the matrix's 3.12 has no _testcapi (plan-c-3): red/green on a system 3.12.3 build in bind-u3's report; ratchet row F-162 plants the 3.12 failure in the 3.13 branch
 F-177 only a TSan-built 3.14t sees the race (plain 3.14t passes the test with or without the fix): ratchet row F-177 (suite py-tsanft) and the ft-tsan-full leg
-F-159 -Og has no permanent test by design (a codegen grep is compiler-specific): the probe (xchg 1 at -O0, 0 at -Og, GCC 13 and Clang 18) is in root-cmake-flags' report; ratchet row F-159-frame-pointers guards the frame pointers -Og needs
