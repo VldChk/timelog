@@ -562,8 +562,11 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
 
     /* No worker runs (manual mode, or stopped): nothing can free a slot, so
      * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
-     * that lands during a wait is still waited out, bounded by the timeout. */
-    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {
+     * that lands during a wait is still waited out, bounded by the timeout.
+     * sealed_wait_ms == 0: no wait and no count; a caller that waits does so
+     * in tl_wait_backpressure, which counts the event once (F-003). */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
+        tl->config.sealed_wait_ms == 0) {
         return TL_EBUSY;
     }
 
@@ -598,7 +601,8 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
 }
 
 /**
- * Shared write-path epilogue for the four write entrypoints.
+ * Shared write-path epilogue for the four write entrypoints and the seal of
+ * tl_wait_backpressure.
  *
  * Called with writer_mu held; releases it. Seal/backpressure decisions
  * happen under writer_mu, but condvar signalling and user callbacks run
@@ -735,6 +739,32 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
         return st;
     }
 
+    return tl__finish_write(tl, TL_OK);
+}
+
+/* The in-write wait of handle_seal_with_backpressure as a call of its own,
+ * entered with no engine lock held (F-003). */
+tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
+    TL_CHECK_OPEN(tl);
+
+    /* No worker runs: nothing can free a slot (F-031). */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {
+        return TL_EBUSY;
+    }
+
+    tl_atomic_inc_u64(&tl->backpressure_waits);
+    TL_LOCK_MEMTABLE(tl);
+    bool have_space = tl_memtable_wait_for_space(&tl->memtable,
+                                                   &tl->memtable_mu,
+                                                   &tl->memtable_cond,
+                                                   timeout_ms);
+    TL_UNLOCK_MEMTABLE(tl);
+    if (!have_space) {
+        return TL_EBUSY;
+    }
+
+    /* Perform the seal the write could not; same epilogue as a write. */
+    TL_LOCK_WRITER(tl);
     return tl__finish_write(tl, TL_OK);
 }
 

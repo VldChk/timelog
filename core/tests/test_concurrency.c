@@ -20,6 +20,7 @@
 #include "internal/tl_sync.h"
 #include "internal/tl_atomic.h"
 #include "internal/tl_seqlock.h"
+#include "internal/tl_platform.h"  /* TL_THREAD_LOCAL */
 
 #include <string.h>
 #include <stdint.h>
@@ -573,6 +574,183 @@ TEST_DECLARE(conc_view_seq_validation) {
 }
 
 /*===========================================================================
+ * Backpressure Wait (F-003)
+ *
+ * A gated allocator parks the background worker in its first flush: while
+ * the gate is closed, every allocation made off the test's own threads
+ * waits. The one sealed slot then stays full for as long as a test wants,
+ * so every outcome below is deterministic (F-136's bpwait.c prototype).
+ *===========================================================================*/
+
+static tl_atomic_u32 g_bp_gate;               /* 1: worker allocations wait */
+static TL_THREAD_LOCAL int g_bp_test_thread;  /* 1 on the test's own threads */
+
+static void bp_gate(void) {
+    while (!g_bp_test_thread && tl_atomic_load_acquire_u32(&g_bp_gate) != 0) {
+        tl_sleep_ms(1);
+    }
+}
+static void* bp_malloc(void* c, size_t n) { (void)c; bp_gate(); return malloc(n); }
+static void* bp_calloc(void* c, size_t k, size_t n) { (void)c; bp_gate(); return calloc(k, n); }
+static void* bp_realloc(void* c, void* p, size_t n) { (void)c; bp_gate(); return realloc(p, n); }
+static void bp_free(void* c, void* p) { (void)c; free(p); }
+
+static tl_stats_t bp_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
+/* Opens a background log the way a binding does (sealed_wait_ms = 0: no
+ * write waits), parks its worker and appends until a write returns TL_EBUSY.
+ * Returns the records written (every one accepted) with the gate still
+ * closed, or 0 (log closed, gate open) if the queue never filled. */
+static tl_ts_t bp_fill_parked(tl_timelog_t** out) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 0;
+    cfg.allocator.malloc_fn = bp_malloc;
+    cfg.allocator.calloc_fn = bp_calloc;
+    cfg.allocator.realloc_fn = bp_realloc;
+    cfg.allocator.free_fn = bp_free;
+
+    g_bp_test_thread = 1;
+    if (tl_open(&cfg, out) != TL_OK) {
+        return 0;
+    }
+    tl_atomic_store_release_u32(&g_bp_gate, 1);
+    for (tl_ts_t ts = 0; ts < 100000; ts++) {
+        tl_status_t st = tl_append(*out, ts, (tl_handle_t)(ts + 1));
+        if (st == TL_EBUSY) {
+            return ts + 1;
+        }
+        if (st != TL_OK) {
+            break;
+        }
+    }
+    tl_atomic_store_release_u32(&g_bp_gate, 0);
+    tl_close(*out);
+    return 0;
+}
+
+/* Opens the gate, flushes, closes; true if all n records were stored. */
+static bool bp_finish(tl_timelog_t* tl, tl_ts_t n) {
+    tl_atomic_store_release_u32(&g_bp_gate, 0);
+    uint64_t count = 0;
+    bool ok = tl_flush(tl) == TL_OK && tl_count(tl, &count) == TL_OK &&
+              count == (uint64_t)n;
+    tl_close(tl);
+    return ok;
+}
+
+/* F-003: a write that returns TL_EBUSY without waiting (sealed_wait_ms = 0)
+ * counts no backpressure wait, so a caller that then waits outside the write
+ * (tl_wait_backpressure) counts the event once. 1.4.0 counted the zero wait. */
+TEST_DECLARE(f003_zero_wait_write_counts_no_wait) {
+    tl_timelog_t* tl = NULL;
+    tl_ts_t n = bp_fill_parked(&tl);
+    TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
+    uint64_t waits = bp_stats(tl).backpressure_waits;
+    bool stored = bp_finish(tl, n);
+    TEST_ASSERT_EQ_U64(0, waits);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
+typedef struct {
+    tl_timelog_t* tl;
+    tl_atomic_u32 done;
+} bp_releaser_t;
+
+/* Opens the gate once the waiter has counted its wait, or when the test
+ * gives up (done), so a broken wait cannot leave this thread spinning. */
+static void* bp_releaser(void* arg) {
+    bp_releaser_t* r = (bp_releaser_t*)arg;
+    g_bp_test_thread = 1;
+    while (bp_stats(r->tl).backpressure_waits == 0 &&
+           tl_atomic_load_acquire_u32(&r->done) == 0) {
+        tl_sleep_ms(1);
+    }
+    tl_atomic_store_release_u32(&g_bp_gate, 0);
+    return NULL;
+}
+
+/* F-003: the worker frees the slot during the wait: TL_OK, one wait counted
+ * for the event, and the seal the write could not do is done. */
+TEST_DECLARE(f003_wait_backpressure_relieved) {
+    tl_timelog_t* tl = NULL;
+    tl_ts_t n = bp_fill_parked(&tl);
+    TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
+
+    bp_releaser_t r = { .tl = tl };
+    tl_atomic_init_u32(&r.done, 0);
+    tl_thread_t th;
+    tl_status_t th_st = tl_thread_create(&th, bp_releaser, &r);
+    tl_status_t st = (th_st == TL_OK) ? tl_wait_backpressure(tl, 30000) : th_st;
+    tl_atomic_store_release_u32(&r.done, 1);
+    if (th_st == TL_OK) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_stats_t s = bp_stats(tl);
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_EQ_U64(1, s.backpressure_waits);
+    TEST_ASSERT_EQ_U64(2, s.seals_total);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
+/* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
+ * one wait counted, nothing sealed, every record stored. */
+TEST_DECLARE(f003_wait_backpressure_timeout) {
+    tl_timelog_t* tl = NULL;
+    tl_ts_t n = bp_fill_parked(&tl);
+    TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
+
+    tl_status_t st = tl_wait_backpressure(tl, 20);
+    tl_stats_t s = bp_stats(tl);
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_STATUS(TL_EBUSY, st);
+    TEST_ASSERT_EQ_U64(1, s.backpressure_waits);
+    TEST_ASSERT_EQ_U64(1, s.seals_total);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
+/* F-003: no worker runs (tl_maint_stop, or manual mode), so nothing can free
+ * a slot: TL_EBUSY at once, even with room in the queue; nothing counted. */
+TEST_DECLARE(f003_wait_backpressure_no_worker) {
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_wait_backpressure(NULL, 0));
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_status_t stop_st = tl_maint_stop(tl);
+    tl_status_t stopped = tl_wait_backpressure(tl, 50);
+    uint64_t stopped_waits = bp_stats(tl).backpressure_waits;
+    tl_close(tl);
+
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_status_t manual = tl_wait_backpressure(tl, 50);
+    uint64_t manual_waits = bp_stats(tl).backpressure_waits;
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, stop_st);
+    TEST_ASSERT_STATUS(TL_EBUSY, stopped);
+    TEST_ASSERT_EQ_U64(0, stopped_waits);
+    TEST_ASSERT_STATUS(TL_EBUSY, manual);
+    TEST_ASSERT_EQ_U64(0, manual_waits);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -584,4 +762,10 @@ void run_concurrency_tests(void) {
     RUN_TEST(conc_multiple_readers_during_maintenance);
     RUN_TEST(conc_writer_reader_interleave);
     RUN_TEST(conc_view_seq_validation);
+
+    /* Backpressure wait (F-003) */
+    RUN_TEST(f003_zero_wait_write_counts_no_wait);
+    RUN_TEST(f003_wait_backpressure_relieved);
+    RUN_TEST(f003_wait_backpressure_timeout);
+    RUN_TEST(f003_wait_backpressure_no_worker);
 }

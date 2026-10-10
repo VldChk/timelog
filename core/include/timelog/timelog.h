@@ -42,7 +42,7 @@ extern "C" {
  * Thread-Safety Model (consolidated)
  *
  * Concurrency contract:
- * - Writes (tl_append*, tl_delete*, tl_flush, tl_compact):
+ * - Writes (tl_append*, tl_delete*, tl_wait_backpressure, tl_flush, tl_compact):
  *   Single-writer required. Caller must serialize writes externally.
  *
  * - Reads (tl_snapshot_acquire, tl_iter_*, tl_scan_*, tl_min/max/next/prev_ts):
@@ -263,7 +263,8 @@ typedef struct tl_config {
 
     size_t          sealed_max_runs;        /* 0 => default (4) */
     uint32_t        sealed_wait_ms;         /* default: 100ms. Backpressure wait timeout.
-                                             * NOTE: 0 = no waiting (immediate TL_EBUSY).
+                                             * NOTE: 0 = no waiting (immediate TL_EBUSY;
+                                             * wait later with tl_wait_backpressure).
                                              * Unlike other fields, 0 is NOT "use default".
                                              * Writers wait only while the background
                                              * worker runs; else TL_EBUSY at once. */
@@ -387,6 +388,8 @@ TL_API void tl_close(tl_timelog_t* tl);
  *   to relieve pressure. In background mode, wait for maintenance to catch up.
  *   A writer waits up to sealed_wait_ms for a free slot only while the worker
  *   runs; manual mode, or after tl_maint_stop(), returns TL_EBUSY at once.
+ *   With sealed_wait_ms == 0 no write waits; tl_wait_backpressure() does the
+ *   same wait as a call of its own.
  *
  * TL_ENOMEM / TL_EOVERFLOW (true failures):
  * - These mean NO data was inserted - operation has all-or-nothing semantics.
@@ -422,6 +425,37 @@ TL_API tl_status_t tl_delete_range(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2);
 
 /** Insert a tombstone covering [TL_TS_MIN, cutoff). No-op if cutoff == TL_TS_MIN. */
 TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
+
+/**
+ * Wait for backpressure relief after a write returned TL_EBUSY.
+ *
+ * The bounded wait a write does inside the call (sealed_wait_ms), as a call
+ * of its own: open with sealed_wait_ms = 0 so that no write blocks, and call
+ * this where blocking is acceptable, e.g. with the caller's own locks
+ * released and, in a language binding, detached from the runtime. It holds
+ * no engine lock while it waits; readers and the worker proceed.
+ *
+ * Waits up to timeout_ms for the worker to free a slot in the sealed queue
+ * (returns at once if there is room), then performs the seal the write could
+ * not, as the in-write wait does: TL_OK leaves the engine where a relieved
+ * in-write wait leaves it, the run sealed and queued for the worker. The seal
+ * may call on_drop_handle for records it drops, like a write.
+ *
+ * @return TL_OK     Room in the queue, and any pending seal is done
+ *         TL_EBUSY  Timeout, or the seal failed (the records stay stored); or
+ *                   at once, with no wait, when no worker runs (manual mode,
+ *                   or after tl_maint_stop()): nothing can free a slot
+ *         TL_EINVAL tl is NULL
+ *
+ * backpressure_waits counts one per call while a worker runs; a write that
+ * returned TL_EBUSY without waiting (sealed_wait_ms == 0) counts none, so an
+ * event counts once. A tl_maint_stop() that lands during the wait is waited
+ * out, bounded by timeout_ms.
+ *
+ * Threading: a write call, under the same contract as tl_append (serialize
+ * it with the other writes; never race tl_close()).
+ */
+TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
 
 /**
  * Synchronous flush of active + sealed memruns; publishes L0 before return.
@@ -698,7 +732,9 @@ typedef struct tl_stats {
     /* Operational counters (cumulative since open) */
     uint64_t seals_total;              /* Total memtable seals performed */
     uint64_t ooo_budget_hits;          /* Times OOO budget was exceeded */
-    uint64_t backpressure_waits;       /* Times writer blocked on sealed queue */
+    uint64_t backpressure_waits;       /* Waits for sealed-queue room: in a write
+                                        * (sealed_wait_ms > 0) or in
+                                        * tl_wait_backpressure(); one per event */
     uint64_t flushes_total;            /* Total flush operations completed */
     uint64_t compactions_total;        /* Total compaction operations completed */
     uint64_t compaction_retries;       /* Compaction publish retries */
