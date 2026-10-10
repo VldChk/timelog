@@ -1805,9 +1805,10 @@ TEST_DECLARE(f118_background_worker_liveness) {
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    bool appended = true;
     for (tl_ts_t ts = 0; ts < 2000; ts++) {
         tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
-        TEST_ASSERT(st == TL_OK || st == TL_EBUSY);   /* EBUSY: stored */
+        appended = appended && (st == TL_OK || st == TL_EBUSY);   /* EBUSY: stored */
     }
     tl_stats_t s = func_stats(tl);
     for (int i = 0; i < 1000 && (s.flushes_total == 0 || s.compactions_total == 0); i++) {
@@ -1818,6 +1819,7 @@ TEST_DECLARE(f118_background_worker_liveness) {
     tl_status_t count_st = tl_count(tl, &count);
     tl_close(tl);
 
+    TEST_ASSERT(appended);
     TEST_ASSERT(s.flushes_total > 0);
     TEST_ASSERT(s.compactions_total > 0);
     TEST_ASSERT_STATUS(TL_OK, count_st);
@@ -2322,8 +2324,8 @@ static bool f118_feed(tl_timelog_t* tl, tl_ts_t base, tl_ts_t step, int n) {
 /* F-118 (invariant 9, C-10): once an L1 segment exists the adaptive window
  * stays put. Phase A: one density, flushed through tl_maint_step only; the
  * first compaction moves the window off its configured 50000 and creates L1.
- * Phase B: the same range 6x denser, compacted again: the density changes,
- * the window must not. A grid that never froze, a candidate never computed,
+ * Phase B: the same range at one record per 15 units instead of 100,
+ * compacted again: the density changes, the window must not. A grid that never froze, a candidate never computed,
  * a window never committed and a density never fed each passed the suite. */
 TEST_DECLARE(f118_adaptive_grid_freeze) {
     tl_config_t cfg;
