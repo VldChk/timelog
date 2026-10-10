@@ -1829,6 +1829,12 @@ static void* tl__maint_worker_entry(void* arg) {
                 tl->compact_pending = true;
                 TL_UNLOCK_MAINT(tl);
             }
+        } else if (work & TL_WORK_COMPACT_EXPLICIT) {
+            /* A stop skipped the step: the request waits for a restarted
+             * worker (F-196). */
+            TL_LOCK_MAINT(tl);
+            tl->compact_pending = true;
+            TL_UNLOCK_MAINT(tl);
         }
     }
 
@@ -1878,6 +1884,14 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
 
     tl->maint_state = TL_WORKER_RUNNING;
     tl_atomic_store_relaxed_u32(&tl->maint_running, 1);
+
+    /* Sealed runs a stop left behind are flush work for the new worker, which
+     * sees only the flags (F-196). */
+    TL_LOCK_MEMTABLE(tl);
+    if (tl_memtable_has_sealed(&tl->memtable)) {
+        tl->flush_pending = true;
+    }
+    TL_UNLOCK_MEMTABLE(tl);
 
     /* If any writer queued work before the worker was started, deliver the
      * wake-up now so we don't sleep on a non-empty work set. */

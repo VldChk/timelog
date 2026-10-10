@@ -444,6 +444,13 @@ mut("F-198-wait", "core", "killed",
 mut("F-028-compact", "core", "killed",
     (TL, _COMPACT_FAILED, "                (void)tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff);   /* MUTANT */"),
     why="cp2a-c-2: a failed compaction does not back off (f028_failing_compaction_backs_off, f198)")
+mut("F-196-compact", "core", "killed",
+    (TL, "        } else if (work & TL_WORK_COMPACT_EXPLICIT) {\n            /* A stop skipped the step: the request waits for a restarted\n             * worker (F-196). */\n            TL_LOCK_MAINT(tl);\n            tl->compact_pending = true;\n            TL_UNLOCK_MAINT(tl);\n        }",
+     "        }   /* MUTANT */"),
+    why="a stop drops an explicit compact() the worker already sampled (f196_stop_keeps_sampled_compaction)")
+mut("F-196-flush", "core", "killed",
+    (TL, "    TL_LOCK_MEMTABLE(tl);\n    if (tl_memtable_has_sealed(&tl->memtable)) {\n        tl->flush_pending = true;\n    }\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
+    why="a restarted worker leaves the runs a stop left to its timed wake-up (f196_restart_flushes_runs_left)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

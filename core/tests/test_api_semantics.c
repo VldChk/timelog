@@ -1223,6 +1223,7 @@ static tl_stats_t api_poll(tl_timelog_t* tl, bool (*done)(const tl_stats_t*)) {
     return s;
 }
 static bool api_compacted(const tl_stats_t* s) { return s->compactions_total > 0; }
+static bool api_no_sealed(const tl_stats_t* s) { return s->memtable_sealed_runs == 0; }
 
 /* F-042: tl_maint_stop() (and so tl_close) waits for the one step in flight,
  * not for the whole sealed queue; the runs left behind stay readable. v1.4.0's
@@ -1277,6 +1278,83 @@ TEST_DECLARE(f042_stop_skips_due_compaction) {
     TEST_ASSERT_EQ_U64(0, at_stop.compactions_total);   /* the stop skipped it */
     TEST_ASSERT_STATUS(TL_OK, start_st);
     TEST_ASSERT_MSG(s.compactions_total >= 1, "the restarted worker did not compact");
+}
+
+/* F-196: a stop that lands after the worker sampled an explicit compact() (it
+ * parks in the flush it sampled with it) keeps the request for the restarted
+ * worker. 4a0be50 skipped the step and dropped the request. */
+TEST_DECLARE(f196_stop_keeps_sampled_compaction) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 8;
+    cfg.max_delta_segments = 100;          /* only the explicit request compacts */
+    cfg.maintenance_wakeup_ms = 60000;     /* no timed wake-up during the test */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 3; ts++) {   /* three L0 segments */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, -100 + ts, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    }
+
+    /* Queue a flush and the request while no worker runs, so that the next
+     * worker samples both in one iteration and parks in that flush. */
+    tl_status_t stop_st = tl_maint_stop(tl);
+    (void)api_fill_sealed(tl, 1);
+    tl_status_t compact_st = tl_compact(tl);
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    tl_status_t start_st = tl_maint_start(tl);
+    bool stopped = api_stop_parked_worker(tl);
+    tl_stats_t at_stop = api_stats(tl);
+    tl_status_t restart_st = tl_maint_start(tl);
+    tl_stats_t s = api_poll(tl, api_compacted);
+    /* A fresh snapshot: the counter is bumped after the publish, so the
+     * stats that saw it may hold the snapshot taken before it. */
+    uint64_t l0_after = api_stats(tl).segments_l0;
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, stop_st);
+    TEST_ASSERT_STATUS(TL_OK, compact_st);
+    TEST_ASSERT_STATUS(TL_OK, start_st);
+    TEST_ASSERT_MSG(stopped, "trigger not reached: no stop in flight while the flush was parked");
+    TEST_ASSERT_EQ_U64(0, at_stop.compactions_total);   /* skipped by the stop */
+    TEST_ASSERT_STATUS(TL_OK, restart_st);
+    TEST_ASSERT_MSG(s.compactions_total >= 1, "the restarted worker dropped the compact() request");
+    TEST_ASSERT_EQ_U64(0, l0_after);   /* all L0 work, as compact() promises */
+}
+
+/* F-196: a stop that lands after the worker sampled its flush work but before
+ * its drain loop (it parks in the compaction check's delete-debt sweep) leaves
+ * the run queued; the restarted worker flushes it at once. 4a0be50 waited for
+ * the timed wake-up (maintenance_wakeup_ms) while writes reported busy. */
+TEST_DECLARE(f196_restart_flushes_runs_left) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 8;
+    cfg.maintenance_wakeup_ms = 60000;     /* no timed wake-up during the test */
+    cfg.delete_debt_threshold = 1.0;       /* the debt sweep allocates, never due */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+    for (tl_ts_t ts = -10; ts < 0; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, -10, -5));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));   /* L0 with a tombstone */
+
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    (void)api_fill_sealed(tl, 1);   /* the worker wakes and parks in the sweep */
+    bool stopped = api_stop_parked_worker(tl);
+    tl_stats_t at_stop = api_stats(tl);
+    tl_status_t restart_st = tl_maint_start(tl);
+    tl_stats_t s = api_poll(tl, api_no_sealed);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(stopped, "trigger not reached: no stop in flight while the worker was parked");
+    TEST_ASSERT_MSG(at_stop.memtable_sealed_runs == 1,
+                    "trigger not reached: the stop did not land before the drain loop");
+    TEST_ASSERT_STATUS(TL_OK, restart_st);
+    TEST_ASSERT_EQ_U64(0, s.memtable_sealed_runs);   /* flushed without a timed wake-up */
 }
 
 /*===========================================================================
@@ -1394,6 +1472,8 @@ void run_api_semantics_tests(void) {
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
     RUN_TEST(f042_stop_skips_due_compaction);
+    RUN_TEST(f196_stop_keeps_sampled_compaction);
+    RUN_TEST(f196_restart_flushes_runs_left);
 
     /* Statistics bounds */
     RUN_TEST(f039_stats_bounds_are_record_bounds);

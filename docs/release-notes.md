@@ -122,7 +122,8 @@ Focus: correctness fixes from the October 2026 review.
 - `close()` and `stop_maintenance()` return after the maintenance step in
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
   Runs left behind stay readable, and `flush()` or the next
-  `start_maintenance()` flushes them.
+  `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
+  after that start.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
