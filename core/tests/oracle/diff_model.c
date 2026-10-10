@@ -36,6 +36,7 @@ static const tl_ts_t EXT[4] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MA
 static tl_record_t *M, *E; /* model, engine output */
 static size_t mn, mcap, en, ecap;
 static bool msorted;
+static tl_ts_t m_lo, m_hi; /* bounds of every record stored in this log, deleted ones included */
 static int cmp(const void* a, const void* b) {
     const tl_record_t *x = a, *y = b;
     if (x->ts != y->ts) return x->ts < y->ts ? -1 : 1;
@@ -45,7 +46,12 @@ static void push(tl_record_t** v, size_t* n, size_t* cap, tl_ts_t ts, tl_handle_
     if (*n == *cap) { *cap = *cap ? 2 * *cap : 4096; *v = realloc(*v, *cap * sizeof **v); if (!*v) abort(); }
     (*v)[*n].ts = ts; (*v)[*n].handle = h; (*n)++;
 }
-static void m_add(tl_ts_t ts, tl_handle_t h) { push(&M, &mn, &mcap, ts, h); msorted = false; }
+static void m_add(tl_ts_t ts, tl_handle_t h) {
+    push(&M, &mn, &mcap, ts, h);
+    msorted = false;
+    if (ts < m_lo) m_lo = ts;
+    if (ts > m_hi) m_hi = ts;
+}
 static void m_del(tl_ts_t a, tl_ts_t b) { /* [a, b); keeps the order */
     size_t w = 0;
     for (size_t i = 0; i < mn; i++) if (M[i].ts < a || M[i].ts >= b) M[w++] = M[i];
@@ -202,6 +208,14 @@ static void check(int nq) {
     st = tl_snapshot_count_range(sn, TL_TS_MIN, 0, 1, &c);
     expect_count("tl_snapshot_count_range(all)", st, c, mn, &s);
     expect_count("stats.records_estimate", TL_OK, s.records_estimate, mn, &s);
+    /* stats bounds are the stored records' (F-039): they enclose the live records, and tombstones never widen them
+     * past the records stored so far; no stored record leaves the empty sentinels */
+    if (mn && (s.min_ts > M[0].ts || s.max_ts < M[mn - 1].ts))
+        bad("stats bounds [%" PRId64 ", %" PRId64 "] do not enclose the live records [%" PRId64 ", %" PRId64 "]",
+            s.min_ts, s.max_ts, M[0].ts, M[mn - 1].ts);
+    if (!(s.min_ts == TL_TS_MAX && s.max_ts == TL_TS_MIN) && (s.min_ts < m_lo || s.max_ts > m_hi))
+        bad("stats bounds [%" PRId64 ", %" PRId64 "] exceed the records stored [%" PRId64 ", %" PRId64 "]",
+            s.min_ts, s.max_ts, m_lo, m_hi);
     st = tl_min_ts(sn, &t);
     expect_ts("tl_min_ts", 0, st, t, 0);
     st = tl_max_ts(sn, &t);
@@ -286,6 +300,8 @@ static void one_log(uint64_t seed) {
     g_cfg[0] = 0;
     mn = 0;
     msorted = true;
+    m_lo = TL_TS_MAX;
+    m_hi = TL_TS_MIN;
     R = seed * 0x9E3779B97F4A7C15ull + 1;
     for (int i = 0; i < 8; i++) rn(1);
 

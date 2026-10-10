@@ -435,7 +435,7 @@ static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
     snprintf(what, sizeof what, "%s stats.records_estimate", tag);
     expect_count(what, st.records_estimate, n, &st, TL_TS_MIN, TL_TS_MAX);
 
-    /* stats bounds: raw (pre-tombstone) bounds; must at least enclose live data */
+    /* stats bounds: those of the stored records (F-039); must at least enclose live data */
     if (n > 0) {
         if (st.min_ts > s[0].ts || st.max_ts < s[n - 1].ts)
             die("%s: stats bounds [%" PRId64 ", %" PRId64 "] do not enclose live data [%" PRId64 ", %" PRId64 "]",
