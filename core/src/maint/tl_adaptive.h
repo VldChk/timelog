@@ -18,9 +18,9 @@
  * - tl_adaptive_state_t holds only EWMA, counters, and density metrics
  *
  * Thread Safety:
- * - State updates run under maint_mu (single writer: maintenance thread)
- * - Density updates fire only when the maintenance thread performs a flush;
- *   manual tl_flush() does not update density
+ * - State reads and updates run under maint_mu
+ * - Every flush feeds density: one sample per memrun flushed by the worker
+ *   or tl_maint_step(), one per tl_flush() call that flushed records
  *===========================================================================*/
 
 #include "timelog/timelog.h"  /* For tl_adaptive_config_t, tl_ts_t, tl_status_t */
@@ -46,7 +46,7 @@ typedef struct tl_timelog tl_timelog_t;
 /*===========================================================================
  * Adaptive Runtime State
  *
- * Single-writer: maintenance thread ONLY. Protected by maint_mu.
+ * Protected by maint_mu (writers: flushes and compaction).
  *
  * CRITICAL: `tl->effective_window_size` is the SINGLE SOURCE OF TRUTH
  * for the current window. This struct tracks EWMA, counters, and
@@ -54,7 +54,7 @@ typedef struct tl_timelog tl_timelog_t;
  *===========================================================================*/
 
 typedef struct tl_adaptive_state {
-    /* Density tracking (from last flush by maintenance thread) */
+    /* Density tracking (from the last flush that fed a sample) */
     uint64_t        last_flush_records;
     tl_ts_t         last_flush_min_ts;
     tl_ts_t         last_flush_max_ts;
@@ -115,12 +115,11 @@ void tl_adaptive_state_init(tl_adaptive_state_t* state);
  * Density Update
  *
  * Updates EWMA density based on flush metrics.
- * Called after flush, ONLY by maintenance thread.
+ * Called after a flush: per memrun by the worker and tl_maint_step(), once
+ * per tl_flush() call that flushed records.
  *
- * LOCK CONSTRAINT: Caller must hold maint_mu. This function is only
- * called when the maintenance thread performs a flush (background mode).
- * Manual tl_flush() does NOT update density (acceptable: manual mode
- * users don't use adaptive anyway).
+ * LOCK CONSTRAINT: Caller must hold maint_mu, taken after flush_mu is
+ * released (maint_mu sits to its left in the lock order).
  *
  * Density = record_count / span, where span = max_ts - min_ts + 1
  * (The +1 accounts for the fact that a single record has span = 1)
@@ -213,8 +212,8 @@ bool tl__adaptive_hysteresis_skip(double candidate,
 
 /**
  * Snap a candidate window to the nearest multiple of window_quantum using
- * half-up rounding. Returns current_window for any out-of-range or
- * non-finite input.
+ * half-up rounding, never below one quantum (one unit without a quantum).
+ * Returns current_window for any out-of-range or non-finite input.
  */
 tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
                                      tl_ts_t window_quantum,

@@ -9,6 +9,7 @@ change that adds a killer test flips its row to "killed" in the same commit, and
 Each suite runs whole, in a private copy of the tracked files of TREE (default: this checkout), rebuilt incrementally
 per row:
   core    Debug test_timelog, no sanitizer         py      Release extension on TL_PY_313: binding ctests + pytest
+  core-san  the same with ASan + UBSan, halt on the first report (defects that are undefined behaviour only)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
 A suite whose interpreter is not set is SKIP. Exit 0: every row as expected; 1: a row differs; 2: harness error (a
@@ -30,7 +31,9 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}), "py-dbg": ("DBG", {}),
-          "ci": ("313", {})}
+          "ci": ("313", {}),
+          "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+                              "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 TIMEOUT = 300  # per test command; a hang counts as killed
 ROWS: list[dict] = []
 
@@ -63,7 +66,8 @@ CODEX = {
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
-for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
+# The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a).
+for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
@@ -76,6 +80,15 @@ for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-nev
                ("delete-wipes-all", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("enomem-wipes-data", "survives:F-118")]:
     mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut")
+# F-032 (core/U5, CP2a): the manual-flush density feed and the one-quantum floor of the quantum snap.
+mut("F-032-flush", "core", "killed", (TL, "        flush_metrics_add(mr, &metrics);\n", ""),
+    why="tl_flush feeds no density sample: a manually flushed log keeps its configured window")
+mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;",
+                                     "    return (snapped > 0) ? (tl_ts_t)snapped : current_window;"),
+    why="a candidate below half a quantum keeps the current window instead of one quantum")
+mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "        return (wi > 0) ? (tl_ts_t)wi : 1;",
+                                        "        return (wi > 0) ? (tl_ts_t)wi : current_window;"),
+    why="without a quantum, a candidate below 0.5 keeps the current window instead of 1")
 
 # ---- R/verify-algo/mut.py (S*: tests named for a contract; M*: planted for the fuzz harness), C suite --------------
 # Left out: S3 (= eoverflow-keeps-pending), S7 and M19 (withdrawn by their author as equivalent; stack patch 03 also
@@ -124,7 +137,7 @@ ALGO_M = [
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1", "killed"),
     ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "survives:F-118"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
-    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "survives:F-118"),
+    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "killed"),
 ]
 for n, f, old, new, why, exp in ALGO_M:
     mut(n, "core", exp, (f, old, new), why=why)
@@ -182,6 +195,10 @@ mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject
     why="stack 11: dealloc untracks before the finalizer")
 mut("F-030", "core", "killed", (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n", "    /* MUTANT: no fork-child check in tl_close */\n"),
     why="tl_close in a fork child stops, destroys and frees the parent's state")
+# F-026 (core/U5, CP2a): the defect is undefined behaviour and changes no value, so its row runs in core-san.
+mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (remainder >= q / 2 + q % 2) {",
+                                    "    if (remainder >= (q + 1) / 2) {"),
+    why="half-up threshold overflows at window_quantum = INT64_MAX")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
@@ -202,7 +219,9 @@ mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule
     why="the extension carries no __version__")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
-# Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
+# Not written yet: memview-skips-sealed (lands with F-163's check).
+mut("flush-seal-uncounted", "core", "killed", (TL, "                tl_atomic_inc_u64(&tl->seals_total);\n", ""),
+    why="F-050 item 7: tl_flush does not count the seal it does itself")
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
     why="tl_validate is a no-op")
 mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
@@ -266,9 +285,10 @@ class Suite:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
-        core = self.name == "core"
+        core = self.name.startswith("core")
+        san = "address-undefined" if self.name == "core-san" else "none"
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={'Debug' if core else 'Release'}",
-               "-DTIMELOG_SANITIZER=none", "-DTIMELOG_BUILD_DEMOS=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
+               f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
                f"-DTIMELOG_BUILD_PYTHON={on(not core)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(not core)}"]  # the private tree's python/ is the package
         if self.py:
@@ -279,12 +299,15 @@ class Suite:
     def build(self, log: Path) -> int:
         if self.name == "ci":
             return 0
-        target = ["--target", "test_timelog"] if self.name == "core" else []
+        target = ["--target", "test_timelog"] if self.name.startswith("core") else []
         return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target], log, timeout=1800)
 
     def test(self, log: Path) -> int:
         if self.name == "core":
             return sh([self.bd / "test_timelog"], log)
+        if self.name == "core-san":
+            from validate_matrix import nopreload  # same directory
+            return sh(nopreload([self.bd / "test_timelog"]), log, env=self.env)
         if self.name == "ci":
             return sh([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree)

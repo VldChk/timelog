@@ -19,6 +19,9 @@ Focus: correctness fixes from the October 2026 review.
   as before.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
+- `stats()["operational"]["seals_total"]` now also counts the seal that
+  `flush()` does itself, so `seals_total - flushes_total` no longer goes
+  negative.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
   part of it and leave every later flush failing.
 - Compaction works with records or deletes at the edges of the timestamp
@@ -40,6 +43,14 @@ Focus: correctness fixes from the October 2026 review.
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises
   `TimelogError`; open a new log in the child (see `docs/operations.md`).
+- Adaptive window sizing now learns from `flush()` (and the flushes of
+  `busy_policy="flush"`), one sample per call that flushed records; 1.4.0
+  learned only from background and `maint_step()` flushes, so a manually
+  flushed log, such as `for_bulk_ingest(adaptive=...)`, kept its configured
+  window.
+- A computed adaptive window below half a `window_quantum` (below 0.5
+  without a quantum) now shrinks the window to one quantum instead of
+  keeping the current one.
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
 - `timelog._timelog.__version__` reports the package version. The version

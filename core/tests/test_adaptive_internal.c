@@ -13,6 +13,7 @@
 
 /* TL_ADAPTIVE_INTERNAL_TEST is defined via CMake (target_compile_definitions) */
 #include "tl_adaptive.h"
+#include "tl_window.h"  /* tl_floor_div_i64, the quantum snap's division */
 #include "internal/tl_timelog_internal.h"
 
 #include <string.h>
@@ -358,6 +359,52 @@ TEST_DECLARE(adapt_quantum_odd_larger) {
     TEST_ASSERT_EQ(26, result1);  /* exact multiple -> no change */
     TEST_ASSERT_EQ(26, result2);  /* 32 -> snapped=26, rem=6, 6<7 -> 26 */
     TEST_ASSERT_EQ(39, result3);  /* 33 -> snapped=26, rem=7, 7>=7 -> 39 */
+}
+
+/* F-026: the half-up threshold was (q + 1) / 2, a signed overflow at
+ * window_quantum = INT64_MAX (UBSan reports it; the value happened to come
+ * out right). The exact midpoint 2^62 rounds up to one quantum. */
+TEST_DECLARE(f026_snap_quantum_int64_max_no_overflow) {
+    double midpoint = (double)((tl_ts_t)1 << 62);
+    TEST_ASSERT_EQ(INT64_MAX, tl__adaptive_snap_to_quantum(midpoint, INT64_MAX, 3600));
+}
+
+/* F-032: a candidate that rounds to less than half a quantum snapped to 0,
+ * and the function then kept current_window: the window could never shrink
+ * to one quantum. It now snaps to one quantum (one unit with no quantum). */
+TEST_DECLARE(f032_snap_small_candidate_is_one_quantum) {
+    TEST_ASSERT_EQ(1000, tl__adaptive_snap_to_quantum(250.0, 1000, 50000));
+    TEST_ASSERT_EQ(1000, tl__adaptive_snap_to_quantum(0.3, 1000, 50000));
+    TEST_ASSERT_EQ(1, tl__adaptive_snap_to_quantum(0.3, 0, 50000));
+}
+
+/* Floor-division oracle: q = floor(a / b) iff 0 <= a - q*b < b. Unsigned
+ * arithmetic is exact modulo 2^64, which is all that check needs. */
+static bool floor_div_ok(int64_t a, int64_t b) {
+    int64_t q = tl_floor_div_i64(a, b);
+    return (uint64_t)a - (uint64_t)q * (uint64_t)b < (uint64_t)b;
+}
+
+/* F-118 (ratchet row M20): the floor correction of tl_floor_div_i64 for
+ * negative numerators, against the oracle: every a on, just below and just
+ * above the multiples of small divisors, and the int64 edges. The quantum
+ * snap, its only caller, never passes a negative numerator, so no adaptive
+ * test can reach the correction. */
+TEST_DECLARE(f118_floor_div_matches_floor_oracle) {
+    static const int64_t small[] = {1, 2, 3, 7, 10, 3600};
+    for (size_t i = 0; i < sizeof(small) / sizeof(small[0]); i++) {
+        for (int64_t a = -3 * small[i] - 1; a <= 3 * small[i] + 1; a++) {
+            TEST_ASSERT(floor_div_ok(a, small[i]));
+        }
+    }
+
+    static const int64_t edges[] = {INT64_MIN, INT64_MIN + 1, -1, 1, INT64_MAX};
+    static const int64_t big[] = {1, 3, 1000, INT64_MAX};
+    for (size_t i = 0; i < sizeof(big) / sizeof(big[0]); i++) {
+        for (size_t j = 0; j < sizeof(edges) / sizeof(edges[0]); j++) {
+            TEST_ASSERT(floor_div_ok(edges[j], big[i]));
+        }
+    }
 }
 
 /*===========================================================================
@@ -942,18 +989,13 @@ TEST_DECLARE(adapt_e2e_stats_enabled_window) {
     tl_close(tl);
 }
 
-TEST_DECLARE(adapt_e2e_compaction_commits_window) {
+TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     /*
-     * E2E test: Verify adaptive window is committed after successful compaction.
+     * E2E test: a manual tl_flush() feeds the density estimate, and the
+     * next compaction commits the window computed from it.
      *
-     * This test exercises the flow:
-     * 1. Configure adaptive with known parameters
-     * 2. Append enough records to trigger multiple seals and flushes
-     * 3. Run flush/compaction cycle
-     * 4. Verify adaptive_window in stats reflects a computed window
-     *
-     * The key invariant: after compaction with adaptive enabled,
-     * effective_window_size is committed and visible in stats.
+     * F-032: tl_flush() fed nothing (only the worker and tl_maint_step
+     * did), so the window kept its configured 50000 for ever.
      */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -990,12 +1032,8 @@ TEST_DECLARE(adapt_e2e_compaction_commits_window) {
         TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
     }
 
-    /* Flush until all sealed runs are flushed */
-    for (int flush = 0; flush < 20; flush++) {
-        st = tl_flush(tl);
-        if (st == TL_EOF) break;
-        TEST_ASSERT_STATUS(TL_OK, st);
-    }
+    /* One tl_flush drains the sealed runs and the active memtable. */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
     /* Run compaction to trigger adaptive window commit.
      * Use tl_compact() (public API) followed by tl_maint_step() for manual mode. */
@@ -1016,9 +1054,12 @@ TEST_DECLARE(adapt_e2e_compaction_commits_window) {
     st = tl_stats(snap, &stats);
     TEST_ASSERT_STATUS(TL_OK, st);
 
-    /* Verify adaptive is tracking:
-     * - adaptive_window should be positive (effective window was set)
-     * - Window should be within configured guardrails */
+    /* The flush fed the density, and the window moved: 500 records over
+     * [0, 50000) with target 100 ask for about 10000, not 50000. */
+    TEST_ASSERT(stats.adaptive_flush_count > 0);
+    TEST_ASSERT(stats.adaptive_window < cfg.window_size);
+
+    /* Within the guardrails */
     TEST_ASSERT(stats.adaptive_window > 0);
     TEST_ASSERT(stats.adaptive_window >= cfg.adaptive.min_window);
     TEST_ASSERT(stats.adaptive_window <= cfg.adaptive.max_window);
@@ -1083,11 +1124,14 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_quantum_overflow_guard);
     RUN_TEST(adapt_quantum_small_value);
 
-    /* Odd Quantum Values (uses (q+1)/2 threshold) */
+    /* Odd Quantum Values (threshold ceil(q/2)) */
     RUN_TEST(adapt_quantum_odd_round_down);
     RUN_TEST(adapt_quantum_odd_round_up);
     RUN_TEST(adapt_quantum_odd_boundary);
     RUN_TEST(adapt_quantum_odd_larger);
+    RUN_TEST(f026_snap_quantum_int64_max_no_overflow);
+    RUN_TEST(f032_snap_small_candidate_is_one_quantum);
+    RUN_TEST(f118_floor_div_matches_floor_oracle);
 
     /* State Initialization */
     RUN_TEST(adapt_state_init_zeros);
@@ -1144,5 +1188,5 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_e2e_open_valid_accepted);
     RUN_TEST(adapt_e2e_stats_disabled_zeros);
     RUN_TEST(adapt_e2e_stats_enabled_window);
-    RUN_TEST(adapt_e2e_compaction_commits_window);
+    RUN_TEST(f032_adapt_e2e_compaction_commits_window);
 }

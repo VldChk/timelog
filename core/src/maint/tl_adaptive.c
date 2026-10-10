@@ -153,12 +153,13 @@ bool tl__adaptive_hysteresis_skip(double candidate,
 
 /**
  * Snap a floating-point candidate window to the nearest multiple of
- * window_quantum using banker-style midpoint rounding (midpoint and above
- * rounds up). Returns current_window for any out-of-range or non-finite
- * input so the adaptive control loop remains stable on bad samples.
+ * window_quantum using half-up rounding (the midpoint rounds up). Returns
+ * current_window for any out-of-range or non-finite input so the adaptive
+ * control loop remains stable on bad samples.
  *
- * The threshold (q+1)/2 produces correct half-up rounding for both even
- * and odd quanta (e.g. q=7 -> threshold 4; q=8 -> threshold 4).
+ * The threshold ceil(q/2) = q/2 + q%2 gives half-up rounding for even and
+ * odd quanta alike (q=7 -> 4; q=8 -> 4) and cannot overflow, unlike
+ * (q+1)/2 at q = INT64_MAX.
  */
 tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
                                      tl_ts_t window_quantum,
@@ -171,7 +172,7 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
             return current_window;
         }
         long long wi = llround(candidate);
-        return (wi > 0) ? (tl_ts_t)wi : current_window;
+        return (wi > 0) ? (tl_ts_t)wi : 1;  /* never below one unit */
     }
 
     if (candidate <= 0.0 || isnan(candidate) || isinf(candidate)) {
@@ -183,10 +184,7 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
         return current_window;
     }
 
-    long long wi = llround(candidate);
-    if (wi <= 0) {
-        return current_window;
-    }
+    long long wi = llround(candidate);  /* >= 0; 0 snaps to one quantum */
 
     int64_t q = (int64_t)window_quantum;
     int64_t qid = tl_floor_div_i64(wi, q);
@@ -200,16 +198,17 @@ tl_ts_t tl__adaptive_snap_to_quantum(double candidate,
     int64_t snapped = qid * q;
     int64_t remainder = wi - snapped;
 
-    /* Half-up rounding: (q+1)/2 produces correct threshold for odd and
-     * even quanta alike. */
-    if (remainder >= (q + 1) / 2) {
+    /* Half-up rounding: round up from ceil(q/2). */
+    if (remainder >= q / 2 + q % 2) {
         if (snapped > TL_TS_MAX - q) {
             return current_window;
         }
         snapped += q;
     }
 
-    return (snapped > 0) ? (tl_ts_t)snapped : current_window;
+    /* Never below one quantum: keeping current_window here pinned a dense
+     * log at its configured window. */
+    return (snapped > 0) ? (tl_ts_t)snapped : q;
 }
 
 /*===========================================================================
