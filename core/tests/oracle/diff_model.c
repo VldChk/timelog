@@ -8,8 +8,10 @@
  * and maintenance steps, records and tombstones at TL_TS_MIN and TL_TS_MAX. At random points and at the end a
  * snapshot is compared with the model (the live records; a delete removes what it covers at that moment):
  * iteration and scan of [t1, t2), [t1, +inf) and [TL_TS_MIN, t2), every count API, point lookups, next / prev /
- * min / max. Then the log is flushed and compacted to the end: every maintenance call must succeed, compaction
- * must converge (no L0 segment, no tombstone left) and the result must still match the model.
+ * min / max. A third of the logs size their windows adaptively with a quantum (the snap of F-026 and F-032 runs at
+ * every compaction until the first L1 segment freezes the grid). Then the log is flushed and compacted to the end:
+ * every maintenance call must succeed, compaction must converge (no L0 segment, no tombstone left) and the result
+ * must still match the model.
  * Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too); exit 1 on
  * any mismatch. `diff_model <seed> 1` replays one log.
  * ponytail: the model is a flat array sorted on demand; fine for the <= ~10k records of one log. */
@@ -68,7 +70,7 @@ static size_t ub(tl_ts_t t) { return t == TL_TS_MAX ? mn : lb(t + 1); } /* first
 /* Per-log state and mismatch reporting. */
 static uint64_t g_seed, n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions;
 static unsigned g_bad;
-static char g_cfg[256];
+static char g_cfg[320];
 static tl_timelog_t* tl;
 static tl_ts_t base, span;
 
@@ -287,6 +289,24 @@ static void quiesce(void) {
     n_compactions += s.compactions_total;
 }
 
+/* Adaptive sizing with a quantum in a third of the logs (F-188); the window it picks must keep every answer right.
+ * Its own generator, so the operations of every seed stay what they were before adaptive sizing joined. */
+static void adaptive(tl_config_t* cfg, uint64_t seed) {
+    static const tl_ts_t Q[4] = {0, 16, 1000, TL_TS_MAX};   /* TL_TS_MAX: the half-up threshold of F-026 */
+    uint64_t r = seed * 0xD1B54A32D192ED03ull | 1;
+#define RA(n) (r ^= r << 13, r ^= r >> 7, r ^= r << 17, r % (n))
+    if (RA(3) != 0) return;
+    cfg->adaptive.target_records = 16u << RA(7);
+    cfg->adaptive.window_quantum = Q[RA(4)];
+    cfg->adaptive.min_window = RA(2) ? 0 : 8;
+    cfg->adaptive.max_window = RA(2) ? 0 : (tl_ts_t)1 << 40;
+    cfg->adaptive.alpha = 0.5;
+    cfg->adaptive.warmup_flushes = (uint32_t)RA(3);
+    cfg->adaptive.hysteresis_pct = RA(2) ? 0 : 10;
+    cfg->adaptive.stale_flushes = RA(2) ? 0 : 2;
+#undef RA
+}
+
 static void one_log(uint64_t seed) {
     static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
@@ -320,6 +340,7 @@ static void one_log(uint64_t seed) {
     if (rn(4) == 0) cfg.max_compaction_windows = 1 + (uint32_t)rn(4);
     if (rn(6) == 0) cfg.max_compaction_inputs = 2;
     if (rn(8) == 0) cfg.compaction_target_bytes = 4096;
+    adaptive(&cfg, seed);
     span = cfg.window_size == 1 ? 2000 : SPAN[rn(3)];
     switch (rn(6)) {
     case 0: base = -span / 2; break;
@@ -335,10 +356,11 @@ static void one_log(uint64_t seed) {
     size_t covering_at = rn(3) == 0 ? (size_t)rn(nops) : SIZE_MAX;
     snprintf(g_cfg, sizeof g_cfg,
              "win=%" PRId64 " origin=%" PRId64 " mem=%zu ooo=%zu page=%zu sealed=%zu mds=%zu debt=%.2f caps=%u/%u/%zu "
-             "base=%" PRId64 " span=%" PRId64 " mode=%d ext=%d ops=%zu",
+             "base=%" PRId64 " span=%" PRId64 " mode=%d ext=%d ops=%zu adaptive=%" PRIu64 "/q%" PRId64,
              cfg.window_size, cfg.window_origin, cfg.memtable_max_bytes, cfg.ooo_budget_bytes, cfg.target_page_bytes,
              cfg.sealed_max_runs, cfg.max_delta_segments, cfg.delete_debt_threshold, cfg.max_compaction_windows,
-             cfg.max_compaction_inputs, cfg.compaction_target_bytes, base, span, mode, (int)ext, nops);
+             cfg.max_compaction_inputs, cfg.compaction_target_bytes, base, span, mode, (int)ext, nops,
+             cfg.adaptive.target_records, cfg.adaptive.window_quantum);
     alarm(300);
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }

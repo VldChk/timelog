@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """Interleaved A/B benchmark runner with a regression gate.
 
-    python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 6,7] [--only NAME,...] [--expect IDS|auto]
+    python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 6,7] [--only NAME,...]
+    python3 benchmarks/ab.py --judge DIR/ab.json     judge saved numbers again (no build, no run), e.g. after a sign-off
 
-A and B are source trees (built here in Release), git refs of this repository such as checkpoint tags (exported to
-DIR/a/src and DIR/b/src, then built), or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and libtimelog.a
-(what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for both sides) runs
-N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the median of each
-side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its median). A
-benchmark is a REGRESSION when B/A > 1.10 + spread, unless benchmarks/accepted.txt lists it (a slowdown the owner
-accepts, D29: benchmark, F-id, the checkpoint that removes it, owner sign-off) or --accept names it. --expect ("auto":
-the F-xxx ids in the subjects of the commits A..B) only labels improvements the fixes are meant to make; it never excuses
-a slowdown. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
-Numbers from a busy machine are indicative only: pin quiet cores and re-measure before quoting them.
+A and B are source trees (built here in Release), git refs of this repository such as checkpoint tags (DIR/a or DIR/b
+is wiped, the ref exported to its src/ and built), or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and
+libtimelog.a (what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for
+both sides) runs N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. A run must exit 0 with its
+number or a SKIP line last; anything else is an error, a crash after the number included. Per benchmark it reports the
+median of each side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its
+median; unknown with one rep). The gate (PLAN 4a and CP11):
+- spread >= 0.10: NOISY, not gated: re-measure the row (--only);
+- B/A > 1 + 0.10 + spread is slower, where a row with zero spread (a count) gets no 0.10 of slack; a slower row is a
+  REGRESSION unless benchmarks/accepted.txt lists it with the owner's sign-off (D29), a checkpoint whose tag cp-N is
+  not yet in B's history, and a ceiling of at least B/A - spread;
+- a number on one side and SKIP on the other is an error, except "SKIP absent" on A: the benchmark of an API that A
+  lacks (micro.c, micro.py), reported as new.
+Writes DIR/ab.json (both resolved commits, every number) and DIR/ab.md; exits 2 on an error, else 1 on a regression,
+else 3 on a noisy row, else 0. Numbers from a busy machine are noise: quiet cores only. The 1.4.1 run (PLAN section 5,
+row 1.4.1: cp-1 against v1.4.0), alone on the machine, both interpreters:
+    python3 demo/ci/validate_matrix.py --root DIR --legs perf --perf-base v1.4.0..cp-1 --perf-reps 15
 """
 from __future__ import annotations
 
@@ -28,7 +36,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GATE = 0.10
+GATE = NOISY = 0.10  # slack for timings; PLAN CP11 gates only rows whose spread is below 0.10
 
 
 def run(cmd: list, **kw) -> subprocess.CompletedProcess:
@@ -36,14 +44,20 @@ def run(cmd: list, **kw) -> subprocess.CompletedProcess:
 
 
 def source(arg: str, out: Path) -> tuple[Path, str]:
-    """The tree for --a / --b and its commit ("" if unknown): a directory as given, else a git ref exported to out/src."""
+    """The tree for --a / --b and its commit ("" for a prebuilt dir): a source tree as given (its HEAD, "+dirty" with
+    local changes), or a git ref exported to out/src after out is wiped. Exported files carry the commit's time, older
+    than a kept out/build, which then rebuilds nothing and measures the previous ref under the new name (F-191)."""
     if Path(arg).is_dir():
-        return Path(arg).resolve(), run(["git", "-C", arg, "rev-parse", "HEAD"]).stdout.strip()
+        if not (Path(arg) / "CMakeLists.txt").is_file():
+            return Path(arg).resolve(), ""
+        head = run(["git", "-C", arg, "rev-parse", "HEAD"]).stdout.strip()
+        dirty = run(["git", "-C", arg, "status", "--porcelain", "--untracked-files=no"]).stdout.strip()
+        return Path(arg).resolve(), head + ("+dirty" if head and dirty else "")
     rev = run(["git", "-C", HERE.parent, "rev-parse", "--verify", "--quiet", arg + "^{commit}"]).stdout.strip()
     if not rev:
         sys.exit(f"{arg}: neither a directory nor a git ref of {HERE.parent}")
+    shutil.rmtree(out, ignore_errors=True)
     src = out / "src"
-    shutil.rmtree(src, ignore_errors=True)
     src.mkdir(parents=True)
     if run(["git", "-C", HERE.parent, "archive", "-o", out / "src.tar", rev]).returncode or \
             run(["tar", "-xf", out / "src.tar", "-C", src]).returncode:
@@ -51,16 +65,25 @@ def source(arg: str, out: Path) -> tuple[Path, str]:
     return src, rev
 
 
-def accepted(extra: str) -> dict[str, str]:
-    """benchmarks/accepted.txt, one '<benchmark> <F-id> <checkpoint that removes it> <owner sign-off>' per line (#
-    comments), plus the --accept names."""
-    acc = {x: "--accept" for x in extra.split(",") if x}
-    f = HERE / "accepted.txt"
-    for line in f.read_text().splitlines() if f.is_file() else []:
+def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, float, str]]:
+    """benchmarks/accepted.txt (D29): '<benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <sign-off>' per
+    line, # comments."""
+    acc = {}
+    for line in path.read_text().splitlines():
         w = line.split("#")[0].split()
-        if w:
-            acc[w[0]] = " ".join(w[1:])
+        if not w:
+            continue
+        if len(w) < 5 or not re.fullmatch(r"\d+(\.\d+)?", w[3]):
+            sys.exit(f"{path}: {line!r}: want <benchmark> <F-id> <checkpoint> <ceiling B/A> <sign-off>")
+        acc[w[0]] = (w[1], w[2], float(w[3]), " ".join(w[4:]))
     return acc
+
+
+def passed(checkpoint: str, commit: str) -> bool:
+    """True when the checkpoint's tag (CP4: cp-4) is in the history of B's commit, or B's commit is unknown."""
+    tag = "cp-" + checkpoint.lower().removeprefix("cp").lstrip("-")
+    return not commit or run(["git", "-C", HERE.parent, "merge-base", "--is-ancestor", tag,
+                              commit.removesuffix("+dirty")]).returncode == 0
 
 
 def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
@@ -99,42 +122,115 @@ def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
     return path
 
 
-def auto_expect(ra: str, rb: str) -> list[str]:
-    log = run(["git", "-C", HERE.parent, "log", "--format=%s", f"{ra}..{rb}"]) if ra and rb else None
-    return sorted(set(re.findall(r"F-\d{3}", log.stdout))) if log and log.returncode == 0 else []
+def outcome(r: subprocess.CompletedProcess) -> float | str:
+    """The number or the SKIP line a run printed last; anything else, a nonzero exit included (a crash after the
+    number), is an error, returned as 'rc=N: ...'."""
+    last = (r.stdout.strip().splitlines() or [""])[-1]
+    if r.returncode == 0 and last.startswith("SKIP"):
+        return last
+    try:
+        if r.returncode == 0:
+            return float(last)
+    except ValueError:
+        pass
+    return f"rc={r.returncode}: {(r.stderr.strip() or last)[-300:]}"
 
 
 def spread(v: list[float]) -> float:
+    """Interquartile range (the range below four values) relative to the median; infinite for one value."""
+    if len(v) < 2:
+        return float("inf")
     m = statistics.median(v)
     if m == 0:
-        return 0.0
+        return 0.0 if max(v) == min(v) else float("inf")
     if len(v) < 4:
         return (max(v) - min(v)) / m
     q1, _, q3 = statistics.quantiles(v, n=4, method="inclusive")
     return (q3 - q1) / m
 
 
+def judge(r: dict, acc: dict, commit_b: str) -> str:
+    """The verdict on one row ({name, a, b, skip_a, skip_b}) under the gate of the module docstring; adds the medians,
+    the ratio and the spread to r."""
+    sa, sb = r["skip_a"], r["skip_b"]
+    if sa or sb:
+        if sa and sb:
+            return "skipped"
+        if sa == "SKIP absent":
+            return "new (absent in A)"
+        return f"ERROR: SKIP on one side only ({'A' if sa else 'B'}: {sa or sb})"
+    ma, mb = statistics.median(r["a"]), statistics.median(r["b"])
+    ratio = mb / ma if ma else (1.0 if mb == 0 else float("inf"))
+    sp = max(spread(r["a"]), spread(r["b"]))
+    r.update(median_a=ma, median_b=mb, ratio=round(ratio, 4), spread=round(sp, 4))
+    gate = 1 + (GATE if sp else 0.0) + sp  # a row without noise (a count) gets no slack: any change is real
+    if sp >= NOISY:
+        return "NOISY (not gated)"
+    if ratio * gate < 1:
+        return "faster"
+    if ratio <= gate:
+        return "same"
+    if r["name"] not in acc:
+        return "REGRESSION"
+    fid, cp, ceiling, sign = acc[r["name"]]
+    if sign == "pending":
+        return f"REGRESSION (accepted.txt: the owner's sign-off for {fid} is pending)"
+    if passed(cp, commit_b):
+        return f"REGRESSION (accepted.txt: {cp} is in B's history, or B's commit is unknown)"
+    if ratio > ceiling + sp:
+        return f"REGRESSION (above the accepted ceiling {ceiling} for {fid})"
+    return f"accepted (slower; {fid} until {cp}, ceiling {ceiling}, signed {sign})"
+
+
+def report(res: dict, out: Path) -> int:
+    """Judge res['rows'] against accepted.txt and B's commit, write out/ab.json and out/ab.md, print the table and
+    return the exit status."""
+    acc, rows = accepted(), res["rows"]
+    for r in rows:
+        r["verdict"] = judge(r, acc, res["commits"]["b"])
+    errors = res["errors"] + [f"{r['name']}: {r['verdict']}" for r in rows if r["verdict"].startswith("ERROR")]
+    n = lambda word: sum(r["verdict"].startswith(word) for r in rows)  # noqa: E731
+    gated = n("same") + n("faster") + n("accepted") + n("REGRESSION")
+    res["summary"] = (f"benchmarks: {gated} gated, {n('REGRESSION')} regressions, {n('NOISY')} noisy (not gated), "
+                      f"{n('faster')} faster, {n('accepted')} accepted slower, {n('skipped')} skipped, {n('new')} new, "
+                      f"{len(errors)} errors, {res['reps']} reps, {res.get('seconds', 0)} s")
+    (out / "ab.json").write_text(json.dumps(res, indent=1))
+    fmt = lambda x: "-" if x is None else f"{x:.4g}"  # noqa: E731
+    c = res["commits"]
+    lines = ", ".join(f"{k} ({' '.join(map(str, v))})" for k, v in sorted(acc.items())) or "none"
+    md = [f"# A/B: {res['a']} (A, {c['a'] or 'prebuilt'}) vs {res['b']} (B, {c['b'] or 'prebuilt'})", "",
+          res["summary"], "",
+          (f"Cores {res['cores']}; Python {res['py']}; accepted slowdowns: {lines}. Gate: spread >= {NOISY} is not "
+           f"gated; B/A > 1 + {GATE} + spread is slower ({GATE} only where the spread is not 0)."),
+          "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
+          "|---|---|---|---|---|---|---|---|"]
+    md += [f"| {r['name']} | {r['findings']} | {r['unit']} | {fmt(r.get('median_a'))} | {fmt(r.get('median_b'))} | "
+           f"{fmt(r.get('ratio'))} | {fmt(r.get('spread'))} | {r['verdict']} |" for r in rows]
+    md += [f"\nError: {e}" for e in errors]
+    (out / "ab.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+    return 2 if errors else 1 if n("REGRESSION") else 3 if n("NOISY") else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--a", required=True, help="base: source tree, git ref (a checkpoint tag) or prebuilt dir")
-    ap.add_argument("--b", required=True, help="candidate: source tree, git ref (a checkpoint tag) or prebuilt dir")
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--a", help="base: source tree, git ref (a checkpoint tag) or prebuilt dir")
+    ap.add_argument("--b", help="candidate: source tree, git ref (a checkpoint tag) or prebuilt dir")
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--judge", type=Path, help="an ab.json to judge again with the current accepted.txt")
     ap.add_argument("--reps", type=int, default=7)
     cpus = sorted(os.sched_getaffinity(0))  # stay inside the CPU budget this process was given
     ap.add_argument("--cores", default=",".join(map(str, cpus[-2:])), help="taskset core list for every run")
     ap.add_argument("--only", default="", help="comma list of benchmark names")
-    ap.add_argument("--expect", default="", help="findings whose benchmarks may change (comma list, or auto)")
-    ap.add_argument("--accept", default="", help="more accepted slowdowns besides benchmarks/accepted.txt (comma list)")
     ap.add_argument("--py", default=os.environ.get("TL_PY_313") or sys.executable, help="interpreter for micro.py")
     ap.add_argument("--jobs", default=str(max(2, len(cpus) // 4)))
     a = ap.parse_args()
+    if a.judge:
+        return report(json.loads(a.judge.read_text()), a.judge.resolve().parent)
+    if not (a.a and a.b and a.out):
+        ap.error("--a, --b and --out are required, or --judge")
     out = a.out.resolve()
     trees = {s: source(arg, out / s) for s, arg in (("a", a.a), ("b", a.b))}
-    expect = auto_expect(trees["a"][1], trees["b"][1]) if a.expect == "auto" else [e for e in a.expect.split(",") if e]
-    accept = accepted(a.accept)
-    if a.expect == "auto" and not expect:
-        print("--expect auto: no F-ids in the commits A..B (prebuilt dirs have no history); every change is gated",
-              file=sys.stderr)
     sides = {s: prepare(p, out / s, a.py, a.jobs) for s, (p, _) in trees.items()}
     env = {s: {**os.environ, "PYTHONPATH": str(d / "pkg"), "PYTHONDONTWRITEBYTECODE": "1"} for s, d in sides.items()}
     cmds = {}
@@ -145,71 +241,34 @@ def main() -> int:
         name, tags, unit = line.split()
         cmds[name] = (tags, unit, lambda s, name=name: [a.py, HERE / "micro.py", name])
     only = [x for x in a.only.split(",") if x]
-    names = [x for x in cmds if not only or x in only]
-    vals: dict[str, dict[str, list[float]]] = {x: {"a": [], "b": []} for x in names}
-    errors, skipped, t0 = [], set(), time.monotonic()
+    rows = {x: {"name": x, "findings": cmds[x][0], "unit": cmds[x][1], "a": [], "b": [], "skip_a": "", "skip_b": ""}
+            for x in cmds if not only or x in only}
+    errors, done, t0 = [], set(), time.monotonic()
     for rep in range(a.reps):
-        for name in names:
-            if name in skipped:
+        for name in list(rows):
+            if name in done:
                 continue
-            for s in ("a", "b") if rep % 2 == 0 else ("b", "a"):
+            for s in ("a", "b") if rep % 2 == 0 else ("b", "a"):  # both sides always: a one-sided SKIP is an error
                 try:
                     r = run(["taskset", "-c", a.cores, *cmds[name][2](s)], env=env[s], cwd=out, timeout=900)
                 except subprocess.TimeoutExpired:
                     r = subprocess.CompletedProcess([], 124, "", "timeout after 900 s")
-                last = (r.stdout.strip().splitlines() or [""])[-1]
-                if last == "SKIP":
-                    skipped.add(name)
-                    break
-                try:
-                    vals[name][s].append(float(last))
-                except ValueError:
-                    errors.append(f"{name} [{s}] rc={r.returncode}: {r.stderr.strip()[-300:]}")
-                    skipped.add(name)
+                v = outcome(r)
+                if isinstance(v, float):
+                    rows[name][s].append(v)
+                elif v.startswith("SKIP"):
+                    rows[name]["skip_" + s] = v
+                    done.add(name)
+                else:
+                    errors.append(f"{name} [{s}] {v}")
+                    done.add(name)
+                    del rows[name]
                     break
         print(f"round {rep + 1}/{a.reps} done ({round(time.monotonic() - t0)} s)", flush=True)
-    rows = []
-    for name in names:
-        va, vb = vals[name]["a"], vals[name]["b"]
-        if name in skipped or not va or not vb:
-            continue
-        ma, mb = statistics.median(va), statistics.median(vb)
-        ratio = mb / ma if ma else (1.0 if mb == 0 else float("inf"))
-        sp = max(spread(va), spread(vb))
-        tags = cmds[name][0]
-        if ratio > 1 + GATE + sp:
-            verdict = "slower"
-        elif ratio * (1 + GATE + sp) < 1:
-            verdict = "faster"
-        else:
-            verdict = "same"
-        if verdict == "faster" and any(t in expect for t in tags.split(",")):
-            verdict = "expected (faster)"
-        elif verdict == "slower":
-            verdict = f"accepted (slower; {accept[name]})" if name in accept else "REGRESSION"
-        rows.append({"name": name, "findings": tags, "unit": cmds[name][1], "a": va, "b": vb, "median_a": ma,
-                     "median_b": mb, "ratio": round(ratio, 4), "spread": round(sp, 4), "verdict": verdict})
-    bad = [r for r in rows if r["verdict"] == "REGRESSION"]
-    line = (f"benchmarks: {len(rows)} compared, {len(bad)} regressions, "
-            f"{sum('faster' in r['verdict'] for r in rows)} faster, {sum('accepted' in r['verdict'] for r in rows)} "
-            f"accepted slower, {len(skipped) - len(errors)} skipped, {len(errors)} errors, {a.reps} reps, "
-            f"{round(time.monotonic() - t0)} s")
-    meta = {"a": str(a.a), "b": str(a.b), "cores": a.cores, "py": a.py, "reps": a.reps, "expect": expect,
-            "summary": line, "errors": errors}
-    (out / "ab.json").write_text(json.dumps({**meta, "rows": rows}, indent=1))
-    fmt = lambda x: f"{x:.4g}"  # noqa: E731
-    md = [f"# A/B: {a.a} (A) vs {a.b} (B)", "", line, "",
-          (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}; "
-           f"accepted slowdowns: {', '.join(f'{k} ({v})' for k, v in sorted(accept.items())) or 'none'}. "
-           f"Gate: B/A > {1 + GATE:.2f} + spread."),
-          "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
-          "|---|---|---|---|---|---|---|---|"]
-    md += [f"| {r['name']} | {r['findings']} | {r['unit']} | {fmt(r['median_a'])} | {fmt(r['median_b'])} | "
-           f"{r['ratio']:.3f} | {r['spread']:.3f} | {r['verdict']} |" for r in rows]
-    md += [f"\nError: {e}" for e in errors]
-    (out / "ab.md").write_text("\n".join(md) + "\n")
-    print("\n".join(md))
-    return 2 if errors else (1 if bad else 0)
+    res = {"a": str(a.a), "b": str(a.b), "commits": {s: rev for s, (_, rev) in trees.items()}, "cores": a.cores,
+           "py": a.py, "reps": a.reps, "seconds": round(time.monotonic() - t0), "errors": errors,
+           "rows": list(rows.values())}
+    return report(res, out)
 
 
 if __name__ == "__main__":

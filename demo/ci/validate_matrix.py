@@ -2,7 +2,7 @@
 """Local validation matrix: build and run every timelog suite on every interpreter and sanitizer.
 
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full|rigor] [--legs a,b] [--jobs N] [--parallel N]
-                                       [--fuzz-seconds S] [--perf-base TREE_OR_REF] [--perf-reps N]
+                                       [--fuzz-seconds S] [--perf-base TREE_OR_REF|A..B] [--perf-reps N]
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
 with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
@@ -528,16 +528,25 @@ def leg_mutation(L: Leg) -> None:
 
 
 def leg_perf(L: Leg) -> None:
-    """benchmarks/ab.py against --perf-base (a tree or a git ref such as a checkpoint tag), on 3.13 and on 3.14t. Run it
-    alone (--legs perf) on quiet cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
+    """benchmarks/test_ab.py (the gate's own tests, no timing), then benchmarks/ab.py on 3.13 and on 3.14t: this
+    checkout against --perf-base (a tree or a git ref such as a checkpoint tag), or one ref against another with
+    --perf-base A..B (the 1.4.1 run: --perf-base v1.4.0..cp-1 --perf-reps 15). Run it alone (--legs perf) on quiet
+    cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
+    rc = L.sh([sys.executable, SRC / "benchmarks" / "test_ab.py"])
+    L.notes.append("gate tests: " + L.tail(r"^Ran \d+ tests?"))
+    if rc:
+        raise Fail(f"benchmarks/test_ab.py rc={rc}")
     if not L.a.perf_base:
         raise Skip("no --perf-base")
-    base = str(Path(L.a.perf_base).resolve()) if Path(L.a.perf_base).exists() else L.a.perf_base
+    base, cand = L.a.perf_base, str(SRC)
+    if not Path(base).exists() and ".." in base:
+        base, cand = base.split("..", 1)
+    base = str(Path(base).resolve()) if Path(base).exists() else base
     bad = []
     for key, py in [(k, interp(k)) for k in ("313", "314t")]:
         out = L.a.root / f"perf-{key}"
-        rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", base, "--b", SRC, "--out", out, "--py", py,
-                   "--expect", "auto", "--jobs", L.a.jobs, "--reps", L.a.perf_reps], timeout=7200)
+        rc = L.sh([sys.executable, SRC / "benchmarks" / "ab.py", "--a", base, "--b", cand, "--out", out, "--py", py,
+                   "--jobs", L.a.jobs, "--reps", L.a.perf_reps], timeout=7200)
         L.notes.append(f"{key}: {L.tail(r'^benchmarks:')}")
         if rc:
             bad.append(f"{key}: ab.py rc={rc}, see {out / 'ab.md'}")
@@ -614,35 +623,44 @@ def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
 
 
 def leg_oracle(L: Leg) -> None:
-    """core/tests/oracle under ASan+UBSan: diff_model over random logs, every fuzz_ops configuration (x10 in rigor)."""
+    """core/tests/oracle under ASan+UBSan: diff_model over random logs, every fuzz_ops configuration with and without
+    injected faults, cfg 4 (adaptive sizing, drawn from the seed) over seeds 1-9; x10 in rigor, where every seed is
+    offset by a base taken from the tip's commit, so each commit runs other logs (the notes print the base)."""
     bd = L.build("oracle", "Debug", python=False)
     if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_diff_model", "oracle_fuzz_ops"]):
         raise Fail("build of the oracle targets failed")
     x = 10 if L.a.tier == "rigor" else 1
+    head = subprocess.run(["git", "-C", SRC, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    base = int(head[:7], 16) * 9 if x > 1 else 0  # a multiple of 9 keeps cfg 4's nine target x quantum pairs
     env = {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=1",
            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:abort_on_error=1",
            "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}"}
-    runs = {f"diff_model-{s}": (nopreload([bd / "oracle_diff_model", s, 250 * x]), 3600 * x)
+    runs = {f"diff_model-{s}": (nopreload([bd / "oracle_diff_model", base + s, 250 * x]), 3600 * x)
             for s in range(1, 2000 * x, 250 * x)}
-    for c in range(14):  # 5 and 10 run the background worker, where injected faults are off
-        runs[f"fuzz_ops-c{c}"] = (nopreload([bd / "oracle_fuzz_ops", c, 1, 20000 * x]), 1800 * x)
-        if c not in (5, 10):  # faults in 30 % of the calls: at 10 % a half-applied delete (F-022) went unseen
-            runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, 2, 10000 * x, 30]), 1800 * x)
+    for c in range(15):
+        for s in range(1, 10 if c == 4 else 2):
+            runs[f"fuzz_ops-c{c}" + (f"-s{s}" if s > 1 else "")] = (
+                nopreload([bd / "oracle_fuzz_ops", c, base + s, 20000 * x]), 1800 * x)
+        # faults in 30 % of the calls: at 10 % a half-applied delete (F-022) went unseen
+        runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, base + 2, 10000 * x, 30]), 1800 * x)
     bad = harness_runs(L, runs, env)
-    L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 14 "
-                   f"configurations x {20000 * x} ops + 12 with faults")
+    L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 15 "
+                   f"configurations x {20000 * x} ops (cfg 4 over 9 seeds) + 15 with faults; seed base {base}")
     if bad:
         L.notes.append(bad[0])
         raise Fail(f"{len(bad)} oracle runs failed")
 
 
 def leg_fuzz(L: Leg) -> None:
-    """libFuzzer on core/tests/oracle/lf_ops.c (background worker): ASan+UBSan, then TSan; corpus under the root."""
+    """libFuzzer on core/tests/oracle/lf_ops.c (background worker): ASan+UBSan, then TSan. One corpus for every root,
+    <root>/../fuzz-corpus, grows from run to run; the inputs that found defects (core/tests/oracle/lf_seeds) are
+    replayed first."""
     cc = shutil.which("clang-18") or shutil.which("clang")
     if not cc:
         raise Skip("clang not found")
     secs = L.a.fuzz_seconds or (1800 if L.a.tier == "rigor" else 120)
-    corpus = L.a.root / "fuzz" / "corpus"
+    # ponytail: the corpus only grows; once replaying it eats the time budget, minimize it (lf_ops -merge=1 NEW OLD)
+    corpus, seeds = L.a.root.parent / "fuzz-corpus", SRC / "core" / "tests" / "oracle" / "lf_seeds"
     corpus.mkdir(parents=True, exist_ok=True)
     bad = []
     for flavour, san, env, wrap in [
@@ -661,14 +679,14 @@ def leg_fuzz(L: Leg) -> None:
         # long inputs from the start: 60 s reach more coverage than the default slow length ramp
         rc = L.sh(wrap([bd / "oracle_lf_ops", f"-max_total_time={secs}", "-max_len=2048", "-len_control=0",
                         "-timeout=120", "-rss_limit_mb=4000", "-seed=1", f"-artifact_prefix={art}/",
-                        "-print_final_stats=1", corpus]),
+                        "-print_final_stats=1", corpus, seeds]),  # new inputs go to the first directory
                   env=env, timeout=secs + 900)
         found = sorted(f for f in art.iterdir() if not f.name.startswith("slow-unit-"))  # slow = machine load
         L.notes.append(f"{flavour} {secs}s: {L.tail(r'stat::number_of_executed_units').split(':')[-1].strip()} "
                        f"execs, artifacts {len(found)}")
         if rc or found:
             bad.append(f"{flavour} rc={rc} {L.tail(r'LF-FAIL|ERROR:|runtime error')} {found[0] if found else ''}")
-    L.notes.append(f"corpus {len(list(corpus.iterdir()))} inputs in {corpus}")
+    L.notes.append(f"corpus {len(list(corpus.iterdir()))} inputs in {corpus}, {L.tail(r'INFO: seed corpus:')}")
     if bad:
         raise Fail("; ".join(bad))
 
@@ -744,7 +762,8 @@ def main() -> int:
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=JOBS)
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
-    ap.add_argument("--perf-base", help="perf leg: A/B this checkout against this tree or git ref (else SKIP)")
+    ap.add_argument("--perf-base", help="perf leg: A/B this checkout against this tree or git ref, or ref A against "
+                                         "ref B with A..B (else SKIP)")
     ap.add_argument("--perf-reps", default="7", help="perf leg: interleaved repetitions per benchmark")
     a = ap.parse_args()
     kill_live_on_signals()

@@ -1,4 +1,6 @@
-# Accepted slowdowns (PLAN D29), read by benchmarks/ab.py: a listed benchmark that is slower is reported as
-# "accepted" with this line's reason instead of REGRESSION. Judged in the isolated CP11 perf run.
-# <benchmark> <F-id> <checkpoint that removes it> <owner sign-off>
-py_append F-173 CP4 pending
+# Accepted slowdowns (PLAN D29), read by benchmarks/ab.py and judged in the isolated perf runs. A listed benchmark that
+# is slower reads "accepted" only while the owner has signed its line (a sign-off other than "pending"), the
+# checkpoint that removes the slowdown is not yet in B's history (its tag, CP4 -> cp-4), and B/A minus the spread stays
+# at or below the ceiling; otherwise it is a REGRESSION. After signing, `ab.py --judge DIR/ab.json` judges a run again.
+# <benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <owner sign-off>
+py_append F-173 CP4 1.40 pending

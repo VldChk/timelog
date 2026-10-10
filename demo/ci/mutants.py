@@ -14,8 +14,8 @@ per row:
           LSAN_OPTIONS of its own, as on a developer's tree: undefined behaviour, leaks, and the environment the
           CTest entries set (stress switches, LSan suppressions)
   oracle  Debug core/tests/oracle targets, no sanitizer: diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order
-          runs), 9 (delete-heavy), 10 (background worker) and 0 with faults in 30 % of the calls; seeded, so one run
-          is a verdict (about 10 s for a survivor)
+          runs), 9 (delete-heavy), 10 (background worker), 0 with faults in 30 % of the calls, and 14 (a held worker:
+          tl_wait_backpressure must time out); seeded, so one run is a verdict (about 10 s for a survivor)
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
@@ -83,7 +83,8 @@ PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.
 # Core survivors that the oracle suite kills (every survives: row of the core run through it, 10 Oct at 518b77a): their
 # rows live in the oracle suite. bg-never-compacts and M10d also die in fuzz_ops cfg 10, but core/U2's tests kill them
 # deterministically, so their rows stay in the core suite. The other core survivors survived the oracle suite too (12 at
-# 518b77a): adaptive-no-density and no-grid-freeze change window sizes, not records; S4a and S4b sit in the residual
+# 518b77a): adaptive-no-density changes window sizes, not records (no-grid-freeze now dies there too, through
+# diff_model's adaptive logs, cp0-fix-b); S4a and S4b sit in the residual
 # builder, which the API cannot reach (F-041) but the white-box core suite can; S6 needs an explicit compaction to fail
 # with ENOMEM; the oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*). Each now has a
 # core killer (core/U5, core/U10, validators, unit killers); S1 and enomem-wipes-data also have core rows since then.
@@ -476,6 +477,23 @@ _F039 = (TL, "    out->min_ts = TL_TS_MAX;\n    out->max_ts = TL_TS_MIN;\n",
 mut("F-039", "core", "killed", _F039, why="stats min_ts/max_ts span tombstones (f039_stats_bounds_are_record_bounds)")
 mut("F-039-oracle", "oracle", "killed", _F039,
     why="the same, killed by diff_model: stats bounds must lie within the records stored")
+
+# ---- CP0 fix-up b (F-188): what the oracle's new reach kills: faults armed around reads (fuzz_ops), adaptive sizing
+# with a quantum (diff_model), a held worker (fuzz_ops cfg 14, added to the runs here). F-026 dies only under UBSan: the
+# matrix oracle leg kills it (diff_model seed 10, quantum TL_TS_MAX); its row stays in core-san. no-grid-freeze dies
+# in this suite now; its core and py rows still survive (F-118).
+ORACLE_RUNS += [["oracle_fuzz_ops", 14, 1, 3000]]  # held worker: tl_wait_backpressure must time out
+_ITER = ("    st = tl_kmerge_iter_init(&it->kmerge, &it->plan, alloc);\n    if (st != TL_OK) {\n"
+         "        tl_plan_destroy(&it->plan);\n        tl__free(alloc, it);\n        return ")
+mut("iter-enomem-ok", "oracle", "killed", (TL, _ITER + "st;", _ITER + "TL_OK;   /* MUTANT */"),
+    why="a range iterator whose k-way merge cannot allocate returns TL_OK and no iterator (CP0-B-4)")
+mut("bp-wait-never-times-out", "oracle", "killed", (TL, "timeout_ms);", "UINT32_MAX);   /* MUTANT */"),
+    why="tl_wait_backpressure ignores its timeout and waits until the worker makes room (CP0-B-3)")
+mut("no-grid-freeze-oracle", "oracle", "killed", *CODEX["no-grid-freeze"],
+    why="the window grid never freezes: the adaptive window moves after the first L1 segment, compaction fails")
+_SNAP = ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;")
+mut("snap-no-floor", "oracle", "killed", (*_SNAP, "    return (tl_ts_t)snapped;   /* MUTANT */"),
+    why="the quantum snap returns 0 for a candidate below half a quantum: every compaction then fails (EINVAL)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
