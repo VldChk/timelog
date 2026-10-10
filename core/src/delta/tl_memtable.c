@@ -1024,7 +1024,8 @@ size_t tl_memtable_sealed_len(const tl_memtable_t* mt) {
  *===========================================================================*/
 
 bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
-                                 tl_cond_t* cond, uint32_t timeout_ms) {
+                                 tl_cond_t* cond, uint32_t timeout_ms,
+                                 const tl_atomic_u32* running) {
     TL_ASSERT(mt != NULL);
     TL_ASSERT(mu != NULL);
     TL_ASSERT(cond != NULL);
@@ -1035,7 +1036,8 @@ bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
     uint64_t start_ms = tl_monotonic_ms();
     uint64_t deadline_ms = start_ms + timeout_ms;
 
-    while (mt->sealed_len >= mt->sealed_max_runs) {
+    while (mt->sealed_len >= mt->sealed_max_runs &&
+           (running == NULL || tl_atomic_load_relaxed_u32(running) != 0)) {
         uint64_t now_ms = tl_monotonic_ms();
 
         if (now_ms >= deadline_ms) {

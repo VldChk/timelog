@@ -762,6 +762,63 @@ TEST_DECLARE(f003_wait_backpressure_timeout) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+typedef struct {
+    tl_timelog_t* tl;
+    tl_status_t   st;
+    tl_atomic_u32 done;
+} bp_waiter_t;
+
+static void* bp_waiter(void* arg) {
+    bp_waiter_t* w = (bp_waiter_t*)arg;
+    g_bp_test_thread = 1;
+    w->st = tl_wait_backpressure(w->tl, 60000);
+    tl_atomic_store_release_u32(&w->done, 1);
+    return NULL;
+}
+
+static void* bp_stopper(void* arg) {
+    g_bp_test_thread = 1;
+    (void)tl_maint_stop((tl_timelog_t*)arg);
+    return NULL;
+}
+
+/* F-003 (cp2a-a-4): a tl_maint_stop() that lands during a backpressure wait
+ * ends it with TL_EBUSY: no worker will free a slot. The worker stays parked
+ * (the stop joins it only once the gate opens), so only the stop can end the
+ * wait. 4a0be50 waited out the whole timeout. */
+TEST_DECLARE(f003_stop_ends_backpressure_wait) {
+    tl_timelog_t* tl = NULL;
+    tl_ts_t n = bp_fill_parked(&tl);
+    TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
+
+    bp_waiter_t w = { .tl = tl, .st = TL_EINTERNAL };
+    tl_atomic_init_u32(&w.done, 0);
+    tl_thread_t waiter;
+    tl_thread_t stopper;
+    bool waiting = tl_thread_create(&waiter, bp_waiter, &w) == TL_OK;
+    for (int i = 0; waiting && i < 5000 && conc_stats(tl).backpressure_waits == 0; i++) {
+        tl_sleep_ms(1);
+    }
+    bool stopping = waiting && tl_thread_create(&stopper, bp_stopper, tl) == TL_OK;
+    for (int i = 0; stopping && i < 5000 && tl_atomic_load_acquire_u32(&w.done) == 0; i++) {
+        tl_sleep_ms(1);   /* gate closed: nothing but the stop can end the wait */
+    }
+    bool ended = tl_atomic_load_acquire_u32(&w.done) != 0;
+    tl_atomic_store_release_u32(&g_bp_gate, 0);   /* the parked flush completes */
+    if (stopping) {
+        tl_thread_join(&stopper, NULL);
+    }
+    if (waiting) {
+        tl_thread_join(&waiter, NULL);
+    }
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_MSG(waiting && stopping, "trigger not reached: no wait for the stop to end");
+    TEST_ASSERT_MSG(ended, "the wait outlived the stop: it waits for its timeout");
+    TEST_ASSERT_STATUS(TL_EBUSY, w.st);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
 /* F-003: no worker runs (tl_maint_stop, or manual mode), so nothing can free
  * a slot: TL_EBUSY at once, even with room in the queue; nothing counted. */
 TEST_DECLARE(f003_wait_backpressure_no_worker) {
@@ -806,5 +863,6 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f003_wait_backpressure_relieved);
     RUN_TEST_OR_EXIT(f136_write_waits_for_the_worker);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_timeout);
+    RUN_TEST_OR_EXIT(f003_stop_ends_backpressure_wait);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_no_worker);
 }

@@ -37,7 +37,8 @@
 - `stop_maintenance()` and `close()` wait only for the maintenance step in
   flight. Sealed data the worker did not flush stays readable; `flush()` or the
   next `start_maintenance()` flushes it, and a `compact()` the stop interrupted
-  runs after that start.
+  runs after that start. A write waiting for backpressure relief when
+  `stop_maintenance()` is called reports busy at once (the write is stored).
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.

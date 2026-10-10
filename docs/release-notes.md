@@ -123,7 +123,9 @@ Focus: correctness fixes from the October 2026 review.
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
   Runs left behind stay readable, and `flush()` or the next
   `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
-  after that start.
+  after that start. A write that waits for backpressure relief when
+  `stop_maintenance()` is called reports busy at once (the write is stored)
+  instead of waiting out `sealed_wait_ms`.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and

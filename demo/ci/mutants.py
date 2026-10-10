@@ -374,7 +374,7 @@ mut("F-003-stopped-worker", "core", "killed", (TL, "    if (tl_atomic_load_relax
     why="tl_wait_backpressure waits for a stopped worker")
 mut("F-003-wait-uncounted", "core", "killed", (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_LOCK_MEMTABLE(tl);", "    TL_LOCK_MEMTABLE(tl);   /* MUTANT */"),
     why="tl_wait_backpressure counts no wait")
-mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms);", "                                                   0);   /* MUTANT */"),
+mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
@@ -451,6 +451,13 @@ mut("F-196-compact", "core", "killed",
 mut("F-196-flush", "core", "killed",
     (TL, "    TL_LOCK_MEMTABLE(tl);\n    if (tl_memtable_has_sealed(&tl->memtable)) {\n        tl->flush_pending = true;\n    }\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
     why="a restarted worker leaves the runs a stop left to its timed wake-up (f196_restart_flushes_runs_left)")
+mut("F-003-stop-wakes", "core", "killed",
+    (TL, "    TL_LOCK_MEMTABLE(tl);\n    tl_cond_signal(&tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
+    why="cp2a-a-4: a stop leaves a backpressure wait to its timeout (f003_stop_ends_backpressure_wait)")
+mut("F-003-stop-exit", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "    while (mt->sealed_len >= mt->sealed_max_runs &&\n           (running == NULL || tl_atomic_load_relaxed_u32(running) != 0)) {",
+     "    (void)running;   /* MUTANT */\n    while (mt->sealed_len >= mt->sealed_max_runs) {"),
+    why="cp2a-a-4: a woken backpressure wait ignores the stop (f003_stop_ends_backpressure_wait)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

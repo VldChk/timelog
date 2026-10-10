@@ -576,7 +576,7 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
 
     /* No worker runs (manual mode, or stopped): nothing can free a slot, so
      * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
-     * that lands during a wait is still waited out, bounded by the timeout.
+     * that lands during a wait ends it.
      * sealed_wait_ms == 0: no wait and no count; a caller that waits does so
      * in tl_wait_backpressure, which counts the event once (F-003). */
     if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
@@ -595,7 +595,8 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,
-                                                   tl->config.sealed_wait_ms);
+                                                   tl->config.sealed_wait_ms,
+                                                   &tl->maint_running);
     TL_UNLOCK_MEMTABLE(tl);
 
     TL_LOCK_WRITER(tl);
@@ -771,7 +772,8 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,
-                                                   timeout_ms);
+                                                   timeout_ms,
+                                                   &tl->maint_running);
     TL_UNLOCK_MEMTABLE(tl);
     if (!have_space) {
         return TL_EBUSY;
@@ -1941,6 +1943,14 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     tl->maint_shutdown = true;
     tl_cond_signal(&tl->maint_cond);
     TL_UNLOCK_MAINT(tl);
+
+    /* End a backpressure wait now: no worker will free a slot. The waiter
+     * re-checks maint_running under memtable_mu, so the wake-up is not lost.
+     * ponytail: a signal, not a broadcast: the single-writer rule allows one
+     * waiter on memtable_cond. */
+    TL_LOCK_MEMTABLE(tl);
+    tl_cond_signal(&tl->memtable_cond);
+    TL_UNLOCK_MEMTABLE(tl);
 
     /* Join the worker thread itself — must reference the struct member, not
      * a copy, since pthread_join consumes the handle in place. */

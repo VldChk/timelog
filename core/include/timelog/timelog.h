@@ -463,8 +463,8 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  *
  * backpressure_waits counts one per call while a worker runs; a write that
  * returned TL_EBUSY without waiting (sealed_wait_ms == 0) counts none, so an
- * event counts once. A tl_maint_stop() that lands during the wait is waited
- * out, bounded by timeout_ms.
+ * event counts once. A tl_maint_stop() that lands during the wait ends it
+ * (TL_EBUSY), as it ends a write's in-call wait.
  *
  * Threading: a write call, under the same contract as tl_append (serialize
  * it with the other writes; never race tl_close()).

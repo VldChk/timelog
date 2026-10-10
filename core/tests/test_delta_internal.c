@@ -1616,7 +1616,7 @@ TEST_DECLARE(delta_memtable_wait_for_space_timeout) {
 
     /* Queue is full - wait_for_space should timeout */
     tl_mutex_lock(&mu);
-    bool has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10);
+    bool has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10, NULL);
     tl_mutex_unlock(&mu);
     TEST_ASSERT(!has_space);
 
@@ -1626,7 +1626,7 @@ TEST_DECLARE(delta_memtable_wait_for_space_timeout) {
 
     /* Now wait_for_space should succeed immediately */
     tl_mutex_lock(&mu);
-    has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10);
+    has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10, NULL);
     tl_mutex_unlock(&mu);
     TEST_ASSERT(has_space);
 

@@ -360,10 +360,13 @@ TL_INLINE tl_memrun_t* tl_memtable_sealed_at(const tl_memtable_t* mt, size_t idx
  * @param mu         Memtable mutex (held by caller)
  * @param cond       Condvar to wait on
  * @param timeout_ms Maximum wait time in milliseconds
- * @return true if space available, false if timeout (queue still full)
+ * @param running    NULL, or a flag whose 0 ends the wait at once (the
+ *                   worker stopped: nothing will free a slot)
+ * @return true if space available, false if timeout or stop (queue still full)
  */
 bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
-                                 tl_cond_t* cond, uint32_t timeout_ms);
+                                 tl_cond_t* cond, uint32_t timeout_ms,
+                                 const tl_atomic_u32* running);
 
 /*===========================================================================
  * Epoch (for snapshot caching)
