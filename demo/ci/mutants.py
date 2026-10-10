@@ -16,7 +16,8 @@ per row:
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
-  py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams) and TL_REQUIRE_TEST_HOOKS=1
+  py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
+          python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
@@ -452,7 +453,8 @@ class Suite:
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
-                "e2e": [["demo/tests/test_correctness_ci.py"]]}
+                "e2e": [["demo/tests/test_correctness_ci.py"]],
+                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]]}  # the smoke tests run in py-ft
         for tests in runs.get(self.name, [["python/tests"]]):
             rc = sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
                      "--timeout-method=thread", *tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
