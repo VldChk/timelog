@@ -446,6 +446,10 @@ mut("F-149", "core-san", "killed", (CM, '"-fsanitize=address,undefined -fno-sani
 # frame pointers -Og needs: without them ASan's malloc stacks stop in tl_alloc.c and the LSan suppressions miss.
 mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1"', '"-Og -g3 -DTL_DEBUG=1"'),
     why="Debug at -Og without frame pointers: core_group_snapshot_lifetime reports its by-design leaks")
+# F-085: only full RELRO shows in a local build (Ubuntu's GCC adds the stack protector and FORTIFY by itself); the
+# packaging-pr step checks all three on the manylinux wheel.
+mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")\n', ""),
+    why="the extension links with partial RELRO again (v1.4.0); killed by py_f085_full_relro_tests")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

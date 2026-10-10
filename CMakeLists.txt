@@ -121,6 +121,16 @@ else()
         string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
     endif()
 
+    # Hardening (F-085): stack protector and FORTIFY_SOURCE, which needs
+    # optimisation, so Release only. -U first: some compilers predefine it
+    # (Ubuntu's GCC: 3). Full RELRO for the shared objects on Linux.
+    string(APPEND CMAKE_C_FLAGS_RELEASE
+        " -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        string(APPEND CMAKE_SHARED_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
+        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
+    endif()
+
     # Optional native architecture tuning
     if(TIMELOG_NATIVE_OPT)
         set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -march=native")
@@ -435,6 +445,15 @@ if(TIMELOG_BUILD_PYTHON)
     endif()
 
     add_subdirectory(bindings/cpython)
+
+    # Linux Release builds link the extension with full RELRO (F-085). The
+    # stack protector and FORTIFY are checked on the manylinux wheel
+    # (packaging-pr): Ubuntu's GCC enables both by default.
+    if(TIMELOG_BUILD_PY_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME py_f085_full_relro_tests COMMAND readelf -d $<TARGET_FILE:_timelog>)
+        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW")
+    endif()
 
     set(_timelog_e2e_build_deps timelog _timelog)
     if(TIMELOG_BUILD_CORE_TESTS)

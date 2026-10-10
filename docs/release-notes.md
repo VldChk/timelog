@@ -134,6 +134,10 @@ Focus: correctness fixes from the October 2026 review.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- Linux wheels are hardened: full RELRO, a stack protector
+  (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
+  partial RELRO and neither of the other two. Every GCC/Clang Release build
+  now compiles with the last two.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
   installed only the headers). With GCC its objects carry machine code next to
   the LTO bytecode, so the archive links with Clang or without GCC's LTO
