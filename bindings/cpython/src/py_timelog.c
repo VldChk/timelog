@@ -918,8 +918,11 @@ apply_ts_kwarg(tl_py_opt_ll_t o, const char* name, tl_ts_t* dest)
  * PyTimelog_init (tp_init)
  *===========================================================================*/
 
+/* The body of __init__ / reopen(); PyTimelog_init admits one caller at a time.
+ * Builds the new engine in locals and publishes it in one core_lock hold:
+ * error paths free only locals, and no method sees a half-built log. */
 static int
-PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
+pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
     /* Re-init not allowed. */
     if (atomic_load_explicit(&self->tl, memory_order_acquire) != NULL) {
@@ -927,49 +930,41 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* Keep partially initialized and facade-reopened instances observably
-     * closed until every lifetime guard (handle_ctx, engine_ctx, core_lock)
-     * has been installed. A subclass can leak `self` from __new__ under a
-     * free-threaded build; methods seeing this object during __init__ must
-     * fail closed rather than running with a half-published core pointer. */
+    /* Observably closed until the publication below: a subclass can leak
+     * `self` from __new__ on a free-threaded build, and a method that sees it
+     * during __init__ must fail closed. */
     atomic_store_explicit(&self->closed, 1, memory_order_release);
-
-    /* core_lock is per-PyObject, not per-engine. A closed instance may be
-     * reopened by the Python facade, so preserve an existing lock instead of
-     * losing its pointer and leaking it. Fresh tp_alloc memory is already
-     * zeroed, so new instances still start with core_lock == NULL.
-     *
-     * A log that was finalizer-closed while readers pinned it (and was then
-     * resurrected) still owns its handle_ctx reference: drop it properly
-     * instead of overwriting the field (no-op for every other caller, where
-     * the field is already NULL). */
-    {
-        tl_py_handle_ctx_t* prev =
-            atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
-        uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
-        if (prev_pins != 0) {
-            /* Reopening would orphan the previous context while its readers
-             * still pin payloads that only this object reports to the GC. */
-            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
-                "Cannot reopen: %llu reader(s) of the previous engine are "
-                "still open; close them first",
-                (unsigned long long)prev_pins);
-            return -1;
-        }
-    }
-    tl_py_timelog_drop_handle_ctx(self);
-    self->engine_ctx = NULL;
 
     if (TlPy_StateFromObject((PyObject*)self) == NULL) {
         return -1;
     }
 
+    /* core_lock is per object, not per engine, and close() keeps it, so a
+     * reopen reuses it; fresh tp_alloc memory starts with NULL. */
     if (self->core_lock == NULL) {
         self->core_lock = PyThread_allocate_lock();
         if (self->core_lock == NULL) {
             PyErr_NoMemory();
             return -1;
         }
+    }
+
+    /* A log its finalizer closed while readers pinned it (then resurrected)
+     * still owns its handle_ctx: refuse while those readers live, since they
+     * pin payloads that only this object reports to the GC. Read under
+     * core_lock, where the publication below replaces it. A closed log takes
+     * no new pins, so a zero stays zero until the publication drops the
+     * context. */
+    TL_PY_LOCK(self);
+    tl_py_handle_ctx_t* prev = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+    uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
+    TL_PY_UNLOCK(self);
+    if (prev_pins != 0) {
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+            "Cannot reopen: %llu reader(s) of the previous engine are "
+            "still open; close them first",
+            (unsigned long long)prev_pins);
+        return -1;
     }
 
     static char* kwlist[] = {
@@ -1183,12 +1178,11 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* Parse and apply busy_policy */
-    if (parse_busy_policy(busy_policy_str, &self->busy_policy) < 0) {
+    /* Parse busy_policy (published with the engine below) */
+    tl_py_busy_policy_t busy_policy;
+    if (parse_busy_policy(busy_policy_str, &busy_policy) < 0) {
         return -1;
     }
-    /* Fresh engine (init or reopen): backpressure counter starts at zero. */
-    atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
 
     /* Apply numeric overrides with range/overflow validation, in the
      * pre-fold kwarg order. */
@@ -1293,61 +1287,69 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* Initialize the handle context only now, AFTER all validation has
-     * passed: no error path above needs to drop it, and drop callbacks
-     * cannot fire before tl_open below. self->closed is still 1, so no
-     * concurrent method can observe the late-published context. */
+    /* The handle context only now, after all validation: drop callbacks
+     * cannot fire before tl_open below. */
     tl_py_handle_ctx_t* hctx = tl_py_handle_ctx_new(drain_limit);
     if (hctx == NULL) {
         return -1;
     }
-    atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
-
-    /* Wire up drop callback */
     cfg.on_drop_handle = tl_py_on_drop_handle;
     cfg.on_drop_ctx = hctx;
 
-    /* Open the timelog. tl_open writes its result through a plain
-     * tl_timelog_t** out-parameter; self->tl is _Atomic so we can't take
-     * its address directly (would be UB per C11). Stage through a local
-     * and publish under memory_order_release once the engine is open. */
-    tl_timelog_t* tl_local = NULL;
-    tl_status_t st = tl_open(&cfg, &tl_local);
+    /* tl_open() auto-starts maintenance in background mode. */
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) {
-        tl_py_timelog_drop_handle_ctx(self);
-        atomic_store_explicit(&self->tl, NULL, memory_order_release);
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
+        tl_py_handle_ctx_decref(hctx);
         TL_PY_RAISE_STATUS(self, st);
         return -1;
     }
-
-    self->engine_ctx = tl_py_engine_ctx_new(tl_local);
-    if (self->engine_ctx == NULL) {
-        tl_close(tl_local);
-        atomic_store_explicit(&self->tl, NULL, memory_order_release);
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
-        tl_py_timelog_drop_handle_ctx(self);
+    tl_py_engine_ctx_t* ectx = tl_py_engine_ctx_new(tl);
+    if (ectx == NULL) {
+        tl_close(tl);
+        TL_PY_PRESERVE_EXC_BEGIN;
+        tl_py_handle_ctx_decref(hctx);
+        TL_PY_PRESERVE_EXC_END;
         return -1;
     }
 
-    /* Success - store introspection fields */
-    atomic_store_explicit(&self->time_unit,
-                          time_unit_set ? cfg.time_unit : TL_TIME_MS,
-                          memory_order_release);
-    atomic_store_explicit(&self->tl, tl_local, memory_order_release);
-    atomic_store_explicit(&self->closed, 0, memory_order_release);
+    /* Publish (F-005): one core_lock hold, so a method that takes core_lock
+     * sees the closed log or the whole new engine; a lock-free reader that
+     * sees closed == 0 sees the rest (release). The min_ts floor is left
+     * alone: fresh memory has none, and on reopen the facade re-applies it
+     * via _set_min_ts_floor() (resetting it here would open a no-guard
+     * window for an append racing the reopen). */
+    TL_PY_LOCK(self);
+    prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
+    atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
+    self->engine_ctx = ectx;
+    self->busy_policy = busy_policy;
     self->maint_mode = cfg.maintenance_mode;
-    /* Deliberately do NOT reset the min_ts floor here. Fresh tp_alloc memory is
-     * already zeroed (no guard); on reopen the facade re-applies the floor via
-     * _set_min_ts_floor() as the sole authority. Resetting here would briefly
-     * expose a no-guard window if an append raced a reopen. Leaving the prior
-     * floor preserves the pre-fold facade's persistent `_min_ts` slot until the
-     * new floor is applied. Writes racing lifecycle/reopen are outside the
-     * public single-writer/lifecycle serialization contract. */
-
-    /* tl_open() auto-starts maintenance in background mode. */
-
+    atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
+    atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
+                          memory_order_release);
+    atomic_store_explicit(&self->tl, tl, memory_order_release);
+    atomic_store_explicit(&self->closed, 0, memory_order_release);
+    TL_PY_UNLOCK(self);
+    tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
+}
+
+static int
+PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    /* One initializer at a time (F-005): argument conversion can run Python
+     * (__index__, __float__) that re-enters __init__ / reopen(), and on a
+     * free-threaded build two threads can reopen one closed log. A second
+     * caller would build its own engine and overwrite the first one's. */
+    uint8_t idle = 0;
+    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog initialization already in progress");
+        return -1;
+    }
+    int rc = pytimelog_init_impl(self, args, kwds);
+    atomic_store_explicit(&self->initializing, 0, memory_order_release);
+    return rc;
 }
 
 /*===========================================================================

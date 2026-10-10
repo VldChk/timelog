@@ -295,6 +295,50 @@ def test_f011_extreme_config_values_are_honoured_or_rejected():
             Timelog(maintenance="disabled", **kwargs)
 
 
+# A config value whose __index__ calls reopen() while the outer reopen() parses its arguments.
+_F005_REENTRANT = textwrap.dedent("""
+    import json, os, time
+    from timelog import Timelog, TimelogError
+
+    def threads():
+        if not os.path.isdir("/proc/self/task"):
+            return None
+        time.sleep(0.05)  # a joined worker leaves /proc a moment after the join
+        return len(os.listdir("/proc/self/task"))
+
+    log = Timelog()
+    log.close()
+    refused = []
+
+    class Size:
+        def __index__(self):
+            try:
+                log.reopen()
+            except TimelogError as e:
+                refused.append(str(e))
+            return 1 << 20
+
+    base = threads()
+    log.reopen(memtable_max_bytes=Size())
+    opened = threads()
+    log.append(1, "x")
+    rows = list(log)
+    log.close()
+    print(json.dumps({"refused": refused, "rows": len(rows), "threads": [base, opened, threads()]}))
+""")
+
+
+def test_f005_reentrant_reopen_from_a_conversion_is_refused():
+    # F-005 (a): v1.4.0 let the inner reopen() open an engine, then the outer one overwrote it: one engine and its
+    # worker thread leaked per call.
+    out = _child(_F005_REENTRANT)
+    assert out["refused"] == ["Timelog initialization already in progress"], out
+    assert out["rows"] == 1, out  # the outer engine works
+    base, opened, closed = out["threads"]
+    if base is not None:  # Linux: one worker while open, none after close()
+        assert (opened, closed) == (base + 1, base), out
+
+
 def test_f028_stats_count_maintenance_failures():
     # F-028: stats() exposes the worker's failed flush/compaction attempts
     # (v1.4.0 had no such counter); a healthy log reports none.

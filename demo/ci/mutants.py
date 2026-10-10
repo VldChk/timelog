@@ -420,6 +420,9 @@ mut("F-004", "py-ft", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, 
 _PINS = "        (_Atomic(uint64_t)*)&ctx->pins,\n        memory_order_"
 mut("F-177", "py-tsanft", "killed", (PYH, _PINS + "acquire);", _PINS + "relaxed);   /* MUTANT */"),
     why="close() reads the pin count relaxed: the engine free races the last reader's snapshot release (TSan only)")
+mut("F-005", "py", "killed", (PYT, "    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {",
+                              "    if (0 && !atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {  /* MUTANT */"),
+    why="a second __init__ / reopen() (re-entrant from __index__) builds its own engine over the first one's")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

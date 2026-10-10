@@ -223,6 +223,79 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_pac
     assert out["built"] > 0 and not out["other"], out
 
 
+@pytest.mark.parametrize("op, rounds", [("append", 300), ("min_ts", 300), ("iter", 300),
+                                        pytest.param("min_ts", 3000, marks=pytest.mark.stress)])
+def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_root, op, rounds):
+    """Each round two threads reopen() one closed log, then use it.
+
+    Concurrent lifecycle calls are misuse, but exactly one reopen() may win: v1.4.0 let both build an engine, so
+    the loser's engine and worker thread leaked (274 of 300 rounds), and the late thread reset the log under the
+    early one's method calls (segfault in min_ts and iteration).
+    """
+    compat_runtime.require_free_threaded_build()  # with a GIL two reopen() calls never overlap
+
+    script = dedent(
+        """
+        import faulthandler, json, os, sys, threading, time
+        from timelog import Timelog, TimelogError
+
+        faulthandler.enable()
+        op, rounds = sys.argv[1], int(sys.argv[2])
+        RACED = ("Timelog initialization already in progress", "Timelog already initialized")
+
+        def threads():
+            if not os.path.isdir("/proc/self/task"):
+                return None
+            time.sleep(0.05)  # a joined worker leaves /proc a moment after the join
+            return len(os.listdir("/proc/self/task"))
+
+        log = Timelog(maintenance="disabled")
+        log.close()
+        base = threads()
+        both_won = raced = 0
+        for r in range(rounds):
+            barrier = threading.Barrier(2)
+            won = [None, None]
+
+            def worker(k):
+                barrier.wait()
+                try:
+                    log.reopen(maintenance="background")
+                    won[k] = "ok"
+                except (TimelogError, TypeError) as e:
+                    won[k] = str(e)
+                for _ in range(50):
+                    try:
+                        if op == "append":
+                            log.append(r, object())
+                        elif op == "iter":
+                            for _ in log[:]:
+                                pass
+                        else:
+                            log.min_ts()
+                    except TimelogError:
+                        pass
+
+            ts = [threading.Thread(target=worker, args=(k,)) for k in (0, 1)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            both_won += won.count("ok") == 2
+            raced += won.count("ok") == 2 or any(w in RACED for w in won)
+            log.close()
+        print(json.dumps({"both_won": both_won, "raced": raced, "threads": [base, threads()]}))
+        """
+    )
+
+    out = _run_child(script, compat_package_root, 60 if rounds <= 300 else 300, op, rounds)
+    # Trigger state: in some round both threads were inside reopen() at once.
+    assert out["raced"] > 0, f"trigger not reached: the two reopen() calls never overlapped {out}"
+    assert out["both_won"] == 0, out
+    base, now = out["threads"]
+    assert base is None or now == base, f"leaked worker threads: {out}"
+
+
 def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
     """A second writer deletes + flushes each batch the moment it is visible.
 

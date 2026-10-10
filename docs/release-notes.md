@@ -65,6 +65,11 @@ Focus: correctness fixes from the October 2026 review.
   process; the constructor checks a private copy of its keys.
 - Free-threaded 3.14t: `close()` called just as another thread closes the last
   reader no longer frees the engine while that reader still reads it.
+- A second `reopen()` (or `__init__`) while one is running, from another
+  thread or from an argument's `__index__` / `__float__`, raises
+  `TimelogError("Timelog initialization already in progress")`; 1.4.0 opened a
+  second engine over the first and leaked it with its maintenance thread, and
+  on 3.14t could crash a call racing the reopen.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller
