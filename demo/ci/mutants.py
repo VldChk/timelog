@@ -458,6 +458,14 @@ mut("F-003-stop-exit", "core", "killed",
     ("core/src/delta/tl_memtable.c", "    while (mt->sealed_len >= mt->sealed_max_runs &&\n           (running == NULL || tl_atomic_load_relaxed_u32(running) != 0)) {",
      "    (void)running;   /* MUTANT */\n    while (mt->sealed_len >= mt->sealed_max_runs) {"),
     why="cp2a-a-4: a woken backpressure wait ignores the stop (f003_stop_ends_backpressure_wait)")
+MS = "core/src/storage/tl_manifest.c"
+mut("F-197", "core", "killed",
+    (MS, "            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {",
+     "            m->l0[i]->generation < m->l0[i - 1]->generation) {   /* MUTANT */"),
+    why="tl_validate reports the documented generation wrap as corruption (f197)")
+mut("F-197-debug", "core", "killed",
+    (CMP, "        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&", "        TL_ASSERT(gen > prev_gen && step != 0 &&   /* MUTANT */"),
+    why="the compaction's Debug check asserts on the generation wrap (f197)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

@@ -108,8 +108,8 @@
 ## Known Limits
 
 - Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
-  selections. Only the order of records with equal timestamps (never
-  promised) and Debug-build validators can notice.
+  selections. The validators compare them modulo 2^32; only the order of
+  records with equal timestamps (never promised) can change at the wrap.
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.

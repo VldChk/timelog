@@ -130,7 +130,9 @@ Focus: correctness fixes from the October 2026 review.
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
   Debug builds raised `SystemError`. C API: `tl_validate()` runs the same
-  full check in Release builds instead of returning `TL_OK`.
+  full check in Release builds instead of returning `TL_OK`. Both accept the
+  wrap of the 32-bit segment generation counter (after 2^32 flushes and
+  compaction steps), which 1.4.0's Debug-build check reported as corruption.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
   for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
 - `stats()["storage"]["min_ts"]` / `["max_ts"]` and the span in `repr()` now

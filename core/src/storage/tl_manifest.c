@@ -590,7 +590,9 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
         return false;
     }
 
-    /* L0: flush order, so generations are non-decreasing. */
+    /* L0: flush order, so generations are non-decreasing modulo 2^32: the
+     * 32-bit counter wraps, and the live L0 span stays far below 2^31
+     * (compaction always takes the oldest L0 segments first, F-197). */
     for (uint32_t i = 0; i < m->n_l0; i++) {
         if (m->l0[i] == NULL) {
             return false;
@@ -599,7 +601,8 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
             return false;
         }
 
-        if (i > 0 && m->l0[i]->generation < m->l0[i - 1]->generation) {
+        if (i > 0 &&
+            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {
             return false;
         }
 

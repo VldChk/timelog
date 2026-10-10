@@ -296,6 +296,72 @@ TEST_DECLARE(inv_l0_generation_ordering_after_flush) {
     tl_close(tl);
 }
 
+#if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
+static int g_f197_asserts;
+static void f197_assert_hook(const char* file, int line, const char* expr) {
+    (void)file;
+    (void)line;
+    (void)expr;
+    g_f197_asserts++;
+}
+#endif
+
+/* F-197: the 32-bit generation wraps after 2^32 flushes and compaction
+ * selections (docs/operations.md, Known Limits). The validators compare it
+ * modulo 2^32; 4a0be50 reported a healthy log straddling the wrap as corrupt
+ * (TL_EINTERNAL in every build, and the compaction's Debug check asserted). */
+TEST_DECLARE(f197_validate_accepts_generation_wrap) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.max_compaction_inputs = 1;   /* a compaction step leaves L0 behind */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl->next_gen = UINT32_MAX - 1;   /* as after about 4.3e9 flushes and selections */
+    for (tl_ts_t ts = 0; ts < 3; ts++) {   /* generations UINT32_MAX - 1, UINT32_MAX, 0 */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    bool straddles = tl_manifest_l0_count(m) == 3 && tl_manifest_l0_get(m, 2)->generation == 0;
+    tl_status_t wrapped = tl_validate(snap);
+    tl_snapshot_release(snap);
+
+    /* One capped step compacts the oldest segment and publishes L0
+     * [UINT32_MAX, 0], which Debug builds check after the publish. */
+#if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
+    g_f197_asserts = 0;
+    tl__test_set_assert_hook(f197_assert_hook);
+#endif
+    tl_status_t compact_st = tl_compact(tl);
+    tl_status_t step_st = tl_maint_step(tl);
+#if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
+    tl__test_set_assert_hook(NULL);
+    int asserts = g_f197_asserts;
+#else
+    int asserts = 0;
+#endif
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    uint32_t l0 = tl_manifest_l0_count(tl_snapshot_manifest(snap));
+    tl_status_t compacted = tl_validate(snap);
+    tl_snapshot_release(snap);
+    uint64_t n = 0;
+    tl_status_t count_st = tl_count(tl, &n);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(straddles, "trigger not reached: L0 does not straddle the wrap");
+    TEST_ASSERT_STATUS(TL_OK, wrapped);
+    TEST_ASSERT_STATUS(TL_OK, compact_st);
+    TEST_ASSERT_STATUS(TL_OK, step_st);
+    TEST_ASSERT_EQ(0, asserts);
+    TEST_ASSERT_EQ(2, (long long)l0);
+    TEST_ASSERT_STATUS(TL_OK, compacted);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(3, n);
+}
+
 /*===========================================================================
  * Corruption Detection (F-135, F-163)
  *
@@ -417,12 +483,13 @@ void run_invariants_tests(void) {
     RUN_TEST(inv_validate_record_at_ts_max);
     RUN_TEST(inv_validate_tombstone_ending_at_ts_max);
 
-    /* L0 generation ordering (1 test) */
+    /* L0 generation ordering (2 tests) */
     RUN_TEST(inv_l0_generation_ordering_after_flush);
+    RUN_TEST(f197_validate_accepts_generation_wrap);
 
     /* Corruption detection, every build (2 tests) */
     RUN_TEST(f135_validate_detects_unsorted_segment_page);
     RUN_TEST(f163_validate_detects_corrupt_sealed_memrun);
 
-    /* Total: 13 tests */
+    /* Total: 14 tests */
 }
