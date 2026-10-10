@@ -60,6 +60,9 @@ Focus: correctness fixes from the October 2026 review.
   inside `adaptive={...}` / `compaction={...}`. 1.4.0 silently used the
   default. Values in those dicts are converted like the keywords (an object
   with `__index__` is accepted).
+- Free-threaded 3.14t: another thread changing an `adaptive={...}` or
+  `compaction={...}` dict while `Timelog(...)` reads it no longer crashes the
+  process; the constructor checks a private copy of its keys.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

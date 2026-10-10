@@ -811,21 +811,34 @@ dict_get_opt(PyObject* dict, const char* key, int (*conv)(PyObject*, void*), voi
 /**
  * Validate that a dict contains only known keys.
  * Returns 0 on success, -1 on error (exception set).
+ *
+ * Walks a private copy (F-004): PyDict_Copy holds the dict's critical section
+ * on free-threaded builds and the copy owns its keys, so another thread
+ * mutating the caller's dict cannot free a key under the walk.
  */
 static int
 dict_validate_keys(PyObject* dict, const char* dict_name,
                    const char* const* known_keys, size_t nkeys)
 {
+    PyObject* copy = PyDict_Copy(dict);
+    if (copy == NULL) {
+        return -1;
+    }
+    int rc = 0;
     PyObject *key, *value;
     Py_ssize_t pos = 0;
-    while (PyDict_Next(dict, &pos, &key, &value)) {
+    while (PyDict_Next(copy, &pos, &key, &value)) {
         if (!PyUnicode_Check(key)) {
             PyErr_Format(PyExc_TypeError,
                 "%s keys must be str", dict_name);
-            return -1;
+            rc = -1;
+            break;
         }
         const char* ks = PyUnicode_AsUTF8(key);
-        if (ks == NULL) return -1;
+        if (ks == NULL) {
+            rc = -1;
+            break;
+        }
         int found = 0;
         for (size_t i = 0; i < nkeys; i++) {
             if (strcmp(ks, known_keys[i]) == 0) { found = 1; break; }
@@ -833,10 +846,12 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
         if (!found) {
             PyErr_Format(PyExc_ValueError,
                 "Unknown key '%s' in %s dict", ks, dict_name);
-            return -1;
+            rc = -1;
+            break;
         }
     }
-    return 0;
+    Py_DECREF(copy);
+    return rc;
 }
 
 /*===========================================================================

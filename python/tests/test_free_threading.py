@@ -161,6 +161,68 @@ def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
     assert out["misses"] == 0, out
 
 
+@pytest.mark.parametrize("seconds", [3.0, pytest.param(10.0, marks=pytest.mark.stress)])
+def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_package_root, seconds):
+    """Four threads build Timelog(adaptive=d) while two insert and pop keys of d.
+
+    Mutating a config dict during construction is misuse, but it must end in a ValueError or a log, never a
+    crash. v1.4.0 walked the caller's dict with PyDict_Next and no lock: segfault within about a second.
+    """
+    compat_runtime.require_free_threaded_build()  # with a GIL nothing mutates the dict during the walk
+
+    script = dedent(
+        """
+        import faulthandler, json, sys, threading, time
+        from timelog import Timelog
+
+        faulthandler.enable()
+        d = {"target_records": 1000}
+        stop = threading.Event()
+        built, unknown, mutations, other = [], [], [], []
+
+        def mutator():
+            i = 0
+            while not stop.is_set():
+                k = "zz_dynamic_key_%d_%s" % (i, "x" * (i % 37))
+                d[k] = i
+                d.pop(k, None)
+                i += 1
+            mutations.append(i)
+
+        def builder():
+            n = u = 0
+            while not stop.is_set():
+                try:
+                    Timelog(adaptive=d, maintenance="disabled").close()
+                    n += 1
+                except ValueError as e:
+                    if "Unknown key 'zz_dynamic_key_" not in str(e):
+                        other.append(repr(e))
+                    u += 1
+                except Exception as e:  # noqa: BLE001 - reported to the parent
+                    other.append(repr(e))
+            built.append(n)
+            unknown.append(u)
+
+        threads = [threading.Thread(target=mutator) for _ in range(2)]
+        threads += [threading.Thread(target=builder) for _ in range(4)]
+        for t in threads:
+            t.start()
+        time.sleep(float(sys.argv[1]))
+        stop.set()
+        for t in threads:
+            t.join()
+        print(json.dumps({"built": sum(built), "unknown": sum(unknown), "mutations": sum(mutations),
+                          "other": other[:5]}))
+        """
+    )
+
+    out = _run_child(script, compat_package_root, seconds + 50, seconds)
+    # Trigger state: a construction met a key another thread had just inserted.
+    assert out["unknown"] > 0 and out["mutations"] > 0, f"trigger not reached: {out}"
+    assert out["built"] > 0 and not out["other"], out
+
+
 def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
     """A second writer deletes + flushes each batch the moment it is visible.
 

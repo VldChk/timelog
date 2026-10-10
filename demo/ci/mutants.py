@@ -411,6 +411,9 @@ mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n
                               "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
                               "    return ok;"),
     why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
+mut("F-004", "py-ft", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
+                                 "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
+    why="config-dict keys validated by walking the caller's dict while another thread mutates it")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
