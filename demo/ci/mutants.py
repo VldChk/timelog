@@ -63,9 +63,10 @@ CODEX = {
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
+# bg-never-flushes [core]: killed by f003_wait_backpressure_relieved (only a worker flush relieves the wait).
 for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
-               ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
+               ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("pending-never-cleared", "killed"), ("enomem-wipes-data", "survives:F-118"), ("no-open-log", "killed")]:
