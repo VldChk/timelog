@@ -250,6 +250,9 @@ typedef struct tl_py_handle_ctx {
      */
     tl_py_mutex_t live_lock;
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    uint32_t test_drain_hold_us;  /**< TL_PY_TEST_DRAIN_HOLD_US: pin_lock hold in the drain gate (F-001 seam) */
+#endif
 } tl_py_handle_ctx_t;
 
 /*===========================================================================

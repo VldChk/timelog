@@ -25,7 +25,7 @@ import pytest
 pytestmark = [pytest.mark.freethreading]
 
 
-def _run_child(script: str, package_root: str, timeout: float):
+def _run_child(script: str, package_root: str, timeout: float, *args: object):
     """Run `script` on a GIL-less child; return the JSON of its last stdout line."""
     env = os.environ.copy()
     if package_root:
@@ -33,7 +33,7 @@ def _run_child(script: str, package_root: str, timeout: float):
         env["PYTHONPATH"] = package_root + (os.pathsep + existing if existing else "")
     env["PYTHON_GIL"] = "0"
     completed = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, env=env, text=True,
+        [sys.executable, "-c", script, *map(str, args)], capture_output=True, env=env, text=True,
         timeout=timeout, check=False,
     )
     assert completed.returncode == 0, completed.stderr[-2000:]
@@ -64,60 +64,60 @@ def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
     )
 
 
-def test_f001_readers_and_gc_collect_do_not_deadlock(compat_runtime, compat_package_root):
-    """A reader waiting for core_lock must not block a stop-the-world.
+@pytest.mark.parametrize("readers, seconds", [(8, 2.0), pytest.param(10, 10.0, marks=pytest.mark.stress)])
+def test_f001_smoke_readers_and_gc_collect(compat_runtime, compat_package_root, readers, seconds):
+    """No-hook smoke of F-001; the deterministic test is in test_ft_deadlocks.py.
 
-    v1.4.0 waited attached: the collector waited for that waiter, the waiter
-    for the lock holder, the holder (parked on pin_lock) for the collector.
-    One 2 s round of 8 readers hung there only about half the time, so the
-    child runs three rounds of 16.
+    Readers loop min_ts() while the main thread loops gc.collect(). v1.4.0
+    waited for core_lock attached and hung in most 10 s runs (the stress
+    variant); the 2 s default is cheap and fails on a revert only sometimes.
     """
     compat_runtime.require_free_threaded_build()
 
     script = dedent(
         """
-        import gc, json, threading, time
+        import gc, json, sys, threading, time
         from timelog import Timelog
 
-        reads, collections = [0] * 16, 0
-        for _ in range(3):
-            log = Timelog()
-            log.extend((i, i) for i in range(100))
-            stop = threading.Event()
+        n, seconds = int(sys.argv[1]), float(sys.argv[2])
+        log = Timelog()
+        log.extend((i, i) for i in range(100))
+        stop = threading.Event()
+        reads, collections = [0] * n, 0
 
-            def reader(k):
-                while not stop.is_set():
-                    log.min_ts()
-                    reads[k] += 1
+        def reader(k):
+            while not stop.is_set():
+                log.min_ts()
+                reads[k] += 1
 
-            threads = [threading.Thread(target=reader, args=(k,)) for k in range(16)]
-            for t in threads:
-                t.start()
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                gc.collect()
-                collections += 1
-            stop.set()
-            for t in threads:
-                t.join()
-            log.close()
+        threads = [threading.Thread(target=reader, args=(k,)) for k in range(n)]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            gc.collect()
+            collections += 1
+        stop.set()
+        for t in threads:
+            t.join()
+        log.close()
         print(json.dumps({"reads": reads, "collections": collections}))
         """
     )
 
     try:
-        out = _run_child(script, compat_package_root, timeout=60)
+        out = _run_child(script, compat_package_root, seconds + 50, readers, seconds)
     except subprocess.TimeoutExpired:
         pytest.fail("readers + gc.collect() deadlocked (F-001)")
     # Trigger state: every reader ran while the collector stopped the world.
     assert min(out["reads"]) > 0 and out["collections"] >= 10, out
 
 
-def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, compat_package_root):
-    """The other half of F-001: tp_traverse walks the payloads without core_lock.
+def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
+    """No-hook smoke of F-001's traverse half; the deterministic test is in test_ft_deadlocks.py.
 
-    A try-lock traverse skips them while another thread holds core_lock (a long
-    flush here), so the collector could free a payload the log still holds.
+    gc.get_referents(log) while another thread's flush holds core_lock must
+    still report the payloads; v1.4.0's try-lock traverse skipped them.
     """
     compat_runtime.require_free_threaded_build()
 
@@ -129,39 +129,35 @@ def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, 
         gc.disable()                        # a collection would stop the world inside the window
         payload = [1, 2, 3]
         in_flush = misses = 0
-        n = 2_000_000                       # scrambled order: the flush sorts, so it outlasts a traverse
-        ts = array.array("q", ((i * 1_000_003) % n + 1 for i in range(n)))
-        for rounds in range(1, 21):
+        n = 1_000_000                       # a flush of 5-60 ms
+        ts = array.array("q", ((i * 7919) % n + 1 for i in range(n)))
+        for rounds in range(1, 11):
             log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
             log.append(0, payload)
             log.bulk_append(ts, [None] * n)
-            flushing, started = threading.Event(), threading.Event()
+            started, done = threading.Event(), threading.Event()   # never cleared: a late waiter sees them
 
             def flusher():
-                flushing.set()
-                started.set()                   # never cleared, so a late waiter cannot miss it
+                started.set()
                 log.flush()                     # holds core_lock for the whole flush
-                flushing.clear()
+                done.set()
 
             t = threading.Thread(target=flusher)
             t.start()
             started.wait()                      # sample only once the flush has begun
-            while t.is_alive():
-                during = flushing.is_set()
-                seen = any(r is payload for r in gc.get_referents(log))
-                if during:                      # only samples that start inside the flush count
-                    in_flush += 1
-                    misses += not seen
+            while not done.is_set():            # every sample here starts inside the flush
+                in_flush += 1
+                misses += not any(r is payload for r in gc.get_referents(log))
             t.join()
             log.close()
-            if in_flush >= 3:
+            if in_flush:
                 break
         print(json.dumps({"rounds": rounds, "in_flush_samples": in_flush, "misses": misses}))
         """
     )
 
-    out = _run_child(script, compat_package_root, timeout=120)
-    assert out["in_flush_samples"] >= 3, out    # trigger state: sampled while the flush held core_lock
+    out = _run_child(script, compat_package_root, 120)
+    assert out["in_flush_samples"] >= 1, f"trigger not reached: no sample inside the flush {out}"
     assert out["misses"] == 0, out
 
 

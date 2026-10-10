@@ -36,6 +36,24 @@ static void tl_py_cpu_yield(void) { Sleep(0); }
 static void tl_py_cpu_yield(void) { sched_yield(); }
 #endif
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test seam (F-001; test builds only, never wheels): TL_PY_TEST_DRAIN_HOLD_US
+ * makes the drain hold pin_lock that long in its gate, as if the drainer were
+ * preempted there. Read once per context, in tl_py_handle_ctx_init. */
+#  ifdef MS_WINDOWS
+static void tl_py_test_hold(uint32_t us) { if (us != 0) { Sleep((DWORD)((us + 999) / 1000)); } }
+#  else
+#    include <time.h>
+static void tl_py_test_hold(uint32_t us)
+{
+    if (us != 0) {
+        struct timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000L };
+        nanosleep(&ts, NULL);
+    }
+}
+#  endif
+#endif
+
 /*===========================================================================
  * Live Handle Tracking (multiset)
  *===========================================================================*/
@@ -346,6 +364,12 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     ctx->live_tombstones = 0;
     atomic_init(&ctx->traverse_readers, 0);
     atomic_init(&ctx->live_tracking_failed, 0);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    {
+        const char* hold = getenv("TL_PY_TEST_DRAIN_HOLD_US");
+        ctx->test_drain_hold_us = hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0;
+    }
+#endif
 
     /* On 3.13+ PyMutex is statically zero-initializable and cannot fail;
      * on 3.12 the PyThread_type_lock fallback allocates and may return -1. */
@@ -729,6 +753,9 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
     int took_ready = 0;
     do {
         TL_PY_MUTEX_LOCK(&ctx->pin_lock);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        tl_py_test_hold(ctx->test_drain_hold_us);
+#endif
         if (!took_ready) {
             took_ready = 1;
             rel_head = atomic_load_explicit(&ctx->ready_head,

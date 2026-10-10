@@ -445,6 +445,12 @@ static int timelog_exec(PyObject* module)
     if (PyModule_AddStringConstant(module, "__version__", TIMELOG_VERSION) < 0) {
         return -1;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* A hook build (matrix leg py-314t-hooks): tests that need a seam check it. */
+    if (PyModule_AddObjectRef(module, "_TEST_HOOKS", Py_True) < 0) {
+        return -1;
+    }
+#endif
 
     if (timelog_state_is_invalid(st)) {
         timelog_remove_managed_exports(module);
