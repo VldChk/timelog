@@ -1132,39 +1132,30 @@ static void* api_stopper(void* arg) {
     return NULL;
 }
 
-/* F-042: tl_maint_stop() (and so tl_close) waits for the one step in flight,
- * not for the whole sealed queue; the runs left behind stay readable. v1.4.0's
- * drain loop ignored the stop: it flushed every sealed run first. */
-TEST_DECLARE(f042_stop_returns_after_step_in_flight) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.memtable_max_bytes = 512;
-    cfg.sealed_max_runs = 8;  /* room for the runs below: no backpressure */
-    cfg.allocator.malloc_fn = api_gate_malloc;
-    cfg.allocator.calloc_fn = api_gate_calloc;
-    cfg.allocator.realloc_fn = api_gate_realloc;
-    cfg.allocator.free_fn = api_gate_free;
-
+/* Opens a background log on the gated allocator (gate open, no waiter
+ * counted); extra settings come from cfg. */
+static tl_status_t api_open_gated(tl_config_t* cfg, tl_timelog_t** out) {
+    cfg->allocator.malloc_fn = api_gate_malloc;
+    cfg->allocator.calloc_fn = api_gate_calloc;
+    cfg->allocator.realloc_fn = api_gate_realloc;
+    cfg->allocator.free_fn = api_gate_free;
     g_gate_test_thread = 1;
     tl_atomic_store_relaxed_u32(&g_gate_waiters, 0);
-    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
-    tl_timelog_t* tl = NULL;
-    tl_status_t open_st = tl_open(&cfg, &tl);
-    if (open_st != TL_OK) {
-        tl_atomic_store_relaxed_u32(&g_gate_closed, 0);
-        TEST_ASSERT_STATUS(TL_OK, open_st);
-    }
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);
+    return tl_open(cfg, out);
+}
 
-    /* The worker wakes at the first seal and parks inside that flush. */
-    tl_ts_t n = api_fill_sealed(tl, 4);
-    uint64_t sealed = api_stats(tl).memtable_sealed_runs;
+/* With the gate closed: waits (up to 5 s) for the worker to park at it, stops
+ * the worker from a second thread, waits until that stop is in flight
+ * (tl_maint_start() returns TL_EBUSY exactly then: the parked worker cannot be
+ * joined), opens the gate and joins the stop. Opens the gate on every path.
+ * True if the worker parked and the stop, in flight while it was parked,
+ * returned TL_OK. */
+static bool api_stop_parked_worker(tl_timelog_t* tl) {
     for (int i = 0; i < 5000 && tl_atomic_load_relaxed_u32(&g_gate_waiters) == 0; i++) {
         tl_sleep_ms(1);
     }
     bool parked = tl_atomic_load_relaxed_u32(&g_gate_waiters) > 0;
-
-    /* Stop from another thread; tl_maint_start() returns TL_EBUSY exactly
-     * while that stop is in flight (the parked worker cannot be joined). */
     api_stop_arg_t stop = { tl, TL_EINTERNAL };
     tl_thread_t stopper;
     bool started = parked && tl_thread_create(&stopper, api_stopper, &stop) == TL_OK;
@@ -1175,20 +1166,77 @@ TEST_DECLARE(f042_stop_returns_after_step_in_flight) {
             tl_sleep_ms(1);
         }
     }
-    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);  /* the parked flush completes */
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);  /* the parked step completes */
     if (started) {
         (void)tl_thread_join(&stopper, NULL);
     }
+    return parked && stopping && stop.st == TL_OK;
+}
+
+/* Polls stats (up to 5 s) until done(s) holds; returns the last stats. */
+static tl_stats_t api_poll(tl_timelog_t* tl, bool (*done)(const tl_stats_t*)) {
+    tl_stats_t s = api_stats(tl);
+    for (int i = 0; i < 5000 && !done(&s); i++) {
+        tl_sleep_ms(1);
+        s = api_stats(tl);
+    }
+    return s;
+}
+static bool api_compacted(const tl_stats_t* s) { return s->compactions_total > 0; }
+
+/* F-042: tl_maint_stop() (and so tl_close) waits for the one step in flight,
+ * not for the whole sealed queue; the runs left behind stay readable. v1.4.0's
+ * drain loop ignored the stop: it flushed every sealed run first. */
+TEST_DECLARE(f042_stop_returns_after_step_in_flight) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 8;  /* room for the runs below: no backpressure */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+
+    /* The worker wakes at the first seal and parks inside that flush. */
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    tl_ts_t n = api_fill_sealed(tl, 4);
+    uint64_t sealed = api_stats(tl).memtable_sealed_runs;
+    bool stopped = api_stop_parked_worker(tl);
     tl_stats_t s = api_stats(tl);
     tl_close(tl);
 
-    TEST_ASSERT_MSG(sealed == 4 && parked,
-                    "trigger not reached: the worker did not park in a flush with 4 runs queued");
-    TEST_ASSERT_MSG(stopping, "trigger not reached: no stop in flight while the flush was parked");
-    TEST_ASSERT_STATUS(TL_OK, stop.st);
+    TEST_ASSERT_MSG(sealed == 4, "trigger not reached: 4 runs queued");
+    TEST_ASSERT_MSG(stopped, "trigger not reached: no stop in flight while the flush was parked");
     TEST_ASSERT_EQ_U64(1, s.flushes_total);          /* the step in flight only */
     TEST_ASSERT_EQ_U64(3, s.memtable_sealed_runs);   /* the rest stays queued */
     TEST_ASSERT_EQ_U64((uint64_t)n, s.records_estimate);  /* and readable */
+}
+
+/* F-042 (cp2a-c-1): a stop that lands during a flush after which compaction is
+ * due skips the compaction too; the restarted worker runs it. Without the
+ * stop check of the compaction branch the stopping worker ran a full merge. */
+TEST_DECLARE(f042_stop_skips_due_compaction) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 8;
+    cfg.max_delta_segments = 2;   /* due once the parked flush adds L0 #2 */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, -1, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));   /* L0 #1, by this thread */
+
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    (void)api_fill_sealed(tl, 3);   /* the worker parks in its first flush */
+    bool stopped = api_stop_parked_worker(tl);
+    tl_stats_t at_stop = api_stats(tl);
+    tl_status_t start_st = tl_maint_start(tl);
+    tl_stats_t s = api_poll(tl, api_compacted);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(stopped, "trigger not reached: no stop in flight while the flush was parked");
+    TEST_ASSERT_MSG(at_stop.segments_l0 == 2, "trigger not reached: compaction not due at the stop");
+    TEST_ASSERT_EQ_U64(0, at_stop.compactions_total);   /* the stop skipped it */
+    TEST_ASSERT_STATUS(TL_OK, start_st);
+    TEST_ASSERT_MSG(s.compactions_total >= 1, "the restarted worker did not compact");
 }
 
 /*===========================================================================
@@ -1304,6 +1352,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f028_failing_compaction_backs_off);
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
+    RUN_TEST(f042_stop_skips_due_compaction);
 
     /* Statistics bounds */
     RUN_TEST(f039_stats_bounds_are_record_bounds);

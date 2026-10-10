@@ -422,6 +422,12 @@ mut("F-039", "core", "killed", _F039, why="stats min_ts/max_ts span tombstones (
 mut("F-039-oracle", "oracle", "killed", _F039,
     why="the same, killed by diff_model: stats bounds must lie within the records stored")
 
+# ---- cp2a-fix (CP2a fix-up): F-196 to F-198, cp2a-a-4, and lens c's test gaps (cp2a-c-1 to cp2a-c-7) --------------
+mut("F-042-compact", "core", "killed",
+    (TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {",
+     "        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {   /* MUTANT */"),
+    why="cp2a-c-1: a stopping worker still runs a due compaction (f042_stop_skips_due_compaction)")
+
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
 mut("F-055", "core-san", "killed", (CM, '"TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})', '"TL_TEST_GROUPS=${_tl_group}")'),
