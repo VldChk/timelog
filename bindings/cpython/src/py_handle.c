@@ -395,6 +395,14 @@ void tl_py_handle_ctx_incref(tl_py_handle_ctx_t* ctx)
     if (ctx == NULL) {
         return;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    {   /* Test seam (F-174): TL_PY_TEST_INCREF_HOLD_US waits that long before
+         * the increment, widening a caller's load-to-incref window. Read on
+         * every call, so a test can switch it on mid-run. */
+        const char* hold = getenv("TL_PY_TEST_INCREF_HOLD_US");
+        tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
+    }
+#endif
     atomic_fetch_add_explicit(&ctx->refcnt, 1, memory_order_relaxed);
 }
 

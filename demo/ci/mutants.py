@@ -423,6 +423,11 @@ mut("F-177", "py-tsanft", "killed", (PYH, _PINS + "acquire);", _PINS + "relaxed)
 mut("F-005", "py", "killed", (PYT, "    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {",
                               "    if (0 && !atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {  /* MUTANT */"),
     why="a second __init__ / reopen() (re-entrant from __index__) builds its own engine over the first one's")
+mut("F-174", "py-ft-hooks", "killed", (PYT, "        TL_PY_LOCK(self);\n        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {\n",
+                                       "        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {   /* MUTANT: no lock */\n"),
+    (PYT, "        TL_PY_UNLOCK(self);\n        tl_py_handle_ctx_decref(left);", "        tl_py_handle_ctx_decref(left);"),
+    why="close() on a finalizer-closed log detaches its kept handle_ctx without core_lock; the incref seam test kills it",
+    threaded=True)
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

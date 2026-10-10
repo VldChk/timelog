@@ -83,8 +83,9 @@ static void tl_py_timelog_drop_handle_ctx(PyTimelog* self)
     if (self == NULL) {
         return;
     }
-    /* Atomically detach so this is consistent with the atomic field used by
-     * the lock-free mutation/maintenance capture paths. */
+    /* tp_dealloc and tp_clear only: the object is unreachable, so no method
+     * can be taking a reference and no core_lock is needed. A reachable log
+     * detaches the context under core_lock (close(), reopen(): F-174). */
     tl_py_handle_ctx_t* ctx =
         atomic_exchange_explicit(&self->handle_ctx, NULL, memory_order_acq_rel);
     if (ctx == NULL) {
@@ -952,9 +953,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     /* A log its finalizer closed while readers pinned it (then resurrected)
      * still owns its handle_ctx: refuse while those readers live, since they
      * pin payloads that only this object reports to the GC. Read under
-     * core_lock, where the publication below replaces it. A closed log takes
-     * no new pins, so a zero stays zero until the publication drops the
-     * context. */
+     * core_lock, where close() detaches it and the publication below replaces
+     * it (F-174). A closed log takes no new pins, so a zero stays zero until
+     * the publication drops the context. */
     TL_PY_LOCK(self);
     tl_py_handle_ctx_t* prev = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
     uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
@@ -1496,22 +1497,27 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
 static PyObject*
 PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
-    if (atomic_load_explicit(&self->closed, memory_order_acquire)) {
-        /* A finalizer-closed log may still own its handle_ctx (V-MEM-6 fix);
-         * once its readers are gone an explicit close() releases it. */
-        tl_py_handle_ctx_t* left =
-            atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
-        if (left != NULL && tl_py_pins_count(left) == 0) {
-            tl_py_timelog_drop_handle_ctx(self);
+    if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
+        /* Closed, or never initialized. A finalizer-closed log may still own
+         * its handle_ctx (V-MEM-6 fix); once its readers are gone close()
+         * releases it. Under core_lock (F-174): methods take their reference
+         * to the context under it, so they get the context or NULL, never
+         * freed memory. A reopen that won the lock first leaves tl set; this
+         * close() then came before it and does nothing. */
+        tl_py_handle_ctx_t* left = NULL;
+        TL_PY_LOCK(self);
+        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
+            atomic_store_explicit(&self->closed, 1, memory_order_release);
+            left = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+            if (left != NULL && tl_py_pins_count(left) == 0) {
+                atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+            } else {
+                left = NULL;
+            }
         }
-        Py_RETURN_NONE;
-    }
-
-    /* Engine already NULL (partial init failure). */
-    if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
-        tl_py_timelog_drop_engine_ctx(self);
-        tl_py_timelog_drop_handle_ctx(self);
+        TL_PY_UNLOCK(self);
+        tl_py_handle_ctx_decref(left);  /* NULL-safe; after unlocking */
         Py_RETURN_NONE;
     }
 

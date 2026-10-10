@@ -1,9 +1,10 @@
-"""Deterministic free-threaded deadlock tests, driven by the binding's test seams.
+"""Deterministic free-threaded deadlock and lifecycle-race tests, driven by the binding's test seams.
 
 The seams exist only in a _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks, ratchet suite
 py-ft-hooks); wheels never define it. TL_PY_TEST_DRAIN_HOLD_US makes the drain hold pin_lock that long, the effect of
-the drainer being preempted there. Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap
-no-hook smoke versions of the F-001 tests are in test_free_threading.py.
+the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first.
+Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
+tests are in test_free_threading.py.
 
 Each case runs in a child interpreter: a deadlock ends it through faulthandler (every thread's stack on stderr), and
 the parent survives to report it.
@@ -128,3 +129,68 @@ def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime
     assert t["r0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: steps out of order {out}"
     assert t["r1"] > t["g0"] and t["x1"] > t["g0"], f"trigger not reached: nobody waited on core_lock {out}"
     assert out["seen"], f"tp_traverse missed the payload while a reader held core_lock {out}"
+
+
+_KEPT_CONTEXT = dedent(
+    """
+    import faulthandler, gc, json, os, sys, threading, time
+
+    ACTION, HOLD, GAP = sys.argv[1], 1.0, 0.25
+    faulthandler.dump_traceback_later(30, exit=True)
+    from timelog import Timelog
+
+    keep = []
+
+    class Box:
+        def __del__(self):
+            keep.append(self)                       # resurrects the box, its reader and the log
+
+    log = Timelog(maintenance="disabled")
+    box = Box()
+    log.append(1, box)
+    box.it, box.log = iter(log[0:10]), log
+    del log, box
+    gc.collect()                                    # the finalizer closes the log; the live reader defers it
+    if not keep or not keep[0].log.closed:
+        sys.exit("trigger not reached: the finalizer did not close and resurrect the log")
+    log = keep[0].log
+    list(keep[0].it)                                # the reader ends: the closed log alone keeps handle_ctx
+    keep.clear()
+    t = {}
+    ready = threading.Event()
+
+    def getter():                                   # loads handle_ctx under core_lock, then waits before its incref
+        ready.set()
+        t["g0"] = time.monotonic()
+        _ = log.retired_queue_len
+        t["g1"] = time.monotonic()
+
+    os.environ["TL_PY_TEST_INCREF_HOLD_US"] = str(int(HOLD * 1e6))
+    th = threading.Thread(target=getter)
+    th.start()
+    ready.wait()
+    time.sleep(GAP)
+    t["a0"] = time.monotonic()
+    log.close() if ACTION == "close" else log.reopen()   # drops the kept handle_ctx
+    t["a1"] = time.monotonic()
+    th.join()
+    del os.environ["TL_PY_TEST_INCREF_HOLD_US"]
+    log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "hold": HOLD}))
+    """
+)
+
+
+@pytest.mark.freethreading
+@pytest.mark.parametrize("action", ["close", "reopen"])
+def test_f174_dropping_a_kept_handle_ctx_waits_for_core_lock(compat_runtime, compat_package_root, action):
+    """F-174, forced: a log its finalizer closed while a reader pinned it keeps its handle_ctx. A getter loads that
+    context under core_lock and waits before taking its reference (the seam) while close() or reopen() drops the
+    context. The drop must wait for the getter's core_lock section; stack patch 10 dropped it without the lock, so
+    the context was freed under the getter (a use after free on 3.14t)."""
+    _require_hooks(compat_runtime)
+    out = _run_child(_KEPT_CONTEXT, compat_package_root, action)
+    t, hold = out["t"], out["hold"]
+    assert t["g0"] < t["a0"] < t["g1"], f"trigger not reached: {action}() did not start inside the getter {out}"
+    assert t["a1"] >= t["g0"] + hold, f"{action}() dropped handle_ctx while the getter held core_lock {out}"
