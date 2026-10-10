@@ -31,3 +31,4 @@ f0c45d7 none  # comments: the stack after 13A and stack 03
 0781d2c none  # comments: delete debt counts only tombstones flushed to L0 segments
 a6663a4 none  # the drain-hold test seam, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
 c07801f none  # comment: the window-id formula in the tl_window.h header (release review rel141-r-8 e)
+d37a911 none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (never wheels) and its test
