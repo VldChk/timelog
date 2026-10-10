@@ -1673,8 +1673,10 @@ static void* tl__maint_worker_entry(void* arg) {
         /* Evaluate the compaction heuristic on EVERY wake-up, not only when
          * this worker is about to flush. Triggers can change without worker
          * flush activity: a user-called tl_flush() publishes L0 segments
-         * directly, and delete-debt grows from tombstone insertion alone
-         * (delete-heavy retention workloads with no new writes). The check
+         * directly, and its tombstones then add delete debt with no new
+         * writes. Delete debt counts only tombstones already in L0 segments:
+         * a delete that is never flushed adds none, so an idle instance
+         * reclaims nothing until tl_flush() (docs/operations.md). The check
          * is cheap (manifest counters + cursor sweep) and runs at most once
          * per maintenance_wakeup_ms when idle. Previously this was gated on
          * pending flush work, which let user-flushed L0 grow unboundedly and

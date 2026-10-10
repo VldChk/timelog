@@ -289,7 +289,10 @@ typedef struct tl_config {
     tl_ts_t         window_size;            /* 0 => default window (1 hour) */
     tl_ts_t         window_origin;          /* default: 0 */
 
-    double          delete_debt_threshold;  /* 0.0 => disabled */
+    double          delete_debt_threshold;  /* 0.0 => disabled. Counts only
+                                             * tombstones flushed to L0 segments:
+                                             * on an idle instance call tl_flush()
+                                             * after large deletes. */
     size_t          compaction_target_bytes;/* optional cap */
     uint32_t        max_compaction_inputs;  /* optional cap */
     uint32_t        max_compaction_windows; /* default: 0 (unlimited) */

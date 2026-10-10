@@ -47,8 +47,9 @@
  * The worker evaluates tl_compact_needed() on every wake-up (periodic or
  * signalled). Trigger state can change without worker-driven flushes: a
  * user-called tl_flush() publishes L0 segments directly (and nudges the
- * worker via tl__maint_request_compact), and delete-debt grows from
- * tombstone insertion alone on otherwise-idle instances. The check is
+ * worker via tl__maint_request_compact). Delete debt counts only tombstones
+ * already in L0 segments, so a delete that is never flushed adds no debt:
+ * an idle instance reclaims nothing until tl_flush(). The check is
  * cheap (manifest counters + capped O(T+W) cursor sweep) and runs at
  * most once per maintenance_wakeup_ms when idle.
  *
