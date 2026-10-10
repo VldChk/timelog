@@ -245,26 +245,10 @@ static int parse_busy_policy(const char* s, tl_py_busy_policy_t* out)
 }
 
 static int
-tl_py_dict_get_item_string_ref(PyObject* dict, const char* key, PyObject** out)
-{
-    *out = NULL;
-#if PY_VERSION_HEX >= 0x030D0000
-    return PyDict_GetItemStringRef(dict, key, out) < 0 ? -1 : 0;
-#else
-    PyObject* val = PyDict_GetItemString(dict, key);
-    if (val == NULL) {
-        return PyErr_Occurred() ? -1 : 0;
-    }
-    *out = Py_NewRef(val);
-    return 0;
-#endif
-}
-
-static int
 tl_py_dict_has_key_string(PyObject* dict, const char* key, int* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
+    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
         return -1;
     }
     *out = val != NULL;
@@ -808,7 +792,7 @@ static int
 dict_get_ssize(PyObject* dict, const char* key, Py_ssize_t* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
+    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
         return -1;
     }
     if (val == NULL) {
@@ -828,7 +812,7 @@ static int
 dict_get_llong(PyObject* dict, const char* key, long long* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
+    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
         return -1;
     }
     if (val == NULL) return 0;
@@ -846,7 +830,7 @@ static int
 dict_get_double(PyObject* dict, const char* key, double* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
+    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
         return -1;
     }
     if (val == NULL) return 0;

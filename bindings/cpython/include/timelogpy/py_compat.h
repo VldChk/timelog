@@ -4,31 +4,35 @@
 #include <Python.h>
 #include <pythread.h>
 
-/* Python 3.12 fallback for Py_IsFinalizing (3.13+ public API). */
+/* Runtime finalization: Py_IsFinalizing (3.13+) is 3.12's exported _Py_IsFinalizing. Neither calls Python, touches
+ * the error indicator or needs an attached thread state (F-162: 3.12 used to call sys.is_finalizing()). */
 #if PY_VERSION_HEX < 0x030D0000
-static inline int tl_py_is_finalizing_compat(void)
-{
-    PyObject* func = PySys_GetObject("is_finalizing"); /* borrowed */
-    if (func == NULL) {
-        return 1;
-    }
-    PyObject* res = PyObject_CallNoArgs(func);
-    if (res == NULL) {
-        PyErr_Clear();
-        return 1;
-    }
-    int is_final = PyObject_IsTrue(res);
-    Py_DECREF(res);
-    if (is_final < 0) {
-        PyErr_Clear();
-        return 1;
-    }
-    return is_final;
-}
-#define TL_PY_IS_FINALIZING() tl_py_is_finalizing_compat()
+#define TL_PY_IS_FINALIZING() _Py_IsFinalizing()
 #else
 #define TL_PY_IS_FINALIZING() Py_IsFinalizing()
 #endif
+
+/* PyDict_GetItemStringRef (3.13+) on every version: 1 and a new reference in *out when found, 0 when absent, -1 with
+ * an exception set on error. 3.12's PyDict_GetItemString swallows errors, so a MemoryError read as "absent" (F-162). */
+static inline int tl_py_dict_get_string_ref(PyObject* dict, const char* key, PyObject** out)
+{
+#if PY_VERSION_HEX >= 0x030D0000
+    return PyDict_GetItemStringRef(dict, key, out);
+#else
+    *out = NULL;
+    PyObject* k = PyUnicode_FromString(key);
+    if (k == NULL) {
+        return -1;
+    }
+    PyObject* v = PyDict_GetItemWithError(dict, k); /* borrowed; 3.12 has no free-threaded build */
+    Py_DECREF(k);
+    if (v == NULL) {
+        return PyErr_Occurred() ? -1 : 0;
+    }
+    *out = Py_NewRef(v);
+    return 1;
+#endif
+}
 
 #ifndef TL_PY_TSAN_ENABLED
 #  if defined(__has_feature)

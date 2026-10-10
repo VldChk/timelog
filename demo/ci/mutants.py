@@ -397,6 +397,15 @@ mut("F-042", "core", "killed",
     (TL, "            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&\n                   (st = tl__flush_one(tl)) == TL_OK) {", "            while ((st = tl__flush_one(tl)) == TL_OK) {   /* MUTANT */"),
     why="a stopping worker flushes every sealed memrun before it exits")
 
+# ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
+PYC = "bindings/cpython/include/timelogpy/py_compat.h"
+# F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the
+# 3.13+ branch that the py suite compiles.
+mut("F-162", "py", "killed", (PYC, "    return PyDict_GetItemStringRef(dict, key, out);",
+                              "    int r = PyDict_GetItemStringRef(dict, key, out);   /* MUTANT: 3.12's PyDict_GetItemString */\n"
+                              "    if (r < 0) { PyErr_Clear(); r = 0; }\n    return r;"),
+    why="a config-dict lookup that fails reads as 'key absent': the passed value is dropped under MemoryError")
+
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
     with open(log, "a") as f:

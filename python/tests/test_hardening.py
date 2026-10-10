@@ -18,6 +18,7 @@ Regression tests for review findings follow the same idea (``test_fNNN_*``).
 from __future__ import annotations
 
 import collections.abc
+import json
 import os
 import subprocess
 import sys
@@ -212,6 +213,61 @@ def test_f030_fork_child_close_does_not_hang():
     proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
                           text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
+
+
+def _child(script: str, *args: str) -> dict:
+    """Run script in a fresh interpreter; return the JSON of its last stdout line."""
+    proc = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+# One allocation failure at a time (n = 1..120) during the constructor. A child process: an allocation failure
+# can upset the interpreter itself, and the parent must survive to report it.
+_F162_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    import timelog._timelog as ext
+
+    def sweep(kw):  # a function: module-level names live in a dict, and storing one can allocate
+        seen = {}
+        for n in range(1, 121):
+            log = err = None
+            _testcapi.set_nomemory(n - 1, n)
+            try:
+                log = ext.Timelog(maintenance="disabled", **kw)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e  # its name is read once the hooks are gone: type.__name__ allocates
+            finally:
+                _testcapi.remove_mem_hooks()
+            res = "constructed" if err is None else type(err).__name__
+            seen[res] = seen.get(res, 0) + 1
+            if log is not None:
+                log.close()
+        return seen
+
+    print(json.dumps({
+        "delete_debt_threshold=nan": sweep({"delete_debt_threshold": float("nan")}),
+        "adaptive={'alpha': 'x'}": sweep({"adaptive": {"alpha": "x"}}),
+        "adaptive={'target_records': 'x'}": sweep({"adaptive": {"target_records": "x"}}),
+        "valid": sweep({}),
+    }))
+""")
+
+
+def test_f162_config_values_survive_one_allocation_failure():
+    # F-162: on CPython 3.12 the dict-lookup fallback read a MemoryError as "key absent", so a value the caller
+    # passed was silently replaced by its default (cp312 wheels), and the finalizing check turned a pending
+    # MemoryError into SystemError (debug builds). 3.13+ never had either, so this fails only on a 3.12 that
+    # ships _testcapi.
+    testcapi = pytest.importorskip("_testcapi", reason="needs _testcapi.set_nomemory to inject the failure")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("needs _testcapi.set_nomemory to inject the failure")
+    out = _child(_F162_SCRIPT)
+    assert all(seen.get("MemoryError") for seen in out.values()), f"trigger not reached: {out}"
+    for name, seen in out.items():
+        allowed = {"constructed", "MemoryError"} if name == "valid" else {"ValueError", "TypeError", "MemoryError"}
+        assert set(seen) <= allowed, f"{name}: {seen}"
 
 
 def test_f028_stats_count_maintenance_failures():

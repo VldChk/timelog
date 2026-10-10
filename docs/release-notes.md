@@ -51,6 +51,9 @@ Focus: correctness fixes from the October 2026 review.
   `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- CPython 3.12: when an allocation fails while `Timelog(...)` reads its
+  arguments, the constructor raises `MemoryError`; 1.4.0 could silently use
+  the default for a value you passed, and debug builds raised `SystemError`.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

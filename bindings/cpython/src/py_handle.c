@@ -125,18 +125,6 @@ static int tl_py_attached_to_interp(const tl_py_handle_ctx_t* ctx)
     return cur != NULL && cur == ctx->interp;
 }
 
-static int tl_py_runtime_finalizing_for_teardown(void)
-{
-#if PY_VERSION_HEX >= 0x030D0000
-    return Py_IsFinalizing();   /* safe without an attached tstate */
-#else
-    if (tl_py_current_interp_or_null() == NULL) {
-        return 1;
-    }
-    return TL_PY_IS_FINALIZING();
-#endif
-}
-
 static void tl_py_handle_ctx_warn_unsafe_destroy(const tl_py_handle_ctx_t* ctx,
                                                  const char* reason)
 {
@@ -156,7 +144,7 @@ static void tl_py_handle_ctx_warn_unsafe_destroy(const tl_py_handle_ctx_t* ctx,
      * close(), process exiting). There is no safe owning-interpreter drain at
      * that point, and the OS reclaims the process heap, so finalization stays
      * silent. Outside finalization, the same state is actionable and warns. */
-    if (tl_py_runtime_finalizing_for_teardown()) {
+    if (TL_PY_IS_FINALIZING()) {
         /* The process (or interpreter) is going away: the OS reclaims all
          * memory, so pending retired nodes / live handles are NOT leaks.
          * A populated retired queue here is the NORMAL outcome of the
@@ -467,7 +455,7 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
 
     /* Warn on leaked resources (cannot DECREF without owning thread state). */
 #ifndef NDEBUG
-    if (!tl_py_runtime_finalizing_for_teardown()) {
+    if (!TL_PY_IS_FINALIZING()) {
         tl_py_drop_node_t* remaining = atomic_load_explicit(
             &ctx->retired_head, memory_order_relaxed);
         if (remaining != NULL) {
@@ -557,7 +545,7 @@ void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx, tl_py_pin_t* pin)
 {
 #ifndef NDEBUG
     assert((tl_py_attached_to_interp(ctx) ||
-            tl_py_runtime_finalizing_for_teardown()) &&
+            TL_PY_IS_FINALIZING()) &&
            "tl_py_pins_exit_and_maybe_drain requires owning interpreter");
 #endif
 
