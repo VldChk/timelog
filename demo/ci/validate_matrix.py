@@ -127,6 +127,8 @@ def probe(log: Path, py: str, code: str, env: dict | None = None, cwd: Path | No
 
 
 MODULE_PROBE = "import timelog._timelog as m; print('PROBE', m.__file__)"
+# --capture=sys: what C code writes to fd 2 (an assert, a sanitizer report) reaches the log even when the process dies
+PYTEST = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--capture=sys"]
 
 
 def cmake(log: Path, src: Path, bd: Path, opts: list, targets: list, jobs: str, wrap=lambda c: c) -> bool:
@@ -249,7 +251,7 @@ class Leg:
     def pytest(self, py: str, pkg: Path, env: dict, args: list, cwd: Path | None = None) -> None:
         env = {**env, "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1"}
         self.check_module(py, pkg, env)
-        rc = self.sh([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=900", *args], env=env, cwd=cwd)
+        rc = self.sh([py, *PYTEST, "--timeout=900", *args], env=env, cwd=cwd)
         self.notes.append(self.tail(r"(passed|failed|error|no tests ran)"))
         if rc:
             raise Fail(f"pytest rc={rc}")
@@ -311,7 +313,11 @@ def leg_c_rel(L: Leg) -> None:
 
 def leg_py(L: Leg, key: str) -> None:
     py = interp(key)
-    pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
+    # The debug interpreters run a Debug engine without sanitizers (F-189): the lock-order tracker, the TL_ASSERTs and
+    # the binding's assert()s run where the threads are (py-dbgft is the free-threaded suite on 3.14t-debug).
+    debug = key in ("dbg", "dbgft")
+    pkg = L.stage(key, L.build(f"py-{key}", "Debug" if debug else "Release", py=py, san="none" if debug else
+                               "address-undefined"))
     env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
     if L.a.tier != "quick":  # the full and rigor tiers run the stress tests, the compat stress harness included
         env["TIMELOG_STRESS_TESTS"] = "1"
@@ -340,7 +346,7 @@ def leg_py_asan(L: Leg) -> None:
     env = {"PYTHONMALLOC": "malloc", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}
     L.check_module(py, pkg, env, wrap=lambda c: nopreload(inside(pre, c)))
-    rc = L.sh(nopreload(inside(pre, [py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800",
+    rc = L.sh(nopreload(inside(pre, [py, *PYTEST, "--timeout=1800",
                                      "python/tests", "-m", "not stress and not timing"])), env=env)
     L.notes.append(L.tail(r"(passed|failed|error)"))
     if rc:
@@ -364,7 +370,7 @@ def leg_ft_tsan(L: Leg) -> None:
                            f"log_path={rep}/report"}
     wrap = lambda c: nopreload(["setarch", "-R", *inside(pre, c)])  # noqa: E731
     L.check_module(py, pkg, env, wrap=wrap)
-    rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "-m", "not timing",
+    rc = L.sh(wrap([py, *PYTEST, "--timeout=1800", "-m", "not timing",
                     "python/tests/test_free_threading.py", "python/tests/test_freethreaded_stress.py"]), env=env)
     L.notes.append(L.tail(r"(passed|failed|error)"))
     n = tsan_count(L, rep, stock=True)
@@ -389,7 +395,7 @@ def leg_ft_tsan_full(L: Leg) -> None:
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
                            f"suppressions={supp}:log_path={rep}/report"}
     L.check_module(py, pkg, env, wrap=wrap)
-    rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "python/tests",
+    rc = L.sh(wrap([py, *PYTEST, "--timeout=1800", "python/tests",
                     "-m", "not stress and not timing"]), env=env, timeout=7200)
     L.notes.append(L.tail(r"(passed|failed|error)"))
     home = private_home(L.a.root / "labhome-tsanft", pkg, ["lab"])
@@ -575,7 +581,7 @@ def leg_pkg(L: Leg) -> None:
         mod = probe(L.log, vpy, MODULE_PROBE, env, cwd=tests)
         if not mod.startswith(f"{w / f'test-{key}'}/"):
             raise Fail(f"{key}: imported {mod or 'nothing'}, not the installed {art.name}")
-        rc = L.sh([vpy, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=900", "-m", "not stress",
+        rc = L.sh([vpy, *PYTEST, "--timeout=900", "-m", "not stress",
                    "python/tests"], env=env, cwd=tests)
         L.notes.append(f"{key} from {art.name}: {L.tail(r'(passed|failed|error)')}")
         if rc:
