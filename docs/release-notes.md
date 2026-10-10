@@ -146,6 +146,9 @@ Focus: correctness fixes from the October 2026 review.
 - C test suite: `ctest` on a Debug (ASan) tree applies the LeakSanitizer
   suppressions to the core tests itself; 1.4.0 failed `timelog_tests` and
   `core_group_snapshot_lifetime` unless `LSAN_OPTIONS` was set by hand.
+- Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
+  first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
+  printed the report and went on, so a local run could pass where CI failed.
 
 ## 1.4.0
 

@@ -112,7 +112,9 @@ else()
     # Debug flags
     set(CMAKE_C_FLAGS_DEBUG "-O0 -g3 -DTL_DEBUG=1")
     if(TIMELOG_SANITIZER STREQUAL "address-undefined")
-        set(_timelog_sanitizer_flags "-fsanitize=address,undefined")
+        # No recovery: a UBSan report ends the run whatever UBSAN_OPTIONS says,
+        # so a local run fails the way CI does (F-149).
+        set(_timelog_sanitizer_flags "-fsanitize=address,undefined -fno-sanitize-recover=undefined")
     elseif(TIMELOG_SANITIZER STREQUAL "thread")
         set(_timelog_sanitizer_flags "-fsanitize=thread")
     elseif(TIMELOG_SANITIZER STREQUAL "none")
@@ -334,6 +336,22 @@ if(TIMELOG_BUILD_CORE_TESTS)
         LABELS core_group
         TIMEOUT 60
     )
+
+    # Undefined behaviour ends a sanitizer Debug run whatever UBSAN_OPTIONS
+    # says (F-149): the canary overflows an int and returns 0 only if UBSan
+    # recovers. Built with test_timelog, so `ctest -L core_group` finds it.
+    if(NOT MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+       TIMELOG_SANITIZER STREQUAL "address-undefined")
+        add_executable(ub_canary core/tests/ub_canary.c)
+        add_dependencies(test_timelog ub_canary)
+        add_test(NAME core_f149_ub_canary COMMAND ub_canary)
+        set_tests_properties(core_f149_ub_canary PROPERTIES
+            WILL_FAIL TRUE
+            ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"
+            LABELS core_group
+            TIMEOUT 60
+        )
+    endif()
 
     add_executable(bench_search_lower_bound EXCLUDE_FROM_ALL
         core/tests/bench_search_lower_bound.c

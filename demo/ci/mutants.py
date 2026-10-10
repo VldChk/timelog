@@ -438,6 +438,11 @@ mut("F-178", "core", "killed",
      "    cfg.max_delta_segments = 2;"),
     why="cint_needed_at_threshold back on the default worker, which can compact before its check (flaky under load)")
 
+# ---- CP2b root build flags (F-149, F-085) --------------------------------------------------------------------------
+mut("F-149", "core-san", "killed", (CM, '"-fsanitize=address,undefined -fno-sanitize-recover=undefined"',
+                                    '"-fsanitize=address,undefined"'),
+    why="UBSan recovers: only UBSAN_OPTIONS makes a report fail (v1.4.0); killed by the core_f149_ub_canary entry")
+
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
 # F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the
