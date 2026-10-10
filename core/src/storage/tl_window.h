@@ -10,12 +10,17 @@
  * Computes window boundaries for L1 time partitioning.
  * All L1 segments align to window boundaries.
  *
- * Window ID formula (mathematical floor):
- *   window_id = floor((ts - window_origin) / window_size)
+ * Window ID formula (mathematical floor), with the origin reduced into
+ * [0, window_size) so that no step overflows:
+ *   r         = window_origin mod window_size
+ *   window_id = floor((ts - r) / window_size)
  *
- * Window bounds:
- *   window_start = window_origin + window_id * window_size
+ * Window bounds (clipped to the int64 range):
+ *   window_start = r + window_id * window_size
  *   window_end   = window_start + window_size  (may be unbounded)
+ *
+ * This is the grid of floor((ts - window_origin) / window_size), with every
+ * id shifted by the constant floor(window_origin / window_size).
  *
  * IMPORTANT: C integer division truncates toward zero, NOT floor.
  * For negative numerators, we must use floor division.
