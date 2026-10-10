@@ -473,6 +473,12 @@ for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle
                ("F-163-min", "    if (mr->min_ts != expected_min) {")]:
     mut(n, "core", "killed", (MR, old, old.replace("if (", "if (0 && (").replace(") {", ")) {   /* MUTANT */")),
         why="cp2a-c-5: tl_memrun_validate skips one check (f163_validate_detects_corrupt_sealed_ooo_runs)")
+for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n > 0) {"),
+               ("F-039-runs", "        if (tl_ooorun_len(run) > 0) {"),
+               ("F-039-sealed", "        if (tl__memrun_record_bounds(tl_memview_sealed_get(mv, i), &lo, &hi)) {"),
+               ("F-039-l1", "        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);\n        total_pages += seg->page_count;\n        if (tl_segment_has_records(seg)) {")]:
+    mut(n, "core", "killed", (TL, old, old.replace("if (", "if (0 && ") + "   /* MUTANT */"),
+        why="cp2a-c-4: stats bounds skip one record source (f039_stats_bounds_cover_every_source)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

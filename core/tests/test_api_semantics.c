@@ -1400,6 +1400,61 @@ TEST_DECLARE(f039_stats_bounds_are_record_bounds) {
     TEST_ASSERT_EQ(TL_TS_MIN, none.max_ts);
 }
 
+/* Stats of a manual log whose smallest record (ts 0) lives in one source only,
+ * above it the active run 100000..100009: 0 the OOO head, 1 an OOO run, 2 a
+ * sealed memrun, 3 an L1 segment. */
+static tl_stats_t f039_min_in(int source) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = (source == 2) ? 512 : 0;   /* 512: seals after ~21 records */
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return s;
+    }
+    if (source >= 2) {
+        for (tl_ts_t ts = 0; ts < 22; ts++) {
+            (void)tl_append(tl, ts, 1);
+        }
+    }
+    if (source == 3) {
+        (void)tl_flush(tl);
+        (void)tl_compact(tl);
+        while (tl_maint_step(tl) == TL_OK) {
+        }
+    }
+    for (tl_ts_t ts = 100000; ts < 100010; ts++) {
+        (void)tl_append(tl, ts, 1);
+    }
+    for (tl_ts_t ts = 0; ts < (source == 0 ? 1 : source == 1 ? 1024 : 0); ts++) {
+        (void)tl_append(tl, ts, 1);   /* below the run; 1,024 fill one chunk: a run */
+    }
+    s = api_stats(tl);
+    tl_close(tl);
+    return s;
+}
+
+/* F-039 (cp2a-c-4): every record source widens the bounds on its own: the OOO
+ * head, an OOO run, a sealed memrun and an L1 segment. */
+TEST_DECLARE(f039_stats_bounds_cover_every_source) {
+    tl_stats_t head = f039_min_in(0);
+    tl_stats_t run = f039_min_in(1);
+    tl_stats_t sealed = f039_min_in(2);
+    tl_stats_t l1 = f039_min_in(3);
+
+    TEST_ASSERT_MSG(head.memtable_ooo_records == 1 && run.memtable_ooo_records == 1024 &&
+                    sealed.memtable_sealed_runs == 1 && l1.segments_l1 >= 1 &&
+                    l1.segments_l0 == 0, "trigger not reached: the sources");
+    TEST_ASSERT_EQ(0, head.min_ts);
+    TEST_ASSERT_EQ(0, run.min_ts);
+    TEST_ASSERT_EQ(0, sealed.min_ts);
+    TEST_ASSERT_EQ(0, l1.min_ts);
+    TEST_ASSERT_EQ(100009, head.max_ts);
+    TEST_ASSERT_EQ(100009, l1.max_ts);
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1477,4 +1532,5 @@ void run_api_semantics_tests(void) {
 
     /* Statistics bounds */
     RUN_TEST(f039_stats_bounds_are_record_bounds);
+    RUN_TEST(f039_stats_bounds_cover_every_source);
 }
