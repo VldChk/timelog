@@ -360,10 +360,13 @@ TL_INLINE tl_memrun_t* tl_memtable_sealed_at(const tl_memtable_t* mt, size_t idx
  * @param mu         Memtable mutex (held by caller)
  * @param cond       Condvar to wait on
  * @param timeout_ms Maximum wait time in milliseconds
- * @return true if space available, false if timeout (queue still full)
+ * @param running    NULL, or a flag whose 0 ends the wait at once (the
+ *                   worker stopped: nothing will free a slot)
+ * @return true if space available, false if timeout or stop (queue still full)
  */
 bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
-                                 tl_cond_t* cond, uint32_t timeout_ms);
+                                 tl_cond_t* cond, uint32_t timeout_ms,
+                                 const tl_atomic_u32* running);
 
 /*===========================================================================
  * Epoch (for snapshot caching)
@@ -429,22 +432,5 @@ TL_INLINE size_t tl_memtable_ooo_total_len(const tl_memtable_t* mt) {
 TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
     return tl_intervals_as_imm(&mt->active_tombs);
 }
-
-/*===========================================================================
- * Validation
- *===========================================================================*/
-
-/**
- * Validate memtable invariants.
- * @return true if valid, false if invariants violated
- *
- * Checks:
- * - active_run is sorted (non-decreasing timestamps)
- * - ooo_head: NO sortedness check (sorted on flush/seal or at capture)
- * - active_tombs is valid (sorted, non-overlapping, coalesced)
- * - sealed[] entries are non-NULL
- * - sealed_len <= sealed_max_runs
- */
-bool tl_memtable_validate(const tl_memtable_t* mt);
 
 #endif /* TL_MEMTABLE_H */

@@ -30,10 +30,15 @@
   most about 10 attempts per second), logs one `TL_LOG_WARN` per failure streak
   on `log_fn` (C) and counts the failures in
   `stats()["operational"]["maintenance_failures"]`. Alert on that counter
-  growing; meanwhile the sealed queue fills and writes report busy.
+  growing. While a flush keeps failing the sealed queue fills and writes report
+  busy; a failing compaction does not hold flushes back. An explicit
+  `compact()` whose step fails with anything but busy or out-of-memory is
+  counted once and dropped.
 - `stop_maintenance()` and `close()` wait only for the maintenance step in
   flight. Sealed data the worker did not flush stays readable; `flush()` or the
-  next `start_maintenance()` flushes it.
+  next `start_maintenance()` flushes it, and a `compact()` the stop interrupted
+  runs after that start. A write waiting for backpressure relief when
+  `stop_maintenance()` is called reports busy at once (the write is stored).
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
@@ -93,8 +98,9 @@
   thread, and the inherited locks may be held by parent threads that do not exist
   in the child. In the child, only `close()` the inherited log or drop it. Close,
   the finalizer and interpreter exit then leave the engine's memory to the child's
-  exit instead of freeing it. `start_maintenance()` (and `with log:`) raises
-  `TimelogError` there. Open a new `Timelog` in the child.
+  exit instead of freeing it. `start_maintenance()` (and `with log:` on a
+  background log) raises `TimelogError` there. Open a new `Timelog` in the
+  child.
 - Forking while another thread is inside a call on the log is unsupported: that
   thread's locks stay held in the child (CPython already warns about `fork()` in a
   multi-threaded process). With `multiprocessing`, prefer the `spawn` or
@@ -103,8 +109,8 @@
 ## Known Limits
 
 - Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
-  selections. Only the order of records with equal timestamps (never
-  promised) and Debug-build validators can notice.
+  selections. The validators compare them modulo 2^32; only the order of
+  records with equal timestamps (never promised) can change at the wrap.
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.

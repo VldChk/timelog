@@ -3463,13 +3463,16 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
      "compact() -> None\n\n"
-     "Request compaction. In maintenance='disabled', call maint_step()\n"
-     "to perform the work explicitly."},
+     "Request compaction of all L0 work. In maintenance='disabled', call\n"
+     "maint_step() until it returns False to perform it (with compaction\n"
+     "caps it takes several steps)."},
 
     {"maint_step", (PyCFunction)PyTimelog_maint_step, METH_NOARGS,
      "maint_step() -> bool\n\n"
      "Perform one unit of maintenance work in manual mode.\n"
-     "Returns True if work was done, False if no work was needed."},
+     "Returns True if work was done, False if no work was due. Raises when\n"
+     "the step fails (its data stays in place); TimelogBusyError and\n"
+     "MemoryError are transient: call it again."},
 
     {"stats", (PyCFunction)PyTimelog_stats, METH_NOARGS,
      "stats() -> dict\n\n"

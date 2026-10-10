@@ -128,7 +128,8 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx) {
 
 #ifndef NDEBUG
 /**
- * Assert that L0 segments are ordered by ascending generation.
+ * Assert that L0 segments are ordered by ascending generation, modulo 2^32
+ * (the counter wraps; see tl_manifest_validate, F-197).
  *
  * L0 segments are appended in flush order, and merge tie-breaking relies
  * on this ordering to choose the newer record on timestamp ties.
@@ -142,7 +143,9 @@ static void tl__validate_l0_generation_order(const tl_manifest_t* m) {
     uint32_t prev_gen = tl_manifest_l0_get(m, 0)->generation;
     for (uint32_t i = 1; i < n; i++) {
         uint32_t gen = tl_manifest_l0_get(m, i)->generation;
-        TL_ASSERT(gen > prev_gen && "L0 must be ordered by generation");
+        uint32_t step = gen - prev_gen;
+        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&
+                  "L0 must be ordered by generation");
         prev_gen = gen;
     }
 }

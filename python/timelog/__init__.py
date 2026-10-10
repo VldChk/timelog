@@ -144,12 +144,16 @@ class Timelog(_CTimelog):
             Note: TL_EBUSY can also occur for flush/maintenance publish
             retries; those are safe to retry and are not controlled by
             busy_policy.
-        memtable_max_bytes: Maximum bytes before memtable seals (0 = engine default).
+        memtable_max_bytes: Maximum bytes before memtable seals (0 = engine
+            default; else at least 256).
         target_page_bytes: Target size for storage pages (0 = engine default).
-        sealed_max_runs: Max sealed memruns before backpressure (0 = engine default).
-        ooo_budget_bytes: OOO budget before early seal (0 = engine default).
-        sealed_wait_ms: Backpressure wait timeout in background mode
-            (0 = immediate TL_EBUSY).
+        sealed_max_runs: Max sealed memruns before backpressure (0 = engine
+            default; at most 65,536).
+        ooo_budget_bytes: OOO budget before early seal (0 = engine default;
+            else at least 256).
+        sealed_wait_ms: Backpressure wait timeout while the background
+            worker runs (0 = immediate TL_EBUSY; manual mode or after
+            stop_maintenance(): always immediate).
         drain_batch_limit: Objects to drain per operation (0 = unlimited).
 
     Args (Advanced):
@@ -539,15 +543,16 @@ class Timelog(_CTimelog):
     def stats(self):
         """Return engine statistics with facade enrichments.
 
-        On top of the C engine's counters: empty-log sentinel bounds are
-        mapped to None, ``operational.busy_events`` counts write-path
+        On top of the C engine's counters: ``storage.min_ts``/``max_ts``
+        read None when no record is stored (an empty log, or one that holds
+        only deletes), ``operational.busy_events`` counts write-path
         backpressure under every busy_policy, and ``config`` echoes the
         effective instance configuration for dashboards/alerting.
         """
         s = super().stats()
         storage = s["storage"]
         if storage["min_ts"] == TL_TS_MAX and storage["max_ts"] == TL_TS_MIN:
-            storage["min_ts"] = None    # empty-log sentinels
+            storage["min_ts"] = None    # no record stored
             storage["max_ts"] = None
         s["operational"]["busy_events"] = self.busy_events
         s["operational"]["extend_skipped"] = self._extend_skipped

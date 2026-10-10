@@ -26,10 +26,13 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 - `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
   step's inputs stay in place. `TL_EBUSY` and `TL_ENOMEM` (`TimelogBusyError`, `MemoryError`) are transient:
   call it again. `TL_EOF` (`False`) means no work is due; it is never returned while a flush fails.
-- The background worker retries every failed step with backoff (10 ms doubling to 100 ms, so at most about 10
+- The background worker retries a failed step with backoff (10 ms doubling to 100 ms, so at most about 10
   attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
   and compaction), and counts each failure in `tl_stats_t.maint_failures` /
-  `stats()["operational"]["maintenance_failures"]`. While it keeps failing, writers see backpressure.
+  `stats()["operational"]["maintenance_failures"]`. A failed flush sleeps the worker, so while a flush keeps
+  failing, writers see backpressure; a failed compaction waits out its backoff while the worker keeps flushing.
+  An explicit `tl_compact()` / `compact()` whose step fails with anything but `TL_EBUSY` or `TL_ENOMEM` is logged
+  and counted once, and the request is dropped.
 
 ## Python Exception Mapping
 

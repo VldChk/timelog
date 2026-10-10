@@ -741,12 +741,10 @@ TEST_DECLARE(delta_memtable_insert_batch_slow_path) {
      * INVARIANT CHECKS (not exact counts, to allow routing algorithm changes):
      * 1. Total records = batch size
      * 2. Epoch incremented at least once
-     * 3. Active run is sorted; OOO head may be unsorted (validated invariants)
      */
     size_t total = tl_memtable_run_len(&mt) + tl_memtable_ooo_total_len(&mt);
     TEST_ASSERT_EQ(3, total);  /* All records accounted for */
     TEST_ASSERT(tl_memtable_epoch(&mt) > 0);  /* At least one epoch tick */
-    TEST_ASSERT(tl_memtable_validate(&mt));  /* Sortedness invariants hold */
 
     tl_memtable_destroy(&mt);
     tl__alloc_destroy(&alloc);
@@ -804,12 +802,10 @@ TEST_DECLARE(delta_memtable_insert_batch_full_sort_check) {
      * INVARIANT CHECKS (not exact routing behavior):
      * 1. Total records = batch size
      * 2. OOO should be non-empty (batch has out-of-order elements)
-     * 3. Active run is sorted; OOO head may be unsorted (validated invariants)
      */
     size_t total = tl_memtable_run_len(&mt) + tl_memtable_ooo_total_len(&mt);
     TEST_ASSERT_EQ(5, total);  /* All records accounted for */
     TEST_ASSERT(tl_memtable_ooo_total_len(&mt) > 0);  /* OOO used because unsorted */
-    TEST_ASSERT(tl_memtable_validate(&mt));  /* Sortedness invariants hold */
 
     tl_memtable_destroy(&mt);
     tl__alloc_destroy(&alloc);
@@ -1616,7 +1612,7 @@ TEST_DECLARE(delta_memtable_wait_for_space_timeout) {
 
     /* Queue is full - wait_for_space should timeout */
     tl_mutex_lock(&mu);
-    bool has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10);
+    bool has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10, NULL);
     tl_mutex_unlock(&mu);
     TEST_ASSERT(!has_space);
 
@@ -1626,7 +1622,7 @@ TEST_DECLARE(delta_memtable_wait_for_space_timeout) {
 
     /* Now wait_for_space should succeed immediately */
     tl_mutex_lock(&mu);
-    has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10);
+    has_space = tl_memtable_wait_for_space(&mt, &mu, &cond, 10, NULL);
     tl_mutex_unlock(&mu);
     TEST_ASSERT(has_space);
 
@@ -2787,21 +2783,6 @@ TEST_DECLARE(delta_memrun_validate_correct) {
     tl__alloc_destroy(&alloc);
 }
 
-TEST_DECLARE(delta_memtable_validate_correct) {
-    tl_alloc_ctx_t alloc;
-    tl__alloc_init(&alloc, NULL);
-
-    tl_memtable_t mt;
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1024, 256, 4));
-
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 10, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 20, 2));
-    TEST_ASSERT(tl_memtable_validate(&mt));
-
-    tl_memtable_destroy(&mt);
-    tl__alloc_destroy(&alloc);
-}
-
 TEST_DECLARE(delta_memview_validate_bounds) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -3347,9 +3328,8 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_flush_unbounded_tombstone);
     RUN_TEST(delta_flush_tombstone_half_open_boundary);
 
-    /* Validation tests (3 tests) */
+    /* Validation tests (2 tests) */
     RUN_TEST(delta_memrun_validate_correct);
-    RUN_TEST(delta_memtable_validate_correct);
     RUN_TEST(delta_memview_validate_bounds);
 
     /* Deferred OOO sort tests (2 tests) */

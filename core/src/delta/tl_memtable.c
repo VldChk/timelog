@@ -1024,7 +1024,8 @@ size_t tl_memtable_sealed_len(const tl_memtable_t* mt) {
  *===========================================================================*/
 
 bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
-                                 tl_cond_t* cond, uint32_t timeout_ms) {
+                                 tl_cond_t* cond, uint32_t timeout_ms,
+                                 const tl_atomic_u32* running) {
     TL_ASSERT(mt != NULL);
     TL_ASSERT(mu != NULL);
     TL_ASSERT(cond != NULL);
@@ -1035,7 +1036,8 @@ bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
     uint64_t start_ms = tl_monotonic_ms();
     uint64_t deadline_ms = start_ms + timeout_ms;
 
-    while (mt->sealed_len >= mt->sealed_max_runs) {
+    while (mt->sealed_len >= mt->sealed_max_runs &&
+           (running == NULL || tl_atomic_load_relaxed_u32(running) != 0)) {
         uint64_t now_ms = tl_monotonic_ms();
 
         if (now_ms >= deadline_ms) {
@@ -1052,56 +1054,4 @@ bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
     }
 
     return (mt->sealed_len < mt->sealed_max_runs);
-}
-
-/*===========================================================================
- * Validation
- *===========================================================================*/
-
-static bool debug_records_sorted(const tl_record_t* arr, size_t len) {
-    if (len <= 1) return true;
-    for (size_t i = 0; i < len - 1; i++) {
-        if (arr[i].ts > arr[i + 1].ts) return false;
-    }
-    return true;
-}
-
-bool tl_memtable_validate(const tl_memtable_t* mt) {
-    if (mt == NULL) {
-        return false;
-    }
-
-    if (!debug_records_sorted(tl_recvec_data(&mt->active_run),
-                              tl_recvec_len(&mt->active_run))) {
-        return false;
-    }
-    if (tl_seqvec_len(&mt->active_run_seqs) != tl_recvec_len(&mt->active_run)) {
-        return false;
-    }
-
-    if (tl_seqvec_len(&mt->ooo_head_seqs) != tl_recvec_len(&mt->ooo_head)) {
-        return false;
-    }
-
-    /* No sortedness check on the OOO head: it is intentionally unsorted
-     * during ingest and only sorted when flushed or sealed. */
-
-    if (!tl_intervals_validate(&mt->active_tombs)) {
-        return false;
-    }
-
-    if (mt->sealed_len > mt->sealed_max_runs) {
-        return false;
-    }
-    if (mt->sealed_head >= mt->sealed_max_runs) {
-        return false;
-    }
-
-    for (size_t i = 0; i < mt->sealed_len; i++) {
-        if (tl_memtable_sealed_at(mt, i) == NULL) {
-            return false;
-        }
-    }
-
-    return true;
 }

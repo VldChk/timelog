@@ -137,9 +137,11 @@ struct tl_timelog {
     bool              compact_pending;  /* Explicit compaction was requested. */
     tl_thread_t       maint_thread;     /* Valid while maint_state == RUNNING. */
 
-    /* Lock-free mirror of maint_state == RUNNING. The backpressure path
-     * holds writer_mu and so cannot take maint_mu; it reads this to skip
-     * waiting for a worker that cannot free a slot (F-031). Stored under
+    /* Lock-free mirror of maint_state == RUNNING, for readers that cannot
+     * take maint_mu: the write path's backpressure wait (it holds writer_mu)
+     * and tl_wait_backpressure skip or end a wait for a worker that cannot
+     * free a slot (F-031); the worker's drain loop and compaction step check
+     * it so a stop waits only for the step in flight (F-042). Stored under
      * maint_mu: 1 once the thread exists, 0 on entering STOPPING. */
     tl_atomic_u32     maint_running;
 

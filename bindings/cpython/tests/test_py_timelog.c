@@ -1207,6 +1207,74 @@ TEST(maint_step_disabled_empty)
     close_and_dealloc(tl);
 }
 
+extern tl_atomic_u32 tl_test_flush_fail_status;   /* the core's failpoint (TL_TEST_HOOKS) */
+
+/* stats()[group][key], or -1 (exception cleared). */
+static long long f028_stat(PyTimelog* tl, const char* group, const char* key)
+{
+    PyObject* stats = PyObject_CallMethod((PyObject*)tl, "stats", NULL);
+    PyObject* g = stats ? PyDict_GetItemString(stats, group) : NULL;
+    PyObject* v = g ? PyDict_GetItemString(g, key) : NULL;
+    long long n = v ? PyLong_AsLongLong(v) : -1;
+    Py_XDECREF(stats);
+    PyErr_Clear();
+    return n;
+}
+
+/* Appends ascending records until a run waits in the sealed queue: 0, or -1. */
+static int f028_seal_one(PyTimelog* tl)
+{
+    for (long long ts = 0; ts < 100000; ts++) {
+        PyObject* r = PyObject_CallMethod((PyObject*)tl, "append", "LO", ts, Py_None);
+        if (r == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
+        Py_DECREF(r);
+        if (f028_stat(tl, "memtable", "sealed_runs") >= 1) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* F-028 (cp2a-c-6): a failing flush reaches Python. maint_step() raises the
+ * step's error (TimelogBusyError for TL_EBUSY) and the run stays queued; the
+ * background worker counts its failures in
+ * stats()['operational']['maintenance_failures']. */
+TEST(f028_failing_flush_reaches_python)
+{
+    PyTimelog* manual = f137_open("{'maintenance': 'disabled', 'memtable_max_bytes': 512}");
+    ASSERT_NOT_NULL(manual);
+    int manual_sealed = f028_seal_one(manual);
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_EBUSY);
+    PyObject* failed = PyObject_CallMethod((PyObject*)manual, "maint_step", NULL);
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_OK);
+    ASSERT_NULL(failed);
+    ASSERT_EXCEPTION(test_timelog_busy_error);
+    long long queued = f028_stat(manual, "memtable", "sealed_runs");
+    PyObject* ok = PyObject_CallMethod((PyObject*)manual, "maint_step", NULL);
+    close_and_dealloc(manual);
+    ASSERT_EQ(0, manual_sealed);
+    ASSERT(queued == 1);
+    ASSERT(ok == Py_True);
+    Py_DECREF(ok);
+
+    PyTimelog* bg = f137_open("{'busy_policy': 'silent', 'memtable_max_bytes': 512}");
+    ASSERT_NOT_NULL(bg);
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_EINVAL);
+    int bg_sealed = f028_seal_one(bg);
+    long long failures = 0;
+    for (int i = 0; i < 500 && failures < 1; i++) {
+        tl_sleep_ms(10);   /* until the worker counts a failure (5 s) */
+        failures = f028_stat(bg, "operational", "maintenance_failures");
+    }
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_OK);
+    close_and_dealloc(bg);
+    ASSERT_EQ(0, bg_sealed);
+    ASSERT(failures >= 1);
+}
+
 TEST(min_max_ts_empty)
 {
     PyTimelog* tl = create_timelog_default();
@@ -1691,6 +1759,7 @@ int main(int argc, char* argv[])
     run_start_maintenance_disabled_fails();
     run_stop_maintenance_idempotent();
     run_maint_step_disabled_empty();
+    run_f028_failing_flush_reaches_python();
 
     /* Backpressure tests */
     printf("\n[Backpressure]\n");

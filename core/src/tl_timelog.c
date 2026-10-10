@@ -576,7 +576,7 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
 
     /* No worker runs (manual mode, or stopped): nothing can free a slot, so
      * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
-     * that lands during a wait is still waited out, bounded by the timeout.
+     * that lands during a wait ends it.
      * sealed_wait_ms == 0: no wait and no count; a caller that waits does so
      * in tl_wait_backpressure, which counts the event once (F-003). */
     if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
@@ -595,7 +595,8 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,
-                                                   tl->config.sealed_wait_ms);
+                                                   tl->config.sealed_wait_ms,
+                                                   &tl->maint_running);
     TL_UNLOCK_MEMTABLE(tl);
 
     TL_LOCK_WRITER(tl);
@@ -771,7 +772,8 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,
-                                                   timeout_ms);
+                                                   timeout_ms,
+                                                   &tl->maint_running);
     TL_UNLOCK_MEMTABLE(tl);
     if (!have_space) {
         return TL_EBUSY;
@@ -1677,17 +1679,19 @@ typedef enum tl_work_t {
 } tl_work_t;
 
 /* The one error arm of the worker, for any failure of a flush or compaction
- * step: count it, log the first failure of a streak, then sleep and double
- * the backoff (capped). The caller resets *backoff_ms when a step succeeds. */
-static void tl__maint_backoff(tl_timelog_t* tl, const char* what,
-                              tl_status_t st, uint32_t* backoff_ms) {
+ * step: count it, log the first failure of a streak, double the backoff
+ * (capped) and return the delay to back off for. The caller resets
+ * *backoff_ms when a step succeeds. */
+static uint32_t tl__maint_backoff(tl_timelog_t* tl, const char* what,
+                                  tl_status_t st, uint32_t* backoff_ms) {
     tl_atomic_inc_u64(&tl->maint_failures);
     if (*backoff_ms == TL_MAINT_BACKOFF_INIT_MS) {
         tl_log_ctx_t* log = &tl->log;
         TL_LOG_WARN("%s failed (%s); retrying with backoff", what, tl_strerror(st));
     }
-    tl_sleep_ms(*backoff_ms);
+    uint32_t delay_ms = *backoff_ms;
     *backoff_ms = TL_MIN(*backoff_ms * 2, TL_MAINT_BACKOFF_MAX_MS);
+    return delay_ms;
 }
 
 static void* tl__maint_worker_entry(void* arg) {
@@ -1696,19 +1700,28 @@ static void* tl__maint_worker_entry(void* arg) {
      * streak of a compaction that keeps failing (one WARN per streak). */
     uint32_t flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
     uint32_t compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
+    /* A failed compaction backs off until this monotonic time while the
+     * worker keeps flushing; a failed flush sleeps the worker (F-198). */
+    uint64_t compact_at = 0;
 
     for (;;) {
         tl_work_t work = TL_WORK_NONE;
 
         /* Predicate-guarded wait. The timed wait is defensive — under
          * correct signalling we'd be woken explicitly, but timing out
-         * lets the worker recover from any missed wake-up. */
+         * lets the worker recover from any missed wake-up. An explicit
+         * request counts once a failed compaction's backoff has passed.
+         * ponytail: the wait is not cut to that deadline, so a retry waits
+         * for the next wake-up (maintenance_wakeup_ms at most); shorten the
+         * timeout if long wake-up intervals ever need prompt retries. */
         TL_LOCK_MAINT(tl);
+        bool compact_due = tl->compact_pending && tl_monotonic_ms() >= compact_at;
         while (!tl->maint_shutdown &&
                !tl->flush_pending &&
-               !tl->compact_pending) {
+               !compact_due) {
             bool signalled = tl_cond_timedwait(&tl->maint_cond, &tl->maint_mu,
                                                tl->config.maintenance_wakeup_ms);
+            compact_due = tl->compact_pending && tl_monotonic_ms() >= compact_at;
             if (!signalled) {
                 break;
             }
@@ -1720,16 +1733,17 @@ static void* tl__maint_worker_entry(void* arg) {
         }
 
         /* Sample then clear under maint_mu so any new request set after we
-         * release the lock will arm the flag again and trigger another loop. */
+         * release the lock will arm the flag again and trigger another loop.
+         * An explicit request that is not due yet stays armed. */
         if (tl->flush_pending) {
             work |= TL_WORK_FLUSH;
         }
-        if (tl->compact_pending) {
+        if (compact_due) {
             work |= TL_WORK_COMPACT_EXPLICIT;
+            tl->compact_pending = false;
         }
 
         tl->flush_pending = false;
-        tl->compact_pending = false;
 
         TL_UNLOCK_MAINT(tl);
 
@@ -1754,22 +1768,23 @@ static void* tl__maint_worker_entry(void* arg) {
          * per maintenance_wakeup_ms when idle. Previously this was gated on
          * pending flush work, which let user-flushed L0 grow unboundedly and
          * left delete_debt_threshold inert on idle instances (v1.3 usability
-         * lab findings). */
+         * lab findings). A compaction backing off is not due (F-198). */
         if (!(work & TL_WORK_COMPACT_EXPLICIT)) {
-            if (tl_compact_needed(tl)) {
+            if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {
                 work |= TL_WORK_COMPACT_HEURISTIC;
             }
         }
 
         /* Drain flushes, but stop as soon as compaction becomes due (so L0
-         * cannot grow unbounded under heavy ingest) or a stop is requested
-         * (so tl_maint_stop waits for one step at most; the sealed runs left
+         * cannot grow unbounded under heavy ingest; not while a failed
+         * compaction backs off, F-198) or a stop is requested (so
+         * tl_maint_stop waits for one step at most; the sealed runs left
          * stay readable, F-042). */
         if (work & TL_WORK_FLUSH) {
             tl_status_t st = TL_EOF;
             while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&
                    (st = tl__flush_one(tl)) == TL_OK) {
-                if (tl_compact_needed(tl)) {
+                if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {
                     work |= TL_WORK_COMPACT_HEURISTIC;
                     break;
                 }
@@ -1778,7 +1793,7 @@ static void* tl__maint_worker_entry(void* arg) {
             if (st == TL_OK || st == TL_EOF) {
                 flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
             } else {
-                tl__maint_backoff(tl, "Flush", st, &flush_backoff);
+                tl_sleep_ms(tl__maint_backoff(tl, "Flush", st, &flush_backoff));
             }
 
             /* Anything other than TL_EOF means we stopped early (compaction
@@ -1804,7 +1819,8 @@ static void* tl__maint_worker_entry(void* arg) {
             if (st == TL_OK || st == TL_EOF) {
                 compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
             } else {
-                tl__maint_backoff(tl, "Compaction", st, &compact_backoff);
+                compact_at = tl_monotonic_ms() +
+                             tl__maint_backoff(tl, "Compaction", st, &compact_backoff);
             }
 
             /* Retry transient failures; keep an explicit request armed while
@@ -1815,6 +1831,12 @@ static void* tl__maint_worker_entry(void* arg) {
                 tl->compact_pending = true;
                 TL_UNLOCK_MAINT(tl);
             }
+        } else if (work & TL_WORK_COMPACT_EXPLICIT) {
+            /* A stop skipped the step: the request waits for a restarted
+             * worker (F-196). */
+            TL_LOCK_MAINT(tl);
+            tl->compact_pending = true;
+            TL_UNLOCK_MAINT(tl);
         }
     }
 
@@ -1865,6 +1887,14 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
     tl->maint_state = TL_WORKER_RUNNING;
     tl_atomic_store_relaxed_u32(&tl->maint_running, 1);
 
+    /* Sealed runs a stop left behind are flush work for the new worker, which
+     * sees only the flags (F-196). */
+    TL_LOCK_MEMTABLE(tl);
+    if (tl_memtable_has_sealed(&tl->memtable)) {
+        tl->flush_pending = true;
+    }
+    TL_UNLOCK_MEMTABLE(tl);
+
     /* If any writer queued work before the worker was started, deliver the
      * wake-up now so we don't sleep on a non-empty work set. */
     if (tl->flush_pending || tl->compact_pending) {
@@ -1913,6 +1943,14 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     tl->maint_shutdown = true;
     tl_cond_signal(&tl->maint_cond);
     TL_UNLOCK_MAINT(tl);
+
+    /* End a backpressure wait now: no worker will free a slot. The waiter
+     * re-checks maint_running under memtable_mu, so the wake-up is not lost.
+     * ponytail: a signal, not a broadcast: the single-writer rule allows one
+     * waiter on memtable_cond. */
+    TL_LOCK_MEMTABLE(tl);
+    tl_cond_signal(&tl->memtable_cond);
+    TL_UNLOCK_MEMTABLE(tl);
 
     /* Join the worker thread itself — must reference the struct member, not
      * a copy, since pthread_join consumes the handle in place. */

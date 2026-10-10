@@ -109,9 +109,14 @@ Focus: correctness fixes from the October 2026 review.
   keeps failing now retries with backoff, at most about 10 attempts per second,
   instead of spinning a core; it logs one `TL_LOG_WARN` per failure streak
   (1.4.0: nothing, or a line per attempt) and counts the failures in
-  `stats()["operational"]["maintenance_failures"]`.
+  `stats()["operational"]["maintenance_failures"]`. A failing compaction does
+  not slow flushing: the worker keeps flushing while it waits out the backoff.
+  An explicit `compact()` that fails with anything but busy or out-of-memory
+  is counted once and dropped.
 - C API: `tl_stats_t` gains `maint_failures` at the end. C code that uses
-  `tl_stats_t` must be rebuilt against the new header; wheels are unaffected.
+  `tl_stats_t` must be rebuilt against the new header: an old binary run
+  against the new shared library gets 8 bytes written past its `tl_stats_t`
+  (memory corruption). Wheels are unaffected.
 - With compaction caps (`compaction={...}`), one `compact()` now compacts all
   L0 work over several steps: `maint_step()` keeps returning `True` until it is
   done, and the background worker keeps going. 1.4.0 did one capped step and
@@ -119,14 +124,28 @@ Focus: correctness fixes from the October 2026 review.
 - `close()` and `stop_maintenance()` return after the maintenance step in
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
   Runs left behind stay readable, and `flush()` or the next
-  `start_maintenance()` flushes them.
+  `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
+  after that start. A write that waits for backpressure relief when
+  `stop_maintenance()` is called reports busy at once (the write is stored)
+  instead of waiting out `sealed_wait_ms`.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
   Debug builds raised `SystemError`. C API: `tl_validate()` runs the same
-  full check in Release builds instead of returning `TL_OK`.
+  full check in Release builds instead of returning `TL_OK`. Both accept the
+  wrap of the 32-bit segment generation counter (after 2^32 flushes and
+  compaction steps), which 1.4.0's Debug-build check reported as corruption.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
   for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
+- C API, maintenance: `tl_maint_step()` returns the status of a failed flush
+  instead of `TL_EOF`, so call it while it returns `TL_OK` (a loop that waits
+  for `TL_EOF` spins on a persistent failure); a failed step consumes an
+  explicit `tl_compact()` request unless it failed with `TL_ENOMEM` or
+  `TL_EBUSY`, in both modes (1.4.0's `tl_maint_step()` kept it);
+  `tl_maint_stop()` and `tl_close()` no longer drain the sealed queue; in a
+  fork child `tl_close()` frees nothing and `tl_maint_start()` returns
+  `TL_ESTATE`; a manual-mode compaction overflow is returned instead of logged
+  at `TL_LOG_ERROR`.
 - `stats()["storage"]["min_ts"]` / `["max_ts"]` and the span in `repr()` now
   bound the stored records; deletes no longer widen them. 1.4.0 included the
   deleted ranges: `cutoff(1000)` on an empty log reported

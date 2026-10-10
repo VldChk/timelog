@@ -430,7 +430,7 @@ mut("F-003-stopped-worker", "core", "killed", (TL, "    if (tl_atomic_load_relax
     why="tl_wait_backpressure waits for a stopped worker")
 mut("F-003-wait-uncounted", "core", "killed", (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_LOCK_MEMTABLE(tl);", "    TL_LOCK_MEMTABLE(tl);   /* MUTANT */"),
     why="tl_wait_backpressure counts no wait")
-mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms);", "                                                   0);   /* MUTANT */"),
+mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
@@ -459,7 +459,7 @@ mut("F-028-step", "core", "killed",
     (TL, "        if (st != TL_EOF) {\n            return st;  /* TL_OK, or the failure", "        if (st == TL_OK || st == TL_ENOMEM) {   /* MUTANT */\n            return st;  /* TL_OK, or the failure"),
     why="tl_maint_step reports a failed flush as TL_EOF (no work) while the memrun stays queued")
 mut("F-028-spin", "core", "killed",
-    (TL, "                tl__maint_backoff(tl, \"Flush\", st, &flush_backoff);", "                (void)flush_backoff;   /* MUTANT: no backoff, no count, no log */"),
+    (TL, "                tl_sleep_ms(tl__maint_backoff(tl, \"Flush\", st, &flush_backoff));", "                (void)flush_backoff;   /* MUTANT: no backoff, no count, no log */"),
     why="the worker retries a failing flush at once, forever, without a log line")
 mut("F-028-streak", "core", "killed",
     (TL, "                flush_backoff = TL_MAINT_BACKOFF_INIT_MS;\n", "                flush_backoff = compact_backoff = TL_MAINT_BACKOFF_INIT_MS;   /* MUTANT */\n"),
@@ -487,13 +487,91 @@ _ITER = ("    st = tl_kmerge_iter_init(&it->kmerge, &it->plan, alloc);\n    if (
          "        tl_plan_destroy(&it->plan);\n        tl__free(alloc, it);\n        return ")
 mut("iter-enomem-ok", "oracle", "killed", (TL, _ITER + "st;", _ITER + "TL_OK;   /* MUTANT */"),
     why="a range iterator whose k-way merge cannot allocate returns TL_OK and no iterator (CP0-B-4)")
-mut("bp-wait-never-times-out", "oracle", "killed", (TL, "timeout_ms);", "UINT32_MAX);   /* MUTANT */"),
+mut("bp-wait-never-times-out", "oracle", "killed",
+    (TL, "timeout_ms,\n                                                   &tl->maint_running);",
+     "UINT32_MAX,   /* MUTANT */\n                                                   &tl->maint_running);"),  # re-anchored after cp2a-a-4
     why="tl_wait_backpressure ignores its timeout and waits until the worker makes room (CP0-B-3)")
 mut("no-grid-freeze-oracle", "oracle", "killed", *CODEX["no-grid-freeze"],
     why="the window grid never freezes: the adaptive window moves after the first L1 segment, compaction fails")
 _SNAP = ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;")
 mut("snap-no-floor", "oracle", "killed", (*_SNAP, "    return (tl_ts_t)snapped;   /* MUTANT */"),
     why="the quantum snap returns 0 for a candidate below half a quantum: every compaction then fails (EINVAL)")
+
+# ---- cp2a-fix (CP2a fix-up): F-196 to F-198, cp2a-a-4, and lens c's test gaps (cp2a-c-1 to cp2a-c-7) --------------
+mut("F-042-compact", "core", "killed",
+    (TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {",
+     "        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {   /* MUTANT */"),
+    why="cp2a-c-1: a stopping worker still runs a due compaction (f042_stop_skips_due_compaction)")
+_COMPACT_FAILED = "                compact_at = tl_monotonic_ms() +\n                             tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff);"
+mut("F-198", "core", "killed",
+    (TL, _COMPACT_FAILED, "                tl_sleep_ms(tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff));   /* MUTANT */"),
+    why="a failed compaction sleeps the worker again (4a0be50): one flush per failure (f198)")
+mut("F-198-drain", "core", "killed",
+    (TL, "                if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {", "                if (tl_compact_needed(tl)) {   /* MUTANT */"),
+    why="the drain loop stops for a compaction that backs off (f198)")
+mut("F-198-wake", "core", "killed",
+    (TL, "        if (!(work & TL_WORK_COMPACT_EXPLICIT)) {\n            if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {",
+     "        if (!(work & TL_WORK_COMPACT_EXPLICIT)) {\n            if (tl_compact_needed(tl)) {   /* MUTANT */"),
+    why="every wake-up retries a compaction that backs off (f198)")
+mut("F-198-wait", "core", "killed",
+    (TL, "               !compact_due) {", "               !tl->compact_pending) {   /* MUTANT */"),
+    why="an explicit request that backs off counts as work: the worker spins (f028_failing_compaction_backs_off, CPU)")
+mut("F-028-compact", "core", "killed",
+    (TL, _COMPACT_FAILED, "                (void)tl__maint_backoff(tl, \"Compaction\", st, &compact_backoff);   /* MUTANT */"),
+    why="cp2a-c-2: a failed compaction does not back off (f028_failing_compaction_backs_off, f198)")
+mut("F-196-compact", "core", "killed",
+    (TL, "        } else if (work & TL_WORK_COMPACT_EXPLICIT) {\n            /* A stop skipped the step: the request waits for a restarted\n             * worker (F-196). */\n            TL_LOCK_MAINT(tl);\n            tl->compact_pending = true;\n            TL_UNLOCK_MAINT(tl);\n        }",
+     "        }   /* MUTANT */"),
+    why="a stop drops an explicit compact() the worker already sampled (f196_stop_keeps_sampled_compaction)")
+mut("F-196-flush", "core", "killed",
+    (TL, "    TL_LOCK_MEMTABLE(tl);\n    if (tl_memtable_has_sealed(&tl->memtable)) {\n        tl->flush_pending = true;\n    }\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
+    why="a restarted worker leaves the runs a stop left to its timed wake-up (f196_restart_flushes_runs_left)")
+mut("F-003-stop-wakes", "core", "killed",
+    (TL, "    TL_LOCK_MEMTABLE(tl);\n    tl_cond_signal(&tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
+    why="cp2a-a-4: a stop leaves a backpressure wait to its timeout (f003_stop_ends_backpressure_wait)")
+mut("F-003-stop-exit", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "    while (mt->sealed_len >= mt->sealed_max_runs &&\n           (running == NULL || tl_atomic_load_relaxed_u32(running) != 0)) {",
+     "    (void)running;   /* MUTANT */\n    while (mt->sealed_len >= mt->sealed_max_runs) {"),
+    why="cp2a-a-4: a woken backpressure wait ignores the stop (f003_stop_ends_backpressure_wait)")
+MS = "core/src/storage/tl_manifest.c"
+mut("F-197", "core", "killed",
+    (MS, "            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {",
+     "            m->l0[i]->generation < m->l0[i - 1]->generation) {   /* MUTANT */"),
+    why="tl_validate reports the documented generation wrap as corruption (f197)")
+mut("F-197-debug", "core", "killed",
+    (CMP, "        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&", "        TL_ASSERT(gen > prev_gen && step != 0 &&   /* MUTANT */"),
+    why="the compaction's Debug check asserts on the generation wrap (f197)")
+MR = "core/src/delta/tl_memrun.c"
+for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle(run->records, run->len)) {"),
+               ("F-163-ooo-gen", "            if (have_gen && run->gen < last_gen) {"),
+               ("F-163-ooo-bounds", "        if (min_ts != mr->ooo_min_ts || max_ts != mr->ooo_max_ts) {"),
+               ("F-163-min", "    if (mr->min_ts != expected_min) {")]:
+    mut(n, "core", "killed", (MR, old, old.replace("if (", "if (0 && (").replace(") {", ")) {   /* MUTANT */")),
+        why="cp2a-c-5: tl_memrun_validate skips one check (f163_validate_detects_corrupt_sealed_ooo_runs)")
+for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n > 0) {"),
+               ("F-039-runs", "        if (tl_ooorun_len(run) > 0) {"),
+               ("F-039-sealed", "        if (tl__memrun_record_bounds(tl_memview_sealed_get(mv, i), &lo, &hi)) {"),
+               ("F-039-l1", "        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);\n        total_pages += seg->page_count;\n        if (tl_segment_has_records(seg)) {")]:
+    mut(n, "core", "killed", (TL, old, old.replace("if (", "if (0 && ") + "   /* MUTANT */"),
+        why="cp2a-c-4: stats bounds skip one record source (f039_stats_bounds_cover_every_source)")
+mut("F-030-stop", "core", "killed",
+    (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
+    why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
+mut("F-113-no-realloc", "core", "killed",
+    (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
+     "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),
+    why="cp2a-c-7: {malloc, free} without realloc is accepted (f113)")
+mut("F-113-calloc-only", "core", "killed",
+    (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||", "    if ((a->malloc_fn != NULL ||   /* MUTANT */"),
+    why="cp2a-c-7: calloc_fn alone is accepted and libc serves every allocation (f113)")
+mut("F-028-py-counter", "py", "killed",
+    (PYT, "            \"maintenance_failures\", (unsigned long long)stats.maint_failures,",
+     "            \"maintenance_failures\", (unsigned long long)stats.compaction_publish_ebusy,   /* MUTANT */"),
+    why="cp2a-c-6: stats()['operational']['maintenance_failures'] reads another counter (f028_failing_flush_reaches_python)")
+mut("F-028-py-raise", "py", "killed",
+    (PYT, "    if (st == TL_EOF) {\n        Py_RETURN_FALSE;\n    }\n    return TL_PY_RAISE_STATUS(self, st);",
+     "    if (st != TL_OK) {   /* MUTANT: 1.4.0's False */\n        Py_RETURN_FALSE;\n    }\n    return TL_PY_RAISE_STATUS(self, st);"),
+    why="cp2a-c-6: maint_step() returns False for a failed step (f028_failing_flush_reaches_python)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
