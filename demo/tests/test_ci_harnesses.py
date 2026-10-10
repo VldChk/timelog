@@ -257,6 +257,51 @@ class MatrixMachineryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vm.typing_errors("pyright", "pyright crashed before writing a report", pkg)
 
+    def test_f183_a_lab_leg_needs_every_scenario(self) -> None:
+        total = "  TOTAL: {0} passed, 0 failed, 0 skipped (of {0}) | 2858 cases | 83.3s wall"
+        self.assertEqual(vm.lab_count(total.format(112), 112), "")
+        self.assertEqual(vm.lab_count(total.format(106), 112), "the lab ran 106 scenarios, not 112")  # cp0-a-5
+        self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
+        self.assertEqual(vm.LAB_ALL, 112)
+        self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
+
+    def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
+        run_lab = REPO_ROOT / "lab" / "run_lab.py"
+        if not run_lab.is_file():
+            self.skipTest("no lab/ in this copy")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)  # a stub lab: the real run_lab.py, a two-scenario harness, a stub timelog package
+            for d in ("lab/workflows", "python/timelog"):
+                (root / d).mkdir(parents=True)
+            (root / "lab" / "run_lab.py").write_bytes(run_lab.read_bytes())
+            (root / "python" / "timelog" / "__init__.py").write_text("__version__ = 'stub'\n")
+            (root / "lab" / "harness.py").write_text(
+                "from types import SimpleNamespace as NS\nREGISTRY = []\n"
+                "def run_one(s):\n    return NS(domain=s.domain, name=s.name, skipped=False, passed=True, cases=1, "
+                "duration_s=0.0, detail='')\n")
+            (root / "lab" / "workflows" / "domain_ok.py").write_text(
+                "import harness\nharness.REGISTRY += [harness.NS(domain=d, name=d + '_1') for d in "
+                "('concurrency', 'edge')]\n")
+
+            def lab(*args: str) -> tuple[int, str]:
+                p = subprocess.run([sys.executable, str(root / "lab" / "run_lab.py"), "--report", str(root / "r.md"),
+                                    *args], capture_output=True, text=True, timeout=120)
+                return p.returncode, p.stdout
+
+            rc, out = lab()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("(of 2)", out)
+            self.assertEqual(lab("--domain", "edge")[0], 0)
+            for args in (("--domain", "concurrencyy"), ("--quick", "--domain", "concurrency")):  # cp0-a-4, cp0-a-5
+                with self.subTest(args=args):
+                    rc, out = lab(*args)
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn("FATAL", out)
+            (root / "lab" / "workflows" / "domain_bad.py").write_text("from harness import compare_strict\n")
+            rc, out = lab()
+            self.assertEqual(rc, 2, out)
+            self.assertIn("failed to import domain_bad", out)
+
 
 if __name__ == "__main__":
     unittest.main()

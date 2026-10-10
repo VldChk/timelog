@@ -302,6 +302,10 @@ VM = "demo/ci/validate_matrix.py"
 mut("F-182-counts", "ci", "killed",
     (VM, "    have = Counter(got)\n", "    have = want if len(got) <= sum(want.values()) else Counter(got)   # MUTANT\n"),
     why="the typing gate compares counts again: a fixed error pays for a new one (cp0-a-2)")
+mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(1)) == want else", "int(m.group(1)) >= 0 else"),
+    why="a lab leg passes with scenarios missing (cp0-a-5: 106 of 112)")
+mut("F-183-lab-import", "ci", "killed", ("lab/run_lab.py", "            failed.append(path.stem)\n", "            pass\n"),
+    why="a lab domain that fails to import is a warning again")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"

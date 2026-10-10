@@ -6,8 +6,8 @@
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
 with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
-needs pytest and pytest-timeout. The lab legs run <tree>/lab, else TL_LAB_DIR. The pkg leg needs network access to
-PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its reason.
+needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab. The pkg leg needs network access
+to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its reason.
 Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
 """
 from __future__ import annotations
@@ -39,6 +39,10 @@ FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314"
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
 FULL += ["py-314t-hooks"]
 FT_KEYS = {"314t", "dbgft"}
+# Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
+# deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
+LAB_ALL = 112
+LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
 # TSan reports a leg tolerates: a report whose _timelog frames all name functions listed here. Delete an entry with
 # the fix it waits for.
 TSAN_ALLOW = {
@@ -142,9 +146,16 @@ def gcc_lib(name: str) -> str:
     return subprocess.run(["gcc", f"-print-file-name={name}"], capture_output=True, text=True).stdout.strip()
 
 
-def lab_dir() -> Path:
-    """The resilience lab: tracked in the tree since 443a2b5, else the owner's untracked copy in TL_LAB_DIR."""
-    return SRC / "lab" if (SRC / "lab" / "run_lab.py").is_file() else Path(os.environ.get("TL_LAB_DIR", ""))
+def tracked(paths: list[str]) -> list[str]:
+    """SRC's tracked files under paths (relative), as they are in the working tree."""
+    out = subprocess.run(["git", "-C", SRC, "ls-files", "-z", "--", *paths], capture_output=True, text=True).stdout
+    return [f for f in out.split("\0") if f and (SRC / f).is_file()]
+
+
+def lab_count(total: str, want: int) -> str:
+    """'' when the lab's TOTAL line shows exactly want scenarios, else why the leg fails."""
+    m = re.search(r"\(of (\d+)\)", total)
+    return "" if m and int(m.group(1)) == want else f"the lab ran {m.group(1) if m else 'no'} scenarios, not {want}"
 
 
 def tsan_count(L: Leg, rep: Path, need_timelog_frame: bool) -> int:
@@ -166,15 +177,14 @@ def tsan_count(L: Leg, rep: Path, need_timelog_frame: bool) -> int:
     return counted
 
 
-def private_home(home: Path, pkg: Path, trees: dict) -> Path:
-    """A parent dir whose python/ is the package under test, for code that puts <parent>/python on sys.path."""
+def private_home(home: Path, pkg: Path, paths: list[str]) -> Path:
+    """A parent dir holding SRC's tracked files under paths, and python/ -> the package under test, for code that puts
+    <parent>/python on sys.path. Untracked files stay out: a leg runs only what a commit can hold."""
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
-    for name, path in trees.items():
-        if path.is_dir():
-            shutil.copytree(path, home / name, ignore=shutil.ignore_patterns("__pycache__", "REPORT*.md"))
-        else:
-            shutil.copy2(path, home / name)
+    for rel in tracked(paths):
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SRC / rel, home / rel)
     (home / "python").symlink_to(pkg)
     return home
 
@@ -294,7 +304,7 @@ def leg_py(L: Leg, key: str) -> None:
     L.pytest(py, pkg, env, ["python/tests", *marks])
     if L.a.tier != "quick" and (SRC / "demo" / "tests").is_dir() and key == "313":
         # demo modules put <repo>/python first on sys.path
-        home = private_home(L.a.root / "demohome", pkg, {"demo": SRC / "demo", "pyproject.toml": SRC / "pyproject.toml"})
+        home = private_home(L.a.root / "demohome", pkg, ["demo", "lab", "pyproject.toml"])
         L.pytest(py, pkg, env, ["demo/tests"], cwd=home)
 
 
@@ -367,35 +377,32 @@ def leg_ft_tsan_full(L: Leg) -> None:
     rc = L.sh(wrap([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=1800", "python/tests",
                     "-m", "not stress and not timing"]), env=env, timeout=7200)
     L.notes.append(L.tail(r"(passed|failed|error)"))
-    lab = lab_dir()
-    if (lab / "run_lab.py").is_file():
-        home = private_home(L.a.root / "labhome-tsanft", pkg, {"lab": lab})
-        # ponytail: two domains, --quick: the whole lab under an instrumented interpreter takes over 30 minutes
-        doms = [a for d in ["concurrency", "lifecycle_concurrent"] for a in ("--domain", d)]
-        rc = L.sh(wrap([py, home / "lab" / "run_lab.py", "--quick", *doms, "--report", rep / "lab.md"]),
-                  env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
-        L.notes.append("lab: " + L.tail(r"TOTAL"))
-    else:
-        L.notes.append("lab: SKIP (no lab/ in the tree and TL_LAB_DIR not set)")
+    home = private_home(L.a.root / "labhome-tsanft", pkg, ["lab"])
+    # ponytail: the two concurrent domains only: the whole lab under an instrumented interpreter takes over 30 minutes
+    doms = [a for d in LAB_CONCURRENT for a in ("--domain", d)]
+    rc = L.sh(wrap([py, home / "lab" / "run_lab.py", *doms, "--report", rep / "lab.md"]),
+              env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
+    L.notes.append("lab: " + L.tail(r"TOTAL:"))
+    short = lab_count(L.tail(r"TOTAL:"), sum(LAB_CONCURRENT.values()))
     n = tsan_count(L, rep, need_timelog_frame=False)
-    if rc or n:
-        raise Fail(f"rc={rc}, {n} TSan reports")
+    if rc or n or short:
+        raise Fail(f"rc={rc}, {n} TSan reports" + (f"; {short}" if short else ""))
 
 
 def leg_lab(L: Leg, key: str) -> None:
-    lab = lab_dir()
-    if not (lab / "run_lab.py").is_file():
-        raise Skip("no lab/ in the tree and TL_LAB_DIR not set")
+    if not tracked(["lab/run_lab.py"]):
+        raise Skip("no tracked lab/ in the tree")
     py = interp(key)
     pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
-    home = private_home(L.a.root / f"labhome-{key}", pkg, {"lab": lab})  # the lab puts <parent>/python first
+    home = private_home(L.a.root / f"labhome-{key}", pkg, ["lab"])  # the lab puts <parent>/python first
     env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     rc = L.sh([py, home / "lab" / "run_lab.py", "--report", L.a.root / "logs" / f"lab-{key}.md"], env=env,
               timeout=7200)
-    L.notes.append(L.tail(r"[0-9]+ */ *[0-9]+|passed|FAIL"))
-    if rc:
-        raise Fail(f"lab rc={rc}")
+    L.notes.append(L.tail(r"TOTAL:|FATAL:"))
+    short = lab_count(L.tail(r"TOTAL:"), LAB_ALL)
+    if rc or short:
+        raise Fail(f"lab rc={rc}" + (f"; {short}" if short else ""))
 
 
 def leg_static(L: Leg) -> None:
