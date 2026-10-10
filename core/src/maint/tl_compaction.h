@@ -86,6 +86,7 @@ typedef struct tl_compact_ctx {
     size_t              input_l0_len;
     tl_segment_t**      input_l1;        /* Selected L1 segments */
     size_t              input_l1_len;
+    bool                capped;          /* A cap left L0 segments unselected */
 
     /* Manifest snapshot at selection time */
     tl_manifest_t*      base_manifest;   /* Pinned base manifest */
@@ -251,13 +252,16 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx);
  *
  * @param tl          Timelog instance
  * @param max_retries Max publish retries (>= 1)
+ * @param capped      Optional (NULL allowed): set to true on TL_OK when a cap
+ *                    left L0 segments for a later step, false otherwise.
+ *                    Each TL_OK step consumes at least one L0 segment.
  * @return TL_OK on success
  *         TL_EOF if no work needed
  *         TL_EBUSY if all retries exhausted
  *         TL_ENOMEM on allocation failure
  *         TL_EOVERFLOW if window span too large
  */
-tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries);
+tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped);
 
 #ifdef TL_TEST_HOOKS
 /**

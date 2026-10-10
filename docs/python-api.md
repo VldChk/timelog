@@ -134,8 +134,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 ## Maintenance API
 
 - `flush()` — synchronously seal + materialize all pending writes into segments.
-- `compact()` — request compaction (background worker performs it; in
-  `maintenance="disabled"` follow with `maint_step()`).
+- `compact()` — request compaction of all L0 work (background worker performs
+  it; in `maintenance="disabled"` follow with `maint_step()`). With
+  `compaction` caps it takes several steps.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode).
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.

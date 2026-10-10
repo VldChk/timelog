@@ -31,7 +31,8 @@ Sources of truth:
 - `max_delta_segments` — the tiering↔leveling dial (see the dedicated section below)
 - `window_size`, `window_origin`
 - `delete_debt_threshold`
-- `compaction={target_bytes,max_inputs,max_windows}`
+- `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
+  step; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
 
 ## Backpressure: `busy_policy`
@@ -142,7 +143,8 @@ The genuine trap is therefore a **delete-free workload that relies solely on the
 calls `compact()`** — there, L0 (and read-amplification) grow unbounded. In the benchmark, setting
 `max_delta_segments = 32` against a workload that only ever produced 16 L0 segments compacted *zero* times →
 5.3× slower reads. In manual mode (`maintenance="disabled"`) the automatic trigger never runs at all — you
-must call `flush()`/`compact()` and then drive `maint_step()` until the requested work is complete.
+must call `flush()`/`compact()` and then drive `maint_step()` until it returns `False`; with compaction caps
+that takes one step per capped compaction.
 
 ### Not a space / delete lever
 

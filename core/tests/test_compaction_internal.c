@@ -955,7 +955,7 @@ TEST_DECLARE(cint_one_exhausts_retries) {
         tl_atomic_load_relaxed_u64(&tl->compaction_retries);
 
     /* Should exhaust retries and return EBUSY */
-    tl_status_t st = tl_compact_one(tl, 3);
+    tl_status_t st = tl_compact_one(tl, 3, NULL);
     TEST_ASSERT_STATUS(TL_EBUSY, st);
 
     TEST_ASSERT_EQ_U64(ebusy_before + 3,
@@ -976,7 +976,7 @@ TEST_DECLARE(cint_one_exhausts_retries) {
 
     /* Reset hook and verify compaction now succeeds */
     tl_test_force_ebusy_count = 0;
-    st = tl_compact_one(tl, 3);
+    st = tl_compact_one(tl, 3, NULL);
     TEST_ASSERT_STATUS(TL_OK, st);
 
     /* Verify compaction actually happened (L1 created) */

@@ -2410,6 +2410,95 @@ TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
     compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }
 
+/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
+static tl_stats_t func_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
+/* F-155 setup (window 1000): six data segments in six windows, then one
+ * delete of all of them flushed on its own: 7 L0 segments, 1 tombstone.
+ * Returns false if the log did not reach that state. */
+static bool f155_seven_l0(tl_timelog_t* tl) {
+    for (tl_ts_t seg = 0; seg < 6; seg++) {
+        for (tl_ts_t i = 0; i < 500; i++) {
+            if (tl_append(tl, seg * 1000 + i, (tl_handle_t)(i + 1)) != TL_OK) {
+                return false;
+            }
+        }
+        if (tl_flush(tl) != TL_OK) {
+            return false;
+        }
+    }
+    if (tl_delete_range(tl, 0, 6000) != TL_OK || tl_flush(tl) != TL_OK) {
+        return false;
+    }
+    tl_stats_t s = func_stats(tl);
+    return s.segments_l0 == 7 && s.tombstone_count == 1;
+}
+
+/* F-155: with any compaction cap, one tl_compact() plus tl_maint_step() until
+ * TL_EOF compacts every L0 segment (docs/configuration.md). v1.4.0 consumed
+ * the request after one capped step: 6 L0 segments and the tombstone stayed. */
+TEST_DECLARE(f155_explicit_compact_with_cap_completes) {
+    for (int cap = 0; cap < 3; cap++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.window_size = 1000;
+        cfg.max_compaction_inputs = (cap == 0) ? 1 : 0;
+        cfg.max_compaction_windows = (cap == 1) ? 1 : 0;
+        cfg.compaction_target_bytes = (cap == 2) ? 1 : 0;
+
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        bool reached = f155_seven_l0(tl);
+        tl_status_t st = tl_compact(tl);
+        for (int steps = 0; st == TL_OK && steps < 100; steps++) {
+            st = tl_maint_step(tl);
+        }
+        tl_stats_t s = func_stats(tl);
+        tl_close(tl);
+
+        TEST_ASSERT_MSG(reached, "trigger not reached: no 7 L0 segments with 1 tombstone");
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        TEST_ASSERT_EQ_U64(0, s.segments_l0);
+        TEST_ASSERT_EQ_U64(0, s.tombstone_count);
+        TEST_ASSERT_EQ_U64(0, s.records_estimate);
+    }
+}
+
+/* F-155, background mode: the worker keeps an explicit request armed while a
+ * cap leaves L0 work. v1.4.0 did one capped step: 6 L0 segments stayed. */
+TEST_DECLARE(f155_background_compact_with_cap_completes) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.window_size = 1000;
+    cfg.max_compaction_inputs = 1;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    bool reached = f155_seven_l0(tl);
+    tl_status_t st = tl_compact(tl);
+    tl_stats_t s = func_stats(tl);
+    for (int i = 0; i < 500 && (s.segments_l0 != 0 || s.tombstone_count != 0); i++) {
+        tl_sleep_ms(10);  /* liveness poll, up to 5 s; it takes milliseconds */
+        s = func_stats(tl);
+    }
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(reached, "trigger not reached: no 7 L0 segments with 1 tombstone");
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT_EQ_U64(0, s.tombstone_count);
+}
+
 /*===========================================================================
  * Failure Handling Tests
  *===========================================================================*/
@@ -3494,6 +3583,8 @@ void run_functional_tests(void) {
     RUN_TEST(f027_compact_top_window_at_ts_max);
     RUN_TEST(f110_compact_window1_capped_open_delete);
     RUN_TEST(f025_delete_debt_scan_at_top_window_id);
+    RUN_TEST(f155_explicit_compact_with_cap_completes);
+    RUN_TEST(f155_background_compact_with_cap_completes);
 
     /* Failure handling tests (4 tests) - uses allocator/log hooks */
     RUN_TEST(func_flush_build_survives_enomem);

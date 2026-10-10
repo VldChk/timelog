@@ -51,7 +51,7 @@ CODEX = {
     "adaptive-candidate-identity": [(CMP, "        candidate_window = tl_adaptive_compute_candidate(\n            &tl->adaptive,\n            &tl->config.adaptive,\n            original_window);\n", "        candidate_window = original_window; /* MUTATION */\n")],
     "adaptive-never-commits": [(CMP, "                        tl->effective_window_size = candidate_window;\n", "                        /* MUTATION: window never committed */\n")],
     "adaptive-no-density": [(TL, "    if (st == TL_OK && tl->config.adaptive.target_records > 0) {\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n", "    if (0 && st == TL_OK && tl->config.adaptive.target_records > 0) { /* MUTATION */\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n")],
-    "bg-never-compacts": [(TL, "        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {\n            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC))) { /* MUTATION */\n            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);\n")],
+    "bg-never-compacts": [(TL, "        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC))) { /* MUTATION */\n")],
     "bg-never-flushes": [(TL, "        if (work & TL_WORK_FLUSH) {\n            tl_status_t st;\n            while ((st = tl__flush_one(tl)) == TL_OK) {\n", "        if (0 && (work & TL_WORK_FLUSH)) { /* MUTATION */\n            tl_status_t st;\n            while ((st = tl__flush_one(tl)) == TL_OK) {\n")],
     "iter-drops-every-second": [(TL, "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n    if (st == TL_EOF) {\n        it->done = true;\n    }\n    return st;\n", "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n    if (st == TL_OK) { /* MUTATION */\n        tl_record_t skipped;\n        if (tl_filter_iter_next(&it->filter, &skipped) != TL_OK) { it->done = true; }\n    }\n    if (st == TL_EOF) {\n        it->done = true;\n    }\n    return st;\n")],
     "delete-wipes-all": [(TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);\n", "    (void)t1; (void)t2; tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, TL_TS_MAX, seq); /* MUTATION */\n"),
@@ -60,15 +60,16 @@ CODEX = {
     "append-fails": [(TL, "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n", "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "compact-always-einternal": [(CMP, "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n", "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "no-grid-freeze": [(CMP, "                        tl->window_grid_frozen = true;\n", "                        /* MUTATION: grid never frozen */\n")],
-    "pending-never-cleared": [(TL, "        if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) {\n", "        if (0 && was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) { /* MUTATION */\n")],
-    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);\n\n        /* For explicit requests, consume the flag on success, on no-work, or\n", "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* For explicit requests, consume the flag on success, on no-work, or\n")],
+    "pending-never-cleared": [(TL, "        if (was_explicit &&\n", "        if (0 && was_explicit && /* MUTATION */\n")],
+    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n\n        /* For explicit requests", "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* For explicit requests")],
     "no-open-log": [(TL, "    TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",", "    if (0) TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",")],
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
-# The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a).
+# The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a). bg-never-compacts (re-anchored by
+# core/U2) is killed by its F-155 background test.
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
-               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
+               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
@@ -103,8 +104,8 @@ mut("S4b", "core", "survives:F-118", (CMP, "                tl_ts_t res_start = 
     why="unbounded residual tombstone widened to the window end")
 mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
     why="residual tombstones never emitted")
-mut("S6", "core", "survives:F-118", (TL, "if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) {", "if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW || st == TL_ENOMEM)) {"),
-    why="an explicit compaction request is dropped on TL_ENOMEM")
+mut("S6", "core", "survives:F-118", (TL, "((st == TL_OK && !capped) || st == TL_EOF || st == TL_EOVERFLOW)) {", "((st == TL_OK && !capped) || st == TL_EOF || st == TL_EOVERFLOW || st == TL_ENOMEM)) {"),
+    why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2)")
 mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
     why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); killed by stack 03's test")
 mut("S8", "core", "killed", (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }", "    if (tl->manifest != ctx->base_manifest && 0) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }"),
@@ -247,6 +248,10 @@ mut("gil-used", "py-ft", "survives:F-070", ("bindings/cpython/src/module.c", "  
     why="module declares that it needs the GIL")
 mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the maintenance thread \"", "        if (0) TL_LOG_ERROR(\"could not start the maintenance thread \""),
     why="a failed maintenance-thread start is not logged")
+
+# ---- core/U2 (CP2a): maintenance errors (F-028), compaction cap (F-155), stop latency (F-042) ----------------------
+mut("F-155", "core", "killed", (CMP, "    ctx->capped = (ctx->input_l0_len < (size_t)n_l0);", "    ctx->capped = false;   /* MUTANT */"),
+    why="one capped compaction step consumes an explicit compact() request")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

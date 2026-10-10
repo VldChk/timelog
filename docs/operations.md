@@ -48,7 +48,8 @@
   no flush and no further writes, on an idle instance) stays
   memtable-resident and reclaims nothing — call `flush()` after large
   deletes. In `maintenance="disabled"` mode run `flush()`, `compact()`,
-  then `maint_step()` yourself.
+  then `maint_step()` until it returns `False`; with `compaction` caps one
+  `compact()` takes several steps.
 - Released objects are freed via a deferred queue drained on engine
   entrypoints; `log.retired_queue_len` exposes the pending count. Monitor
   reclaim with `stats()["storage"]` (`tombstone_count`, `records_estimate`

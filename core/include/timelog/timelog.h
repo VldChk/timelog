@@ -438,7 +438,11 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  */
 TL_API tl_status_t tl_flush(tl_timelog_t* tl);
 
-/** Request compaction. Sets compact_pending flag; actual merge runs in maintenance. */
+/**
+ * Request compaction. Sets compact_pending flag; actual merge runs in
+ * maintenance (the worker, or tl_maint_step in manual mode). The request
+ * covers all L0 work: with compaction caps it takes several steps.
+ */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
 /*===========================================================================
@@ -665,7 +669,9 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
 /**
  * Perform one unit of maintenance work (manual mode only).
  *
- * Priority: flush one sealed memrun, else compact one step.
+ * Priority: flush one sealed memrun, else compact one step. Call it until it
+ * returns TL_EOF: an explicit tl_compact() request stays pending while
+ * compaction caps leave L0 work (one capped step per call).
  *
  * @param tl Timelog instance
  * @return TL_OK       Work was performed

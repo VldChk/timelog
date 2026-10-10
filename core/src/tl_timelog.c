@@ -1733,7 +1733,8 @@ static void* tl__maint_worker_entry(void* arg) {
         }
 
         if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {
-            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+            bool capped = false;
+            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
 
             if (st == TL_ENOMEM || st == TL_EBUSY || st == TL_EINTERNAL) {
                 tl_sleep_ms(backoff_ms);
@@ -1759,6 +1760,13 @@ static void* tl__maint_worker_entry(void* arg) {
                 backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
             } else if (st == TL_OK) {
                 backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
+                /* Keep an explicit request armed while a cap left L0 work,
+                 * so one tl_compact() runs to the end (F-155). */
+                if (capped && (work & TL_WORK_COMPACT_EXPLICIT)) {
+                    TL_LOCK_MAINT(tl);
+                    tl->compact_pending = true;
+                    TL_UNLOCK_MAINT(tl);
+                }
             }
         }
     }
@@ -1912,12 +1920,15 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     bool do_compact = was_explicit || tl_compact_needed(tl);
 
     if (do_compact) {
-        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+        bool capped = false;
+        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
 
-        /* For explicit requests, consume the flag on success, on no-work, or
-         * on non-retryable failure. On transient errors we leave it armed so
-         * the next tl_maint_step() will pick the request up again. */
-        if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) {
+        /* For explicit requests, consume the flag when the work is done
+         * (success with no cap left over, no-work) or on non-retryable
+         * failure. On transient errors, and while a cap left L0 work (F-155),
+         * we leave it armed so the next tl_maint_step() picks it up again. */
+        if (was_explicit &&
+            ((st == TL_OK && !capped) || st == TL_EOF || st == TL_EOVERFLOW)) {
             TL_LOCK_MAINT(tl);
             tl->compact_pending = false;
             TL_UNLOCK_MAINT(tl);

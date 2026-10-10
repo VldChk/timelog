@@ -58,6 +58,10 @@ Focus: correctness fixes from the October 2026 review.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected.
+- With compaction caps (`compaction={...}`), one `compact()` now compacts all
+  L0 work over several steps: `maint_step()` keeps returning `True` until it is
+  done, and the background worker keeps going. 1.4.0 did one capped step and
+  left the rest.
 
 ## 1.4.0
 
