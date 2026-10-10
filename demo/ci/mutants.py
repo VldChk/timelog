@@ -470,6 +470,11 @@ mut("F-154", "py", "killed", (PYT, "    return TL_PY_RAISE_STATUS_FMT(self, TL_E
                               "        \"could not start the background"),
     why="a maintenance thread the OS refuses surfaces as SystemError instead of TimelogError")
 
+# ---- facade/ts-argument-policy (CP3): one timestamp policy (F-015), the ts= keyword (F-123) -------------------------
+mut("F-015", "py", "killed", (PYT, "    if (tl_py_coerce_ts(args[0], out1) < 0) {",
+                              "    if ((*out1 = PyLong_AsLongLong(args[0])) == -1 && PyErr_Occurred()) {   /* MUTANT */"),
+    why="the query and delete methods parse their timestamp with 1.4.0's PyLong_AsLongLong: True reads as 1")
+
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
     with open(log, "a") as f:

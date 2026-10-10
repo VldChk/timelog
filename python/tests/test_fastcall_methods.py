@@ -2,8 +2,8 @@
 (point, since, until, equal, next_ts, prev_ts, delete_before, range, delete_range).
 
 Locks in the behavior-preservation contracts the hostile review flagged:
-- PyLong_AsLongLong == "L" parity (int/__index__ accepted; float/str/None -> TypeError;
-  >int64 -> OverflowError; bool True->1 accepted at the C layer).
+- The facade's _coerce_ts policy (F-015): int/__index__ accepted; bool, float, str and None
+  -> TypeError; >int64 -> OverflowError.
 - Arity errors -> TypeError; keyword calls rejected (METH_FASTCALL has no kwargs).
 - CHECK_CLOSED-vs-parse ORDER preserved: iterator methods (point/equal/range/since/until)
   parse first so a bad arg on a CLOSED log raises the arg TypeError; delete/next_ts/prev_ts
@@ -12,6 +12,7 @@ Locks in the behavior-preservation contracts the hostile review flagged:
 """
 from __future__ import annotations
 import threading
+from collections import deque
 import pytest
 
 from timelog import _timelog as C
@@ -22,6 +23,11 @@ ONE_ARG = ["point", "since", "until", "equal", "next_ts", "prev_ts", "delete_bef
 TWO_ARG = ["range", "delete_range"]
 ITER_METHODS = ["point", "equal", "range", "since", "until"]      # parse-first (arg error wins when closed)
 CLOSED_FIRST = ["next_ts", "prev_ts", "delete_before", "delete_range"]  # closed error wins
+# F-015: True or False in every timestamp position of every C method. A deque is neither a list nor a tuple, so
+# raw extend takes its streaming path.
+BOOL_CALLS = ([(m, (b,)) for m in ONE_ARG for b in (True, False)]
+              + [(m, a) for m in TWO_ARG + ["page_spans"] for a in ((True, 5), (0, True), (False, True))]
+              + [("extend", ([(True, "x")],)), ("extend", (deque([(True, "x")]),))])
 
 
 def _fresh_raw(n=64):
@@ -88,14 +94,20 @@ class TestFastcallParity:
             getattr(tl, m)(*args)
         tl.close()
 
-    def test_bool_accepted_at_c_layer(self):
-        # "L"/PyLong_AsLongLong accept bool (True->1, False->0); preserved.
-        tl = C.Timelog()
-        tl.append(0, "a")
-        tl.append(1, "b")
-        assert list(tl.point(True)) == [(1, "b")]
-        assert list(tl.point(False)) == [(0, "a")]
-        assert tl.next_ts(False) == 1
+    @pytest.mark.parametrize("m,args", BOOL_CALLS)
+    def test_f015_bool_timestamp_rejected(self, m, args):
+        # 1.4.0 read True/False as 1/0 here while append() and log[ts] rejected them.
+        tl = _fresh_raw()
+        with pytest.raises(TypeError, match="bool not allowed"):
+            getattr(tl, m)(*args)
+        tl.close()
+
+    def test_f015_float_and_overflow_get_the_facade_messages(self):
+        tl = _fresh_raw()
+        with pytest.raises(TypeError, match="not float"):
+            tl.point(1.5)
+        with pytest.raises(OverflowError, match="outside int64 range"):
+            tl.point(2 ** 63)
         tl.close()
 
     def test_negative_one_is_a_valid_value_not_an_error(self):
@@ -117,7 +129,7 @@ class TestFastcallParity:
             def __index__(self):
                 return 3
         tl = _fresh_raw()
-        # __index__ object must behave identically to its int value (== "L")
+        # __index__ object must behave identically to its int value
         assert list(tl.point(Ix())) == list(tl.point(3))
         assert tl.next_ts(Ix()) == tl.next_ts(3)
         tl.close()
