@@ -31,6 +31,23 @@ if sys.argv[0].endswith("correctness_checker.py"):
         raise RuntimeError("injected close() failure")
     timelog.Timelog.close = close
 """
+# One wrong answer that a rerun does not repeat: the signature of a read-path or publication bug.
+DROP_ONE_ROW = """import sys
+if sys.argv[0].endswith("correctness_checker.py"):
+    import timelog
+    orig, fired = timelog.Timelog.__getitem__, []
+    def getitem(self, key):
+        res = orig(self, key)
+        if fired or not isinstance(key, slice):
+            return res
+        rows = list(res)
+        if not rows:
+            return orig(self, key)
+        fired.append(1)
+        sys.stderr.write(f"[inject] dropped 1 of {len(rows)} rows\\n")
+        return iter(rows[:-1])
+    timelog.Timelog.__getitem__ = getitem
+"""
 
 
 def _site_env(root: Path, code: str) -> dict[str, str]:
@@ -135,7 +152,7 @@ class CorrectnessCIOrchestratorTests(unittest.TestCase):
 
 
 class CorrectnessGateTests(unittest.TestCase):
-    """The E2E gate fails on what it used to accept (F-138)."""
+    """The E2E gate fails on what it used to accept (F-138, F-139)."""
 
     def test_f138_checker_crash_after_a_passing_summary_fails_the_leg(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -172,6 +189,27 @@ class CorrectnessGateTests(unittest.TestCase):
         self.assertEqual([(i["kind"], i["status"], i["title"]) for i in issues],
                          [("LIFECYCLE_CONTRACT", "CONFIRMED_ENGINE_BUG", "close() raised at shutdown")])
         self.assertEqual((summary["result"], proc.returncode), ("fail", 2))
+
+    def test_f139_wrong_rows_that_heal_on_rerun_fail_the_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rc, _, summary, log = _run_driver(root, _site_env(root, DROP_ONE_ROW), seconds=5)
+        self.assertIn("[inject] dropped 1 of", log, "trigger not reached: no slice query returned rows")
+        self.assertEqual(summary["stats"]["issues_by_status"], {"UNCONFIRMED_TRANSIENT": 1})
+        self.assertEqual(rc, 2)
+
+    def test_f139_probes_run_by_operation_count(self) -> None:
+        # Tiny batches make operations fast: a short run passes operation 200.
+        with tempfile.TemporaryDirectory() as td:
+            proc, summary = _run_checker(Path(td), "--duration-seconds", "3", "--max-batch", "4", "--seed", "7",
+                                         "--fail-statuses", cci.FAIL_STATUSES)
+            ops = _jsonl(summary["artifact_paths"]["ops_jsonl"])
+        self.assertGreaterEqual(summary["stats"]["ops"], 200, "trigger not reached: fewer than 200 operations")
+        side = [o["op_index"] for o in ops if o["op"] == "side_probes_start"]
+        boundary = [o["op_index"] for o in ops if o["op"] == "boundary_probe_start"]
+        self.assertEqual((side[:1], boundary[:2]), ([200], [100, 200]))
+        self.assertEqual((summary["result"], summary["stats"]["issues_total"], proc.returncode), ("pass", 0, 0),
+                         proc.stdout[-2000:])
 
 
 if __name__ == "__main__":

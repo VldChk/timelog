@@ -14,7 +14,9 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SEED = 12345
-FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"
+# The checker drives the engine from one thread against an exact model: a wrong answer that heals on a rerun or after
+# flush + compact is a read-path or publication bug, not noise.
+FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"
 CHECKER = "demo/correctness_checker.py"
 
 

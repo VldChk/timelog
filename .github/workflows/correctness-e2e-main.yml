@@ -45,6 +45,7 @@ jobs:
           set +e
           python demo/correctness_ci.py \
             --profile nightly \
+            --seed ${{ github.run_id }} \
             --out-dir "${RUNNER_TEMP}/timelog-correctness-nightly-${{ runner.os }}" \
             --export-json demo/correctness_runs/correctness_ci_nightly_${{ runner.os }}.json \
             --export-md demo/correctness_runs/correctness_ci_nightly_${{ runner.os }}.md \

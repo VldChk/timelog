@@ -225,6 +225,14 @@ mut("F-138-order", "e2e", "killed",
      "        self._close_engine()  # MUTANT: after the outcome\n        self._close_writers()\n"
      "        self._finalize_artifacts("),
     why="the engine is closed after the outcome is computed, so a close() failure cannot fail the run")
+mut("F-139", "e2e", "killed", (CC, 'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"',
+                               'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"'),
+    why="a wrong result that heals on a rerun passes the E2E gate (v1.4.0)")
+mut("F-139-depth", "e2e", "killed",
+    (CK, "if self.op_index % 100 == 0:\n                    self._boundary_probe()",
+     "if self.op_index % 500 == 0:\n                    self._boundary_probe()"),
+    (CK, "if self.op_index % 200 == 0:  # by operations", "if now - started >= 600:  # by operations"),
+    why="v1.4.0's probe cadence: boundary every 500 operations, side probes after 600 s that no CI leg reaches")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).

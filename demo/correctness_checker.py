@@ -992,7 +992,6 @@ class CorrectnessRunner:
         self._weights = [w for _, w in self.WEIGHTS]
 
         self.last_full_verify_mono = time.monotonic()
-        self.last_side_probe_mono = time.monotonic()
 
         self._write_run_header()
 
@@ -1054,7 +1053,7 @@ class CorrectnessRunner:
                     break
 
                 self.op_index += 1
-                if self.op_index % 500 == 0:
+                if self.op_index % 100 == 0:
                     self._boundary_probe()
 
                 op_name = self._pick_operation()
@@ -1103,9 +1102,8 @@ class CorrectnessRunner:
                 if self.op_index % self.cfg.checkpoint_interval_ops == 0:
                     self._checkpoint()
 
-                if now - self.last_side_probe_mono >= 600:
+                if self.op_index % 200 == 0:  # by operations: a CI leg of 90 s never reached a wall-clock interval
                     self._side_probes()
-                    self.last_side_probe_mono = now
 
                 if now - last_progress >= 30:
                     print(
