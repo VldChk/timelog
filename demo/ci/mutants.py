@@ -159,7 +159,7 @@ mut("F-171-restart", "py", "killed",
     why="F-171 (a): the gate's pin cursor must restart when a claimed stamp rises (cp1-v-2)")
 mut("F-171-walk", "py", "killed",
     ("bindings/cpython/src/py_handle.c", "            if (!force && n->stamp > last_stamp) {",
-     "            if (!force) {   /* MUTANT: each node searches from the youngest pin again */"),
+     "            if (!force && (1 || n->stamp > last_stamp)) {   /* MUTANT: each node searches from the youngest pin again */"),
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
 # F-001 has no row until bind/U2 (CP3): its only killer, the 16-reader deadlock test, kills the attached-wait mutant
 # only sometimes (survived 4 runs and was killed once on 9 Oct). revert_check lists F-001 as deferred meanwhile.
