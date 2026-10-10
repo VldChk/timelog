@@ -10,6 +10,7 @@ ab.py runs these against every tag from v1.4.0 on, so they use v1.4.0's facade; 
 ABSENT where the method is missing (printed "SKIP absent": ab.py reports the benchmark as new).
 """
 import array
+import os
 import sys
 import sysconfig
 import threading
@@ -211,9 +212,12 @@ def py_tomb_iter():
 
 @bench("F-164", "ns/op")
 def py_ft_scale():
+    """Point reads on one log, one reader per core this run may use (ab.py pins two): more readers than cores would
+    time-slice instead of scaling (cp0-c-13)."""
     if not gil_off():
         return None
-    log, threads, counts, stop = loaded(), 4, [0] * 4, threading.Event()
+    threads = len(os.sched_getaffinity(0))
+    log, counts, stop = loaded(), [0] * threads, threading.Event()
 
     def reader(i):
         k, n = i, 0
