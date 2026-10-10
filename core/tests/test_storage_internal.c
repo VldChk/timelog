@@ -29,6 +29,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 static tl_status_t test_segment_build_l0(tl_alloc_ctx_t* alloc,
                                           const tl_record_t* records,
@@ -1598,6 +1599,200 @@ TEST_DECLARE(storage_manifest_builder_remove_duplicate) {
     tl__alloc_destroy(&alloc);
 }
 
+/* One build of base with NULL-terminated removal and addition lists; the
+ * manifest it builds is released at once. */
+static tl_status_t f047_build(tl_alloc_ctx_t* alloc, const tl_manifest_t* base,
+                              tl_segment_t* const* rm0, tl_segment_t* const* rm1,
+                              tl_segment_t* const* add0, tl_segment_t* const* add1) {
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, alloc, base);
+    tl_status_t st = TL_OK;
+    for (; st == TL_OK && *rm0 != NULL; rm0++) st = tl_manifest_builder_remove_l0(&mb, *rm0);
+    for (; st == TL_OK && *rm1 != NULL; rm1++) st = tl_manifest_builder_remove_l1(&mb, *rm1);
+    for (; st == TL_OK && *add0 != NULL; add0++) st = tl_manifest_builder_add_l0(&mb, *add0);
+    for (; st == TL_OK && *add1 != NULL; add1++) st = tl_manifest_builder_add_l1(&mb, *add1);
+    tl_manifest_t* m = NULL;
+    if (st == TL_OK) {
+        st = tl_manifest_builder_build(&mb, &m);
+    }
+    tl_manifest_builder_destroy(&mb);
+    tl_manifest_release(m);
+    return st;
+}
+
+/* F-047: the sorted-list validation rejects every invalid list it rejected
+ * before, at both levels: base L0 {a0, b0}, L1 {a1, b1}; c0 and c1 are new. */
+TEST_DECLARE(f047_builder_rejects_every_invalid_list) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r[1] = {{10, 1}};
+    tl_record_t r1[3] = {{10, 1}, {110, 2}, {210, 3}};
+    tl_segment_t *a0 = NULL, *b0 = NULL, *c0 = NULL, *a1 = NULL, *b1 = NULL, *c1 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 1, &a0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 2, &b0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 3, &c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[0], 1, 256, 0, 100, false, 1, &a1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[1], 1, 256, 100, 200, false, 1, &b1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[2], 1, 256, 200, 300, false, 1, &c1));
+
+    tl_segment_t* none[] = {NULL};
+    tl_segment_t* base_l0[] = {a0, b0, NULL};
+    tl_segment_t* base_l1[] = {a1, b1, NULL};
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, base_l0[i]));
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, base_l1[i]));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_segment_t* a0a0[] = {a0, a0, NULL};
+    tl_segment_t* a1a1[] = {a1, a1, NULL};
+    tl_segment_t* c0c0[] = {c0, c0, NULL};
+    tl_segment_t* c1c1[] = {c1, c1, NULL};
+    tl_segment_t* l_a0[] = {a0, NULL};
+    tl_segment_t* l_a1[] = {a1, NULL};
+    tl_segment_t* l_b1[] = {b1, NULL};
+    tl_segment_t* l_c0[] = {c0, NULL};
+    tl_segment_t* l_c1[] = {c1, NULL};
+    /* duplicate removal */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, a0a0, none, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, a1a1, none, none));
+    /* removal not in the base (or not in that level's list) */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, l_c0, none, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_c1, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_a0, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, NULL, l_a0, none, none, none));
+    /* add in the removal set */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, l_a0, none, l_a0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_a1, none, l_a1));
+    /* add already in the base */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, l_a0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, none, l_b1));
+    /* duplicate add */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, c0c0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, none, c1c1));
+    /* add in both levels: the add functions check the level, so plant c0 in
+     * the L1 list behind their back */
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, c1));
+    mb.add_l1[0] = c0;
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_manifest_builder_build(&mb, &m));
+    TEST_ASSERT_NULL(m);
+    tl_manifest_builder_destroy(&mb);
+
+    /* control: the valid mix builds, and keeps exactly what it should */
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_remove_l0(&mb, a0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_remove_l1(&mb, a1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, c1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+    TEST_ASSERT_EQ(2, tl_manifest_l0_count(m));
+    TEST_ASSERT_PTR_EQ(b0, tl_manifest_l0_get(m, 0));
+    TEST_ASSERT_PTR_EQ(c0, tl_manifest_l0_get(m, 1));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_count(m));
+    TEST_ASSERT_PTR_EQ(b1, tl_manifest_l1_get(m, 0));
+    TEST_ASSERT_PTR_EQ(c1, tl_manifest_l1_get(m, 1));
+    TEST_ASSERT(tl_manifest_validate(m));
+    tl_manifest_release(m);
+
+    tl_manifest_release(base);
+    tl_segment_t* all[] = {a0, b0, c0, a1, b1, c1};
+    for (int i = 0; i < 6; i++) {
+        tl_segment_release(all[i]);
+    }
+    tl__alloc_destroy(&alloc);
+}
+
+/* CPU seconds per build of the steady-state compaction shape over n windows
+ * (V-PERF-1): a base of n one-record L1 segments, all removed and replaced by
+ * n new ones. The segments are built outside the timing; the timing repeats
+ * until it covers at least 20 ms, so a coarse clock() is enough. */
+static double f047_readd_seconds(size_t n) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_segment_t** old_segs = malloc(n * sizeof(*old_segs));
+    tl_segment_t** new_segs = malloc(n * sizeof(*new_segs));
+    if (old_segs == NULL || new_segs == NULL) {
+        free(old_segs);
+        free(new_segs);
+        return -1.0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        tl_record_t rec = {(tl_ts_t)(i * 100), (tl_handle_t)(i + 1)};
+        old_segs[i] = new_segs[i] = NULL;
+        (void)tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 1, &old_segs[i]);
+        (void)tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 2, &new_segs[i]);
+    }
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (size_t i = 0; i < n; i++) {
+        (void)tl_manifest_builder_add_l1(&mb, old_segs[i]);
+    }
+    tl_status_t st = tl_manifest_builder_build(&mb, &base);
+    tl_manifest_builder_destroy(&mb);
+
+    double per_build = -1.0;
+    if (st == TL_OK) {
+        int reps = 0;
+        clock_t t0 = clock();
+        clock_t spent = 0;
+        while (st == TL_OK && (reps == 0 || spent < CLOCKS_PER_SEC / 50)) {
+            tl_manifest_t* m = NULL;
+            tl_manifest_builder_init(&mb, &alloc, base);
+            for (size_t i = 0; i < n; i++) {
+                (void)tl_manifest_builder_remove_l1(&mb, old_segs[i]);
+                (void)tl_manifest_builder_add_l1(&mb, new_segs[i]);
+            }
+            st = tl_manifest_builder_build(&mb, &m);
+            tl_manifest_builder_destroy(&mb);
+            tl_manifest_release(m);
+            reps++;
+            spent = clock() - t0;
+        }
+        if (st == TL_OK) {
+            per_build = (double)spent / CLOCKS_PER_SEC / reps;
+        }
+    }
+    tl_manifest_release(base);
+    for (size_t i = 0; i < n; i++) {
+        tl_segment_release(old_segs[i]);
+        tl_segment_release(new_segs[i]);
+    }
+    free(old_segs);
+    free(new_segs);
+    tl__alloc_destroy(&alloc);
+    return per_build;
+}
+
+/* F-047: a build that removes and re-adds n L1 segments costs O(n log n), not
+ * O(n^2): one compaction across 100k one-record windows took 13 s in v1.4.0.
+ * A ratio of sizes, never a wall-clock bound (PLAN 4a): O(n log n) gives about
+ * 13 between n and 10n, O(n^2) about 100. Three attempts against noise. */
+TEST_DECLARE(f047_builder_cost_is_flat) {
+    double ratio = 0.0;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        double small = f047_readd_seconds(1000);
+        double big = f047_readd_seconds(10000);
+        TEST_ASSERT_MSG(small > 0.0 && big > 0.0, "trigger not reached: a remove-and-re-add build failed");
+        ratio = big / small;
+        if (ratio < 40.0) {
+            return;
+        }
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "cost(10n) / cost(n) = %.1f, want < 40 (O(n log n): about 13, O(n^2): about 100)",
+             ratio);
+    TEST_ASSERT_MSG(0, msg);
+}
+
 /*===========================================================================
  * Edge Case Tests
  *===========================================================================*/
@@ -2040,6 +2235,8 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_manifest_bounds_cached);
     RUN_TEST(storage_manifest_builder_remove_nonexistent);
     RUN_TEST(storage_manifest_builder_remove_duplicate);
+    RUN_TEST(f047_builder_rejects_every_invalid_list);
+    RUN_TEST(f047_builder_cost_is_flat);
 
     /* Edge case tests */
     RUN_TEST(storage_segment_build_l0_invalid_tombstone_interval);

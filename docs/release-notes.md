@@ -183,6 +183,10 @@ Focus: correctness fixes from the October 2026 review.
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- A compaction that removes and re-adds many L1 segments (a late record in a
+  log of sparse windows) now validates its manifest in O(n log n) of the
+  segment count instead of O(n^2); in 1.4.0 one late record in a log of
+  100,000 one-record windows held the background worker for 13 to 24 s.
 
 ### For contributors
 

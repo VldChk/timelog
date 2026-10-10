@@ -663,6 +663,13 @@ mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_Non
                               "        if (0 && ts_kw != NULL) {   /* MUTANT */"),
     why="append(ts, obj, ts=X) ignores ts=X and stores the record at ts")
 
+# ---- perf/manifest-and-rebase (CP5): sorted builder validation (F-047), publish rebase (F-044) ----------------------
+mut("F-047", "core", "killed",
+    (MS, "    return len > 0 && bsearch(&seg, arr, len, sizeof(*arr), compare_seg_addr) != NULL;",
+     "    for (size_t i = 0; i < len; i++) {   /* MUTANT: v1.4.0's linear membership */\n"
+     "        if (arr[i] == seg) return true;\n    }\n    return false;"),
+    why="builder membership is a linear scan again: O(n^2) per remove-and-re-add (f047_builder_cost_is_flat)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
