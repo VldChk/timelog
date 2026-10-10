@@ -391,14 +391,11 @@ TEST_DECLARE(cint_merge_multi_window) {
     tl_close(tl);
 }
 
-/**
- * Test residual tombstones when output window range is capped.
- *
- * This simulates a capped output range by overriding output window IDs
- * after selection. The merge should emit a tombstone-only L0 segment
- * that preserves tombstone intervals outside the capped range.
- */
-TEST_DECLARE(cint_residual_tombstones_preserved_under_window_cap) {
+/* The residual of a compaction capped to the output window [0, 100) (window
+ * size 100) whose only input is one tombstone: tl_compact_merge on a context
+ * built by hand, since selection never caps the output this way (F-041). It
+ * must be the single tombstone-only interval want. */
+static void residual_case(tl_interval_t tomb, tl_interval_t want) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.window_size = 100;
@@ -411,24 +408,15 @@ TEST_DECLARE(cint_residual_tombstones_preserved_under_window_cap) {
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire_internal(tl, &tl->alloc, &ctx.snapshot));
     ctx.applied_seq = TL_MAX((tl_seq_t)1, tl_snapshot_seq(ctx.snapshot));
 
-    tl_interval_t tomb = {0, 300, false, 1};
     tl_segment_t* seg = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc,
-                                                   NULL, 0,
-                                                   &tomb, 1,
-                                                   cfg.target_page_bytes,
-                                                   1, &seg));
-
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc, NULL, 0, &tomb, 1,
+                                                   cfg.target_page_bytes, 1, &seg));
     ctx.input_l0 = tl__malloc(ctx.alloc, sizeof(tl_segment_t*));
     TEST_ASSERT_NOT_NULL(ctx.input_l0);
     ctx.input_l0[0] = seg;
     ctx.input_l0_len = 1;
-
-    /* Cap output to a single window [0,100) to force residuals. */
     ctx.output_min_wid = 0;
     ctx.output_max_wid = 0;
-    ctx.output_min_ts = 0;
-    ctx.output_max_ts = 299;
     ctx.generation = 1;
 
     TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
@@ -437,61 +425,32 @@ TEST_DECLARE(cint_residual_tombstones_preserved_under_window_cap) {
     TEST_ASSERT(tl_segment_is_tombstone_only(ctx.residual_tomb));
     tl_intervals_imm_t res = tl_segment_tombstones_imm(ctx.residual_tomb);
     TEST_ASSERT_EQ(1, res.len);
-    TEST_ASSERT_EQ(100, res.data[0].start);
-    TEST_ASSERT_EQ(300, res.data[0].end);
-    TEST_ASSERT(!res.data[0].end_unbounded);
+    TEST_ASSERT_EQ(want.start, res.data[0].start);
+    TEST_ASSERT_EQ(want.end_unbounded, res.data[0].end_unbounded);
+    if (!want.end_unbounded) {
+        TEST_ASSERT_EQ(want.end, res.data[0].end);
+    }
 
     tl_compact_ctx_destroy(&ctx);
     tl_close(tl);
 }
 
-/**
- * Test residual tombstones for unbounded deletes when output range is capped.
- */
+/* The part of a tombstone past the capped output survives as residual. */
+TEST_DECLARE(cint_residual_tombstones_preserved_under_window_cap) {
+    residual_case((tl_interval_t){0, 300, false, 1}, (tl_interval_t){100, 300, false, 1});
+}
+
 TEST_DECLARE(cint_residual_tombstones_unbounded) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.window_size = 100;
+    residual_case((tl_interval_t){50, 0, true, 1}, (tl_interval_t){100, 0, true, 1});
+}
 
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    tl_compact_ctx_t ctx;
-    tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire_internal(tl, &tl->alloc, &ctx.snapshot));
-    ctx.applied_seq = TL_MAX((tl_seq_t)1, tl_snapshot_seq(ctx.snapshot));
-
-    tl_interval_t tomb = {50, 0, true, 1};
-    tl_segment_t* seg = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc,
-                                                   NULL, 0,
-                                                   &tomb, 1,
-                                                   cfg.target_page_bytes,
-                                                   1, &seg));
-
-    ctx.input_l0 = tl__malloc(ctx.alloc, sizeof(tl_segment_t*));
-    TEST_ASSERT_NOT_NULL(ctx.input_l0);
-    ctx.input_l0[0] = seg;
-    ctx.input_l0_len = 1;
-
-    /* Cap output to a single window [0,100) to force residuals. */
-    ctx.output_min_wid = 0;
-    ctx.output_max_wid = 0;
-    ctx.output_min_ts = 50;
-    ctx.output_max_ts = TL_TS_MAX;
-    ctx.generation = 1;
-
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
-
-    TEST_ASSERT_NOT_NULL(ctx.residual_tomb);
-    TEST_ASSERT(tl_segment_is_tombstone_only(ctx.residual_tomb));
-    tl_intervals_imm_t res = tl_segment_tombstones_imm(ctx.residual_tomb);
-    TEST_ASSERT_EQ(1, res.len);
-    TEST_ASSERT_EQ(100, res.data[0].start);
-    TEST_ASSERT(res.data[0].end_unbounded);
-
-    tl_compact_ctx_destroy(&ctx);
-    tl_close(tl);
+/* F-118 (rows S4a, S4b): a tombstone that starts past the output window keeps
+ * its own start in the residual (max(start, window end)), bounded or not.
+ * Widened to the window end, it deleted records it never covered; the tests
+ * above start at or before the window end, where both agree. */
+TEST_DECLARE(f118_residual_keeps_a_start_past_the_window) {
+    residual_case((tl_interval_t){150, 300, false, 1}, (tl_interval_t){150, 300, false, 1});
+    residual_case((tl_interval_t){150, 0, true, 1}, (tl_interval_t){150, 0, true, 1});
 }
 
 /**
@@ -1120,6 +1079,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(cint_merge_multi_window);
     RUN_TEST(cint_residual_tombstones_preserved_under_window_cap);
     RUN_TEST(cint_residual_tombstones_unbounded);
+    RUN_TEST(f118_residual_keeps_a_start_past_the_window);
     RUN_TEST(cint_compaction_respects_input_watermarks);
 
     /* Compaction publication tests (1 test) */

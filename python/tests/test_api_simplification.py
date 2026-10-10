@@ -1,7 +1,14 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
+import time
+
 import pytest
 from timelog import Timelog
+
+
+def _adaptive_on(log):
+    """The engine reports an adaptive window only when adaptive sizing is on."""
+    return log.stats()["adaptive"]["window"] > 0
 
 
 # =============================================================================
@@ -18,16 +25,6 @@ class TestAdaptiveDict:
             log.append(1, "a")
             assert list(log) == [(1, "a")]
 
-    def test_adaptive_dict_multiple_keys(self):
-        """Multiple keys in adaptive dict are accepted."""
-        with Timelog(adaptive={
-            "target_records": 5000,
-            "min_window": 100,
-            "max_window": 100000,
-            "alpha": 0.3,
-        }) as log:
-            log.append(1, "a")
-
     def test_adaptive_dict_all_keys(self):
         """All 10 adaptive keys are accepted."""
         with Timelog(adaptive={
@@ -42,17 +39,17 @@ class TestAdaptiveDict:
             "failure_backoff_threshold": 5,
             "failure_backoff_pct": 20,
         }) as log:
-            log.append(1, "a")
+            assert _adaptive_on(log)
 
     def test_adaptive_none_accepted(self):
         """adaptive=None is the same as omitting it."""
         with Timelog(adaptive=None) as log:
-            log.append(1, "a")
+            assert not _adaptive_on(log)
 
     def test_adaptive_empty_dict(self):
-        """Empty adaptive dict is valid (all defaults)."""
+        """Empty adaptive dict is valid (all defaults: adaptive stays off)."""
         with Timelog(adaptive={}) as log:
-            log.append(1, "a")
+            assert not _adaptive_on(log)
 
     def test_adaptive_unknown_key_rejected(self):
         """Unknown key in adaptive dict raises ValueError."""
@@ -85,7 +82,7 @@ class TestAdaptiveDict:
     def test_adaptive_flat_still_works(self):
         """Flat adaptive_* kwargs continue to work (backward compat)."""
         with Timelog(adaptive_target_records=5000) as log:
-            log.append(1, "a")
+            assert _adaptive_on(log)
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_flat(self, val):
@@ -99,6 +96,40 @@ class TestAdaptiveDict:
         with pytest.raises(ValueError, match="adaptive_alpha must be finite"):
             Timelog(adaptive={"alpha": val})
 
+    def test_f118_adaptive_window_follows_density_then_freezes(self):
+        """F-118: adaptive sizing works end to end. The worker's flush path
+        (maint_step) samples the density, the first compaction moves the window
+        to target_records / density, and once L1 segments exist the window
+        stays put at another density (invariant 9). A density never sampled,
+        a candidate never computed, a window never committed and a grid never
+        frozen each passed every Python test."""
+        with Timelog(maintenance="disabled", busy_policy="raise", window_size=5000,
+                     memtable_max_bytes=64 * 1024,
+                     adaptive={"target_records": 1000, "min_window": 10,
+                               "max_window": 1_000_000, "warmup_flushes": 1,
+                               "alpha": 1.0}) as log:
+            for t in range(10_000):              # 1 record per unit: 2 seals
+                log.append(t, t)
+            while log.maint_step():               # flushed by maint_step only
+                pass
+            assert log.stats()["adaptive"]["flush_count"] > 0
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            s = log.stats()
+            assert s["storage"]["segments_l1"] > 0, "trigger not reached: no L1 segment"
+            window = s["adaptive"]["window"]
+            assert window != 5000                 # moved off the configured window
+            for t in range(10_000, 110_000, 50):  # density 1/50: candidate 50000
+                log.append(t, t)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            assert log.stats()["adaptive"]["window"] == window
+            assert len(log) == 12_000
+
 
 # =============================================================================
 # Category 2: compaction dict kwarg
@@ -108,11 +139,6 @@ class TestAdaptiveDict:
 class TestCompactionDict:
     """Test compaction={...} grouped kwarg."""
 
-    def test_compaction_dict_basic(self):
-        """compaction dict with target_bytes is accepted."""
-        with Timelog(compaction={"target_bytes": 1048576}) as log:
-            log.append(1, "a")
-
     def test_compaction_dict_all_keys(self):
         """All 3 compaction keys are accepted."""
         with Timelog(compaction={
@@ -121,16 +147,19 @@ class TestCompactionDict:
             "max_windows": 8,
         }) as log:
             log.append(1, "a")
+            assert len(log) == 1
 
     def test_compaction_none_accepted(self):
         """compaction=None is accepted."""
         with Timelog(compaction=None) as log:
             log.append(1, "a")
+            assert len(log) == 1
 
     def test_compaction_empty_dict(self):
         """Empty compaction dict is valid."""
         with Timelog(compaction={}) as log:
             log.append(1, "a")
+            assert len(log) == 1
 
     def test_compaction_unknown_key_rejected(self):
         """Unknown key in compaction dict raises ValueError."""
@@ -159,6 +188,7 @@ class TestCompactionDict:
         """Flat compaction kwargs continue to work."""
         with Timelog(compaction_target_bytes=1048576) as log:
             log.append(1, "a")
+            assert len(log) == 1
 
 
 # =============================================================================
@@ -175,7 +205,7 @@ class TestBothDicts:
             adaptive={"target_records": 5000, "alpha": 0.3},
             compaction={"target_bytes": 1048576},
         ) as log:
-            log.append(1, "a")
+            assert _adaptive_on(log)
 
     def test_mixed_dict_and_flat(self):
         """Dict for one group, flat kwargs for the other."""
@@ -183,7 +213,7 @@ class TestBothDicts:
             adaptive={"target_records": 5000},
             compaction_target_bytes=1048576,
         ) as log:
-            log.append(1, "a")
+            assert _adaptive_on(log)
 
 
 # =============================================================================
@@ -228,7 +258,7 @@ class TestPresets:
     def test_for_streaming_with_overrides(self):
         """for_streaming() accepts overrides."""
         with Timelog.for_streaming(time_unit="us") as log:
-            log.append(1, "a")
+            assert (log.time_unit, log.maintenance_mode) == ("us", "background")
 
     def test_for_bulk_ingest_creates_timelog(self):
         """for_bulk_ingest() returns a working Timelog."""
@@ -241,7 +271,7 @@ class TestPresets:
     def test_for_bulk_ingest_with_overrides(self):
         """for_bulk_ingest() accepts overrides."""
         with Timelog.for_bulk_ingest(time_unit="ns") as log:
-            log.append(1, "a")
+            assert (log.time_unit, log.maintenance_mode) == ("ns", "disabled")
 
     def test_for_low_latency_creates_timelog(self):
         """for_low_latency() returns a working Timelog."""
@@ -252,7 +282,7 @@ class TestPresets:
     def test_for_low_latency_with_overrides(self):
         """for_low_latency() accepts overrides."""
         with Timelog.for_low_latency(time_unit="s") as log:
-            log.append(1, "a")
+            assert (log.time_unit, log.busy_policy) == ("s", "raise")
 
     def test_preset_returns_timelog_instance(self):
         """All presets return Timelog (subclass) instances."""
@@ -264,7 +294,46 @@ class TestPresets:
     def test_preset_override_maintenance(self):
         """Presets allow overriding maintenance mode."""
         with Timelog.for_streaming(maintenance="disabled") as log:
-            log.append(1, "a")
+            assert log.maintenance_mode == "disabled"
+
+    def test_f137_presets_pass_their_kwargs(self):
+        """F-137: each preset passes exactly its documented kwargs, and an
+        override wins. A preset that lost its 16 MiB memtable passed every
+        test."""
+        seen = []
+
+        class Recorder(Timelog):
+            def __init__(self, **kw):
+                seen.append(kw)
+                super().__init__(**kw)
+
+        expected = {
+            "for_streaming": {"maintenance": "background", "busy_policy": "flush"},
+            "for_bulk_ingest": {"maintenance": "disabled", "busy_policy": "flush",
+                                "memtable_max_bytes": 16 * 1024 * 1024},
+            "for_low_latency": {"maintenance": "background", "busy_policy": "raise",
+                                "memtable_max_bytes": 256 * 1024, "sealed_wait_ms": 0},
+        }
+        for name, kwargs in expected.items():
+            getattr(Recorder, name)().close()
+            assert seen.pop() == kwargs, name
+        Recorder.for_bulk_ingest(memtable_max_bytes=4096, time_unit="ns").close()
+        assert seen.pop() == {"maintenance": "disabled", "busy_policy": "flush",
+                              "memtable_max_bytes": 4096, "time_unit": "ns"}
+
+    def test_f118_for_streaming_worker_flushes_on_its_own(self):
+        """F-118: the background worker flushes with no flush() call. A worker
+        that never flushed passed every Python test. Liveness poll, up to 10 s;
+        it takes milliseconds."""
+        with Timelog.for_streaming(memtable_max_bytes=64 * 1024) as log:
+            for t in range(10_000):              # 2 seals; the queue never fills
+                log.append(t, t)
+            deadline = time.monotonic() + 10
+            while (log.stats()["operational"]["flushes_total"] == 0
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+            assert log.stats()["operational"]["flushes_total"] > 0
+            assert len(log) == 10_000
 
     def test_preset_with_dict_kwargs(self):
         """Presets accept dict kwargs too."""
@@ -272,3 +341,4 @@ class TestPresets:
             compaction={"target_bytes": 1048576}
         ) as log:
             log.append(1, "a")
+            assert (len(log), log.busy_policy) == (1, "flush")

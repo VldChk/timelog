@@ -30,6 +30,18 @@
 #include <string.h>
 #include <stdint.h>
 
+/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
+static tl_stats_t func_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
 /*===========================================================================
  * Snapshot Tests
  *===========================================================================*/
@@ -904,58 +916,78 @@ TEST_DECLARE(func_count_cross_validate_l1) {
     tl_close(tl);
 }
 
-TEST_DECLARE(func_count_ooo_runs_with_tombstones) {
-    /* Verify count correctly handles OOO runs in active buffer with tombstones.
-     * OOO runs use per-record cursor scan with run-level watermark. */
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
-
-    /* Insert in-order records first */
-    for (tl_ts_t ts = 0; ts < 20; ts++) {
-        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts * 10, (tl_handle_t)(ts + 1)));
+/* Count == iteration on five ranges, the unbounded one included. */
+static void f068_counts_match_rows(const tl_snapshot_t* snap) {
+    static const tl_ts_t ranges[5][2] = {
+        {TL_TS_MIN, TL_TS_MAX}, {0, 500}, {100, 400}, {950, 2100}, {2000, 40000}};
+    for (int r = 0; r < 5; r++) {
+        bool unbounded = (ranges[r][1] == TL_TS_MAX);
+        uint64_t count = 0;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, ranges[r][0], ranges[r][1],
+                                                          unbounded, &count));
+        tl_iter_t* it = NULL;
+        TEST_ASSERT_STATUS(TL_OK, unbounded ? tl_iter_since(snap, ranges[r][0], &it)
+                                            : tl_iter_range(snap, ranges[r][0], ranges[r][1], &it));
+        uint64_t rows = 0;
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            rows++;
+        }
+        tl_iter_destroy(it);
+        TEST_ASSERT_EQ_U64(rows, count);
     }
+}
 
-    /* Insert OOO records that fall between in-order records */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5, 100));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 15, 101));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 25, 102));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 35, 103));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 45, 104));
+/* F-068: counts over out-of-order runs. A run forms only at 1024 late records
+ * (the old test appended 5, so a count that ignored every run passed). Checked
+ * with the run in the active memtable, then in a sealed memrun under a newer
+ * delete (F-021: each run is filtered with its own watermark). */
+TEST_DECLARE(f068_count_ooo_runs_with_tombstones) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 128 * 1024;
+    cfg.ooo_budget_bytes = 24 * 1024;   /* 1100 late records stay under it */
 
-    /* Delete range covering some OOO and some in-order records */
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 10, 40));
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t i = 0; i < 3000; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, i * 10, 1));
+    }
+    for (tl_ts_t k = 0; k < 1100; k++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5 + k * 10, 2));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 400));
 
-    /* Compare optimized count vs scan */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-
-    /* Full range cross-validate */
-    uint64_t opt_count = 0;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, 0, 200,
-                                                       false, &opt_count));
-
-    tl_iter_t* it = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 200, &it));
-    uint64_t scan_count = 0;
-    tl_record_t rec;
-    while (tl_iter_next(it, &rec) == TL_OK) { scan_count++; }
-    tl_iter_destroy(it);
-
-    TEST_ASSERT_EQ((long long)scan_count, (long long)opt_count);
-
-    /* Targeted range that's purely inside tombstoned area */
-    uint64_t tomb_count = 0;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, 10, 40,
-                                                       false, &tomb_count));
-    tl_iter_t* it2 = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 10, 40, &it2));
-    uint64_t tomb_scan = 0;
-    while (tl_iter_next(it2, &rec) == TL_OK) { tomb_scan++; }
-    tl_iter_destroy(it2);
-
-    TEST_ASSERT_EQ((long long)tomb_scan, (long long)tomb_count);
-
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool active_run = tl_ooorunset_count(tl_memview_ooo_runs(mv)) > 0 &&
+                      tl_memview_sealed_len(mv) == 0;
+    if (active_run) {
+        f068_counts_match_rows(snap);
+    }
     tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(active_run, "trigger not reached: no OOO run in the active memtable");
+
+    /* In-order appends until the memtable seals with the run inside it. */
+    for (tl_ts_t ts = 30000; ts < 40000 && func_stats(tl).memtable_sealed_runs == 0; ts += 64) {
+        for (tl_ts_t j = 0; j < 64; j++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts + j, 3));
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 950, 2100));   /* newer than the run */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    mv = tl_snapshot_memview(snap);
+    bool sealed_run = tl_memview_sealed_len(mv) == 1 &&
+                      tl_memrun_ooo_run_count(tl_memview_sealed_get(mv, 0)) > 0;
+    if (sealed_run) {
+        f068_counts_match_rows(snap);
+    }
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(sealed_run, "trigger not reached: no sealed memrun holding an OOO run");
+
     tl_close(tl);
 }
 
@@ -1717,71 +1749,87 @@ TEST_DECLARE(func_stats_null_checks) {
  * Maintenance Configuration Tests
  *===========================================================================*/
 
-TEST_DECLARE(func_compaction_safety_valve_config) {
-    /* Verify safety valve config: max_delta_segments sets hard limit for L0.
-     * When L0 >= max_delta_segments, compaction must run. */
+/* n flushes of records_per_flush records each, flush i at base_ts + i * 1000;
+ * false if any append or flush fails. */
+static bool func_flush_n_times_checked(tl_timelog_t* tl, int n, tl_ts_t base_ts, int records_per_flush) {
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < records_per_flush; j++) {
+            tl_ts_t ts = base_ts + (tl_ts_t)(i * 1000) + j;
+            tl_status_t st = tl_append(tl, ts, (tl_handle_t)(uintptr_t)(ts + 1));
+            if (st != TL_OK) {
+                return false;
+            }
+        }
+        tl_status_t st = tl_flush(tl);
+        if (st != TL_OK) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* F-137: max_delta_segments is the L0 count at which compaction is due: with
+ * 4, three flushed segments leave tl_maint_step() idle and the fourth makes it
+ * compact. The old test only opened the log. */
+TEST_DECLARE(f137_compaction_safety_valve) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
-    cfg.max_delta_segments = 4;   /* Low limit for testing */
-    cfg.sealed_max_runs = 4;
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.max_delta_segments = 4;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT(func_flush_n_times_checked(tl, 3, 0, 10));
+    TEST_ASSERT_STATUS(TL_EOF, tl_maint_step(tl));   /* 3 < 4: not due */
+    TEST_ASSERT_EQ_U64(3, func_stats(tl).segments_l0);
 
-    /* Verify timelog functional */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));
-
+    TEST_ASSERT(func_flush_n_times_checked(tl, 1, 3000, 10));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));    /* 4 >= 4: compacts */
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT(s.segments_l1 > 0);
+    TEST_ASSERT_EQ_U64(40, s.records_estimate);
     tl_close(tl);
 }
 
-TEST_DECLARE(func_periodic_wake_config) {
-    /* Verify maintenance_wakeup_ms config is accepted.
-     * Periodic wake ensures worker detects pressure even without signals. */
+/* F-118: the background worker flushes and compacts with no help from the
+ * application. A worker that never did either passed the suite, because the
+ * tests flushed or compacted themselves. Liveness poll, up to 10 s; it takes
+ * milliseconds. Replaces a test that only checked maintenance_wakeup_ms. */
+TEST_DECLARE(f118_background_worker_liveness) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
-    cfg.maintenance_wakeup_ms = 50;  /* 50ms wakeup interval */
-    cfg.maintenance_mode = TL_MAINT_BACKGROUND;
+    cfg.memtable_max_bytes = 480;   /* a seal every 30 records */
+    cfg.max_delta_segments = 2;     /* two L0 segments make compaction due */
+    cfg.sealed_wait_ms = 1;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Insert data */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 2));
-
-    /* Brief wait for worker to potentially wake */
-    tl_sleep_ms(60);
-
-    /* Verify data intact */
-    tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-
-    tl_stats_t stats;
-    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    TEST_ASSERT_EQ(2, stats.records_estimate);
-
-    tl_snapshot_release(snap);
+    bool appended = true;
+    for (tl_ts_t ts = 0; ts < 2000; ts++) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        appended = appended && (st == TL_OK || st == TL_EBUSY);   /* EBUSY: stored */
+    }
+    tl_stats_t s = func_stats(tl);
+    for (int i = 0; i < 1000 && (s.flushes_total == 0 || s.compactions_total == 0); i++) {
+        tl_sleep_ms(10);
+        s = func_stats(tl);
+    }
+    uint64_t count = 0;
+    tl_status_t count_st = tl_count(tl, &count);
     tl_close(tl);
+
+    TEST_ASSERT(appended);
+    TEST_ASSERT(s.flushes_total > 0);
+    TEST_ASSERT(s.compactions_total > 0);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(2000, count);
 }
 
 
 /*===========================================================================
  * Compaction Tests
  *===========================================================================*/
-
-/**
- * Helper: Fill memtable and flush to create L0 segments.
- */
-static void func_flush_n_times(tl_timelog_t* tl, int n, tl_ts_t base_ts, int records_per_flush) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < records_per_flush; j++) {
-            tl_ts_t ts = base_ts + (i * 1000) + j;
-            tl_append(tl, ts, (tl_handle_t)(ts + 1));
-        }
-        tl_flush(tl);
-    }
-}
 
 /*---------------------------------------------------------------------------
  * Drop handle tracker (for callback tests)
@@ -1802,37 +1850,18 @@ static void func_track_dropped_handle(void* ctx, tl_ts_t ts, tl_handle_t handle)
     }
 }
 
-/*---------------------------------------------------------------------------
- * Helper: request compaction and run maintenance to quiescence (public API)
- *---------------------------------------------------------------------------*/
-static tl_status_t func_compact_to_quiescence(tl_timelog_t* tl) {
-    tl_status_t st = tl_compact(tl);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    do {
-        st = tl_maint_step(tl);
-    } while (st == TL_OK);
-
-    return st;  /* TL_EOF on success, or error */
+/* tl_maint_step until it reports no work: TL_EOF, or the error. */
+static tl_status_t func_drain(tl_timelog_t* tl) {
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    return st;
 }
 
-/*---------------------------------------------------------------------------
- * Compaction Trigger Tests
- *---------------------------------------------------------------------------*/
-
-/*---------------------------------------------------------------------------
- * Compaction Selection Tests
- *---------------------------------------------------------------------------*/
-
-/*---------------------------------------------------------------------------
- * Compaction Merge Tests
- *---------------------------------------------------------------------------*/
-
-/*---------------------------------------------------------------------------
- * Compaction Publication Tests
- *---------------------------------------------------------------------------*/
+/* Request compaction, then drain: TL_EOF on success, or the error. */
+static tl_status_t func_compact_to_quiescence(tl_timelog_t* tl) {
+    tl_status_t st = tl_compact(tl);
+    return (st != TL_OK) ? st : func_drain(tl);
+}
 
 /*---------------------------------------------------------------------------
  * Compaction End-to-End Tests
@@ -1847,7 +1876,7 @@ TEST_DECLARE(func_compact_one_basic) {
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
 
     /* Create 2 L0 segments */
-    func_flush_n_times(tl, 2, 1000, 5);
+    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 1000, 5));
 
     /* Run full compaction via public API */
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
@@ -1991,14 +2020,18 @@ TEST_DECLARE(func_compact_validate_passes) {
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
 
     /* Create some L0 segments */
-    func_flush_n_times(tl, 3, 1000, 10);
+    TEST_ASSERT(func_flush_n_times_checked(tl, 3, 1000, 10));
 
     /* Run compaction */
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
 
-    /* Validate should pass */
+    /* The compaction really ran (F-069), then validate checks its output. */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ_U64(0, stats.segments_l0);
+    TEST_ASSERT(stats.segments_l1 > 0);
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
     tl_snapshot_release(snap);
 
@@ -2015,15 +2048,15 @@ TEST_DECLARE(func_compact_multiple_rounds) {
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
 
     /* Round 1: Create 2 L0 segments and compact */
-    func_flush_n_times(tl, 2, 1000, 5);
+    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 1000, 5));
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
 
     /* Round 2: Create 2 more L0 segments and compact */
-    func_flush_n_times(tl, 2, 2000, 5);
+    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 2000, 5));
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
 
     /* Round 3: Create 2 more L0 segments and compact */
-    func_flush_n_times(tl, 2, 3000, 5);
+    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 3000, 5));
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
 
     /* Validate final state */
@@ -2048,22 +2081,6 @@ TEST_DECLARE(func_compact_multiple_rounds) {
 /*---------------------------------------------------------------------------
  * Compaction Edge Case Tests
  *---------------------------------------------------------------------------*/
-
-/**
- * Test that L1 selection uses window bounds, not record bounds.
- * This catches the bug where a sparse L1 segment (record at ts=0 in window [0,3600))
- * would not be selected when new L0 data arrives at ts=1000 in the same window,
- * because record-based overlap check (0 >= 1000) would fail.
- */
-
-/**
- * Test bounded tombstone residual doesn't widen deletes.
- * If tombstone [5000, 10000) but output range ends at ts=3600,
- * residual should start at max(5000, 3600) = 5000, not 3600.
- *
- * Note: We use a bounded tombstone to avoid TL_EOVERFLOW from window span
- * calculations that would occur with TL_TS_MAX tombstones.
- */
 
 /**
  * Test compaction handles records at TL_TS_MAX correctly.
@@ -2125,31 +2142,6 @@ TEST_DECLARE(func_compact_record_at_ts_max) {
     tl_snapshot_release(snap);
     tl_close(tl);
 }
-
-/*---------------------------------------------------------------------------
- * Compaction Manual Mode Tests
- *---------------------------------------------------------------------------*/
-
-/**
- * Test: tl_compact() + tl_maint_step() in manual mode.
- *
- * Verifies that explicit compaction request via tl_compact() is honored
- * by tl_maint_step() in manual mode (TL_MAINT_DISABLED).
- */
-
-/**
- * Test: Manual-mode compaction request survives TL_ENOMEM.
- *
- * Simulates a transient allocation failure during tl_maint_step()
- * and verifies the explicit compaction request is preserved for retry.
- */
-
-/**
- * Test: compaction publish returns EBUSY when manifest changes mid-merge.
- *
- * Uses a helper thread to publish a new L0 segment between merge and publish,
- * which deterministically invalidates ctx->base_manifest.
- */
 
 /*---------------------------------------------------------------------------
  * Compaction Callback Tests
@@ -2249,14 +2241,9 @@ TEST_DECLARE(func_compact_on_drop_handle_invoked) {
 
 TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     /*
-     * Verify L1 non-overlap is maintained across multiple compactions.
-     *
-     * The freeze keeps window boundaries stable after first L1 creation, preventing
-     * adaptive segmentation from changing window boundaries mid-stream. This
-     * test verifies the invariant is preserved by:
-     * 1. Creating L1 segments through compaction
-     * 2. Adding more data and compacting again
-     * 3. Verifying all data is still queryable (L1 non-overlap maintained)
+     * L1 non-overlap across two compactions: each one must succeed (drain to
+     * TL_EOF) and add one L1 segment, then every record is readable and
+     * validate passes. The adaptive freeze itself: f118_adaptive_grid_freeze.
      */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -2276,12 +2263,11 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 40, 40));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
-    /* Compact creates the L1 segment and freezes the window grid. */
-    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
-    while (tl_maint_step(tl) == TL_OK) {}
+    /* Compact creates the L1 segment. */
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    TEST_ASSERT_EQ_U64(1, func_stats(tl).segments_l1);
 
-    /* Build a second L1 segment from window 1 [100, 200). The frozen
-     * grid keeps window boundaries stable and preserves non-overlap. */
+    /* Build a second L1 segment from window 1 [100, 200). */
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 110, 110));
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 120, 120));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
@@ -2290,8 +2276,10 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 140, 140));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
-    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
-    while (tl_maint_step(tl) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    tl_stats_t stats = func_stats(tl);
+    TEST_ASSERT_EQ_U64(0, stats.segments_l0);
+    TEST_ASSERT_EQ_U64(2, stats.segments_l1);
 
     /* All data remains queryable across both L1 windows. */
     tl_snapshot_t* snap = NULL;
@@ -2317,6 +2305,103 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
     tl_close(tl);
+}
+
+/* Appends ts = base + i * step for i < n. Sealed memruns reach L0 only
+ * through tl_maint_step (the worker's flush path, which feeds the adaptive
+ * density): drained whenever a write reports a full queue, and at the end. */
+static bool f118_feed(tl_timelog_t* tl, tl_ts_t base, tl_ts_t step, int n) {
+    for (int i = 0; i < n; i++) {
+        tl_status_t st = tl_append(tl, base + (tl_ts_t)i * step, (tl_handle_t)(i + 1));
+        if ((st != TL_OK && st != TL_EBUSY) ||          /* EBUSY: stored */
+            (st == TL_EBUSY && func_drain(tl) != TL_EOF)) {
+            return false;
+        }
+    }
+    return func_drain(tl) == TL_EOF;
+}
+
+/* F-118 (invariant 9, C-10): once an L1 segment exists the adaptive window
+ * stays put. Phase A: one density, flushed through tl_maint_step only; the
+ * first compaction moves the window off its configured 50000 and creates L1.
+ * Phase B: the same range at one record per 15 units instead of 100,
+ * compacted again: the density changes, the window must not. A grid that never froze, a candidate never computed,
+ * a window never committed and a density never fed each passed the suite. */
+TEST_DECLARE(f118_adaptive_grid_freeze) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 512;
+    cfg.window_size = 50000;
+    cfg.adaptive.target_records = 100;
+    cfg.adaptive.min_window = 1000;
+    cfg.adaptive.max_window = 1000000;
+    cfg.adaptive.alpha = 1.0;            /* follow the latest sample */
+    cfg.adaptive.warmup_flushes = 1;
+    cfg.adaptive.hysteresis_pct = 0;
+    cfg.adaptive.window_quantum = 100;
+    cfg.adaptive.stale_flushes = 0;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT(f118_feed(tl, 0, 100, 500));        /* density 1/100: window 10000 */
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    tl_stats_t a = func_stats(tl);
+    TEST_ASSERT(a.adaptive_flush_count > 0);
+    TEST_ASSERT(a.adaptive_ewma_density > 0.0);
+    TEST_ASSERT(a.adaptive_window != 50000);
+    TEST_ASSERT_MSG(a.segments_l1 > 0, "trigger not reached: no L1 segment, the grid is not frozen");
+
+    TEST_ASSERT(f118_feed(tl, 7, 15, 3000));        /* density 1/15: candidate 1500 */
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    tl_stats_t b = func_stats(tl);
+    TEST_ASSERT_MSG(b.adaptive_ewma_density > 3.0 * a.adaptive_ewma_density,
+                    "trigger not reached: phase B did not change the density");
+    TEST_ASSERT_EQ(a.adaptive_window, b.adaptive_window);
+    TEST_ASSERT_EQ_U64(3500, b.records_estimate);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t valid = tl_validate(snap);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    TEST_ASSERT_STATUS(TL_OK, valid);
+}
+
+/* F-118 (row S7b, guide pitfall 6): L1 inputs are chosen by window bounds, not
+ * record bounds. The L1 segment of [0, 1000) holds records 900-960; new L0
+ * records at 100-200 lie in the same window but below them, so the compaction
+ * must merge that segment in. Chosen by record bounds it was left out, and the
+ * overlapping output failed every later compaction (TL_EINVAL). */
+TEST_DECLARE(f118_compact_l1_selection_by_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 900, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 950, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 960, 3));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    TEST_ASSERT_MSG(func_stats(tl).segments_l1 == 1, "trigger not reached: no L1 segment for [0, 1000)");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 4));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 5));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 150, 6));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_status_t st = func_compact_to_quiescence(tl);
+    tl_stats_t s = func_stats(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT_EQ_U64(1, s.segments_l1);
+    TEST_ASSERT_EQ_U64(6, s.records_estimate);
 }
 
 /* Compaction must keep working at the edges of the int64 domain and for any
@@ -2413,18 +2498,6 @@ TEST_DECLARE(f025_delete_debt_scan_at_top_window_id) {
     compact_window_rounds(1, -1, 0, 0.5, 5, 5000, TL_TS_MAX - 10, TL_TS_MAX);
 }
 
-/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
-static tl_stats_t func_stats(tl_timelog_t* tl) {
-    tl_stats_t s;
-    memset(&s, 0, sizeof(s));
-    tl_snapshot_t* snap = NULL;
-    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
-        (void)tl_stats(snap, &s);
-        tl_snapshot_release(snap);
-    }
-    return s;
-}
-
 /* F-155 setup (window 1000): six data segments in six windows, then one
  * delete of all of them flushed on its own: 7 L0 segments, 1 tombstone.
  * Returns false if the log did not reach that state. */
@@ -2506,9 +2579,6 @@ TEST_DECLARE(f155_background_compact_with_cap_completes) {
  * Failure Handling Tests
  *===========================================================================*/
 
-#include "internal/tl_atomic.h"  /* tl_atomic_u32, tl_atomic_fetch_add_u32 */
-#include <stdio.h>   /* snprintf */
-
 /*---------------------------------------------------------------------------
  * Targeted Fault Injection Infrastructure
  *
@@ -2559,55 +2629,6 @@ static void func_targeted_fail_free(void* ctx, void* ptr) {
     (void)ctx;
     free(ptr);
 }
-
-/*---------------------------------------------------------------------------
- * Log Capture Infrastructure
- *---------------------------------------------------------------------------*/
-
-#define FUNC_LOG_CAPTURE_MAX_MESSAGES 16
-#define FUNC_LOG_CAPTURE_MSG_SIZE     256
-
-typedef struct {
-    char           messages[FUNC_LOG_CAPTURE_MAX_MESSAGES][FUNC_LOG_CAPTURE_MSG_SIZE];
-    int            levels[FUNC_LOG_CAPTURE_MAX_MESSAGES];
-    tl_atomic_u32  count;  /* Use project's atomic type for MSVC compatibility */
-} func_log_capture_ctx_t;
-
-static void func_capture_log(void* ctx, int level, const char* msg) {
-    func_log_capture_ctx_t* lc = (func_log_capture_ctx_t*)ctx;
-    /* TL_MO_RELAXED sufficient: only incrementing counter, array writes independent */
-    uint32_t idx = tl_atomic_fetch_add_u32(&lc->count, 1, TL_MO_RELAXED);
-
-    if (idx < FUNC_LOG_CAPTURE_MAX_MESSAGES) {
-        snprintf(lc->messages[idx], FUNC_LOG_CAPTURE_MSG_SIZE, "%s", msg);
-        lc->levels[idx] = level;
-    }
-}
-
-/*---------------------------------------------------------------------------
- * Helper: flush with error checking (returns bool)
- *---------------------------------------------------------------------------*/
-
-static bool func_flush_n_times_checked(tl_timelog_t* tl, int n, tl_ts_t base_ts, int records_per_flush) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < records_per_flush; j++) {
-            tl_ts_t ts = base_ts + (tl_ts_t)(i * 1000) + j;
-            tl_status_t st = tl_append(tl, ts, (tl_handle_t)(uintptr_t)(ts + 1));
-            if (st != TL_OK) {
-                return false;
-            }
-        }
-        tl_status_t st = tl_flush(tl);
-        if (st != TL_OK) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/*---------------------------------------------------------------------------
- * Failure Handling Tests
- *---------------------------------------------------------------------------*/
 
 /**
  * Test: flush_build_survives_enomem
@@ -2747,192 +2768,81 @@ TEST_DECLARE(f022_failed_delete_changes_nothing) {
     TEST_ASSERT(enomem_seen > 0);   /* the failure hit a delete, not just spare capacity */
 }
 
-#ifdef TL_TEST_HOOKS
-extern volatile int tl_test_force_ebusy_count;
-
-/**
- * Test: compact_one_exhausts_retries
- *
- * Purpose: Verify TL_EBUSY is returned after max retries, inputs remain intact.
- */
-#endif /* TL_TEST_HOOKS */
-
-/**
- * Test: publish_phase_enomem
- *
- * Purpose: Verify ENOMEM during manifest building is recoverable.
- */
-TEST_DECLARE(func_publish_phase_enomem) {
-    func_targeted_fail_ctx_t fail_ctx = {0};
-
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;
-    cfg.allocator.ctx = &fail_ctx;
-    cfg.allocator.malloc_fn = func_targeted_fail_malloc;
-    cfg.allocator.calloc_fn = func_targeted_fail_calloc;
-    cfg.allocator.realloc_fn = func_targeted_fail_realloc;
-    cfg.allocator.free_fn = func_targeted_fail_free;
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Create L0 segments with injection disabled during setup. */
-    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 1000, 5));
-
-    /* Calibrate: count allocations during one successful compaction. */
-    fail_ctx.alloc_count = 0;
-    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
-    size_t compact_allocs = fail_ctx.alloc_count;
-
-    tl_status_t st;
-
-    /* Create more L0 segments for the second compaction attempt. */
-    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 3000, 5));
-
-    /* Snapshot stats before injecting the failure. */
+/* True if the log holds exactly (100, 1) (150, 4) (200, 2) (250, 5) (300, 3). */
+static bool f069_rows_intact(tl_timelog_t* tl) {
+    static const tl_record_t want[] = {{100, 1}, {150, 4}, {200, 2}, {250, 5}, {300, 3}};
     tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    tl_stats_t stats_before;
-    tl_stats(snap, &stats_before);
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return false;
+    }
+    tl_iter_t* it = NULL;
+    bool ok = tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+    size_t n = 0;
+    tl_record_t rec;
+    while (ok && tl_iter_next(it, &rec) == TL_OK) {
+        ok = n < 5 && rec.ts == want[n].ts && rec.handle == want[n].handle;
+        n++;
+    }
+    if (it != NULL) {
+        tl_iter_destroy(it);
+    }
     tl_snapshot_release(snap);
-
-    /* Inject ENOMEM late in compaction, targeting the manifest build. */
-    if (compact_allocs > 4) {
-        /* Target the last quarter of allocations (more likely to hit publish) */
-        fail_ctx.fail_after_n = compact_allocs * 3 / 4;
-    } else {
-        fail_ctx.fail_after_n = compact_allocs > 0 ? compact_allocs : 1;
-    }
-    fail_ctx.alloc_count = 0;
-    fail_ctx.failed = false;
-
-    st = func_compact_to_quiescence(tl);
-
-    /* Either injection triggered (ENOMEM) or missed (compaction succeeded). */
-    if (fail_ctx.failed) {
-        /* Injection triggered - verify ENOMEM returned and inputs preserved */
-        TEST_ASSERT_STATUS(TL_ENOMEM, st);
-
-        /* Verify inputs still intact */
-        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-        tl_stats_t stats_after;
-        tl_stats(snap, &stats_after);
-        tl_snapshot_release(snap);
-
-        /* L0 segments should still exist (inputs not consumed on failure) */
-        TEST_ASSERT(stats_after.segments_l0 >= stats_before.segments_l0 ||
-                    stats_after.segments_l0 > 0);
-    } else {
-        /* Injection missed - compaction should have quiesced */
-        TEST_ASSERT_STATUS(TL_EOF, st);
-
-        /* Compaction either succeeded (L1 created) or had no work */
-        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-        tl_stats_t stats_after;
-        tl_stats(snap, &stats_after);
-        tl_snapshot_release(snap);
-
-        /* If compaction succeeded, should have L1 segment */
-        if (st == TL_OK) {
-            TEST_ASSERT(stats_after.segments_l1 > 0);
-        }
-    }
-
-    tl_close(tl);
+    return ok && n == 5;
 }
 
-/**
- * Test: transient_errors_are_logged
- *
- * Purpose: Verify that transient errors produce log output.
- */
-TEST_DECLARE(func_transient_errors_are_logged) {
-    func_log_capture_ctx_t log_ctx;
-    memset(&log_ctx, 0, sizeof(log_ctx));
-    tl_atomic_init_u32(&log_ctx.count, 0);
+/* F-069: an allocation failure anywhere in an explicit compaction step (the
+ * merge or the publish) changes no record and keeps the request armed: every
+ * row stays, and tl_maint_step alone, with no new tl_compact, then compacts.
+ * Each allocation of the step fails in turn, on a fresh log, until the step
+ * needs fewer allocations than k. The old test failed one allocation of the
+ * merge and asserted nothing when its injection missed; a compaction that
+ * wiped the data on ENOMEM, and one that dropped the request, passed it. */
+TEST_DECLARE(f069_compaction_enomem_sweep) {
+    size_t failures = 0;
+    bool swept = false;
+    for (size_t k = 1; k < 1000 && !swept; k++) {
+        func_targeted_fail_ctx_t fail_ctx = {0};
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.allocator.ctx = &fail_ctx;
+        cfg.allocator.malloc_fn = func_targeted_fail_malloc;
+        cfg.allocator.calloc_fn = func_targeted_fail_calloc;
+        cfg.allocator.realloc_fn = func_targeted_fail_realloc;
+        cfg.allocator.free_fn = func_targeted_fail_free;
 
-    func_targeted_fail_ctx_t fail_ctx = {0};
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));   /* two overlapping L0 segments */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 2));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 300, 3));
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 150, 4));
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 250, 5));
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
 
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;  /* Manual mode for determinism */
-    cfg.log_fn = func_capture_log;
-    cfg.log_ctx = &log_ctx;
-    cfg.allocator.ctx = &fail_ctx;
-    cfg.allocator.malloc_fn = func_targeted_fail_malloc;
-    cfg.allocator.calloc_fn = func_targeted_fail_calloc;
-    cfg.allocator.realloc_fn = func_targeted_fail_realloc;
-    cfg.allocator.free_fn = func_targeted_fail_free;
+        fail_ctx.alloc_count = 0;
+        fail_ctx.fail_after_n = k;
+        tl_status_t st = tl_maint_step(tl);
+        fail_ctx.fail_after_n = 0;
+        swept = !fail_ctx.failed;   /* k is past the step's last allocation */
+        failures += (st == TL_ENOMEM);
+        bool kept = f069_rows_intact(tl);
+        tl_status_t end = func_drain(tl);
+        tl_stats_t s = func_stats(tl);
+        bool after = f069_rows_intact(tl);
+        tl_close(tl);
 
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Create L0 segments for compaction (injection not yet enabled) */
-    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 1000, 10));
-
-    /* Request compaction explicitly */
-    tl_compact(tl);
-
-    /* Inject ENOMEM at first allocation in compaction */
-    fail_ctx.fail_after_n = 1;
-    fail_ctx.alloc_count = 0;
-
-    /* Run maintenance step - should hit ENOMEM */
-    tl_status_t st = tl_maint_step(tl);
-
-    /* Verify injection triggered and error was returned. */
-    if (st == TL_ENOMEM) {
-        TEST_ASSERT(fail_ctx.failed);  /* Injection triggered */
-
-        /*
-         * CRITICAL: Verify that transient errors ARE actually logged.
-         * This is the core purpose of this test - if we hit ENOMEM, the
-         * implementation MUST log the error for observability.
-         */
-        uint32_t log_count = tl_atomic_load_u32(&log_ctx.count, TL_MO_RELAXED);
-        TEST_ASSERT_MSG(log_count > 0,
-                        "ENOMEM occurred but no log messages were emitted");
+        TEST_ASSERT(st == TL_OK || st == TL_ENOMEM);
+        TEST_ASSERT_MSG(kept, "a failed compaction step changed the records");
+        TEST_ASSERT_STATUS(TL_EOF, end);
+        TEST_ASSERT_EQ_U64(0, s.segments_l0);   /* the request survived the failure */
+        TEST_ASSERT(s.segments_l1 > 0);
+        TEST_ASSERT_MSG(after, "the retried compaction changed the records");
     }
-
-    /* Retry without fault to clean up */
-    fail_ctx.fail_after_n = 0;
-
-    tl_close(tl);
-}
-
-/**
- * Test: eoverflow_clears_pending_manual_mode
- *
- * Purpose: Verify compact_pending is cleared after maintenance completes.
- */
-TEST_DECLARE(func_eoverflow_clears_pending_manual_mode) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Create some L0 segments */
-    TEST_ASSERT(func_flush_n_times_checked(tl, 2, 1000, 5));
-
-    /* Request compaction explicitly - this sets compact_pending */
-    tl_compact(tl);
-
-    /* maint_step should do compaction work because pending was set */
-    tl_status_t st = tl_maint_step(tl);
-
-    /* Should complete with OK, EOF, or possibly ENOMEM - all clear pending */
-    TEST_ASSERT(st == TL_OK || st == TL_EOF || st == TL_ENOMEM);
-
-    /* After first maint_step completes, pending should be cleared.
-     * We verify this doesn't cause infinite loop by calling it again. */
-    tl_status_t st2 = tl_maint_step(tl);
-    /* May be OK (more work to do), EOF (no work), or ENOMEM */
-    TEST_ASSERT(st2 == TL_OK || st2 == TL_EOF || st2 == TL_ENOMEM);
-
-    tl_close(tl);
+    TEST_ASSERT_MSG(swept, "trigger not reached: the sweep never passed the step's allocations");
+    TEST_ASSERT_MSG(failures > 0, "trigger not reached: no allocation failure reached the caller");
 }
 
 /*---------------------------------------------------------------------------
@@ -3528,7 +3438,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_range_empty);
     RUN_TEST(func_count_matches_iter_scan);
     RUN_TEST(func_count_cross_validate_l1);
-    RUN_TEST(func_count_ooo_runs_with_tombstones);
+    RUN_TEST(f068_count_ooo_runs_with_tombstones);
     RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
@@ -3562,8 +3472,8 @@ void run_functional_tests(void) {
     RUN_TEST(func_stats_null_checks);
 
     /* Maintenance config tests (2 tests) */
-    RUN_TEST(func_compaction_safety_valve_config);
-    RUN_TEST(func_periodic_wake_config);
+    RUN_TEST(f137_compaction_safety_valve);
+    RUN_TEST(f118_background_worker_liveness);
 
     /* Compaction end-to-end tests (6 tests) - uses tl_compact + tl_maint_step */
     RUN_TEST(func_compact_one_basic);
@@ -3579,8 +3489,10 @@ void run_functional_tests(void) {
     /* Compaction callback tests (1 test) - uses on_drop callback */
     RUN_TEST(func_compact_on_drop_handle_invoked);
 
-    /* Window grid freeze test (1 test) - verifies L1 non-overlap invariant */
+    /* Window grid tests - L1 non-overlap, grid freeze, L1 selection, window edges */
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
+    RUN_TEST(f118_adaptive_grid_freeze);
+    RUN_TEST(f118_compact_l1_selection_by_window);
     RUN_TEST(f024_compact_record_in_lowest_window);
     RUN_TEST(f023_compact_nonzero_origin_at_domain_edges);
     RUN_TEST(f153_compact_extreme_window_origin);
@@ -3590,12 +3502,10 @@ void run_functional_tests(void) {
     RUN_TEST(f155_explicit_compact_with_cap_completes);
     RUN_TEST(f155_background_compact_with_cap_completes);
 
-    /* Failure handling tests (4 tests) - uses allocator/log hooks */
+    /* Failure handling tests - use allocator hooks */
     RUN_TEST(func_flush_build_survives_enomem);
     RUN_TEST(f022_failed_delete_changes_nothing);
-    RUN_TEST(func_publish_phase_enomem);
-    RUN_TEST(func_transient_errors_are_logged);
-    RUN_TEST(func_eoverflow_clears_pending_manual_mode);
+    RUN_TEST(f069_compaction_enomem_sweep);
 
     /* Stress smoke test (small scale, always-on) */
     RUN_TEST(func_smoke_high_volume_append_iterate);
