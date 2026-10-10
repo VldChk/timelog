@@ -135,16 +135,17 @@ def test_f001_traverse_reports_payloads_while_core_lock_is_held(compat_runtime, 
             log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
             log.append(0, payload)
             log.bulk_append(ts, [None] * n)
-            flushing = threading.Event()
+            flushing, started = threading.Event(), threading.Event()
 
             def flusher():
                 flushing.set()
+                started.set()                   # never cleared, so a late waiter cannot miss it
                 log.flush()                     # holds core_lock for the whole flush
                 flushing.clear()
 
             t = threading.Thread(target=flusher)
             t.start()
-            flushing.wait()                     # sample only once the flush has begun
+            started.wait()                      # sample only once the flush has begun
             while t.is_alive():
                 during = flushing.is_set()
                 seen = any(r is payload for r in gc.get_referents(log))
