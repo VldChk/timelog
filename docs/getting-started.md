@@ -103,6 +103,7 @@ for span in log.views():
     ts_view = span.timestamps       # read-only memoryview over int64 timestamps
     first = span.start_ts
     count = len(span)
+    ts_view.release()               # a span cannot close while its buffer is exported
     span.close()
 
 log.close()

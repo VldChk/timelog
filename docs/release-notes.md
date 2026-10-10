@@ -30,8 +30,9 @@ Focus: correctness fixes from the October 2026 review.
 - An open reader no longer holds back payloads written after it opened; it
   delays only payloads inserted before it and removed after it (see
   `docs/operations.md`).
-- Point lookups and narrow counts no longer scan every L1 segment: 30-240x
-  faster at 20,000 segments.
+- Point lookups and narrow counts no longer scan every L1 segment: at 83,334
+  segments a point lookup was measured about 96x and a point count about
+  1,170x faster.
 - C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
   set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
   `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
