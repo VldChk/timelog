@@ -441,7 +441,7 @@ mut("F-178", "core", "killed",
      "    cfg.max_delta_segments = 2;"),
     why="cint_needed_at_threshold back on the default worker, which can compact before its check (flaky under load)")
 
-# ---- CP2b root build flags (F-149, F-085) --------------------------------------------------------------------------
+# ---- CP2b root build flags (F-149, F-159, F-156, F-085, F-160) -----------------------------------------------------
 mut("F-149", "core-san", "killed", (CM, '"-fsanitize=address,undefined -fno-sanitize-recover=undefined"',
                                     '"-fsanitize=address,undefined"'),
     why="UBSan recovers: only UBSAN_OPTIONS makes a report fail (v1.4.0); killed by the core_f149_ub_canary entry")
@@ -449,11 +449,8 @@ mut("F-149", "core-san", "killed", (CM, '"-fsanitize=address,undefined -fno-sani
 # needs: without them ASan's malloc stacks stop in tl_alloc.c and the LSan suppressions miss.
 mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1"', '"-Og -g3 -DTL_DEBUG=1"'),
     why="Debug at -Og without frame pointers: core_group_snapshot_lifetime reports its by-design leaks")
-# F-085: only full RELRO shows in a local build (Ubuntu's GCC adds the stack protector and FORTIFY by itself); the
-# packaging-pr step checks all three on the manylinux wheel.
-mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")\n', ""),
-    why="the extension links with partial RELRO again (v1.4.0); killed by py_f085_full_relro_tests")
-# F-156: the C library outside the wheel build; the consumer suite runs the tests-pr step's script.
+# F-156: the C library outside the wheel build; the consumer suite runs the tests-pr step's script. (These rows sit
+# above F-085 so that reverting the D20 commit, which owns the F-160 row, touches no line next to them.)
 mut("F-156-install", "consumer", "killed", (CM, "    ARCHIVE DESTINATION lib COMPONENT core\n", "    ARCHIVE DESTINATION lib\n"),
     why="cmake --install --component core leaves libtimelog.a out (v1.4.0)")
 mut("F-156-fat-lto", "consumer", "killed", (CM, '        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")\n', ""),
@@ -466,6 +463,10 @@ mut("F-156-embed-build-type", "consumer", "killed",
      "else()\n    set(_timelog_default_sanitizer none)\n    if(NOT CMAKE_BUILD_TYPE)   # MUTANT\n"
      "        set(CMAKE_BUILD_TYPE Release CACHE STRING \"Build type\" FORCE)\n    endif()\nendif()"),
     why="an embedded timelog writes Release into a parent's cache that has no build type (v1.4.0)")
+# F-085: only full RELRO shows in a local build (Ubuntu's GCC adds the stack protector and FORTIFY by itself); the
+# packaging-pr step checks all three on the manylinux wheel.
+mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")\n', ""),
+    why="the extension links with partial RELRO again (v1.4.0); killed by py_f085_full_relro_tests")
 # F-160's tl_locks.h half (MinGW) has no local test (D20: a Windows CI run); this row guards the i686 half.
 mut("F-160", "core-san", "killed", ("core/src/internal/tl_defs.h", '"timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)"',
                                     '"tl_record_t must be 8-byte aligned for efficient access"'),
