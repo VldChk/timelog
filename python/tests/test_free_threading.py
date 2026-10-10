@@ -243,15 +243,19 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_
         op, rounds = sys.argv[1], int(sys.argv[2])
         RACED = ("Timelog initialization already in progress", "Timelog already initialized")
 
-        def threads():
+        def threads(want=None):
             if not os.path.isdir("/proc/self/task"):
                 return None
-            time.sleep(0.05)  # a joined worker leaves /proc a moment after the join
-            return len(os.listdir("/proc/self/task"))
+            for _ in range(100):  # a joined thread leaves /proc a moment after the join: wait up to 5 s for `want`
+                n = len(os.listdir("/proc/self/task"))
+                if n == want or want is None:
+                    break
+                time.sleep(0.05)
+            return n
 
+        base = threads()  # before any log: no worker yet
         log = Timelog(maintenance="disabled")
         log.close()
-        base = threads()
         both_won = raced = 0
         for r in range(rounds):
             barrier = threading.Barrier(2)
@@ -284,7 +288,7 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_
             both_won += won.count("ok") == 2
             raced += won.count("ok") == 2 or any(w in RACED for w in won)
             log.close()
-        print(json.dumps({"both_won": both_won, "raced": raced, "threads": [base, threads()]}))
+        print(json.dumps({"both_won": both_won, "raced": raced, "threads": [base, threads(base)]}))
         """
     )
 

@@ -300,12 +300,17 @@ _F005_REENTRANT = textwrap.dedent("""
     import json, os, time
     from timelog import Timelog, TimelogError
 
-    def threads():
+    def threads(want=None):
         if not os.path.isdir("/proc/self/task"):
             return None
-        time.sleep(0.05)  # a joined worker leaves /proc a moment after the join
-        return len(os.listdir("/proc/self/task"))
+        for _ in range(100):  # a joined worker leaves /proc a moment after the join: wait up to 5 s for `want`
+            n = len(os.listdir("/proc/self/task"))
+            if n == want or want is None:
+                break
+            time.sleep(0.05)
+        return n
 
+    base = threads()  # before any log: no worker yet
     log = Timelog()
     log.close()
     refused = []
@@ -318,13 +323,12 @@ _F005_REENTRANT = textwrap.dedent("""
                 refused.append(str(e))
             return 1 << 20
 
-    base = threads()
     log.reopen(memtable_max_bytes=Size())
-    opened = threads()
+    opened = threads(base + 1) if base else None
     log.append(1, "x")
     rows = list(log)
     log.close()
-    print(json.dumps({"refused": refused, "rows": len(rows), "threads": [base, opened, threads()]}))
+    print(json.dumps({"refused": refused, "rows": len(rows), "threads": [base, opened, threads(base)]}))
 """)
 
 
