@@ -4,7 +4,6 @@
 #include "../internal/tl_locks.h"
 #include "../internal/tl_records.h"
 #include "../internal/tl_recvec.h"
-#include <stdlib.h>  /* qsort */
 #include <string.h>
 
 /* Test hooks let unit tests force the capture path into its retry/fallback
