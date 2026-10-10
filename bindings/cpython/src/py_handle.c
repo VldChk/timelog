@@ -36,14 +36,26 @@ static void tl_py_cpu_yield(void) { Sleep(0); }
 static void tl_py_cpu_yield(void) { sched_yield(); }
 #endif
 
+/* Contended path of TL_PY_MUTEX_LOCK (py_compat.h): spin on a plain load, so
+ * waiters do not bounce the cache line, and yield, so a preempted holder gets
+ * the CPU back. The thread state stays attached throughout (F-167). */
+void tl_py_mutex_wait(tl_py_mutex_t* m)
+{
+    do {
+        while (atomic_load_explicit(&m->held, memory_order_relaxed) != 0) {
+            tl_py_cpu_yield();
+        }
+    } while (atomic_exchange_explicit(&m->held, 1, memory_order_acquire) != 0);
+}
+
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /* Test seam (F-001; test builds only, never wheels): TL_PY_TEST_DRAIN_HOLD_US
  * makes the drain hold pin_lock that long in its gate, as if the drainer were
  * preempted there. Read once per context, in tl_py_handle_ctx_init. */
+#  include <time.h>
 #  ifdef MS_WINDOWS
 static void tl_py_test_hold(uint32_t us) { if (us != 0) { Sleep((DWORD)((us + 999) / 1000)); } }
 #  else
-#    include <time.h>
 static void tl_py_test_hold(uint32_t us)
 {
     if (us != 0) {
@@ -57,6 +69,29 @@ void tl_py_test_hold_env(const char* name)
 {
     const char* hold = getenv(name);
     tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
+}
+
+/* Acquisitions and the longest hold of each binding mutex, for
+ * Timelog._lock_stats(). Written only by the holder. */
+static uint64_t tl_py_test_now_ns(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+void tl_py_mutex_note_lock(tl_py_mutex_t* m)
+{
+    atomic_fetch_add_explicit(&m->ops, 1, memory_order_relaxed);
+    m->since_ns = tl_py_test_now_ns();
+}
+
+void tl_py_mutex_note_unlock(tl_py_mutex_t* m)
+{
+    uint64_t held = tl_py_test_now_ns() - m->since_ns;
+    if (held > atomic_load_explicit(&m->max_hold_ns, memory_order_relaxed)) {
+        atomic_store_explicit(&m->max_hold_ns, held, memory_order_relaxed);
+    }
 }
 #endif
 
@@ -365,16 +400,8 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     }
 #endif
 
-    /* On 3.13+ PyMutex is statically zero-initializable and cannot fail;
-     * on 3.12 the PyThread_type_lock fallback allocates and may return -1. */
-    if (tl_py_mutex_init(&ctx->pin_lock) != 0) {
-        return TL_ENOMEM;
-    }
-    if (tl_py_mutex_init(&ctx->live_lock) != 0) {
-        tl_py_mutex_deinit(&ctx->pin_lock);
-        return TL_ENOMEM;
-    }
-
+    tl_py_mutex_init(&ctx->pin_lock);
+    tl_py_mutex_init(&ctx->live_lock);
     return TL_OK;
 }
 
@@ -458,12 +485,6 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
     if (ctx == NULL) {
         return;
     }
-
-    /* By the lifetime invariant in py_handle.h, refcount cannot reach zero
-     * while any thread is still inside a ctx-protected section, so it is safe
-     * to tear the mutexes down here. Deinit is NULL-safe on 3.12. */
-    tl_py_mutex_deinit(&ctx->live_lock);
-    tl_py_mutex_deinit(&ctx->pin_lock);
 
     /* Warn on leaked resources (cannot DECREF without owning thread state). */
 #ifndef NDEBUG

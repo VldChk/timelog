@@ -7,8 +7,8 @@ TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_main
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
 
-Each case runs in a child interpreter: a deadlock ends it through faulthandler (every thread's stack on stderr), and
-the parent survives to report it.
+Each case runs in a child interpreter: a deadlock ends it through faulthandler (every thread's stack on stderr), or
+the parent's timeout for a hang at exit, and the parent survives to report it.
 """
 
 from __future__ import annotations
@@ -114,12 +114,14 @@ _PARKED_READER = dedent(
 @pytest.mark.freethreading
 @pytest.mark.parametrize("waiter", ["getter", "reader"])
 def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime, compat_package_root, waiter):
-    """F-001, forced: a flush's drain holds pin_lock (the seam); a reader takes core_lock and parks on pin_lock under
+    """F-001, forced: a flush's drain holds pin_lock (the seam); a reader takes core_lock and waits for pin_lock under
     it; a second thread waits for core_lock (a retired_queue_len getter: FORMAL-TLA-1's one-reader trace; or a second
     reader: BIND-1); then gc.get_referents(log) stops the world.
 
-    v1.4.0 waited for core_lock attached, so the stop never completed (hang). Its try-lock tp_traverse skipped the
-    payloads while the reader held core_lock (miss). The 13A fix waits detached and traverses without the lock.
+    v1.4.0 hung: the reader parked detached on pin_lock (a PyMutex) and could not re-attach during the stop, while the
+    waiter waited for core_lock attached. Each fix alone breaks the cycle: the reader waits for pin_lock attached
+    (F-167), the waiter waits detached (13A); test_f001_stop_the_world_while_a_thread_waits_for_core_lock reaches
+    13A on its own.
     """
     _require_hooks(compat_runtime)
     out = _run_child(_PARKED_READER, compat_package_root, waiter)
@@ -198,6 +200,131 @@ def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, 
     assert t["w0"] < t["x0"] < t["g0"] < t["w0"] + hold <= t["x1"], f"trigger not reached: {out}"
     assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the engine call: core_lock waited attached {out}"
     assert out["seen"], f"tp_traverse missed the payload while the flush held core_lock {out}"
+
+
+_EXIT_STORE = dedent(
+    """
+    import json, os, sys, time
+    from timelog import Timelog
+
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+
+
+    class Closer:                                   # module teardown: runs after CPython froze the daemon threads
+        def __init__(self):                         # keeps all it needs: the module's globals are gone by then
+            self.log, self.hook, self.it = log, sys.argv[1], None
+            self.w, self.now, self.dumps = os.write, time.monotonic, json.dumps
+
+        def __del__(self):
+            h0 = self.now()
+            if self.hook == "len":
+                r = len(self.log)                   # core_lock, then pin_lock
+            else:
+                self.it = None                      # the iterator's pin exit takes pin_lock
+                r = "dropped"
+            self.w(1, (self.dumps({"h0": h0, "r": r}) + "\\n").encode())
+
+
+    closer = Closer()
+    """
+)
+
+_EXIT_MAIN = dedent(
+    """
+    import json, os, sys, threading, time
+
+    HOLD, D = 1.0, 0.25
+    os.environ["TL_PY_TEST_DRAIN_HOLD_US"] = str(int(HOLD * 1e6))   # read by Timelog(): its drains hold pin_lock
+    import store                                    # the daemons' frames do not hold its globals: torn down at exit
+
+    log = store.log
+    log.extend((ts, object()) for ts in range(64))
+    log.delete_range(0, 64)                         # the flush drops these 64, so its drain takes pin_lock
+    if store.closer.hook == "drop":
+        store.closer.it = iter(log[0:1 << 62])      # a live reader, dropped at teardown
+    t, holding = {}, threading.Event()
+
+    def drainer():
+        t["d0"] = time.monotonic()
+        holding.set()
+        log.flush()                                 # its drain holds pin_lock for HOLD s
+
+    def reader():                                   # waits for pin_lock, under core_lock, while the drain holds it
+        t["r0"] = time.monotonic()
+        len(log)
+
+    threading.Thread(target=drainer, daemon=True).start()
+    holding.wait()
+    time.sleep(D)
+    threading.Thread(target=reader, daemon=True).start()
+    time.sleep(D)
+    t["x0"] = time.monotonic()                      # the interpreter exits while the drain still holds pin_lock
+    print(json.dumps({"t": t, "hold": HOLD}), flush=True)
+    """
+)
+
+
+@pytest.mark.freethreading
+@pytest.mark.parametrize("hook", ["len", "drop"])
+def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, compat_package_root, tmp_path, hook):
+    """F-167, forced: a daemon's drain holds pin_lock (the seam) and a daemon reader waits for it when the interpreter
+    exits; a module-teardown hook then reads len(log) or drops a live iterator.
+
+    v1.4.0 waited for pin_lock (a PyMutex) detached. CPython handed the mutex to that waiter when the drain released
+    it, the waiter was frozen when it re-attached (finalization had begun) and kept pin_lock, and core_lock with it,
+    so the hook hung for ever. A waiter that stays attached gets the lock, finishes, and is frozen holding nothing.
+    """
+    _require_hooks(compat_runtime)
+    (tmp_path / "store.py").write_text(_EXIT_STORE)
+    (tmp_path / "main.py").write_text(_EXIT_MAIN)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
+    env["PYTHON_GIL"] = "0"
+    try:
+        p = subprocess.run([sys.executable, "main.py", hook], cwd=tmp_path, capture_output=True, env=env, text=True,
+                           timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"exit hung: the teardown hook ({hook}) waited for a lock a frozen daemon kept (F-167)")
+    assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
+    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
+    (out, done), t = lines, lines[0]["t"]
+    # Trigger state: the reader was waiting and the exit began while the drain held pin_lock; the hook ran after the
+    # hold ended, so finalization froze the daemons only once the holder had let go.
+    assert t["r0"] < t["x0"] < t["d0"] + out["hold"] <= done["h0"], f"trigger not reached: {lines}"
+    assert done["r"] == (0 if hook == "len" else "dropped"), lines
+
+
+@pytest.mark.freethreading
+def test_f167_lock_operations_per_call(compat_runtime):
+    """The work the binding mutexes add to the hot paths, counted by the test build's Timelog._lock_stats() (PLAN 4a:
+    count, do not time): an append takes live_lock once; a reader (min_ts) takes pin_lock twice, at entry and exit;
+    a drain of n payloads takes live_lock twice per payload (insert epoch, table drop) and pin_lock once per gate
+    chunk of 4096. F-167 changed what a waiter does, not how often anyone locks."""
+    _require_hooks(compat_runtime)
+    import array
+
+    from timelog import Timelog
+
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log.append(-1, object())                        # the first insert allocates the live table
+    log._lock_stats(True)
+    for ts in range(1000):
+        log.append(ts, object())
+    appends = log._lock_stats(True)
+    for _ in range(1000):
+        log.min_ts()
+    readers = log._lock_stats(True)
+    n = 10_000
+    log.bulk_append(array.array("q", range(10**6, 10**6 + n)), [object() for _ in range(n)])
+    log.delete_range(10**6, 10**6 + n)
+    log._lock_stats(True)
+    log.flush()                                     # drops the n payloads and drains them (no reader is open)
+    drain = log._lock_stats(True)
+    log.close()
+    counts = {k: (v["pin_lock"][0], v["live_lock"][0]) for k, v in
+              (("append", appends), ("min_ts", readers), ("drain", drain))}
+    assert counts == {"append": (0, 1000), "min_ts": (2000, 0), "drain": (-(-n // 4096), 2 * n)}, counts
 
 
 _KEPT_CONTEXT = dedent(

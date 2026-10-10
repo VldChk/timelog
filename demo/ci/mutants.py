@@ -276,7 +276,7 @@ mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (rem
     why="half-up threshold overflows at window_quantum = INT64_MAX")
 # F-169's mutant only adds a build warning; since F-080 the binding builds with -Werror, so the failed build is its
 # kill (build_kills).
-mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", "/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */\n", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n"),
+mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", "#if PY_VERSION_HEX >= 0x030D0000\n#define TL_PY_OBJ_LOCK(obj)", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n#if PY_VERSION_HEX >= 0x030D0000\n#define TL_PY_OBJ_LOCK(obj)"),
     build_kills=True, why="the F-168 TSan macros defined a second time: 'macro redefined' in every binding build")
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
@@ -469,6 +469,18 @@ mut("F-154", "py", "killed", (PYT, "    return TL_PY_RAISE_STATUS_FMT(self, TL_E
                               "    return TL_PY_RAISE_STATUS_FMT(self, TL_EINTERNAL,   /* MUTANT: SystemError */\n"
                               "        \"could not start the background"),
     why="a maintenance thread the OS refuses surfaces as SystemError instead of TimelogError")
+
+# ---- bind/U7 (CP4): pin_lock and live_lock wait attached (F-167); the dead try-lock (F-101 item 1) ----------------
+_SPIN = "#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)\n#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)\n"
+mut("F-167", "py-ft-hooks", "killed", (PYC, _SPIN, "#define TL_PY_MUTEX_LOCK(m)   PyMutex_Lock((PyMutex*)&(m)->held)   "
+                                       "/* MUTANT: v1.4.0's PyMutex */\n"
+                                       "#define TL_PY_MUTEX_UNLOCK(m) PyMutex_Unlock((PyMutex*)&(m)->held)\n"),
+    why="pin_lock waits detached again: a daemon frozen at exit owns it and the teardown hook hangs", threaded=True)
+mut("F-101-trylock", "py", "killed", (PYC, _SPIN, _SPIN + "static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)   "
+                                      "/* MUTANT: the dead helper */\n{\n    uint8_t expected = _Py_UNLOCKED;\n"
+                                      "    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {\n"
+                                      "        return 0;\n    }\n    return 1;\n}\n"),
+    build_kills=True, why="the dead try-lock that pokes PyMutex._bits is back (it no longer compiles: no PyMutex)")
 
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:

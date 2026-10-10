@@ -134,6 +134,12 @@ Focus: correctness fixes from the October 2026 review.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
+  `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
+  while daemon threads were reading it. 1.4.0 let such a thread be frozen at
+  exit while it held the binding's internal reader lock. Threads now wait for
+  the binding's internal locks without detaching from the interpreter, so none
+  can be frozen holding one.
 
 ### For contributors
 

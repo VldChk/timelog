@@ -21,6 +21,12 @@
  * - pins: a list of live pins (stamped by pin_epoch) under pin_lock, plus an
  *   atomic count of open readers that close() and reopen() consult
  *
+ * Holder rule (pin_lock, live_lock): a section under either lock is pure C. It
+ * runs no Python (no Py_DECREF, warning or Python allocator), never detaches or
+ * re-attaches its thread state, takes no critical section and no other lock.
+ * Waiters wait attached (py_compat.h, F-167): until the holder releases, a
+ * waiter holds up every stop-the-world, so keep the sections short.
+ *
  * See: docs/internals/components/python-binding-architecture.md
  *      docs/errors-and-retry-semantics.md
  */
@@ -237,11 +243,10 @@ typedef struct tl_py_handle_ctx {
     /**
      * Lock protecting the live-handle table (entries, cap, len,
      * tombstones, tracking_failed). Mandatory under free-threaded
-     * builds; on 3.12 with the PyThread_type_lock fallback it still
-     * provides correctness under any in-process overlap path. Held
-     * ONLY around bounded sections that mutate or scan the table;
-     * never across Py_DECREF, warnings, weakref callbacks, or any
-     * code that may execute Python.
+     * builds; with a GIL it is never contended. Held ONLY around
+     * bounded sections that mutate or scan the table (holder rule
+     * above); never across Py_DECREF, warnings, weakref callbacks, or
+     * any code that may execute Python.
      *
      * Lifetime invariant: no thread may be inside a live_lock-
      * protected section without holding a refcount on this ctx.
