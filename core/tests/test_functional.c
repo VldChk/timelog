@@ -1786,34 +1786,36 @@ TEST_DECLARE(func_compaction_safety_valve_config) {
     tl_close(tl);
 }
 
-TEST_DECLARE(func_periodic_wake_config) {
-    /* Verify maintenance_wakeup_ms config is accepted.
-     * Periodic wake ensures worker detects pressure even without signals. */
+/* F-118: the background worker flushes and compacts with no help from the
+ * application. A worker that never did either passed the suite, because the
+ * tests flushed or compacted themselves. Liveness poll, up to 10 s; it takes
+ * milliseconds. Replaces a test that only checked maintenance_wakeup_ms. */
+TEST_DECLARE(f118_background_worker_liveness) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
-    cfg.maintenance_wakeup_ms = 50;  /* 50ms wakeup interval */
-    cfg.maintenance_mode = TL_MAINT_BACKGROUND;
+    cfg.memtable_max_bytes = 480;   /* a seal every 30 records */
+    cfg.max_delta_segments = 2;     /* two L0 segments make compaction due */
+    cfg.sealed_wait_ms = 1;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Insert data */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 2));
-
-    /* Brief wait for worker to potentially wake */
-    tl_sleep_ms(60);
-
-    /* Verify data intact */
-    tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-
-    tl_stats_t stats;
-    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    TEST_ASSERT_EQ(2, stats.records_estimate);
-
-    tl_snapshot_release(snap);
+    for (tl_ts_t ts = 0; ts < 2000; ts++) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        TEST_ASSERT(st == TL_OK || st == TL_EBUSY);   /* EBUSY: stored */
+    }
+    tl_stats_t s = func_stats(tl);
+    for (int i = 0; i < 1000 && (s.flushes_total == 0 || s.compactions_total == 0); i++) {
+        tl_sleep_ms(10);
+        s = func_stats(tl);
+    }
+    uint64_t count = 0;
+    tl_status_t count_st = tl_count(tl, &count);
     tl_close(tl);
+
+    TEST_ASSERT(s.flushes_total > 0);
+    TEST_ASSERT(s.compactions_total > 0);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(2000, count);
 }
 
 
@@ -2295,6 +2297,103 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
     tl_close(tl);
+}
+
+/* Appends ts = base + i * step for i < n. Sealed memruns reach L0 only
+ * through tl_maint_step (the worker's flush path, which feeds the adaptive
+ * density): drained whenever a write reports a full queue, and at the end. */
+static bool f118_feed(tl_timelog_t* tl, tl_ts_t base, tl_ts_t step, int n) {
+    for (int i = 0; i < n; i++) {
+        tl_status_t st = tl_append(tl, base + (tl_ts_t)i * step, (tl_handle_t)(i + 1));
+        if ((st != TL_OK && st != TL_EBUSY) ||          /* EBUSY: stored */
+            (st == TL_EBUSY && func_drain(tl) != TL_EOF)) {
+            return false;
+        }
+    }
+    return func_drain(tl) == TL_EOF;
+}
+
+/* F-118 (invariant 9, C-10): once an L1 segment exists the adaptive window
+ * stays put. Phase A: one density, flushed through tl_maint_step only; the
+ * first compaction moves the window off its configured 50000 and creates L1.
+ * Phase B: the same range 6x denser, compacted again: the density changes,
+ * the window must not. A grid that never froze, a candidate never computed,
+ * a window never committed and a density never fed each passed the suite. */
+TEST_DECLARE(f118_adaptive_grid_freeze) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 512;
+    cfg.window_size = 50000;
+    cfg.adaptive.target_records = 100;
+    cfg.adaptive.min_window = 1000;
+    cfg.adaptive.max_window = 1000000;
+    cfg.adaptive.alpha = 1.0;            /* follow the latest sample */
+    cfg.adaptive.warmup_flushes = 1;
+    cfg.adaptive.hysteresis_pct = 0;
+    cfg.adaptive.window_quantum = 100;
+    cfg.adaptive.stale_flushes = 0;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT(f118_feed(tl, 0, 100, 500));        /* density 1/100: window 10000 */
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    tl_stats_t a = func_stats(tl);
+    TEST_ASSERT(a.adaptive_flush_count > 0);
+    TEST_ASSERT(a.adaptive_ewma_density > 0.0);
+    TEST_ASSERT(a.adaptive_window != 50000);
+    TEST_ASSERT_MSG(a.segments_l1 > 0, "trigger not reached: no L1 segment, the grid is not frozen");
+
+    TEST_ASSERT(f118_feed(tl, 7, 15, 3000));        /* density 1/15: candidate 1500 */
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    tl_stats_t b = func_stats(tl);
+    TEST_ASSERT_MSG(b.adaptive_ewma_density > 3.0 * a.adaptive_ewma_density,
+                    "trigger not reached: phase B did not change the density");
+    TEST_ASSERT_EQ(a.adaptive_window, b.adaptive_window);
+    TEST_ASSERT_EQ_U64(3500, b.records_estimate);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t valid = tl_validate(snap);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    TEST_ASSERT_STATUS(TL_OK, valid);
+}
+
+/* F-118 (row S7b, guide pitfall 6): L1 inputs are chosen by window bounds, not
+ * record bounds. The L1 segment of [0, 1000) holds records 900-960; new L0
+ * records at 100-200 lie in the same window but below them, so the compaction
+ * must merge that segment in. Chosen by record bounds it was left out, and the
+ * overlapping output failed every later compaction (TL_EINVAL). */
+TEST_DECLARE(f118_compact_l1_selection_by_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 900, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 950, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 960, 3));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
+    TEST_ASSERT_MSG(func_stats(tl).segments_l1 == 1, "trigger not reached: no L1 segment for [0, 1000)");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 4));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 5));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 150, 6));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_status_t st = func_compact_to_quiescence(tl);
+    tl_stats_t s = func_stats(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT_EQ_U64(1, s.segments_l1);
+    TEST_ASSERT_EQ_U64(6, s.records_estimate);
 }
 
 /* Compaction must keep working at the edges of the int64 domain and for any
@@ -3366,7 +3465,7 @@ void run_functional_tests(void) {
 
     /* Maintenance config tests (2 tests) */
     RUN_TEST(func_compaction_safety_valve_config);
-    RUN_TEST(func_periodic_wake_config);
+    RUN_TEST(f118_background_worker_liveness);
 
     /* Compaction end-to-end tests (6 tests) - uses tl_compact + tl_maint_step */
     RUN_TEST(func_compact_one_basic);
@@ -3384,6 +3483,8 @@ void run_functional_tests(void) {
 
     /* Window grid freeze test (1 test) - verifies L1 non-overlap invariant */
     RUN_TEST(func_compact_c10_l1_nonoverlap_preserved);
+    RUN_TEST(f118_adaptive_grid_freeze);
+    RUN_TEST(f118_compact_l1_selection_by_window);
     RUN_TEST(f024_compact_record_in_lowest_window);
     RUN_TEST(f023_compact_nonzero_origin_at_domain_edges);
     RUN_TEST(f153_compact_extreme_window_origin);

@@ -67,11 +67,11 @@ A, TL, CMP = "core/src/query/tl_count.h", "core/src/tl_timelog.c", "core/src/mai
 PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.c"
 # Core survivors that the oracle suite kills (every survives: row of the core run through it, 10 Oct at 518b77a): their
 # rows live in the oracle suite. bg-never-compacts and M10d also die in fuzz_ops cfg 10, but core/U2's tests kill them
-# deterministically, so their rows stay in the core suite. The other core survivors survive the oracle suite too (12 at 518b77a; core/U5 and core/U10 then
-# killed adaptive-candidate-identity, adaptive-never-commits, M20 and bg-never-flushes, which leaves 8):
-# adaptive-no-density and no-grid-freeze change window sizes, not records; S4a and S4b sit in the residual builder that
-# the API cannot reach (F-041); S6 needs an explicit compaction to fail with ENOMEM; the oracle trusts tl_validate
-# (validate-noop) and cannot see backpressure waits (bp-wait-*).
+# deterministically, so their rows stay in the core suite. The other core survivors survived the oracle suite too (12 at
+# 518b77a): adaptive-no-density and no-grid-freeze change window sizes, not records; S4a and S4b sit in the residual
+# builder, which the API cannot reach (F-041) but the white-box core suite can; S6 needs an explicit compaction to fail
+# with ENOMEM; the oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*). Each now has a
+# core killer (core/U5, core/U10, validators, unit killers); S1 and enomem-wipes-data also have core rows since then.
 ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # + S1, M06c
 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
@@ -95,12 +95,13 @@ CODEX = {
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
 # The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a). The two bg-never-* rows (re-anchored
-# by core/U2) are killed by its background-worker tests; bg-never-flushes also by f003_wait_backpressure_relieved.
+# by core/U2) are killed by its background-worker tests; bg-never-flushes also by f003_wait_backpressure_relieved; both
+# by f118_background_worker_liveness. adaptive-no-density and no-grid-freeze: f118_adaptive_grid_freeze (unit killers).
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
-               ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
+               ("adaptive-no-density", "killed"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
-               ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
+               ("compact-always-einternal", "killed"), ("no-grid-freeze", "killed"),
                ("pending-never-cleared", "killed"), ("enomem-wipes-data", "killed"), ("no-open-log", "killed")]:
     mut(n, "oracle" if n in ORACLE else "core", exp, *CODEX[n], why="verify-codex-ci")
 mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
@@ -145,16 +146,16 @@ mut("S1", "oracle", "killed", _S1, why="count ignores the active out-of-order ru
 mut("S1", "core", "killed", _S1, why="F-068: count ignores the active out-of-order runs; killed by f068_count_ooo_runs_with_tombstones")
 mut("S2", "core", "killed", (A, "    size_t run_count = tl_memrun_ooo_run_count(mr);\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm(", "    size_t run_count = 0;\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm("),
     why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01); f021 and f068 tests")
-mut("S4a", "core", "survives:F-118", (CMP, "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = TL_MAX(t->start, last_w_end);", "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = last_w_end;"),
-    why="bounded residual tombstone widened to the window end")
-mut("S4b", "core", "survives:F-118", (CMP, "                tl_ts_t res_start = TL_MAX(t->start, last_w_end);\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,", "                tl_ts_t res_start = last_w_end;\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,"),
-    why="unbounded residual tombstone widened to the window end")
+mut("S4a", "core", "killed", (CMP, "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = TL_MAX(t->start, last_w_end);", "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = last_w_end;"),
+    why="bounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
+mut("S4b", "core", "killed", (CMP, "                tl_ts_t res_start = TL_MAX(t->start, last_w_end);\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,", "                tl_ts_t res_start = last_w_end;\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,"),
+    why="unbounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
 mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
     why="residual tombstones never emitted")
 mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
-    why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); killed by stack 03's test")
+    why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); f118_compact_l1_selection_by_window")
 mut("S8", "core", "killed", (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }", "    if (tl->manifest != ctx->base_manifest && 0) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }"),
     why="compaction publishes on a stale manifest")
 # M* rows were planted for the fuzz harness; the review never ran them against the C suite. Those marked
@@ -347,12 +348,14 @@ mut("F-135", "py", "killed", (TL, _VALIDATE, "#ifndef TL_DEBUG\n    return TL_OK
 mut("F-135-error-type", "py", "killed",
     (PYT, "    if (st == TL_EINTERNAL) {\n        /* TimelogError, as documented;", "    if (0 && st == TL_EINTERNAL) {   /* MUTANT */\n        /* TimelogError, as documented;"),
     why="validate() raises SystemError, not TimelogError, on an invariant violation")
-mut("bp-wait-skipped", "core", "survives:F-136", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+# The two bp-wait rows: f136_write_waits_for_the_worker (test_concurrency.c), deterministic although threaded: the
+# worker is parked by a gated allocator until the write has counted its wait.
+mut("bp-wait-skipped", "core", "killed", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
     why="background backpressure never waits for the worker (re-anchored after F-031 and F-003)")
-mut("bp-wait-keeps-writer_mu", "core", "survives:F-136",
+mut("bp-wait-keeps-writer_mu", "core", "killed",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
-    why="backpressure wait holds writer_mu (COORD-21)")
+    why="backpressure wait holds writer_mu (COORD-21): the worker's publish blocks until the write times out")
 _BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        tl->config.sealed_wait_ms == 0) {"
 mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
     why="a write waits sealed_wait_ms for a stopped worker (re-anchored after F-003)")

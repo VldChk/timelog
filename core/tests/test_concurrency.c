@@ -706,6 +706,49 @@ TEST_DECLARE(f003_wait_backpressure_relieved) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+/* F-136 (rows bp-wait-skipped, bp-wait-keeps-writer_mu): a background write
+ * that finds the sealed queue full waits for the worker (sealed_wait_ms > 0)
+ * with writer_mu released, so the worker can publish the flush that frees the
+ * slot: TL_OK, one wait counted, every record stored. A write that skipped the
+ * wait returned TL_EBUSY at once; one that kept writer_mu blocked the worker's
+ * publish until its own timeout, then returned TL_EBUSY. */
+TEST_DECLARE(f136_write_waits_for_the_worker) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 10000;   /* the worker frees the slot in milliseconds */
+    cfg.allocator.malloc_fn = bp_malloc;
+    cfg.allocator.calloc_fn = bp_calloc;
+    cfg.allocator.realloc_fn = bp_realloc;
+    cfg.allocator.free_fn = bp_free;
+
+    g_bp_test_thread = 1;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_atomic_store_release_u32(&g_bp_gate, 1);   /* park the worker in its first flush */
+    bp_releaser_t r = { .tl = tl };
+    tl_atomic_init_u32(&r.done, 0);
+    tl_thread_t th;
+    tl_status_t th_st = tl_thread_create(&th, bp_releaser, &r);
+    tl_status_t st = th_st;
+    tl_ts_t n = 0;
+    while (th_st == TL_OK && st == TL_OK && n < 100000 && bp_stats(tl).backpressure_waits == 0) {
+        st = tl_append(tl, n, (tl_handle_t)(n + 1));   /* stored even on TL_EBUSY */
+        n++;
+    }
+    tl_atomic_store_release_u32(&r.done, 1);
+    if (th_st == TL_OK) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_stats_t s = bp_stats(tl);
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(s.backpressure_waits == 1, "trigger not reached: no write waited");
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
 /* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
  * one wait counted, nothing sealed, every record stored. */
 TEST_DECLARE(f003_wait_backpressure_timeout) {
@@ -766,6 +809,7 @@ void run_concurrency_tests(void) {
     /* Backpressure wait (F-003) */
     RUN_TEST(f003_zero_wait_write_counts_no_wait);
     RUN_TEST(f003_wait_backpressure_relieved);
+    RUN_TEST(f136_write_waits_for_the_worker);
     RUN_TEST(f003_wait_backpressure_timeout);
     RUN_TEST(f003_wait_backpressure_no_worker);
 }
