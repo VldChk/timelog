@@ -17,6 +17,8 @@
 
 #include "test_harness.h"
 #include "timelog/timelog.h"
+#include "internal/tl_atomic.h"
+#include "internal/tl_sync.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -792,6 +794,128 @@ TEST_DECLARE(f154_thread_create_failure_is_logged) {
 #endif /* __linux__ */
 
 /*===========================================================================
+ * Maintenance Stop Latency (F-042)
+ *===========================================================================*/
+
+/* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
+static tl_stats_t api_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
+/* Append ascending records until `runs` memruns wait in the sealed queue.
+ * Returns how many records were appended (TL_EBUSY ones are stored too). */
+static tl_ts_t api_fill_sealed(tl_timelog_t* tl, uint64_t runs) {
+    tl_ts_t ts = 0;
+    while (ts < 100000 && api_stats(tl).memtable_sealed_runs < runs) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        if (st != TL_OK && st != TL_EBUSY) {
+            break;
+        }
+        ts++;
+    }
+    return ts;
+}
+
+/* F-136's gated allocator (bpwait.c): while the gate is closed, every
+ * allocation off the test's own threads waits, so the worker parks in the
+ * first allocation of its flush (the flush's snapshot; flush_mu is its only
+ * engine lock then). */
+static tl_atomic_u32 g_gate_closed;
+static tl_atomic_u32 g_gate_waiters;
+static TL_THREAD_LOCAL int g_gate_test_thread;
+
+static void api_gate(void) {
+    if (!g_gate_test_thread && tl_atomic_load_relaxed_u32(&g_gate_closed)) {
+        tl_atomic_fetch_add_u32(&g_gate_waiters, 1, TL_MO_RELAXED);
+        while (tl_atomic_load_relaxed_u32(&g_gate_closed)) {
+            tl_sleep_ms(1);
+        }
+    }
+}
+static void* api_gate_malloc(void* c, size_t n) { (void)c; api_gate(); return malloc(n); }
+static void* api_gate_calloc(void* c, size_t k, size_t n) { (void)c; api_gate(); return calloc(k, n); }
+static void* api_gate_realloc(void* c, void* p, size_t n) { (void)c; api_gate(); return realloc(p, n); }
+static void api_gate_free(void* c, void* p) { (void)c; free(p); }
+
+typedef struct {
+    tl_timelog_t* tl;
+    tl_status_t   st;
+} api_stop_arg_t;
+
+static void* api_stopper(void* arg) {
+    api_stop_arg_t* a = (api_stop_arg_t*)arg;
+    g_gate_test_thread = 1;
+    a->st = tl_maint_stop(a->tl);
+    return NULL;
+}
+
+/* F-042: tl_maint_stop() (and so tl_close) waits for the one step in flight,
+ * not for the whole sealed queue; the runs left behind stay readable. v1.4.0's
+ * drain loop ignored the stop: it flushed every sealed run first. */
+TEST_DECLARE(f042_stop_returns_after_step_in_flight) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 8;  /* room for the runs below: no backpressure */
+    cfg.allocator.malloc_fn = api_gate_malloc;
+    cfg.allocator.calloc_fn = api_gate_calloc;
+    cfg.allocator.realloc_fn = api_gate_realloc;
+    cfg.allocator.free_fn = api_gate_free;
+
+    g_gate_test_thread = 1;
+    tl_atomic_store_relaxed_u32(&g_gate_waiters, 0);
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    tl_timelog_t* tl = NULL;
+    tl_status_t open_st = tl_open(&cfg, &tl);
+    if (open_st != TL_OK) {
+        tl_atomic_store_relaxed_u32(&g_gate_closed, 0);
+        TEST_ASSERT_STATUS(TL_OK, open_st);
+    }
+
+    /* The worker wakes at the first seal and parks inside that flush. */
+    tl_ts_t n = api_fill_sealed(tl, 4);
+    uint64_t sealed = api_stats(tl).memtable_sealed_runs;
+    for (int i = 0; i < 5000 && tl_atomic_load_relaxed_u32(&g_gate_waiters) == 0; i++) {
+        tl_sleep_ms(1);
+    }
+    bool parked = tl_atomic_load_relaxed_u32(&g_gate_waiters) > 0;
+
+    /* Stop from another thread; tl_maint_start() returns TL_EBUSY exactly
+     * while that stop is in flight (the parked worker cannot be joined). */
+    api_stop_arg_t stop = { tl, TL_EINTERNAL };
+    tl_thread_t stopper;
+    bool started = parked && tl_thread_create(&stopper, api_stopper, &stop) == TL_OK;
+    bool stopping = false;
+    for (int i = 0; started && !stopping && i < 5000; i++) {
+        stopping = (tl_maint_start(tl) == TL_EBUSY);
+        if (!stopping) {
+            tl_sleep_ms(1);
+        }
+    }
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);  /* the parked flush completes */
+    if (started) {
+        (void)tl_thread_join(&stopper, NULL);
+    }
+    tl_stats_t s = api_stats(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(sealed == 4 && parked,
+                    "trigger not reached: the worker did not park in a flush with 4 runs queued");
+    TEST_ASSERT_MSG(stopping, "trigger not reached: no stop in flight while the flush was parked");
+    TEST_ASSERT_STATUS(TL_OK, stop.st);
+    TEST_ASSERT_EQ_U64(1, s.flushes_total);          /* the step in flight only */
+    TEST_ASSERT_EQ_U64(3, s.memtable_sealed_runs);   /* the rest stays queued */
+    TEST_ASSERT_EQ_U64((uint64_t)n, s.records_estimate);  /* and readable */
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -849,4 +973,7 @@ void run_api_semantics_tests(void) {
 #ifdef __linux__
     RUN_TEST(f154_thread_create_failure_is_logged);
 #endif
+
+    /* Maintenance stop latency */
+    RUN_TEST(f042_stop_returns_after_step_in_flight);
 }

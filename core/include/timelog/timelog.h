@@ -647,7 +647,10 @@ TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
 /**
  * Stop the background maintenance worker thread.
  *
- * Signals the worker to exit and blocks until it terminates.
+ * Signals the worker to exit and blocks until it terminates. The worker
+ * finishes the flush or compaction step in flight and starts no other: sealed
+ * memruns it did not flush stay queued and readable, and tl_flush() or a
+ * restarted worker flushes them.
  * Safe to call regardless of mode (allows cleanup in tl_close).
  *
  * @param tl Timelog instance

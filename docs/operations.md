@@ -22,6 +22,9 @@
   container thread limit), opening a background log or `start_maintenance()`
   fails; C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR` line on `log_fn`.
 - Disabled mode: use `flush()` and `maint_step()` manually.
+- `stop_maintenance()` and `close()` wait only for the maintenance step in
+  flight. Sealed data the worker did not flush stays readable; `flush()` or the
+  next `start_maintenance()` flushes it.
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
@@ -87,6 +90,15 @@
   thread's locks stay held in the child (CPython already warns about `fork()` in a
   multi-threaded process). With `multiprocessing`, prefer the `spawn` or
   `forkserver` start method.
+
+## Known Limits
+
+- Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
+  selections. Only the order of records with equal timestamps (never
+  promised) and Debug-build validators can notice.
+- On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
+  clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
+  the worker's `maintenance_wakeup_ms`); signals still wake it.
 
 ## Common Failure Patterns
 

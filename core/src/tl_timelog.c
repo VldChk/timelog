@@ -1688,12 +1688,14 @@ static void* tl__maint_worker_entry(void* arg) {
             }
         }
 
-        /* Drain flushes but break out as soon as compaction becomes due.
-         * This keeps L0 from growing unboundedly when ingest is heavy: we
-         * interleave flush and compaction rather than starving compaction. */
+        /* Drain flushes, but stop as soon as compaction becomes due (so L0
+         * cannot grow unbounded under heavy ingest) or a stop is requested
+         * (so tl_maint_stop waits for one step at most; the sealed runs left
+         * stay readable, F-042). */
         if (work & TL_WORK_FLUSH) {
-            tl_status_t st;
-            while ((st = tl__flush_one(tl)) == TL_OK) {
+            tl_status_t st = TL_EOF;
+            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&
+                   (st = tl__flush_one(tl)) == TL_OK) {
                 if (tl_compact_needed(tl)) {
                     work |= TL_WORK_COMPACT_HEURISTIC;
                     break;
@@ -1718,7 +1720,7 @@ static void* tl__maint_worker_entry(void* arg) {
             }
 
             /* Anything other than TL_EOF means we stopped early (compaction
-             * cut-in, or transient error); ensure the worker will revisit
+             * cut-in, a stop, or a failure); ensure the worker will revisit
              * the flush queue on the next iteration. */
             if (st != TL_EOF) {
                 TL_LOCK_MEMTABLE(tl);
@@ -1732,7 +1734,8 @@ static void* tl__maint_worker_entry(void* arg) {
             }
         }
 
-        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {
+        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&
+            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {
             bool capped = false;
             tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
 

@@ -139,6 +139,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   `compaction` caps it takes several steps.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode).
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
+  `stop_maintenance()` (and `close()`) waits for the step in flight only;
+  pending sealed data stays readable and is flushed by `flush()` or the next
+  `start_maintenance()`.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.
 
 ## Introspection

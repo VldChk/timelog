@@ -62,6 +62,10 @@ Focus: correctness fixes from the October 2026 review.
   L0 work over several steps: `maint_step()` keeps returning `True` until it is
   done, and the background worker keeps going. 1.4.0 did one capped step and
   left the rest.
+- `close()` and `stop_maintenance()` return after the maintenance step in
+  flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
+  Runs left behind stay readable, and `flush()` or the next
+  `start_maintenance()` flushes them.
 
 ## 1.4.0
 
