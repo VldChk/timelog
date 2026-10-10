@@ -18,8 +18,8 @@ median; unknown with one rep). The gate (PLAN 4a and CP11):
 - a number on one side and SKIP on the other is an error, except "SKIP absent" on A: the benchmark of an API that A
   lacks (micro.c, micro.py), reported as new.
 Writes DIR/ab.json (both resolved commits, every number) and DIR/ab.md; exits 2 on an error, else 1 on a regression,
-else 3 on a noisy row, else 0. Numbers from a busy machine are noise: quiet cores only. The 1.4.1 run, alone on the
-machine, both interpreters (PLAN CP1.4.1):
+else 3 on a noisy row, else 0. Numbers from a busy machine are noise: quiet cores only. The 1.4.1 run (PLAN section 5,
+row 1.4.1: cp-1 against v1.4.0), alone on the machine, both interpreters:
     python3 demo/ci/validate_matrix.py --root DIR --legs perf --perf-base v1.4.0..cp-1 --perf-reps 15
 """
 from __future__ import annotations
