@@ -10,15 +10,21 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "demo" / "ci"))
+CI = REPO_ROOT / "demo" / "ci"
+sys.path.insert(0, str(CI))
 
 import check_layer_a_static as layer_a  # noqa: E402
 import run_compat_baseline as compat  # noqa: E402
+
+LINUX = sys.platform == "linux"
+if LINUX:  # the matrix machinery uses fcntl, sched_getaffinity and process groups; CI also runs this file on Windows
+    import validate_matrix as vm  # noqa: E402
 
 # The eight lines v1.4.0's rules did not flag (F-145, review verifier verify-drift).
 F145_SAMPLES = (
@@ -169,6 +175,35 @@ class CompatRunnerTests(unittest.TestCase):
         r, _, err = self.run_leg("def test_ok():\n    pass\n", self.CRASH)
         self.assertEqual(r.summary["passed"], 1, "trigger not reached: the leg did not run to its teardown")
         self.assertIn("TEARDOWN-REPORT-146", err)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+@unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")
+class MatrixMachineryTests(unittest.TestCase):
+    """demo/ci/validate_matrix.py, mutants.py and revert_check.py on planted inputs."""
+
+    def test_f192_a_timeout_reaches_the_grandchildren_of_a_nested_driver(self) -> None:
+        # The matrix runs mutants.py, which runs each suite in a session of its own: the outer timeout must still end
+        # the suite's processes (and a shell's background child).
+        with tempfile.TemporaryDirectory() as td:
+            pidfile, inner_log = Path(td) / "pid", Path(td) / "inner.log"
+            inner = (f"import sys, pathlib; sys.path.insert(0, {str(CI)!r}); import validate_matrix as vm; "
+                     f"vm.kill_live_on_signals(); vm.run(['sh', '-c', 'sleep 30 & echo $! > {pidfile}; wait'], "
+                     f"pathlib.Path({str(inner_log)!r}))")
+            rc, out = vm.run([sys.executable, "-c", inner], Path(td) / "outer.log", timeout=3)
+            self.assertEqual(rc, 124, out)
+            self.assertTrue(pidfile.exists(), "trigger not reached: the inner command never started")
+            pid = int(pidfile.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(_alive(pid), "the inner suite's process outlived the outer timeout")
 
 
 if __name__ == "__main__":

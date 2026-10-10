@@ -37,11 +37,12 @@ import concurrent.futures as cf
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from validate_matrix import JOBS, heavy_slot, kill_live_on_signals, nopreload, run  # same directory
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -398,21 +399,6 @@ mut("F-042", "core", "killed",
     why="a stopping worker flushes every sealed memrun before it exits")
 
 
-def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
-    with open(log, "a") as f:
-        f.write(f"\n$ {' '.join(map(str, cmd))}\n")
-        f.flush()
-        p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env={**os.environ, **(env or {})}, stdout=f,
-                             stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            return p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)  # pytest and ctest leave children behind
-            p.wait()
-            f.write(f"\nTIMEOUT after {timeout}s\n")
-            return 124
-
-
 class Suite:
     def __init__(self, name: str, a: argparse.Namespace):
         key, self.env = SUITES[name]
@@ -430,7 +416,7 @@ class Suite:
                 shutil.copy2(src, self.tree / rel, follow_symlinks=False)
         if self.name == "ci":  # the CI gates scan what git tracks: the copy becomes a git tree, nothing to configure
             for cmd in (["git", "init", "-q"], ["git", "add", "-A", "-f"]):
-                if sh(cmd, self.a.work / "logs" / "ci-configure.log", cwd=self.tree):
+                if run(cmd, self.a.work / "logs" / "ci-configure.log", cwd=self.tree)[0]:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
@@ -445,7 +431,7 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
-        if sh(cfg, self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800):
+        if run(cfg, self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
     def build(self, log: Path) -> int:
@@ -453,29 +439,29 @@ class Suite:
             return 0
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
                   "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"]}
-        return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])], log, timeout=1800)
+        return run(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])], log, timeout=1800)[0]
 
     def test(self, log: Path) -> int:
         if self.name == "core":
-            return sh([self.bd / "test_timelog"], log)
+            return run([self.bd / "test_timelog"], log, timeout=TIMEOUT)[0]
         if self.name == "core-san":
-            from validate_matrix import nopreload  # same directory
-            return sh(nopreload([self.bd / "test_timelog"]), log, env=self.env)
+            return run(nopreload([self.bd / "test_timelog"]), log, env=self.env, timeout=TIMEOUT)[0]
         if self.name == "oracle":  # first failing run ends the row: a kill
-            return next((rc for cmd in ORACLE_RUNS if (rc := sh([self.bd / cmd[0], *cmd[1:]], log))), 0)
+            return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=TIMEOUT)[0])), 0)
         if self.name == "ci":
-            return sh([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
-                      log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree)
-        if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
+            return run([self.py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "demo/tests/test_ci_harnesses.py"],
+                       log, env={"PYTHONDONTWRITEBYTECODE": "1"}, cwd=self.tree, timeout=TIMEOUT)[0]
+        if self.name == "py" and run(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log,
+                                     timeout=TIMEOUT)[0]:
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
                 "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]]}  # the smoke tests run in py-ft
         for tests in runs.get(self.name, [["python/tests"]]):
-            rc = sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                     "--timeout-method=thread", *tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
-            if rc:
+            rc = run([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
+                      "--timeout-method=thread", *tests], log, env=env, cwd=self.tree, timeout=TIMEOUT)[0]
+            if rc:  # --timeout-method=thread: ends C deadlocks
                 return rc
         return 0
 
@@ -532,9 +518,10 @@ def main() -> int:
     ap.add_argument("--only", default="", help="comma list of row names")
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
-    ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
+    ap.add_argument("--jobs", default=JOBS)
     ap.add_argument("--repeat", type=int, default=1, help="run each row N times; KILLED only if every run kills it")
     a = ap.parse_args()
+    kill_live_on_signals()  # a matrix timeout must reach the suites, each in a session of its own
     a.work, a.src = a.work.resolve(), a.src.resolve()
     (a.work / "logs").mkdir(parents=True, exist_ok=True)
     only = [n for n in a.only.split(",") if n]
@@ -552,7 +539,6 @@ def main() -> int:
     if bad and not a.skip_unanchored:
         print("anchors not found exactly once:\n  " + "\n  ".join(bad), file=sys.stderr)
         return 2
-    from validate_matrix import heavy_slot  # same directory
     slot = heavy_slot()  # noqa: F841 (held until exit)
     t0 = time.monotonic()
     by_suite: dict[str, list[dict]] = {}

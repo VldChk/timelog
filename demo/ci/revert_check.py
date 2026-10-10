@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_matrix import nopreload
+from validate_matrix import JOBS, cmake, kill_live_on_signals, nopreload, probe, run
 
 SRC = Path(__file__).resolve().parents[2]
 # Not reverted: the tests, the ratchet table and the docs (every unit edits them; no test outcome depends on them)
@@ -45,21 +45,6 @@ RANK = ["DEFERRED", "KILLED", "CONFLICT", "NOTEST", "SURVIVED"]  # a commit show
 
 def git(*args: str, cwd: Path = SRC, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(cwd), *args], input=stdin, capture_output=True, text=True, check=check)
-
-
-def run(log: Path, cmd: list, cwd: Path, env: dict | None = None, timeout: int = 3600) -> tuple[int, str]:
-    """Run cmd, append its output to log, return (rc, output); a timeout is rc 124."""
-    with open(log, "a") as f:
-        f.write(f"\n$ {' '.join(map(str, cmd))}\n")
-        try:
-            p = subprocess.run([str(c) for c in cmd], cwd=cwd, env={**os.environ, **(env or {})}, timeout=timeout,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-            rc, out = p.returncode, p.stdout
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-            rc, out = 124, out + f"\nTIMEOUT after {timeout}s\n"
-        f.write(out)
-    return rc, out
 
 
 def tests_for(tip: str, fid: str) -> dict[str, list]:
@@ -81,10 +66,10 @@ def tests_for(tip: str, fid: str) -> dict[str, list]:
             "demo": names(r"def test_[A-Za-z0-9_]+", "demo/tests", slice(4, None))}
 
 
-def build(log: Path, wt: Path, bd: Path, jobs: str, targets: list[str], opts: list[str]) -> bool:
-    cfg = ["cmake", "-S", wt, "-B", bd, "-DTIMELOG_BUILD_DEMOS=OFF", "-DTIMELOG_STAGE_PYTHON_MODULE=OFF", *opts]
-    return run(log, cfg, wt)[0] == 0 and \
-        run(log, ["cmake", "--build", bd, "-j", jobs, "--target", *targets], wt)[0] == 0
+def no_gil(log: Path, py: str) -> dict:
+    """PYTHON_GIL=0 for a free-threaded interpreter, as the matrix runs it."""
+    gil = probe(log, py, "import sysconfig; print('PROBE', sysconfig.get_config_var('Py_GIL_DISABLED'))")
+    return {"PYTHON_GIL": "0"} if gil == "1" else {}
 
 
 def c_results(log: Path, wt: Path, bd: Path, names: list[str]) -> str:
@@ -92,9 +77,9 @@ def c_results(log: Path, wt: Path, bd: Path, names: list[str]) -> str:
     env = {"TL_TEST_FILTER": ",".join(names), "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
            "LSAN_OPTIONS": f"suppressions={wt / '.lsan-suppressions'}"}
-    rc, out = run(log, nopreload([bd / "test_timelog"]), wt, env, timeout=900)
+    rc, out = run(nopreload([bd / "test_timelog"]), log, env, wt, timeout=900)
     if rc and rc != 124:  # LSan ends the process before stdout is flushed: run again without it so the log shows why
-        rc2, _ = run(log, nopreload([bd / "test_timelog"]), wt, {**env, "ASAN_OPTIONS": "detect_leaks=0"}, timeout=900)
+        rc2, _ = run(nopreload([bd / "test_timelog"]), log, {**env, "ASAN_OPTIONS": "detect_leaks=0"}, wt, timeout=900)
         return "failed" if rc2 else "failed (a leak only)"
     if rc:
         return "failed"  # a hang
@@ -105,13 +90,11 @@ def c_results(log: Path, wt: Path, bd: Path, names: list[str]) -> str:
 def bind_results(log: Path, wt: Path, bd: Path, py: str, tests: list[tuple[str, str]]) -> dict[str, str]:
     """Run the binding test executables holding tests (file stem, name) through ctest; per name 'failed', 'passed' or
     'not run' from its '  name... PASS' line (a name printed without PASS or FAIL crashed inside the test)."""
-    ft = subprocess.run([py, "-c", "import sysconfig; print(sysconfig.get_config_var('Py_GIL_DISABLED'))"],
-                        capture_output=True, text=True).stdout.strip() == "1"
     ctests = sorted({stem.removeprefix("test_") + "_tests" for stem, _ in tests})
     env = {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
-           **({"PYTHON_GIL": "0"} if ft else {})}
-    _, out = run(log, nopreload(["ctest", "--test-dir", bd, "-V", "--timeout", "900", "-R",
-                                 f"^({'|'.join(ctests)})$"]), wt, env, timeout=1800)
+           **no_gil(log, py)}
+    _, out = run(nopreload(["ctest", "--test-dir", bd, "-V", "--timeout", "900", "-R", f"^({'|'.join(ctests)})$"]),
+                 log, env, wt, timeout=1800)
     res = {}
     for _, name in tests:
         m = re.search(rf"\b{name}\.\.\. ?(PASS|FAIL)?", out)
@@ -120,11 +103,9 @@ def bind_results(log: Path, wt: Path, bd: Path, py: str, tests: list[tuple[str, 
 
 
 def py_results(log: Path, wt: Path, py: str, pkg: Path, names: list[str], tests: str) -> str:
-    ft = subprocess.run([py, "-c", "import sysconfig; print(sysconfig.get_config_var('Py_GIL_DISABLED'))"],
-                        capture_output=True, text=True).stdout.strip() == "1"
-    env = {"PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if ft else {})}
-    rc, out = run(log, [py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-k", " or ".join(names), tests],
-                  wt, env, timeout=1800)
+    env = {"PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1", **no_gil(log, py)}
+    rc, out = run([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-k", " or ".join(names), tests], log, env, wt,
+                  timeout=1800)
     last = ([ln for ln in out.splitlines() if ln.strip()] or [""])[-1]  # "1 failed, 2 passed in 3.2s"
     counts = {k: int(n) for n, k in re.findall(r"(\d+) (passed|failed|errors?)", last)}
     if rc not in (0, 5) or counts.get("failed") or counts.get("error") or counts.get("errors"):
@@ -155,17 +136,17 @@ def revert_and_test(a: argparse.Namespace, tip: str, sha: str, tests: dict) -> d
             return conflict((p.stderr.strip().splitlines() or ["reverse apply failed"])[-1][:160])
         res: dict[str, list[str]] = {i: [] for i in tests}
         if any(t["c"] for t in tests.values()):
-            if not build(log, wt, bdir / "c", a.jobs, ["test_timelog"],
-                         ["-DCMAKE_BUILD_TYPE=Debug", "-DTIMELOG_BUILD_PYTHON=OFF", "-DTIMELOG_BUILD_PY_TESTS=OFF"]):
+            if not cmake(log, wt, bdir / "c", ["-DCMAKE_BUILD_TYPE=Debug", "-DTIMELOG_BUILD_PYTHON=OFF",
+                                               "-DTIMELOG_BUILD_PY_TESTS=OFF"], ["test_timelog"], a.jobs):
                 return conflict("C build failed with the fix reverted (see log)")
             for i, t in tests.items():
                 if t["c"]:
                     res[i].append(f"c {c_results(log, wt, bdir / 'c', t['c'])}")
         bind = sorted({x for t in tests.values() for x in t["bind"]})
         if bind:
-            if not build(log, wt, bdir / "bind", a.jobs, sorted({stem for stem, _ in bind}),
-                         ["-DCMAKE_BUILD_TYPE=Debug", f"-DPython3_EXECUTABLE={a.py[0]}",
-                          "-DTIMELOG_BUILD_CORE_TESTS=OFF", "-DTIMELOG_BUILD_PY_TESTS=ON"]):
+            if not cmake(log, wt, bdir / "bind", ["-DCMAKE_BUILD_TYPE=Debug", f"-DPython3_EXECUTABLE={a.py[0]}",
+                                                  "-DTIMELOG_BUILD_CORE_TESTS=OFF", "-DTIMELOG_BUILD_PY_TESTS=ON"],
+                         sorted({stem for stem, _ in bind}), a.jobs):
                 return conflict("binding test build failed with the fix reverted (see log)")
             got = bind_results(log, wt, bdir / "bind", a.py[0], bind)
             for i, t in tests.items():
@@ -177,7 +158,7 @@ def revert_and_test(a: argparse.Namespace, tip: str, sha: str, tests: dict) -> d
                 bd = bdir / f"py{k}"
                 opts = ["-DCMAKE_BUILD_TYPE=Release", f"-DPython3_EXECUTABLE={py}", "-DTIMELOG_BUILD_CORE_TESTS=OFF",
                         "-DTIMELOG_BUILD_PY_TESTS=OFF"]
-                if not build(log, wt, bd, a.jobs, ["_timelog"], opts):
+                if not cmake(log, wt, bd, opts, ["_timelog"], a.jobs):
                     return conflict("extension build failed with the fix reverted (see log)")
                 # stage into the worktree's own package: demo modules put <tree>/python first on sys.path
                 shutil.copy2(sorted(bd.rglob("_timelog*.so"))[0], wt / "python" / "timelog")
@@ -239,8 +220,9 @@ def main() -> int:
     ap.add_argument("--deferred", type=Path, default=SRC / "demo" / "ci" / "revert_deferred.txt",
                     help="lines 'F-xxx <where it is verified>' (default: demo/ci/revert_deferred.txt)")
     ap.add_argument("--py", default="", help="comma list of interpreters for the pytest tests")
-    ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
+    ap.add_argument("--jobs", default=JOBS)
     a = ap.parse_args()
+    kill_live_on_signals()
     a.root = a.root.resolve()
     (a.root / "logs").mkdir(parents=True, exist_ok=True)
     a.py = [p for p in a.py.split(",") if p] or [os.environ.get("TL_PY_314T") or os.environ.get("TL_PY_313")

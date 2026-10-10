@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import contextlib
 import email.parser
 import fcntl
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -29,6 +31,7 @@ import zipfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
+JOBS = str(max(2, len(os.sched_getaffinity(0)) // 4))  # build jobs: a quarter of the CPUs this run may use
 QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft",
         "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
@@ -65,8 +68,68 @@ def interp(key: str) -> str:
 def nopreload(cmd: list) -> list:
     # ponytail: only this machine needs it (a preload library crashes sanitizer runtimes); harmless elsewhere.
     if Path("/etc/ld.so.preload").exists() and shutil.which("bwrap"):
-        return ["bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", "/etc/ld.so.preload", *cmd]
+        return ["bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", "/etc/ld.so.preload", "--die-with-parent",
+                *cmd]
     return cmd
+
+
+LIVE: set[int] = set()  # process groups of the commands running now
+
+
+def run(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = 5400) -> tuple[int, str]:
+    """Run cmd in a session of its own with its output appended to log; returns (rc, that output). When it ends or times
+    out (rc 124), whatever is left of its process group is killed: bwrap, ctest, pytest and sh leave children behind."""
+    with open(log, "a") as f:
+        f.write(f"\n$ {' '.join(map(str, cmd))}\n")
+        f.flush()
+        start = f.tell()
+        p = subprocess.Popen([str(c) for c in cmd], cwd=cwd or SRC, env={**os.environ, **(env or {})}, stdout=f,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        LIVE.add(p.pid)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)  # a nested driver (mutants.py) kills its own sessions on SIGTERM
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(timeout=10)
+            f.write(f"\nTIMEOUT after {timeout}s\n")
+            rc = 124
+        finally:
+            LIVE.discard(p.pid)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+    return rc, log.read_bytes()[start:].decode(errors="replace")
+
+
+def kill_live_on_signals() -> None:
+    """SIGTERM, SIGINT or SIGHUP kill every command this process started, then exit: they run in sessions of their own,
+    where neither the terminal nor a parent's timeout reaches them."""
+    def kill(signum, frame):
+        for g in list(LIVE):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(g, signal.SIGKILL)
+        os._exit(128 + signum)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, kill)
+
+
+def probe(log: Path, py: str, code: str, env: dict | None = None, cwd: Path | None = None, wrap=lambda c: c) -> str:
+    """What `code` prints after 'PROBE ' under py, '' if nothing; 300 s at most, so a hung interpreter cannot hold a
+    leg (and its heavy slot) forever."""
+    m = re.search(r"^PROBE (.*)$", run(wrap([py, "-c", code]), log, env=env, cwd=cwd, timeout=300)[1], re.M)
+    return m.group(1).strip() if m else ""
+
+
+MODULE_PROBE = "import timelog._timelog as m; print('PROBE', m.__file__)"
+
+
+def cmake(log: Path, src: Path, bd: Path, opts: list, targets: list, jobs: str, wrap=lambda c: c) -> bool:
+    """Configure src into bd (no demos, nothing staged into the tree) and build targets (all if empty)."""
+    cfg = ["cmake", "-S", src, "-B", bd, "-DTIMELOG_BUILD_DEMOS=OFF", "-DTIMELOG_STAGE_PYTHON_MODULE=OFF", *opts]
+    build = ["cmake", "--build", bd, "-j", jobs, *(["--target", *targets] if targets else [])]
+    return run(wrap(cfg), log)[0] == 0 and run(wrap(build), log)[0] == 0
 
 
 def inside(env: dict, cmd: list) -> list:
@@ -122,15 +185,7 @@ class Leg:
         self.notes: list[str] = []
 
     def sh(self, cmd: list, env: dict | None = None, timeout: int = 5400, cwd: Path | None = None) -> int:
-        with open(self.log, "a") as f:
-            f.write(f"\n$ {' '.join(map(str, cmd))}\n")
-            f.flush()
-            try:
-                return subprocess.run([str(c) for c in cmd], cwd=cwd or SRC, env={**os.environ, **(env or {})},
-                                      stdout=f, stderr=subprocess.STDOUT, timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                f.write(f"\nTIMEOUT after {timeout}s\n")
-                return 124
+        return run(cmd, self.log, env, cwd, timeout)[0]
 
     def tail(self, pattern: str) -> str:
         lines = [ln for ln in self.log.read_text(errors="replace").splitlines() if re.search(pattern, ln)]
@@ -140,13 +195,10 @@ class Leg:
               core: bool = False, pytests: bool = False, python: bool = True, wrap=lambda c: c) -> Path:
         bd = self.a.root / "build" / tag
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
-        cfg = ["cmake", "-S", SRC, "-B", bd, f"-DCMAKE_BUILD_TYPE={btype}", f"-DTIMELOG_SANITIZER={san}",
-               "-DTIMELOG_BUILD_DEMOS=OFF", "-DTIMELOG_STAGE_PYTHON_MODULE=OFF", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
-               f"-DTIMELOG_BUILD_PY_TESTS={on(pytests)}", f"-DTIMELOG_BUILD_PYTHON={on(python)}"]
-        if py:
-            cfg.append(f"-DPython3_EXECUTABLE={py}")
-        target = ["--target", "timelog_e2e_build"] if python else []
-        if self.sh(wrap(cfg)) or self.sh(wrap(["cmake", "--build", bd, "-j", self.a.jobs, *target])):
+        opts = [f"-DCMAKE_BUILD_TYPE={btype}", f"-DTIMELOG_SANITIZER={san}", f"-DTIMELOG_BUILD_CORE_TESTS={on(core)}",
+                f"-DTIMELOG_BUILD_PY_TESTS={on(pytests)}", f"-DTIMELOG_BUILD_PYTHON={on(python)}",
+                *([f"-DPython3_EXECUTABLE={py}"] if py else [])]
+        if not cmake(self.log, SRC, bd, opts, ["timelog_e2e_build"] if python else [], self.a.jobs, wrap):
             raise Fail(f"build {tag} failed")
         return bd
 
@@ -166,11 +218,9 @@ class Leg:
         return pkg
 
     def check_module(self, py: str, pkg: Path, env: dict, wrap=lambda c: c) -> None:
-        out = subprocess.run(wrap([py, "-c", "import timelog._timelog as m; print(m.__file__)"]), cwd=SRC,
-                             env={**os.environ, **env, "PYTHONPATH": str(pkg)}, capture_output=True, text=True)
-        path = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr.strip()[-300:]
-        if not path.startswith(str(pkg)):
-            raise Fail(f"imported the wrong module: {path}")
+        path = probe(self.log, py, MODULE_PROBE, {**env, "PYTHONPATH": str(pkg)}, wrap=wrap)
+        if not path.startswith(f"{pkg}/"):
+            raise Fail(f"imported the wrong module: {path or 'none (the probe failed, see the log)'}")
 
     def pytest(self, py: str, pkg: Path, env: dict, args: list, cwd: Path | None = None) -> None:
         env = {**env, "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -198,8 +248,7 @@ def c_tests(L: Leg, key: str, core: bool) -> None:
     L.notes.append("binding: " + L.tail(r"tests passed|tests failed"))
     # ctest pins py_module_tests to <src>/python, which needs a staged module; run it on this build's package.
     pkg = L.stage(L.name, bd)
-    home = subprocess.run([py, "-c", "import sys; print(sys.base_prefix)"], capture_output=True,
-                          text=True).stdout.strip()  # a venv's bin/ is not a CPython home for an embedded interpreter
+    home = probe(L.log, py, "import sys; print('PROBE', sys.base_prefix)")  # a venv's bin/ is not a CPython home
     rc3 = L.sh(nopreload([bd / "bindings" / "cpython" / "test_py_module"]),
                env={**env, "PYTHONPATH": str(pkg), "PYTHONHOME": home})
     L.notes.append(f"py_module_tests on staged package rc={rc3}")
@@ -447,18 +496,18 @@ def leg_pkg(L: Leg) -> None:
         if wrong:
             raise Fail(f"{art}: {', '.join(wrong)}")
     L.notes.append(f"built {sdist.name}, {wheel.name}; METADATA {', '.join(f'{k} {v}' for k, v in want.items())}")
-    run = w / "run"
-    shutil.copytree(SRC / "python" / "tests", run / "python" / "tests", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copy2(SRC / "pyproject.toml", run)  # pytest's marker list; tests that read the version find it two levels up
+    tests = w / "run"
+    shutil.copytree(SRC / "python" / "tests", tests / "python" / "tests",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(SRC / "pyproject.toml", tests)  # pytest's markers; tests that read the version find it two levels up
     for key, art in (("313", sdist), ("314t", wheel)):
         vpy = venv(f"test-{key}", pys[key], f"{proj['project']['name']}[test] @ {art.as_uri()}")
         env = {"PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
-        mod = subprocess.run([vpy, "-c", "import timelog._timelog as m; print(m.__file__)"], cwd=run,
-                             env={**os.environ, **env}, capture_output=True, text=True).stdout.strip()
-        if not mod.startswith(str(w / f"test-{key}")):
+        mod = probe(L.log, vpy, MODULE_PROBE, env, cwd=tests)
+        if not mod.startswith(f"{w / f'test-{key}'}/"):
             raise Fail(f"{key}: imported {mod or 'nothing'}, not the installed {art.name}")
         rc = L.sh([vpy, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--timeout=900", "-m", "not stress",
-                   "python/tests"], env=env, cwd=run)
+                   "python/tests"], env=env, cwd=tests)
         L.notes.append(f"{key} from {art.name}: {L.tail(r'(passed|failed|error)')}")
         if rc:
             raise Fail(f"pytest against the {key} install rc={rc}")
@@ -598,11 +647,12 @@ def main() -> int:
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")
     ap.add_argument("--fuzz-seconds", type=int, help="libFuzzer time per flavour (default 120, rigor 1800)")
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
-    ap.add_argument("--jobs", default=str(max(2, len(os.sched_getaffinity(0)) // 4)))
+    ap.add_argument("--jobs", default=JOBS)
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
     ap.add_argument("--perf-base", help="perf leg: A/B this checkout against this tree or git ref (else SKIP)")
     ap.add_argument("--perf-reps", default="7", help="perf leg: interleaved repetitions per benchmark")
     a = ap.parse_args()
+    kill_live_on_signals()
     a.root = a.root.resolve()
     (a.root / "logs").mkdir(parents=True, exist_ok=True)
     names = [n for n in a.legs.split(",") if n] or (QUICK if a.tier == "quick" else FULL)
