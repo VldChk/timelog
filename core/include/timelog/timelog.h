@@ -727,6 +727,11 @@ typedef struct tl_stats {
     double   adaptive_ewma_density;    /* EWMA density (records per time unit) */
     uint64_t adaptive_flush_count;     /* Flush count for density tracking */
     uint32_t adaptive_failures;        /* Consecutive compaction failures */
+
+    /* Added in 1.5.0 at the end, so older fields keep their offsets; code
+     * built against an older header must be rebuilt (the struct grew). */
+    uint64_t maint_failures;           /* Failed background flush/compaction
+                                        * attempts; each one backed off */
 } tl_stats_t;
 
 /** Gather aggregate statistics from a snapshot into out. */

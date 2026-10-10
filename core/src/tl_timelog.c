@@ -320,6 +320,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u64(&tl->compaction_select_l0_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_l1_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_no_work, 0);
+    tl_atomic_init_u64(&tl->maint_failures, 0);
 
     tl->maint_state = TL_WORKER_STOPPED;
     tl->maint_shutdown = false;
@@ -861,6 +862,12 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     tl_atomic_inc_u64(&tl->flushes_total);
 }
 
+#ifdef TL_TEST_HOOKS
+/* Test-only failpoint: when non-zero, every flush fails with this status
+ * before it does any work. Atomic: the worker reads it while a test writes it. */
+tl_atomic_u32 tl_test_flush_fail_status = 0;
+#endif
+
 /**
  * Build an L0 segment from a single memrun and publish it.
  *
@@ -872,6 +879,13 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     TL_ASSERT(mr != NULL);
 
     tl_status_t st;
+
+#ifdef TL_TEST_HOOKS
+    st = (tl_status_t)tl_atomic_load_relaxed_u32(&tl_test_flush_fail_status);
+    if (st != TL_OK) {
+        return st;
+    }
+#endif
 
     /* Generation numbers must be globally unique and monotonically increasing
      * to give the merge iterator a deterministic tie-break. Allocate under
@@ -2043,6 +2057,7 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->compaction_select_l0_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l0_inputs);
         out->compaction_select_l1_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l1_inputs);
         out->compaction_select_no_work = tl_atomic_load_relaxed_u64(&tl->compaction_select_no_work);
+        out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
         /* Adaptive metrics live behind maint_mu; when adaptive sizing is
          * disabled the fields are left at zero. */

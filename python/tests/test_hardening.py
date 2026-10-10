@@ -201,3 +201,16 @@ def test_f030_fork_child_close_does_not_hang():
     proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
                           text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
+
+
+def test_f028_stats_count_maintenance_failures():
+    # F-028: stats() exposes the worker's failed flush/compaction attempts
+    # (v1.4.0 had no such counter); a healthy log reports none.
+    log = Timelog()
+    try:
+        log.extend([(i, i) for i in range(1000)])
+        log.flush()
+        log.compact()
+        assert log.stats()["operational"]["maintenance_failures"] == 0
+    finally:
+        log.close()

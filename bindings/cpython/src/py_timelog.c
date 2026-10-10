@@ -2718,7 +2718,7 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
     return Py_BuildValue(
         "{s:{s:K,s:K,s:K,s:K,s:L,s:L,s:K},"
         "s:{s:K,s:K,s:K},"
-        "s:{s:K,s:K,s:K,s:K,s:K,s:K,s:K},"
+        "s:{s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K},"
         "s:{s:K,s:K,s:K,s:K},"
         "s:{s:L,s:d,s:K,s:K}}",
         "storage",
@@ -2742,6 +2742,7 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
             "compaction_retries", (unsigned long long)stats.compaction_retries,
             "compaction_publish_ebusy",
                 (unsigned long long)stats.compaction_publish_ebusy,
+            "maintenance_failures", (unsigned long long)stats.maint_failures,
         "compaction_selection",
             "select_calls", (unsigned long long)stats.compaction_select_calls,
             "select_l0_inputs",
