@@ -352,6 +352,20 @@ class MatrixMachineryTests(unittest.TestCase):
             with self.subTest(log=log, report=report):
                 self.assertEqual(self._tsan("ft-tsan", report, log), 1)
 
+    def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
+        def legs(*pairs: str) -> list[dict]:
+            return [{"leg": n, "status": s} for n, s in zip(pairs[::2], pairs[1::2])]
+        self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", None), 0)  # no --perf-base
+        self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", "v1.4.0"), 3)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "rigor", None), 3)  # cp0-c-8
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 0)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "FAIL"), "full", None), 1)
+        rows = [{"name": n, "suite": s, "result": r} for n, s, r in (
+            ("F-093", "py-dbg", "SKIP"), ("F-092", "py-ft", "SKIP"), ("F-152", "py-ft", "SKIP"),
+            ("F-094", "py", "KILLED"))]
+        self.assertEqual(vm.mutation_skips({"rows": rows}), "rows skipped: py-dbg 1, py-ft 2")  # cp0-a-10
+        self.assertEqual(vm.mutation_skips({"rows": rows[3:]}), "")
+
 
 if __name__ == "__main__":
     unittest.main()

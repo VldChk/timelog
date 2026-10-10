@@ -9,7 +9,8 @@ with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppressi
 needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab. The pkg leg needs network access
 to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its
 reason.
-Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed.
+Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if the full or
+rigor tier skipped a leg (perf without --perf-base excepted): a skip is not green.
 """
 from __future__ import annotations
 
@@ -312,6 +313,8 @@ def leg_py(L: Leg, key: str) -> None:
     py = interp(key)
     pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
     env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
+    if L.a.tier != "quick":  # the full and rigor tiers run the stress tests, the compat stress harness included
+        env["TIMELOG_STRESS_TESTS"] = "1"
     marks = [] if L.a.tier != "quick" else ["-m", "not stress"]
     L.pytest(py, pkg, env, ["python/tests", *marks])
     if L.a.tier != "quick" and (SRC / "demo" / "tests").is_dir() and key == "313":
@@ -492,14 +495,24 @@ def leg_typing(L: Leg) -> None:
         raise Fail(f"{len(bad)} differences from demo/ci/typing_baseline.txt (current list: {current})")
 
 
+def mutation_skips(summary: dict) -> str:
+    """'' when every ratchet row ran, else which suites' rows were skipped (their interpreter is not set)."""
+    by = Counter(r["suite"] for r in summary["rows"] if r["result"] == "SKIP")
+    return f"rows skipped: {', '.join(f'{s} {n}' for s, n in sorted(by.items()))}" if by else ""
+
+
 def leg_mutation(L: Leg) -> None:
-    """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents."""
+    """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents; skipped rows make
+    the leg a listed SKIP, never a PASS."""
     out = L.a.root / "mutation"
     rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs,
                "--parallel", L.a.parallel], timeout=7200)
     L.notes.append(L.tail(r"^mutants:"))
     if rc:
         raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
+    skipped = mutation_skips(json.loads((out / "mutants.json").read_text()))
+    if skipped:
+        raise Skip(skipped)
 
 
 def leg_perf(L: Leg) -> None:
@@ -673,6 +686,14 @@ def run_leg(name: str, a: argparse.Namespace) -> dict:
             "seconds": round(time.monotonic() - t), "log": str(L.log)}
 
 
+def exit_code(results: list[dict], tier: str, perf_base: str | None) -> int:
+    """1 if a leg failed; 3 if the full or rigor tier skipped a leg other than perf without --perf-base; else 0."""
+    if any(r["status"] == "FAIL" for r in results):
+        return 1
+    skipped = [r["leg"] for r in results if r["status"] == "SKIP" and not (r["leg"] == "perf" and not perf_base)]
+    return 3 if tier != "quick" and skipped else 0
+
+
 def heavy_slot(root: Path):
     """Hold one of TL_HEAVY_SLOTS machine-wide slots (lock files in TL_HEAVY_LOCK_DIR) until exit, so parallel agents
     queue for heavy runs instead of oversubscribing the CPU budget. The slot file names its holder (pid, root, start)
@@ -745,7 +766,7 @@ def main() -> int:
     md += ["", "Skipped legs (a checkpoint record lists each with its reason):", *skips] if skips else []
     (a.root / "summary.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
-    return 1 if any(r["status"] == "FAIL" for r in results) else 0
+    return exit_code(results, a.tier, a.perf_base)
 
 
 if __name__ == "__main__":

@@ -315,6 +315,11 @@ mut("F-185-deaths", "ci", "killed",
     (VM, '        died += sum("ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln) for ln in text.splitlines())\n',
      "        died += 0\n"),
     why="a TSan FATAL or CHECK failure mid-run passes (exitcode=0, no report file: cp0-a-14)")
+mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
+    why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
+mut("F-186-mutation-skips", "ci", "killed",
+    (VM, '    by = Counter(r["suite"] for r in summary["rows"] if r["result"] == "SKIP")\n', "    by = Counter()\n"),
+    why="the mutation leg passes with ratchet rows skipped (cp0-a-10)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
