@@ -149,6 +149,10 @@ Focus: correctness fixes from the October 2026 review.
 - Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
   first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
   printed the report and went on, so a local run could pass where CI failed.
+- Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
+  instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
+  memory orders the wheels ship instead of seq_cst. gdb may show some locals
+  as `<optimized out>`.
 
 ## 1.4.0
 

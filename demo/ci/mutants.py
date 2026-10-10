@@ -442,6 +442,10 @@ mut("F-178", "core", "killed",
 mut("F-149", "core-san", "killed", (CM, '"-fsanitize=address,undefined -fno-sanitize-recover=undefined"',
                                     '"-fsanitize=address,undefined"'),
     why="UBSan recovers: only UBSAN_OPTIONS makes a report fail (v1.4.0); killed by the core_f149_ub_canary entry")
+# F-159's -Og has no permanent test (a codegen grep is compiler-specific; revert_deferred.txt). This row guards the
+# frame pointers -Og needs: without them ASan's malloc stacks stop in tl_alloc.c and the LSan suppressions miss.
+mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1"', '"-Og -g3 -DTL_DEBUG=1"'),
+    why="Debug at -Og without frame pointers: core_group_snapshot_lifetime reports its by-design leaks")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

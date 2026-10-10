@@ -109,8 +109,12 @@ else()
         set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -march=native")
     endif()
 
-    # Debug flags
-    set(CMAKE_C_FLAGS_DEBUG "-O0 -g3 -DTL_DEBUG=1")
+    # Debug flags. -Og, not -O0: the always_inline atomic wrappers then see a
+    # constant memory order, so Debug and sanitizer runs use the shipped
+    # orders instead of seq_cst (F-159). Frame pointers stay, as at -O0:
+    # ASan's malloc stacks need them, and .lsan-suppressions matches on the
+    # test functions in those stacks.
+    set(CMAKE_C_FLAGS_DEBUG "-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1")
     if(TIMELOG_SANITIZER STREQUAL "address-undefined")
         # No recovery: a UBSan report ends the run whatever UBSAN_OPTIONS says,
         # so a local run fails the way CI does (F-149).
