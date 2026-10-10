@@ -68,9 +68,10 @@ CODEX = {
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
 # The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a).
+# bg-never-flushes [core]: killed by f003_wait_backpressure_relieved (only a worker flush relieves the wait).
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "survives:F-118"),
-               ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
+               ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("pending-never-cleared", "killed"), ("enomem-wipes-data", "survives:F-118"), ("no-open-log", "killed")]:
@@ -269,14 +270,26 @@ mut("flush-seal-uncounted", "core", "killed", (TL, "                tl_atomic_in
     why="F-050 item 7: tl_flush does not count the seal it does itself")
 mut("validate-noop", "core", "survives:F-163", (TL, "    /* Debug builds validate from the leaves up: each component checks its\n     * own invariants, then we verify cross-component bounds at the top. */", "    if (snap != NULL) {\n        return TL_OK;   /* MUTANT */\n    }"),
     why="tl_validate is a no-op")
-mut("bp-wait-skipped", "core", "survives:F-136", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "    if (1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
-    why="background backpressure never waits for the worker (re-anchored after F-031)")
+mut("bp-wait-skipped", "core", "survives:F-136", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+    why="background backpressure never waits for the worker (re-anchored after F-031 and F-003)")
 mut("bp-wait-keeps-writer_mu", "core", "survives:F-136",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
     why="backpressure wait holds writer_mu (COORD-21)")
-mut("F-031", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n", "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {   /* MUTANT */\n        return TL_EBUSY;\n"),
-    why="a write waits sealed_wait_ms for a stopped worker")
+_BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        tl->config.sealed_wait_ms == 0) {"
+mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
+    why="a write waits sealed_wait_ms for a stopped worker (re-anchored after F-003)")
+# F-003 (core/U10): tl_wait_backpressure's contract, killed by the f003_* tests in test_concurrency.c.
+mut("F-003-zero-wait-count", "core", "killed", (TL, _BP_WRITE, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT */"),
+    why="a write with sealed_wait_ms = 0 counts a wait, so the binding's wait counts each event twice")
+mut("F-003-stopped-worker", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64", "    if (0) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64"),
+    why="tl_wait_backpressure waits for a stopped worker")
+mut("F-003-wait-uncounted", "core", "killed", (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_LOCK_MEMTABLE(tl);", "    TL_LOCK_MEMTABLE(tl);   /* MUTANT */"),
+    why="tl_wait_backpressure counts no wait")
+mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms);", "                                                   0);   /* MUTANT */"),
+    why="tl_wait_backpressure returns without waiting for the worker")
+mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
+    why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
 mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),

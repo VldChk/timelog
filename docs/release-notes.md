@@ -37,6 +37,11 @@ Focus: correctness fixes from the October 2026 review.
   teardown with an open reader no longer leaks a thread.
 - C API: a failed maintenance-thread start is logged at `TL_LOG_ERROR` through
   `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
+- C API: new `tl_wait_backpressure(tl, timeout_ms)` performs the bounded
+  backpressure wait outside a write call: open with `sealed_wait_ms = 0`, and
+  after a write returns `TL_EBUSY` wait where blocking is acceptable.
+  `backpressure_waits` now counts real waits only: a busy write with
+  `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at
