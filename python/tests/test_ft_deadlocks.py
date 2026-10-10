@@ -327,6 +327,22 @@ def test_f167_lock_operations_per_call(compat_runtime):
     assert counts == {"append": (0, 1000), "min_ts": (2000, 0), "drain": (-(-n // 4096), 2 * n)}, counts
 
 
+@pytest.mark.freethreading
+@pytest.mark.stress
+def test_f167_lock_probes(compat_runtime, compat_repo_root):
+    """One run of every probe in benchmarks/lock_probes.py, the binding-lock gate of CP4, CP6 and CP11 (20 runs on
+    3.13, 3.14 and 3.14t there): exits while daemons use the log, starvation, stalls, stop-the-world progress,
+    pin_lock holds against 100x the nodes and 1,000x the readers, exactly-once release. Here it keeps the script
+    working. hold_exit stays out until F-171 (c) (bind/U11): a reader exit still walks its blocked list under
+    pin_lock, 70x longer for 100x the nodes."""
+    _require_hooks(compat_runtime)
+    compat_runtime.require_stress_enabled()
+    script = os.path.join(compat_repo_root, "benchmarks", "lock_probes.py")
+    p = subprocess.run([sys.executable, script, "--runs", "1", "--jobs", "2", "--skip", "hold_exit"],
+                       capture_output=True, text=True, timeout=600, check=False)
+    assert p.returncode == 0 and "RESULT: PASS" in p.stdout, p.stdout + p.stderr[-3000:]
+
+
 _KEPT_CONTEXT = dedent(
     """
     import faulthandler, gc, json, os, sys, threading, time

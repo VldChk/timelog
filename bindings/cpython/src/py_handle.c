@@ -72,11 +72,18 @@ void tl_py_test_hold_env(const char* name)
 }
 
 /* Acquisitions and the longest hold of each binding mutex, for
- * Timelog._lock_stats(). Written only by the holder. */
+ * Timelog._lock_stats(). Written only by the holder. A hold is timed in the
+ * holder's CPU time where the platform has a thread clock, so a holder the OS
+ * preempts does not look like a long hold (benchmarks/lock_probes.py compares
+ * holds across sizes). */
 static uint64_t tl_py_test_now_ns(void)
 {
     struct timespec ts;
+#  ifdef CLOCK_THREAD_CPUTIME_ID
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+#  else
     timespec_get(&ts, TIME_UTC);
+#  endif
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 

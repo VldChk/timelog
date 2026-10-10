@@ -3387,8 +3387,8 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /* Test builds: _lock_stats(reset=False) -> {"pin_lock": (acquisitions, longest
- * hold in ns), "live_lock": (...)} of the current handle context; reset zeroes
- * them after the read. */
+ * hold in ns of the holder's CPU time), "live_lock": (...)} of the current
+ * handle context; reset zeroes them after the read. */
 static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
 {
     int reset = 0;
@@ -3619,8 +3619,8 @@ static PyMethodDef PyTimelog_methods[] = {
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
-     "_lock_stats(reset=False) -> dict (test builds only): acquisitions and the longest hold (ns) of pin_lock and "
-     "live_lock."},
+     "_lock_stats(reset=False) -> dict (test builds only): acquisitions and the longest hold (ns of the holder's "
+     "CPU time) of pin_lock and live_lock."},
 #endif
 
     {NULL, NULL, 0, NULL}
