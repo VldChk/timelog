@@ -398,8 +398,13 @@ def leg_mutation(L: Leg) -> None:
 
 
 def leg_perf(L: Leg) -> None:
-    """benchmarks/ab.py against --perf-base (a tree or a git ref such as a checkpoint tag), on 3.13 and on 3.14t. Run it
-    alone (--legs perf) on quiet cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
+    """benchmarks/test_ab.py (the gate's own tests, no timing), then benchmarks/ab.py against --perf-base (a tree or a
+    git ref such as a checkpoint tag), on 3.13 and on 3.14t. Run it alone (--legs perf) on quiet cores: parallel legs
+    make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
+    rc = L.sh([sys.executable, SRC / "benchmarks" / "test_ab.py"])
+    L.notes.append("gate tests: " + L.tail(r"^Ran \d+ tests?"))
+    if rc:
+        raise Fail(f"benchmarks/test_ab.py rc={rc}")
     if not L.a.perf_base:
         raise Skip("no --perf-base")
     base = str(Path(L.a.perf_base).resolve()) if Path(L.a.perf_base).exists() else L.a.perf_base

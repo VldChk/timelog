@@ -3,15 +3,17 @@
 
     python3 benchmarks/ab.py --a A --b B --out DIR [--reps 7] [--cores 6,7] [--only NAME,...] [--expect IDS|auto]
 
-A and B are source trees (built here in Release), git refs of this repository such as checkpoint tags (exported to
-DIR/a/src and DIR/b/src, then built), or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and libtimelog.a
-(what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for both sides) runs
-N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the median of each
-side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its median). A
+A and B are source trees (built here in Release), git refs of this repository such as checkpoint tags (DIR/a or DIR/b
+is wiped, the ref exported to its src/ and built), or prebuilt dirs holding pkg/timelog, include/timelog/timelog.h and
+libtimelog.a (what this script leaves in DIR/a and DIR/b). Every benchmark of micro.c and micro.py (same source for
+both sides) runs N times, interleaved A, B, B, A, ... pinned to fixed cores with taskset. Per benchmark it reports the
+median of each side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its
+median). A
 benchmark is a REGRESSION when B/A > 1.10 + spread, unless benchmarks/accepted.txt lists it (a slowdown the owner
 accepts, D29: benchmark, F-id, the checkpoint that removes it, owner sign-off) or --accept names it. --expect ("auto":
 the F-xxx ids in the subjects of the commits A..B) only labels improvements the fixes are meant to make; it never excuses
-a slowdown. Writes DIR/ab.json and DIR/ab.md; exits 1 on a regression, 2 on a harness error.
+a slowdown. Writes DIR/ab.json (with the commit of each side) and DIR/ab.md; exits 1 on a regression, 2 on a harness
+error.
 Numbers from a busy machine are indicative only: pin quiet cores and re-measure before quoting them.
 """
 from __future__ import annotations
@@ -36,14 +38,20 @@ def run(cmd: list, **kw) -> subprocess.CompletedProcess:
 
 
 def source(arg: str, out: Path) -> tuple[Path, str]:
-    """The tree for --a / --b and its commit ("" if unknown): a directory as given, else a git ref exported to out/src."""
+    """The tree for --a / --b and its commit ("" for a prebuilt dir): a source tree as given (its HEAD, "+dirty" with
+    local changes), or a git ref exported to out/src after out is wiped. Exported files carry the commit's time, older
+    than a kept out/build, which then rebuilds nothing and measures the previous ref under the new name (F-191)."""
     if Path(arg).is_dir():
-        return Path(arg).resolve(), run(["git", "-C", arg, "rev-parse", "HEAD"]).stdout.strip()
+        if not (Path(arg) / "CMakeLists.txt").is_file():
+            return Path(arg).resolve(), ""
+        head = run(["git", "-C", arg, "rev-parse", "HEAD"]).stdout.strip()
+        dirty = run(["git", "-C", arg, "status", "--porcelain", "--untracked-files=no"]).stdout.strip()
+        return Path(arg).resolve(), head + ("+dirty" if head and dirty else "")
     rev = run(["git", "-C", HERE.parent, "rev-parse", "--verify", "--quiet", arg + "^{commit}"]).stdout.strip()
     if not rev:
         sys.exit(f"{arg}: neither a directory nor a git ref of {HERE.parent}")
+    shutil.rmtree(out, ignore_errors=True)
     src = out / "src"
-    shutil.rmtree(src, ignore_errors=True)
     src.mkdir(parents=True)
     if run(["git", "-C", HERE.parent, "archive", "-o", out / "src.tar", rev]).returncode or \
             run(["tar", "-xf", out / "src.tar", "-C", src]).returncode:
@@ -194,11 +202,12 @@ def main() -> int:
             f"{sum('faster' in r['verdict'] for r in rows)} faster, {sum('accepted' in r['verdict'] for r in rows)} "
             f"accepted slower, {len(skipped) - len(errors)} skipped, {len(errors)} errors, {a.reps} reps, "
             f"{round(time.monotonic() - t0)} s")
-    meta = {"a": str(a.a), "b": str(a.b), "cores": a.cores, "py": a.py, "reps": a.reps, "expect": expect,
-            "summary": line, "errors": errors}
+    commits = {s: rev for s, (_, rev) in trees.items()}
+    meta = {"a": str(a.a), "b": str(a.b), "commits": commits, "cores": a.cores, "py": a.py, "reps": a.reps,
+            "expect": expect, "summary": line, "errors": errors}
     (out / "ab.json").write_text(json.dumps({**meta, "rows": rows}, indent=1))
     fmt = lambda x: f"{x:.4g}"  # noqa: E731
-    md = [f"# A/B: {a.a} (A) vs {a.b} (B)", "", line, "",
+    md = [f"# A/B: {a.a} (A, {commits['a'] or 'prebuilt'}) vs {a.b} (B, {commits['b'] or 'prebuilt'})", "", line, "",
           (f"Cores {a.cores}; Python {a.py}; expected changes: {', '.join(expect) or 'nothing'}; "
            f"accepted slowdowns: {', '.join(f'{k} ({v})' for k, v in sorted(accept.items())) or 'none'}. "
            f"Gate: B/A > {1 + GATE:.2f} + spread."),
