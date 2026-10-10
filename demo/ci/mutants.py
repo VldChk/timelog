@@ -479,6 +479,9 @@ for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n >
                ("F-039-l1", "        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);\n        total_pages += seg->page_count;\n        if (tl_segment_has_records(seg)) {")]:
     mut(n, "core", "killed", (TL, old, old.replace("if (", "if (0 && ") + "   /* MUTANT */"),
         why="cp2a-c-4: stats bounds skip one record source (f039_stats_bounds_cover_every_source)")
+mut("F-030-stop", "core", "killed",
+    (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
+    why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"

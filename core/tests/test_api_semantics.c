@@ -19,6 +19,7 @@
 #include "timelog/timelog.h"
 #include "internal/tl_atomic.h"
 #include "internal/tl_sync.h"
+#include "internal/tl_timelog_internal.h"   /* maint_mu, for F-030 */
 
 #include <string.h>
 #include <stdlib.h>
@@ -805,7 +806,12 @@ TEST_DECLARE(f030_fork_child_close_does_not_hang) {
     nanosleep(&settle, NULL);
 
     int rc_close = api_run_in_child(tl, f030_child_close);
+    /* Fork with maint_mu held, as when the worker holds it at fork time: the
+     * child inherits it locked, so a tl_maint_stop() there that took it would
+     * block (cp2a-c-3). The parent's worker sleeps in its wait meanwhile. */
+    tl_mutex_lock(&tl->maint_mu);
     int rc_maint = api_run_in_child(tl, f030_child_maint);
+    tl_mutex_unlock(&tl->maint_mu);
 
     uint64_t n = 0;
     tl_status_t count_st = tl_count(tl, &n);
