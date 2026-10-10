@@ -16,6 +16,8 @@ per row:
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
+  py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
+          python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
@@ -46,6 +48,7 @@ SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": 
           "py-dbg": ("DBG", {}), "ci": ("313", {}), "e2e": ("313", {}),
           "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
+SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
 THREADED = {"py-ft", "py-dbg"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
@@ -218,8 +221,15 @@ mut("F-171-walk", "py", "killed",
     ("bindings/cpython/src/py_handle.c", "            if (!force && n->stamp > last_stamp) {",
      "            if (!force && (1 || n->stamp > last_stamp)) {   /* MUTANT: each node searches from the youngest pin again */"),
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
-# F-001 has no row until bind/U2 (CP3): its only killer, the 16-reader deadlock test, kills the attached-wait mutant
-# only sometimes (survived 4 runs and was killed once on 9 Oct). revert_check lists F-001 as deferred meanwhile.
+PYTL = "bindings/cpython/include/timelogpy/py_timelog.h"
+mut("F-001", "py-ft-hooks", "killed", (PYTL, "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
+    why="stack 05/13A: free-threaded core_lock waits attached; the drain-hold seam test kills it every run")
+mut("F-001-traverse", "py-ft-hooks", "killed",
+    (PYT, "#ifndef Py_GIL_DISABLED\n/*\n * Non-blocking variant for tp_traverse", "#if 1   /* MUTANT */\n/*\n * Non-blocking variant for tp_traverse"),
+    (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),
+    why="stack 13A: free-threaded tp_traverse try-locks core_lock and skips the payloads while it is held")
+mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
+    why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_insert(hctx, {}, tl_py_pin_epoch_now(hctx));"
@@ -433,6 +443,8 @@ class Suite:
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(not core)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
+        if self.name == "py-ft-hooks":  # the test seams; wheels never define them
+            cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
         if sh(cfg, self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800):
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
@@ -458,7 +470,8 @@ class Suite:
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
-                "e2e": [["demo/tests/test_correctness_ci.py"]]}
+                "e2e": [["demo/tests/test_correctness_ci.py"]],
+                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]]}  # the smoke tests run in py-ft
         for tests in runs.get(self.name, [["python/tests"]]):
             rc = sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
                      "--timeout-method=thread", *tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
