@@ -125,8 +125,12 @@ typedef struct tl_record {
  *                   (a) Sealed queue full (backpressure), OR
  *                   (b) Seal allocation failed (rare TL_ENOMEM remapped), OR
  *                   (c) OOO head flush failed after insert (runset allocation/backpressure).
- *                   DO NOT RETRY - would cause duplicates. In manual mode
- *                   call flush(); in background mode worker handles it.
+ *                   DO NOT RETRY - would cause duplicates. In manual mode or
+ *                   after tl_maint_stop() call flush(); while the background
+ *                   worker runs it handles it (or wait in
+ *                   tl_wait_backpressure()).
+ *                 - tl_wait_backpressure(): timeout, or no worker runs. The
+ *                   write already stands; nothing to undo.
  *                 - Maintenance/flush APIs (tl_flush, tl_maint_step):
  *                   Publish retry exhausted due to concurrent manifest change.
  *                   NO data loss; safe to retry after a short delay.
@@ -141,7 +145,8 @@ typedef struct tl_record {
  *                 - should not occur in normal operation)
  *
  * Retryability guide:
- * - TL_EBUSY for writes: NOT retryable (data is already in log)
+ * - TL_EBUSY for writes and tl_wait_backpressure: NOT retryable as a write
+ *   (data is already in log)
  * - TL_EBUSY for maintenance/flush: Retryable (publish conflict)
  * - TL_EBUSY for tl_maint_start: Retryable after short delay
  * - TL_ENOMEM/TL_EOVERFLOW for writes: Retryable (no data was inserted)
@@ -257,8 +262,11 @@ typedef struct tl_adaptive_config {
     uint32_t    hysteresis_pct;             /**< Min % change to apply (e.g., 10) */
     tl_ts_t     window_quantum;             /**< Snap to multiples (0 = no snapping) */
     double      alpha;                      /**< EWMA smoothing factor [0.0, 1.0] */
-    uint32_t    warmup_flushes;             /**< Flushes before adapting */
-    uint32_t    stale_flushes;              /**< Flushes without update = stale (0 = infinite) */
+    uint32_t    warmup_flushes;             /**< Flushes before adapting (a tl_flush() call
+                                                 counts once, the worker and tl_maint_step
+                                                 once per memrun) */
+    uint32_t    stale_flushes;              /**< Flushes without update = stale (0 = infinite);
+                                                 counted as warmup_flushes */
     uint32_t    failure_backoff_threshold;  /**< Failures before backoff */
     uint32_t    failure_backoff_pct;        /**< % to grow window on backoff */
 } tl_adaptive_config_t;
@@ -479,14 +487,16 @@ TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
  * - TL_EBUSY: Publish retries exhausted due to concurrent manifest change
  *             (no data loss; safe to retry)
  * - TL_ENOMEM/TL_EOVERFLOW: Build failed (inputs preserved; retry later)
- * - TL_ESTATE/TL_EINVAL: Invalid state/args
+ * - TL_EINVAL: tl is NULL
  */
 TL_API tl_status_t tl_flush(tl_timelog_t* tl);
 
 /**
  * Request compaction. Sets compact_pending flag; actual merge runs in
  * maintenance (the worker, or tl_maint_step in manual mode). The request
- * covers all L0 work: with compaction caps it takes several steps.
+ * covers all L0 work: with compaction caps it takes several steps. A step
+ * that fails with TL_ENOMEM or TL_EBUSY keeps it; any other failure of its
+ * step consumes it (logged once and counted in maint_failures by the worker).
  */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
@@ -717,10 +727,13 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
 /**
  * Perform one unit of maintenance work (manual mode only).
  *
- * Priority: flush one sealed memrun, else compact one step. Call it until it
- * returns TL_EOF: an explicit tl_compact() request stays pending while
- * compaction caps leave L0 work (one capped step per call) and after
- * TL_ENOMEM or TL_EBUSY; any other failure consumes it.
+ * Priority: flush one sealed memrun, else compact one step. Call it while it
+ * returns TL_OK. TL_EOF: no work is due. TL_EBUSY or TL_ENOMEM: transient,
+ * call it again later. Any other status is a failure to surface, not to retry
+ * in a loop: its inputs stay, so a failing flush fails again on the next call.
+ * An explicit tl_compact() request stays pending while compaction caps leave
+ * L0 work (one capped step per call) and after TL_ENOMEM or TL_EBUSY; any
+ * other failure consumes it.
  *
  * @param tl Timelog instance
  * @return TL_OK       Work was performed
@@ -749,8 +762,9 @@ typedef struct tl_stats {
     /* Bounds of the stored records: tombstones never widen them, but a deleted
      * record counts until a flush or compaction reclaims it. tl_min_ts() and
      * tl_max_ts() give the bounds of the visible records. */
-    tl_ts_t  min_ts;            /* Smallest stored timestamp (TL_TS_MAX if none) */
-    tl_ts_t  max_ts;            /* Largest stored timestamp (TL_TS_MIN if none) */
+    tl_ts_t  min_ts;            /* Smallest stored timestamp */
+    tl_ts_t  max_ts;            /* Largest stored timestamp. None stored:
+                                 * min_ts > max_ts (TL_TS_MAX, TL_TS_MIN) */
     uint64_t tombstone_count;   /* Number of tombstone intervals */
 
     /* Memtable/delta layer metrics (snapshot-time values) */
