@@ -188,6 +188,23 @@ mut("F-145-tracked", "ci", "killed", (LA, '"ls-files", "-z"]', '"ls-files", "-z"
 mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static struct PyModuleDef timelog_module = {",
                                    "static PyObject* g_cache = NULL;\nstatic struct PyModuleDef timelog_module = {"),
     why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
+RC = "demo/ci/run_compat_baseline.py"
+mut("F-058-status", "ci", "killed", (RC, '    if summary["exit_code"] != 0:\n        return "fail"\n', ""),
+    why="a compat leg is classified without its process's exit status")
+_EXIT = '    summary["exit_code"] = exit_code\n'
+mut("F-058-overwrite", "ci", "killed", (RC, _EXIT + "    return summary\n", "    return summary\n"),
+    (RC, "    summary = dict(SUMMARY_SCHEMA)\n\n", "    summary = dict(SUMMARY_SCHEMA)\n" + _EXIT + "\n"),
+    why="the child's pytest status overwrites the process exit status (v1.4.0)")
+mut("F-058-watchdog", "ci", "killed", (RC, "faulthandler.dump_traceback_later(%d, exit=True, file=os.dup(2))",
+                                       "LEG_TIMEOUT = %d  # MUTANT: no watchdog"),
+    why="a hung compat leg runs forever")
+mut("F-058-stacks", "ci", "killed", (RC, ", exit=True, file=os.dup(2))", ", exit=True)"),
+    why="the watchdog's stack dump goes to pytest's capture of fd 2 and is lost")
+mut("F-146-stdout", "ci", "killed", (RC, '    print(completed.stdout, end="", flush=True)', "    pass"),
+    why="the compat runner drops pytest's output (v1.4.0)")
+mut("F-146-stderr", "ci", "killed", (RC, "        stdout=subprocess.PIPE,\n",
+                                     "        stdout=subprocess.PIPE,\n        stderr=subprocess.PIPE,\n"),
+    why="the compat runner captures and drops the leg's stderr (v1.4.0)")
 
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 # Not written yet: memview-skips-sealed (lands with F-163's check) and flush-seal-uncounted (lands with F-050 item 7).
