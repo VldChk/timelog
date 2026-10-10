@@ -794,7 +794,7 @@ TEST_DECLARE(f154_thread_create_failure_is_logged) {
 #endif /* __linux__ */
 
 /*===========================================================================
- * Maintenance Stop Latency (F-042)
+ * Maintenance Errors and Stop Latency (F-028, F-042)
  *===========================================================================*/
 
 /* Stats of a fresh snapshot; zeroed when no snapshot can be taken. */
@@ -822,6 +822,152 @@ static tl_ts_t api_fill_sealed(tl_timelog_t* tl, uint64_t runs) {
     }
     return ts;
 }
+
+#ifdef TL_TEST_HOOKS
+extern tl_atomic_u32 tl_test_flush_fail_status;    /* tl_timelog.c */
+extern volatile int tl_test_force_ebusy_count;     /* tl_compaction.c */
+
+static void api_fail_flushes(tl_status_t st) {
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)st);
+}
+
+/* F-028: tl_maint_step() returns a failing flush's status. v1.4.0 fell through
+ * to the compaction branch and returned TL_EOF ("no work") with the memrun
+ * still queued, so `while (tl_maint_step(tl) == TL_OK)` stopped early. */
+TEST_DECLARE(f028_maint_step_reports_flush_failure) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 512;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_ts_t n = api_fill_sealed(tl, 1);
+    uint64_t sealed = api_stats(tl).memtable_sealed_runs;
+
+    api_fail_flushes(TL_EINVAL);
+    tl_status_t st_inval = tl_maint_step(tl);
+    api_fail_flushes(TL_EBUSY);
+    tl_status_t st_busy = tl_maint_step(tl);
+    uint64_t sealed_failed = api_stats(tl).memtable_sealed_runs;
+    api_fail_flushes(TL_OK);
+    tl_status_t st_ok = tl_maint_step(tl);
+    tl_stats_t s = api_stats(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(sealed == 1, "trigger not reached: no sealed memrun");
+    TEST_ASSERT_STATUS(TL_EINVAL, st_inval);
+    TEST_ASSERT_STATUS(TL_EBUSY, st_busy);
+    TEST_ASSERT_EQ_U64(1, sealed_failed);  /* the memrun stays queued */
+    TEST_ASSERT_STATUS(TL_OK, st_ok);
+    TEST_ASSERT_EQ_U64(0, s.memtable_sealed_runs);
+    TEST_ASSERT_EQ_U64((uint64_t)n, s.records_estimate);
+}
+
+/* Counts the WARN lines the worker logs (from its own thread). */
+static tl_atomic_u32 g_f028_warns;
+
+static void f028_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    (void)msg;
+    if (level == TL_LOG_WARN) {
+        tl_atomic_fetch_add_u32(&g_f028_warns, 1, TL_MO_RELAXED);
+    }
+}
+
+/* F-028: a worker whose flush keeps failing backs off (at most ~10 attempts
+ * per second), logs one WARN per failure streak and counts the failures; it
+ * drains the queue once the flush works again. v1.4.0 retried a TL_EINVAL
+ * flush at once, forever, without a log line: one core at 100 %. */
+TEST_DECLARE(f028_worker_backs_off_on_persistent_failure) {
+    tl_atomic_store_relaxed_u32(&g_f028_warns, 0);
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.log_fn = f028_log_fn;
+    cfg.log_level = TL_LOG_WARN;
+
+    api_fail_flushes(TL_EINVAL);
+    tl_timelog_t* tl = NULL;
+    tl_status_t open_st = tl_open(&cfg, &tl);
+    if (open_st != TL_OK) {
+        api_fail_flushes(TL_OK);
+        TEST_ASSERT_STATUS(TL_OK, open_st);
+    }
+    (void)api_fill_sealed(tl, 1);
+    tl_stats_t s = api_stats(tl);
+    for (int i = 0; i < 500 && s.maint_failures == 0; i++) {
+        tl_sleep_ms(10);  /* until the first failure is counted (up to 5 s) */
+        s = api_stats(tl);
+    }
+    uint64_t first = s.maint_failures;
+    tl_sleep_ms(500);  /* about 7 attempts with backoff; millions without */
+    tl_stats_t failing = api_stats(tl);
+    uint32_t warns = tl_atomic_load_relaxed_u32(&g_f028_warns);
+    api_fail_flushes(TL_OK);
+    s = api_stats(tl);
+    for (int i = 0; i < 500 && s.memtable_sealed_runs != 0; i++) {
+        tl_sleep_ms(10);  /* liveness poll: the next retry comes within 100 ms */
+        s = api_stats(tl);
+    }
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(failing.memtable_sealed_runs >= 1,
+                    "trigger not reached: no memrun waited for the failing flush");
+    TEST_ASSERT_MSG(first >= 1, "failed flushes not counted in maint_failures");
+    TEST_ASSERT_MSG(failing.maint_failures - first <= 25,
+                    "over 25 failed attempts in 0.5 s: no backoff");
+    TEST_ASSERT_EQ(1, warns);
+    TEST_ASSERT_EQ_U64(0, s.memtable_sealed_runs);
+}
+
+/* F-028: flush and compaction keep separate failure streaks. With every
+ * compaction publish failing while flushes succeed, the worker logs one WARN
+ * in total. v1.4.0 shared one backoff: each successful flush reset it, so every
+ * failed compaction logged again (about 100 WARN lines per second). */
+TEST_DECLARE(f028_compaction_failure_warns_once_per_streak) {
+    tl_atomic_store_relaxed_u32(&g_f028_warns, 0);
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.max_delta_segments = 2;
+    cfg.log_fn = f028_log_fn;
+    cfg.log_level = TL_LOG_WARN;
+
+    /* Set while no worker exists and reset after tl_close: the worker is the
+     * only thread that touches the counter in between. */
+    tl_test_force_ebusy_count = 1 << 30;
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) {
+        tl_test_force_ebusy_count = 0;
+        TEST_ASSERT_STATUS(TL_OK, st);
+    }
+    /* Ingest until flushes have succeeded between three failed compactions
+     * (3 failed publish attempts each), for at most 5 s. */
+    uint64_t start = tl_monotonic_ms();
+    tl_stats_t s = api_stats(tl);
+    for (tl_ts_t ts = 0; (s.compaction_publish_ebusy < 9 || s.flushes_total < 4) &&
+                         tl_monotonic_ms() - start < 5000; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        if (st != TL_OK && st != TL_EBUSY) {
+            break;  /* TL_EBUSY: stored; the failing compaction holds L0 back */
+        }
+        if (ts % 64 == 0) {
+            s = api_stats(tl);
+        }
+    }
+    s = api_stats(tl);
+    uint32_t warns = tl_atomic_load_relaxed_u32(&g_f028_warns);
+    tl_close(tl);
+    tl_test_force_ebusy_count = 0;
+
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+    TEST_ASSERT_MSG(s.compaction_publish_ebusy >= 9 && s.flushes_total >= 4,
+                    "trigger not reached: no flushes between failed compactions");
+    TEST_ASSERT_EQ(1, warns);
+}
+#endif /* TL_TEST_HOOKS */
 
 /* F-136's gated allocator (bpwait.c): while the gate is closed, every
  * allocation off the test's own threads waits, so the worker parks in the
@@ -974,6 +1120,11 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f154_thread_create_failure_is_logged);
 #endif
 
-    /* Maintenance stop latency */
+    /* Maintenance errors and stop latency */
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f028_maint_step_reports_flush_failure);
+    RUN_TEST(f028_worker_backs_off_on_persistent_failure);
+    RUN_TEST(f028_compaction_failure_warns_once_per_streak);
+#endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);
 }

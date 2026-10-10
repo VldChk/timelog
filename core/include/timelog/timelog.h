@@ -209,7 +209,11 @@ typedef struct tl_allocator {
     void  (*free_fn)(void* ctx, void* ptr);
 } tl_allocator_t;
 
-/** Log callback */
+/**
+ * Log callback. Called from API callers' threads and from the maintenance
+ * worker (its failures log one TL_LOG_WARN per failure streak), so it must be
+ * thread-safe.
+ */
 typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
 
 /**
@@ -674,7 +678,8 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *
  * Priority: flush one sealed memrun, else compact one step. Call it until it
  * returns TL_EOF: an explicit tl_compact() request stays pending while
- * compaction caps leave L0 work (one capped step per call).
+ * compaction caps leave L0 work (one capped step per call) and after
+ * TL_ENOMEM or TL_EBUSY; any other failure consumes it.
  *
  * @param tl Timelog instance
  * @return TL_OK       Work was performed
@@ -683,6 +688,8 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *         TL_ESTATE   Mode is not TL_MAINT_DISABLED
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Publish retries exhausted (retry later)
+ *         Any other status: the flush or compaction step failed; its inputs
+ *         (the sealed memrun, the L0 segments) stay in place.
  *
  * Thread Safety: NOT thread-safe. Caller must ensure single-threaded access.
  */

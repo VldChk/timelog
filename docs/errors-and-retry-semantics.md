@@ -23,6 +23,13 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 `Contract`
 - `TL_EBUSY` from maintenance/flush paths can indicate publish contention and is retryable.
 - `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation.
+- `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
+  step's inputs stay in place. `TL_EBUSY` and `TL_ENOMEM` (`TimelogBusyError`, `MemoryError`) are transient:
+  call it again. `TL_EOF` (`False`) means no work is due; it is never returned while a flush fails.
+- The background worker retries every failed step with backoff (10 ms doubling to 100 ms, so at most about 10
+  attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
+  and compaction), and counts each failure in `tl_stats_t.maint_failures` /
+  `stats()["operational"]["maintenance_failures"]`. While it keeps failing, writers see backpressure.
 
 ## Python Exception Mapping
 

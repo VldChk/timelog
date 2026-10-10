@@ -46,6 +46,8 @@ THE WRITE WAS ACCEPTED — the policy only decides what happens next:
   then raises once, so shed load between calls, not inside one.
 - `busy_policy="flush"` — synchronously flush to relieve pressure, then
   continue. The production default for streaming ingest (`for_streaming`).
+  The flush is best effort: if it fails, the write still stands and nothing
+  is raised; the next `flush()` or `maint_step()` raises the failure.
 - `busy_policy="silent"` — swallow the signal and continue. Use only with
   external monitoring: watch `stats()["operational"]["busy_events"]`, which
   counts backpressure under every policy.

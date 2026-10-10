@@ -60,8 +60,8 @@ CODEX = {
     "append-fails": [(TL, "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n", "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "compact-always-einternal": [(CMP, "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n", "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "no-grid-freeze": [(CMP, "                        tl->window_grid_frozen = true;\n", "                        /* MUTATION: grid never frozen */\n")],
-    "pending-never-cleared": [(TL, "        if (was_explicit &&\n", "        if (0 && was_explicit && /* MUTATION */\n")],
-    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n\n        /* For explicit requests", "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* For explicit requests")],
+    "pending-never-cleared": [(TL, "        if (was_explicit && !keep) {\n", "        if (0 && was_explicit && !keep) { /* MUTATION */\n")],
+    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n\n        /* An explicit request stays armed", "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* An explicit request stays armed")],
     "no-open-log": [(TL, "    TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",", "    if (0) TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",")],
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
@@ -104,7 +104,7 @@ mut("S4b", "core", "survives:F-118", (CMP, "                tl_ts_t res_start = 
     why="unbounded residual tombstone widened to the window end")
 mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
     why="residual tombstones never emitted")
-mut("S6", "core", "survives:F-118", (TL, "((st == TL_OK && !capped) || st == TL_EOF || st == TL_EOVERFLOW)) {", "((st == TL_OK && !capped) || st == TL_EOF || st == TL_EOVERFLOW || st == TL_ENOMEM)) {"),
+mut("S6", "core", "survives:F-118", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2)")
 mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
     why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); killed by stack 03's test")
@@ -250,6 +250,15 @@ mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the 
     why="a failed maintenance-thread start is not logged")
 
 # ---- core/U2 (CP2a): maintenance errors (F-028), compaction cap (F-155), stop latency (F-042) ----------------------
+mut("F-028-step", "core", "killed",
+    (TL, "        if (st != TL_EOF) {\n            return st;  /* TL_OK, or the failure", "        if (st == TL_OK || st == TL_ENOMEM) {   /* MUTANT */\n            return st;  /* TL_OK, or the failure"),
+    why="tl_maint_step reports a failed flush as TL_EOF (no work) while the memrun stays queued")
+mut("F-028-spin", "core", "killed",
+    (TL, "                tl__maint_backoff(tl, \"Flush\", st, &flush_backoff);", "                (void)flush_backoff;   /* MUTANT: no backoff, no count, no log */"),
+    why="the worker retries a failing flush at once, forever, without a log line")
+mut("F-028-streak", "core", "killed",
+    (TL, "                flush_backoff = TL_MAINT_BACKOFF_INIT_MS;\n", "                flush_backoff = compact_backoff = TL_MAINT_BACKOFF_INIT_MS;   /* MUTANT */\n"),
+    why="a successful flush restarts a failing compaction's streak: one WARN per failed compaction")
 mut("F-155", "core", "killed", (CMP, "    ctx->capped = (ctx->input_l0_len < (size_t)n_l0);", "    ctx->capped = false;   /* MUTANT */"),
     why="one capped compaction step consumes an explicit compact() request")
 mut("F-042", "core", "killed",
