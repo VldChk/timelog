@@ -225,8 +225,13 @@ mut("M15b", "core", "killed", (A, "tl_memrun_run_len(mr),\n                     
 # whose stock interpreter does not instrument PyMutex; revert_check lists it as deferred).
 mut("F-021", "core", "killed", (A, "tl_ooorun_len(run),\n                                       tl_ooorun_applied_seq(run),", "tl_ooorun_len(run),\n                                       tl_memrun_applied_seq(mr),"),
     why="stack 01: count uses the memrun watermark for its OOO runs")
-mut("F-022", "core", "killed", ("core/src/internal/tl_intervals.c", "            .end_unbounded = false,\n            .max_seq = seq\n        };\n        return intervals_insert_at(iv, 0, &interval);\n    }\n\n    /* Reserve the worst case before the first mutation so no later insert\n     * can fail half-way (all-or-nothing on TL_ENOMEM): splits plus gaps leave\n     * at most 2 * len + 1 fragments before the final coalesce. */\n    if (iv->len > (SIZE_MAX - 1) / 2) {\n        return TL_ENOMEM;\n    }\n    tl_status_t st = intervals_reserve(iv, 2 * iv->len + 1);", "            .end_unbounded = false,\n            .max_seq = seq\n        };\n        return intervals_insert_at(iv, 0, &interval);\n    }\n\n    if (iv->len > SIZE_MAX - 2) {\n        return TL_ENOMEM;\n    }\n    tl_status_t st = intervals_reserve(iv, iv->len + 2);   /* MUTANT */"),
-    why="stack 02: delete reserves len + 2, so ENOMEM can strike half-way")
+# Re-anchored by F-048 (CP5): its splice replaced stack 02's 2 * len + 1 reserve.
+IV = "core/src/internal/tl_intervals.c"
+mut("F-022", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = intervals_reserve(iv, iv->len - k + n);\n    }",
+                                "    if (st == TL_OK) {\n        memcpy(&iv->data[lo], pieces.data, TL_MIN(n, k) * sizeof(tl_interval_t));   /* MUTANT */\n"
+                                "        st = intervals_reserve(iv, iv->len - k + n);\n    }"),
+    why="the splice writes its pieces before the reserve, so a failed growth leaves a half-applied delete "
+        "(f022_splice_enomem_changes_nothing)")
 mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;", "    int64_t diff_;\n    if (tl_sub_overflow_i64(ts, window_origin, &diff_)) {\n        return TL_EOVERFLOW;   /* MUTANT */\n    }\n    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;"),
     why="stack 03: window id refuses ts - origin overflow; killed by stack 03's tests")
 mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
@@ -680,6 +685,18 @@ mut("F-166-order-oracle", "oracle", "killed",
 mut("F-166-pairing-oracle", "oracle", "killed",
     (RV, "                    s2[k++] = s[t];", "                    s2[k] = s[k]; k++;   /* MUTANT */"),
     why="a merged record gets the seq of another record, so deletes apply to the wrong records")
+
+# ---- perf/intervals-splice (CP5): F-048, the tombstone insert as one splice ------------------------------------------
+mut("F-048", "core", "killed", (IV, "        iv->len = iv->len - k + n;\n    }",
+                                "        iv->len = iv->len - k + n;\n        intervals_coalesce(iv);   /* MUTANT */\n    }"),
+    why="every insert coalesces the whole set again, O(T) as in v1.4.0 (f048_splice_cost_is_flat)")
+_LO = (IV, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end < t1) {")
+mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end <= t1) {   /* MUTANT */"),
+    why="the splice skips the neighbour ending at t1, so it stays apart from a new piece with its seq "
+        "(ds_intervals_coalesce_adjacent, f048_splice_matches_cell_model; the engine's deletes never share a seq, so "
+        "the oracle cannot see it)")
+mut("F-048-oracle", "oracle", "killed", (*_LO, "        if (iv->data[mid].start < t1) {   /* MUTANT */"),
+    why="the splice finds its first interval by start: the one straddling t1 escapes the union")
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

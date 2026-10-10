@@ -239,7 +239,10 @@ When adding new tombstones, merge with existing interval set:
 Input: existing intervals + new interval [t1, t2)
 Output: minimal interval set covering the union
 ```
-Complexity: O(T) where T = total intervals.
+`intervals_splice()` binary-searches the k intervals the new one touches, unions only those
+with it, and splices the pieces in with one memmove of the tail (F-048).
+Complexity: O(log T + k), plus an O(T) shift when the new interval lands before others
+(none for deletes in append order). T = total intervals.
 
 ### Interval Filtering
 
@@ -549,12 +552,12 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | OOO seal | O(H log H) | O(H) |
 | Range query [t1, t2) | O(K log P + M) | O(K) |
 | Point query at T | O(K log P) | O(K) |
-| Delete range | O(log T) | O(T) |
+| Delete range | O(log T + k), plus one O(T) shift when the delete lands before pending tombstones | O(T) |
 | Delete debt calc | O(T + W) | O(1) |
 | Flush | O(M log M) | O(M) |
 | Compaction | O(S log K) | O(K + S) |
 
-Where: K = component count, P = pages/component, M = result size, T = tombstones, S = segment records, H = OOO head size, W = window count
+Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches, S = segment records, H = OOO head size, W = window count
 
 ### Background Maintenance (Default)
 
