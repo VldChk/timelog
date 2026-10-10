@@ -454,15 +454,21 @@ mut("F-042", "core", "killed",
 
 
 def killer(out: str, rc: int) -> str:
-    """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the C runner's failing or
-    crashed test, a ctest failure, the test frame of a crash or timeout dump, a C or CPython assertion or a sanitizer
-    error (a crash in a dealloc after the test frame is gone); else the exit status and the last line."""
-    for pat in (r"^(?:FAILED|ERROR) (\S+)", r"^SUBFAILED.*? (\S+::\S+)", r"Running: (\S+) \.\.\. (?!PASSED)",
-                r"^\s*\d+ - (\S+) \(", r'File "[^"]*/(test_\w+\.py)", line \d+,? in (test_\w+)',
-                r"^(.*(?:ASSERT FAILED|: Assertion .* failed|ERROR: \w+Sanitizer).*)$"):
+    """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
+    runner's "Failed tests:" recap, a ctest failure, the test frame of a crash or timeout dump; else the test the C
+    runner died in (its last "Running:" line, when it printed no results), a C or CPython assertion or a sanitizer error
+    (a crash in a dealloc after the test frame is gone); else the exit status and the last line."""
+    for pat in (r"^(?:FAILED|ERROR) (\S+)", r"^SUBFAILED.*? (\S+::\S+)", r"^Failed tests:\s*\n\s*- (\w+)",
+                r"^\s*\d+ - (\S+) \(", r'File "[^"]*/(test_\w+\.py)", line \d+,? in (test_\w+)'):
         m = re.search(pat, out, re.M)
         if m:
             return "::".join(m.groups())[:160]
+    running = re.findall(r"Running: (\S+) \.\.\. ", out)
+    if running and "Test Results:" not in out:  # a test prints between "..." and PASSED: only a death names the last
+        return running[-1]
+    m = re.search(r"^(.*(?:ASSERT FAILED|: Assertion .* failed|ERROR: \w+Sanitizer).*)$", out, re.M)
+    if m:
+        return m.group(1)[:160]
     lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("$ ")]
     return f"rc={rc}" + (f": {lines[-1][:160]}" if lines else "")
 

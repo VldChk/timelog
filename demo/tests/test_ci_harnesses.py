@@ -371,6 +371,8 @@ class MatrixMachineryTests(unittest.TestCase):
         outputs = {
             "FAILED python/tests/test_x.py::test_y - AssertionError: boom\n": "python/tests/test_x.py::test_y",
             "  Running: f022_failed_delete ... FAILED\n    x.c:12: Expected 4 != 1\n": "f022_failed_delete",
+            "  Running: a ...  Got 8\nPASSED\n  Running: f028_b ... FAILED\n    t.c:9: no trigger\n\n"  # a prints
+            "Test Results: 1 passed, 1 failed\n\nFailed tests:\n  - f028_b: no trigger\n": "f028_b",
             "  Running: f003_a ... PASSED\n  Running: f003_b ... ==9==ERROR: AddressSanitizer: SEGV\n": "f003_b",
             "The following tests FAILED:\n\t  3 - py_handle_tests (Failed)\n": "py_handle_tests",
             'Fatal Python error: Aborted\n  File "/t/python/tests/test_fastcall_methods.py", line 33 in test_append\n':
