@@ -433,21 +433,4 @@ TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
     return tl_intervals_as_imm(&mt->active_tombs);
 }
 
-/*===========================================================================
- * Validation
- *===========================================================================*/
-
-/**
- * Validate memtable invariants.
- * @return true if valid, false if invariants violated
- *
- * Checks:
- * - active_run is sorted (non-decreasing timestamps)
- * - ooo_head: NO sortedness check (sorted on flush/seal or at capture)
- * - active_tombs is valid (sorted, non-overlapping, coalesced)
- * - sealed[] entries are non-NULL
- * - sealed_len <= sealed_max_runs
- */
-bool tl_memtable_validate(const tl_memtable_t* mt);
-
 #endif /* TL_MEMTABLE_H */
