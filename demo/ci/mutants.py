@@ -297,6 +297,11 @@ mut("F-146-stdout", "ci", "killed", (RC, '    print(completed.stdout, end="", fl
 mut("F-146-stderr", "ci", "killed", (RC, "        stdout=subprocess.PIPE,\n",
                                      "        stdout=subprocess.PIPE,\n        stderr=subprocess.PIPE,\n"),
     why="the compat runner captures and drops the leg's stderr (v1.4.0)")
+# The matrix machinery itself (CP0 fix-up); killed by MatrixMachineryTests in demo/tests/test_ci_harnesses.py.
+VM = "demo/ci/validate_matrix.py"
+mut("F-182-counts", "ci", "killed",
+    (VM, "    have = Counter(got)\n", "    have = want if len(got) <= sum(want.values()) else Counter(got)   # MUTANT\n"),
+    why="the typing gate compares counts again: a fixed error pays for a new one (cp0-a-2)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"

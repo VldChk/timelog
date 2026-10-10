@@ -228,6 +228,35 @@ class MatrixMachineryTests(unittest.TestCase):
             finally:
                 slot.close()
 
+    def test_f182_the_typing_gate_compares_errors_not_counts(self) -> None:
+        pkg = Path("/pkg")
+        mypy = "\n".join(json.dumps(d) for d in (
+            {"file": "timelog/__init__.py", "line": 7, "message": "Function is missing a type annotation",
+             "code": "no-untyped-def", "severity": "error"},
+            {"file": "timelog/__init__.py", "line": 8, "message": "a note", "code": None, "severity": "note"}))
+        pyright = "WARNING: a line before the report\n" + json.dumps({"generalDiagnostics": [
+            {"file": "/pkg/timelog/_api.py", "severity": "error", "rule": "reportArgumentType",
+             "message": "Argument of type \"str\"\n  more detail", "range": {}}]})
+        ruff = json.dumps([{"filename": "/src/python/timelog/__init__.py", "code": "F841",
+                            "message": "Local variable `x` is assigned to but never used", "location": {"row": 3}}])
+        got = (vm.typing_errors("mypy", mypy, pkg) + vm.typing_errors("pyright", pyright, pkg)
+               + vm.typing_errors("ruff", ruff, Path("/src/python")))
+        self.assertEqual(got, ["mypy timelog/__init__.py no-untyped-def Function is missing a type annotation",
+                               "pyright timelog/_api.py reportArgumentType Argument of type \"str\"",
+                               "ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
+        versions = {"mypy": "2.4.0"}
+        base = "# header\nversion mypy 2.4.0\n" + "".join(e + "\n" for e in got)
+        self.assertEqual(vm.typing_gate(base, got, versions), [])
+        # cp0-a-2's swap: one error fixed pays for a new one at the same count
+        swapped = [got[0], got[1], "mypy timelog/__init__.py assignment Incompatible types in assignment"]
+        self.assertEqual(vm.typing_gate(base, swapped, versions),
+                         ["new: mypy timelog/__init__.py assignment Incompatible types in assignment",
+                          "gone: ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
+        self.assertEqual(vm.typing_gate(base, got, {"mypy": "2.5.0"}),
+                         ["mypy 2.5.0 installed, the baseline is for 2.4.0"])
+        with self.assertRaises(ValueError):
+            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg)
+
 
 if __name__ == "__main__":
     unittest.main()

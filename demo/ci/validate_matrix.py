@@ -28,6 +28,7 @@ import tarfile
 import time
 import tomllib
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
@@ -415,27 +416,60 @@ def leg_static(L: Leg) -> None:
         raise Fail(", ".join(bad))
 
 
+TYPING = {"ruff": ["check", "--no-cache", "--output-format=json"], "mypy": ["--strict", "-O", "json"],
+          "pyright": ["--outputjson"]}
+
+
+def typing_errors(tool: str, out: str, cwd: Path) -> list[str]:
+    """One 'tool file rule message' line per error in a tool's JSON output: no line numbers, so an edit elsewhere in
+    the file does not change it; the message's first line only. ValueError if the output holds no JSON."""
+    if tool == "mypy":
+        ds = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
+        items = [(d["file"], d["code"], d["message"]) for d in ds if d["severity"] == "error"]
+    elif tool == "ruff":
+        items = [(d["filename"], d["code"], d["message"]) for d in json.loads(out[out.index("["):out.rindex("]") + 1])]
+    else:
+        ds = json.loads(out[out.index("{"):out.rindex("}") + 1])["generalDiagnostics"]
+        items = [(d["file"], d.get("rule", "-"), d["message"]) for d in ds if d["severity"] == "error"]
+    return sorted(f"{tool} {os.path.relpath(cwd / f, cwd)} {rule} {msg.splitlines()[0]}" for f, rule, msg in items)
+
+
+def typing_gate(baseline: str, got: list[str], versions: dict[str, str]) -> list[str]:
+    """What differs from the baseline: a tool version, an error it does not list, a listed error that is gone."""
+    pinned = {w[1]: w[2] for w in (ln.split() for ln in baseline.splitlines() if ln.startswith("version "))}
+    want = Counter(ln.strip() for ln in baseline.splitlines()
+                   if ln.strip() and not ln.startswith(("#", "version ")))
+    have = Counter(got)
+    return ([f"{t} {v} installed, the baseline is for {pinned.get(t)}" for t, v in versions.items() if pinned.get(t) != v]
+            + [f"new: {e}" for e in sorted((have - want).elements())]
+            + [f"gone: {e}" for e in sorted((want - have).elements())])
+
+
 def leg_typing(L: Leg) -> None:
-    """ruff, mypy --strict and pyright on the package. Fails when an error count rises above demo/ci/typing_baseline.txt
-    (lower a count there when a fix removes errors) or a tool gives no count."""
+    """ruff, mypy --strict and pyright on the staged package (run from its directory, so pyright resolves the stub of
+    timelog._timelog), compared error by error (tool, file, rule, message) with demo/ci/typing_baseline.txt, and each
+    tool's version with the one the baseline was written with. Writes the current list to logs/typing_baseline.txt:
+    copy it over the tracked file in the commit that changes the errors on purpose (F-119, F-120, F-132 empty it)."""
     py = interp("313")
     pkg = L.stage("313", L.build("py-313", "Release", py=py))
-    base = {w[0]: int(w[1]) for w in (ln.split("#")[0].split()
-                                      for ln in (SRC / "demo" / "ci" / "typing_baseline.txt").read_text().splitlines()) if w}
-    bad = []
-    for name, cmd, pat in [("ruff", [py, "-m", "ruff", "check", "--no-cache", SRC / "python" / "timelog"],
-                            r"Found (\d+) errors?\.|All checks passed"),
-                           ("mypy", [py, "-m", "mypy", "--strict", pkg / "timelog"], r"Found (\d+) errors? in|Success:"),
-                           ("pyright", [py, "-m", "pyright", pkg / "timelog"], r"(\d+) errors?, \d+ warnings?")]:
-        start = L.log.stat().st_size
-        L.sh(cmd)
-        m = re.search(pat, L.log.read_bytes()[start:].decode(errors="replace"))
-        n = int(m.group(1) or 0) if m else None
-        L.notes.append(f"{name} {n} (baseline {base.get(name)})")
-        if n is None or n > base.get(name, 0):
-            bad.append(f"{name} {'gave no count' if n is None else f'{n} > {base.get(name, 0)}'}")
+    got, versions = [], {}
+    for tool, cwd in (("ruff", SRC / "python"), ("mypy", pkg), ("pyright", pkg)):
+        m = re.search(rf"^{tool} (\S+)", run([py, "-m", tool, "--version"], L.log, timeout=300)[1], re.M)
+        versions[tool] = m.group(1) if m else "unknown"
+        out = run([py, "-m", tool, *TYPING[tool], cwd / "timelog"], L.log, cwd=cwd, timeout=1800)[1]
+        try:
+            got += typing_errors(tool, out, cwd)
+        except (ValueError, KeyError) as e:
+            raise Fail(f"{tool} gave no JSON report ({type(e).__name__}: {e})") from None
+    baseline = (SRC / "demo" / "ci" / "typing_baseline.txt").read_text()
+    current = L.a.root / "logs" / "typing_baseline.txt"
+    current.write_text("".join(ln + "\n" for ln in baseline.splitlines() if ln.startswith("#"))
+                       + "".join(f"version {t} {v}\n" for t, v in versions.items()) + "".join(e + "\n" for e in got))
+    L.notes.append(", ".join(f"{t} {v}: {sum(e.startswith(t + ' ') for e in got)}" for t, v in versions.items()))
+    bad = typing_gate(baseline, got, versions)
     if bad:
-        raise Fail(", ".join(bad))
+        L.notes += bad[:12]
+        raise Fail(f"{len(bad)} differences from demo/ci/typing_baseline.txt (current list: {current})")
 
 
 def leg_mutation(L: Leg) -> None:
