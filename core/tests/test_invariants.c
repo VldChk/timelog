@@ -464,6 +464,77 @@ TEST_DECLARE(f163_validate_detects_corrupt_sealed_memrun) {
     tl_close(tl);
 }
 
+/* F-163 (cp2a-c-5): the out-of-order half of a sealed memrun is checked too:
+ * each OOO run's order, the runs' generation order, the OOO bounds, and the
+ * memrun's min bound. A tombstone below every record holds the min bound, so
+ * each corruption trips one check only. */
+TEST_DECLARE(f163_validate_detects_corrupt_sealed_ooo_runs) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 64 * 1024;
+    cfg.ooo_budget_bytes = 48 * 1024;   /* OOO chunk of 1,024 records, no early seal */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, -100, -90));
+    tl_status_t st = TL_OK;
+    for (tl_ts_t ts = 10000; ts < 10010 && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, 1);
+    }
+    for (tl_ts_t ts = 0; ts < 1100 && st == TL_OK; ts++) {   /* one full chunk: a run */
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    for (tl_ts_t ts = 10010; ts < 13010 && (st == TL_OK || st == TL_EBUSY); ts++) {
+        st = tl_append(tl, ts, 1);   /* seals once; the seal makes the head a run */
+    }
+    TEST_ASSERT_MSG(st == TL_OK || st == TL_EBUSY, "append failed");
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    TEST_ASSERT_MSG(tl_memview_sealed_len(mv) == 1, "trigger not reached: one sealed memrun");
+    tl_memrun_t* mr = tl_memview_sealed_get(mv, 0);
+    TEST_ASSERT_MSG(mr->ooo_run_count == 2 && mr->ooo_runs->runs[0]->len >= 4 &&
+                    mr->tombs_len == 1 && mr->min_ts == -100,
+                    "trigger not reached: two OOO runs and the tombstone below them");
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+
+    tl_status_t got[4];
+    tl_ooorun_t* r0 = mr->ooo_runs->runs[0];
+    tl_ooorun_t* r1 = mr->ooo_runs->runs[1];
+    size_t a = 1;
+    size_t b = r0->len - 2;
+    tl_record_t ra = r0->records[a];
+    r0->records[a] = r0->records[b];     /* 1. an OOO run unsorted */
+    r0->records[b] = ra;
+    got[0] = tl_validate(snap);
+    r0->records[b] = r0->records[a];
+    r0->records[a] = ra;
+
+    uint64_t gen = r0->gen;
+    r0->gen = r1->gen;                   /* 2. runs out of generation order */
+    r1->gen = gen;
+    got[1] = tl_validate(snap);
+    r1->gen = r0->gen;
+    r0->gen = gen;
+
+    mr->ooo_min_ts++;                    /* 3. OOO bounds off */
+    got[2] = tl_validate(snap);
+    mr->ooo_min_ts--;
+
+    mr->min_ts++;                        /* 4. min bound above the tombstone */
+    got[3] = tl_validate(snap);
+    mr->min_ts--;
+
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[0]);
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[1]);
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[2]);
+    TEST_ASSERT_STATUS(TL_EINTERNAL, got[3]);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -487,9 +558,10 @@ void run_invariants_tests(void) {
     RUN_TEST(inv_l0_generation_ordering_after_flush);
     RUN_TEST(f197_validate_accepts_generation_wrap);
 
-    /* Corruption detection, every build (2 tests) */
+    /* Corruption detection, every build (3 tests) */
     RUN_TEST(f135_validate_detects_unsorted_segment_page);
     RUN_TEST(f163_validate_detects_corrupt_sealed_memrun);
+    RUN_TEST(f163_validate_detects_corrupt_sealed_ooo_runs);
 
-    /* Total: 14 tests */
+    /* Total: 15 tests */
 }

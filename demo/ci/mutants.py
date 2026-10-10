@@ -466,6 +466,13 @@ mut("F-197", "core", "killed",
 mut("F-197-debug", "core", "killed",
     (CMP, "        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&", "        TL_ASSERT(gen > prev_gen && step != 0 &&   /* MUTANT */"),
     why="the compaction's Debug check asserts on the generation wrap (f197)")
+MR = "core/src/delta/tl_memrun.c"
+for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle(run->records, run->len)) {"),
+               ("F-163-ooo-gen", "            if (have_gen && run->gen < last_gen) {"),
+               ("F-163-ooo-bounds", "        if (min_ts != mr->ooo_min_ts || max_ts != mr->ooo_max_ts) {"),
+               ("F-163-min", "    if (mr->min_ts != expected_min) {")]:
+    mut(n, "core", "killed", (MR, old, old.replace("if (", "if (0 && (").replace(") {", ")) {   /* MUTANT */")),
+        why="cp2a-c-5: tl_memrun_validate skips one check (f163_validate_detects_corrupt_sealed_ooo_runs)")
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
