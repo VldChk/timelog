@@ -103,6 +103,8 @@ for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commi
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "survives:F-118"),
                ("pending-never-cleared", "killed"), ("enomem-wipes-data", "killed"), ("no-open-log", "killed")]:
     mut(n, "oracle" if n in ORACLE else "core", exp, *CODEX[n], why="verify-codex-ci")
+mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
+    why="F-069: a failed compaction wipes the data; killed by f069_compaction_enomem_sweep")
 for n, exp in [("adaptive-candidate-identity", "survives:F-118"), ("adaptive-never-commits", "survives:F-118"),
                ("adaptive-no-density", "survives:F-118"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "survives:F-118"), ("iter-drops-every-second", "killed"),
@@ -149,8 +151,8 @@ mut("S4b", "core", "survives:F-118", (CMP, "                tl_ts_t res_start = 
     why="unbounded residual tombstone widened to the window end")
 mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
     why="residual tombstones never emitted")
-mut("S6", "core", "survives:F-118", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
-    why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2)")
+mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
+    why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
     why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); killed by stack 03's test")
 mut("S8", "core", "killed", (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }", "    if (tl->manifest != ctx->base_manifest && 0) {\n        TL_UNLOCK_WRITER(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n    }"),
