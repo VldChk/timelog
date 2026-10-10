@@ -35,15 +35,27 @@ option(TIMELOG_STRICT_WARNINGS
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
 option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)
-set(TIMELOG_SANITIZER "address-undefined" CACHE STRING
+if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)
+    message(FATAL_ERROR "TIMELOG_BUILD_SHARED=ON needs -DTIMELOG_BUILD_CORE_TESTS=OFF: "
+        "the core tests call internal functions that the shared library does not export.")
+endif()
+
+# A top-level build defaults to Release and to sanitized Debug builds. A project
+# that embeds timelog with add_subdirectory() keeps its own build type and gets
+# no sanitizer: sanitizer flags on the library alone break the parent's link
+# (F-156). (PROJECT_IS_TOP_LEVEL needs CMake 3.21.)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_timelog_default_sanitizer address-undefined)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    endif()
+else()
+    set(_timelog_default_sanitizer none)
+endif()
+set(TIMELOG_SANITIZER "${_timelog_default_sanitizer}" CACHE STRING
     "Sanitizer set for non-MSVC Debug builds: address-undefined, thread, or none")
 set_property(CACHE TIMELOG_SANITIZER PROPERTY STRINGS
     address-undefined thread none)
-
-# Build type defaults to Release
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
-endif()
 
 # =============================================================================
 # Compiler Flags
@@ -101,8 +113,13 @@ else()
     # _POSIX_C_SOURCE=200809L enables POSIX.1-2008 features
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
-    # Release optimizations
-    set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -flto")
+    # Release optimizations, appended: a packager's flags and CMake's
+    # -O3 -DNDEBUG stay. Fat LTO objects (GCC) let the installed libtimelog.a
+    # link without GCC's LTO plugin, e.g. with Clang (F-156).
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -flto")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
+    endif()
 
     # Optional native architecture tuning
     if(TIMELOG_NATIVE_OPT)
@@ -220,11 +237,17 @@ target_include_directories(timelog
 # This exposes tl_test_force_ebusy_count in tl_compaction.c
 target_compile_definitions(timelog PRIVATE TL_TEST_HOOKS)
 
-# Export/import macros for shared builds
+# Export/import macros for shared builds. The soname carries MAJOR.MINOR: a
+# minor release may change the C ABI (1.5.0 appends maint_failures to
+# tl_stats_t), so C code linked against libtimelog.so.X.Y needs that release.
 if(TIMELOG_BUILD_SHARED)
     target_compile_definitions(timelog
         PUBLIC  TL_BUILD_SHARED
         PRIVATE TL_EXPORTS
+    )
+    set_target_properties(timelog PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     )
 endif()
 
@@ -448,10 +471,12 @@ endif()
 # Installation (optional)
 # =============================================================================
 
+# COMPONENT after each kind: written once at the end it binds to the last kind
+# only, and `cmake --install --component core` skipped libtimelog.a (F-156).
 install(TARGETS timelog
-    ARCHIVE DESTINATION lib
-    LIBRARY DESTINATION lib
-    COMPONENT core
+    ARCHIVE DESTINATION lib COMPONENT core
+    LIBRARY DESTINATION lib COMPONENT core
+    RUNTIME DESTINATION bin COMPONENT core
 )
 
 install(DIRECTORY core/include/timelog DESTINATION include COMPONENT core)

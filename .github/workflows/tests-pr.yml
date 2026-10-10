@@ -52,6 +52,22 @@ jobs:
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
 
+      - name: C consumer smoke
+        if: (success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.13'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # The core component ships the archive, and it links without GCC's LTO plugin.
+          cmake --install build --component core --prefix "${RUNNER_TEMP}/tl"
+          clang -fno-lto core/tests/consumer/main.c -I "${RUNNER_TEMP}/tl/include" \
+            "${RUNNER_TEMP}/tl/lib/libtimelog.a" -lpthread -lm -o "${RUNNER_TEMP}/consumer"
+          "${RUNNER_TEMP}/consumer"
+          # Embedded with add_subdirectory(): no sanitizer and no build type forced on the parent.
+          cmake -S core/tests/consumer -B "${RUNNER_TEMP}/embed" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "${RUNNER_TEMP}/embed" -j 2
+          "${RUNNER_TEMP}/embed/consumer"
+          cmake -S core/tests/consumer -B "${RUNNER_TEMP}/embed-default"
+
       - name: Run C-level CPython binding tests
         if: success() || failure()
         shell: bash

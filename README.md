@@ -62,6 +62,12 @@ from timelog import Timelog
 - Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`) on the supported wheel set;
   importing Timelog does not re-enable the GIL.
 - Typed package metadata is included (`py.typed` and `_timelog.pyi`).
+- The C library builds as a static archive by default.
+  `-DTIMELOG_BUILD_SHARED=ON` needs `-DTIMELOG_BUILD_CORE_TESTS=OFF`. The
+  shared library's soname carries the minor version
+  (`libtimelog.so.<major>.<minor>`), so C code linked against it is rebuilt for
+  each minor release. Its five `tl_pagespan_*` exports are internal to the
+  Python binding, not part of the C API.
 
 The Python API remains single-writer at the instance level: writes and lifecycle
 operations must be externally serialized. Independent snapshot readers can run

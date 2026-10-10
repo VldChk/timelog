@@ -134,6 +134,19 @@ Focus: correctness fixes from the October 2026 review.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
+  installed only the headers). With GCC its objects carry machine code next to
+  the LTO bytecode, so the archive links with Clang or without GCC's LTO
+  plugin, and Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE`.
+- C library: a project that embeds timelog with `add_subdirectory()` keeps its
+  own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
+  there); 1.4.0 forced `Release` on a parent with no build type and broke a
+  Debug parent's link with thousands of sanitizer references.
+- C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
+  `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
+  library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
+  unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
+  library must be rebuilt.
 
 ### For contributors
 
