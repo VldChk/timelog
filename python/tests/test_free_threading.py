@@ -246,14 +246,24 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_
         def threads(want=None):
             if not os.path.isdir("/proc/self/task"):
                 return None
-            for _ in range(100):  # a joined thread leaves /proc a moment after the join: wait up to 5 s for `want`
+            for _ in range(100):  # a joined thread stays listed for a moment: wait up to 5 s for `want`
                 n = len(os.listdir("/proc/self/task"))
                 if n == want or want is None:
                     break
                 time.sleep(0.05)
             return n
 
-        base = threads()  # before any log: no worker yet
+        def base_threads():  # count once a first thread has come and gone (a TSan runtime adds a helper with it)
+            t = threading.Thread(target=int)
+            t.start()
+            t.join()
+            for _ in range(100):
+                if not os.path.exists(f"/proc/self/task/{t.native_id}"):
+                    break
+                time.sleep(0.05)
+            return threads()
+
+        base = base_threads()  # before any log: no worker yet
         log = Timelog(maintenance="disabled")
         log.close()
         both_won = raced = 0
