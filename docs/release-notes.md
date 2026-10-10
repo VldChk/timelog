@@ -102,6 +102,9 @@ Focus: correctness fixes from the October 2026 review.
 - C test suite (`test_timelog`): a failed threaded test ends the run (1.4.0
   kept going while its threads ran on), and on POSIX a test still running
   after 300 s ends it with exit code 124.
+- C test suite: a `TL_TEST_GROUPS` or `TL_TEST_FILTER` selection that runs no
+  test exits 1 (1.4.0 passed with 0 tests), and `ctest` runs the stress group
+  in short mode (`core_group_stress`, 4 tests, about 10 s; 1.4.0 ran none).
 
 ## 1.4.0
 

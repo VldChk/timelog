@@ -140,6 +140,13 @@ int test_report(void) {
            g_test_ctx.passed, g_test_ctx.failed);
     printf("========================================\n");
 
+    /* A selection that runs nothing must not pass (F-060) */
+    if (g_test_ctx.passed + g_test_ctx.failed == 0) {
+        printf("no tests ran (check TL_TEST_GROUPS / TL_TEST_FILTER; "
+               "stress needs TIMELOG_STRESS_TESTS=1)\n");
+        return 1;
+    }
+
     if (g_test_ctx.failed > 0) {
         printf("\nFailed tests:\n");
         for (int i = 0; i < g_test_ctx.count; i++) {
