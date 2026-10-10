@@ -5,10 +5,10 @@
                                        [--fuzz-seconds S] [--perf-base TREE_OR_REF] [--perf-reps N]
 
 Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
-with --with-thread-sanitizer; TL_TSANFT_SUPP may list CPython-internal suppression files, os.pathsep-separated); each
-needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab. The pkg leg needs network access
-to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the summary lists every SKIP with its
-reason.
+with --with-thread-sanitizer); each needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab.
+The pkg leg needs network access to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the
+summary lists every SKIP with its reason. No TSan run takes a suppressions file: the Python TSan legs count reports
+with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR).
 Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if the full or
 rigor tier skipped a leg (perf without --perf-base excepted): a skip is not green.
 """
@@ -45,10 +45,6 @@ FT_KEYS = {"314t", "dbgft"}
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
 LAB_ALL = 112
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
-# TSan reports a leg tolerates: a report whose _timelog frames all name functions listed here. Delete an entry with
-# the fix it waits for.
-TSAN_ALLOW = {
-}
 TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadSanitizer: reported \d+ warnings")
 
 
@@ -157,37 +153,53 @@ def lab_count(total: str, want: int) -> str:
     return "" if m and int(m.group(1)) == want else f"the lab ran {m.group(1) if m else 'no'} scenarios, not {want}"
 
 
-def tsan_count(L: Leg, rep: Path, stock: bool) -> int:
-    """TSan findings in the leg log and rep/report* that fail the leg: any other ThreadSanitizer line than a report's
-    header, summary or final count (a FATAL, a CHECK failure, ignores left enabled: with exitcode=0 such a death exits
-    0 mid-run), every ERROR, and every WARNING but those whose _timelog frames are all in TSAN_ALLOW[leg]. On a stock
-    interpreter (stock: ft-tsan), whose allocator and thread joins TSan cannot see, two kinds are not counted: a WARNING
-    without a _timelog frame (the interpreter's own), and a data race whose previous access is by a finished thread,
-    which is how memory a joined thread's object used looks when a new object reuses it (F-175's reports, and the same
-    in iterator code, cp0-c-6). ft-tsan-full's instrumented interpreter sees joins and counts both."""
-    counted = died = allowed = foreign = joined = 0
-    allow = TSAN_ALLOW.get(L.name, set())
-    for f in [L.log, *sorted(rep.glob("report*"))]:
-        text = f.read_text(errors="replace")
-        died += sum("ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln) for ln in text.splitlines())
+def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
+    """The TSan findings in texts (leg logs, log_path reports) that fail a gate, and a tally line. Counted: any other
+    ThreadSanitizer line than a report's header, summary or final count (a FATAL, a CHECK failure, ignores left
+    enabled: with exitcode=0 such a death exits 0 mid-run), every ERROR, and every WARNING in which timelog made one of
+    the accesses, allocated the memory or created the thread or mutex: a stack whose first frame outside the TSan
+    runtime is in _timelog. Any other WARNING is the interpreter's own, even when a _timelog frame sits deeper (timelog
+    called into CPython, which raced inside: CPython's PyObject_Realloc race #132070 under PyDict_GetItemStringRef).
+    Leaving those out replaces name-based suppressions (F-084): a race: rule also hides a race between timelog and the
+    CPython function it names (cp0-a-9). On a stock interpreter (stock: ft-tsan and CI's jobs), whose allocator and
+    thread joins TSan cannot see, a data race whose previous access is by a finished thread is not counted either: that
+    is how memory a joined thread's object used looks when a new object reuses it (F-175's reports, and the same in
+    iterator code, cp0-c-6). ft-tsan-full's instrumented interpreter sees joins and counts those."""
+    counted, died, foreign, joined = [], [], 0, 0
+    for text in texts:
+        died += [ln for ln in text.splitlines() if "ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln)]
         parts = re.split(r"(WARNING|ERROR): ThreadSanitizer", text)
         for kind, body in zip(parts[1::2], parts[2::2]):
-            fns = set(re.findall(r"#\d+ (\S+) .*\(_timelog[\w.-]*\+0x", body))
+            stacks = [s.splitlines() for s in re.findall(r"(?:^ +#\d+ .*\n?)+", body, re.M)]
+            ours = any(re.search(r"\(_timelog[\w.-]*\+0x", next((f for f in s if "(libtsan" not in f), ""))
+                       for s in stacks)
             prev = re.search(r"Previous (?:atomic )?(?:read|write) of size \d+ at \S+ by thread (T\d+)", body)
-            if kind == "WARNING" and fns and fns <= allow:
-                allowed += 1
-            elif kind == "WARNING" and stock and not fns:
+            if kind == "WARNING" and not ours:
                 foreign += 1
             elif (kind == "WARNING" and stock and body.startswith(": data race") and prev
                   and re.search(rf"Thread {prev.group(1)} .*\(tid=\d+, finished\)", body)):
                 joined += 1
             else:
-                counted += 1
-    L.notes.append(f"tsan: {counted} reports and {died} other TSan lines counted, {allowed} allowlisted "
-                   f"({', '.join(sorted(allow)) or 'none'})"
-                   + (f", {foreign} without a _timelog frame, {joined} after a finished thread" if stock else "")
-                   + f" (in {rep})")
-    return counted + died
+                counted.append(f"{kind}: ThreadSanitizer{body}")
+    return counted + died, (f"tsan: {len(counted)} reports and {len(died)} other TSan lines counted, {foreign} the "
+                            f"interpreter's own" + (f", {joined} after a finished thread" if stock else ""))
+
+
+def tsan_count(L: Leg, rep: Path, stock: bool) -> int:
+    """tsan_findings in the leg log and rep/report*: the count that fails the leg; the tally goes to the notes."""
+    found, tally = tsan_findings([f.read_text(errors="replace") for f in [L.log, *sorted(rep.glob("report*"))]],
+                                 stock)
+    L.notes.append(f"{tally} (in {rep})")
+    return len(found)
+
+
+def tsan_gate(log: Path, rep: Path) -> int:
+    """CI's TSan gate (sanitizers.yml, stock interpreters): tsan_findings in log and rep/report*, as the ft-tsan leg
+    counts them. Prints what it counts and the tally; 1 if anything counts."""
+    found, tally = tsan_findings([f.read_text(errors="replace") for f in [log, *sorted(rep.glob("report*"))]],
+                                 stock=True)
+    print("\n\n".join([*found, f"{tally} (in {log} and {rep})"]))
+    return 1 if found else 0
 
 
 def private_home(home: Path, pkg: Path, paths: list[str]) -> Path:
@@ -365,8 +377,7 @@ def leg_ft_tsan(L: Leg) -> None:
     # exitcode=0: rc is pytest's own; tsan_count reads the reports and any TSan death from the files and the log.
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
-                           f"ignore_noninstrumented_modules=1:suppressions={SRC / '.tsan-suppressions'}:"
-                           f"log_path={rep}/report"}
+                           f"ignore_noninstrumented_modules=1:log_path={rep}/report"}
     wrap = lambda c: nopreload(["setarch", "-R", *inside(pre, c)])  # noqa: E731
     L.check_module(py, pkg, env, wrap=wrap)
     rc = L.sh(wrap([py, *PYTEST, "--timeout=1800", "-m", "not timing",
@@ -386,13 +397,11 @@ def leg_ft_tsan_full(L: Leg) -> None:
     rep = L.a.root / "logs" / "tsan-ft-full"
     shutil.rmtree(rep, ignore_errors=True)
     rep.mkdir(parents=True)
-    supp = rep / "suppressions.txt"  # TSan takes one file: the repo's rules plus CPython-internal lists
-    extra = [Path(p) for p in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if p]
-    supp.write_text("".join(f.read_text() + "\n" for f in [SRC / ".tsan-suppressions", *extra] if f.is_file()))
-    # exitcode=0: rc is pytest's / the lab's own; tsan_count reads the reports and any TSan death
+    # exitcode=0: rc is pytest's / the lab's own; tsan_count reads the reports and any TSan death. No suppressions:
+    # tsan_count leaves out the interpreter's own reports, CPython's known races among them.
     env = {"PYTHON_GIL": "0", "TIMELOG_SHORT_STRESS": "1", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
            "TSAN_OPTIONS": f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
-                           f"suppressions={supp}:log_path={rep}/report"}
+                           f"log_path={rep}/report"}
     L.check_module(py, pkg, env, wrap=wrap)
     rc = L.sh(wrap([py, *PYTEST, "--timeout=1800", "python/tests",
                     "-m", "not stress and not timing"]), env=env, timeout=7200)
@@ -649,8 +658,7 @@ def leg_fuzz(L: Leg) -> None:
     for flavour, san, env, wrap in [
             ("asan", "address-undefined", {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
                                            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}, nopreload),
-            ("tsan", "thread", {"TSAN_OPTIONS": f"halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0:"
-                                                f"suppressions={SRC / '.tsan-suppressions'}"},
+            ("tsan", "thread", {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0"},
              lambda c: nopreload(["setarch", "-R", *c]))]:
         bd = L.build(f"fuzz-{flavour}", "Debug", san=san, python=False,
                      wrap=lambda c: inside({"CC": cc, "CFLAGS": "-fsanitize=fuzzer-no-link"}, c))
@@ -738,6 +746,8 @@ def heavy_slot(root: Path):
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["tsan-gate"]:  # CI's TSan jobs: validate_matrix.py tsan-gate LOG REPORT_DIR
+        return tsan_gate(*map(Path, sys.argv[2:]))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")

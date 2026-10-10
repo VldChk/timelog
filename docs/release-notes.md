@@ -150,6 +150,12 @@ Focus: correctness fixes from the October 2026 review.
   ThreadSanitizer (RelWithDebInfo, no suppressions), and both Python TSan jobs
   now fail the workflow. In 1.4.0 the two TSan jobs were advisory and the C
   suite never ran under TSan.
+- CI and the local matrix: no TSan run takes a suppressions file
+  (`.tsan-suppressions` is gone). `demo/ci/validate_matrix.py tsan-gate`
+  counts the reports that involve timelog code; the interpreter's own reports
+  are uploaded with the job's artifacts but do not fail it. In 1.4.0 the
+  name-based rules could hide a race between timelog and CPython, and no report
+  file was uploaded.
 
 ## 1.4.0
 

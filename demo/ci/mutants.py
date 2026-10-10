@@ -24,7 +24,8 @@ per row:
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
   py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
-          ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); any report fails
+          ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); a report that the
+          ft-tsan-full leg counts (validate_matrix.tsan_findings) fails
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
@@ -56,7 +57,7 @@ import sys
 import time
 from pathlib import Path
 
-from validate_matrix import JOBS, heavy_slot, kill_live_on_signals, nopreload, run  # same directory
+from validate_matrix import JOBS, heavy_slot, kill_live_on_signals, nopreload, run, tsan_findings  # same directory
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -336,8 +337,8 @@ mut("F-185-finished-any", "ci", "killed",
 mut("F-185-frames", "ci", "killed", (VM, r"\(_timelog[\w.-]*\+0x", r"\(_timelog_X[\w.-]*\+0x"),
     why="the _timelog frame pattern stops matching: ft-tsan files every report as the interpreter's own (cp0-b-6)")
 mut("F-185-deaths", "ci", "killed",
-    (VM, '        died += sum("ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln) for ln in text.splitlines())\n',
-     "        died += 0\n"),
+    (VM, '        died += [ln for ln in text.splitlines() if "ThreadSanitizer" in ln and not TSAN_REPORT_LINE.search(ln)]\n',
+     "        died += []\n"),
     why="a TSan FATAL or CHECK failure mid-run passes (exitcode=0, no report file: cp0-a-14)")
 # tsan-gates (CP2b): the workflows run on GitHub only; WorkflowTests checks what they run.
 SAN = ".github/workflows/sanitizers.yml"
@@ -345,6 +346,22 @@ mut("F-059-advisory", "ci", "killed", (SAN, "    name: thread-sanitizer-core (ub
                                        "    name: thread-sanitizer-core (ubuntu-latest)\n    runs-on: ubuntu-latest\n"
                                        "    continue-on-error: true\n"),
     why="the core TSan job is advisory again: a race in the C core passes CI (v1.4.0: both TSan jobs advisory)")
+# The counter is the only filter of every TSan run (no suppressions file) and CI's gate: the f084 tests.
+mut("F-084-mixed", "ci", "killed", (VM, "            ours = any(", '            ours = "(libpython" not in body and any('),
+    why="a report with a CPython frame counts as the interpreter's own, as race:memory_item hid pagespan_close against "
+        "memory_item (cp0-a-9)")
+mut("F-084-deeper", "ci", "killed", (VM, 'next((f for f in s if "(libtsan" not in f), "")', '"".join(s)'),
+    why="a _timelog frame anywhere in a stack counts: ft-tsan-full fails on CPython's own race under a timelog call")
+mut("F-084-gate", "ci", "killed", (VM, "    return 1 if found else 0\n", "    return 0\n"),
+    why="CI's TSan gate prints the counted reports and passes")
+mut("F-084-suppressions", "ci", "killed",
+    (VM, 'env={"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})',
+     'env={"TSAN_OPTIONS": f"halt_on_error=1:second_deadlock_stack=1:suppressions={SRC / \'.tsan-suppressions\'}"})'),
+    why="a TSan run takes a name-based suppressions file again (c-tsan)")
+mut("F-084-upload", "ci", "killed",
+    (SAN, "            ${{ runner.temp }}/tsan-freethreaded.log\n            ${{ runner.temp }}/tsan/\n",
+     "            ${{ runner.temp }}/tsan-freethreaded.log\n"),
+    why="the free-threaded TSan job keeps its report files to itself (v1.4.0: a 0-byte log was all it uploaded)")
 mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
     why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
 mut("F-186-mutation-skips", "ci", "killed",
@@ -596,10 +613,6 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
-        if self.name == "py-tsanft":  # TSan takes one suppressions file: the repo's rules plus CPython's lists
-            extra = [Path(f) for f in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if f]
-            (self.dir / "tsan.supp").write_text("".join(f.read_text() + "\n" for f in
-                                                        [self.tree / ".tsan-suppressions", *extra] if f.is_file()))
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
@@ -637,18 +650,19 @@ class Suite:
                                      timeout=to)[0]:
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
-        if self.name == "py-tsanft":  # exitcode 66: a report fails the run even when pytest passes
-            env["TSAN_OPTIONS"] = (f"halt_on_error=0:exitcode=66:second_deadlock_stack=1:report_signal_unsafe=0:"
-                                   f"suppressions={self.dir / 'tsan.supp'}")
+        if self.name == "py-tsanft":  # exitcode=0: a counted report (below) fails the run even when pytest passes
+            env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
                 "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]],  # the smoke tests run in py-ft
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
-            rc = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log, env=env,
-                     cwd=self.tree, timeout=to)[0]
+            rc, out = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log,
+                          env=env, cwd=self.tree, timeout=to)
             if rc:  # --timeout-method=thread: ends C deadlocks
                 return rc
+            if self.name == "py-tsanft" and tsan_findings([out], stock=False)[0]:  # --capture=sys: reports in out
+                return 66
         return 0
 
     def attempt(self, log: Path) -> tuple[bool, str]:
