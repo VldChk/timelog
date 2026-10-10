@@ -225,3 +225,25 @@ def test_f028_stats_count_maintenance_failures():
         assert log.stats()["operational"]["maintenance_failures"] == 0
     finally:
         log.close()
+
+
+def test_f039_stats_bounds_ignore_tombstones():
+    # F-039: stats() bounds are those of the stored records. v1.4.0 included
+    # tombstone extents: a log holding only cutoff(100) (the state every
+    # Timelog(min_ts=100) opened with, F-127) showed [-9223372036854775808..99]
+    # in stats() and repr().
+    log = Timelog(maintenance="disabled")
+    try:
+        log.cutoff(100)
+        s = log.stats()["storage"]
+        assert s["tombstone_count"] == 1, "trigger not reached: no tombstone"
+        assert (s["min_ts"], s["max_ts"]) == (None, None)
+        assert "[" not in repr(log)
+        log.extend([(150, "a"), (160, "b")])
+        log.delete(1000, 2000)
+        log.flush()
+        s = log.stats()["storage"]
+        assert (s["min_ts"], s["max_ts"]) == (150, 160)
+        assert repr(log).endswith(" [150..160]>")
+    finally:
+        log.close()
