@@ -35,4 +35,8 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 
 - Engine errors surface through `TimelogError` hierarchy.
 - `TimelogBusyError` is used for busy-policy-visible write/backpressure outcomes.
+- `TL_EINTERNAL` raises `SystemError`, except when the OS refuses the maintenance thread (opening a background
+  log, `start_maintenance()`, `with log:`): `TimelogError("could not start the background maintenance thread
+  (OS thread limit?); ...")`. It succeeds again once threads are free; for many logs use
+  `maintenance="disabled"`.
 - Operational handling should follow engine semantics above.

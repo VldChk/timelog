@@ -20,6 +20,8 @@ per row:
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
+  py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
+          ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); any report fails
   ci      no build, the copy is a git tree: demo/tests/test_ci_harnesses.py (the CI gate scripts) on TL_PY_313
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) counts a failed
@@ -51,7 +53,8 @@ SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": 
           "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "LSAN_OPTIONS": "",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
-THREADED = {"py-ft", "py-dbg"}
+SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
+THREADED = {"py-ft", "py-dbg", "py-tsanft"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 TIMEOUT = 300  # per test command; a hang counts as killed
@@ -370,9 +373,10 @@ mut("preset-bulk-no-memtable", "py", "survives:F-137", ("python/timelog/__init__
     why="for_bulk_ingest loses its 16 MiB memtable")
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
-                    ("kw-window-origin", "        cfg.window_origin = (tl_ts_t)window_origin;", "        (void)window_origin;"),
                     ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
     mut(n, "py", "survives:F-137", (PYT, old, new), why="kwarg not applied (verify-drift)")
+mut("kw-window-origin", "py", "killed", (PYT, "        cfg.window_origin = (tl_ts_t)window_origin.v;", "        (void)window_origin;"),
+    why="kwarg not applied (verify-drift); killed by test_f011's grid check since bind/U3")
 mut("kw-ooo-budget", "py", "killed", (PYT, "&cfg.ooo_budget_bytes) < 0 ||", "&(size_t){0}) < 0 ||"),
     why="kwarg not applied (verify-drift); killed by test_f153_degenerate_sizes_rejected")
 _DECREF = (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);   /* MUTANT */\n        Py_DECREF(node->obj);\n        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n        free(node);\n        count++;")
@@ -423,6 +427,38 @@ mut("F-178", "core", "killed",
      "    cfg.max_delta_segments = 2;"),
     why="cint_needed_at_threshold back on the default worker, which can compact before its check (flaky under load)")
 
+# ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
+PYC = "bindings/cpython/include/timelogpy/py_compat.h"
+# F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the
+# 3.13+ branch that the py suite compiles.
+mut("F-162", "py", "killed", (PYC, "    return PyDict_GetItemStringRef(dict, key, out);",
+                              "    int r = PyDict_GetItemStringRef(dict, key, out);   /* MUTANT: 3.12's PyDict_GetItemString */\n"
+                              "    if (r < 0) { PyErr_Clear(); r = 0; }\n    return r;"),
+    why="a config-dict lookup that fails reads as 'key absent': the passed value is dropped under MemoryError")
+mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set;",
+                              "    int ok = PyArg_Parse(o, \"L\", &p->v);\n"
+                              "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
+                              "    return ok;"),
+    why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
+mut("F-004", "py-ft", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
+                                 "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
+    why="config-dict keys validated by walking the caller's dict while another thread mutates it")
+_PINS = "        (_Atomic(uint64_t)*)&ctx->pins,\n        memory_order_"
+mut("F-177", "py-tsanft", "killed", (PYH, _PINS + "acquire);", _PINS + "relaxed);   /* MUTANT */"),
+    why="close() reads the pin count relaxed: the engine free races the last reader's snapshot release (TSan only)")
+mut("F-005", "py", "killed", (PYT, "    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {",
+                              "    if (0 && !atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {  /* MUTANT */"),
+    why="a second __init__ / reopen() (re-entrant from __index__) builds its own engine over the first one's")
+mut("F-174", "py-ft-hooks", "killed", (PYT, "        TL_PY_LOCK(self);\n        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {\n",
+                                       "        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {   /* MUTANT: no lock */\n"),
+    (PYT, "        TL_PY_UNLOCK(self);\n        tl_py_handle_ctx_decref(left);", "        tl_py_handle_ctx_decref(left);"),
+    why="close() on a finalizer-closed log detaches its kept handle_ctx without core_lock; the incref seam test kills it",
+    threaded=True)
+mut("F-154", "py", "killed", (PYT, "    return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,\n        \"could not start the background",
+                              "    return TL_PY_RAISE_STATUS_FMT(self, TL_EINTERNAL,   /* MUTANT: SystemError */\n"
+                              "        \"could not start the background"),
+    why="a maintenance thread the OS refuses surfaces as SystemError instead of TimelogError")
+
 
 def sh(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = TIMEOUT) -> int:
     with open(log, "a") as f:
@@ -461,8 +497,9 @@ class Suite:
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         core = self.name in ("core", "core-san", "oracle")
-        san = "address-undefined" if self.name == "core-san" else "none"
-        cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={'Debug' if core else 'Release'}",
+        san = {"core-san": "address-undefined", "py-tsanft": "thread"}.get(self.name, "none")
+        btype = "Debug" if core else "RelWithDebInfo" if san == "thread" else "Release"  # TSan skips Release builds
+        cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={btype}",
                f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF",
                f"-DTIMELOG_BUILD_CORE_TESTS={on(self.name in ('core', 'core-san'))}",
                f"-DTIMELOG_BUILD_PYTHON={on(not core)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
@@ -471,15 +508,27 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
-        if sh(cfg, self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800):
+        if self.name == "py-tsanft":  # TSan takes one suppressions file: the repo's rules plus CPython's lists
+            extra = [Path(f) for f in os.environ.get("TL_TSANFT_SUPP", "").split(os.pathsep) if f]
+            (self.dir / "tsan.supp").write_text("".join(f.read_text() + "\n" for f in
+                                                        [self.tree / ".tsan-suppressions", *extra] if f.is_file()))
+        if sh(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800):
             raise RuntimeError(f"{self.name}: cmake configure failed")
+
+    def wrap(self, cmd: list) -> list:
+        """The TSan interpreter needs ASLR off (setarch -R) and no ld.so.preload; cmake runs it too."""
+        if self.name != "py-tsanft":
+            return cmd
+        from validate_matrix import nopreload  # same directory
+        return nopreload(["setarch", "-R", *cmd])
 
     def build(self, log: Path) -> int:
         if self.name == "ci":
             return 0
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
                   "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"]}
-        return sh(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])], log, timeout=1800)
+        return sh(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
+                  timeout=1800)
 
     def test(self, log: Path) -> int:
         if self.name == "core":
@@ -496,12 +545,17 @@ class Suite:
         if self.name == "py" and sh(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", TIMEOUT], log):
             return 1
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
+        if self.name == "py-tsanft":  # exitcode 66: a report fails the run even when pytest passes
+            env["TSAN_OPTIONS"] = (f"halt_on_error=0:exitcode=66:second_deadlock_stack=1:report_signal_unsafe=0:"
+                                   f"suppressions={self.dir / 'tsan.supp'}")
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
-                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]]}  # the smoke tests run in py-ft
+                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]],  # the smoke tests run in py-ft
+                "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
-            rc = sh([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
-                     "--timeout-method=thread", *tests], log, env=env, cwd=self.tree)  # thread: ends C deadlocks
+            rc = sh(self.wrap([self.py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--timeout=120",
+                               "--timeout-method=thread", *tests]),  # thread: ends C deadlocks
+                    log, env=env, cwd=self.tree)
             if rc:
                 return rc
         return 0

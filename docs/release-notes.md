@@ -52,6 +52,33 @@ Focus: correctness fixes from the October 2026 review.
   `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
 - `reopen()` raises while readers of a finalizer-closed engine are still
   alive.
+- CPython 3.12: when an allocation fails while `Timelog(...)` reads its
+  arguments, the constructor raises `MemoryError`; 1.4.0 could silently use
+  the default for a value you passed, and debug builds raised `SystemError`.
+- A numeric option passed at its minimum value is no longer mistaken for
+  "not passed": `window_origin=-2**63` is applied, and `-2**63` for an option
+  that must be non-negative raises the usual `ValueError`, as a keyword or
+  inside `adaptive={...}` / `compaction={...}`. 1.4.0 silently used the
+  default. Values in those dicts are converted like the keywords (an object
+  with `__index__` is accepted).
+- Free-threaded 3.14t: another thread changing an `adaptive={...}` or
+  `compaction={...}` dict while `Timelog(...)` reads it no longer crashes the
+  process; the constructor checks a private copy of its keys.
+- Free-threaded 3.14t: `close()` called just as another thread closes the last
+  reader no longer frees the engine while that reader still reads it.
+- A second `reopen()` (or `__init__`) while one is running, from another
+  thread or from an argument's `__index__` / `__float__`, raises
+  `TimelogError("Timelog initialization already in progress")`; 1.4.0 opened a
+  second engine over the first and leaked it with its maintenance thread, and
+  on 3.14t could crash a call racing the reopen.
+- Free-threaded 3.14t: `close()` or `reopen()` on a log its finalizer closed
+  while a reader was open no longer frees the payload bookkeeping under a
+  call running in another thread.
+- When the OS refuses the maintenance thread (thread limit), `Timelog()`,
+  `start_maintenance()` and `with log:` raise `TimelogError("could not start
+  the background maintenance thread (OS thread limit?); use
+  maintenance=\"disabled\" for many instances")`; 1.4.0 raised
+  `SystemError: internal error`.
 - New bounds, checked at open (`ValueError`; C: `TL_EINVAL`):
   `memtable_max_bytes` and `ooo_budget_bytes` are 0 (the default) or at least
   256 bytes, and `sealed_max_runs` is at most 65,536. 1.4.0 accepted smaller

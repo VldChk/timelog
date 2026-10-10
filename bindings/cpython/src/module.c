@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "timelogpy/py_compat.h"
 #include "timelogpy/py_module_state.h"
 #include "timelogpy/py_timelog.h"
 #include "timelogpy/py_iter.h"
@@ -305,6 +306,17 @@ typedef struct {
     int existed;
 } timelog_export_snapshot_t;
 
+static void timelog_discard_export_snapshots(timelog_export_snapshot_t* snapshots,
+                                             size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        Py_XDECREF(snapshots[i].old_value);
+        snapshots[i].old_value = NULL;
+        snapshots[i].existed = 0;
+    }
+}
+
 static int timelog_snapshot_exports(PyObject* module,
                                     timelog_export_snapshot_t* snapshots,
                                     size_t n)
@@ -317,23 +329,15 @@ static int timelog_snapshot_exports(PyObject* module,
     }
 
     for (i = 0; i < n; i++) {
-        PyObject* old = PyDict_GetItemString(module_dict,
-                                             timelog_export_table[i].name);
-        snapshots[i].old_value = old != NULL ? Py_NewRef(old) : NULL;
-        snapshots[i].existed = old != NULL;
+        int found = tl_py_dict_get_string_ref(module_dict, timelog_export_table[i].name,
+                                              &snapshots[i].old_value);
+        if (found < 0) {
+            timelog_discard_export_snapshots(snapshots, i);
+            return -1;
+        }
+        snapshots[i].existed = found;
     }
     return 0;
-}
-
-static void timelog_discard_export_snapshots(timelog_export_snapshot_t* snapshots,
-                                             size_t n)
-{
-    size_t i;
-    for (i = 0; i < n; i++) {
-        Py_XDECREF(snapshots[i].old_value);
-        snapshots[i].old_value = NULL;
-        snapshots[i].existed = 0;
-    }
 }
 
 static void timelog_restore_exports(PyObject* module,

@@ -126,6 +126,14 @@ typedef struct {
     _Atomic(uint8_t) closed;
 
     /**
+     * 1 while __init__ / reopen() runs (F-005). Set by a compare-and-swap
+     * from 0 before anything else, cleared on every return: a second
+     * initializer (re-entrant from a conversion callback, or concurrent)
+     * is refused instead of overwriting the first one's engine.
+     */
+    _Atomic(uint8_t) initializing;
+
+    /**
      * Refcounted handle/lifetime context.
      * Iterators and PageSpan owner hooks hold independent references so GC
      * clearing a Timelog cannot invalidate active snapshot pins.

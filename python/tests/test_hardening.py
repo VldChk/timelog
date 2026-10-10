@@ -18,6 +18,7 @@ Regression tests for review findings follow the same idea (``test_fNNN_*``).
 from __future__ import annotations
 
 import collections.abc
+import json
 import os
 import subprocess
 import sys
@@ -212,6 +213,182 @@ def test_f030_fork_child_close_does_not_hang():
     proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
                           text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
+
+
+def _child(script: str, *args: str) -> dict:
+    """Run script in a fresh interpreter; return the JSON of its last stdout line."""
+    proc = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+# One allocation failure at a time (n = 1..120) during the constructor. A child process: an allocation failure
+# can upset the interpreter itself, and the parent must survive to report it.
+_F162_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    import timelog._timelog as ext
+
+    def sweep(kw):  # a function: module-level names live in a dict, and storing one can allocate
+        seen = {}
+        for n in range(1, 121):
+            log = err = None
+            _testcapi.set_nomemory(n - 1, n)
+            try:
+                log = ext.Timelog(maintenance="disabled", **kw)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e  # its name is read once the hooks are gone: type.__name__ allocates
+            finally:
+                _testcapi.remove_mem_hooks()
+            res = "constructed" if err is None else type(err).__name__
+            seen[res] = seen.get(res, 0) + 1
+            if log is not None:
+                log.close()
+        return seen
+
+    print(json.dumps({
+        "delete_debt_threshold=nan": sweep({"delete_debt_threshold": float("nan")}),
+        "adaptive={'alpha': 'x'}": sweep({"adaptive": {"alpha": "x"}}),
+        "adaptive={'target_records': 'x'}": sweep({"adaptive": {"target_records": "x"}}),
+        "valid": sweep({}),
+    }))
+""")
+
+
+def test_f162_config_values_survive_one_allocation_failure():
+    # F-162: on CPython 3.12 the dict-lookup fallback read a MemoryError as "key absent", so a value the caller
+    # passed was silently replaced by its default (cp312 wheels), and the finalizing check turned a pending
+    # MemoryError into SystemError (debug builds). 3.13+ never had either, so this fails only on a 3.12 that
+    # ships _testcapi.
+    testcapi = pytest.importorskip("_testcapi", reason="needs _testcapi.set_nomemory to inject the failure")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("needs _testcapi.set_nomemory to inject the failure")
+    out = _child(_F162_SCRIPT)
+    assert all(seen.get("MemoryError") for seen in out.values()), f"trigger not reached: {out}"
+    for name, seen in out.items():
+        allowed = {"constructed", "MemoryError"} if name == "valid" else {"ValueError", "TypeError", "MemoryError"}
+        assert set(seen) <= allowed, f"{name}: {seen}"
+
+
+def test_f011_extreme_config_values_are_honoured_or_rejected():
+    # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
+    # minimum of every other numeric option passed its range check unseen and left the default.
+    def l1_segments(origin):
+        log = Timelog(maintenance="disabled", window_size=3600, window_origin=origin, time_unit="s")
+        try:
+            for i in range(20):  # 1_700_000_000 is 800 s into an hour: one window at offset 0, two at offset 1792
+                log.append(1_700_000_000 + 100 * i, i)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            return log.stats()["storage"]["segments_l1"]
+        finally:
+            log.close()
+
+    assert l1_segments(-2**63 + 3600) == 2, "trigger not reached: the grid at offset 1792 splits the records"
+    assert l1_segments(-2**63) == 2  # the same grid; v1.4.0 dropped the origin: 1 segment
+    for kwargs in ({"memtable_max_bytes": -2**63}, {"window_size": -2**63},
+                   {"adaptive": {"min_window": -2**63}}, {"compaction": {"max_inputs": -2**63}},
+                   {"delete_debt_threshold": -1.0}, {"adaptive_alpha": -1.0}):
+        with pytest.raises(ValueError):
+            Timelog(maintenance="disabled", **kwargs)
+
+
+# A config value whose __index__ calls reopen() while the outer reopen() parses its arguments.
+_F005_REENTRANT = textwrap.dedent("""
+    import json, os, threading, time
+    from timelog import Timelog, TimelogError
+
+    def threads(want=None):
+        if not os.path.isdir("/proc/self/task"):
+            return None
+        for _ in range(100):  # a joined thread stays listed for a moment: wait up to 5 s for `want`
+            n = len(os.listdir("/proc/self/task"))
+            if n == want or want is None:
+                break
+            time.sleep(0.05)
+        return n
+
+    def base_threads():  # count once a first thread has come and gone (a TSan runtime adds a helper with it)
+        t = threading.Thread(target=int)
+        t.start()
+        t.join()
+        for _ in range(100):
+            if not os.path.exists(f"/proc/self/task/{t.native_id}"):
+                break
+            time.sleep(0.05)
+        return threads()
+
+    base = base_threads()  # before any log: no worker yet
+    log = Timelog()
+    log.close()
+    refused = []
+
+    class Size:
+        def __index__(self):
+            try:
+                log.reopen()
+            except TimelogError as e:
+                refused.append(str(e))
+            return 1 << 20
+
+    log.reopen(memtable_max_bytes=Size())
+    opened = threads(base + 1) if base else None
+    log.append(1, "x")
+    rows = list(log)
+    log.close()
+    print(json.dumps({"refused": refused, "rows": len(rows), "threads": [base, opened, threads(base)]}))
+""")
+
+
+def test_f005_reentrant_reopen_from_a_conversion_is_refused():
+    # F-005 (a): v1.4.0 let the inner reopen() open an engine, then the outer one overwrote it: one engine and its
+    # worker thread leaked per call.
+    out = _child(_F005_REENTRANT)
+    assert out["refused"] == ["Timelog initialization already in progress"], out
+    assert out["rows"] == 1, out  # the outer engine works
+    base, opened, closed = out["threads"]
+    if base is not None:  # Linux: one worker while open, none after close()
+        assert (opened, closed) == (base + 1, base), out
+
+
+# RLIMIT_NPROC=1: the OS refuses every new thread of this user. The first log starts its worker before the limit.
+_F154_SCRIPT = textwrap.dedent("""
+    import json, resource
+    from timelog import Timelog
+
+    def outcome(fn):
+        try:
+            fn()
+            return "ok"
+        except Exception as e:  # noqa: BLE001 - the parent judges the type and the text
+            return f"{type(e).__name__}: {e}"
+
+    running = Timelog()
+    running.stop_maintenance()
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
+    out = {"open": outcome(Timelog), "start": outcome(running.start_maintenance),
+           "enter": outcome(running.__enter__)}
+    manual = Timelog(maintenance="disabled")
+    manual.append(1, "x")
+    out["manual_len"] = len(manual)
+    manual.close()
+    running.close()
+    print(json.dumps(out))
+""")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_NPROC limits threads only on Linux")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="root is exempt from RLIMIT_NPROC")
+def test_f154_thread_limit_raises_timelog_error():
+    # F-154: a background log whose worker thread cannot start raised SystemError("internal error").
+    out = _child(_F154_SCRIPT)
+    assert out["open"] != "ok", f"trigger not reached: a worker thread started under RLIMIT_NPROC=1 {out}"
+    for key in ("open", "start", "enter"):
+        assert out[key].startswith("TimelogError: could not start the background maintenance thread"), out
+    assert out["manual_len"] == 1, out
 
 
 def test_f028_stats_count_maintenance_failures():

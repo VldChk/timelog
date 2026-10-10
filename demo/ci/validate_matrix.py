@@ -42,8 +42,7 @@ TSAN_ALLOW = {
     # interpreter's allocator and thread joins are not instrumented, so reusing a finished thread's memory reads as a
     # race. ft-tsan-full runs the same code on an instrumented interpreter without this entry.
     "ft-tsan": {"pagespan_getbuffer"},
-    # F-005: concurrent __init__ / reopen() of one log; CP3 (bind/U3) fixes it and deletes this entry.
-    "ft-tsan-full": {"PyTimelog_init", "parse_busy_policy"},
+    "ft-tsan-full": set(),  # F-005's entries went with its fix (bind/U3): every report counts
 }
 
 

@@ -19,8 +19,10 @@
   log is idle; 2,000 idle logs measured 15 % of one core. For many logs use
   `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a
   larger `maintenance_wakeup_ms`. When the OS refuses the thread (a process or
-  container thread limit), opening a background log or `start_maintenance()`
-  fails; C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR` line on `log_fn`.
+  container thread limit), opening a background log, `start_maintenance()` or
+  `with log:` raises `TimelogError` ("could not start the background
+  maintenance thread ..."); C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR`
+  line on `log_fn`.
 - Disabled mode: use `flush()` and `maint_step()` manually. `maint_step()`
   raises when its step fails (the data stays in place); `TimelogBusyError` and
   `MemoryError` are transient, so call it again.

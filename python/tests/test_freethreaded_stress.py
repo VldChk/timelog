@@ -524,6 +524,52 @@ class TestFinalizationAndReopen:
             "Unclosed Timelog was not collected — refcount cycle leak?"
         )
 
+    def test_f177_close_right_after_another_thread_closes_the_last_reader(self, compat_runtime) -> None:
+        """F-177: close() polls while another thread closes the last iterator, so the engine is freed right after
+        that thread's snapshot release read it. Only an acquire load of the pin count orders the two; v1.4.0's
+        relaxed load raced (two reports per run under the TSan-built interpreter, ft-tsan-full). Elsewhere this
+        checks that the poll ends with a closed log."""
+        from timelog import Timelog, TimelogError
+
+        refusals = []
+        was_enabled = gc.isenabled()
+        gc.disable()  # a collection stops the world, which would order the two threads
+        try:
+            for _ in range(5):
+                log = Timelog(maintenance="disabled")
+                log.extend([(i, i) for i in range(1000)])
+                log.flush()
+                it = iter(log.all())
+                next(it)
+                barrier = threading.Barrier(2)
+                close = log.close  # bound before the barrier: no refcount traffic on the log after it
+                n = [0]
+
+                def releaser() -> None:
+                    barrier.wait()
+                    it.close()
+
+                def closer() -> None:
+                    barrier.wait()
+                    while True:
+                        try:
+                            close()
+                            return
+                        except TimelogError:
+                            n[0] += 1
+
+                threads = [threading.Thread(target=releaser), threading.Thread(target=closer)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                refusals.append(n[0])
+                assert log.closed
+        finally:
+            if was_enabled:
+                gc.enable()
+        assert any(refusals), f"trigger not reached: close() never met the live reader {refusals}"
+
 
 # ---------------------------------------------------------------------------
 # bulk_append under true parallelism
