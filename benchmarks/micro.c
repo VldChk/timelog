@@ -186,6 +186,12 @@ static double ooo_head_rescan(void) {   /* F-046: OOO appends with a tombstone i
     }
     return (now() - t0) / 300000 * 1e9;
 }
+static double ooo_sort(void) {   /* F-166: OOO head sorts at flush and seal, uniformly shuffled timestamps */
+    tl_config_t cfg = manual(); tl_timelog_t* tl = open_log(&cfg); double t0 = now();
+    for (int i = 0; i < 1000000; i++) append(tl, (tl_ts_t)(xs() % 1000000), (tl_handle_t)(i + 1));
+    flush_all(tl);
+    return (now() - t0) / 1000000 * 1e9;
+}
 static double snapshot_after_write(void) {   /* F-043: snapshot acquire right after a write, 500k active records */
     tl_config_t cfg = manual(); cfg.memtable_max_bytes = (size_t)64 << 20; tl_timelog_t* tl = open_log(&cfg);
     tl_ts_t t = 0;
@@ -323,6 +329,7 @@ static const bench_t BENCH[] = {
     {"tomb_count_10", "F-102", "ns/op", tomb_count_10},
     {"tomb_iter_10", "F-102", "ns/op", tomb_iter_10},
     {"ooo_head_rescan", "F-046", "ns/append", ooo_head_rescan},
+    {"ooo_sort", "F-166", "ns/append", ooo_sort},
     {"snapshot_after_write", "F-043", "us/op", snapshot_after_write},
     {"rw_append_p99", "F-043", "ns", rw_append_p99},
     {"memfoot_unflushed", "F-108", "B/record", memfoot_unflushed},
