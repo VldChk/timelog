@@ -12,6 +12,8 @@
 
 - PR cross-platform test workflow: `.github/workflows/tests-pr.yml`
 - PR packaging workflow: `.github/workflows/packaging-pr.yml`
+- Sanitizer workflow (ASan and UBSan, and the three ThreadSanitizer jobs):
+  `.github/workflows/sanitizers.yml`
 - Compatibility baseline workflows:
   `.github/workflows/compatibility-baseline-pr.yml` and
   `.github/workflows/compatibility-baseline-main.yml`
@@ -29,7 +31,10 @@ Current release support gates:
 - regular CPython 3.12 and 3.13 on Linux/Windows in `tests-pr.yml`;
 - CPython 3.14 subinterpreter compatibility;
 - CPython 3.14t free-threaded compatibility with `PYTHON_GIL=0`;
-- packaging smoke for regular and free-threaded wheel families.
+- ThreadSanitizer: the C core groups, the subinterpreter tests and the
+  free-threaded tests, each failing on a report that involves timelog code;
+- packaging smoke for regular and free-threaded wheel families, and the
+  hardening of every Linux wheel (full RELRO, stack protector, FORTIFY).
 
 ## Demo/Verifier Runtime Behavior
 

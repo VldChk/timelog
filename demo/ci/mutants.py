@@ -931,6 +931,9 @@ mut("F-085-release", "ci", "killed",
 mut("F-059-pipestatus", "ci", "killed", (SAN, '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n          exit "${PIPESTATUS[0]}"\n',
                                          '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n'),
     why="the core TSan step's status is tee's unless the shell sets pipefail: a race fails it only by luck (cp2b-a-5)")
+# The required-checks list the owner follows (F-059 docs, F-063; cp2b-b-2): test_f059_ci_docs_make_every_tsan_job_...
+mut("F-059-docs", "ci", "killed", ("docs/CI_TESTS.md", "14. `Sanitizers / thread-sanitizer-core (ubuntu-latest)`\n", ""),
+    why="CI_TESTS.md's required checks leave out a TSan job, so it never becomes a merge gate (cp2b-b-2)")
 
 
 def killer(out: str, rc: int) -> str:
