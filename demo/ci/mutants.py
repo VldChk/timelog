@@ -919,6 +919,14 @@ mut("F-083-compat-main", "ci", "killed",
     (".github/workflows/compatibility-baseline-main.yml", _STRESS_ENV,
      _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
     why="the main-branch compat legs run the stress tests at their short counts again (cp2b-b-1)")
+# The wheel hardening check (F-085, cp2b-c-8, cp2b-b-12): the f085 tests in demo/tests/test_ci_harnesses.py.
+mut("F-085-relro", "ci", "killed",
+    ("demo/ci/wheel_hardening.py", '    ("full RELRO (GNU_RELRO segment)", ["-lW"], r"\\bGNU_RELRO\\b"),\n', ""),
+    why="the wheel check reads BIND_NOW only: a wheel linked with -z norelro passes as full RELRO (cp2b-b-12)")
+mut("F-085-release", "ci", "killed",
+    (".github/workflows/release-pypi.yml", "      - name: Verify wheel hardening (Linux wheels)\n"
+     "        if: runner.os == 'Linux'\n        run: python demo/ci/wheel_hardening.py wheelhouse\n\n", ""),
+    why="the wheels PyPI publishes are never checked for hardening, only packaging-pr's x86_64 ones (cp2b-c-8)")
 
 
 def killer(out: str, rc: int) -> str:

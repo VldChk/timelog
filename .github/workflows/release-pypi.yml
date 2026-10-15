@@ -99,6 +99,12 @@ jobs:
             cmake.define.TIMELOG_BUILD_SHARED=false
         run: python -m cibuildwheel --output-dir wheelhouse
 
+      # Full RELRO, stack protector and FORTIFY in every Linux wheel, x86_64
+      # and aarch64 (F-085); readelf exists on the Linux runner only.
+      - name: Verify wheel hardening (Linux wheels)
+        if: runner.os == 'Linux'
+        run: python demo/ci/wheel_hardening.py wheelhouse
+
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@v4
         with:

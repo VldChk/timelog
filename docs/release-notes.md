@@ -322,6 +322,11 @@ Focus: correctness fixes from the October 2026 review.
   reproduction command a failure publishes starts with `python` and carries the
   run's OOO rates, `--ci-profile` and `--fail-statuses`. In 1.4.0 it named the
   Windows `py` launcher and, run as published, passed a run the gate failed.
+- CI: every Linux wheel that packaging-pr and the two release workflows build
+  (x86_64 and aarch64) is checked for full RELRO (a `GNU_RELRO` segment as well
+  as `BIND_NOW`), a stack protector and FORTIFY_SOURCE imports, by
+  `demo/ci/wheel_hardening.py`. The check ran on packaging-pr's x86_64 wheels
+  only and read `BIND_NOW` alone.
 - CI: the free-threaded TSan job and every compat leg (the subinterpreter
   stress leg too) run the stress tests at full depth; only the wheel and
   packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
