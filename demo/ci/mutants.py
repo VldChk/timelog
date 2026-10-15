@@ -732,6 +732,9 @@ mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);
                               "        return 0;\n    }\n    tl_py_timelog_drop_handle_ctx(self);"),
     why="tp_clear leaves an open log alone: a garbage cycle through a subclass with __del__ and a tuple payload leaks "
         "the log and its worker thread")
+mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1);\n",
+                              "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
+    why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
 
 
 def killer(out: str, rc: int) -> str:

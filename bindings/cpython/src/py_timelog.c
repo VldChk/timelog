@@ -1360,7 +1360,7 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
  *===========================================================================*/
 
 /**
- * Non-throwing close helper (close(), tp_finalize, tp_clear).
+ * Non-throwing close helper (close(), __exit__, tp_finalize, tp_clear).
  * Skips Python handle drain during interpreter finalization.
  */
 static uint64_t
@@ -2971,8 +2971,12 @@ PyTimelog_exit(PyTimelog* self, PyObject* args)
         if (exc_type == Py_None) {
             return NULL;  /* Propagate close() error. */
         }
-        /* Suppress close() error to preserve original exception. */
+        /* Keep the body's exception, and close anyway (F-098): the
+         * finalizer's close marks the log closed and leaves the engine to the
+         * open readers, which keep their snapshots; the engine closes when
+         * the last one ends. */
         PyErr_Clear();
+        (void)pytimelog_close_no_raise(self, 1);
         Py_RETURN_FALSE;
     }
 

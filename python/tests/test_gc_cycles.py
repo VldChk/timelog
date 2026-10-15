@@ -81,3 +81,45 @@ def test_f097_subclass_del_cycle_frees_engine_and_worker(payload):
     assert out["dropped"][0] == 50 and out["dropped"][1] in (50, None), f"trigger not reached: {out}"
     assert out["dels"] == [False] * 50, f"trigger not reached (the subclass __del__ must run on an open log): {out}"
     assert out["left"][0] == 0 and out["left"][1] in (0, None), out
+
+
+# A `with` body that raises while a reader is open: close() in __exit__ refuses (a pinned reader).
+_F098 = """
+    base = base_threads()
+    refused = False
+    try:
+        with Timelog() as log:
+            log.append(1, "a")
+            it = log.all()
+            try:
+                log.close()
+            except TimelogError:
+                refused = True
+            raise KeyError("body")
+    except KeyError as e:
+        raised = repr(e)
+    out = {"refused": refused, "raised": raised, "closed": log.closed, "rows": list(it)}
+    it.close()
+    del it
+    gc.collect()
+    out["threads"] = extra(threads(base), base)
+    try:  # the body succeeded: the close() error propagates and the log stays open
+        with Timelog(maintenance="disabled") as ok:
+            it = ok.all()
+        out["ok"] = "no error"
+    except TimelogError as e:
+        out["ok"] = str(e)
+    out["ok_closed"] = ok.closed
+    print(json.dumps(out))
+"""
+
+
+def test_f098_raising_with_body_closes_the_log_despite_a_pinned_reader():
+    # v1.4.0: __exit__ cleared the close() error and left the log open (worker alive) after the body's exception.
+    out = _child(_F098)
+    assert out["refused"], f"trigger not reached (close() must refuse while the reader is open): {out}"
+    assert out["raised"] == "KeyError('body')", out
+    assert out["closed"] is True, out
+    assert out["rows"] == [[1, "a"]], out  # the open reader keeps its snapshot
+    assert out["threads"] in (0, None), out  # the engine and its worker go with the last reader
+    assert "active reader" in out["ok"] and out["ok_closed"] is False, out
