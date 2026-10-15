@@ -900,6 +900,13 @@ mut("F-084-gil", "ci", "killed",
 mut("F-203", "ci", "killed",
     ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
     why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")
+# The Layer A rules (F-145, cp2b-a-1): test_f145_flags_file_scope_and_static_pointers.
+mut("F-145-filescope", "ci", "killed", (LA, r're.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object',
+                                        r're.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object'),
+    why="a file-scope PyObject* g_cache passes the Layer A gate: the rule needs static again (cp2b-a-1)")
+mut("F-145-static-ptr", "ci", "killed", (LA, '        "process-global mutable pointer",\n        re.compile(r"^',
+                                         '        "process-global mutable pointer",\n        re.compile(r"(?!)^'),
+    why="module state cached in a static pointer passes the Layer A gate (cp2b-a-1)")
 
 
 def killer(out: str, rc: int) -> str:
