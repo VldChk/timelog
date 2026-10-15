@@ -27,6 +27,7 @@
 #include "tl_merge_iter.h"
 #include "tl_flush.h"
 #include "internal/tl_records.h"
+#include "internal/tl_timelog_internal.h"  /* F-046: the memtable behind a log */
 #include "query/tl_delta_iter.h"  /* tl_delta_iter (C1) */
 
 #include <string.h>
@@ -941,7 +942,7 @@ TEST_DECLARE(delta_memtable_flush_head_enomem_returns_ebusy) {
     tl__alloc_destroy(&alloc);
 }
 
-TEST_DECLARE(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sink) {
+TEST_DECLARE(f046_head_flush_drops_into_sink) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
 
@@ -956,13 +957,19 @@ TEST_DECLARE(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sin
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 10, 10));
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 0, 20));
 
-    /* The second OOO insert reaches the chunk threshold. Because the
-     * opportunistic flush has no dropped-record callback sink and active
-     * tombstones cover an older OOO record, it must become a no-op and preserve
-     * the per-record seqs in the head. */
+    /* The second OOO insert reaches the chunk size. The head flushes although
+     * a newer tombstone covers ts=10: that record moves to the sink, ts=15
+     * (newer than the tombstone) to a run stamped with this insert's seq,
+     * since every current tombstone is now applied to the run. */
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 15, 15));
-    TEST_ASSERT_EQ(2, tl_memtable_ooo_head_len(&mt));
-    TEST_ASSERT_EQ(0, tl_ooorunset_count(mt.ooo_runs));
+    TEST_ASSERT_EQ(0, tl_memtable_ooo_head_len(&mt));
+    TEST_ASSERT_EQ(1, tl_ooorunset_count(mt.ooo_runs));
+    const tl_ooorun_t* run = tl_ooorunset_run_at(mt.ooo_runs, 0);
+    TEST_ASSERT_EQ(1, run->len);
+    TEST_ASSERT_EQ(15, run->records[0].ts);
+    TEST_ASSERT_EQ_U64(delta_test_seq, run->applied_seq);
+    TEST_ASSERT_EQ(1, tl_recvec_len(&mt.pending_drops));
+    TEST_ASSERT_EQ(10, mt.pending_drops.data[0].ts);
 
     tl_record_t* dropped = NULL;
     size_t dropped_len = 0;
@@ -971,6 +978,7 @@ TEST_DECLARE(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sin
     TEST_ASSERT_EQ(1, dropped_len);
     TEST_ASSERT_EQ(10, dropped[0].ts);
     TEST_ASSERT_EQ(10, (int)dropped[0].handle);
+    TEST_ASSERT_EQ(0, tl_recvec_len(&mt.pending_drops));
 
     if (dropped != NULL) {
         tl__free(&alloc, dropped);
@@ -980,7 +988,7 @@ TEST_DECLARE(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sin
     tl__alloc_destroy(&alloc);
 }
 
-TEST_DECLARE(delta_memtable_ooo_flush_gate_detects_tombs_unsorted_head) {
+TEST_DECLARE(f046_unsorted_head_flush_drops_into_sink) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
 
@@ -997,13 +1005,16 @@ TEST_DECLARE(delta_memtable_ooo_flush_gate_detects_tombs_unsorted_head) {
     TEST_ASSERT(!mt.ooo_head_sorted);
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 0, 50));
 
-    /* This insert reaches the opportunistic OOO-head flush threshold. The
-     * no-sink gate's conservative overlap scan must still detect the newer
-     * tombstone covering ts=10 even though the head order is [100, 10, 150],
-     * and preserve the head for seal to drop exactly. */
+    /* The head [100, 10, 150] flushes sorted: ts=10 is covered by the newer
+     * tombstone and goes to the sink; the run holds [100, 150]. */
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 150, 150));
-    TEST_ASSERT_EQ(3, tl_memtable_ooo_head_len(&mt));
-    TEST_ASSERT_EQ(0, tl_ooorunset_count(mt.ooo_runs));
+    TEST_ASSERT_EQ(0, tl_memtable_ooo_head_len(&mt));
+    TEST_ASSERT_EQ(1, tl_ooorunset_count(mt.ooo_runs));
+    const tl_ooorun_t* run = tl_ooorunset_run_at(mt.ooo_runs, 0);
+    TEST_ASSERT_EQ(2, run->len);
+    TEST_ASSERT_EQ(100, run->records[0].ts);
+    TEST_ASSERT_EQ(150, run->records[1].ts);
+    TEST_ASSERT_EQ(1, tl_recvec_len(&mt.pending_drops));
 
     tl_record_t* dropped = NULL;
     size_t dropped_len = 0;
@@ -1021,11 +1032,11 @@ TEST_DECLARE(delta_memtable_ooo_flush_gate_detects_tombs_unsorted_head) {
     tl__alloc_destroy(&alloc);
 }
 
-TEST_DECLARE(delta_memtable_ooo_flush_gate_conservative_skip) {
-    /* The unsorted-head gate is a conservative range-overlap scan: a newer
-     * tombstone inside the head's ts range skips the opportunistic flush even
-     * when it covers no head record. Seal then drops nothing, and the
-     * reserved-but-empty drop buffer must normalize to NULL. */
+TEST_DECLARE(f046_head_flush_tomb_between_records_drops_nothing) {
+    /* A newer tombstone inside the head's ts range that covers no head record:
+     * the head flushes whole (1.4.0 skipped it on the range overlap). The seal
+     * reserves the sink for the next head record, drops nothing, and the
+     * reserved-but-empty buffer must normalize to NULL. */
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
 
@@ -1045,9 +1056,16 @@ TEST_DECLARE(delta_memtable_ooo_flush_gate_conservative_skip) {
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 40, 60));
 
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 20, 4));
-    TEST_ASSERT_EQ(3, tl_memtable_ooo_head_len(&mt));
-    TEST_ASSERT_EQ(0, tl_ooorunset_count(mt.ooo_runs));
+    TEST_ASSERT_EQ(0, tl_memtable_ooo_head_len(&mt));
+    TEST_ASSERT_EQ(1, tl_ooorunset_count(mt.ooo_runs));
+    const tl_ooorun_t* run = tl_ooorunset_run_at(mt.ooo_runs, 0);
+    TEST_ASSERT_EQ(3, run->len);
+    TEST_ASSERT_EQ(10, run->records[0].ts);
+    TEST_ASSERT_EQ(20, run->records[1].ts);
+    TEST_ASSERT_EQ(100, run->records[2].ts);
+    TEST_ASSERT_EQ(0, tl_recvec_len(&mt.pending_drops));
 
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 30, 5));   /* head for the seal */
     tl_record_t* dropped = NULL;
     size_t dropped_len = 0;
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_seal_ex(&mt, &mu, NULL, delta_next_seq(),
@@ -1060,10 +1078,10 @@ TEST_DECLARE(delta_memtable_ooo_flush_gate_conservative_skip) {
     tl__alloc_destroy(&alloc);
 }
 
-TEST_DECLARE(delta_memtable_ooo_flush_gate_ignores_older_tombs) {
+TEST_DECLARE(delta_memtable_ooo_flush_older_tombs_drop_nothing) {
     /* Tombstones older than every head record cannot drop anything (drops
-     * need tomb seq strictly greater), so the gate must let the opportunistic
-     * flush proceed even though the tombstone overlaps the head's ts range. */
+     * need tomb seq strictly greater), although the tombstone overlaps the
+     * head's ts range. */
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
 
@@ -1085,10 +1103,273 @@ TEST_DECLARE(delta_memtable_ooo_flush_gate_ignores_older_tombs) {
 
     TEST_ASSERT_EQ(0, tl_memtable_ooo_head_len(&mt));
     TEST_ASSERT_EQ(1, tl_ooorunset_count(mt.ooo_runs));
+    TEST_ASSERT_EQ(3, tl_ooorunset_run_at(mt.ooo_runs, 0)->len);
+    TEST_ASSERT_EQ(0, tl_recvec_len(&mt.pending_drops));
 
     tl_memtable_destroy(&mt);
     tl_mutex_destroy(&mu);
     tl__alloc_destroy(&alloc);
+}
+
+/* F-046: a head flush that fails after it has filled the sink takes its drops
+ * back out, so the head and the sink never both hold a record (a second
+ * callback would free the payload twice). Each allocation of the flush fails
+ * in turn. */
+TEST_DECLARE(f046_failed_head_flush_leaves_no_drop) {
+    size_t failed = 0;
+    bool done = false;
+    for (size_t k = 1; k < 64 && !done; k++) {
+        delta_fail_alloc_ctx_t fail_ctx = {0};
+        tl_allocator_t user_alloc = {
+            .ctx = &fail_ctx,
+            .malloc_fn = delta_fail_malloc,
+            .calloc_fn = delta_fail_calloc,
+            .realloc_fn = delta_fail_realloc,
+            .free_fn = delta_fail_free,
+        };
+        tl_alloc_ctx_t alloc;
+        tl__alloc_init(&alloc, &user_alloc);
+        tl_memtable_t mt;
+        tl_mutex_t mu;
+        tl_mutex_init(&mu);
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 4096, 4096, 4));
+        mt.ooo_chunk_records = 3;
+
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 100, 100));
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 12, 12));
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 10, 10));
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 0, 20));
+
+        fail_ctx.alloc_count = 0;
+        fail_ctx.fail_after_n = k;
+        tl_status_t st = tl_memtable_insert(&mt, 15, 15);   /* flushes the head */
+        fail_ctx.fail_after_n = 0;
+
+        done = (st == TL_OK);
+        if (!done) {
+            TEST_ASSERT_STATUS(TL_EBUSY, st);   /* inserted, flush failed */
+            failed++;
+            TEST_ASSERT_EQ(3, tl_memtable_ooo_head_len(&mt));
+            TEST_ASSERT_EQ(0, tl_ooorunset_count(mt.ooo_runs));
+            TEST_ASSERT_EQ(0, tl_recvec_len(&mt.pending_drops));
+        } else {
+            TEST_ASSERT_EQ(0, tl_memtable_ooo_head_len(&mt));
+            TEST_ASSERT_EQ(2, tl_recvec_len(&mt.pending_drops));
+        }
+
+        /* Whatever happened, the seal hands out 10 and 12 exactly once. */
+        tl_record_t* dropped = NULL;
+        size_t dropped_len = 0;
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_seal_ex(&mt, &mu, NULL, delta_next_seq(),
+                                                      &dropped, &dropped_len));
+        TEST_ASSERT_EQ(2, dropped_len);
+        TEST_ASSERT(dropped[0].ts + dropped[1].ts == 22 && dropped[0].ts != dropped[1].ts);
+        tl__free(&alloc, dropped);
+        tl_memtable_destroy(&mt);
+        tl_mutex_destroy(&mu);
+        tl__alloc_destroy(&alloc);
+    }
+    /* The sweep ends once no allocation of the flush fails any more. Its last
+     * ones (the run and the new run set) come after the sink is filled, so
+     * the undo has run. */
+    TEST_ASSERT_MSG(done && failed > 0, "trigger not reached: the sweep did not cover the flush");
+}
+
+/*---------------------------------------------------------------------------
+ * F-046: a tombstone over the OOO head must not stop the head flush.
+ *---------------------------------------------------------------------------*/
+
+static uint32_t f046_drops[20002];   /* drop callbacks per handle */
+
+static void f046_on_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
+    (void)ctx;
+    (void)ts;
+    if (h < sizeof(f046_drops) / sizeof(f046_drops[0])) {
+        f046_drops[h]++;
+    }
+}
+
+static uint64_t f046_drop_total(void) {
+    uint64_t n = 0;
+    for (size_t i = 0; i < sizeof(f046_drops) / sizeof(f046_drops[0]); i++) {
+        n += f046_drops[i];
+    }
+    return n;
+}
+
+/* Counts over everything and over [t1, t2), and the full iteration, against
+ * the model. */
+static bool f046_matches(tl_timelog_t* tl, test_model_t* m, tl_ts_t t1, tl_ts_t t2) {
+    uint64_t want = 0;
+    for (size_t i = 0; i < m->len; i++) {
+        want += (m->recs[i].ts >= t1 && m->recs[i].ts < t2);
+    }
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return false;
+    }
+    uint64_t all = 0;
+    uint64_t in_range = 0;
+    bool ok = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &all) == TL_OK &&
+              tl_snapshot_count_range(snap, t1, t2, 0, &in_range) == TL_OK &&
+              all == m->len && in_range == want && test_model_matches(m, snap);
+    tl_snapshot_release(snap);
+    return ok;
+}
+
+/* 20,000 out-of-order appends into a 16 MiB memtable (no seal), a delete over
+ * the first 100 while they are still in the head, later records re-inserted
+ * inside that range, and a second delete over records in a flushed run and in
+ * the head. The head must keep flushing at its chunk size: 1.4.0 skipped the
+ * flush while a newer tombstone covered a head record, so the head grew to the
+ * OOO budget and every append rescanned it (O(H + T) per append). The flush
+ * drops the covered records into the memtable's sink instead; their callbacks
+ * fire once each, at the next seal. */
+TEST_DECLARE(f046_head_flush_runs_past_a_covering_tombstone) {
+    enum { N = 20000, FIRST = 100 };
+    const tl_ts_t top = 1000000;                       /* OOO appends descend from here */
+    const tl_ts_t d1_lo = top - FIRST + 1, d1_hi = top + 1;   /* the first 100 */
+    const tl_ts_t d2_lo = top - 9000, d2_hi = top - 8000;     /* run and head */
+
+    memset(f046_drops, 0, sizeof(f046_drops));
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = (size_t)16 << 20;
+    cfg.on_drop_handle = f046_on_drop;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    const tl_memtable_t* mt = &tl->memtable;
+    const size_t chunk = mt->ooo_chunk_records;
+
+    test_model_t m = { (tl_record_t*)malloc((N + 1) * sizeof(tl_record_t)), 0 };
+    TEST_ASSERT_NOT_NULL(m.recs);
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 2 * top, N + 1));   /* in-order anchor */
+    m.recs[m.len++] = (tl_record_t){ .ts = 2 * top, .handle = N + 1 };
+
+    for (size_t i = 0; i < N; i++) {
+        if (i == FIRST) {
+            /* Trigger state: the head holds every record this delete covers. */
+            TEST_ASSERT_EQ_SIZE(FIRST, tl_memtable_ooo_head_len(mt));
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, d1_lo, d1_hi));
+            test_model_delete(&m, d1_lo, d1_hi);
+        }
+        if (i == N / 2) {
+            /* Trigger state: this delete covers records in a flushed run (it
+             * outdates the run's watermark) and in the head. */
+            bool in_run = false;
+            bool in_head = false;
+            for (size_t r = 0; r < tl_ooorunset_count(mt->ooo_runs); r++) {
+                const tl_ooorun_t* run = tl_ooorunset_run_at(mt->ooo_runs, r);
+                in_run = in_run || (run->min_ts < d2_hi && run->max_ts >= d2_lo);
+            }
+            for (size_t h = 0; h < tl_memtable_ooo_head_len(mt); h++) {
+                tl_ts_t t = tl_memtable_ooo_head_data(mt)[h].ts;
+                in_head = in_head || (t >= d2_lo && t < d2_hi);
+            }
+            TEST_ASSERT_MSG(in_run && in_head,
+                            "trigger not reached: the second delete misses the runs or the head");
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, d2_lo, d2_hi));
+            test_model_delete(&m, d2_lo, d2_hi);
+            TEST_ASSERT_MSG(f046_matches(tl, &m, d2_lo, d2_hi),
+                            "counts or iteration differ from the model after the second delete");
+        }
+        /* Every 10th append after the first delete re-inserts inside its
+         * range: newer than the tombstone, so it stays visible. */
+        tl_ts_t ts = (i >= FIRST && i % 10 == 0) ? d1_lo + (tl_ts_t)(i % 100)
+                                                  : top - (tl_ts_t)i;
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(i + 1));
+        TEST_ASSERT(st == TL_OK || st == TL_EBUSY);   /* both store the record */
+        m.recs[m.len++] = (tl_record_t){ .ts = ts, .handle = (tl_handle_t)(i + 1) };
+
+        size_t head = tl_memtable_ooo_head_len(mt);
+        if (head >= 2 * chunk) {
+            char msg[200];
+            snprintf(msg, sizeof(msg),
+                     "F-046: the OOO head holds %zu records after append %zu, 2 x chunk = %zu: "
+                     "the head flush stopped at a covering tombstone", head, i + 1, 2 * chunk);
+            TEST_ASSERT_MSG(false, msg);
+        }
+    }
+
+    TEST_ASSERT_EQ_U64(0, tl_memtable_sealed_len(mt));
+    TEST_ASSERT_MSG(f046_matches(tl, &m, d1_lo, d1_hi),
+                    "counts or iteration differ from the model before the flush");
+    TEST_ASSERT_EQ_U64(0, f046_drop_total());   /* not before the seal */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    for (size_t i = 0; i < N; i++) {
+        tl_ts_t ts = (i >= FIRST && i % 10 == 0) ? d1_lo + (tl_ts_t)(i % 100)
+                                                  : top - (tl_ts_t)i;
+        bool deleted = (i < FIRST) || (ts >= d2_lo && ts < d2_hi && i < N / 2);
+        TEST_ASSERT_EQ(deleted ? 1 : 0, (int)f046_drops[i + 1]);   /* exactly once */
+    }
+    TEST_ASSERT_EQ(0, (int)f046_drops[N + 1]);
+    TEST_ASSERT_MSG(f046_matches(tl, &m, d1_lo, d1_hi),
+                    "counts or iteration differ from the model after the flush");
+
+    tl_close(tl);
+    free(m.recs);
+}
+
+/* Live blocks of the counting allocator below. One thread only. */
+static long f046_blocks;
+static void* f046_malloc(void* c, size_t n) {
+    (void)c;
+    void* p = malloc(n);
+    f046_blocks += (p != NULL);
+    return p;
+}
+static void* f046_calloc(void* c, size_t k, size_t n) {
+    (void)c;
+    void* p = calloc(k, n);
+    f046_blocks += (p != NULL);
+    return p;
+}
+static void* f046_realloc(void* c, void* old, size_t n) {
+    (void)c;
+    void* p = realloc(old, n);
+    f046_blocks += (old == NULL && p != NULL);
+    return p;
+}
+static void f046_free(void* c, void* p) {
+    (void)c;
+    f046_blocks -= (p != NULL);
+    free(p);
+}
+
+/* F-046: drops still waiting for a seal when the log closes are freed without
+ * callbacks, the same contract as records still in the memtable at close. */
+TEST_DECLARE(f046_pending_drops_freed_at_close) {
+    memset(f046_drops, 0, sizeof(f046_drops));
+    f046_blocks = 0;
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.on_drop_handle = f046_on_drop;
+    cfg.allocator.malloc_fn = f046_malloc;
+    cfg.allocator.calloc_fn = f046_calloc;
+    cfg.allocator.realloc_fn = f046_realloc;
+    cfg.allocator.free_fn = f046_free;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    const size_t chunk = tl->memtable.ooo_chunk_records;
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 2000000, 1));   /* in-order anchor */
+    for (size_t i = 0; i < 10; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000 + (tl_ts_t)i, 2 + i));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000, 1010));
+    for (size_t i = 10; i < chunk; i++) {   /* the head reaches its chunk size */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100 + (tl_ts_t)i, 2 + i));
+    }
+    TEST_ASSERT_MSG(tl_recvec_len(&tl->memtable.pending_drops) == 10,
+                    "trigger not reached: no deleted head records wait for a seal");
+
+    tl_close(tl);
+    TEST_ASSERT_EQ_U64(0, f046_drop_total());
+    TEST_ASSERT_EQ(0, f046_blocks);
 }
 
 TEST_DECLARE(delta_memview_captures_head_sorted_and_pins_runs) {
@@ -3328,10 +3609,13 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memtable_insert_batch_alloc_failure_no_partial);
     RUN_TEST(f157_batch_reserves_each_share_all_or_nothing);
     RUN_TEST(delta_memtable_flush_head_enomem_returns_ebusy);
-    RUN_TEST(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sink);
-    RUN_TEST(delta_memtable_ooo_flush_gate_detects_tombs_unsorted_head);
-    RUN_TEST(delta_memtable_ooo_flush_gate_conservative_skip);
-    RUN_TEST(delta_memtable_ooo_flush_gate_ignores_older_tombs);
+    RUN_TEST(f046_head_flush_drops_into_sink);
+    RUN_TEST(f046_unsorted_head_flush_drops_into_sink);
+    RUN_TEST(f046_head_flush_tomb_between_records_drops_nothing);
+    RUN_TEST(delta_memtable_ooo_flush_older_tombs_drop_nothing);
+    RUN_TEST(f046_failed_head_flush_leaves_no_drop);
+    RUN_TEST(f046_head_flush_runs_past_a_covering_tombstone);
+    RUN_TEST(f046_pending_drops_freed_at_close);
     RUN_TEST(delta_memview_captures_head_sorted_and_pins_runs);
     RUN_TEST(delta_memview_captures_concurrent_pins);
     RUN_TEST(delta_memview_copy_sealed_ring_order);

@@ -28,6 +28,12 @@ Focus: correctness fixes from the October 2026 review.
   costs O(log T + k) for T pending tombstone ranges, k of them touched, plus
   one O(T) shift when it lands before them; 1.4.0 paid O(T) per delete and
   O(k x T) for one `delete_before()` over k earlier deletes.
+- Out-of-order appends no longer slow down after a delete covers records
+  still in the out-of-order buffer: the buffer keeps flushing into sorted
+  runs at its chunk size and drops the deleted records on the way; their
+  `on_drop_handle` callbacks still fire at the next seal. 1.4.0 skipped that
+  flush and rescanned the whole buffer on every append until the memtable
+  sealed, quadratic in the appends (worst under `Timelog.for_bulk_ingest()`).
 - An unsorted `bulk_append()` (C: `tl_append_batch()`) no longer keeps
   memory after it is flushed: 1.4.0 reserved the batch in both the in-order
   and the out-of-order buffer and kept the latter's capacity for the life of

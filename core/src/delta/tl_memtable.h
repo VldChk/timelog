@@ -37,6 +37,11 @@ struct tl_memtable {
     tl_recvec_t     ooo_head;         /* Mutable OOO head (append-only) */
     tl_seqvec_t     ooo_head_seqs;    /* Per-record seqs for OOO head */
     tl_intervals_t  active_tombs;     /* Coalesced tombstone intervals */
+    tl_recvec_t     pending_drops;    /* Records a tombstone deleted in a head
+                                       * flush; handed out at the next seal for
+                                       * their drop callbacks, freed without
+                                       * callbacks at destroy. Non-empty implies
+                                       * active_tombs non-empty. */
 
     tl_ooorunset_t* ooo_runs;         /* Immutable OOO runs (pinned) */
 
@@ -230,8 +235,9 @@ bool tl_memtable_ooo_budget_exceeded(const tl_memtable_t* mt);
 
 /**
  * Seal active state into a memrun and push to sealed queue, optionally
- * collecting tombstone-dropped records that became unreachable during
- * mandatory head flush / active-run filtering.
+ * collecting tombstone-dropped records: those of the mandatory head flush and
+ * the active-run filtering, and those earlier head flushes left in
+ * pending_drops.
  *
  * Failure-safe: every error path that runs before the memrun is published
  * leaves the active buffers untouched, so the caller may retry without losing

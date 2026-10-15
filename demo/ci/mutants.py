@@ -191,7 +191,7 @@ ALGO_M = [
     ("M04b", "core/src/query/tl_iter_build.c", "                                 (uint32_t)(1 + i),\n                                 run->applied_seq);", "                                 (uint32_t)(1 + i),\n                                 (run_seqs == NULL && run_watermark != 0) ? run_watermark : run->applied_seq);", "iteration uses the memrun watermark for its OOO runs", "killed"),
     ("M04c", "core/src/query/tl_point.c", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 run->applied_seq, tomb_seq);", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 tl_memrun_applied_seq(mr), tomb_seq);", "point lookup uses the memrun watermark for its OOO runs", "killed"),
     ("M05e", "core/src/delta/tl_memrun.c", "    mr->applied_seq = applied_seq;", "    mr->applied_seq = applied_seq + 1;", "sealed memrun stamped applied_seq + 1", "killed"),
-    ("M05x", "core/src/delta/tl_memtable.c", "        if (may_drop) {\n            /* Opportunistic flushes have no callback sink.", "        if (may_drop && 0) {\n            /* Opportunistic flushes have no callback sink.", "opportunistic OOO head flush ignores covering tombstones", "killed"),
+    ("M05x", "core/src/delta/tl_memtable.c", "    if (n_drop > 0) {\n        tl_intervals_cursor_t cur;", "    if (n_drop > 0 && required) {   /* MUTANT */\n        tl_intervals_cursor_t cur;", "opportunistic OOO head flush ignores covering tombstones (the gate removed without a sink; re-anchored by F-046)", "killed"),
     ("M06", "core/src/query/tl_merge_iter.c", "        const tl_heap_entry_t* min = tl_heap_peek(&it->heap);\n        if (min->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* min = tl_heap_peek(&it->heap);\n        if (min->ts > target) {\n            break;\n        }", "k-way merge seek pops entries equal to the target", "killed"),
     ("M06b", "core/src/query/tl_submerge.c", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts > target) {\n            break;\n        }", "delta merge seek pops entries equal to the target", "killed"),
     ("M07", "core/src/storage/tl_page.c", "    page->max_ts = records[count - 1].ts;", "    page->max_ts = records[count > 1 ? count - 2 : 0].ts;", "page max_ts fence from the second-to-last row", "killed"),
@@ -698,9 +698,22 @@ mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbo
 mut("F-048-oracle", "oracle", "killed", (*_LO, "        if (iv->data[mid].start < t1) {   /* MUTANT */"),
     why="the splice finds its first interval by start: the one straddling t1 escapes the union")
 
-# ---- perf/ooo-head-sink (CP5): an unsorted batch reserves each share, and a head a batch left far above its chunk
-# size is freed (F-157 parts a and b) --------------------------------------------------------------------------
+# ---- perf/ooo-head-sink (CP5): the OOO head flush drops into a sink (F-046); an unsorted batch reserves each share,
+# and a head a batch left far above its chunk size is freed (F-157 parts a and b) ----------------------------------
 MT = "core/src/delta/tl_memtable.c"
+mut("F-046", "core", "killed", (MT, "    if (st == TL_OK && n_drop > 0) {\n",
+                                "    if (st == TL_OK && n_drop > 0 && !required) {   /* MUTANT: the 1.4.0 gate */\n"
+                                "        tl__free(mt->alloc, copy_seqs);\n        tl__free(mt->alloc, copy);\n        return TL_OK;\n"
+                                "    }\n    if (st == TL_OK && n_drop > 0) {\n"),
+    why="the opportunistic head flush is skipped while a newer tombstone covers a head record: the head grows and every "
+        "append rescans it (f046_head_flush_runs_past_a_covering_tombstone)")
+mut("F-046-undo", "core", "killed", (MT, "            mt->pending_drops.len = drops_len;   /* undo this flush's drops */\n", ""),
+    why="a head flush that fails after filling the sink keeps its drops, so the seal reports them twice "
+        "(f046_failed_head_flush_leaves_no_drop)")
+mut("F-046-oracle", "oracle", "killed",
+    (MT, "            if (tl_intervals_cursor_max_seq(&cur, copy[i].ts) > copy_seqs[i]) {",
+     "            if (tl_intervals_cursor_max_seq(&cur, copy[i].ts) > (required ? copy_seqs[i] : 0)) {   /* MUTANT */"),
+    why="the opportunistic head flush also drops a record written after the tombstone that covers it")
 mut("F-157", "core", "killed", (MT, "    if (mt->ooo_head.cap > 2 * mt->ooo_chunk_records) {", "    if (0) {   /* MUTANT */"),
     why="an emptied OOO head keeps the capacity a batch gave it: 41 B/record after flush and compaction "
         "(f157_unsorted_batch_memory)")
