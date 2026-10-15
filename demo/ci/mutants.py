@@ -726,6 +726,12 @@ mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (st
                                     "            if False:   # MUTANT"),
     why="extend(timestamps, 'ab') stores one record per character")
 
+# ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
+mut("F-066", "py", "killed",
+    ("pyproject.toml", 'filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]\n', ""),
+    why="an exception in a thread only warns, so a failed assert in a reader thread passes its test; killed by "
+        "test_f066_thread_exception_fails_the_run")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
