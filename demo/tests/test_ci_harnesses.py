@@ -9,11 +9,13 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +53,8 @@ F145_ALLOWED = (
     'static const char* PAGESPAN_TS_FORMAT = "q";',
     "static struct PyModuleDef timelog_module = {",
     "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},",
+    "    PyObject* result = NULL;",  # a local: only a column-0 declaration is at file scope
+    "PyObject* tl_py_dict_copy(PyObject* dict);",  # a prototype
 )
 
 
@@ -61,6 +65,12 @@ def _git(root: Path, *args: str) -> None:
 class LayerAStaticCheckTests(unittest.TestCase):
     def test_f145_flags_each_review_sample(self) -> None:
         for line in F145_SAMPLES:
+            with self.subTest(line=line):
+                self.assertTrue(layer_a.scan_c_text("m.c", line + "\n"), "not flagged")
+
+    def test_f145_flags_file_scope_and_static_pointers(self) -> None:
+        # cp2b-a-1: the generic rules matched only lines that start with static
+        for line in ("PyObject *g_cache = NULL;", "static tl_py_module_state_t *g_state = NULL;"):
             with self.subTest(line=line):
                 self.assertTrue(layer_a.scan_c_text("m.c", line + "\n"), "not flagged")
 
@@ -75,7 +85,7 @@ class LayerAStaticCheckTests(unittest.TestCase):
             " * over several lines.\n"
             " */\n"
             "int ok; // PyTimelogError in a line comment\n"
-            "PyObject* e = PyTimelogError;\n"
+            "    PyObject* e = PyTimelogError;\n"
         )
         lines = [v.split(":")[1] for v in layer_a.scan_c_text("m.c", text)]
         self.assertEqual(lines, ["5"])
@@ -203,12 +213,27 @@ class WorkflowTests(unittest.TestCase):
                      "setarch -R ctest", "-L core_group", "--no-tests=error", "TSAN_OPTIONS: halt_on_error=1"):
             with self.subTest(part=part):
                 self.assertIn(part, core, "thread-sanitizer-core does not run the core groups under TSan")
+        # cp2b-a-5: ctest's status, not tee's, whatever shell options the runner uses
+        self.assertIn("exit ${PIPESTATUS[0]}", _steps(core)["Run core groups under ThreadSanitizer"])
         tsan = [n for n in jobs if n.startswith("thread-sanitizer-")]
         self.assertEqual(sorted(tsan), ["thread-sanitizer-core", "thread-sanitizer-freethreaded",
                                         "thread-sanitizer-subinterpreters"])
         for name in tsan:
             with self.subTest(job=name):
                 self.assertNotIn("continue-on-error", jobs[name], "an advisory TSan job gates nothing")
+
+    def test_f059_ci_docs_make_every_tsan_job_a_required_check(self) -> None:
+        # cp2b-b-2: the list the owner follows (F-063) named no TSan job and called one advisory
+        doc = REPO_ROOT / "docs" / "CI_TESTS.md"
+        if not doc.is_file():
+            self.skipTest("no docs/ in this copy")
+        required = doc.read_text(encoding="utf-8").split("## Required Branch Protection Checks", 1)[1]
+        required = required.split("\n## ", 1)[0]
+        self.assertNotIn("advisory", required)
+        for key, job in _jobs("sanitizers.yml").items():
+            if key.startswith("thread-sanitizer-"):
+                with self.subTest(job=key):
+                    self.assertIn(f"`Sanitizers / {re.search(r'^    name: (.*)$', job, re.M).group(1)}`", required)
 
     def test_f084_no_tsan_run_takes_a_suppressions_file_and_ci_uploads_the_reports(self) -> None:
         self.assertFalse((REPO_ROOT / ".tsan-suppressions").exists(), "name-based TSan suppressions are back")
@@ -225,6 +250,8 @@ class WorkflowTests(unittest.TestCase):
                 run = next(s for s in steps.values() if f"--legs {leg}" in s)
                 self.assertIn("log_path=${{ runner.temp }}/tsan/report", run)
                 self.assertIn("demo/ci/validate_matrix.py tsan-gate", run)
+                # cp2b-a-12: only the stock free-threaded interpreter needs the finished-thread exemption
+                self.assertEqual("--count-finished" in run, leg == "subinterpreters")
                 self.assertIn("${{ runner.temp }}/tsan/", steps["Upload ThreadSanitizer artifacts"])
         self.assertIn("tsan-core.log", _steps(jobs["thread-sanitizer-core"])["Upload ThreadSanitizer artifacts"])
 
@@ -234,14 +261,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(run), 1, "trigger not reached: no step runs the freethreading leg")
         self.assertNotIn("TIMELOG_SHORT_STRESS", run[0])
         for workflow in ("compatibility-baseline-pr.yml", "compatibility-baseline-main.yml"):
-            with self.subTest(workflow=workflow):
-                leg = re.search(r"leg-label: freethreading-3\.14t-ubuntu\n((?:            .*\n)*)",
-                                (WORKFLOWS / workflow).read_text(encoding="utf-8"))
-                self.assertIsNotNone(leg, "trigger not reached: no freethreading leg")
-                self.assertIn('short-stress: "0"', leg.group(1))
+            with self.subTest(workflow=workflow):  # cp2b-b-1: every compat leg, the subinterpreter stress leg too
+                text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+                self.assertIn('compat-legs: "subinterpreters,stress"\n            stress-tests: "1"', text,
+                              "trigger not reached: no compat leg runs the stress tests")
+                self.assertNotRegex(text, r"(?i)short[-_]stress")
         for path in (REPO_ROOT / "pyproject.toml", WORKFLOWS / "packaging-pr.yml"):
             with self.subTest(path=path.name):
                 self.assertNotIn("full-depth soak", path.read_text(encoding="utf-8").lower())
+
+    def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
+        # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes
+        for workflow, job, out in (("packaging-pr.yml", "packaging-pr", "dist"),
+                                   ("release-pypi.yml", "build-wheels", "wheelhouse"),
+                                   ("release-testpypi.yml", "build-wheels", "wheelhouse")):
+            with self.subTest(workflow=workflow):
+                check = [s for s in _steps(_jobs(workflow)[job]).values() if "demo/ci/wheel_hardening.py" in s]
+                self.assertEqual(len(check), 1, "no step checks the built wheels")
+                self.assertIn(f"python demo/ci/wheel_hardening.py {out}\n", check[0])
+                self.assertNotIn("matrix.arch", check[0], "readelf reads every Linux wheel, aarch64 too")
+                if job == "build-wheels":  # readelf exists on the Linux runner only
+                    self.assertIn("if: runner.os == 'Linux'", check[0])
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
@@ -286,6 +326,37 @@ WARNING: ThreadSanitizer: data race (pid=4117467)
 SUMMARY: ThreadSanitizer: data race sanitizer_common_interceptors_memintrinsics.inc:115 in memcpy
 ==================
 """
+
+# ft-tsan-full with F-004 reverted (dict_validate_keys walks the caller's dict with no critical section) while two
+# threads reassign one of its values (abridged, review cp2b-a's probe, e2e/review-cp2b-a/f004rev/rep-mutant): both
+# accesses run in CPython, timelog is frame #3 of the walking stack, and CPython's own list does not name the race.
+_F084_WRITE = """  {} of size 8 at 0x7fffb2ca5e30 by thread T1:
+    #0 _Py_atomic_store_ptr_release Include/cpython/pyatomic_gcc.h:565 (python3.14t+0x1fec3e)
+    #1 insertdict Objects/dictobject.c:1877 (python3.14t+0x1fec3e)
+    #2 setitem_take2_lock_held Objects/dictobject.c:2636 (python3.14t+0x200dc4)
+    #3 _PyEval_EvalFrameDefault Python/generated_cases.c.h:11561 (python3.14t+0xa6cd6)
+
+"""
+_F084_WALK = """  {} of size 8 at 0x7fffb2ca5e30 by thread T3:
+    #0 _PyDict_Next Objects/dictobject.c:2976 (python3.14t+0x1eef32)
+    #1 _PyDict_Next Objects/dictobject.c:2955 (python3.14t+0x1f8939)
+    #2 PyDict_Next Objects/dictobject.c:3030 (python3.14t+0x1f8939)
+    #3 dict_validate_keys py_timelog.c:822 (_timelog.cpython-314t-x86_64-linux-gnu.so+0xb073)
+    #4 pytimelog_init_impl py_timelog.c:1057 (_timelog.cpython-314t-x86_64-linux-gnu.so+0xb8cf)
+
+"""
+_F084_THREADS = "".join(f"""  Thread T{n} 'Thread-{n} ({w}' (tid=22778{n}0, running) created by main thread at:
+    #0 pthread_create tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a)
+    #1 do_start_joinable_thread Python/thread_pthread.h:289 (python3.14t+0x49f2de)
+
+""" for n, w in ((1, "mutat"), (3, "build")))
+F084_CAPI_RACE_UNDER_TIMELOG = "".join(  # the report holds both orders of the race
+    "==================\nWARNING: ThreadSanitizer: data race (pid=2277854)\n" + first + then + _F084_THREADS
+    + f"SUMMARY: ThreadSanitizer: data race {where}\n==================\n" for first, then, where in (
+        (_F084_WRITE.format("Atomic write"), _F084_WALK.format("Previous read"),
+         "Include/cpython/pyatomic_gcc.h:565 in _Py_atomic_store_ptr_release"),
+        (_F084_WALK.format("Read"), _F084_WRITE.format("Previous atomic write"),
+         "Objects/dictobject.c:2976 in _PyDict_Next")))
 
 
 def _alive(pid: int) -> bool:
@@ -485,28 +556,50 @@ class MatrixMachineryTests(unittest.TestCase):
                 with self.subTest(name, leg=leg):
                     self.assertEqual(self._tsan(leg, report), want)
 
+    def test_f084_a_race_inside_a_c_api_call_from_timelog_counts(self) -> None:
+        # cp2b-a-9: the counter filed this report as the interpreter's own (0 counted, both legs), so the misuse of
+        # a C-API call without its critical section passed ft-tsan-full; only CPython's own list may drop such a race
+        own = _race("pagespan_getbuffer", "PyObject_Realloc", "running").replace(
+            "src.c:20 (_timelog.cpython-314t-x86_64-linux-gnu.so", "obmalloc.c:20 (libpython3.14t.so")
+        cases = (("F-004 reverted: PyDict_Next against insertdict, both orders", F084_CAPI_RACE_UNDER_TIMELOG, 2),
+                 ("CPython's PyObject_Realloc race #132070 under a timelog call", F084_CPYTHON_RACE_UNDER_TIMELOG, 0),
+                 ("timelog's own access against a function CPython's list names", own, 1))
+        for leg in ("ft-tsan", "ft-tsan-full"):
+            for name, report, want in cases:
+                with self.subTest(name, leg=leg):
+                    self.assertEqual(self._tsan(leg, report), want)
+
     def test_f084_the_ci_gate_counts_like_the_local_legs(self) -> None:
         # The command sanitizers.yml runs after each Python TSan job: validate_matrix.py tsan-gate LOG REPORT_DIR.
         live = _race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running")  # F-168
-        cases = [("F-168 race with d074506 reverted", "", [live], 1),
+        reuse = _race("pagespan_getbuffer", "pagespan_getbuffer", "finished")  # F-175
+        cases = [("F-168 race with d074506 reverted", "", [live], [], 1),
                  ("F-175 reuse after a finished thread and the interpreter's own race", "",
-                  [_race("pagespan_getbuffer", "pagespan_getbuffer", "finished"),
-                   _race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so")], 0),
-                 ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], 1),
-                 ("a clean run", "1 passed\n", [], 0)]
-        for name, log, reports, want in cases:
+                  [reuse, _race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so")], [], 0),
+                 ("the GIL job counts a race after a finished thread (cp2b-a-12)", "", [reuse], ["--count-finished"], 1),
+                 ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], [], 1),
+                 ("a clean run", "1 passed\n", [], [], 0)]
+        for name, log, reports, args, want in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as td:
                 (Path(td) / "tsan").mkdir()
                 (Path(td) / "job.log").write_text(log)
                 for i, rep in enumerate(reports):
                     (Path(td) / "tsan" / f"report.{100 + i}").write_text(rep)
                 p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
-                                    str(Path(td) / "job.log"), str(Path(td) / "tsan")],
+                                    str(Path(td) / "job.log"), str(Path(td) / "tsan"), *args],
                                    capture_output=True, text=True, timeout=60)
                 self.assertEqual(p.returncode, want, p.stdout + p.stderr)
                 self.assertIn("tsan: ", p.stdout)
                 if want and reports:
-                    self.assertIn("SUMMARY: ThreadSanitizer: data race src.c:10 in tl_py_pins_exit", p.stdout)
+                    self.assertIn("SUMMARY: ThreadSanitizer: data race src.c:10 in ", p.stdout)
+        with self.subTest("cp2b-a-6: the reports went where the gate does not look"), \
+                tempfile.TemporaryDirectory() as td:
+            (Path(td) / "job.log").write_text("1 passed\n")
+            p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
+                                str(Path(td) / "job.log"), str(Path(td) / "tsan")],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertIn("no report directory", p.stdout)
 
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:
@@ -662,6 +755,56 @@ class MatrixMachineryTests(unittest.TestCase):
             if w:
                 with self.subTest(line=line):
                     self.assertIsNotNone(rc.map_ids(w[1:]))
+
+    def test_f203_revert_check_finds_tests_registered_with_run_test_or_exit(self) -> None:
+        import revert_check as rc
+        # cp2b-c-1: RUN_TEST\( missed every RUN_TEST_OR_EXIT test, so F-003's fixes read as NOTEST
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "core" / "tests").mkdir(parents=True)
+            (root / "core" / "tests" / "t.c").write_text("    RUN_TEST(f003_a);\n    RUN_TEST_OR_EXIT(f003_b);\n"
+                                                        "    RUN_TEST_OR_EXIT(f0031_c);\n")
+            _git(root, "init", "-q")
+            _git(root, "add", "-A")
+            _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "t")
+            real = rc.git
+            with mock.patch.object(rc, "git", lambda *a, **k: real(*a, **{**k, "cwd": root})):
+                self.assertEqual(rc.tests_for("HEAD", "003")["c"], ["f003_a", "f003_b"])
+        tip = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True)
+        if tip.returncode == 0 and (REPO_ROOT / "core" / "tests").is_dir():  # a checkout (the copies hold no commit)
+            self.assertLessEqual({"f003_stop_ends_backpressure_wait", "f003_wait_backpressure_no_worker",
+                                  "f003_wait_backpressure_relieved", "f003_wait_backpressure_timeout",
+                                  "f003_zero_wait_write_counts_no_wait"}, set(rc.tests_for("HEAD", "003")["c"]))
+
+    def test_f085_the_wheel_check_needs_full_relro_in_every_linux_wheel(self) -> None:
+        # cp2b-b-12: full RELRO needs the GNU_RELRO segment as well as BIND_NOW; the check read BIND_NOW only
+        cc, script = shutil.which("gcc"), CI / "wheel_hardening.py"
+        if not (cc and shutil.which("readelf")):
+            self.skipTest("needs gcc and readelf")
+        src = "#include <stdio.h>\n#include <string.h>\nint f(const char *s, char *o, int n) {\n" \
+              "    char b[64]; strcpy(b, s); return snprintf(o, n, \"%s\", b);\n}\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "f.c").write_text(src)
+            wheels = {}
+            for name, relro in (("hardened", "relro"), ("norelro", "norelro")):
+                so = root / f"{name}.so"
+                subprocess.run([cc, "-O2", "-fPIC", "-shared", "-fstack-protector-strong", "-U_FORTIFY_SOURCE",
+                                "-D_FORTIFY_SOURCE=2", f"-Wl,-z,{relro},-z,now", "-o", str(so), str(root / "f.c")],
+                               check=True, capture_output=True)
+                (root / name).mkdir()
+                with zipfile.ZipFile(root / name / "timelog_lib-0-cp313-cp313-manylinux_x86_64.whl", "w") as z:
+                    z.write(so, "timelog/_timelog.cpython-313-x86_64-linux-gnu.so")
+                wheels[name] = root / name
+            (root / "empty").mkdir()
+            for name, want, says in (("hardened", 0, "ok: full RELRO (GNU_RELRO segment)"),
+                                     ("norelro", 1, "no full RELRO (GNU_RELRO segment)"),
+                                     ("empty", 1, "no Linux wheel")):
+                with self.subTest(name):
+                    p = subprocess.run([sys.executable, str(script), str(root / name)], capture_output=True,
+                                       text=True, timeout=60)
+                    self.assertEqual(p.returncode, want, p.stdout + p.stderr)
+                    self.assertIn(says, p.stdout)
 
     def test_f191_a_source_tree_is_built_from_scratch(self) -> None:
         ab = _ab(self)
