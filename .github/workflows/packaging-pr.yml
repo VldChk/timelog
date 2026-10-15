@@ -144,12 +144,13 @@ jobs:
         shell: bash
         run: |
           source .venv-wheel/bin/activate
-          PYTHON_GIL=0 python - <<'PY'
+          # No PYTHON_GIL=0 (F-070): it hides a missing Py_MOD_GIL_NOT_USED, whose RuntimeWarning -W error makes fatal.
+          env -u PYTHON_GIL python -W error::RuntimeWarning - <<'PY'
           import sys
           before = sys._is_gil_enabled()
           import timelog
           after = sys._is_gil_enabled()
-          assert before is False, "PYTHON_GIL=0 should disable GIL"
+          assert before is False, "free-threaded build must start without the GIL"
           assert after is False, (
               "Importing timelog re-enabled the GIL on a free-threaded "
               "build. Py_mod_gil = Py_MOD_GIL_NOT_USED was not honored."

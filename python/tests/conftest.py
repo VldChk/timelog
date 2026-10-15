@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import sysconfig
 from types import ModuleType
@@ -96,6 +98,31 @@ def compat_runtime() -> CompatRuntime:
 @pytest.fixture(scope="session")
 def compat_package_root() -> str:
     return _source_package_root_if_staged()
+
+
+@pytest.fixture(scope="session")
+def run_isolated(compat_package_root):
+    """run_isolated(code, *args, timeout=120): run `code` in a child interpreter on the package under test and return
+    the JSON of its last stdout line. A hang or a crash fails the calling test instead of killing pytest.
+
+    The child runs without PYTHON_GIL and with RuntimeWarning as an error (F-070): on a free-threaded build an
+    extension that does not declare Py_mod_gil = Py_MOD_GIL_NOT_USED then fails its import, where PYTHON_GIL=0 would
+    keep the GIL off whatever the module declares."""
+
+    def run(code: str, *args: object, timeout: float = 120) -> Any:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
+        if compat_package_root:
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, env.get("PYTHONPATH")]))
+        try:
+            p = subprocess.run([sys.executable, "-W", "error::RuntimeWarning", "-c", code, *map(str, args)],
+                               capture_output=True, env=env, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as e:
+            err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr or ""
+            pytest.fail(f"the child hung: still running after {timeout} s; its stderr:\n{err[-4000:]}")
+        assert p.returncode == 0, f"the child failed (rc={p.returncode}); its stderr:\n{p.stderr[-4000:]}"
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    return run
 
 
 @pytest.fixture(scope="session")

@@ -458,7 +458,8 @@ mut("decref-under-lock", "py", "killed", _DECREF,
     why="payload released under pin_lock: test_f143_payload_del_reenters_the_log_during_release deadlocks")
 mut("decref-under-lock", "py-ft", "killed", _DECREF, why="payload released under pin_lock")
 mut("gil-used", "py-ft", "killed", ("bindings/cpython/src/module.c", "    {Py_mod_gil, Py_MOD_GIL_NOT_USED},", "    {Py_mod_gil, Py_MOD_GIL_USED},"),
-    why="module declares that it needs the GIL; killed by test_f070_import_keeps_the_gil_off_without_python_gil")
+    why="module declares that it needs the GIL; killed by test_f070_import_keeps_the_gil_off_without_python_gil and, "
+        "since CP3, every run_isolated child (no PYTHON_GIL, RuntimeWarning as an error)")
 mut("F-154", "core", "killed", (TL, "        TL_LOG_ERROR(\"could not start the maintenance thread \"", "        if (0) TL_LOG_ERROR(\"could not start the maintenance thread \""),
     why="a failed maintenance-thread start is not logged")
 
