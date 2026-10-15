@@ -927,6 +927,10 @@ mut("F-085-release", "ci", "killed",
     (".github/workflows/release-pypi.yml", "      - name: Verify wheel hardening (Linux wheels)\n"
      "        if: runner.os == 'Linux'\n        run: python demo/ci/wheel_hardening.py wheelhouse\n\n", ""),
     why="the wheels PyPI publishes are never checked for hardening, only packaging-pr's x86_64 ones (cp2b-c-8)")
+# The core TSan step keeps ctest's status itself (F-059, cp2b-a-5): test_f059_ci_runs_the_core_suite_under_tsan_and_...
+mut("F-059-pipestatus", "ci", "killed", (SAN, '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n          exit "${PIPESTATUS[0]}"\n',
+                                         '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n'),
+    why="the core TSan step's status is tee's unless the shell sets pipefail: a race fails it only by luck (cp2b-a-5)")
 
 
 def killer(out: str, rc: int) -> str:

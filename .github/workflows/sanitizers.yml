@@ -141,12 +141,14 @@ jobs:
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
         # setarch -R disables ASLR: TSan otherwise fails with "unexpected
-        # memory mapping" on recent kernels. bash runs with pipefail: ctest's
-        # status is the step's.
-        run: >
-          setarch -R ctest --test-dir build-tsan-core -L core_group -j 4
-          --output-on-failure --no-tests=error
-          2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"
+        # memory mapping" on recent kernels. The step's status is ctest's,
+        # whatever the shell's pipefail setting (cp2b-a-5).
+        run: |
+          set +e
+          setarch -R ctest --test-dir build-tsan-core -L core_group -j 4 \
+            --output-on-failure --no-tests=error \
+            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"
+          exit "${PIPESTATUS[0]}"
 
       - name: Upload ThreadSanitizer artifacts
         if: always()

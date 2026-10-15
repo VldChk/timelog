@@ -214,7 +214,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, core, "thread-sanitizer-core does not run the core groups under TSan")
         # cp2b-a-5: ctest's status, not tee's, whatever shell options the runner uses
-        self.assertIn("exit ${PIPESTATUS[0]}", _steps(core)["Run core groups under ThreadSanitizer"])
+        self.assertIn('exit "${PIPESTATUS[0]}"', _steps(core)["Run core groups under ThreadSanitizer"])
         tsan = [n for n in jobs if n.startswith("thread-sanitizer-")]
         self.assertEqual(sorted(tsan), ["thread-sanitizer-core", "thread-sanitizer-freethreaded",
                                         "thread-sanitizer-subinterpreters"])
