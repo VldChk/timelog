@@ -356,8 +356,9 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, run_isol
 
 def test_f070_import_keeps_the_gil_off_without_python_gil(compat_runtime, compat_package_root):
     """F-070: the GIL stays off after the import with no PYTHON_GIL override.
-    The other tests force PYTHON_GIL=0, which keeps the GIL off whatever the
-    module declares, so a module declaring Py_MOD_GIL_USED passed them."""
+    The other tests forced PYTHON_GIL=0 until run_isolated, which keeps the GIL
+    off whatever the module declares, so a module declaring Py_MOD_GIL_USED
+    passed them. This one does not depend on that helper."""
     compat_runtime.require_free_threaded_build()
     env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
     if compat_package_root:
