@@ -15,7 +15,7 @@
  * Invariants:
  * - L1 segments sorted by window_start
  * - L1 segments non-overlapping by window
- * - L0 segments in flush order (oldest first)
+ * - L0 segments in generation order (oldest first, modulo 2^32)
  * - version monotonically increasing
  *
  * Ownership:
@@ -32,7 +32,7 @@ typedef struct tl_manifest {
     tl_segment_t** l1;
     uint32_t       n_l1;
 
-    /* L0 segments: may overlap, in flush order */
+    /* L0 segments: may overlap, in generation order */
     tl_segment_t** l0;
     uint32_t       n_l0;
 
@@ -169,7 +169,8 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * the cached global bounds are recomputed, and the version is bumped to
  * base->version + 1 (or 1 for an initial build). Every segment in the new
  * manifest is acquired, so the caller may release its own references on
- * success.
+ * success. The removal lists and the L1 additions are sorted in place, by
+ * address: validation costs O((A + R + B) log(A + R)) (F-047).
  *
  * Returned manifest has refcnt = 1 (caller owns reference).
  *
@@ -177,7 +178,9 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * @param out Output new manifest
  * @return TL_OK on success,
  *         TL_ENOMEM on allocation failure,
- *         TL_EINVAL if removal list contains non-existent or duplicate segments,
+ *         TL_EINVAL if a removal is missing from the base or repeated, an
+ *                   addition is repeated, of the wrong level, being removed
+ *                   or already in the base, or L1 windows would overlap,
  *         TL_EOVERFLOW if resulting segment count exceeds UINT32_MAX
  */
 tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,

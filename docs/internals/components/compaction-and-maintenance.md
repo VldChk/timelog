@@ -40,9 +40,26 @@ and tuning guidance.
 
 ## Publish and Retry
 
+`Contract`
+- One compaction runs at a time: the background worker, or a `tl_maint_step()` caller in manual mode (not
+  thread-safe by contract). A flush is the only other publisher of the manifest.
+- Publish builds the new manifest off-lock, then takes `writer_mu` only to compare the manifest pointer and swap it
+  inside the `view_seq` window.
+- If a flush published while the compaction merged, the merge stays valid: the flush added only L0 segments newer
+  than every input, and the merge already applied their tombstones up to its snapshot's `op_seq`. Publish rebases:
+  it rebuilds on the live manifest and swaps that (F-044). 1.4.0 threw the merge away, so a stream of application
+  flushes (`busy_policy="flush"`, `for_streaming()`) could keep compaction from ever landing.
+- The rebuilt manifest must still hold every input (the builder's removal check); otherwise publish fails with
+  `TL_EINVAL`, which only a second, out-of-contract compactor can cause.
+- L0 additions are placed by generation, so a residual tombstone segment and the newer flushed L0 segments stay in
+  generation order (modulo 2^32).
+
 `Implementation note`
-- Compaction publish validates against current manifest and retries on conflicts.
-- Retry/EBUSY counters are tracked in stats.
+- `tl_compact_one()` merges once and publishes up to 3 times (`TL_COMPACT_MAX_RETRIES`). An attempt is lost when the
+  manifest moved since its base was taken (since selection for the first attempt, since the previous attempt for the
+  others). Each lost attempt adds 1 to `compaction_publish_ebusy` and, when another attempt follows, 1 to
+  `compaction_retries`: an exhausted step adds 3 and 2 and returns `TL_EBUSY`. Since F-044 a lost attempt costs one
+  manifest rebuild, not a merge, so the counters count rebases: about one per compaction that a flush overlapped.
 
 ## Grid Freeze
 
