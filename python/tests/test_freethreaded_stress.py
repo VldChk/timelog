@@ -9,7 +9,8 @@ a lock held across Py_DECREF deadlocks a re-entrant __del__ under the GIL
 too (F-143).
 
 Covers:
-- Concurrent read stress (multiple readers + serialized writer)
+- Concurrent read stress (readers that check every row + serialized writer
+  + a gc.collect() loop, in a child process)
 - PageSpan owner cross-thread release
 - Mutable object-state overlap
 - Drop/drain stress with reentrant __del__
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import gc
 import importlib
+import os
 import random
 import sys
 import sysconfig
@@ -59,105 +61,108 @@ def _iters(short: bool, *, full: int, quick: int) -> int:
 # ---------------------------------------------------------------------------
 
 
+_READ_STRESS = dedent(
+    """
+    import faulthandler, gc, json, random, sys, threading
+    from itertools import islice
+    from timelog import Timelog
+
+    faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
+    per_reader, writer_budget, collect = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1"
+    N = 4096                                # the readers' window; the writer only appends ts >= N, in order
+    seed = [(k, str(k)) for k in range(N)]
+    log = Timelog(maintenance="background", maintenance_wakeup_ms=1)
+    log.extend(seed)
+    log.flush()
+    errors, readers_out, gcs = [], [], [0]
+    readers_done = threading.Event()
+
+    def writer():
+        try:
+            for i in range(N, N + writer_budget):
+                if readers_done.is_set():
+                    break
+                log.append(i, str(i))
+                if i % 256 == 0:
+                    log.flush()
+        except Exception as e:
+            errors.append(e)
+
+    def check_spans(spans):
+        # Each span ascending with its own objects; together they hold every seeded record exactly once.
+        got = []
+        with spans:
+            for span in spans:
+                with span:
+                    ts = span.copy_timestamps()
+                    assert ts == sorted(ts), f"span out of order: {ts[:8]}"
+                    assert list(span.objects()) == [str(t) for t in ts], f"span objects differ: {ts[:8]}"
+                    got += ts
+        assert sorted(got) == list(range(N)), f"the spans of [0, {N}) hold {len(got)} records"
+
+    def reader(k):
+        rng, n, gc0 = random.Random(k), dict.fromkeys(("all", "views", "page_spans", "slice"), 0), gcs[0]
+        try:
+            for _ in range(per_reader):
+                op = rng.choice(tuple(n))
+                if op == "all":
+                    with log.all() as it:
+                        rows = list(islice(it, N))
+                    assert rows == seed, f"all() starts with {rows[:4]}, {len(rows)} rows"
+                elif op == "views":
+                    check_spans(log.views(0, N))
+                elif op == "page_spans":
+                    check_spans(log.page_spans(0, N))
+                else:
+                    rows = list(log[0:64])
+                    assert rows == seed[:64], f"log[0:64] is {rows[:4]}, {len(rows)} rows"
+                n[op] += 1
+        except Exception as e:
+            errors.append(e)
+        readers_out.append({"ops": n, "gc_overlap": gcs[0] - gc0})
+
+    def collector():  # stop-the-world collections while the readers run (F-001's trigger)
+        while collect and not readers_done.wait(0.001):  # back to back they starve a debug build (64 s, not 6 s)
+            gc.collect()
+            gcs[0] += 1
+
+    writer_t, gc_t = threading.Thread(target=writer), threading.Thread(target=collector)
+    readers = [threading.Thread(target=reader, args=(k,)) for k in range(4)]
+    for t in (writer_t, gc_t, *readers):
+        t.start()
+    for t in readers:
+        t.join()
+    readers_done.set()
+    writer_t.join()
+    gc_t.join()
+    if errors:
+        raise ExceptionGroup("reader or writer errors", errors)
+    log.close()
+    print(json.dumps({"readers": readers_out, "collections": gcs[0]}))
+    """
+)
+
+
 @pytest.mark.usefixtures("_require_freethreaded")
 class TestConcurrentReadStress:
-    """N readers + 1 writer (writer is externally serialized).
+    """Four readers, one serialized writer and a gc.collect() loop, in a child process (a deadlock hangs it).
 
-    Readers repeatedly acquire snapshots/iterators/views; validate
-    no crashes, refcount corruption, or stale-pointer behavior.
+    Every read checks its rows: all(), views(), page_spans() and slices of the seeded window [0, 4096), which the
+    writer never touches. v1.4.0's version accepted any result and collected only after the readers joined (F-067).
     """
 
-    def test_readers_against_serialized_writer(self, compat_runtime) -> None:
-        from timelog import Timelog
-
-        n_readers = 4
+    def test_f067_readers_check_their_rows_while_gc_runs(self, compat_runtime, run_isolated) -> None:
         per_reader = _iters(compat_runtime.short_stress, full=500, quick=100)
-        # Bound the writer so total runtime is predictable regardless of
-        # reader scheduling — the goal is concurrent read/write safety, not
-        # an unbounded soak. The writer also stops as soon as readers finish.
         writer_budget = _iters(compat_runtime.short_stress, full=20_000, quick=2_000)
-        # Readers scan a FIXED window so per-op work does not grow with the
-        # writer's appends (which would make `all` super-linear).
-        scan_window = 4096
-        errors: list[Exception] = []
-        stop = threading.Event()
-
-        log = Timelog(maintenance="background", maintenance_wakeup_ms=1)
-        try:
-            log.extend([(i, str(i)) for i in range(scan_window)])
-            log.flush()
-
-            def writer() -> None:
-                try:
-                    i = scan_window
-                    end = scan_window + writer_budget
-                    while i < end and not stop.is_set():
-                        log.append(i, str(i))
-                        i += 1
-                        if i % 256 == 0:
-                            log.flush()
-                except Exception as exc:  # pragma: no cover - surfaced
-                    errors.append(exc)
-
-            def reader(seed: int) -> None:
-                rng = random.Random(seed)
-                try:
-                    for _ in range(per_reader):
-                        op = rng.choice(("all", "views", "page_spans", "slice"))
-                        if op == "all":
-                            # Bounded scan: stop after scan_window rows so the
-                            # growing log doesn't make this op super-linear.
-                            it = log.all()
-                            try:
-                                count = 0
-                                for _row in it:
-                                    count += 1
-                                    if count >= scan_window:
-                                        break
-                            finally:
-                                it.close()
-                            assert count >= 0
-                        elif op == "views":
-                            sit = log.views(0, scan_window)
-                            try:
-                                for span in sit:
-                                    _ = span.start_ts
-                                    span.close()
-                            finally:
-                                sit.close()
-                        elif op == "page_spans":
-                            psit = log.page_spans(0, scan_window)
-                            try:
-                                for span in psit:
-                                    _ = span.end_ts
-                                    span.close()
-                            finally:
-                                psit.close()
-                        else:  # slice — materialize so the iterator is
-                                # fully consumed and released (an un-consumed
-                                # slice iterator would pin a snapshot).
-                            _ = list(log[0:64])
-                except Exception as exc:
-                    errors.append(exc)
-
-            w = threading.Thread(target=writer)
-            rs = [threading.Thread(target=reader, args=(i,)) for i in range(n_readers)]
-            w.start()
-            for r in rs:
-                r.start()
-            for r in rs:
-                r.join()
-            stop.set()
-            w.join()
-
-            assert not errors, f"reader/writer errors: {errors!r}"
-        finally:
-            # Every iterator/span is closed inside reader() via try/finally
-            # and slices are materialized, so no pins should remain. gc
-            # collects any stragglers before close as a belt-and-suspenders.
-            gc.collect()
-            gc.collect()
-            log.close()
+        # ponytail: libtsan preloaded into a stock interpreter (ft-tsan, CI's free-threaded TSan job) cannot see the
+        # collector's stop-the-world, so it reports each traverse of a reader's iterator or span as a race. The
+        # TSan-built interpreter of ft-tsan-full sees it and reports none, so the collector runs everywhere else.
+        collect = "libtsan" not in os.environ.get("LD_PRELOAD", "")
+        out = run_isolated(_READ_STRESS, per_reader, writer_budget, int(collect))
+        ops = {op: sum(r["ops"][op] for r in out["readers"]) for op in ("all", "views", "page_spans", "slice")}
+        # Trigger state: every kind of read ran, and a collection finished while a reader was running.
+        assert min(ops.values()) > 0, f"trigger not reached: a kind of read never ran {ops}"
+        assert not collect or any(r["gc_overlap"] for r in out["readers"]), f"trigger not reached: no gc overlap {out}"
 
 
 # ---------------------------------------------------------------------------

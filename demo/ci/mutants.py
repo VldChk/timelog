@@ -733,6 +733,21 @@ mut("F-066", "py", "killed",
     ("pyproject.toml", 'filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]\n', ""),
     why="an exception in a thread only warns, so a failed assert in a reader thread passes its test; killed by "
         "test_f066_thread_exception_fails_the_run")
+# The review's two read mutants (R/verify-codex-ci/ft/mut_plugin.py, MUT=empty and MUT=wrong), confined to threads other
+# than the main one: only the threaded read stress can see them, which v1.4.0's version did not.
+_OFF_MAIN = '__import__("threading").current_thread() is not __import__("threading").main_thread()'
+_SLICE = "            return _slice_to_iter(self, key)\n"
+mut("F-067-empty", "py-ft", "killed",
+    (PYF, "        return self.page_spans(_coerce_ts(t1), _coerce_ts(t2), kind=kind)\n",
+     f"        if {_OFF_MAIN}:   # MUTANT\n            t1 = t2 = 0\n"
+     "        return self.page_spans(_coerce_ts(t1), _coerce_ts(t2), kind=kind)\n"),
+    (PYF, _SLICE, f"            if {_OFF_MAIN}:   # MUTANT\n                key = slice(0, 0)\n" + _SLICE),
+    why="views() and slices return nothing in a reader thread; killed by test_f067_readers_check_their_rows_while_gc_"
+        "runs")
+mut("F-067-garbage", "py-ft", "killed",
+    (PYF, _SLICE, f"            if {_OFF_MAIN}:   # MUTANT\n                return iter([(-1, object())] * 3)\n" + _SLICE),
+    why="slices return three garbage rows in a reader thread; killed by test_f067_readers_check_their_rows_while_gc_"
+        "runs")
 
 
 def killer(out: str, rc: int) -> str:
