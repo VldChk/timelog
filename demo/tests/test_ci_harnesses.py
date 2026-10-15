@@ -541,6 +541,15 @@ class MatrixMachineryTests(unittest.TestCase):
                 ab.prepare(REPO_ROOT, side, sys.executable, "1")
             self.assertFalse((side / "build" / "kept.o").exists(), "the kept build dir rebuilds nothing")
 
+    def test_f184_a_second_accepted_line_for_a_benchmark_is_an_error(self) -> None:
+        ab = _ab(self)
+        # cp0-v-4: the later line replaced the earlier one unseen: a pending line, then a signed one with ceiling 9.0
+        with tempfile.TemporaryDirectory() as td:
+            acc = Path(td) / "accepted.txt"
+            acc.write_text("py_append F-173 CP4 1.40 pending\npy_append F-173 CP4 9.0 owner-2026-10-11\n")
+            with self.assertRaises(SystemExit):
+                ab.accepted(acc)
+
 
 if __name__ == "__main__":
     unittest.main()

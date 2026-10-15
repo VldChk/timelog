@@ -67,7 +67,7 @@ def source(arg: str, out: Path) -> tuple[Path, str]:
 
 def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, float, str]]:
     """benchmarks/accepted.txt (D29): '<benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <sign-off>' per
-    line, # comments."""
+    line, one line per benchmark (a second line would replace the first unseen, cp0-v-4), # comments."""
     acc = {}
     for line in path.read_text().splitlines():
         w = line.split("#")[0].split()
@@ -75,6 +75,8 @@ def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, fl
             continue
         if len(w) < 5 or not re.fullmatch(r"\d+(\.\d+)?", w[3]):
             sys.exit(f"{path}: {line!r}: want <benchmark> <F-id> <checkpoint> <ceiling B/A> <sign-off>")
+        if w[0] in acc:
+            sys.exit(f"{path}: {line!r}: a second line for {w[0]}")
         acc[w[0]] = (w[1], w[2], float(w[3]), " ".join(w[4:]))
     return acc
 
