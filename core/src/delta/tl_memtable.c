@@ -142,6 +142,13 @@ static void memtable_sub_bytes(tl_memtable_t* mt, size_t dec, bool dec_valid) {
 }
 
 static void memtable_reset_ooo_head(tl_memtable_t* mt) {
+    /* Appends refill the head one chunk at a time, so it keeps that capacity;
+     * a batch can leave it far larger, and that is not kept for the life of
+     * the log (F-157). */
+    if (mt->ooo_head.cap > 2 * mt->ooo_chunk_records) {
+        tl_recvec_destroy(&mt->ooo_head);
+        tl_seqvec_destroy(&mt->ooo_head_seqs);
+    }
     tl_recvec_clear(&mt->ooo_head);
     tl_seqvec_clear(&mt->ooo_head_seqs);
     mt->ooo_head_sorted = true;
@@ -613,9 +620,10 @@ tl_status_t tl_memtable_insert_batch(tl_memtable_t* mt,
         mt->last_inorder_ts = records[n - 1].ts;
         inserted = n;
     } else {
-        /* Per-record path: pre-reserve worst-case capacity in both the run
-         * and OOO head so each push is infallible and the whole batch is
-         * all-or-nothing. */
+        /* Per-record path. Route the batch once without storing it, so the
+         * run and the OOO head each reserve exactly their share (F-157:
+         * reserving n in both pinned 24 B/record for nothing). Every push
+         * below is then infallible and the batch is all-or-nothing. */
         size_t run_len = tl_recvec_len(&mt->active_run);
         size_t ooo_len = tl_recvec_len(&mt->ooo_head);
 
@@ -623,20 +631,29 @@ tl_status_t tl_memtable_insert_batch(tl_memtable_t* mt,
             return TL_EOVERFLOW;
         }
 
-        st = tl_recvec_reserve(&mt->active_run, run_len + n);
+        size_t n_run = 0;
+        tl_ts_t last = mt->last_inorder_ts;
+        for (size_t i = 0; i < n; i++) {
+            if (run_len + n_run == 0 || records[i].ts >= last) {
+                last = records[i].ts;
+                n_run++;
+            }
+        }
+
+        st = tl_recvec_reserve(&mt->active_run, run_len + n_run);
         if (st != TL_OK) {
             return st;
         }
-        st = tl_seqvec_reserve(&mt->active_run_seqs, run_len + n);
+        st = tl_seqvec_reserve(&mt->active_run_seqs, run_len + n_run);
         if (st != TL_OK) {
             return st;
         }
 
-        st = tl_recvec_reserve(&mt->ooo_head, ooo_len + n);
+        st = tl_recvec_reserve(&mt->ooo_head, ooo_len + (n - n_run));
         if (st != TL_OK) {
             return st;
         }
-        st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + n);
+        st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + (n - n_run));
         if (st != TL_OK) {
             return st;
         }

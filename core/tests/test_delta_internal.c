@@ -848,6 +848,61 @@ TEST_DECLARE(delta_memtable_insert_batch_alloc_failure_no_partial) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-157: an unsorted batch reserves the active run and the OOO head for their
+ * own shares, all before it stores a record; a failure in any of those
+ * reservations leaves the memtable unchanged. Each allocation fails in turn. */
+TEST_DECLARE(f157_batch_reserves_each_share_all_or_nothing) {
+    tl_record_t batch[40];
+    for (int i = 0; i < 20; i++) {
+        batch[2 * i] = (tl_record_t){ .ts = 1000 + i, .handle = 1 };   /* in order */
+        batch[2 * i + 1] = (tl_record_t){ .ts = 10 + i, .handle = 2 }; /* late */
+    }
+    size_t failed = 0;
+    bool done = false;
+    for (size_t k = 1; k < 16 && !done; k++) {
+        delta_fail_alloc_ctx_t fail_ctx = {0};
+        tl_allocator_t user_alloc = {
+            .ctx = &fail_ctx,
+            .malloc_fn = delta_fail_malloc,
+            .calloc_fn = delta_fail_calloc,
+            .realloc_fn = delta_fail_realloc,
+            .free_fn = delta_fail_free,
+        };
+        tl_alloc_ctx_t alloc;
+        tl__alloc_init(&alloc, &user_alloc);
+        tl_memtable_t mt;
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1 << 20, 1 << 20, 4));
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 500, 3));   /* run: 16 slots */
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 5, 4));     /* head: 16 slots */
+        uint64_t epoch = tl_memtable_epoch(&mt);
+        size_t bytes = mt.active_bytes_est;
+
+        fail_ctx.alloc_count = 0;
+        fail_ctx.fail_after_n = k;
+        tl_status_t st = tl_memtable_insert_batch(&mt, batch, 40, 0);
+        fail_ctx.fail_after_n = 0;
+
+        done = (st == TL_OK);
+        if (done) {
+            TEST_ASSERT_EQ(21, tl_memtable_run_len(&mt));
+            TEST_ASSERT_EQ(21, tl_memtable_ooo_head_len(&mt));
+            /* 21 records each: 32 slots. Reserving all 40 in both gave 64. */
+            TEST_ASSERT_EQ(32, mt.active_run.cap);
+            TEST_ASSERT_EQ(32, mt.ooo_head.cap);
+        } else {
+            TEST_ASSERT_STATUS(TL_ENOMEM, st);
+            failed++;
+            TEST_ASSERT_EQ(1, tl_memtable_run_len(&mt));
+            TEST_ASSERT_EQ(1, tl_memtable_ooo_head_len(&mt));
+            TEST_ASSERT_EQ_U64(epoch, tl_memtable_epoch(&mt));
+            TEST_ASSERT_EQ_SIZE(bytes, mt.active_bytes_est);
+        }
+        tl_memtable_destroy(&mt);
+        tl__alloc_destroy(&alloc);
+    }
+    TEST_ASSERT_MSG(done && failed > 0, "trigger not reached: no reservation of the batch failed");
+}
+
 TEST_DECLARE(delta_memtable_flush_head_enomem_returns_ebusy) {
     delta_fail_alloc_ctx_t fail_ctx = {0};
     tl_allocator_t user_alloc = {
@@ -3271,6 +3326,7 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memtable_insert_batch_no_double_count);
     RUN_TEST(delta_memtable_insert_batch_full_sort_check);
     RUN_TEST(delta_memtable_insert_batch_alloc_failure_no_partial);
+    RUN_TEST(f157_batch_reserves_each_share_all_or_nothing);
     RUN_TEST(delta_memtable_flush_head_enomem_returns_ebusy);
     RUN_TEST(delta_memtable_ooo_flush_with_tombs_preserves_head_without_drop_sink);
     RUN_TEST(delta_memtable_ooo_flush_gate_detects_tombs_unsorted_head);

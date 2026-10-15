@@ -698,6 +698,17 @@ mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbo
 mut("F-048-oracle", "oracle", "killed", (*_LO, "        if (iv->data[mid].start < t1) {   /* MUTANT */"),
     why="the splice finds its first interval by start: the one straddling t1 escapes the union")
 
+# ---- perf/ooo-head-sink (CP5): an unsorted batch reserves each share, and a head a batch left far above its chunk
+# size is freed (F-157 parts a and b) --------------------------------------------------------------------------
+MT = "core/src/delta/tl_memtable.c"
+mut("F-157", "core", "killed", (MT, "    if (mt->ooo_head.cap > 2 * mt->ooo_chunk_records) {", "    if (0) {   /* MUTANT */"),
+    why="an emptied OOO head keeps the capacity a batch gave it: 41 B/record after flush and compaction "
+        "(f157_unsorted_batch_memory)")
+mut("F-157-reserve", "core", "killed", (MT, "st = tl_recvec_reserve(&mt->active_run, run_len + n_run);",
+                                        "st = tl_recvec_reserve(&mt->active_run, run_len + n);   /* MUTANT */"),
+    why="an unsorted batch reserves itself in the active run as well as in the OOO head: peak 90 B/record, 33 after "
+        "the batch (f157_unsorted_batch_memory)")
+
 # ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
 # overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
 PYF = "python/timelog/__init__.py"
