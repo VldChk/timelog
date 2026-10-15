@@ -568,10 +568,11 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 #ifndef Py_GIL_DISABLED
 /*
  * Non-blocking variant for tp_traverse on GIL builds: a collection holds the
- * GIL and must not wait behind a long detached engine call that holds
- * core_lock. Returns NULL when the lock is contended; the caller
- * under-reports for this GC cycle (over-retention for one cycle, which is
- * always sound). Free-threaded builds traverse lock-free (F-001).
+ * GIL and must never block on core_lock. No detached call holds core_lock
+ * since F-002, so a miss is rare (defense in depth).
+ * Returns NULL when the lock is contended; the caller under-reports for this
+ * GC cycle (over-retention for one cycle, which is always sound).
+ * Free-threaded builds traverse lock-free (F-001).
  */
 static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 {
