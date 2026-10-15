@@ -314,6 +314,14 @@ Focus: correctness fixes from the October 2026 review.
   pointer declared at file scope with or without `static` or `extern`, and any
   non-const static pointer (module state cached in a static); its generic rules
   matched only lines that start with `static`.
+- Correctness E2E (`demo/correctness_checker.py`): a leg that ends before the
+  first boundary or side probe (a slow runner) runs each once at the end, and
+  the summary counts them (`boundary_probes`, `side_probes`). The checker's
+  default fail set is the CI gate's (`CONFIRMED_ENGINE_BUG`, `CHECKER_BUG`,
+  `UNCONFIRMED_TRANSIENT`; the driver passes none of its own), and the
+  reproduction command a failure publishes starts with `python` and carries the
+  run's OOO rates, `--ci-profile` and `--fail-statuses`. In 1.4.0 it named the
+  Windows `py` launcher and, run as published, passed a run the gate failed.
 - CI: the free-threaded TSan job and the compat freethreading leg run the
   stress tests at full depth; only the wheel and packaging smoke runs set
   `TIMELOG_SHORT_STRESS=1`.

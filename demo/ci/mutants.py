@@ -449,8 +449,9 @@ mut("F-138-order", "e2e", "killed",
      "        self._close_engine()  # MUTANT: after the outcome\n        self._close_writers()\n"
      "        self._finalize_artifacts("),
     why="the engine is closed after the outcome is computed, so a close() failure cannot fail the run")
-mut("F-139", "e2e", "killed", (CC, 'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"',
-                               'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"'),
+mut("F-139", "e2e", "killed",  # the gate's fail set is the checker's default since cp2b-fix-a (the driver passes none)
+    (CK, 'DEFAULT_FAIL_STATUSES = ",".join((ISSUE_STATUS_CONFIRMED, ISSUE_STATUS_CHECKER, ISSUE_STATUS_TRANSIENT))',
+     'DEFAULT_FAIL_STATUSES = ",".join((ISSUE_STATUS_CONFIRMED, ISSUE_STATUS_CHECKER))'),
     why="a wrong result that heals on a rerun passes the E2E gate (v1.4.0)")
 mut("F-139-depth", "e2e", "killed",
     (CK, "if self.op_index % 100 == 0:\n                    self._boundary_probe()",
@@ -907,6 +908,13 @@ mut("F-145-filescope", "ci", "killed", (LA, r're.compile(r"^(?:\s*static\s+|(?:e
 mut("F-145-static-ptr", "ci", "killed", (LA, '        "process-global mutable pointer",\n        re.compile(r"^',
                                          '        "process-global mutable pointer",\n        re.compile(r"(?!)^'),
     why="module state cached in a static pointer passes the Layer A gate (cp2b-a-1)")
+# The Correctness E2E leg (F-139, cp2b-a-8, cp2b-b-5): the f139 tests in demo/tests/test_correctness_ci.py.
+mut("F-139-after-loop", "e2e", "killed", (CK, "            if not self.side_probe_runs:\n                self._side_probes()\n", ""),
+    why="a leg that ends before operation 200 runs no side probe, and nothing fails it (cp2b-a-8)")
+mut("F-139-repro", "e2e", "killed",
+    (CK, '''            f"--ci-profile={cfg.ci_profile} "\n            f"--fail-statuses={','.join(sorted(cfg.fail_statuses))}"\n''',
+     '''            f"--ci-profile={cfg.ci_profile}"\n'''),
+    why="the published repro command drops the run's fail set: it passes a run that failed on another set (cp2b-b-5)")
 
 
 def killer(out: str, rc: int) -> str:

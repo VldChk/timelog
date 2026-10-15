@@ -14,9 +14,6 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SEED = 12345
-# The checker drives the engine from one thread against an exact model: a wrong answer that heals on a rerun or after
-# flush + compact is a read-path or publication bug, not noise.
-FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"
 CHECKER = "demo/correctness_checker.py"
 
 
@@ -98,15 +95,13 @@ def _run_leg(
     bundle_out = failure_bundle_dir / f"{leg.leg_id}.failure_bundle.tar.gz"
     run_id = f"{leg.leg_id}_seed{seed}"
 
-    cmd = [
+    cmd = [  # the gate fails on the checker's default fail statuses (correctness_checker.DEFAULT_FAIL_STATUSES)
         python_exe,
         CHECKER,
         "--ci-profile",
         leg.ci_profile,
         "--artifact-mode",
         "fail-bundle",
-        "--fail-statuses",
-        FAIL_STATUSES,
         "--duration-seconds",
         str(leg.duration_seconds),
         "--seed",
