@@ -765,7 +765,7 @@ mut("F-101-trylock", "py", "killed", (PYC, _SPIN, _SPIN + "static inline int tl_
                                       "/* MUTANT: the dead helper */\n{\n    uint8_t expected = _Py_UNLOCKED;\n"
                                       "    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {\n"
                                       "        return 0;\n    }\n    return 1;\n}\n"),
-    build_kills="has no member named '_bits'",
+    build_kills="has no member named",  # GCC quotes the names with the locale's quote marks
     why="the dead try-lock that pokes PyMutex._bits is back (it no longer compiles: no PyMutex)")
 
 # ---- bind/U8 (CP4): the op token (F-002), one core_lock hold per write (F-173), the backpressure wait outside
