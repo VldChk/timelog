@@ -200,9 +200,19 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _ab(test: unittest.TestCase):
+    """benchmarks/ab.py (the A/B gate), or a skip: the matrix runs demo/tests in a copy of demo/ and lab/ only."""
+    if not (REPO_ROOT / "benchmarks" / "ab.py").is_file():
+        test.skipTest("no benchmarks/ in this copy")
+    if str(REPO_ROOT / "benchmarks") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
+    import ab
+    return ab
+
+
 @unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")
 class MatrixMachineryTests(unittest.TestCase):
-    """demo/ci/validate_matrix.py, mutants.py and revert_check.py on planted inputs."""
+    """demo/ci/validate_matrix.py, mutants.py, revert_check.py and benchmarks/ab.py on planted inputs."""
 
     def test_f192_a_timeout_reaches_the_grandchildren_of_a_nested_driver(self) -> None:
         # The matrix runs mutants.py, which runs each suite in a session of its own: the outer timeout must still end
@@ -488,6 +498,19 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(rc.verdict(["c passed", "py0 passed"], ["c passed", "py0 passed"])[0], "SURVIVED")
         self.assertEqual(rc.verdict(["py0 failed"], ["py0 failed"])[0], "UNSTABLE")  # red with the fix proves nothing
         self.assertEqual(rc.verdict(["c not run"], ["c not run"])[0], "NOTEST")
+
+    def test_f191_a_source_tree_is_built_from_scratch(self) -> None:
+        ab = _ab(self)
+        # cp0-v-1: a tree unpacked again at one path keeps file times older than the objects of the side's kept build
+        # dir, so nothing rebuilt: B's binding linked over A's core, measured under B's name
+        with tempfile.TemporaryDirectory() as td:
+            side = Path(td) / "a"
+            (side / "build").mkdir(parents=True)
+            (side / "build" / "kept.o").write_text("")  # what the tree at this path built before
+            failed = subprocess.CompletedProcess([], 1, "", "the configure stops here")
+            with mock.patch.object(ab, "run", return_value=failed), self.assertRaises(SystemExit):
+                ab.prepare(REPO_ROOT, side, sys.executable, "1")
+            self.assertFalse((side / "build" / "kept.o").exists(), "the kept build dir rebuilds nothing")
 
 
 if __name__ == "__main__":

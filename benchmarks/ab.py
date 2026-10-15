@@ -87,10 +87,13 @@ def passed(checkpoint: str, commit: str) -> bool:
 
 
 def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
-    """Returns a dir with pkg/, include/, libtimelog.a and the compiled micro benchmark."""
+    """Returns a dir with pkg/, include/, libtimelog.a and the compiled micro benchmark. A source tree is built in a
+    fresh out/build: a tree unpacked again at one path (or copied with cp -p) keeps file times older than a kept build's
+    objects, which then rebuild nothing (F-191, cp0-v-1)."""
     out.mkdir(parents=True, exist_ok=True)
     if (path / "CMakeLists.txt").is_file():
         bd = out / "build"
+        shutil.rmtree(bd, ignore_errors=True)
         cfg = ["cmake", "-S", path, "-B", bd, "-DCMAKE_BUILD_TYPE=Release", "-DTIMELOG_BUILD_PYTHON=ON",
                "-DTIMELOG_BUILD_PY_TESTS=OFF", "-DTIMELOG_BUILD_CORE_TESTS=OFF", "-DTIMELOG_BUILD_DEMOS=OFF",
                "-DTIMELOG_STAGE_PYTHON_MODULE=OFF", f"-DPython3_EXECUTABLE={py}"]

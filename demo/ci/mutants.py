@@ -371,6 +371,10 @@ mut("F-181-only", "ci", "killed", (RC, '    if data.get("only") != []:\n', "    
 mut("F-181-unchecked", "ci", "killed",
     (RC, '    return any(p == s or p.startswith(s + "/") for p in paths for s in PRODUCT)\n', "    return False\n"),
     why="a product commit neither named fix(F-...) nor mapped is skipped silently (11 in e5797e6..fdfe463)")
+# The fresh CP0 verifier's gates (cp0-fix-c)
+AB = "benchmarks/ab.py"
+mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
+    why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
