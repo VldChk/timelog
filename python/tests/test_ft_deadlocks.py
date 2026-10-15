@@ -300,8 +300,9 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
 def test_f167_lock_operations_per_call(compat_runtime):
     """The work the binding mutexes add to the hot paths, counted by the test build's Timelog._lock_stats() (PLAN 4a:
     count, do not time): an append takes live_lock once; a reader (min_ts) takes pin_lock twice, at entry and exit;
-    a drain of n payloads takes live_lock twice per payload (insert epoch, table drop) and pin_lock once per gate
-    chunk of 4096. F-167 changed what a waiter does, not how often anyone locks."""
+    a drain of n payloads takes live_lock once per payload (the table drop) and once per gate chunk of 4096 (the
+    chunk's insert epochs, F-171; CP1 took it per payload), and pin_lock once per chunk. F-167 changed what a waiter
+    does, not how often anyone locks."""
     _require_hooks(compat_runtime)
     import array
 
@@ -325,7 +326,70 @@ def test_f167_lock_operations_per_call(compat_runtime):
     log.close()
     counts = {k: (v["pin_lock"][0], v["live_lock"][0]) for k, v in
               (("append", appends), ("min_ts", readers), ("drain", drain))}
-    assert counts == {"append": (0, 1000), "min_ts": (2000, 0), "drain": (-(-n // 4096), 2 * n)}, counts
+    chunks = -(-n // 4096)
+    assert counts == {"append": (0, 1000), "min_ts": (2000, 0), "drain": (chunks, n + chunks)}, counts
+
+
+@pytest.mark.freethreading
+@pytest.mark.parametrize("limit", [100, 10_000])
+def test_f171_a_limited_drain_gates_at_most_max_limit_and_one_chunk(compat_runtime, limit):
+    """F-171 (b): with drain_batch_limit=L a drain gates at most max(L, 4096) removed payloads, the first one after a
+    mass delete too, and releases at most L; what it did not gate waits for the next calls. CP1's drain claimed and
+    gated the whole backlog in its first call (live_lock once per payload, pin_lock once per 4096) and then released L:
+    a stall where the limit promises a bound (64 ms for 2M payloads). Counted with Timelog._lock_stats() (PLAN 4a)."""
+    _require_hooks(compat_runtime)
+    import array
+
+    from timelog import Timelog
+
+    n, chunk = 100_000, 4096
+    log = Timelog(maintenance="disabled", busy_policy="silent", drain_batch_limit=limit)
+    log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+    log.delete_range(0, n)
+    log._lock_stats(True)
+    log.flush()                                     # drops the n payloads; its drain is the first after the drop
+    first, left = log._lock_stats(True), log.retired_queue_len
+    for _ in range(n):                              # every reader exit drains: the backlog goes, L at a time
+        if not log.retired_queue_len:
+            break
+        len(log)
+    rest = log.retired_queue_len
+    log.close()
+    assert left == n - limit, f"trigger not reached: the first drain released {n - left} of {n} payloads"
+    holds = -(-max(limit, chunk) // chunk)          # one pin_lock hold and one live_lock hold per gated chunk
+    assert (first["pin_lock"][0], first["live_lock"][0]) == (holds, holds + limit), (limit, first)
+    assert rest == 0, f"{rest} payloads never released"
+
+
+@pytest.mark.freethreading
+def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(compat_runtime):
+    """F-171 (c): a closing reader hands what it blocks back to the drain in O(1), and the drain gates it again in
+    chunks of 4096, so pin_lock's longest hold during the close does not grow with the blocked payloads. CP1's exit
+    moved its blocked list node by node under pin_lock: about 2 ms of holder CPU per 1M payloads, 95-154x the hold for
+    10k (lock_probes.py hold_exit), while other readers waited for it spinning and a stop-the-world waited for them.
+    A hold is the holder's CPU time (Timelog._lock_stats())."""
+    _require_hooks(compat_runtime)
+    import array
+
+    from timelog import Timelog
+
+    def close_hold(n):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+        reader = iter(log[0:1])                     # opened after the inserts: blocks their release
+        log.delete_range(0, n)
+        log.flush()                                 # drops the n records; its drain blocks all n on the reader
+        pending = log.retired_queue_len
+        log._lock_stats(True)
+        reader.close()                              # the exit, and its drain: n payloads gated again and released
+        hold, left = log._lock_stats(True)["pin_lock"][1], log.retired_queue_len
+        log.close()
+        assert pending == n and left == 0, f"trigger not reached: {pending} of {n} blocked, {left} left after the close"
+        return hold
+
+    small, big = close_hold(10_000), close_hold(1_000_000)
+    assert big < 10 * small, (f"closing a reader that blocks 1M payloads holds pin_lock {big / small:.1f}x as long "
+                              f"as one that blocks 10k ({big / 1e3:.0f} us of CPU)")
 
 
 @pytest.mark.freethreading
@@ -333,13 +397,12 @@ def test_f167_lock_operations_per_call(compat_runtime):
 def test_f167_lock_probes(compat_runtime, compat_repo_root):
     """One run of every probe in benchmarks/lock_probes.py, the binding-lock gate of CP4, CP6 and CP11 (20 runs on
     3.13, 3.14 and 3.14t there): exits while daemons use the log, starvation, stalls, stop-the-world progress,
-    pin_lock holds against 100x the nodes and 1,000x the readers, exactly-once release. Here it keeps the script
-    working. hold_exit stays out until F-171 (c) (bind/U11): a reader exit still walks its blocked list under
-    pin_lock, 70x longer for 100x the nodes."""
+    pin_lock holds against 100x the nodes and 1,000x the readers and at a reader exit, exactly-once release. Here it
+    keeps the script working."""
     _require_hooks(compat_runtime)
     compat_runtime.require_stress_enabled()
     script = os.path.join(compat_repo_root, "benchmarks", "lock_probes.py")
-    p = subprocess.run([sys.executable, script, "--runs", "1", "--jobs", "2", "--skip", "hold_exit"],
+    p = subprocess.run([sys.executable, script, "--runs", "1", "--jobs", "2"],
                        capture_output=True, text=True, timeout=600, check=False)
     assert p.returncode == 0 and "RESULT: PASS" in p.stdout, p.stdout + p.stderr[-3000:]
 

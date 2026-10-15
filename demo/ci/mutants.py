@@ -251,13 +251,15 @@ mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unboun
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (!t2_unbounded && seg->min_ts >= t2) {", "        if (!t2_unbounded && seg->max_ts >= t2) {"),
     why="stack 04: bounded L1 count loop stops at a segment that straddles t2")
+# Re-expressed by bind/U11 (F-171 b, c): the gate sorts each chunk newest stamp first and its pin cursor only steps back.
 mut("F-171-restart", "py", "killed",
-    ("bindings/cpython/src/py_handle.c", "            if (!force && n->stamp > last_stamp) {",
-     "            if (0 && !force && n->stamp > last_stamp) {   /* MUTANT: the cursor never restarts */"),
-    why="F-171 (a): the gate's pin cursor must restart when a claimed stamp rises (cp1-v-2)")
+    (PYH, "            if (sorted < k) {", "            if (0 && sorted < k) {   /* MUTANT: the chunk is not sorted */"),
+    why="F-171 (a, c): claimed stamps rise (racing pushers, a closing reader's nodes gated again); unsorted, a node is "
+        "checked against pins older than it (cp1-v-2); killed by f171_cursor_restarts_on_rising_stamps")
 mut("F-171-walk", "py", "killed",
-    ("bindings/cpython/src/py_handle.c", "            if (!force && n->stamp > last_stamp) {",
-     "            if (!force && (1 || n->stamp > last_stamp)) {   /* MUTANT: each node searches from the youngest pin again */"),
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {",
+     "                p = ctx->pin_tail;   /* MUTANT: each node searches from the youngest pin again */\n"
+     "                while (p != NULL && p->stamp > slots[i].stamp) {"),
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
 PYTL = "bindings/cpython/include/timelogpy/py_timelog.h"
 mut("F-001", "py-ft-hooks", "killed", (PYTL, "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
@@ -278,18 +280,31 @@ mut("F-092", "py-ft", "killed",
     (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released")
 mut("F-152", "py", "killed",
-    (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch;"),
-    (PYH, "            while (p != NULL && p->stamp > n->stamp) {\n                p = p->prev;\n            }", "            /* MUTANT: any live pin blocks every release */"),
+    (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);",
+     "                slots[i].ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch_locked;"),
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {\n                    p = p->prev;\n                }",
+     "                /* MUTANT: any live pin blocks every release */"),
     why="stack 09: a payload is released only when no pin is live")
 # The safety half of the F-152 gate (cp1-c-2): an unsafe gate releases a payload that an open reader can still yield.
 # Killer: test_f152_gate_never_releases_what_an_open_reader_can_yield (no threads: one subprocess).
 for _s in ("py", "py-ft"):
-    mut("F-152-never-blocks", _s, "killed", (PYH, "            if (p != NULL && p->stamp > n->ins) {", "            if (0 && p != NULL && p->stamp > n->ins) {   /* MUTANT */"),
+    mut("F-152-never-blocks", _s, "killed", (PYH, "                if (p != NULL && p->stamp > slots[i].ins) {",
+                                              "                if (0 && p != NULL && p->stamp > slots[i].ins) {   /* MUTANT */"),
         why="the gate never blocks: every retired payload is released at once")
-    mut("F-152-handoff", _s, "killed", (PYH, "        if (older != NULL && older->stamp > node->ins) {", "        if (0 && older != NULL && older->stamp > node->ins) {   /* MUTANT */"),
+    mut("F-152-handoff", _s, "killed", (PYH, "    tl_py_retired_push(ctx, pin->blocked, pin->blocked_tail);",
+                                         "    if (pin->blocked != NULL) {   /* MUTANT: straight to the ready list, past the older readers */\n"
+                                         "        pin->blocked_tail->next = atomic_load_explicit(&ctx->ready_head, memory_order_relaxed);\n"
+                                         "        if (ctx->ready_tail == NULL) { ctx->ready_tail = pin->blocked_tail; }\n"
+                                         "        atomic_store_explicit(&ctx->ready_head, pin->blocked, memory_order_relaxed);\n"
+                                         "    }"),
         why="a closing reader's blocked payloads go straight to the ready list, past the next older reader")
-mut("F-094", "py", "killed", (PYH, "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);\n        rel_tail->next = atomic_load_explicit(&ctx->ready_head,", "        TL_PY_MUTEX_LOCK(&ctx->pin_lock);\n        for (rel_tail = rel_head; rel_tail->next != NULL; rel_tail = rel_tail->next) {\n        }   /* MUTANT: every limited drain walks the whole backlog */\n        rel_tail->next = atomic_load_explicit(&ctx->ready_head,"),
-    why="stack 09: a limited drain walks the whole retired backlog on every write")
+mut("F-094", "py", "killed", (PYH, "    atomic_store_explicit(&ctx->pending, todo, memory_order_relaxed);",
+                              "    if (todo != NULL) {   /* MUTANT: the claimed rest goes back on the stack: a walk of the whole backlog */\n"
+                              "        tl_py_drop_node_t* t_ = todo;\n        while (t_->next != NULL) { t_ = t_->next; }\n"
+                              "        tl_py_retired_push(ctx, todo, t_);\n    }\n"
+                              "    atomic_store_explicit(&ctx->pending, NULL, memory_order_relaxed);"),
+    why="stack 09: a limited drain walks the whole retired backlog on every write (re-expressed by bind/U11: the backlog "
+        "is the claimed, not yet gated rest)")
 mut("F-006", "py", "killed", (PYT, "    if (defer_engine_close) {\n        handle_ctx = NULL;      /* not ours to release below */\n    } else {\n        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);\n    }", "    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);   /* MUTANT */"),
     why="stack 10: a finalizer close with live readers drops handle_ctx")
 mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject*)self)) {\n        PyObject_GC_Track((PyObject*)self);\n    }\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }\n    PyObject_GC_UnTrack((PyObject*)self);", "    PyObject_GC_UnTrack((PyObject*)self);   /* MUTANT */\n    if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {\n        return;\n    }"),
@@ -880,6 +895,38 @@ mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);
 mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1);\n",
                               "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
     why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
+
+# ---- bind/U11 (CP4): the drain gate. Immortal payloads skip it (F-170); a limited drain gates at most max(limit,
+# 4096) nodes (F-171 b); a closing reader hands its blocked nodes back in O(1) (F-171 c). F-171-restart, F-171-walk,
+# F-152, F-152-never-blocks, F-152-handoff and F-094 above are re-expressed in the new gate. --------------------------
+mut("F-170", "py", "killed", (PYH, "                if (_Py_IsImmortal(n->obj)) {",
+                              "                if (0 && _Py_IsImmortal(n->obj)) {   /* MUTANT */"),
+    why="None and the other immortal payloads wait for the gate: a parked reader keeps every removed record of them "
+        "(test_f170_parked_reader_does_not_retain_immortal_payloads)")
+mut("F-170-carry", "py", "killed",
+    (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n",
+     "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n"
+     "                tl_py_live_table_t* t_ = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);   /* MUTANT */\n"
+     "                for (size_t j = 0; t_ != NULL && j < t_->cap; j++) {   /* the planned carry: a payload with */\n"
+     "                    if (atomic_load(&t_->e[j].state) == TL_PY_LIVE_FULL && t_->e[j].obj == slots[i].node->obj &&\n"
+     "                        atomic_load(&t_->e[j].count) > 1) {   /* another live record goes at once */\n"
+     "                        slots[i].ins = UINT64_MAX;\n"
+     "                    }\n"
+     "                }\n"),
+    why="plan-b-3's carry: a removed record whose payload has another live record is released at once, so one drain "
+        "that claims r1 and r2 of one object drops its last reference while a reader can yield r2 "
+        "(f170_shared_payload_removed_before_and_after_a_reader)")
+mut("F-171-budget", "py-ft-hooks", "killed",
+    (PYH, "                      : rel_head != NULL ? 0\n                      : limit > TL_PY_GATE_CHUNK ? limit : TL_PY_GATE_CHUNK;",
+     "                      : SIZE_MAX;   /* MUTANT: a limited drain gates its whole claim */"),
+    why="the first limited drain after a mass delete gates the whole backlog "
+        "(test_f171_a_limited_drain_gates_at_most_max_limit_and_one_chunk counts the lock holds)")
+mut("F-171-exit", "py-ft-hooks", "killed",
+    (PYH, "    tl_py_retired_push(ctx, pin->blocked, pin->blocked_tail);",
+     "    for (tl_py_drop_node_t* n_ = pin->blocked; n_ != NULL; ) {   /* MUTANT: CP1's exit, node by node */\n"
+     "        tl_py_drop_node_t* next_ = n_->next;\n        tl_py_retired_push(ctx, n_, n_);\n        n_ = next_;\n    }"),
+    why="a closing reader moves its blocked payloads one by one under pin_lock, O(blocked) "
+        "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads compares the holds)")
 
 
 def killer(out: str, rc: int) -> str:

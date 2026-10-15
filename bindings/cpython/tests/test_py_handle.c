@@ -402,6 +402,38 @@ TEST(f171_cursor_restarts_on_rising_stamps)
     tl_py_handle_ctx_destroy(&ctx);
 }
 
+/* F-170 (plan-b-3): one payload object backs records r1 and r2; r1 is removed before reader P opens, r2 after, and
+ * one drain claims both. P can still yield r2, so x keeps r2's reference until P exits. Releasing r2 at once because
+ * x has another live record (the planned "carry") drops x's last reference from the log while P can yield it. */
+TEST(f170_shared_payload_removed_before_and_after_a_reader)
+{
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    PyObject* x = PyDict_New();   /* mortal: immortal payloads need no gate */
+    ASSERT(x != NULL);
+    Py_INCREF(x);                 /* the log's references for r1 and r2 */
+    Py_INCREF(x);
+    ASSERT_EQ(tl_py_live_note_insert(&ctx, x, tl_py_pin_epoch_now(&ctx)), TL_OK);   /* r1 */
+    ASSERT_EQ(tl_py_live_note_insert(&ctx, x, tl_py_pin_epoch_now(&ctx)), TL_OK);   /* r2 */
+
+    tl_py_on_drop_handle(&ctx, 1, tl_py_handle_encode(x));   /* r1 removed */
+    tl_py_pin_t* p = tl_py_pins_enter(&ctx);                 /* P opens: it can yield r2 */
+    ASSERT(p != NULL);
+    tl_py_on_drop_handle(&ctx, 2, tl_py_handle_encode(x));   /* r2 removed */
+
+    ASSERT_EQ(tl_py_drain_retired(&ctx, 0), 1);              /* one drain claims both; only r1 goes */
+    ASSERT_EQ(Py_REFCNT(x), 2);                              /* ours and r2's */
+    ASSERT_EQ(tl_py_retired_queue_len(&ctx), 1);
+
+    tl_py_pins_exit_and_maybe_drain(&ctx, p);                /* nobody can yield r2 any more */
+    ASSERT_EQ(Py_REFCNT(x), 1);
+    ASSERT_EQ(tl_py_retired_queue_len(&ctx), 0);
+
+    tl_py_live_release_all(&ctx);
+    Py_DECREF(x);
+    tl_py_handle_ctx_destroy(&ctx);
+}
+
 /**
  * Run all py_handle tests. Returns number of failures.
  * Python must already be initialized before calling this.
@@ -426,6 +458,7 @@ int run_py_handle_tests(void)
     run_batch_limit();
     run_multiple_on_drop_concurrent_simulation();
     run_f171_cursor_restarts_on_rising_stamps();
+    run_f170_shared_payload_removed_before_and_after_a_reader();
 
     return tests_failed;
 }

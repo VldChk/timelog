@@ -77,11 +77,15 @@
   delete itself came first. Readers opened after the removal delay nothing.
   Close readers you no longer need before large retention deletes.
 - Limit: release is tracked per payload object, not per record. A payload
-  object stored many times (`None`, a shared sentinel, small ints, interned
-  strings) carries the time of its first insert, so its references are
-  released only once no reader opened since that first insert is alive.
-  While such a reader stays open, every removed record of that object keeps
-  a pending entry of about 50 bytes (`retired_queue_len`), without bound.
+  object stored many times (a shared sentinel, an enum member, a large int
+  or a string used as an event code) carries the time of its first insert,
+  so its references are released only once no reader opened since that
+  first insert is alive. While such a reader stays open, every removed record
+  of that object keeps a pending entry of 32 bytes (64-bit glibc, measured by
+  `benchmarks/micro.py py_retained_bytes`; `retired_queue_len`), without
+  bound. Objects the interpreter made immortal (`None`, `True`, `False`,
+  ints from -5 to 256, the empty string and tuple; on free-threaded 3.14t also
+  interned strings and code constants) need no release and go at once.
   Store distinct objects, or close long-lived readers, if this matters.
 
 ## Process Exit Behavior
