@@ -67,7 +67,7 @@ def source(arg: str, out: Path) -> tuple[Path, str]:
 
 def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, float, str]]:
     """benchmarks/accepted.txt (D29): '<benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <sign-off>' per
-    line, # comments."""
+    line, one line per benchmark (a second line would replace the first unseen, cp0-v-4), # comments."""
     acc = {}
     for line in path.read_text().splitlines():
         w = line.split("#")[0].split()
@@ -75,6 +75,8 @@ def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, fl
             continue
         if len(w) < 5 or not re.fullmatch(r"\d+(\.\d+)?", w[3]):
             sys.exit(f"{path}: {line!r}: want <benchmark> <F-id> <checkpoint> <ceiling B/A> <sign-off>")
+        if w[0] in acc:
+            sys.exit(f"{path}: {line!r}: a second line for {w[0]}")
         acc[w[0]] = (w[1], w[2], float(w[3]), " ".join(w[4:]))
     return acc
 
@@ -87,10 +89,13 @@ def passed(checkpoint: str, commit: str) -> bool:
 
 
 def prepare(path: Path, out: Path, py: str, jobs: str) -> Path:
-    """Returns a dir with pkg/, include/, libtimelog.a and the compiled micro benchmark."""
+    """Returns a dir with pkg/, include/, libtimelog.a and the compiled micro benchmark. A source tree is built in a
+    fresh out/build: a tree unpacked again at one path (or copied with cp -p) keeps file times older than a kept build's
+    objects, which then rebuild nothing (F-191, cp0-v-1)."""
     out.mkdir(parents=True, exist_ok=True)
     if (path / "CMakeLists.txt").is_file():
         bd = out / "build"
+        shutil.rmtree(bd, ignore_errors=True)
         cfg = ["cmake", "-S", path, "-B", bd, "-DCMAKE_BUILD_TYPE=Release", "-DTIMELOG_BUILD_PYTHON=ON",
                "-DTIMELOG_BUILD_PY_TESTS=OFF", "-DTIMELOG_BUILD_CORE_TESTS=OFF", "-DTIMELOG_BUILD_DEMOS=OFF",
                "-DTIMELOG_STAGE_PYTHON_MODULE=OFF", f"-DPython3_EXECUTABLE={py}"]

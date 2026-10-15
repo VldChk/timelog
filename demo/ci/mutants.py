@@ -339,7 +339,7 @@ VM = "demo/ci/validate_matrix.py"
 mut("F-182-counts", "ci", "killed",
     (VM, "    have = Counter(got)\n", "    have = want if len(got) <= sum(want.values()) else Counter(got)   # MUTANT\n"),
     why="the typing gate compares counts again: a fixed error pays for a new one (cp0-a-2)")
-mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(1)) == want else", "int(m.group(1)) >= 0 else"),
+mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(2)) != want:", "int(m.group(2)) < 0:"),
     why="a lab leg passes with scenarios missing (cp0-a-5: 106 of 112)")
 mut("F-183-lab-import", "ci", "killed", ("lab/run_lab.py", "            failed.append(path.stem)\n", "            pass\n"),
     why="a lab domain that fails to import is a warning again")
@@ -408,6 +408,28 @@ mut("F-181-only", "ci", "killed", (RC, '    if data.get("only") != []:\n', "    
 mut("F-181-unchecked", "ci", "killed",
     (RC, '    return any(p == s or p.startswith(s + "/") for p in paths for s in PRODUCT)\n', "    return False\n"),
     why="a product commit neither named fix(F-...) nor mapped is skipped silently (11 in e5797e6..fdfe463)")
+# The fresh CP0 verifier's gates (cp0-fix-c)
+mut("F-181-map-none", "ci", "killed",
+    (RC, r'return [w[2:] for w in words] if words and all(re.fullmatch(r"F-\d{3}", w) for w in words) else None',
+     r'return [w[2:] for w in words if re.fullmatch(r"F-\d{3}", w)]   # MUTANT'),
+    why="a map word that is not F-xxx is dropped: 'F-171,F-152' reads as none, the F-171 fix as NONE (cp0-v-6)")
+mut("F-181-subject-none", "ci", "killed",
+    (RC, r'return re.findall(r"\d{3}", m.group(1)) if m else None',
+     r'return re.findall(r"F-(\d{3})", subject.split(":")[0]) if subject.startswith("fix(F-") else None   # MUTANT'),
+    why="a fix(F-28) subject claims no finding and reads as no behaviour change (cp0-v-6)")
+mut("F-182-exit-status", "ci", "killed", (VM, "    if rc not in (0, 1):\n", "    if False:   # MUTANT\n"),
+    why="the typing gate ignores a tool's exit status: a crashed mypy reads as no error once its baseline is empty "
+        "(cp0-v-7)")
+mut("F-182-no-files", "ci", "killed",
+    (VM, '        if not report["summary"]["filesAnalyzed"]:\n', "        if False:   # MUTANT\n"),
+    why="a pyright run that analysed no file reads as no error (cp0-v-7)")
+mut("F-183-lab-skipped", "ci", "killed", (VM, 'if m.group(1) != "0" else ""', 'if False else ""'),
+    why="a lab leg passes with skipped scenarios: (of 112) counts them (cp0-v-9)")
+AB = "benchmarks/ab.py"
+mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
+    why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")
+mut("F-184-duplicate", "ci", "killed", (AB, "        if w[0] in acc:\n", "        if False:   # MUTANT\n"),
+    why="a second accepted.txt line for a benchmark replaces the first unseen (cp0-v-4)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"

@@ -295,9 +295,19 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _ab(test: unittest.TestCase):
+    """benchmarks/ab.py (the A/B gate), or a skip: the matrix runs demo/tests in a copy of demo/ and lab/ only."""
+    if not (REPO_ROOT / "benchmarks" / "ab.py").is_file():
+        test.skipTest("no benchmarks/ in this copy")
+    if str(REPO_ROOT / "benchmarks") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
+    import ab
+    return ab
+
+
 @unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")
 class MatrixMachineryTests(unittest.TestCase):
-    """demo/ci/validate_matrix.py, mutants.py and revert_check.py on planted inputs."""
+    """demo/ci/validate_matrix.py, mutants.py, revert_check.py and benchmarks/ab.py on planted inputs."""
 
     def test_f192_a_timeout_reaches_the_grandchildren_of_a_nested_driver(self) -> None:
         # The matrix runs mutants.py, which runs each suite in a session of its own: the outer timeout must still end
@@ -347,11 +357,11 @@ class MatrixMachineryTests(unittest.TestCase):
             {"file": "timelog/__init__.py", "line": 8, "message": "a note", "code": None, "severity": "note"}))
         pyright = "WARNING: a line before the report\n" + json.dumps({"generalDiagnostics": [
             {"file": "/pkg/timelog/_api.py", "severity": "error", "rule": "reportArgumentType",
-             "message": "Argument of type \"str\"\n  more detail", "range": {}}]})
+             "message": "Argument of type \"str\"\n  more detail", "range": {}}], "summary": {"filesAnalyzed": 3}})
         ruff = json.dumps([{"filename": "/src/python/timelog/__init__.py", "code": "F841",
                             "message": "Local variable `x` is assigned to but never used", "location": {"row": 3}}])
-        got = (vm.typing_errors("mypy", mypy, pkg) + vm.typing_errors("pyright", pyright, pkg)
-               + vm.typing_errors("ruff", ruff, Path("/src/python")))
+        got = (vm.typing_errors("mypy", mypy, pkg, 1) + vm.typing_errors("pyright", pyright, pkg, 1)
+               + vm.typing_errors("ruff", ruff, Path("/src/python"), 1))
         self.assertEqual(got, ["mypy timelog/__init__.py no-untyped-def Function is missing a type annotation",
                                "pyright timelog/_api.py reportArgumentType Argument of type \"str\"",
                                "ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
@@ -366,13 +376,26 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.typing_gate(base, got, {"mypy": "2.5.0"}),
                          ["mypy 2.5.0 installed, the baseline is for 2.4.0"])
         with self.assertRaises(ValueError):
-            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg)
+            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg, 1)
+
+    def test_f182_a_tool_that_crashed_or_analysed_nothing_fails(self) -> None:
+        # cp0-v-7: once a tool's baseline is empty, a crash (exit status 2 or more, or a signal) or a pyright run over
+        # no file gave no error, so the gate passed
+        pkg = Path("/pkg")
+        files = {n: json.dumps({"generalDiagnostics": [], "summary": {"filesAnalyzed": n}}) for n in (0, 3)}
+        self.assertEqual(vm.typing_errors("pyright", files[3], pkg, 0) + vm.typing_errors("mypy", "", pkg, 0), [])
+        for tool, out, rc in (("pyright", files[0], 0), ("mypy", "", 2), ("mypy", "", -11), ("ruff", "[]", 2),
+                              ("pyright", files[3], 3)):
+            with self.subTest(tool=tool, rc=rc), self.assertRaises(ValueError):
+                vm.typing_errors(tool, out, pkg, rc)
 
     def test_f183_a_lab_leg_needs_every_scenario(self) -> None:
         total = "  TOTAL: {0} passed, 0 failed, 0 skipped (of {0}) | 2858 cases | 83.3s wall"
         self.assertEqual(vm.lab_count(total.format(112), 112), "")
         self.assertEqual(vm.lab_count(total.format(106), 112), "the lab ran 106 scenarios, not 112")  # cp0-a-5
         self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
+        self.assertEqual(vm.lab_count("  TOTAL: 106 passed, 0 failed, 6 skipped (of 112) | 2858 cases", 112),
+                         "the lab skipped 6 of its 112 scenarios")  # cp0-v-9: hypothesis or numpy missing
         self.assertEqual(vm.LAB_ALL, 112)
         self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
 
@@ -621,6 +644,46 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(rc.verdict(["c passed", "py0 passed"], ["c passed", "py0 passed"])[0], "SURVIVED")
         self.assertEqual(rc.verdict(["py0 failed"], ["py0 failed"])[0], "UNSTABLE")  # red with the fix proves nothing
         self.assertEqual(rc.verdict(["c not run"], ["c not run"])[0], "NOTEST")
+
+    def test_f181_only_an_explicit_none_means_no_behaviour_change(self) -> None:
+        import revert_check as rc
+        # cp0-v-6: a malformed ID read as none, so the F-171 fix passed as NONE: a fix(F-...) subject without a valid
+        # ID list is UNCHECKED, a map line with a word other than F-xxx (or one 'none') stops the run
+        for subject in ("fix(F-28): planted", "fix(F-171,F-28): x", "fix(F-0281): x"):
+            with self.subTest(subject=subject):
+                self.assertIsNone(rc.finding_ids("ccc", subject, {}))
+        self.assertEqual(rc.finding_ids("ccc", "fix(F-007,F-019,F-128,F-107): x", {}), ["007", "019", "128", "107"])
+        for words in (["F-171,F-152"], ["F-28"], ["f-171"], ["F-171", "F-28"], ["none", "F-171"], ["None"], []):
+            with self.subTest(words=words):
+                self.assertIsNone(rc.map_ids(words))
+        self.assertEqual((rc.map_ids(["none"]), rc.map_ids(["F-171", "F-152"])), ([], ["171", "152"]))
+        for line in (CI / "revert_map.txt").read_text().splitlines():  # the tracked map parses
+            w = line.split("#")[0].split()
+            if w:
+                with self.subTest(line=line):
+                    self.assertIsNotNone(rc.map_ids(w[1:]))
+
+    def test_f191_a_source_tree_is_built_from_scratch(self) -> None:
+        ab = _ab(self)
+        # cp0-v-1: a tree unpacked again at one path keeps file times older than the objects of the side's kept build
+        # dir, so nothing rebuilt: B's binding linked over A's core, measured under B's name
+        with tempfile.TemporaryDirectory() as td:
+            side = Path(td) / "a"
+            (side / "build").mkdir(parents=True)
+            (side / "build" / "kept.o").write_text("")  # what the tree at this path built before
+            failed = subprocess.CompletedProcess([], 1, "", "the configure stops here")
+            with mock.patch.object(ab, "run", return_value=failed), self.assertRaises(SystemExit):
+                ab.prepare(REPO_ROOT, side, sys.executable, "1")
+            self.assertFalse((side / "build" / "kept.o").exists(), "the kept build dir rebuilds nothing")
+
+    def test_f184_a_second_accepted_line_for_a_benchmark_is_an_error(self) -> None:
+        ab = _ab(self)
+        # cp0-v-4: the later line replaced the earlier one unseen: a pending line, then a signed one with ceiling 9.0
+        with tempfile.TemporaryDirectory() as td:
+            acc = Path(td) / "accepted.txt"
+            acc.write_text("py_append F-173 CP4 1.40 pending\npy_append F-173 CP4 9.0 owner-2026-10-11\n")
+            with self.assertRaises(SystemExit):
+                ab.accepted(acc)
 
 
 if __name__ == "__main__":

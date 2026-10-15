@@ -148,9 +148,12 @@ def tracked(paths: list[str]) -> list[str]:
 
 
 def lab_count(total: str, want: int) -> str:
-    """'' when the lab's TOTAL line shows exactly want scenarios, else why the leg fails."""
-    m = re.search(r"\(of (\d+)\)", total)
-    return "" if m and int(m.group(1)) == want else f"the lab ran {m.group(1) if m else 'no'} scenarios, not {want}"
+    """'' when the lab's TOTAL line shows exactly want scenarios, none skipped, else why the leg fails: a scenario that
+    skips (hypothesis or numpy missing from the venv) counts toward (of N) but checks nothing (cp0-v-9)."""
+    m = re.search(r"(\d+) skipped \(of (\d+)\)", total)
+    if not m or int(m.group(2)) != want:
+        return f"the lab ran {m.group(2) if m else 'no'} scenarios, not {want}"
+    return f"the lab skipped {m.group(1)} of its {want} scenarios" if m.group(1) != "0" else ""
 
 
 def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
@@ -465,16 +468,23 @@ TYPING = {"ruff": ["check", "--no-cache", "--output-format=json"], "mypy": ["--s
           "pyright": ["--outputjson"]}
 
 
-def typing_errors(tool: str, out: str, cwd: Path) -> list[str]:
+def typing_errors(tool: str, out: str, cwd: Path, rc: int) -> list[str]:
     """One 'tool file rule message' line per error in a tool's JSON output: no line numbers, so an edit elsewhere in
-    the file does not change it; the message's first line only. ValueError if the output holds no JSON."""
+    the file does not change it; the message's first line only. ValueError if the output holds no JSON, the tool exited
+    with other than 0 or 1 (errors found; 2 and up is a crash or a usage error, below 0 a signal), or pyright analysed
+    no file: once a tool's baseline is empty, each would read as no error (cp0-v-7)."""
+    if rc not in (0, 1):
+        raise ValueError(f"exit status {rc}")
     if tool == "mypy":
         ds = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
         items = [(d["file"], d["code"], d["message"]) for d in ds if d["severity"] == "error"]
     elif tool == "ruff":
         items = [(d["filename"], d["code"], d["message"]) for d in json.loads(out[out.index("["):out.rindex("]") + 1])]
     else:
-        ds = json.loads(out[out.index("{"):out.rindex("}") + 1])["generalDiagnostics"]
+        report = json.loads(out[out.index("{"):out.rindex("}") + 1])
+        if not report["summary"]["filesAnalyzed"]:
+            raise ValueError("pyright analysed no file")
+        ds = report["generalDiagnostics"]
         items = [(d["file"], d.get("rule", "-"), d["message"]) for d in ds if d["severity"] == "error"]
     return sorted(f"{tool} {os.path.relpath(cwd / f, cwd)} {rule} {msg.splitlines()[0]}" for f, rule, msg in items)
 
@@ -502,11 +512,11 @@ def leg_typing(L: Leg) -> None:
     for tool, cwd in (("ruff", SRC / "python"), ("mypy", pkg), ("pyright", pkg)):
         m = re.search(rf"^{tool} (\S+)", run([py, "-m", tool, "--version"], L.log, timeout=300)[1], re.M)
         versions[tool] = m.group(1) if m else "unknown"
-        out = run([py, "-m", tool, *TYPING[tool], cwd / "timelog"], L.log, cwd=cwd, timeout=1800)[1]
+        rc, out = run([py, "-m", tool, *TYPING[tool], cwd / "timelog"], L.log, cwd=cwd, timeout=1800)
         try:
-            got += typing_errors(tool, out, cwd)
+            got += typing_errors(tool, out, cwd, rc)
         except (ValueError, KeyError) as e:
-            raise Fail(f"{tool} gave no JSON report ({type(e).__name__}: {e})") from None
+            raise Fail(f"{tool} gave no usable report ({type(e).__name__}: {e})") from None
     baseline = (SRC / "demo" / "ci" / "typing_baseline.txt").read_text()
     current = L.a.root / "logs" / "typing_baseline.txt"
     current.write_text("".join(ln + "\n" for ln in baseline.splitlines() if ln.startswith("#"))
