@@ -68,8 +68,18 @@ def run_for(seconds, *fns):
         th.join()
 
 
+LONG_CALL_US = 2_000_000   # exit_longcall, stall: the call-hold seam keeps maint_step() inside the engine this long
+
+
+def long_calls():
+    """From here on every flush/compact/maint_step of this process holds core_lock, detached, LONG_CALL_US longer (the
+    TL_PY_TEST_CALL_HOLD_US seam, read on every call). ooo_log()'s maint_step was long only through F-047's quadratic
+    manifest check, which CP5 fixed; set this before the threads start, so no getenv races the setenv."""
+    os.environ["TL_PY_TEST_CALL_HOLD_US"] = str(LONG_CALL_US)
+
+
 def ooo_log(n, log=None):
-    """n out-of-order records, flushed, with a compaction requested: the next maint_step is a long engine call."""
+    """n out-of-order records, flushed, with a compaction requested: the next maint_step is the engine call."""
     log = Timelog(maintenance="disabled", busy_policy="silent") if log is None else log
     rnd = random.Random(1)
     log.bulk_append(array("q", [rnd.getrandbits(40) for _ in range(n)]), [None] * n)
@@ -212,10 +222,11 @@ def exit_pins_drop(run):
     exit_pins("drop")
 
 
-@probe("F-001", timeout=90)
+@probe("F-001", needs="hooks", timeout=90)
 def exit_longcall(run):                         # verify-f001-variant v7: a healthy daemon is inside maint_step
     lg, closer = exit_setup("close", expect="closed")
     ooo_log(100_000, lg)
+    long_calls()
     prog, done = {"call": 0}, []
 
     def worker():
@@ -329,6 +340,7 @@ def convoy(run, seconds=2.0, batch=5000):       # f001-variant convoy_min.py, fi
 
 def stall_once(op, n):
     log, t = ooo_log(n), {}
+    long_calls()
     started, done = threading.Event(), threading.Event()
 
     def worker():
@@ -366,11 +378,12 @@ def stall_once(op, n):
 
     for th in [spawn(f, daemon=False) for f in (worker, waiter, ticker, collector)]:
         th.join()
+    del os.environ["TL_PY_TEST_CALL_HOLD_US"]
     log.close()
     return t
 
 
-@probe("F-002")
+@probe("F-002", needs="hooks")
 def stall(run, n=100_000):                      # f001-variant e1_gil_stall.py
     bad, worst = [], 0.0
     for op in ("append", "len", "retired_queue_len"):
