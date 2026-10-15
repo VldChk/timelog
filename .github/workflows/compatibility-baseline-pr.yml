@@ -29,15 +29,15 @@ jobs:
             stress-tests: "0"
             short-stress: "0"
           # Layer B is supported (Py_mod_gil = Py_MOD_GIL_NOT_USED). The
-          # freethreading leg now runs both the Py_mod_gil-honored import
-          # check and the LLD §7.5-7.9 stress suite under short_stress
-          # so CI runtime stays bounded but races still surface.
+          # freethreading leg runs the Py_mod_gil-honored import check and
+          # the LLD §7.5-7.9 stress suite at full depth (F-083). No CI leg
+          # is a soak: the long soak is the local lab.
           - leg-label: freethreading-3.14t-ubuntu
             os: ubuntu-latest
             python-version: "3.14t"
             compat-legs: "freethreading"
             stress-tests: "0"
-            short-stress: "1"
+            short-stress: "0"
 
     steps:
       - name: Checkout

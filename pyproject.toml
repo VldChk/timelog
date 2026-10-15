@@ -60,11 +60,11 @@ build = "cp312-* cp313-* cp314-* cp314t-manylinux_x86_64 cp314t-manylinux_aarch6
 skip = "*-musllinux_*"
 test-command = "pytest {project}/python/tests -q"
 # Bound the free-threaded stress/freethreading harnesses during the
-# per-wheel test phase. Full-depth soak runs in the dedicated sanitizer
-# and compat-baseline CI legs; the cp314t wheel test only needs to confirm
-# the free-threaded ABI imports and exercises the race windows briefly.
-# TIMELOG_SHORT_STRESS=1 switches _iters() to its quick counts so the test
-# phase stays bounded on every configured wheel platform.
+# per-wheel test phase: TIMELOG_SHORT_STRESS=1 switches _iters() to its quick
+# counts, so the cp314t wheel test confirms the free-threaded ABI imports and
+# exercises the race windows briefly on every configured wheel platform. The
+# TSan free-threaded job and the compat freethreading leg run the full counts;
+# no CI leg is a soak: the long soak is the local lab (lab/).
 test-environment = { TIMELOG_SHORT_STRESS = "1" }
 test-extras = ["test"]
 

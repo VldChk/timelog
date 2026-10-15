@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -178,6 +179,71 @@ class CompatRunnerTests(unittest.TestCase):
         self.assertIn("TEARDOWN-REPORT-146", err)
 
 
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+
+def _jobs(workflow: str) -> dict[str, str]:
+    """A workflow's jobs, name -> text: a job starts at a key indented two spaces under jobs:."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    return {m.group(1): m.group(2) for m in re.finditer(r"^  ([\w-]+):\n((?:(?:   .*)?\n)*)", text, re.M)}
+
+
+def _steps(job: str) -> dict[str, str]:
+    """A job's steps, name -> text."""
+    return {m.group(1): m.group(0) for m in re.finditer(r"^      - name: (.*)\n(?:(?:       .*)?\n)*", job, re.M)}
+
+
+class WorkflowTests(unittest.TestCase):
+    """The TSan gates of .github/workflows: GitHub runs them, these tests check what they run."""
+
+    def test_f059_ci_runs_the_core_suite_under_tsan_and_every_tsan_job_gates(self) -> None:
+        jobs = _jobs("sanitizers.yml")
+        core = jobs.get("thread-sanitizer-core", "")
+        for part in ("-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DTIMELOG_SANITIZER=thread", "--target test_timelog",
+                     "setarch -R ctest", "-L core_group", "--no-tests=error", "TSAN_OPTIONS: halt_on_error=1"):
+            with self.subTest(part=part):
+                self.assertIn(part, core, "thread-sanitizer-core does not run the core groups under TSan")
+        tsan = [n for n in jobs if n.startswith("thread-sanitizer-")]
+        self.assertEqual(sorted(tsan), ["thread-sanitizer-core", "thread-sanitizer-freethreaded",
+                                        "thread-sanitizer-subinterpreters"])
+        for name in tsan:
+            with self.subTest(job=name):
+                self.assertNotIn("continue-on-error", jobs[name], "an advisory TSan job gates nothing")
+
+    def test_f084_no_tsan_run_takes_a_suppressions_file_and_ci_uploads_the_reports(self) -> None:
+        self.assertFalse((REPO_ROOT / ".tsan-suppressions").exists(), "name-based TSan suppressions are back")
+        for path in [*sorted(WORKFLOWS.glob("*.yml")), *sorted(CI.glob("*.py"))]:
+            text = path.read_text(encoding="utf-8")
+            text = text[text.find("\nclass Suite"):] if path.name == "mutants.py" else text  # its rows plant mutants
+            bad = [ln.strip() for ln in text.splitlines() if "suppressions=" in ln and "lsan" not in ln.lower()]
+            self.assertEqual(bad, [], f"{path.name}: a TSan run takes a suppressions file")
+        jobs = _jobs("sanitizers.yml")
+        for name, leg in (("thread-sanitizer-freethreaded", "freethreading"),
+                          ("thread-sanitizer-subinterpreters", "subinterpreters")):
+            with self.subTest(job=name):
+                steps = _steps(jobs[name])
+                run = next(s for s in steps.values() if f"--legs {leg}" in s)
+                self.assertIn("log_path=${{ runner.temp }}/tsan/report", run)
+                self.assertIn("demo/ci/validate_matrix.py tsan-gate", run)
+                self.assertIn("${{ runner.temp }}/tsan/", steps["Upload ThreadSanitizer artifacts"])
+        self.assertIn("tsan-core.log", _steps(jobs["thread-sanitizer-core"])["Upload ThreadSanitizer artifacts"])
+
+    def test_f083_ci_runs_the_stress_tests_at_full_depth_and_claims_no_soak(self) -> None:
+        steps = _steps(_jobs("sanitizers.yml")["thread-sanitizer-freethreaded"])
+        run = [s for s in steps.values() if "--legs freethreading" in s]
+        self.assertEqual(len(run), 1, "trigger not reached: no step runs the freethreading leg")
+        self.assertNotIn("TIMELOG_SHORT_STRESS", run[0])
+        for workflow in ("compatibility-baseline-pr.yml", "compatibility-baseline-main.yml"):
+            with self.subTest(workflow=workflow):
+                leg = re.search(r"leg-label: freethreading-3\.14t-ubuntu\n((?:            .*\n)*)",
+                                (WORKFLOWS / workflow).read_text(encoding="utf-8"))
+                self.assertIsNotNone(leg, "trigger not reached: no freethreading leg")
+                self.assertIn('short-stress: "0"', leg.group(1))
+        for path in (REPO_ROOT / "pyproject.toml", WORKFLOWS / "packaging-pr.yml"):
+            with self.subTest(path=path.name):
+                self.assertNotIn("full-depth soak", path.read_text(encoding="utf-8").lower())
+
+
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:
     """A TSan data-race report shaped like the ft-tsan ones (thread T8 runs, T7's state is prev_state)."""
@@ -191,6 +257,35 @@ def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314
             + alloc + thread.format("T8", 8, 11, "running") + thread.format("T7", 7, 10, prev_state)
             + ("" if not alloc else thread.format("T5", 5, 9, "finished"))
             + f"SUMMARY: ThreadSanitizer: data race src.c:10 in {cur}\n==================\n")
+
+
+# ft-tsan-full with no suppressions, test_f004_config_dict_mutated_during_construction (abridged): both accesses are
+# CPython's own (its PyObject_Realloc race #132070, in CPython's suppression list); timelog is only the caller.
+F084_CPYTHON_RACE_UNDER_TIMELOG = """==================
+WARNING: ThreadSanitizer: data race (pid=4117467)
+  Write of size 8 at 0x7fffb6060fa0 by thread T2:
+    #0 memcpy sanitizer_common_interceptors_memintrinsics.inc:115 (libtsan.so.2+0x8bd30)
+    #1 memcpy sanitizer_common_interceptors_memintrinsics.inc:107 (libtsan.so.2+0x8bd30)
+    #2 _mi_memcpy Include/internal/mimalloc/mimalloc/internal.h:929 (python3.14t+0x25214a)
+    #3 PyObject_Realloc Objects/obmalloc.c:1500 (python3.14t+0x25b0eb)
+
+  Previous atomic read of size 8 at 0x7fffb6060fa0 by thread T4:
+    #0 _Py_atomic_load_uintptr_relaxed Include/cpython/pyatomic_gcc.h:375 (python3.14t+0x8dd36)
+    #1 PyDict_GetItemStringRef Objects/dictobject.c:4994 (python3.14t+0x1f99c7)
+    #2 tl_py_dict_get_string_ref py_compat.h:20 (_timelog.cpython-314t-x86_64-linux-gnu.so+0xb132)
+    #3 pytimelog_init_impl py_timelog.c:1107 (_timelog.cpython-314t-x86_64-linux-gnu.so+0xbe02)
+
+  Thread T2 'Thread-2 (mutat' (tid=4117669, running) created by main thread at:
+    #0 pthread_create tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a)
+    #1 do_start_joinable_thread Python/thread_pthread.h:289 (python3.14t+0x49f2de)
+
+  Thread T4 'Thread-4 (build' (tid=4117671, running) created by main thread at:
+    #0 pthread_create tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a)
+    #1 do_start_joinable_thread Python/thread_pthread.h:289 (python3.14t+0x49f2de)
+
+SUMMARY: ThreadSanitizer: data race sanitizer_common_interceptors_memintrinsics.inc:115 in memcpy
+==================
+"""
 
 
 def _alive(pid: int) -> bool:
@@ -339,8 +434,8 @@ class MatrixMachineryTests(unittest.TestCase):
             "F-168: a live race on a block that a finished thread allocated":
                 (_race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running",
                        alloc_by_finished=True), 1, 1),
-            "the interpreter's own race": (_race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so"),
-                                           0, 1),
+            "the interpreter's own race (F-084: counted on neither)":
+                (_race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so"), 0, 0),
         }
         for name, (report, on_stock, on_full) in cases.items():
             for leg, want in (("ft-tsan", on_stock), ("ft-tsan-full", on_full)):
@@ -351,6 +446,44 @@ class MatrixMachineryTests(unittest.TestCase):
                             ("ThreadSanitizer: main thread finished with ignores enabled\n", "")):
             with self.subTest(log=log, report=report):
                 self.assertEqual(self._tsan("ft-tsan", report, log), 1)
+
+    def test_f084_a_race_between_timelog_and_cpython_counts_where_a_suppression_hid_it(self) -> None:
+        # cp0-a-9: race:memory_item hid this report (pagespan_close against memory_item), whichever access came first;
+        # the counter needs no suppressions: it counts a report in which timelog made an access.
+        mixed = _race("pagespan_close", "memory_item", "running").replace(
+            "src.c:20 (_timelog.cpython-314t-x86_64-linux-gnu.so", "memoryobject.c:20 (libpython3.14t.so")
+        self.assertIn("libpython3.14t.so", mixed, "trigger not reached: the fixture has no CPython frame")
+        swapped = _race("memory_item", "pagespan_close", "running").replace(
+            "src.c:10 (_timelog.cpython-314t-x86_64-linux-gnu.so", "memoryobject.c:10 (libpython3.14t.so")
+        cases = (("timelog's access second", mixed, 1), ("timelog's access first", swapped, 1),
+                 ("CPython raced inside a call from timelog", F084_CPYTHON_RACE_UNDER_TIMELOG, 0))
+        for leg in ("ft-tsan", "ft-tsan-full"):
+            for name, report, want in cases:
+                with self.subTest(name, leg=leg):
+                    self.assertEqual(self._tsan(leg, report), want)
+
+    def test_f084_the_ci_gate_counts_like_the_local_legs(self) -> None:
+        # The command sanitizers.yml runs after each Python TSan job: validate_matrix.py tsan-gate LOG REPORT_DIR.
+        live = _race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running")  # F-168
+        cases = [("F-168 race with d074506 reverted", "", [live], 1),
+                 ("F-175 reuse after a finished thread and the interpreter's own race", "",
+                  [_race("pagespan_getbuffer", "pagespan_getbuffer", "finished"),
+                   _race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so")], 0),
+                 ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], 1),
+                 ("a clean run", "1 passed\n", [], 0)]
+        for name, log, reports, want in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                (Path(td) / "tsan").mkdir()
+                (Path(td) / "job.log").write_text(log)
+                for i, rep in enumerate(reports):
+                    (Path(td) / "tsan" / f"report.{100 + i}").write_text(rep)
+                p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
+                                    str(Path(td) / "job.log"), str(Path(td) / "tsan")],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, want, p.stdout + p.stderr)
+                self.assertIn("tsan: ", p.stdout)
+                if want and reports:
+                    self.assertIn("SUMMARY: ThreadSanitizer: data race src.c:10 in tl_py_pins_exit", p.stdout)
 
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:
