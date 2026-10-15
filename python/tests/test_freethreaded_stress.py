@@ -1,10 +1,12 @@
 """Free-threaded concurrency stress tests.
 
-These tests gate on Py_GIL_DISABLED=1 because they only meaningfully
-exercise the per-object critical sections and live-handle lock when CPython
-actually permits parallel execution. On regular GIL builds the GIL
-serializes all access — these tests would pass by coincidence with
-no signal value about the underlying synchronization.
+The classes that need threads running in parallel (concurrent reads, span
+release and object-state overlap, bulk_append and extend against a mutator)
+gate on Py_GIL_DISABLED=1: on GIL builds the GIL serializes the threads and
+they would pass with no signal about the critical sections and the
+live-handle lock. The drop/drain and finalization tests run on every build:
+a lock held across Py_DECREF deadlocks a re-entrant __del__ under the GIL
+too (F-143).
 
 Covers:
 - Concurrent read stress (multiple readers + serialized writer)
@@ -26,8 +28,8 @@ import random
 import sys
 import sysconfig
 import threading
-import time
 import weakref
+from textwrap import dedent
 
 import pytest
 
@@ -35,7 +37,7 @@ import pytest
 pytestmark = [pytest.mark.freethreading]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _require_freethreaded(compat_runtime) -> None:
     """Require both a free-threaded build and a disabled GIL runtime."""
     compat_runtime.require_free_threaded_build()
@@ -57,6 +59,7 @@ def _iters(short: bool, *, full: int, quick: int) -> int:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestConcurrentReadStress:
     """N readers + 1 writer (writer is externally serialized).
 
@@ -162,6 +165,7 @@ class TestConcurrentReadStress:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestPageSpanCrossThreadRelease:
     """Independent PageSpan objects handed to different threads. Each
     thread releases its span via memoryview acquire/release + close in
@@ -231,6 +235,7 @@ class TestPageSpanCrossThreadRelease:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestMutableObjectStateOverlap:
     """Overlap close, buffer export/release, property reads on the same
     PageSpan. The contract is "no crash, no torn state" — racing
@@ -348,136 +353,84 @@ class TestMutableObjectStateOverlap:
 # ---------------------------------------------------------------------------
 
 
+_REENTRANT_DEL = dedent(
+    """
+    import faulthandler, gc, json, sys, threading, time
+    from timelog import Timelog
+
+    faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
+    producers, per_producer = 4, int(sys.argv[1])
+    finalize_lock, writer_lock = threading.Lock(), threading.Lock()  # __del__ may run on several threads at once
+    finalized, errors = [0], []
+    log = Timelog(maintenance="disabled", busy_policy="flush")
+
+    class ReentrantPayload:
+        __slots__ = ("val",)
+
+        def __init__(self, val):
+            self.val = val
+
+        def __del__(self):
+            # Re-enters the log from the binding's release path: the retired-stack drain when a tombstone drops
+            # the handle while the log is open, or close()'s live-set sweep. If the binding held an internal lock
+            # across Py_DECREF, this max_ts() would deadlock. Closed-state errors after close() are expected.
+            with finalize_lock:
+                finalized[0] += 1
+            try:
+                log.max_ts()
+            except Exception:
+                pass
+
+    def producer(start):
+        try:
+            for i in range(start, start + per_producer):
+                with writer_lock:
+                    log.append(i, ReentrantPayload(i))
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=producer, args=(i * 1_000_000,)) for i in range(producers)]
+    for t in threads:
+        t.start()
+    for _ in range(5):  # flushes while the producers append
+        with writer_lock:
+            log.flush()
+    for t in threads:
+        t.join()
+    if errors:
+        raise ExceptionGroup("producer errors", errors)
+    # The drop/drain path while the log is open: tombstone everything, flush, compact; in manual mode maint_step
+    # does the merge, fires on_drop and drains the retired handles (their __del__ runs there).
+    with writer_lock:
+        log.delete(0, producers * 1_000_000 + per_producer)
+        log.flush()
+        log.compact()
+    deadline = time.monotonic() + 10.0
+    while finalized[0] == 0 and time.monotonic() < deadline:
+        with writer_lock:
+            if not log.maint_step():
+                log.compact()
+        time.sleep(0.002)
+    while_open = finalized[0]
+    log.close()
+    gc.collect()  # close() releases the rest; any straggler goes now
+    print(json.dumps({"while_open": while_open, "finalized": finalized[0], "total": producers * per_producer}))
+    """
+)
+
+
 class TestDropDrainStress:
-    """Payloads with __del__ side-effects under flush/compact/close.
+    """Payloads whose __del__ re-enters the log, dropped by a tombstone through flush and compaction, then close().
 
-    Create many short-lived objects with __del__ side effects, including
-    finalizers that re-enter harmless timelog APIs so decref-under-lock
-    bugs would surface; force flush/compact cycles to drive drop/drain.
-
-    A bug where the live-handle lock is held across Py_DECREF would
-    deadlock here because the finalizer reacquires that lock indirectly.
+    A bug where an internal lock is held across Py_DECREF deadlocks here, because the finalizer takes that lock again
+    indirectly. That holds under the GIL too, so this runs on every build (F-143), in a child process: such a deadlock
+    holds the GIL, which pytest-timeout's signal method cannot interrupt.
     """
 
-    @pytest.mark.timeout(60)
-    def test_reentrant_del_under_flush_compact(self, compat_runtime) -> None:
-        from timelog import Timelog
-
-        producers = 4
-        per_producer = _iters(compat_runtime.short_stress, full=2_000, quick=200)
-        total = producers * per_producer
-        # __del__ may fire concurrently on multiple drain threads, so the
-        # counter increment must be serialized to count accurately.
-        finalize_lock = threading.Lock()
-        finalize_counter = {"n": 0}
-        writer_lock = threading.Lock()
-
-        log = Timelog(maintenance="disabled", busy_policy="flush")
-
-        # Each payload RE-ENTERS a benign timelog read inside __del__. The
-        # finalizer runs inside the binding's retired-stack drain (when a
-        # tombstone physically drops the handle while the log is open) or the
-        # close-time live-set sweep. If the binding held an internal lock
-        # across Py_DECREF, this re-entrant max_ts() would deadlock — the
-        # collect-under-lock / execute-outside-lock discipline is exactly
-        # what makes it safe. Closed-state errors are expected when the
-        # finalizer fires during/after close(), so they are tolerated.
-        class ReentrantPayload:
-            __slots__ = ("val",)
-
-            def __init__(self, val):
-                self.val = val
-
-            def __del__(self):
-                with finalize_lock:
-                    finalize_counter["n"] += 1
-                try:
-                    log.max_ts()
-                except Exception:
-                    pass
-
-        errors: list[Exception] = []
-
-        def producer(start: int) -> None:
-            try:
-                for i in range(start, start + per_producer):
-                    with writer_lock:
-                        log.append(i, ReentrantPayload(i))
-            except Exception as exc:
-                errors.append(exc)
-
-        try:
-            threads = [
-                threading.Thread(target=producer, args=(i * 1_000_000,))
-                for i in range(producers)
-            ]
-            for t in threads:
-                t.start()
-            # Concurrent flush cycles while producers append.
-            maintenance_errors: list[Exception] = []
-            for _ in range(5):
-                try:
-                    with writer_lock:
-                        log.flush()
-                except Exception as exc:
-                    maintenance_errors.append(exc)
-                    break
-            for t in threads:
-                t.join()
-
-            assert not errors, f"producer errors: {errors!r}"
-            assert not maintenance_errors, (
-                f"flush during producer phase failed: {maintenance_errors!r}"
-            )
-
-            # Force the drop/drain path WHILE THE LOG IS OPEN. Tombstone the
-            # whole keyspace, flush the tombstone to storage, request compaction,
-            # then drive manual maintenance. In maintenance="disabled",
-            # compact() only arms compact_pending; maint_step() is what actually
-            # performs the merge, fires on_drop, and drains retired handles.
-            # A lock-held-across-Py_DECREF bug would deadlock inside the drain
-            # here (caught by pytest-timeout when installed) rather than ever
-            # reaching the assertion; the close path can't surface it because it
-            # short-circuits on the atomic closed flag before taking any lock.
-            with writer_lock:
-                log.delete(0, producers * 1_000_000 + per_producer)
-                log.flush()
-                log.compact()
-            deadline = time.monotonic() + 10.0
-            while finalize_counter["n"] == 0 and time.monotonic() < deadline:
-                try:
-                    with writer_lock:
-                        did_work = log.maint_step()
-                    if not did_work:
-                        with writer_lock:
-                            log.compact()
-                except Exception as exc:
-                    maintenance_errors.append(exc)
-                    break
-                time.sleep(0.002)
-            assert not maintenance_errors, (
-                f"drop/drain maintenance failed: {maintenance_errors!r}"
-            )
-
-            opened_finalized = finalize_counter["n"]
-            assert opened_finalized > 0, (
-                "no payloads were finalized via the drop/drain path while the "
-                "log was open — the reentrant __del__ contract was not "
-                "exercised (a lock held across Py_DECREF would have deadlocked "
-                "here instead)"
-            )
-        finally:
-            log.close()
-            gc.collect()
-            gc.collect()
-
-        # Every payload is eventually finalized: dropped via tombstone while
-        # the log was open, or DECREF'd by close()'s live-set sweep.
-        # Refcounting makes this deterministic once gc flushes any stragglers.
-        assert finalize_counter["n"] == total, (
-            f"expected all {total} payloads finalized, got "
-            f"{finalize_counter['n']} — a leaked/undecref'd handle"
-        )
+    def test_f143_reentrant_del_under_flush_compact(self, compat_runtime, run_isolated) -> None:
+        out = run_isolated(_REENTRANT_DEL, _iters(compat_runtime.short_stress, full=2_000, quick=200))
+        assert out["while_open"] > 0, f"trigger not reached: no payload was released while the log was open {out}"
+        assert out["finalized"] == out["total"], f"payloads never released (leaked handles): {out}"
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +529,7 @@ class TestFinalizationAndReopen:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestBulkAppendFreeThreaded:
     """bulk_append (single writer, externally serialized) vs parallel readers,
     plus concurrent mutation of the caller-owned source list (the
@@ -674,6 +628,7 @@ class TestBulkAppendFreeThreaded:
         log.close()
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestExtendFreeThreaded:
     """extend() must not borrow directly from a caller-owned mutable list."""
 
