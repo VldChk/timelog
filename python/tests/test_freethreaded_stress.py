@@ -68,6 +68,7 @@ _READ_STRESS = dedent(
     from timelog import Timelog
 
     faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
+    gc.disable()  # only the collector thread collects, when it runs
     per_reader, writer_budget, collect = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1"
     N = 4096                                # the readers' window; the writer only appends ts >= N, in order
     seed = [(k, str(k)) for k in range(N)]
@@ -154,9 +155,9 @@ class TestConcurrentReadStress:
     def test_f067_readers_check_their_rows_while_gc_runs(self, compat_runtime, run_isolated) -> None:
         per_reader = _iters(compat_runtime.short_stress, full=500, quick=100)
         writer_budget = _iters(compat_runtime.short_stress, full=20_000, quick=2_000)
-        # ponytail: libtsan preloaded into a stock interpreter (ft-tsan, CI's free-threaded TSan job) cannot see the
-        # collector's stop-the-world, so it reports each traverse of a reader's iterator or span as a race. The
-        # TSan-built interpreter of ft-tsan-full sees it and reports none, so the collector runs everywhere else.
+        # ponytail: libtsan preloaded into a stock interpreter (ft-tsan, CI's free-threaded TSan job) cannot see a
+        # collection's stop-the-world, so it reports each traverse of a reader's iterator or span as a race: there
+        # the child does not collect at all. The TSan-built interpreter of ft-tsan-full sees it and reports none.
         collect = "libtsan" not in os.environ.get("LD_PRELOAD", "")
         out = run_isolated(_READ_STRESS, per_reader, writer_budget, int(collect))
         ops = {op: sum(r["ops"][op] for r in out["readers"]) for op in ("all", "views", "page_spans", "slice")}
