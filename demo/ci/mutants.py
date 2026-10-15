@@ -726,6 +726,13 @@ mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (st
                                     "            if False:   # MUTANT"),
     why="extend(timestamps, 'ab') stores one record per character")
 
+# ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
+mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
+                              "    if (!self->closed && self->tl != NULL) {   /* MUTANT: 1.4.0 leaves an open log alone */\n"
+                              "        return 0;\n    }\n    tl_py_timelog_drop_handle_ctx(self);"),
+    why="tp_clear leaves an open log alone: a garbage cycle through a subclass with __del__ and a tuple payload leaks "
+        "the log and its worker thread")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
