@@ -322,9 +322,9 @@ Focus: correctness fixes from the October 2026 review.
   reproduction command a failure publishes starts with `python` and carries the
   run's OOO rates, `--ci-profile` and `--fail-statuses`. In 1.4.0 it named the
   Windows `py` launcher and, run as published, passed a run the gate failed.
-- CI: the free-threaded TSan job and the compat freethreading leg run the
-  stress tests at full depth; only the wheel and packaging smoke runs set
-  `TIMELOG_SHORT_STRESS=1`.
+- CI: the free-threaded TSan job and every compat leg (the subinterpreter
+  stress leg too) run the stress tests at full depth; only the wheel and
+  packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
 
 ## 1.4.0
 

@@ -377,11 +377,10 @@ mut("F-084-upload", "ci", "killed",
 mut("F-083", "ci", "killed", (SAN, "          # The stress tests run at full depth (F-083).",
                               '          TIMELOG_SHORT_STRESS: "1"\n          # The stress tests run at full depth (F-083).'),
     why="the free-threaded TSan job runs the stress tests at their short counts again")
+_STRESS_ENV = '            "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \\\n'  # the compat run step
 mut("F-083-compat", "ci", "killed",
-    (".github/workflows/compatibility-baseline-pr.yml", 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
-     '            short-stress: "0"\n', 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
-     '            short-stress: "1"\n'),
-    why="the compat freethreading leg runs the stress tests at their short counts again")
+    (".github/workflows/compatibility-baseline-pr.yml", _STRESS_ENV, _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
+    why="the compat legs run the stress tests at their short counts again (the subinterpreter stress leg did, cp2b-b-1)")
 mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
     why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
 mut("F-186-mutation-skips", "ci", "killed",
@@ -915,6 +914,11 @@ mut("F-139-repro", "e2e", "killed",
     (CK, '''            f"--ci-profile={cfg.ci_profile} "\n            f"--fail-statuses={','.join(sorted(cfg.fail_statuses))}"\n''',
      '''            f"--ci-profile={cfg.ci_profile}"\n'''),
     why="the published repro command drops the run's fail set: it passes a run that failed on another set (cp2b-b-5)")
+# Every compat leg at full stress depth (F-083, cp2b-b-1): test_f083_ci_runs_the_stress_tests_at_full_depth_and_claims_no_soak.
+mut("F-083-compat-main", "ci", "killed",
+    (".github/workflows/compatibility-baseline-main.yml", _STRESS_ENV,
+     _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
+    why="the main-branch compat legs run the stress tests at their short counts again (cp2b-b-1)")
 
 
 def killer(out: str, rc: int) -> str:
