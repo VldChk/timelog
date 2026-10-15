@@ -116,8 +116,9 @@ def test_f001_smoke_readers_and_gc_collect(compat_runtime, compat_package_root, 
 def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
     """No-hook smoke of F-001's traverse half; the deterministic test is in test_ft_deadlocks.py.
 
-    gc.get_referents(log) while another thread's flush holds core_lock must
-    still report the payloads; v1.4.0's try-lock traverse skipped them.
+    gc.get_referents(log) while another thread flushes must still report the
+    payloads; v1.4.0's try-lock traverse skipped them while the flush held
+    core_lock (since F-002 a flush holds the op token instead).
     """
     compat_runtime.require_free_threaded_build()
 
@@ -139,7 +140,7 @@ def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
 
             def flusher():
                 started.set()
-                log.flush()                     # holds core_lock for the whole flush
+                log.flush()                     # a long engine call, detached
                 done.set()
 
             t = threading.Thread(target=flusher)

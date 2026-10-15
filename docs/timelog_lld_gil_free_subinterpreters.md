@@ -330,6 +330,26 @@ Protects:
 - lifecycle transitions (`open -> running -> closing -> closed`)
 - engine calls that should not overlap on one instance
 
+Held only for short attached sections, never across `Py_BEGIN_ALLOW_THREADS`
+(F-002). Writers and lifecycle calls take it through `tl_py_lock_writable`,
+which also waits out a long engine call (L1b); readers and getters take it
+plainly and never wait for one. On free-threaded builds a waiter waits detached
+(`TL_PY_WAIT_FREE`, F-001); on GIL builds it blocks attached.
+
+#### L1b. Op token: `PyTimelog.op_busy` + `op_lock` (F-002)
+
+Held by the one thread inside a long engine call: `flush`, `compact`,
+`maint_step`, `stop_maintenance`. The holder sets
+`op_busy` and takes `op_lock` under `core_lock`, releases `core_lock`, detaches,
+calls the engine, then clears `op_busy` and releases `op_lock` before it
+re-attaches. Writes and long calls therefore never overlap (the engine's
+single-writer rule), while readers run concurrently with the call (the engine
+supports concurrent snapshots). Waiters (`tl_py_lock_writable`) release
+`core_lock` and wait for `op_lock` to be free with `TL_PY_WAIT_FREE`: detached
+on free-threaded builds, attached on GIL builds (the waiter keeps the GIL, so
+it goes first when the call ends and cannot be starved). The holder takes no
+other binding lock.
+
 #### L2. `handle_ctx.live_lock` (new)
 
 Purpose:
@@ -439,7 +459,7 @@ To avoid ABBA deadlocks, the binding uses this order:
 5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
-Existing code already releases `core_lock` before reacquiring Python execution after `Py_BEGIN_ALLOW_THREADS` sections. Keep that rule.
+No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call holds the op token (L1b) instead, and the op token is released before re-attaching. Keep that rule.
 
 ### Synchronization matrix
 

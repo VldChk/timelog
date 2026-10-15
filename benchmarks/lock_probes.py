@@ -72,9 +72,10 @@ LONG_CALL_US = 2_000_000   # exit_longcall, stall: the call-hold seam keeps main
 
 
 def long_calls():
-    """From here on every flush/compact/maint_step of this process holds core_lock, detached, LONG_CALL_US longer (the
-    TL_PY_TEST_CALL_HOLD_US seam, read on every call). ooo_log()'s maint_step was long only through F-047's quadratic
-    manifest check, which CP5 fixed; set this before the threads start, so no getenv races the setenv."""
+    """From here on every flush/compact/maint_step of this process stays in the engine, detached, LONG_CALL_US longer
+    (the TL_PY_TEST_CALL_HOLD_US seam, read on every call; the call holds the op token, not core_lock: F-002).
+    ooo_log()'s maint_step was long only through F-047's quadratic manifest check, which CP5 fixed; set this before
+    the threads start, so no getenv races the setenv."""
     os.environ["TL_PY_TEST_CALL_HOLD_US"] = str(LONG_CALL_US)
 
 
@@ -134,7 +135,7 @@ def exit_after(closer, prog, seconds=1.5):
     emit(False, "trigger not reached: the teardown hook did not run")   # the hook's line comes after this one
 
 
-def d_holder(lg, prog):                         # long engine calls back to back: core_lock held detached
+def d_holder(lg, prog):                         # long engine calls back to back: the op token held, detached
     base, n = 0, 200_000
     while True:
         prog["holder"] += 1
@@ -231,7 +232,7 @@ def exit_longcall(run):                         # verify-f001-variant v7: a heal
 
     def worker():
         prog["call"] += 1
-        lg.maint_step()                         # core_lock held detached: the hook's close() waits for it
+        lg.maint_step()                         # the op token held, detached: the hook's close() waits for it
         done.append(1)
     spawn(worker)
     exit_after(closer, prog, seconds=0.5)
@@ -304,7 +305,7 @@ def starve_4(run):
 def convoy(run, seconds=2.0, batch=5000):       # f001-variant convoy_min.py, fixstack-b convoy_bench2.py
     log, plain, n = Timelog(maintenance="disabled", busy_policy="silent"), types.SimpleNamespace(x=0), {}
 
-    def engine(stop):                           # flush: core_lock held, thread state detached
+    def engine(stop):                           # flush: the op token held, thread state detached
         base, objs, k = 0, [None] * batch, 0
         while not stop.is_set():
             log.bulk_append(array("q", range(base, base + batch)), objs)
@@ -346,7 +347,7 @@ def stall_once(op, n):
     def worker():
         t["c0"] = pc()
         started.set()
-        log.maint_step()                        # core_lock held, thread state detached
+        log.maint_step()                        # the op token held, thread state detached
         t["c1"] = pc()
         done.set()
 
@@ -386,7 +387,10 @@ def stall_once(op, n):
 @probe("F-002", needs="hooks")
 def stall(run, n=100_000):                      # f001-variant e1_gil_stall.py
     bad, worst = [], 0.0
-    for op in ("append", "len", "retired_queue_len"):
+    # A second writer next to another thread's long call is outside the single-writer contract: it waits for the
+    # call, and on GIL builds it waits holding the GIL, as in 1.4.0 (an attached wait cannot be starved, F-002's
+    # design), so the unrelated thread stalls by design. Only a free-threaded build, where it waits detached, checks it.
+    for op in ("len", "retired_queue_len") + (("append",) if FT else ()):
         t = stall_once(op, n)
         if not t["c0"] < t["w0"] < t["c1"]:
             return emit(False, f"trigger not reached ({op}): the engine call ended first")

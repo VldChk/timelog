@@ -386,11 +386,13 @@ TEST(reopen_reuses_core_lock)
     /* Reopen is implemented as __init__ on a closed instance. The per-object
      * core_lock must be preserved across that transition; losing the pointer
      * leaks a PyThread lock and breaks the "lock freed only in dealloc"
-     * contract. */
+     * contract. The op token's op_lock (F-002) follows the same rule. */
     PyTimelog* tl = create_timelog_custom("disabled", "raise");
     ASSERT_NOT_NULL(tl);
     ASSERT_NOT_NULL(tl->core_lock);
+    ASSERT_NOT_NULL(tl->op_lock);
     PyThread_type_lock first_lock = tl->core_lock;
+    PyThread_type_lock first_op_lock = tl->op_lock;
 
     PyObject* close_method = PyObject_GetAttrString((PyObject*)tl, "close");
     ASSERT_NOT_NULL(close_method);
@@ -402,6 +404,7 @@ TEST(reopen_reuses_core_lock)
     ASSERT_NULL(tl->tl);
     ASSERT_EQ(tl->closed, 1);
     ASSERT(tl->core_lock == first_lock);
+    ASSERT(tl->op_lock == first_op_lock);
 
     PyObject* args = PyTuple_New(0);
     PyObject* kwargs = PyDict_New();
@@ -418,6 +421,7 @@ TEST(reopen_reuses_core_lock)
     ASSERT_NOT_NULL(tl->tl);
     ASSERT_EQ(tl->closed, 0);
     ASSERT(tl->core_lock == first_lock);
+    ASSERT(tl->op_lock == first_op_lock);
 
     Py_DECREF(kwargs);
     Py_DECREF(args);

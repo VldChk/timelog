@@ -270,6 +270,14 @@ Focus: correctness fixes from the October 2026 review.
   exit while it held the binding's internal reader lock. Threads now wait for
   the binding's internal locks without detaching from the interpreter, so none
   can be frozen holding one.
+- Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
+  `views()`, `retired_queue_len`) no longer wait for another thread's
+  `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
+  builds the rest of the interpreter keeps running during those calls. 1.4.0
+  made every such read wait for the whole call while it held the GIL, which
+  froze every Python thread for as long as the call ran. A second writer from
+  another thread, outside the single-writer contract, still waits for the call
+  (see `docs/python-api.md`, Threads).
 
 ### For contributors
 

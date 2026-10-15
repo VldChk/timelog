@@ -3,7 +3,8 @@
 The seams exist only in a _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks, ratchet suite
 py-ft-hooks); wheels never define it. TL_PY_TEST_DRAIN_HOLD_US makes the drain hold pin_lock that long, the effect of
 the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first;
-TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() with core_lock held.
+TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() (detached, under the
+op token); TL_PY_TEST_WAIT_HOLD_US makes a waiter that just took core_lock or the op token keep it that long, detached.
 TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
@@ -135,6 +136,79 @@ def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime
     assert out["seen"], f"tp_traverse missed the payload while a reader held core_lock {out}"
 
 
+_CORE_LOCK_WAIT = dedent(
+    """
+    import faulthandler, gc, json, os, threading, time
+
+    HOLD, D = 1.0, 0.25
+    faulthandler.dump_traceback_later(30, exit=True)
+    from timelog import Timelog
+
+    gc.disable()                                    # the only stop-the-world is the one below
+    log = Timelog(maintenance="disabled")
+    payload = [1, 2, 3]                             # referenced only by the log
+    log.append(0, payload)
+    t, seen = {}, []
+    g_in, r_in = threading.Event(), threading.Event()
+
+    def getter():                                   # holds core_lock HOLD s, attached: its incref waits (seam)
+        t["g0"] = time.monotonic()
+        g_in.set()
+        _ = log.retired_queue_len
+        t["g1"] = time.monotonic()
+
+    def reader():                                   # waits for core_lock, then keeps it HOLD s, detached (seam)
+        g_in.wait()
+        time.sleep(D)
+        t["r0"] = time.monotonic()
+        r_in.set()
+        log.min_ts()
+        t["r1"] = time.monotonic()
+
+    def stopper():                                  # stops the world once the reader holds core_lock
+        r_in.wait()
+        time.sleep(HOLD)                            # the getter's hold has ended by now
+        t["s0"] = time.monotonic()
+        seen.append(any(r is payload for r in gc.get_referents(log)))
+        t["s1"] = time.monotonic()
+
+    os.environ["TL_PY_TEST_INCREF_HOLD_US"] = str(int(HOLD * 1e6))
+    os.environ["TL_PY_TEST_WAIT_HOLD_US"] = str(int(HOLD * 1e6))
+    threads = [threading.Thread(target=f) for f in (getter, reader, stopper)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    del os.environ["TL_PY_TEST_INCREF_HOLD_US"], os.environ["TL_PY_TEST_WAIT_HOLD_US"]
+    log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "seen": seen[0], "hold": HOLD}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, compat_package_root):
+    """F-001 (13A), forced: a getter holds core_lock for 1 s (the incref seam); a reader waits for it and, once it has
+    it, keeps it 1 s while still detached (the wait seam: as if preempted between taking and releasing it); then
+    gc.get_referents(log) stops the world.
+
+    The 13A fix waits for core_lock detached, so the stop completes during the reader's hold, and its tp_traverse
+    reads the live table without the lock. Waiting attached, the stop lasts as long as the reader's hold; a try-lock
+    tp_traverse skips the payloads while the detached reader holds core_lock. Until the op token (F-002) a flush held
+    core_lock across its whole detached engine call; now no binding path holds it across a detach but this wait.
+    """
+    _require_hooks(compat_runtime)
+    out = _run_child(_CORE_LOCK_WAIT, compat_package_root)
+    t, hold = out["t"], out["hold"]
+    # Trigger state: the getter held core_lock for the hold; the reader waited for it and then held it, detached, for
+    # the hold; the stop request came inside the reader's hold (with GC off nothing else stops the world).
+    assert t["g1"] - t["g0"] >= hold and t["r0"] < t["g1"], f"trigger not reached: the reader did not wait {out}"
+    assert t["g1"] < t["s0"] < t["g1"] + hold <= t["r1"], f"trigger not reached: {out}"
+    assert t["s1"] < t["g1"] + hold, f"the stop-the-world waited for the reader: core_lock waited attached {out}"
+    assert out["seen"], f"tp_traverse missed the payload while a detached waiter held core_lock {out}"
+
+
 _LONG_CALL = dedent(
     """
     import faulthandler, gc, json, os, threading, time
@@ -145,62 +219,59 @@ _LONG_CALL = dedent(
 
     gc.disable()                                    # the only stop-the-world is the one below
     log = Timelog(maintenance="disabled")
-    payload = [1, 2, 3]                             # referenced only by the log
-    log.append(0, payload)
-    t, seen = {}, []
+    log.append(0, None)
+    t = {}
     calling, x_in = threading.Event(), threading.Event()
 
-    def waiter():                                   # waits for core_lock while the flush holds it
+    def writer():                                   # waits for the flush's op token
         calling.wait()
         time.sleep(D)
         t["x0"] = time.monotonic()
         x_in.set()
-        log.min_ts()
+        log.append(1, None)
         t["x1"] = time.monotonic()
 
-    def stopper():                                  # stops the world while the waiter waits
+    def stopper():                                  # stops the world while the writer waits
         x_in.wait()
         time.sleep(D)
         t["g0"] = time.monotonic()
-        seen.append(any(r is payload for r in gc.get_referents(log)))
+        gc.get_referents(log)
         t["g1"] = time.monotonic()
 
-    threads = [threading.Thread(target=f) for f in (waiter, stopper)]
+    threads = [threading.Thread(target=f) for f in (writer, stopper)]
     for th in threads:
         th.start()
-    os.environ["TL_PY_TEST_CALL_HOLD_US"] = str(int(HOLD * 1e6))   # the flush holds core_lock HOLD s, detached
+    os.environ["TL_PY_TEST_CALL_HOLD_US"] = str(int(HOLD * 1e6))   # the flush runs HOLD s longer, detached
     calling.set()
     t["w0"] = time.monotonic()
     log.flush()
     t["w1"] = time.monotonic()
     for th in threads:
         th.join()
+    del os.environ["TL_PY_TEST_CALL_HOLD_US"]
     log.close()
     faulthandler.cancel_dump_traceback_later()
-    print(json.dumps({"t": t, "seen": seen[0], "hold": HOLD}))
+    print(json.dumps({"t": t, "hold": HOLD}))
     """
 )
 
 
 @pytest.mark.freethreading
-def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, compat_package_root):
-    """F-001 (13A), forced: a flush holds core_lock, detached, for 1.5 s (the seam); a reader waits for core_lock;
-    then gc.get_referents(log) stops the world.
+def test_f002_a_writer_waits_for_a_long_call_detached(compat_runtime, compat_package_root):
+    """F-002, forced: a flush runs 1.5 s longer (the call-hold seam) under the op token, without core_lock; a second
+    thread appends; then gc.get_referents(log) stops the world.
 
-    The 13A fix waits for core_lock detached, so the stop completes while the flush still runs, and its tp_traverse
-    reads the live table without the lock. v1.4.0 waited attached: the stop lasted as long as the engine call
-    (F-002's free-threaded half), and the deadlock of the test above once pin_lock parked. Its try-lock tp_traverse
-    skipped the payloads while the flush held core_lock.
+    The append waits for the whole flush (writes and long engine calls never overlap: the engine's single-writer
+    rule), and waits detached (F-001's rule), so the stop completes while the flush still runs.
     """
     _require_hooks(compat_runtime)
     out = _run_child(_LONG_CALL, compat_package_root)
     t, hold = out["t"], out["hold"]
-    # Trigger state: the flush held core_lock for the hold; the reader waited for it from before the stop request
-    # until the flush ended (with GC off nothing else stops the world).
-    assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the flush did not hold core_lock {out}"
-    assert t["w0"] < t["x0"] < t["g0"] < t["w0"] + hold <= t["x1"], f"trigger not reached: {out}"
-    assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the engine call: core_lock waited attached {out}"
-    assert out["seen"], f"tp_traverse missed the payload while the flush held core_lock {out}"
+    # Trigger state: the flush lasted the hold; the append and the stop request came inside it.
+    assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the flush did not last the hold {out}"
+    assert t["w0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: {out}"
+    assert t["x1"] >= t["w0"] + hold, f"the append did not wait for the flush: a write overlapped a long call {out}"
+    assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the flush: the writer waited attached {out}"
 
 
 _EXIT_STORE = dedent(

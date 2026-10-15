@@ -386,13 +386,22 @@ contract:
   (see `tl_py_attached_to_interp`), NOT `PyGILState_Check()`.
 - **Detach the active thread state** around long C work, releasing a GIL where
   present: `flush`, `compact`, `maint_step`, `stop_maintenance`, explicit
-  user `close`, and iterator range-count precomputation. For `PyTimelog`
-  engine entrypoints, use the existing helper pattern: hold `core_lock`,
-  detach with `Py_BEGIN_ALLOW_THREADS`, call the core, release `core_lock`
-  before reattaching, then do Python cleanup after reattach. Finalizer/dealloc
-  cleanup keeps the thread state attached.
+  user `close`. For `PyTimelog` long engine calls, use the op-token helpers
+  (`tl_py_core_call_strict`): take `core_lock` with `tl_py_lock_writable`,
+  take the op token and release `core_lock` (`tl_py_begin_long_op_locked`),
+  detach, call the core, give the token back (`tl_py_end_long_op`) before
+  reattaching, then do Python cleanup after reattach. Never hold `core_lock`
+  across a detach (F-002): readers would wait for the whole call.
+  Finalizer/dealloc cleanup keeps the thread state attached.
 - **Internal locks** (see LLD §5.4):
-  - L1 `PyTimelog.core_lock` (`PyThread_type_lock`): lifecycle + engine entry.
+  - L1 `PyTimelog.core_lock` (`PyThread_type_lock`): lifecycle + engine entry,
+    short attached sections only. Writers and lifecycle calls take it with
+    `tl_py_lock_writable` (waits out a long call); readers with plain
+    `TL_PY_LOCK`, so they never wait for one.
+  - Op token `PyTimelog.op_busy` + `op_lock` (F-002): held by the one thread
+    inside a long engine call, detached, without `core_lock`. Waiters use
+    `TL_PY_WAIT_FREE` (detached on free-threaded builds, attached on GIL
+    builds).
   - L2 `handle_ctx.live_lock` (`PyMutex` / `PyThread_type_lock` fallback):
     live-handle hash table.
   - L4 per-object `TL_PY_OBJ_LOCK` (`Py_BEGIN_CRITICAL_SECTION`): mutable
@@ -405,10 +414,13 @@ contract:
   under `core_lock` with `atomic_store_explicit(release)`.
 
 ```c
-/* PyTimelog engine-entry pattern: self->core_lock is already held. */
+/* PyTimelog long-call pattern (tl_py_core_call_strict). */
+if (tl_py_lock_writable(self, 1) < 0) return -1;   /* core_lock, no long call in flight */
+tl_timelog_t* tl = self->tl;
+tl_py_begin_long_op_locked(self);       /* op token taken, core_lock released */
 Py_BEGIN_ALLOW_THREADS
-st = core_call(self->tl);               /* no Python C-API */
-PyThread_release_lock(self->core_lock); /* before reattaching */
+st = core_call(tl);                     /* no Python C-API */
+tl_py_end_long_op(self);                /* before reattaching */
 Py_END_ALLOW_THREADS
 /* Python cleanup / Py_DECREF happens here, with no internal locks held. */
 ```
