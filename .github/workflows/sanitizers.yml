@@ -210,8 +210,10 @@ jobs:
               --summary-md "${RUNNER_TEMP}/tsan-subinterpreters.md" \
             2>&1 | tee "${RUNNER_TEMP}/tsan-subinterpreters.log"
           exit_code=${PIPESTATUS[0]}
+          # --count-finished: each interpreter's GIL orders its object
+          # accesses, so a race after a finished thread is a real one here.
           python demo/ci/validate_matrix.py tsan-gate \
-            "${RUNNER_TEMP}/tsan-subinterpreters.log" "${RUNNER_TEMP}/tsan" || exit 1
+            "${RUNNER_TEMP}/tsan-subinterpreters.log" "${RUNNER_TEMP}/tsan" --count-finished || exit 1
           exit $exit_code
 
       - name: Upload ThreadSanitizer artifacts

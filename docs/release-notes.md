@@ -299,6 +299,14 @@ Focus: correctness fixes from the October 2026 review.
   are uploaded with the job's artifacts but do not fail it. In 1.4.0 the
   name-based rules could hide a race between timelog and CPython, and no report
   file was uploaded.
+- CI and the local matrix: the TSan counter also counts a race inside a C-API
+  call that timelog makes (a `_timelog` frame below CPython's in a racing
+  stack, such as `PyDict_Next` on a dict another thread writes), unless
+  CPython's own list names the race (`demo/ci/cpython_tsan_races.txt`, CPython
+  3.14.3's `Tools/tsan/suppressions_free_threading.txt`, applied by the counter
+  to the CPython frames only). The GIL-build subinterpreter job counts a race
+  after a finished thread (`tsan-gate --count-finished`), and the gate fails
+  when its report directory is missing.
 - CI: the free-threaded TSan job and the compat freethreading leg run the
   stress tests at full depth; only the wheel and packaging smoke runs set
   `TIMELOG_SHORT_STRESS=1`.

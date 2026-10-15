@@ -881,6 +881,23 @@ mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytime
                               "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
     why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
 
+# ---- cp2b-fix-a (CP2b fix-up, part a): the CI gates, the harness scripts and the E2E checker ------------------------
+# The TSan counter and CI's gate (F-084: cp2b-a-9, -6, -12): the f084 tests in demo/tests/test_ci_harnesses.py.
+mut("F-084-capi", "ci", "killed", (VM, "            called = any(TL_FRAME.search(s) for s in racing)\n",
+                                   "            called = False\n"),
+    why="a race inside a C-API call that timelog makes is the interpreter's own: F-004 reverted passes ft-tsan-full "
+        "(cp2b-a-9)")
+mut("F-084-names", "ci", "killed", (VM, 'elif kind == "WARNING" and not ours and any(map(cpython_known, racing)):',
+                                    'elif kind == "WARNING" and any(map(cpython_known, racing)):'),
+    why="CPython's list drops a race in which timelog made an access: a name-based suppression again (cp0-a-9)")
+mut("F-084-nodir", "ci", "killed",
+    (VM, '    if not rep.is_dir():\n        print(f"tsan: no report directory {rep}")\n        return 1\n', ""),
+    why="CI's TSan gate passes when the reports went to a directory it does not read (cp2b-a-6)")
+mut("F-084-gil", "ci", "killed",
+    (SAN, '"${RUNNER_TEMP}/tsan" --count-finished || exit 1', '"${RUNNER_TEMP}/tsan" || exit 1'),
+    why="the GIL-build TSan job drops a race after a finished thread, an exemption only the stock free-threaded "
+        "interpreter needs (cp2b-a-12)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
