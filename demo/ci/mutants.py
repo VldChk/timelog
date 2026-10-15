@@ -332,7 +332,7 @@ VM = "demo/ci/validate_matrix.py"
 mut("F-182-counts", "ci", "killed",
     (VM, "    have = Counter(got)\n", "    have = want if len(got) <= sum(want.values()) else Counter(got)   # MUTANT\n"),
     why="the typing gate compares counts again: a fixed error pays for a new one (cp0-a-2)")
-mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(1)) == want else", "int(m.group(1)) >= 0 else"),
+mut("F-183-lab-count", "ci", "killed", (VM, "int(m.group(2)) != want:", "int(m.group(2)) < 0:"),
     why="a lab leg passes with scenarios missing (cp0-a-5: 106 of 112)")
 mut("F-183-lab-import", "ci", "killed", ("lab/run_lab.py", "            failed.append(path.stem)\n", "            pass\n"),
     why="a lab domain that fails to import is a warning again")
@@ -386,6 +386,8 @@ mut("F-182-exit-status", "ci", "killed", (VM, "    if rc not in (0, 1):\n", "   
 mut("F-182-no-files", "ci", "killed",
     (VM, '        if not report["summary"]["filesAnalyzed"]:\n', "        if False:   # MUTANT\n"),
     why="a pyright run that analysed no file reads as no error (cp0-v-7)")
+mut("F-183-lab-skipped", "ci", "killed", (VM, 'if m.group(1) != "0" else ""', 'if False else ""'),
+    why="a lab leg passes with skipped scenarios: (of 112) counts them (cp0-v-9)")
 AB = "benchmarks/ab.py"
 mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
     why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")

@@ -152,9 +152,12 @@ def tracked(paths: list[str]) -> list[str]:
 
 
 def lab_count(total: str, want: int) -> str:
-    """'' when the lab's TOTAL line shows exactly want scenarios, else why the leg fails."""
-    m = re.search(r"\(of (\d+)\)", total)
-    return "" if m and int(m.group(1)) == want else f"the lab ran {m.group(1) if m else 'no'} scenarios, not {want}"
+    """'' when the lab's TOTAL line shows exactly want scenarios, none skipped, else why the leg fails: a scenario that
+    skips (hypothesis or numpy missing from the venv) counts toward (of N) but checks nothing (cp0-v-9)."""
+    m = re.search(r"(\d+) skipped \(of (\d+)\)", total)
+    if not m or int(m.group(2)) != want:
+        return f"the lab ran {m.group(2) if m else 'no'} scenarios, not {want}"
+    return f"the lab skipped {m.group(1)} of its {want} scenarios" if m.group(1) != "0" else ""
 
 
 def tsan_count(L: Leg, rep: Path, stock: bool) -> int:

@@ -299,6 +299,8 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.lab_count(total.format(112), 112), "")
         self.assertEqual(vm.lab_count(total.format(106), 112), "the lab ran 106 scenarios, not 112")  # cp0-a-5
         self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
+        self.assertEqual(vm.lab_count("  TOTAL: 106 passed, 0 failed, 6 skipped (of 112) | 2858 cases", 112),
+                         "the lab skipped 6 of its 112 scenarios")  # cp0-v-9: hypothesis or numpy missing
         self.assertEqual(vm.LAB_ALL, 112)
         self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
 
