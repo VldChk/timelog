@@ -1,8 +1,10 @@
 """Tests for the Python facade layer."""
 
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 import gc
+import os
+import shutil
+import subprocess
 import sys
 import tomllib
 import weakref
@@ -59,6 +61,23 @@ class TestReexports:
 # =============================================================================
 
 
+def _copy_package(dst):
+    """Copy the timelog package this process imported, with its extension, to dst/timelog; returns dst."""
+    import timelog
+    from timelog import _timelog
+
+    shutil.copytree(Path(timelog.__file__).parent, dst / "timelog", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(_timelog.__file__, dst / "timelog")  # an editable install keeps the extension elsewhere
+    return dst
+
+
+def _fresh_python(code, path, cwd):
+    """Run code in a fresh interpreter that imports timelog from path. -S: no site, so no .pth finder (an editable
+    install) redirects the import, and nothing is imported before code runs."""
+    return subprocess.run([sys.executable, "-S", "-c", code], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": str(path)}, cwd=cwd, timeout=60)
+
+
 class TestVersion:
 
     def test_version_defined(self):
@@ -74,62 +93,42 @@ class TestVersion:
 
         assert "__version__" in timelog.__all__
 
-    def test_resolve_version_prefers_source_tree_pyproject(self, monkeypatch):
-        """Source-tree imports must not report a stale installed distribution."""
+    def test_f014_version_is_the_extension_version(self):
+        """timelog.__version__ is the version the extension was built from (test_f130 ties that to pyproject.toml)."""
         import timelog
+        from timelog import _timelog
 
-        # This invariant only holds when `timelog` itself is imported from the
-        # source tree. Under cibuildwheel the package is installed into
-        # site-packages with no adjacent pyproject.toml, so the resolver
-        # correctly falls back to distribution metadata. Probe the package's own
-        # source-tree detector (not this test file's location, which still sees
-        # the mounted source) so the test scopes itself to its stated premise.
-        if timelog._resolve_local_version() is None:
-            pytest.skip("timelog imported as an installed wheel, not a source tree")
+        assert timelog.__version__ == _timelog.__version__
 
-        project_root = Path(__file__).resolve().parents[2]
-        pyproject_version = tomllib.loads(
-            (project_root / "pyproject.toml").read_text(encoding="utf-8")
-        )["project"]["version"]
+    @pytest.mark.parametrize("app_pyproject", [
+        b'[project]\nname = "my-service"\nversion = "9.9.9"\n',
+        b'project = "x"\n',
+        b'[project]\nname = "caf\xe9"\n',
+    ], ids=["other-version", "project-not-a-table", "not-utf8"])
+    def test_f014_app_pyproject_does_not_change_version(self, tmp_path, app_pyproject):
+        """A --target install in app/deps ignores app/pyproject.toml: 1.4.0 read it and reported 9.9.9, or failed to
+        import with AttributeError or UnicodeDecodeError."""
+        from timelog import _timelog
 
-        monkeypatch.setattr(importlib_metadata, "version", lambda _dist_name: "0.0.1-stale")
-        assert timelog._resolve_version() == pyproject_version
+        deps = _copy_package(tmp_path / "app" / "deps")
+        (tmp_path / "app" / "pyproject.toml").write_bytes(app_pyproject)
+        proc = _fresh_python("import timelog; print(timelog.__file__); print(timelog.__version__)", deps, tmp_path)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        path, version = proc.stdout.splitlines()
+        assert Path(path).parent == deps / "timelog", "trigger not reached: the child did not import the copy"
+        assert version == _timelog.__version__
 
-    def test_resolve_version_prefers_timelog_lib(self, monkeypatch):
-        """Version resolver should prefer timelog-lib distribution metadata."""
-        import timelog
-
-        calls = []
-
-        def _fake_version(dist_name):
-            calls.append(dist_name)
-            if dist_name == "timelog-lib":
-                return "1.0.0"
-            raise importlib_metadata.PackageNotFoundError(dist_name)
-
-        monkeypatch.setattr(timelog, "_resolve_local_version", lambda: None)
-        monkeypatch.setattr(importlib_metadata, "version", _fake_version)
-        assert timelog._resolve_version() == "1.0.0"
-        assert calls == ["timelog-lib"]
-
-    def test_resolve_version_falls_back_to_timelog(self, monkeypatch):
-        """Version resolver should fall back to legacy timelog metadata."""
-        import timelog
-
-        calls = []
-
-        def _fake_version(dist_name):
-            calls.append(dist_name)
-            if dist_name == "timelog-lib":
-                raise importlib_metadata.PackageNotFoundError(dist_name)
-            if dist_name == "timelog":
-                return "0.9.9"
-            raise AssertionError(f"unexpected distribution lookup: {dist_name}")
-
-        monkeypatch.setattr(timelog, "_resolve_local_version", lambda: None)
-        monkeypatch.setattr(importlib_metadata, "version", _fake_version)
-        assert timelog._resolve_version() == "0.9.9"
-        assert calls == ["timelog-lib", "timelog"]
+    def test_f122_import_loads_no_version_lookup_stdlib(self, tmp_path):
+        """import timelog loads neither importlib.metadata (with its email parser) nor tomllib; 1.4.0 imported both
+        to compute __version__, most of its import time."""
+        code = ("import sys; before = set(sys.modules); import timelog\n"
+                "print(*sorted(before)); print(*sorted(set(sys.modules) - before))")
+        proc = _fresh_python(code, _copy_package(tmp_path / "deps"), tmp_path)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        before, loaded = (set(line.split()) for line in proc.stdout.splitlines())
+        watch = {"importlib.metadata", "tomllib"}
+        assert "timelog._timelog" in loaded and not watch & before, "trigger not reached"
+        assert not watch & loaded, f"import timelog loaded {sorted(watch & loaded)}"
 
     def test_f130_extension_version_single_source(self):
         """The extension carries the version CMake read from pyproject.toml."""

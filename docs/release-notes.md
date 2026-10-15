@@ -104,6 +104,13 @@ Focus: correctness fixes from the October 2026 review.
   (payload registration now happens before the write); batch writes 3-15 %.
 - `timelog._timelog.__version__` reports the package version. The version
   lives only in `pyproject.toml`; CMake reads it from there.
+- `timelog.__version__` is the version the extension was built from
+  (`timelog._timelog.__version__`): a `--target` install inside an app
+  directory no longer reports the app's version, and a malformed app
+  `pyproject.toml` no longer breaks `import timelog`.
+- `import timelog` no longer loads `importlib.metadata`, `tomllib` and
+  `pathlib`; 1.4.0 imported them only to look up its version, most of its
+  import time.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected.

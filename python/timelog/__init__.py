@@ -17,11 +17,8 @@ Example::
 
 from __future__ import annotations
 
-from importlib import metadata as _importlib_metadata
 from itertools import islice as _islice
-from pathlib import Path as _Path
 from typing import TYPE_CHECKING, Iterator, SupportsIndex
-import tomllib as _tomllib
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
@@ -32,38 +29,9 @@ import tomllib as _tomllib
 # (dicts cannot be presized), still 3-5x better than monolithic.
 _EXPORT_CHUNK = 65536
 
-
-def _resolve_local_version() -> str | None:
-    """Resolve version from the source tree when imported via PYTHONPATH."""
-    try:
-        project_root = _Path(__file__).resolve().parents[2]
-        pyproject = project_root / "pyproject.toml"
-        data = _tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        version = data.get("project", {}).get("version")
-    except (OSError, IndexError, TypeError, _tomllib.TOMLDecodeError):
-        return None
-    return version if isinstance(version, str) and version else None
-
-
-def _resolve_version() -> str:
-    """Resolve package version across distribution name variants."""
-    local_version = _resolve_local_version()
-    if local_version is not None:
-        return local_version
-
-    package_not_found = _importlib_metadata.PackageNotFoundError
-    for dist_name in ("timelog-lib", "timelog"):
-        try:
-            return _importlib_metadata.version(dist_name)
-        except package_not_found:
-            continue
-    return "0+unknown"
-
-
-__version__ = _resolve_version()
-
 try:
     from timelog._timelog import (  # noqa: E402
+        __version__,  # the version the extension was built from (F-014)
         TimelogError,
         TimelogBusyError,
         TimelogIter,

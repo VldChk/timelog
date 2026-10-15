@@ -11,6 +11,8 @@ ABSENT where the method is missing (printed "SKIP absent": ab.py reports the ben
 """
 import array
 import os
+import statistics
+import subprocess
 import sys
 import sysconfig
 import threading
@@ -279,6 +281,14 @@ def py_rw_append():
     th.join()
     log.close()
     return dt / n * 1e9
+
+
+@bench("F-122", "ms")
+def py_import():
+    """import timelog in a fresh interpreter, timed inside it (start-up excluded); the median of 11 children."""
+    code = "import time; t0 = time.perf_counter(); import timelog; print(time.perf_counter() - t0)"
+    return statistics.median(float(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                                  check=True).stdout) for _ in range(11)) * 1e3
 
 
 def main():
