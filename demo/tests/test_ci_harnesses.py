@@ -262,11 +262,11 @@ class MatrixMachineryTests(unittest.TestCase):
             {"file": "timelog/__init__.py", "line": 8, "message": "a note", "code": None, "severity": "note"}))
         pyright = "WARNING: a line before the report\n" + json.dumps({"generalDiagnostics": [
             {"file": "/pkg/timelog/_api.py", "severity": "error", "rule": "reportArgumentType",
-             "message": "Argument of type \"str\"\n  more detail", "range": {}}]})
+             "message": "Argument of type \"str\"\n  more detail", "range": {}}], "summary": {"filesAnalyzed": 3}})
         ruff = json.dumps([{"filename": "/src/python/timelog/__init__.py", "code": "F841",
                             "message": "Local variable `x` is assigned to but never used", "location": {"row": 3}}])
-        got = (vm.typing_errors("mypy", mypy, pkg) + vm.typing_errors("pyright", pyright, pkg)
-               + vm.typing_errors("ruff", ruff, Path("/src/python")))
+        got = (vm.typing_errors("mypy", mypy, pkg, 1) + vm.typing_errors("pyright", pyright, pkg, 1)
+               + vm.typing_errors("ruff", ruff, Path("/src/python"), 1))
         self.assertEqual(got, ["mypy timelog/__init__.py no-untyped-def Function is missing a type annotation",
                                "pyright timelog/_api.py reportArgumentType Argument of type \"str\"",
                                "ruff timelog/__init__.py F841 Local variable `x` is assigned to but never used"])
@@ -281,7 +281,18 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.typing_gate(base, got, {"mypy": "2.5.0"}),
                          ["mypy 2.5.0 installed, the baseline is for 2.4.0"])
         with self.assertRaises(ValueError):
-            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg)
+            vm.typing_errors("pyright", "pyright crashed before writing a report", pkg, 1)
+
+    def test_f182_a_tool_that_crashed_or_analysed_nothing_fails(self) -> None:
+        # cp0-v-7: once a tool's baseline is empty, a crash (exit status 2 or more, or a signal) or a pyright run over
+        # no file gave no error, so the gate passed
+        pkg = Path("/pkg")
+        files = {n: json.dumps({"generalDiagnostics": [], "summary": {"filesAnalyzed": n}}) for n in (0, 3)}
+        self.assertEqual(vm.typing_errors("pyright", files[3], pkg, 0) + vm.typing_errors("mypy", "", pkg, 0), [])
+        for tool, out, rc in (("pyright", files[0], 0), ("mypy", "", 2), ("mypy", "", -11), ("ruff", "[]", 2),
+                              ("pyright", files[3], 3)):
+            with self.subTest(tool=tool, rc=rc), self.assertRaises(ValueError):
+                vm.typing_errors(tool, out, pkg, rc)
 
     def test_f183_a_lab_leg_needs_every_scenario(self) -> None:
         total = "  TOTAL: {0} passed, 0 failed, 0 skipped (of {0}) | 2858 cases | 83.3s wall"

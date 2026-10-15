@@ -380,6 +380,12 @@ mut("F-181-subject-none", "ci", "killed",
     (RC, r'return re.findall(r"\d{3}", m.group(1)) if m else None',
      r'return re.findall(r"F-(\d{3})", subject.split(":")[0]) if subject.startswith("fix(F-") else None   # MUTANT'),
     why="a fix(F-28) subject claims no finding and reads as no behaviour change (cp0-v-6)")
+mut("F-182-exit-status", "ci", "killed", (VM, "    if rc not in (0, 1):\n", "    if False:   # MUTANT\n"),
+    why="the typing gate ignores a tool's exit status: a crashed mypy reads as no error once its baseline is empty "
+        "(cp0-v-7)")
+mut("F-182-no-files", "ci", "killed",
+    (VM, '        if not report["summary"]["filesAnalyzed"]:\n', "        if False:   # MUTANT\n"),
+    why="a pyright run that analysed no file reads as no error (cp0-v-7)")
 AB = "benchmarks/ab.py"
 mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
     why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")
