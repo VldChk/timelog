@@ -25,6 +25,7 @@ tl_status_t tl_memtable_init(tl_memtable_t* mt,
     tl_recvec_init(&mt->ooo_head, alloc);
     tl_seqvec_init(&mt->ooo_head_seqs, alloc);
     tl_intervals_init(&mt->active_tombs, alloc);
+    tl_recvec_init(&mt->pending_drops, alloc);
 
     /* Preallocated to its final capacity so the seal hot path never needs to
      * realloc and never has a partial-failure mode to roll back. */
@@ -100,6 +101,7 @@ void tl_memtable_destroy(tl_memtable_t* mt) {
     tl_recvec_destroy(&mt->ooo_head);
     tl_seqvec_destroy(&mt->ooo_head_seqs);
     tl_intervals_destroy(&mt->active_tombs);
+    tl_recvec_destroy(&mt->pending_drops);   /* no callbacks at close */
     if (mt->ooo_runs != NULL) {
         tl_ooorunset_release(mt->ooo_runs);
         mt->ooo_runs = NULL;
@@ -133,8 +135,8 @@ static void memtable_add_record_bytes(tl_memtable_t* mt, size_t count) {
     memtable_add_bytes(mt, count * rec_bytes);
 }
 
-static void memtable_sub_bytes(tl_memtable_t* mt, size_t dec, bool dec_valid) {
-    if (!dec_valid || mt->active_bytes_est < dec) {
+static void memtable_sub_bytes(tl_memtable_t* mt, size_t dec) {
+    if (mt->active_bytes_est < dec) {
         mt->active_bytes_est = SIZE_MAX;
     } else {
         mt->active_bytes_est -= dec;
@@ -142,6 +144,13 @@ static void memtable_sub_bytes(tl_memtable_t* mt, size_t dec, bool dec_valid) {
 }
 
 static void memtable_reset_ooo_head(tl_memtable_t* mt) {
+    /* Appends refill the head one chunk at a time, so it keeps that capacity;
+     * a batch can leave it far larger, and that is not kept for the life of
+     * the log (F-157). */
+    if (mt->ooo_head.cap > 2 * mt->ooo_chunk_records) {
+        tl_recvec_destroy(&mt->ooo_head);
+        tl_seqvec_destroy(&mt->ooo_head_seqs);
+    }
     tl_recvec_clear(&mt->ooo_head);
     tl_seqvec_clear(&mt->ooo_head_seqs);
     mt->ooo_head_sorted = true;
@@ -256,53 +265,20 @@ static tl_status_t memtable_count_sorted_tomb_drops(const tl_record_t* records,
 }
 
 /*
- * Conservative opportunistic-flush gate for an unsorted OOO head: true if any
- * tombstone newer than the oldest head record overlaps the head's timestamp
- * range. O(H + T), no allocation, no sort. May return true when the exact
- * per-record count would be zero (e.g. a tombstone punching a hole between
- * head records); such false positives only delay the flush until seal, which
- * counts and drops exactly, and the head stays bounded by the OOO budget /
- * forced seal.
+ * Turn the OOO head into one sorted, immutable run stamped applied_seq.
+ *
+ * Every current tombstone is applied on the way: a record that a tombstone
+ * newer than the record covers moves into mt->pending_drops, whose callbacks
+ * fire at the next seal, so applied_seq is exact for the run. Without that
+ * sink the opportunistic flush had to skip such a head, and every later
+ * insert rescanned it (F-046).
+ *
+ * On error nothing has changed: the head, the runs and the sink are as they
+ * were.
  */
-static bool memtable_head_tombs_may_drop(const tl_memtable_t* mt,
-                                         tl_intervals_imm_t tombs) {
-    size_t head_len = tl_recvec_len(&mt->ooo_head);
-    if (tombs.len == 0 || head_len == 0) {
-        return false;
-    }
-
-    /* Only last_ts is tracked incrementally; compute min/max in one scan. */
-    const tl_record_t* head = tl_recvec_data(&mt->ooo_head);
-    tl_ts_t head_min = head[0].ts;
-    tl_ts_t head_max = head[0].ts;
-    for (size_t i = 1; i < head_len; i++) {
-        head_min = TL_MIN(head_min, head[i].ts);
-        head_max = TL_MAX(head_max, head[i].ts);
-    }
-
-    /* Seqs append monotonically, so seqs[0] is the oldest seq in the head; a
-     * tombstone at or below it cannot drop anything (drops need strict >). */
-    tl_seq_t head_min_seq = tl_seqvec_data(&mt->ooo_head_seqs)[0];
-
-    for (size_t i = 0; i < tombs.len; i++) {
-        const tl_interval_t* tomb = &tombs.data[i];
-        if (tomb->start > head_max) {
-            break; /* Intervals sorted by start: no later overlap possible. */
-        }
-        if (tomb->max_seq <= head_min_seq) {
-            continue;
-        }
-        if (tomb->end_unbounded || tomb->end > head_min) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static tl_status_t memtable_flush_ooo_head(tl_memtable_t* mt,
                                            bool required,
-                                           tl_seq_t applied_seq,
-                                           tl_recvec_t* dropped) {
+                                           tl_seq_t applied_seq) {
     size_t head_len = tl_recvec_len(&mt->ooo_head);
     if (head_len == 0) {
         return TL_OK;
@@ -313,40 +289,7 @@ static tl_status_t memtable_flush_ooo_head(tl_memtable_t* mt,
         return TL_EBUSY;
     }
 
-    bool collect_drops = (dropped != NULL);
-    if (!required && !collect_drops) {
-        tl_intervals_imm_t tombs = tl_intervals_as_imm(&mt->active_tombs);
-        bool may_drop;
-        if (mt->ooo_head_sorted || head_len <= 1) {
-            /* Sorted head: exact zero-alloc cursor count. */
-            size_t tomb_drops = 0;
-            tl_status_t count_st = memtable_count_sorted_tomb_drops(
-                tl_recvec_data(&mt->ooo_head),
-                tl_seqvec_data(&mt->ooo_head_seqs),
-                head_len,
-                tombs,
-                &tomb_drops);
-            if (count_st != TL_OK) {
-                return count_st;
-            }
-            may_drop = (tomb_drops > 0);
-        } else {
-            /* Unsorted head: conservative overlap scan instead of copy+sorting
-             * the head just to count (the flush below would sort it again). */
-            may_drop = memtable_head_tombs_may_drop(mt, tombs);
-        }
-        if (may_drop) {
-            /* Opportunistic flushes have no callback sink. Keep the head in its
-             * per-record-sequence form rather than either dropping callbacks or
-             * collapsing tomb-covered records into a uniform-watermark OOO run. */
-            return TL_OK;
-        }
-    }
-
     if (head_len > SIZE_MAX / sizeof(tl_record_t)) {
-        return TL_EOVERFLOW;
-    }
-    if (head_len > SIZE_MAX / sizeof(tl_seq_t)) {
         return TL_EOVERFLOW;
     }
 
@@ -380,94 +323,69 @@ static tl_status_t memtable_flush_ooo_head(tl_memtable_t* mt,
         }
     }
 
-    size_t out_len = 0;
-    if (collect_drops) {
-        tl_intervals_imm_t tombs = tl_intervals_as_imm(&mt->active_tombs);
+    /* Room in the sink for every record a newer tombstone covers, before
+     * anything changes, so the pushes below cannot fail half way. */
+    tl_intervals_imm_t tombs = tl_intervals_as_imm(&mt->active_tombs);
+    size_t drops_len = tl_recvec_len(&mt->pending_drops);
+    size_t n_drop = 0;
+    tl_status_t st = memtable_count_sorted_tomb_drops(copy, copy_seqs, head_len,
+                                                      tombs, &n_drop);
+    if (st == TL_OK && n_drop > 0) {
+        st = tl_recvec_reserve(&mt->pending_drops, drops_len + n_drop);
+    }
+    if (st != TL_OK) {
+        tl__free(mt->alloc, copy_seqs);
+        tl__free(mt->alloc, copy);
+        return st;
+    }
+
+    size_t out_len = head_len;
+    if (n_drop > 0) {
         tl_intervals_cursor_t cur;
         tl_intervals_cursor_init(&cur, tombs);
-
+        out_len = 0;
         for (size_t i = 0; i < head_len; i++) {
-            tl_seq_t tomb_seq = 0;
-            if (tombs.len > 0) {
-                tomb_seq = tl_intervals_cursor_max_seq(&cur, copy[i].ts);
-            }
-            if (tomb_seq > copy_seqs[i]) {
-                tl_status_t drop_st = tl_recvec_push(dropped, copy[i].ts,
-                                                     copy[i].handle);
-                if (drop_st != TL_OK) {
-                    tl__free(mt->alloc, copy_seqs);
-                    tl__free(mt->alloc, copy);
-                    return drop_st;
-                }
+            if (tl_intervals_cursor_max_seq(&cur, copy[i].ts) > copy_seqs[i]) {
+                st = tl_recvec_push(&mt->pending_drops, copy[i].ts, copy[i].handle);
+                TL_ASSERT(st == TL_OK);   /* reserved above */
                 continue;
             }
             copy[out_len++] = copy[i];
         }
-    } else {
-        out_len = head_len;
     }
 
     tl__free(mt->alloc, copy_seqs);
 
-    size_t dropped_count = head_len - out_len;
-    size_t dec = 0;
-    bool dec_valid = true;
-    if (head_len > 0) {
-        if (!tl__alloc_would_overflow(head_len, sizeof(tl_seq_t))) {
-            dec = head_len * sizeof(tl_seq_t);
-        } else {
-            dec_valid = false;
-        }
-        if (dec_valid && dropped_count > 0) {
-            if (!tl__alloc_would_overflow(dropped_count, TL_RECORD_SIZE)) {
-                size_t drop_bytes = dropped_count * TL_RECORD_SIZE;
-                if (dec <= SIZE_MAX - drop_bytes) {
-                    dec += drop_bytes;
-                } else {
-                    dec_valid = false;
-                }
-            } else {
-                dec_valid = false;
-            }
-        }
-    }
-
     if (out_len == 0) {
         tl__free(mt->alloc, copy);
-        memtable_reset_ooo_head(mt);
-        memtable_sub_bytes(mt, dec, dec_valid);
-        mt->epoch++;
-        return TL_OK;
+    } else {
+        uint64_t gen = ++mt->ooo_next_gen;
+        tl_ooorun_t* run = NULL;
+        tl_ooorunset_t* new_set = NULL;
+        st = tl_ooorun_create(mt->alloc, copy, out_len, applied_seq, gen, &run);
+        if (st != TL_OK) {
+            tl__free(mt->alloc, copy);
+        } else {
+            st = tl_ooorunset_append(mt->alloc, mt->ooo_runs, run, &new_set);
+            tl_ooorun_release(run);   /* the new set holds its own reference */
+        }
+        if (st != TL_OK) {
+            mt->pending_drops.len = drops_len;   /* undo this flush's drops */
+            return st;
+        }
+
+        tl_ooorunset_t* old_set = mt->ooo_runs;
+        mt->ooo_runs = new_set;
+        if (old_set != NULL) {
+            tl_ooorunset_release(old_set);
+        }
     }
 
-    uint64_t gen = ++mt->ooo_next_gen;
-    tl_ooorun_t* run = NULL;
-    tl_status_t st = tl_ooorun_create(mt->alloc, copy, out_len, applied_seq,
-                                      gen, &run);
-    if (st != TL_OK) {
-        tl__free(mt->alloc, copy);
-        return st;
-    }
-
-    tl_ooorunset_t* new_set = NULL;
-    st = tl_ooorunset_append(mt->alloc, mt->ooo_runs, run, &new_set);
-    if (st != TL_OK) {
-        tl_ooorun_release(run);
-        return st;
-    }
-
-    tl_ooorunset_t* old_set = mt->ooo_runs;
-    mt->ooo_runs = new_set;
-    if (old_set != NULL) {
-        tl_ooorunset_release(old_set);
-    }
-    tl_ooorun_release(run); /* Runset now owns a reference */
-
+    /* The run keeps no per-record seqs. Dropped records stay in the estimate
+     * (they sit in the sink) until the seal resets it. */
     memtable_reset_ooo_head(mt);
-
+    memtable_sub_bytes(mt, seq_bytes);
     mt->epoch++;
-    memtable_sub_bytes(mt, dec, dec_valid);
-
     return TL_OK;
 }
 
@@ -528,7 +446,7 @@ tl_status_t tl_memtable_insert(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle
      * insert itself is already committed, so a flush failure only surfaces as
      * TL_EBUSY (the record IS in the log). */
     if (tl_recvec_len(&mt->ooo_head) >= mt->ooo_chunk_records) {
-        tl_status_t flush_st = memtable_flush_ooo_head(mt, false, seq, NULL);
+        tl_status_t flush_st = memtable_flush_ooo_head(mt, false, seq);
         if (flush_st != TL_OK) {
             return TL_EBUSY;
         }
@@ -613,9 +531,10 @@ tl_status_t tl_memtable_insert_batch(tl_memtable_t* mt,
         mt->last_inorder_ts = records[n - 1].ts;
         inserted = n;
     } else {
-        /* Per-record path: pre-reserve worst-case capacity in both the run
-         * and OOO head so each push is infallible and the whole batch is
-         * all-or-nothing. */
+        /* Per-record path. Route the batch once without storing it, so the
+         * run and the OOO head each reserve exactly their share (F-157:
+         * reserving n in both pinned 24 B/record for nothing). Every push
+         * below is then infallible and the batch is all-or-nothing. */
         size_t run_len = tl_recvec_len(&mt->active_run);
         size_t ooo_len = tl_recvec_len(&mt->ooo_head);
 
@@ -623,20 +542,29 @@ tl_status_t tl_memtable_insert_batch(tl_memtable_t* mt,
             return TL_EOVERFLOW;
         }
 
-        st = tl_recvec_reserve(&mt->active_run, run_len + n);
+        size_t n_run = 0;
+        tl_ts_t last = mt->last_inorder_ts;
+        for (size_t i = 0; i < n; i++) {
+            if (run_len + n_run == 0 || records[i].ts >= last) {
+                last = records[i].ts;
+                n_run++;
+            }
+        }
+
+        st = tl_recvec_reserve(&mt->active_run, run_len + n_run);
         if (st != TL_OK) {
             return st;
         }
-        st = tl_seqvec_reserve(&mt->active_run_seqs, run_len + n);
+        st = tl_seqvec_reserve(&mt->active_run_seqs, run_len + n_run);
         if (st != TL_OK) {
             return st;
         }
 
-        st = tl_recvec_reserve(&mt->ooo_head, ooo_len + n);
+        st = tl_recvec_reserve(&mt->ooo_head, ooo_len + (n - n_run));
         if (st != TL_OK) {
             return st;
         }
-        st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + n);
+        st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + (n - n_run));
         if (st != TL_OK) {
             return st;
         }
@@ -666,7 +594,7 @@ tl_status_t tl_memtable_insert_batch(tl_memtable_t* mt,
     memtable_add_record_bytes(mt, inserted);
 
     if (tl_recvec_len(&mt->ooo_head) >= mt->ooo_chunk_records) {
-        tl_status_t flush_st = memtable_flush_ooo_head(mt, false, seq, NULL);
+        tl_status_t flush_st = memtable_flush_ooo_head(mt, false, seq);
         if (flush_st != TL_OK) {
             /* Records are already in the log; flush failure is signalled as
              * backpressure so the caller can retry the maintenance step. */
@@ -774,8 +702,6 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     tl_seq_t* run_seqs = NULL;
     tl_interval_t* tombs = NULL;
     tl_ooorunset_t* ooo_runs = NULL;
-    tl_recvec_t dropped_vec;
-    tl_recvec_init(&dropped_vec, mt->alloc);
 
     /* Allocate the memrun shell before detaching the active arrays so that an
      * ENOMEM here leaves the writer-visible state intact and retryable. */
@@ -784,50 +710,33 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
         goto cleanup;
     }
 
-    /* Size the drop buffer BEFORE any mutation so every push after the active
-     * arrays are detached cannot need a failing allocation (failure-atomicity:
-     * active state is PRESERVED on ENOMEM/EBUSY). The sorted active run and a
-     * sorted OOO head get exact zero-alloc cursor counts; an unsorted head
-     * uses head_len as a trivially correct upper bound instead of copy+sorting
-     * it just to count — the mandatory head flush below sorts the same data
-     * anyway. The over-reservation is bounded by one OOO chunk and is freed
-     * with the drop buffer. */
+    /* The seal's drops join the sink, which holds those of earlier head
+     * flushes and is handed out below. Size it BEFORE any mutation so every
+     * push after the active arrays are detached cannot need a failing
+     * allocation (failure-atomicity: active state is PRESERVED on
+     * ENOMEM/EBUSY): the whole head as its bound (the head flush sorts it)
+     * and an exact cursor count over the sorted active run. */
     tl_intervals_imm_t active_tombs = tl_intervals_as_imm(&mt->active_tombs);
-    size_t head_len = tl_recvec_len(&mt->ooo_head);
-    size_t ooo_drop_bound = 0;
-    if (active_tombs.len > 0 && head_len > 0) {
-        if (mt->ooo_head_sorted || head_len <= 1) {
-            st = memtable_count_sorted_tomb_drops(
-                tl_recvec_data(&mt->ooo_head),
-                tl_seqvec_data(&mt->ooo_head_seqs),
-                head_len,
-                active_tombs,
-                &ooo_drop_bound);
-            if (st != TL_OK) {
-                goto cleanup;
-            }
-        } else {
-            ooo_drop_bound = head_len;
+    if (active_tombs.len > 0) {
+        size_t active_drop_count = 0;
+        st = memtable_count_sorted_tomb_drops(
+            tl_recvec_data(&mt->active_run),
+            tl_seqvec_data(&mt->active_run_seqs),
+            tl_recvec_len(&mt->active_run),
+            active_tombs,
+            &active_drop_count);
+        if (st != TL_OK) {
+            goto cleanup;
         }
-    }
-    size_t active_drop_count = 0;
-    st = memtable_count_sorted_tomb_drops(
-        tl_recvec_data(&mt->active_run),
-        tl_seqvec_data(&mt->active_run_seqs),
-        tl_recvec_len(&mt->active_run),
-        active_tombs,
-        &active_drop_count);
-    if (st != TL_OK) {
-        goto cleanup;
-    }
-
-    if (ooo_drop_bound > SIZE_MAX - active_drop_count) {
-        st = TL_EOVERFLOW;
-        goto cleanup;
-    }
-    size_t needed_drops = ooo_drop_bound + active_drop_count;
-    if (needed_drops > 0) {
-        st = tl_recvec_reserve(&dropped_vec, needed_drops);
+        size_t drops_len = tl_recvec_len(&mt->pending_drops);
+        size_t head_len = tl_recvec_len(&mt->ooo_head);
+        if (head_len > SIZE_MAX - drops_len ||
+            active_drop_count > SIZE_MAX - drops_len - head_len) {
+            st = TL_EOVERFLOW;
+            goto cleanup;
+        }
+        st = tl_recvec_reserve(&mt->pending_drops,
+                               drops_len + head_len + active_drop_count);
         if (st != TL_OK) {
             goto cleanup;
         }
@@ -835,7 +744,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
 
     /* Drain the OOO head into a final sorted run so the sealed memrun contains
      * a complete, immutable picture of pending out-of-order writes. */
-    st = memtable_flush_ooo_head(mt, true, applied_seq, &dropped_vec);
+    st = memtable_flush_ooo_head(mt, true, applied_seq);
     if (st != TL_OK) {
         goto cleanup;
     }
@@ -867,7 +776,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
             tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, run[i].ts);
             if (tomb_seq > run_seqs[i]) {
                 /* Reserved above: this push never needs to allocate. */
-                st = tl_recvec_push(&dropped_vec, run[i].ts, run[i].handle);
+                st = tl_recvec_push(&mt->pending_drops, run[i].ts, run[i].handle);
                 if (st != TL_OK) {
                     goto cleanup;
                 }
@@ -927,7 +836,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
 
     if (out_dropped != NULL && out_dropped_len != NULL) {
         size_t dropped_len = 0;
-        tl_record_t* dropped = tl_recvec_take(&dropped_vec, &dropped_len);
+        tl_record_t* dropped = tl_recvec_take(&mt->pending_drops, &dropped_len);
         if (dropped_len == 0 && dropped != NULL) {
             /* The upper-bound reservation can leave a non-NULL but empty
              * buffer; normalize so *out_dropped is NULL exactly when nothing
@@ -938,19 +847,19 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
         *out_dropped = dropped;
         *out_dropped_len = dropped_len;
     } else {
-        tl_recvec_destroy(&dropped_vec);
+        tl_recvec_destroy(&mt->pending_drops);
     }
 
     return TL_OK;
 
 cleanup:
+    /* The sink stays: it holds the drops of earlier head flushes. */
     tl__free(mt->alloc, run);
     tl__free(mt->alloc, run_seqs);
     if (ooo_runs != NULL) {
         tl_ooorunset_release(ooo_runs);
     }
     tl__free(mt->alloc, tombs);
-    tl_recvec_destroy(&dropped_vec);
     tl__free(mt->alloc, mr);
     return st;
 }

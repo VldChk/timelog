@@ -1041,6 +1041,132 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
     tl_close(tl);
 }
 
+/* F-157: a counting allocator. Each block carries its size in a header, so the
+ * live and peak bytes do not depend on the C library. One thread only. */
+#define F157_HDR ((size_t)16)
+static size_t f157_live, f157_peak;
+
+static void* f157_malloc(void* ctx, size_t n) {
+    (void)ctx;
+    char* b = (char*)malloc(F157_HDR + n);
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, &n, sizeof(n));
+    f157_live += n;
+    f157_peak = (f157_live > f157_peak) ? f157_live : f157_peak;
+    return b + F157_HDR;
+}
+
+static void* f157_calloc(void* ctx, size_t k, size_t n) {
+    if (n != 0 && k > SIZE_MAX / n) {
+        return NULL;
+    }
+    void* p = f157_malloc(ctx, k * n);
+    if (p != NULL) {
+        memset(p, 0, k * n);
+    }
+    return p;
+}
+
+static void f157_free(void* ctx, void* p) {
+    (void)ctx;
+    if (p != NULL) {
+        size_t n;
+        memcpy(&n, (char*)p - F157_HDR, sizeof(n));
+        f157_live -= n;
+        free((char*)p - F157_HDR);
+    }
+}
+
+static void* f157_realloc(void* ctx, void* p, size_t n) {
+    if (p == NULL) {
+        return f157_malloc(ctx, n);
+    }
+    size_t old;
+    memcpy(&old, (char*)p - F157_HDR, sizeof(old));
+    char* b = (char*)realloc((char*)p - F157_HDR, F157_HDR + n);
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, &n, sizeof(n));
+    f157_live = f157_live - old + n;
+    f157_peak = (f157_live > f157_peak) ? f157_live : f157_peak;
+    return b + F157_HDR;
+}
+
+/* F-157: one shuffled batch of 1M records (almost all out of order) into a
+ * 64 MiB memtable. The per-record path reserved the whole batch in both the
+ * active run and the OOO head, and the head kept that capacity for the life of
+ * the log (the review: 56.3 B/record after flush and compaction at 5M records,
+ * against 16 for a sorted batch). Now each vector reserves its share and a
+ * head far above its chunk size is freed when it empties. Measured here
+ * (B/record): peak 73.2, after the batch 16.0, after flush and compaction
+ * 16.0; before the fix 98.3, 57.9 and 41.2; reserving the batch in both
+ * vectors again: peak 98.3, after the batch 32.8. */
+TEST_DECLARE(f157_unsorted_batch_memory) {
+    enum { N = 1000000 };
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = (size_t)64 << 20;
+    cfg.allocator.malloc_fn = f157_malloc;
+    cfg.allocator.calloc_fn = f157_calloc;
+    cfg.allocator.realloc_fn = f157_realloc;
+    cfg.allocator.free_fn = f157_free;
+    f157_live = 0;
+    f157_peak = 0;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t* r = (tl_record_t*)malloc(N * sizeof(*r));   /* the caller's: not counted */
+    TEST_ASSERT_NOT_NULL(r);
+    for (size_t i = 0; i < N; i++) {
+        r[i].ts = (tl_ts_t)i;
+        r[i].handle = i + 1;
+    }
+    uint64_t x = 88172645463325252ull;
+    for (size_t i = N - 1; i > 0; i--) {   /* Fisher-Yates */
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        size_t j = (size_t)(x % (i + 1));
+        tl_record_t t = r[i]; r[i] = r[j]; r[j] = t;
+    }
+
+    size_t base = f157_live;
+    f157_peak = base;
+    tl_status_t st = tl_append_batch(tl, r, N, 0);
+    free(r);
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+    double peak = (double)(f157_peak - base) / N;
+    double after_batch = (double)(f157_live - base) / N;
+
+    /* Trigger state: the batch went through the OOO head into a sealed memrun. */
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool trigger = tl_memview_sealed_len(mv) == 1 &&
+                   tl_memrun_ooo_len(tl_memview_sealed_get(mv, 0)) > N / 2;
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(trigger, "trigger not reached: the batch did not pass the OOO head");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    while ((st = tl_maint_step(tl)) == TL_OK) {
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    TEST_ASSERT_EQ_U64(N, func_stats(tl).records_estimate);
+    double after = (double)(f157_live - base) / N;
+
+    char msg[240];
+    snprintf(msg, sizeof(msg),
+             "F-157: bytes per record: peak %.1f (want <= 80), after the batch %.1f (want <= 17), "
+             "after flush and compaction %.1f (want <= 17)", peak, after_batch, after);
+    TEST_ASSERT_MSG(peak <= 80.0 && after_batch <= 17.0 && after <= 17.0, msg);
+
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
 static uint64_t f089_rows(tl_iter_t* it) {
     uint64_t n = 0;
     tl_record_t rec;
@@ -3440,6 +3566,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_count_cross_validate_l1);
     RUN_TEST(f068_count_ooo_runs_with_tombstones);
     RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
+    RUN_TEST(f157_unsorted_batch_memory);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 
