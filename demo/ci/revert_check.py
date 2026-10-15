@@ -4,10 +4,11 @@
     python3 demo/ci/revert_check.py A..B --root DIR [--map FILE] [--ratchet MUTANTS_JSON] [--deferred FILE]
                                          [--py PYTHON[,PYTHON]] [--jobs N]
 
-Checks the non-merge commits of A..B whose subject starts with "fix(F-" (finding IDs from the subject) and the
-commits named in --map (default demo/ci/revert_map.txt; lines "<sha or unique prefix> F-xxx [F-yyy ...]", or
-"<sha> none" for a commit that changes no behaviour; # starts a comment; a map entry wins over the subject). Any other
-commit that changes a shipped file (PRODUCT) is UNCHECKED and fails the run until the map names its findings or none.
+Checks the non-merge commits of A..B whose subject starts with "fix(F-xxx)" or "fix(F-xxx, F-yyy, ...)" (the IDs)
+and the commits named in --map (default demo/ci/revert_map.txt; lines "<sha or unique prefix> F-xxx [F-yyy ...]", or
+"<sha> none" for a commit that changes no behaviour; # starts a comment; a map entry wins over the subject; any other
+line exits 2). Any other commit that changes a shipped file (PRODUCT), even one with a malformed fix(F- subject, is
+UNCHECKED and fails the run until the map names its findings or none.
 For each checked commit, in a detached scratch worktree at B, per finding ID, the tests whose names carry it (f0xx)
 run first WITH the fix, where they must pass (else UNSTABLE: a flaky or broken test proves nothing); then the commit's
 product changes are reverse-applied (not the test directories, demo/ci/mutants.py, docs/ or *.md: a commit with
@@ -24,7 +25,8 @@ only when each guard is a leg of the full tier, validate_matrix.FULL, or a ratch
 NOTEST or UNSTABLE is covered when the finding's ratchet rows (rows of --ratchet, the mutants.json that
 demo/ci/mutants.py wrote for tip B without --only, named F-xxx or F-xxx-..., expect killed) are all KILLED, a threaded
 row in 3 of 3 runs. A commit shows its worst finding. Exit 1 on any SURVIVED, UNCHECKED, unguarded DEFERRED, or
-uncovered CONFLICT, NOTEST or UNSTABLE; 2 on a ratchet summary from another commit or from an --only run.
+uncovered CONFLICT, NOTEST or UNSTABLE; 2 on a malformed --map line, or a ratchet summary from another commit or from
+an --only run.
 Writes DIR/revert_check.md and .json and one log per commit in DIR/logs; scratch worktrees are removed.
 """
 from __future__ import annotations
@@ -270,11 +272,21 @@ def load_ratchet(path: Path | None, tip: str) -> list[dict] | None:
     return data["rows"]
 
 
+def map_ids(words: list[str]) -> list[str] | None:
+    """The findings of a map line, the words after its sha: [] for exactly 'none', the IDs when every word is F-xxx;
+    None for anything else (F-171,F-152, F-28, f-171, nothing), which stops the run: a typo is no 'none' (cp0-v-6)."""
+    if words == ["none"]:
+        return []
+    return [w[2:] for w in words] if words and all(re.fullmatch(r"F-\d{3}", w) for w in words) else None
+
+
 def finding_ids(sha: str, subject: str, mapped: dict[str, list[str]]) -> list[str] | None:
-    """The findings a commit claims: its map entry ([] for none), else its fix(F-...) subject; None if neither."""
+    """The findings a commit claims: its map entry ([] for none), else the IDs of a fix(F-xxx[, F-yyy ...]) subject;
+    None if neither, a malformed ID list included (fix(F-28), fix(F-171,F-28)): UNCHECKED, never NONE (cp0-v-6)."""
     if sha in mapped:
         return mapped[sha]
-    return re.findall(r"F-(\d{3})", subject.split(":")[0]) if subject.startswith("fix(F-") else None
+    m = re.match(r"fix\((F-\d{3}(?:,\s*F-\d{3})*)\)", subject)
+    return re.findall(r"\d{3}", m.group(1)) if m else None
 
 
 def ships(paths: list[str]) -> bool:
@@ -304,7 +316,6 @@ def main() -> int:
     a.ratchet = load_ratchet(a.ratchet, tip)
     if a.ratchet is None:
         return 2
-    slot = heavy_slot(a.root)  # noqa: F841 (held until exit: it builds and tests like a matrix leg)
     lines, a.deferred = a.deferred.read_text().splitlines() if a.deferred.is_file() else [], {}
     for line in lines:
         w = line.split("#")[0].split(maxsplit=2)
@@ -314,12 +325,17 @@ def main() -> int:
     for line in a.map.read_text().splitlines() if a.map.is_file() else []:
         words = line.split("#")[0].split()
         if words:
+            ids = map_ids(words[1:])
+            if ids is None:
+                print(f"{a.map}: {line!r}: want '<sha> F-xxx [F-yyy ...]' or '<sha> none'", file=sys.stderr)
+                return 2
             sha = git("rev-parse", "--verify", "--quiet", words[0] + "^{commit}", check=False).stdout.strip()
             if not sha:
                 print(f"warning: map entry {words[0]} is no commit here", file=sys.stderr)
             elif git("merge-base", "--is-ancestor", sha, tip, check=False).returncode:
                 print(f"warning: mapped commit {sha[:9]} is not in the history of {tip[:9]}", file=sys.stderr)
-            mapped[sha] = [w[2:] for w in words[1:] if re.fullmatch(r"F-\d{3}", w)]
+            mapped[sha] = ids
+    slot = heavy_slot(a.root)  # noqa: F841 (held until exit: it builds and tests like a matrix leg)
     results = []
     for line in git("log", "--reverse", "--no-merges", "--format=%H%x09%s", a.range).stdout.splitlines():
         sha, subject = line.split("\t", 1)

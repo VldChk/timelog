@@ -372,6 +372,14 @@ mut("F-181-unchecked", "ci", "killed",
     (RC, '    return any(p == s or p.startswith(s + "/") for p in paths for s in PRODUCT)\n', "    return False\n"),
     why="a product commit neither named fix(F-...) nor mapped is skipped silently (11 in e5797e6..fdfe463)")
 # The fresh CP0 verifier's gates (cp0-fix-c)
+mut("F-181-map-none", "ci", "killed",
+    (RC, r'return [w[2:] for w in words] if words and all(re.fullmatch(r"F-\d{3}", w) for w in words) else None',
+     r'return [w[2:] for w in words if re.fullmatch(r"F-\d{3}", w)]   # MUTANT'),
+    why="a map word that is not F-xxx is dropped: 'F-171,F-152' reads as none, the F-171 fix as NONE (cp0-v-6)")
+mut("F-181-subject-none", "ci", "killed",
+    (RC, r'return re.findall(r"\d{3}", m.group(1)) if m else None',
+     r'return re.findall(r"F-(\d{3})", subject.split(":")[0]) if subject.startswith("fix(F-") else None   # MUTANT'),
+    why="a fix(F-28) subject claims no finding and reads as no behaviour change (cp0-v-6)")
 AB = "benchmarks/ab.py"
 mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
     why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")

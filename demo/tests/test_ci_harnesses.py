@@ -499,6 +499,24 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(rc.verdict(["py0 failed"], ["py0 failed"])[0], "UNSTABLE")  # red with the fix proves nothing
         self.assertEqual(rc.verdict(["c not run"], ["c not run"])[0], "NOTEST")
 
+    def test_f181_only_an_explicit_none_means_no_behaviour_change(self) -> None:
+        import revert_check as rc
+        # cp0-v-6: a malformed ID read as none, so the F-171 fix passed as NONE: a fix(F-...) subject without a valid
+        # ID list is UNCHECKED, a map line with a word other than F-xxx (or one 'none') stops the run
+        for subject in ("fix(F-28): planted", "fix(F-171,F-28): x", "fix(F-0281): x"):
+            with self.subTest(subject=subject):
+                self.assertIsNone(rc.finding_ids("ccc", subject, {}))
+        self.assertEqual(rc.finding_ids("ccc", "fix(F-007,F-019,F-128,F-107): x", {}), ["007", "019", "128", "107"])
+        for words in (["F-171,F-152"], ["F-28"], ["f-171"], ["F-171", "F-28"], ["none", "F-171"], ["None"], []):
+            with self.subTest(words=words):
+                self.assertIsNone(rc.map_ids(words))
+        self.assertEqual((rc.map_ids(["none"]), rc.map_ids(["F-171", "F-152"])), ([], ["171", "152"]))
+        for line in (CI / "revert_map.txt").read_text().splitlines():  # the tracked map parses
+            w = line.split("#")[0].split()
+            if w:
+                with self.subTest(line=line):
+                    self.assertIsNotNone(rc.map_ids(w[1:]))
+
     def test_f191_a_source_tree_is_built_from_scratch(self) -> None:
         ab = _ab(self)
         # cp0-v-1: a tree unpacked again at one path keeps file times older than the objects of the side's kept build
