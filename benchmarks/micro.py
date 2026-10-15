@@ -61,7 +61,7 @@ def ints(n, start=0):
     return array.array("q", range(start, start + n))
 
 
-@bench("F-092,F-152", "ns/op")
+@bench("F-092,F-152,F-167", "ns/op")
 def py_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
     ap = log.append
@@ -88,7 +88,7 @@ def py_extend():
     return (pc() - t0) / len(pairs) * 1e9
 
 
-@bench("F-092,F-152", "ns/record")
+@bench("F-092,F-152,F-167", "ns/record")
 def py_bulk_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(500_000)]
     ts = ints(len(objs))
@@ -104,7 +104,7 @@ def loaded(n=100_000, **kw):
     return log
 
 
-@bench("F-152,F-089", "us/op")
+@bench("F-152,F-089,F-167", "us/op")
 def py_iter_small():
     log, q = loaded(), 20_000
     t0 = pc()
@@ -114,7 +114,7 @@ def py_iter_small():
     return (pc() - t0) / q * 1e6
 
 
-@bench("F-152", "us/op")
+@bench("F-152,F-167", "us/op")
 def py_point():
     log, q = loaded(), 50_000
     t0 = pc()
@@ -122,6 +122,16 @@ def py_point():
         it = log.point(k)
         next(it)
         it.close()
+    return (pc() - t0) / q * 1e6
+
+
+@bench("F-167", "us/op")
+def py_min_ts():
+    """A reader that opens and closes a pinned snapshot: two pin_lock holds per call."""
+    log, q = loaded(), 50_000
+    t0 = pc()
+    for _ in range(q):
+        log.min_ts()
     return (pc() - t0) / q * 1e6
 
 

@@ -3,6 +3,8 @@
 
 #include <Python.h>
 #include <pythread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 
 /* Runtime finalization: Py_IsFinalizing (3.13+) is 3.12's exported _Py_IsFinalizing. Neither calls Python, touches
  * the error indicator or needs an attached thread state (F-162: 3.12 used to call sys.is_finalizing()). */
@@ -49,9 +51,9 @@ static inline int tl_py_dict_get_string_ref(PyObject* dict, const char* key, PyO
 #endif
 
 #if TL_PY_TSAN_ENABLED
-/* PyMutex and CPython critical sections live in libpython, which stock and CI
- * interpreters do not compile with TSan. Mirror their synchronization edges so
- * TSan can see the protection around the fields they guard (F-168). */
+/* CPython critical sections live in libpython, which stock and CI interpreters
+ * do not compile with TSan. Mirror their synchronization edges so TSan can see
+ * the protection around the fields they guard. */
 void __tsan_acquire(void* addr);
 void __tsan_release(void* addr);
 #define TL_PY_TSAN_ACQUIRE(addr) __tsan_acquire((void*)(addr))
@@ -62,85 +64,71 @@ void __tsan_release(void* addr);
 #endif
 
 /*===========================================================================
- * Mutex compat — PyMutex (3.13+) vs PyThread_type_lock fallback (3.12)
+ * Binding mutex (pin_lock, live_lock): a yield spinlock on every version
  *
- * Both branches expose:
- *   tl_py_mutex_t           opaque storage type (embed by value)
- *   tl_py_mutex_init(m)     returns 0 on success, -1 on failure
- *   tl_py_mutex_deinit(m)   releases resources (NULL-safe)
- *   TL_PY_MUTEX_LOCK(m)     blocking acquire
- *   TL_PY_MUTEX_UNLOCK(m)   release
+ *   tl_py_mutex_t           embed by value; nothing to free
+ *   tl_py_mutex_init(m)     cannot fail
+ *   TL_PY_MUTEX_LOCK(m)     acquire ordering; spins, yielding the CPU, never parks
+ *   TL_PY_MUTEX_UNLOCK(m)   release ordering
  *
- * Memory model:
- *   Acquire is a full memory barrier; release pairs with acquire on any
- *   other thread's acquire of the same mutex. PyMutex (3.13+) and
- *   PyThread_type_lock both honor this.
- *
- * Failure model:
- *   PyMutex is statically zero-initializable so init cannot fail on 3.13+.
- *   The 3.12 fallback allocates a PyThread_type_lock and CAN fail;
- *   callers MUST check the int return.
+ * A waiter never detaches its thread state (F-167). A contended PyMutex parked
+ * detached, and CPython handed it to a waiter parked for more than 1 ms before
+ * that waiter re-attached; a daemon thread that re-attaches once interpreter
+ * finalization has begun is frozen for ever, so it froze owning the lock and a
+ * teardown hook that needed the lock hung. A waiter that stays attached cannot
+ * be frozen owning the lock. The price: it holds up a stop-the-world until it
+ * has the lock, hence the holder rule in py_handle.h. With a GIL the lock is
+ * never contended (a holder keeps the GIL for its whole section).
+ * PyThread_type_lock also waits attached, but a lock pair costs ~175 more
+ * instructions on 3.14t (a call into libpython, a clock read, two semaphore
+ * operations) and min_ts takes two pairs.
+ * ponytail: a spin, no queue. A waiter burns a CPU for as long as a long hold
+ * lasts (a live-table rehash, close()'s release_all, a reader exit with a large
+ * blocked list); park attached (futex) if that ever shows in a profile.
  *===========================================================================*/
 
-#if PY_VERSION_HEX >= 0x030D0000
+typedef struct {
+    atomic_int held;                 /* 1 while owned */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    _Atomic(uint64_t) ops;           /* test builds: acquisitions */
+    _Atomic(uint64_t) max_hold_ns;   /* test builds: the longest hold */
+    uint64_t since_ns;               /* test builds: start of the current hold (the holder's) */
+#endif
+} tl_py_mutex_t;
 
-typedef PyMutex tl_py_mutex_t;
+void tl_py_mutex_wait(tl_py_mutex_t* m);      /* py_handle.c: the contended path */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+void tl_py_mutex_note_lock(tl_py_mutex_t* m);    /* py_handle.c: count and time each hold */
+void tl_py_mutex_note_unlock(tl_py_mutex_t* m);
+#endif
 
-static inline int tl_py_mutex_init(tl_py_mutex_t* m)
+static inline void tl_py_mutex_init(tl_py_mutex_t* m)
 {
-    /* PyMutex is statically zero-initializable. Be explicit. */
-    PyMutex zero = {0};
-    *m = zero;
-    return 0;
+    atomic_init(&m->held, 0);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    atomic_init(&m->ops, 0);
+    atomic_init(&m->max_hold_ns, 0);
+    m->since_ns = 0;
+#endif
 }
-static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
+static inline void tl_py_mutex_lock(tl_py_mutex_t* m)
 {
-    (void)m; /* PyMutex needs no explicit teardown. */
-}
-/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */
-#define TL_PY_MUTEX_LOCK(m)   (PyMutex_Lock(m), TL_PY_TSAN_ACQUIRE(m))
-#define TL_PY_MUTEX_UNLOCK(m) (TL_PY_TSAN_RELEASE(m), PyMutex_Unlock(m))
-
-/* Non-blocking acquire: succeed only from the fully-unlocked state. This is
- * exactly PyMutex_Lock's documented inline fast path (cpython/lock.h: CAS
- * _bits UNLOCKED->LOCKED) minus the parking slow path. Used by tp_traverse,
- * which must NEVER park: during a free-threaded stop-the-world collection
- * the lock holder may be a frozen thread that cannot run to release it. */
-static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
-{
-    uint8_t expected = _Py_UNLOCKED;
-    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {
-        return 0;
+    if (atomic_exchange_explicit(&m->held, 1, memory_order_acquire) != 0) {
+        tl_py_mutex_wait(m);
     }
-    TL_PY_TSAN_ACQUIRE(m);
-    return 1;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    tl_py_mutex_note_lock(m);
+#endif
 }
-
-#else /* PY_VERSION_HEX < 0x030D0000 */
-
-typedef PyThread_type_lock tl_py_mutex_t;
-
-static inline int tl_py_mutex_init(tl_py_mutex_t* m)
+static inline void tl_py_mutex_unlock(tl_py_mutex_t* m)
 {
-    *m = PyThread_allocate_lock();
-    return *m == NULL ? -1 : 0;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    tl_py_mutex_note_unlock(m);
+#endif
+    atomic_store_explicit(&m->held, 0, memory_order_release);
 }
-static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
-{
-    if (*m != NULL) {
-        PyThread_free_lock(*m);
-        *m = NULL;
-    }
-}
-#define TL_PY_MUTEX_LOCK(m)   ((void)PyThread_acquire_lock(*(m), WAIT_LOCK))
-#define TL_PY_MUTEX_UNLOCK(m) PyThread_release_lock(*(m))
-
-static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
-{
-    return PyThread_acquire_lock(*(m), NOWAIT_LOCK) == PY_LOCK_ACQUIRED;
-}
-
-#endif /* PY_VERSION_HEX */
+#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)
+#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)
 
 /*===========================================================================
  * Critical-section compat — Py_BEGIN_CRITICAL_SECTION (3.13+)

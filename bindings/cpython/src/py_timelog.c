@@ -534,9 +534,10 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 #endif
 
 /*
- * F-092: register n payloads in the live table BEFORE the engine call, with
- * no lock held (live_lock is a PyMutex and parks detached, so it must never
- * be taken under core_lock), then take core_lock.
+ * F-092: register n payloads in the live table BEFORE the engine call, before
+ * core_lock is taken (a registration may grow the table, O(live) under
+ * live_lock; under core_lock every reader would wait for it), then take
+ * core_lock.
  *
  * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
  * every objs[i] registered in *out_hctx. The caller already owns one strong
@@ -634,6 +635,11 @@ tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_
 
     Py_BEGIN_ALLOW_THREADS
     *out_status = fn(self->tl);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Test seam (F-001): TL_PY_TEST_CALL_HOLD_US stretches the engine call,
+     * detached with core_lock held. Read on every call. */
+    tl_py_test_hold_env("TL_PY_TEST_CALL_HOLD_US");
+#endif
     /* Release core_lock before re-attaching the thread state to prevent an
      * ABBA deadlock on GIL builds. */
     PyThread_release_lock(self->core_lock);
@@ -821,11 +827,9 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
     Py_ssize_t pos = 0;
     while (PyDict_Next(copy, &pos, &key, &value)) {
 #ifdef TL_PY_MODULE_TEST_HOOKS
-        {   /* Test seam (F-200): TL_PY_TEST_DICT_WALK_HOLD_US waits that long
-             * after each key, as if the walking thread were preempted there. */
-            const char* hold = getenv("TL_PY_TEST_DICT_WALK_HOLD_US");
-            tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
-        }
+        /* Test seam (F-200): TL_PY_TEST_DICT_WALK_HOLD_US waits that long after
+         * each key, as if the walking thread were preempted there. */
+        tl_py_test_hold_env("TL_PY_TEST_DICT_WALK_HOLD_US");
 #endif
         if (!PyUnicode_Check(key)) {
             PyErr_Format(PyExc_TypeError,
@@ -3356,6 +3360,35 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
     return PyLong_FromUnsignedLongLong(failures);
 }
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test builds: _lock_stats(reset=False) -> {"pin_lock": (acquisitions, longest
+ * hold in ns of the holder's CPU time), "live_lock": (...)} of the current
+ * handle context; reset zeroes them after the read. */
+static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
+{
+    int reset = 0;
+    if (!PyArg_ParseTuple(args, "|p", &reset)) {
+        return NULL;
+    }
+    tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
+    if (hctx == NULL) {
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+    }
+    tl_py_mutex_t* locks[2] = {&hctx->pin_lock, &hctx->live_lock};
+    unsigned long long v[4];
+    for (int i = 0; i < 2; i++) {
+        v[2 * i] = atomic_load_explicit(&locks[i]->ops, memory_order_relaxed);
+        v[2 * i + 1] = atomic_load_explicit(&locks[i]->max_hold_ns, memory_order_relaxed);
+        if (reset) {
+            atomic_store_explicit(&locks[i]->ops, 0, memory_order_relaxed);
+            atomic_store_explicit(&locks[i]->max_hold_ns, 0, memory_order_relaxed);
+        }
+    }
+    tl_py_handle_ctx_decref(hctx);
+    return Py_BuildValue("{s:(KK),s:(KK)}", "pin_lock", v[0], v[1], "live_lock", v[2], v[3]);
+}
+#endif
+
 static PyObject* PyTimelog_get_busy_events(PyTimelog* self, void* Py_UNUSED(closure))
 {
     uint64_t n = atomic_load_explicit(&self->busy_events, memory_order_relaxed);
@@ -3562,6 +3595,12 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"__exit__", (PyCFunction)PyTimelog_exit, METH_VARARGS,
      "Context manager exit (closes the timelog)."},
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
+     "_lock_stats(reset=False) -> dict (test builds only): acquisitions and the longest hold (ns of the holder's "
+     "CPU time) of pin_lock and live_lock."},
+#endif
 
     {NULL, NULL, 0, NULL}
 };

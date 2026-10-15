@@ -261,7 +261,7 @@ mut("F-171-walk", "py", "killed",
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
 PYTL = "bindings/cpython/include/timelogpy/py_timelog.h"
 mut("F-001", "py-ft-hooks", "killed", (PYTL, "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
-    why="stack 05/13A: free-threaded core_lock waits attached; the drain-hold seam test kills it every run")
+    why="stack 05/13A: free-threaded core_lock waits attached; the call-hold seam test kills it every run")
 mut("F-001-traverse", "py-ft-hooks", "killed",
     (PYT, "#ifndef Py_GIL_DISABLED\n/*\n * Non-blocking variant for tp_traverse", "#if 1   /* MUTANT */\n/*\n * Non-blocking variant for tp_traverse"),
     (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),
@@ -302,7 +302,7 @@ mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (rem
     why="half-up threshold overflows at window_quantum = INT64_MAX")
 # F-169's mutant only adds a build warning; since F-080 the binding builds with -Werror, so the failed build is its
 # kill (build_kills).
-mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", "/* TSan cannot see PyMutex's ordering (see TL_PY_TSAN_ACQUIRE above). */\n", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n"),
+mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", "#if PY_VERSION_HEX >= 0x030D0000\n#define TL_PY_OBJ_LOCK(obj)", "#if defined(__SANITIZE_THREAD__)   /* MUTANT: d074506's second TSan block */\n#include <sanitizer/tsan_interface.h>\n#define TL_PY_TSAN_ACQUIRE(m) __tsan_acquire(m)\n#define TL_PY_TSAN_RELEASE(m) __tsan_release(m)\n#else\n#define TL_PY_TSAN_ACQUIRE(m) ((void)0)\n#define TL_PY_TSAN_RELEASE(m) ((void)0)\n#endif\n#if PY_VERSION_HEX >= 0x030D0000\n#define TL_PY_OBJ_LOCK(obj)"),
     build_kills='"TL_PY_TSAN_ACQUIRE" redefined',
     why="the F-168 TSan macros defined a second time: 'macro redefined' in every binding build")
 
@@ -710,6 +710,20 @@ mut("F-015", "py", "killed", (PYT, "    if (tl_py_coerce_ts(args[0], out1) < 0) 
 mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */",
                               "        if (0 && ts_kw != NULL) {   /* MUTANT */"),
     why="append(ts, obj, ts=X) ignores ts=X and stores the record at ts")
+
+# ---- bind/U7 (CP4): pin_lock and live_lock wait attached (F-167); the dead try-lock (F-101 item 1) ----------------
+_SPIN = "#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)\n#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)\n"
+mut("F-167", "py-ft-hooks", "killed", (PYC, _SPIN, "#define TL_PY_MUTEX_LOCK(m)   PyMutex_Lock((PyMutex*)&(m)->held)   "
+                                       "/* MUTANT: v1.4.0's PyMutex */\n"
+                                       "#define TL_PY_MUTEX_UNLOCK(m) PyMutex_Unlock((PyMutex*)&(m)->held)\n"),
+    why="pin_lock waits detached again: a daemon frozen at exit owns it and the teardown hook hangs", threaded=True)
+mut("F-101-trylock", "py", "killed", (PYC, _SPIN, _SPIN + "static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)   "
+                                      "/* MUTANT: the dead helper */\n{\n    uint8_t expected = _Py_UNLOCKED;\n"
+                                      "    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {\n"
+                                      "        return 0;\n    }\n    return 1;\n}\n"),
+    build_kills="has no member named '_bits'",
+    why="the dead try-lock that pokes PyMutex._bits is back (it no longer compiles: no PyMutex)")
+
 
 # ---- perf/ooo-sort (CP5): the OOO head sort is an in-tree merge sort (F-166) ----------------------------------------
 RV = "core/src/internal/tl_recvec.c"

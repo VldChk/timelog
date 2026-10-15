@@ -21,6 +21,12 @@
  * - pins: a list of live pins (stamped by pin_epoch) under pin_lock, plus an
  *   atomic count of open readers that close() and reopen() consult
  *
+ * Holder rule (pin_lock, live_lock): a section under either lock is pure C. It
+ * runs no Python (no Py_DECREF, warning or Python allocator), never detaches or
+ * re-attaches its thread state, takes no critical section and no other lock.
+ * Waiters wait attached (py_compat.h, F-167): until the holder releases, a
+ * waiter holds up every stop-the-world, so keep the sections short.
+ *
  * See: docs/internals/components/python-binding-architecture.md
  *      docs/errors-and-retry-semantics.md
  */
@@ -237,11 +243,10 @@ typedef struct tl_py_handle_ctx {
     /**
      * Lock protecting the live-handle table (entries, cap, len,
      * tombstones, tracking_failed). Mandatory under free-threaded
-     * builds; on 3.12 with the PyThread_type_lock fallback it still
-     * provides correctness under any in-process overlap path. Held
-     * ONLY around bounded sections that mutate or scan the table;
-     * never across Py_DECREF, warnings, weakref callbacks, or any
-     * code that may execute Python.
+     * builds; with a GIL it is never contended. Held ONLY around
+     * bounded sections that mutate or scan the table (holder rule
+     * above); never across Py_DECREF, warnings, weakref callbacks, or
+     * any code that may execute Python.
      *
      * Lifetime invariant: no thread may be inside a live_lock-
      * protected section without holding a refcount on this ctx.
@@ -282,6 +287,11 @@ tl_py_handle_ctx_t* tl_py_handle_ctx_new(uint32_t drain_batch_limit);
  */
 void tl_py_handle_ctx_incref(tl_py_handle_ctx_t* ctx);
 void tl_py_handle_ctx_decref(tl_py_handle_ctx_t* ctx);
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/** Test seams (test builds only): sleep for the microseconds in env var `name`, if set. Pure C. */
+void tl_py_test_hold_env(const char* name);
+#endif
 
 /**
  * Destroy a handle context.
@@ -465,11 +475,6 @@ uint64_t tl_py_retired_queue_len(const tl_py_handle_ctx_t* ctx);
  * @return Allocation failure count
  */
 uint64_t tl_py_alloc_failures(const tl_py_handle_ctx_t* ctx);
-
-#ifdef TL_PY_MODULE_TEST_HOOKS
-/** Test seams only (never wheels): sleep `us` microseconds; 0 returns at once. */
-void tl_py_test_hold(uint32_t us);
-#endif
 
 #ifdef __cplusplus
 }
