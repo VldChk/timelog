@@ -197,6 +197,39 @@ class TestCoercion:
             _coerce_ts(TL_TS_MAX + 1)
 
 
+class TestWriteOverheads:
+    """F-107: log[ts] = obj is the C append(ts, obj); extend() reuses the caller's exact (int, obj) tuples."""
+
+    def test_f107_setitem_is_the_c_append(self):
+        import timelog
+
+        assert timelog.Timelog.__setitem__ is timelog._timelog.Timelog.append
+
+    def test_f107_setitem_coerces_guards_and_inserts(self):
+        from timelog import Timelog
+
+        log = Timelog(min_ts=100)
+        with pytest.raises(TypeError, match="bool not allowed"):
+            log[True] = "x"
+        with pytest.raises(TypeError, match="not float"):
+            log[1.5] = "x"
+        with pytest.raises(ValueError, match="min_ts"):
+            log[50] = "x"
+        log.close()
+        log = Timelog()
+        log[5] = "a"
+        assert log.at(5) == ["a"]
+        log.close()
+
+    def test_f107_extend_reuses_exact_int_tuples(self):
+        from timelog import Timelog
+
+        log = Timelog()
+        batch = [(1, "a"), (2, "b")]
+        assert all(a is b for a, b in zip(Timelog._valid_pairs(log, batch, None), batch, strict=True))
+        log.close()
+
+
 # =============================================================================
 # Category 4: Slicing
 # =============================================================================

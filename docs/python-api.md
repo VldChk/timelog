@@ -9,7 +9,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Iterator/span types: `TimelogIter`, `PageSpan`, `PageSpanIter`, `PageSpanObjectsView`
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
   `datetime` timestamp argument raises `TypeError` (the last two with a hint), one outside int64 `OverflowError`;
-  only `extend(..., insert_on_error=True)` skips such rows instead (see Write API).
+  only `extend()` can skip such rows instead (see Write API).
 
 ## Runtime Support
 
@@ -47,6 +47,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `append(obj, ts=...)`
 - `append(ts, obj)`
 - `extend([(ts, obj), ...], mostly_ordered=..., insert_on_error=...)`
+- `extend(timestamps, objects, mostly_ordered=..., insert_on_error=...)`
 - `bulk_append(timestamps, objects, mostly_ordered=None)`
 - `log[ts] = obj`
 
@@ -54,13 +55,25 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
-- `extend(..., insert_on_error=True)` (the default) SKIPS records whose
-  timestamp is type-invalid (e.g. a string or bool) and emits a
-  `RuntimeWarning` with the skip count; pass `insert_on_error=False` to
-  pre-validate the whole batch and insert all-or-nothing. A timestamp below
-  the `min_ts` floor always aborts the whole batch with `ValueError`
-  regardless of `insert_on_error` (floor violations are pre-validated, not
-  skippable).
+- `extend()` takes its rows (or timestamps and objects) positionally. A sized input (anything with `len()`, such
+  as a list; in the two-argument form both containers) and any input with `insert_on_error=False` is validated
+  whole before the first record is stored, so a bad row stores nothing. Any other iterator is validated and stored
+  chunk by chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
+  records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
+  leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
+  (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
+  inserted`. A sized input is held as validated rows for the call: one reference per row, plus a new `(ts, obj)`
+  pair for each row whose timestamp is not a plain `int` (such as `numpy.int64`). For one all-or-nothing engine
+  batch, use `bulk_append()`.
+- Invalid timestamps (what `append()` rejects: `bool`, `float`, `datetime`, `str`, `None`, a value outside int64)
+  follow `insert_on_error`. `None` (the default) skips them, counts them in `extend_skipped` and emits one
+  `FutureWarning` per call with the count and the first error; when no row of the call has a valid timestamp it
+  raises that first error instead, since nothing could be stored. `True` skips them with a `RuntimeWarning` (the
+  1.4 behaviour); `False` raises at the first one. Timelog 2.0 will raise by default. A row that is not a
+  `(ts, obj)` pair, or a timestamp below the `min_ts` floor, always raises `ValueError`. Skip warnings name the
+  caller's line.
+- `extend(timestamps, objects)` rejects a `str` or `bytes` objects container with `TypeError`, as
+  `bulk_append()` does.
 - `mostly_ordered` (and the instance-level `mostly_ordered_default`) is
   accepted for compatibility and currently ignored: the engine always
   verifies sortedness itself, so the hint has no effect today.
@@ -174,9 +187,13 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   raises.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
-  total records dropped by `extend(insert_on_error=True)` skips. The
-  RuntimeWarning is deduplicated per call site by Python's warning machinery;
-  this counter is the monitorable signal for recurring drops.
+  total records with invalid timestamps that `extend()` skipped (the default
+  policy and `insert_on_error=True`), including skips before an error that
+  stopped the call. The skip warning (`FutureWarning`, or `RuntimeWarning` with
+  `insert_on_error=True`) is deduplicated per call site by Python's warning
+  machinery; this counter is the monitorable signal for recurring drops. A
+  default call in which no timestamp is valid raises instead and counts
+  nothing.
 - `alloc_failures` (property) -> allocation failures in the drop callback
   (each one is a deliberately leaked object, never a UAF).
 - `min_ts_floor` (property) -> the configured `min_ts` retention floor or

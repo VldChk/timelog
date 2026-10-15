@@ -207,8 +207,12 @@ def _check_python_symbols(repo_root: Path) -> list[str]:
     if timelog_class is None:
         return [f"Missing Python API class: {REQUIRED_PY_CLASS}"]
 
+    # A method may be declared in a class-level `if TYPE_CHECKING:` with its runtime binding in the else branch
+    # (Timelog.__setitem__ is the C append, F-107).
     methods = {
-        node.name for node in timelog_class.body
+        node.name
+        for stmt in timelog_class.body
+        for node in (stmt.body + stmt.orelse if isinstance(stmt, ast.If) else [stmt])
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     for method in REQUIRED_PY_METHODS:

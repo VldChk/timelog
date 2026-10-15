@@ -1872,6 +1872,33 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
     return -1;
 }
 
+/*
+ * Parse one extend() item into (ts, obj); *obj is a new reference. One
+ * timestamp conversion per item, and its error propagates (F-099: 1.4.0
+ * cleared it and converted again). Returns 0, or -1 with an exception set.
+ */
+static int
+tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
+{
+    PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : PySequence_Tuple(item);
+    if (pair == NULL) {
+        return -1;
+    }
+    if (PyTuple_GET_SIZE(pair) != 2) {
+        Py_DECREF(pair);
+        PyErr_SetString(PyExc_ValueError, "extend() expects (ts, obj) pairs");
+        return -1;
+    }
+    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||
+        tl_py_validate_ts(*ts, "timestamp") < 0) {
+        Py_DECREF(pair);
+        return -1;
+    }
+    *obj = Py_NewRef(PyTuple_GET_ITEM(pair, 1));
+    Py_DECREF(pair);
+    return 0;
+}
+
 static PyObject*
 PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
@@ -1879,9 +1906,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     PyObject* iterable = NULL;
     int mostly_ordered = 0;
-    static char* kwlist[] = {"iterable", "mostly_ordered", NULL};
+    static char* kwlist[] = {"", "mostly_ordered", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|p", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|$p:extend", kwlist,
                                      &iterable, &mostly_ordered)) {
         return NULL;
     }
@@ -1917,48 +1944,11 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
         memset(objs, 0, (size_t)n * sizeof(PyObject*));
 
         for (Py_ssize_t i = 0; i < n; i++) {
-            PyObject* item = PyTuple_GET_ITEM(seq, i); /* borrowed from our tuple */
             long long ts_ll;
-            PyObject* ts_obj;
             PyObject* obj;
-            int obj_is_strong = 0;
-
-            if (PyArg_ParseTuple(item, "OO", &ts_obj, &obj)
-                && tl_py_coerce_ts(ts_obj, &ts_ll) == 0) {
-                /* Parsed tuple directly */
-            } else {
-                PyErr_Clear();
-                PyObject* pair = PySequence_Tuple(item);
-                if (pair == NULL) {
-                    goto error_seq;
-                }
-                if (PyTuple_GET_SIZE(pair) != 2) {
-                    Py_DECREF(pair);
-                    PyErr_SetString(PyExc_ValueError,
-                        "extend() expects (ts, obj) pairs");
-                    goto error_seq;
-                }
-                ts_obj = PyTuple_GET_ITEM(pair, 0);
-                obj = PyTuple_GET_ITEM(pair, 1);
-                if (tl_py_coerce_ts(ts_obj, &ts_ll) < 0) {
-                    Py_DECREF(pair);
-                    goto error_seq;
-                }
-                /* obj may be owned only by this temporary tuple. */
-                Py_INCREF(obj);
-                obj_is_strong = 1;
-                Py_DECREF(pair);
-            }
-
-            if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
-                if (obj_is_strong) {
-                    Py_DECREF(obj);
-                }
+            /* item borrowed from our tuple; obj is a new reference */
+            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
                 goto error_seq;
-            }
-
-            if (!obj_is_strong) {
-                Py_INCREF(obj);
             }
             objs[i] = obj;
             records[i].ts = (tl_ts_t)ts_ll;
@@ -2023,6 +2013,7 @@ error_seq:
     }
 
     size_t n = 0;
+    size_t committed = 0;   /* records of committed chunks, for the error note */
     int busy_seen = 0;
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
 
@@ -2036,42 +2027,10 @@ error_seq:
         }
 
         long long ts_ll;
-        PyObject* ts_obj;
         PyObject* obj;
-        if (PyArg_ParseTuple(item, "OO", &ts_obj, &obj)
-            && tl_py_coerce_ts(ts_obj, &ts_ll) == 0) {
-            /* INCREF obj before DECREF item: obj is borrowed from tuple. */
-            Py_INCREF(obj);
-        } else {
-            PyErr_Clear();
-            PyObject* pair = PySequence_Tuple(item);
-            if (pair == NULL) {
-                Py_DECREF(item);
-                goto error_stream;
-            }
-            if (PyTuple_GET_SIZE(pair) != 2) {
-                Py_DECREF(pair);
-                Py_DECREF(item);
-                PyErr_SetString(PyExc_ValueError,
-                    "extend() expects (ts, obj) pairs");
-                goto error_stream;
-            }
-            ts_obj = PyTuple_GET_ITEM(pair, 0);
-            obj = PyTuple_GET_ITEM(pair, 1);
-            if (tl_py_coerce_ts(ts_obj, &ts_ll) < 0) {
-                Py_DECREF(pair);
-                Py_DECREF(item);
-                goto error_stream;
-            }
-            /* INCREF obj before DECREF pair: obj is borrowed from pair. */
-            Py_INCREF(obj);
-            Py_DECREF(pair);
-        }
-        /* obj is a strong reference from either path above. */
+        int prc = tl_py_parse_pair(item, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
-
-        if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
-            Py_DECREF(obj);
+        if (prc < 0) {
             goto error_stream;
         }
 
@@ -2097,6 +2056,7 @@ error_seq:
                 n = 0;
                 goto error_stream;
             }
+            committed += n;
             n = 0;
             continue;
         }
@@ -2140,6 +2100,23 @@ error_stream:
     free(records);
     free(objs);
     Py_DECREF(it);
+    if (committed > 0) {
+        /* PEP 678 note: the records committed before this error (F-007).
+         * No internal lock is held: add_note may run Python code. If adding
+         * the note fails, the original exception is raised without it. */
+        PyObject* exc = PyErr_GetRaisedException();
+        PyObject* note = PyUnicode_FromFormat(
+            "extend(): %zu record(s) from this iterable were committed "
+            "before this error; later records were not inserted", committed);
+        PyObject* r = (exc != NULL && note != NULL)
+            ? PyObject_CallMethod(exc, "add_note", "O", note) : NULL;
+        if (r == NULL) {
+            PyErr_Clear();
+        }
+        Py_XDECREF(r);
+        Py_XDECREF(note);
+        PyErr_SetRaisedException(exc);
+    }
     return NULL;
 }
 
@@ -3431,11 +3408,12 @@ static PyMethodDef PyTimelog_methods[] = {
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
     {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
-     "extend(iterable, *, mostly_ordered=False) -> None\n\n"
+     "extend(iterable, /, *, mostly_ordered=False) -> None\n\n"
      "Append multiple (ts, obj) records from an iterable.\n"
-     "For sequences, uses a single batch append (all-or-nothing).\n"
-     "For generators, uses chunked batches; records from completed chunks\n"
-     "are committed even if a later chunk fails.\n"
+     "For a list or tuple, uses a single batch append (all-or-nothing).\n"
+     "Any other iterable is read in chunks of 1024 records; the chunks\n"
+     "committed before an error stay, and the error carries a note with\n"
+     "their count.\n"
      "mostly_ordered is accepted for compatibility and currently ignored;\n"
      "sortedness is always verified, so the flag has no effect.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry.\n"

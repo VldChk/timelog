@@ -698,6 +698,35 @@ mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbo
 mut("F-048-oracle", "oracle", "killed", (*_LO, "        if (iv->data[mid].start < t1) {   /* MUTANT */"),
     why="the splice finds its first interval by start: the one straddling t1 escapes the union")
 
+# ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
+# overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
+PYF = "python/timelog/__init__.py"
+mut("F-007", "py", "killed", (PYF, "            super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)",
+                              "            super().extend(pairs, mostly_ordered=mostly_ordered)   # MUTANT"),
+    why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
+mut("F-007-note", "py", "killed", (PYT, "    if (committed > 0) {\n        /* PEP 678 note",
+                                   "    if (0 && committed > 0) {   /* MUTANT */\n        /* PEP 678 note"),
+    why="an error that stops extend() after a commit does not say how many records were committed")
+mut("F-019", "py", "killed", (PYF, "            if first is not None and not valid and insert_on_error is None:",
+                              "            if False:   # MUTANT"),
+    why="a default extend() with no valid timestamp stores nothing and only warns")
+mut("F-128", "py", "killed", (PYF, "        finally:\n            if skipped:\n",
+                              "        except BaseException:   # MUTANT: counted only at exhaustion\n            raise\n"
+                              "        else:\n            if skipped:\n"),
+    why="extend_skipped and the skip warning are lost when a later row aborts extend()")
+mut("F-107", "py", "killed", (PYF, "        __setitem__ = _CTimelog.append\n",
+                              "        def __setitem__(self, ts, obj):   # MUTANT: a Python layer again\n"
+                              "            _CTimelog.append(self, _coerce_ts(ts), obj)\n"),
+    why="log[ts] = obj runs through a Python method instead of the C append")
+mut("F-099", "py", "killed", (PYT, "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||",
+                              "    if ((tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 && (PyErr_Clear(),   /* MUTANT */\n"
+                              "         tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0)) ||"),
+    why="raw extend clears an item's conversion error and converts it a second time")
+mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (str, bytes, bytearray)):",
+                                    "            if False:   # MUTANT"),
+    why="extend(timestamps, 'ab') stores one record per character")
+
+
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
     runner's "Failed tests:" recap, a ctest failure, the test frame of a crash or timeout dump; else the test the C
