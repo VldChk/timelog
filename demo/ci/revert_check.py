@@ -13,7 +13,8 @@ For each checked commit, in a detached scratch worktree at B, per finding ID, th
 run first WITH the fix, where they must pass (else UNSTABLE: a flaky or broken test proves nothing); then the commit's
 product changes are reverse-applied (not the test directories, demo/ci/mutants.py, docs/ or *.md: a commit with
 nothing else is NOTEST), what the tests need is rebuilt, and they run again. The tests:
-  core C tests registered as RUN_TEST(...) in core/tests (selected with TL_TEST_FILTER; ASan+UBSan+LSan Debug);
+  core C tests registered as RUN_TEST(...) or RUN_TEST_OR_EXIT(...) in core/tests (selected with TL_TEST_FILTER;
+  ASan+UBSan+LSan Debug);
   binding C tests declared TEST(...) in bindings/cpython/tests (their executables through ctest, read per test;
   ASan+UBSan Debug against the first --py);
   pytest tests def test_...() in python/tests and demo/tests (pytest -k on each --py; default TL_PY_314T, else
@@ -65,14 +66,15 @@ def tests_for(tip: str, fid: str) -> dict[str, list]:
         out = git("grep", "-o", "-E", pattern, tip, "--", path, check=False).stdout
         return [tuple(line.split(":", 2)[1:]) for line in out.splitlines()]
 
-    def names(pattern: str, path: str, cut: slice) -> list:
-        return sorted({n for _, m in grep(pattern, path) if tok.search(n := m[cut])})
+    def names(pattern: str, path: str, cut=lambda m: m[4:]) -> list:  # "def test_x" -> "test_x"
+        return sorted({n for _, m in grep(pattern, path) if tok.search(n := cut(m))})
 
     bind = sorted({(Path(f).stem, m[5:-1]) for f, m in grep(r"^TEST\([a-z0-9_]+\)", "bindings/cpython/tests")
                    if tok.search(m[5:-1])})
-    return {"c": names(r"RUN_TEST\([a-z0-9_]+\)", "core/tests", slice(9, -1)), "bind": bind,
-            "py": names(r"def test_[A-Za-z0-9_]+", "python/tests", slice(4, None)),
-            "demo": names(r"def test_[A-Za-z0-9_]+", "demo/tests", slice(4, None))}
+    # RUN_TEST(name) and RUN_TEST_OR_EXIT(name), the threaded tests' form since F-116 (cp2b-c-1)
+    return {"c": names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)", "core/tests", lambda m: m[m.index("(") + 1:-1]),
+            "bind": bind, "py": names(r"def test_[A-Za-z0-9_]+", "python/tests"),
+            "demo": names(r"def test_[A-Za-z0-9_]+", "demo/tests")}
 
 
 def no_gil(log: Path, py: str) -> dict:

@@ -897,6 +897,9 @@ mut("F-084-gil", "ci", "killed",
     (SAN, '"${RUNNER_TEMP}/tsan" --count-finished || exit 1', '"${RUNNER_TEMP}/tsan" || exit 1'),
     why="the GIL-build TSan job drops a race after a finished thread, an exemption only the stock free-threaded "
         "interpreter needs (cp2b-a-12)")
+mut("F-203", "ci", "killed",
+    ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
+    why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")
 
 
 def killer(out: str, rc: int) -> str:

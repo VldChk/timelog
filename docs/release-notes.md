@@ -307,6 +307,9 @@ Focus: correctness fixes from the October 2026 review.
   to the CPython frames only). The GIL-build subinterpreter job counts a race
   after a finished thread (`tsan-gate --count-finished`), and the gate fails
   when its report directory is missing.
+- `demo/ci/revert_check.py` runs a reverted fix against its C tests registered
+  with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
+  `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
 - CI: the free-threaded TSan job and the compat freethreading leg run the
   stress tests at full depth; only the wheel and packaging smoke runs set
   `TIMELOG_SHORT_STRESS=1`.
