@@ -56,6 +56,17 @@ Focus: correctness fixes from the October 2026 review.
 - Garbage collection frees a log reachable from a live iterator's payload,
   and a log resurrected by its finalizer stays GC-tracked. Subinterpreter
   teardown with an open reader no longer leaks a thread.
+- A garbage cycle through a `Timelog` subclass that defines `__del__` and a
+  payload without its own cycle clearing, such as a tuple holding the log or
+  the log's bound method (`log.append(1, (log,))`), is collected: its engine
+  and maintenance thread are released. 1.4.0 leaked both, and nothing showed
+  in `gc.garbage`.
+- A `with log:` body that raises while a reader is open (an iterator, a
+  `PageSpan`, an exported memoryview) leaves the log closed: the open readers
+  keep reading their snapshots, and the engine and its maintenance thread
+  close when the last one ends. 1.4.0 left the log open. When the body
+  succeeds, `__exit__` still raises the `close()` error and the log stays
+  open.
 - C API: `tl_open()` rejects a NaN `delete_debt_threshold` with `TL_EINVAL`;
   1.4.0 accepted it and silently switched the delete-debt trigger off (Python
   already rejected it).

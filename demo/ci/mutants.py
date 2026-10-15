@@ -871,6 +871,16 @@ mut("F-044-order", "core", "killed",
 mut("S8", "oracle", "killed", _S8, threaded=True,
     why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
 
+# ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
+mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
+                              "    if (!self->closed && self->tl != NULL) {   /* MUTANT: 1.4.0 leaves an open log alone */\n"
+                              "        return 0;\n    }\n    tl_py_timelog_drop_handle_ctx(self);"),
+    why="tp_clear leaves an open log alone: a garbage cycle through a subclass with __del__ and a tuple payload leaks "
+        "the log and its worker thread")
+mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1);\n",
+                              "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
+    why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

@@ -1364,7 +1364,7 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
  *===========================================================================*/
 
 /**
- * Non-throwing close helper (close, finalizer, dealloc).
+ * Non-throwing close helper (close(), __exit__, tp_finalize, tp_clear).
  * Skips Python handle drain during interpreter finalization.
  */
 static uint64_t
@@ -1431,7 +1431,7 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
      * payload look externally referenced after the finalizer ran, so a
      * garbage cycle payload -> reader -> log was resurrected forever (log,
      * engine, worker thread and payloads leaked). Keep the canonical
-     * reference; tp_clear (closed log) or tp_dealloc drops it exactly once.
+     * reference; tp_clear or tp_dealloc drops it exactly once.
      */
     if (defer_engine_close) {
         handle_ctx = NULL;      /* not ours to release below */
@@ -1627,13 +1627,16 @@ static int
 PyTimelog_clear(PyTimelog* self)
 {
     /*
-     * tp_finalize performs lifecycle close. tp_clear only breaks Python
-     * reference cycles after the object is already API-closed, avoiding
-     * maintenance-thread joins from the GC clear phase.
+     * The finalizer's close, for a subclass whose __del__ replaced tp_finalize
+     * (F-097): a garbage cycle through a payload without tp_clear (a tuple, a
+     * bound method, the log itself) breaks only when the live table lets go,
+     * and the engine must stop first. With live pins the engine close waits
+     * for the readers, whose own context references keep the table alive.
+     * tp_clear runs only on unreachable objects, so no method is in flight;
+     * the worker join is the one tp_finalize already does in a collection.
      */
-    if (self->closed || self->tl == NULL) {
-        tl_py_timelog_drop_handle_ctx(self);
-    }
+    (void)pytimelog_close_no_raise(self, 1);
+    tl_py_timelog_drop_handle_ctx(self);
     return 0;
 }
 
@@ -2972,8 +2975,12 @@ PyTimelog_exit(PyTimelog* self, PyObject* args)
         if (exc_type == Py_None) {
             return NULL;  /* Propagate close() error. */
         }
-        /* Suppress close() error to preserve original exception. */
+        /* Keep the body's exception, and close anyway (F-098): the
+         * finalizer's close marks the log closed and leaves the engine to the
+         * open readers, which keep their snapshots; the engine closes when
+         * the last one ends. */
         PyErr_Clear();
+        (void)pytimelog_close_no_raise(self, 1);
         Py_RETURN_FALSE;
     }
 
