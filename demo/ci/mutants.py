@@ -405,6 +405,22 @@ mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    
 mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule_AddStringConstant(module, \"__version__\", TIMELOG_VERSION) < 0) {\n        return -1;\n    }\n", ""),
     why="the extension carries no __version__")
 
+# ---- facade/version-constant (CP3): __version__ is the extension's (F-014), no version lookup at import (F-122) ------
+mut("F-014", "py", "killed", ("python/timelog/__init__.py",
+                              "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n",
+                              ("try:   # MUTANT: 1.4.0's lookup of the pyproject.toml two levels above the package\n"
+                               "    import pathlib, tomllib\n"
+                               "    __version__ = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "
+                               "\"pyproject.toml\").read_text(encoding=\"utf-8\"))[\"project\"][\"version\"]\n"
+                               "except OSError:\n"
+                               "    pass\n"
+                               "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n")),
+    why="__version__ comes from the pyproject.toml above a --target install: the app's version, or a failed import")
+mut("F-122", "py", "killed", ("python/timelog/__init__.py", "from itertools import islice as _islice\n",
+                              ("from itertools import islice as _islice\n"
+                               "import importlib.metadata, tomllib   # MUTANT: the stdlib of 1.4.0's version lookup\n")),
+    why="import timelog loads importlib.metadata and tomllib again, most of 1.4.0's import time")
+
 # ---- Further rows of the F-118 (B) plan; their killer tests come with F-135, F-136, F-137, F-143, F-070 -----------
 mut("memview-skips-sealed", "core", "killed",
     ("core/src/delta/tl_memview.c", "        if (mr == NULL || !tl_memrun_validate(mr)) {", "        if (mr == NULL) {   /* MUTANT */"),

@@ -13,7 +13,6 @@ ruff timelog/__init__.py C408 Unnecessary `dict()` call (rewrite as a literal)
 ruff timelog/__init__.py C408 Unnecessary `dict()` call (rewrite as a literal)
 ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
 ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
-ruff timelog/__init__.py I001 Import block is un-sorted or un-formatted
 ruff timelog/__init__.py RUF022 `__all__` is not sorted
 ruff timelog/__init__.py RUF023 `Timelog.__slots__` is not sorted
 ruff timelog/__init__.py RUF100 Unused `noqa` directive (non-enabled: `E402`)
