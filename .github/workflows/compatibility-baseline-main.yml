@@ -78,6 +78,12 @@ jobs:
       - name: Build e2e targets
         run: cmake --build build --target timelog_e2e_build --config Release -j 2
 
+      # The C stress group at full depth (2 readers, 100k records, about 60 s),
+      # which the PR jobs run only in short mode (cp2b-c-10).
+      - name: C stress group at full depth
+        if: matrix.leg-label == 'subinterpreters-3.14-ubuntu'
+        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog
+
       - name: Run compatibility baseline
         shell: bash
         run: |

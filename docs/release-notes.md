@@ -330,6 +330,9 @@ Focus: correctness fixes from the October 2026 review.
 - CI: the free-threaded TSan job and every compat leg (the subinterpreter
   stress leg too) run the stress tests at full depth; only the wheel and
   packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
+- CI: the main-branch compatibility workflow runs the C stress group at full
+  depth (`TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 test_timelog`); `ctest`
+  and the PR jobs run its short mode. No CI job ran the full depth before.
 
 ## 1.4.0
 

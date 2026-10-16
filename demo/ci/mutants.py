@@ -934,6 +934,12 @@ mut("F-059-pipestatus", "ci", "killed", (SAN, '            2>&1 | tee "${RUNNER_
 # The required-checks list the owner follows (F-059 docs, F-063; cp2b-b-2): test_f059_ci_docs_make_every_tsan_job_...
 mut("F-059-docs", "ci", "killed", ("docs/CI_TESTS.md", "14. `Sanitizers / thread-sanitizer-core (ubuntu-latest)`\n", ""),
     why="CI_TESTS.md's required checks leave out a TSan job, so it never becomes a merge gate (cp2b-b-2)")
+# The C stress group at full depth on main (cp2b-c-10): test_f059_main_runs_the_c_stress_group_at_full_depth.
+mut("F-059-full-stress", "ci", "killed", (".github/workflows/compatibility-baseline-main.yml",
+                                          "        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
+                                          "        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 TIMELOG_SHORT_STRESS=1 "
+                                          "build/test_timelog\n"),
+    why="no CI job runs the C stress group at full depth again: main runs its short mode (cp2b-c-10)")
 
 
 def killer(out: str, rc: int) -> str:

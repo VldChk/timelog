@@ -270,6 +270,12 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertNotIn("full-depth soak", path.read_text(encoding="utf-8").lower())
 
+    def test_f059_main_runs_the_c_stress_group_at_full_depth(self) -> None:
+        # cp2b-c-10: CTest pins the stress group to its short mode, so only a direct run reaches full depth
+        steps = _steps(_jobs("compatibility-baseline-main.yml")["compatibility-baseline"])
+        self.assertIn("run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
+                      steps.get("C stress group at full depth", ""))
+
     def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
         # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes
         for workflow, job, out in (("packaging-pr.yml", "packaging-pr", "dist"),
