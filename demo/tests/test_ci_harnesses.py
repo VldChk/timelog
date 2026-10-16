@@ -748,6 +748,15 @@ class MatrixMachineryTests(unittest.TestCase):
             (Path(td) / "core" / "src" / "q" / "a.h").write_text("int x;\nbool is_open;\nint is_opened;\n")
             self.assertEqual(vm.f038_hits(Path(td)), [f"{Path('core/src/q/a.h')}:2"])
 
+    def test_f166_core_src_calls_no_qsort(self) -> None:
+        if (REPO_ROOT / "core" / "src").is_dir():  # the in-tree sorts replaced it (CP5-A-3, CP5-A-4)
+            self.assertEqual(vm.qsort_hits(REPO_ROOT), [])
+        with tempfile.TemporaryDirectory() as td:  # the static leg's scan sees a call, not a comment or a longer name
+            (Path(td) / "core" / "src" / "q").mkdir(parents=True)
+            (Path(td) / "core" / "src" / "q" / "a.c").write_text(
+                "/* qsort's worst case */\nqsort(a, n, 8, cmp);\nx = tl_qsort(a);\n    qsort (b, m, 8, cmp);\n")
+            self.assertEqual(vm.qsort_hits(Path(td)), [f"{Path('core/src/q/a.c')}:{n}" for n in (2, 4)])
+
     def test_f181_deferrals_name_checks_a_leg_runs(self) -> None:
         import mutants
         import revert_check as rc

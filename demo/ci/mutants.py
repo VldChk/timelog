@@ -1001,7 +1001,7 @@ mut("S8", "oracle", "killed", _S8, threaded=True,
     why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
-# sort and L1 merge (CP5-A-4, F-047) ----------------------------------------------------------------------------------
+# sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
 mut("F-044-flush-mu", "core", "killed",
     (CMP, "    TL_LOCK_FLUSH(tl);\n    tl_manifest_t* new_manifest = NULL;", "    tl_manifest_t* new_manifest = NULL;   /* MUTANT */"),
     (CMP, "            TL_UNLOCK_FLUSH(tl);\n            return st;", "            return st;"),
@@ -1022,6 +1022,19 @@ mut("F-047-insertion", "core", "killed",
      "            tl__sort_swap(a + (j - 1) * size, a + j * size, size);\n        }\n    }\n"
      "    n = 0;\n    size_t start = n / 2;"),
     why="the builder's in-tree sort is quadratic; the results are the same (f166_in_tree_sorts_make_n_log_n_comparisons)")
+mut("F-166-insertion", "core", "killed",
+    (RV, "    for (size_t width = 1; width < n; width *= 2) {",
+     "    for (size_t a = 1; a < n; a++) {   /* MUTANT: an insertion sort, O(n^2) */\n"
+     "        for (size_t b = a; b > 0 && (cmps++, !recseq_le(r, s, b - 1, b)); b--) {\n"
+     "            tl_record_t tr = r[b]; r[b] = r[b - 1]; r[b - 1] = tr;\n"
+     "            tl_seq_t tq = s[b]; s[b] = s[b - 1]; s[b - 1] = tq;\n        }\n    }\n"
+     "    for (size_t width = n; width < n; width *= 2) {"),
+    why="the out-of-order head sort is quadratic; the results are the same (f166_in_tree_sorts_make_n_log_n_comparisons)")
+mut("F-166-qsort", "ci", "killed",
+    (MS, "    tl__sort((void*)arr, len, sizeof(*arr), compare_seg_addr);",
+     "    qsort((void*)arr, len, sizeof(*arr), compare_seg_addr);   /* MUTANT */"),
+    why="core/src calls the C library's qsort again: its worst case and glibc's hidden buffer are the platform's "
+        "(test_f166_core_src_calls_no_qsort, the static leg's rule)")
 
 # ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
 mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
