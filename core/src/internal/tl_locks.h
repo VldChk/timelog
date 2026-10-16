@@ -102,7 +102,7 @@ TL_INLINE void tl_lock_release_check(tl_lock_id_t id) {
 #define TL_LOCK_WRITER(tl)    TL_LOCK(&(tl)->writer_mu, TL_LOCK_WRITER_MU)
 #define TL_UNLOCK_WRITER(tl)  TL_UNLOCK(&(tl)->writer_mu, TL_LOCK_WRITER_MU)
 
-/* Flush mutex - single flusher at a time */
+/* Flush mutex - one manifest publisher at a time: a flush or a compaction publish */
 #define TL_LOCK_FLUSH(tl)     TL_LOCK(&(tl)->flush_mu, TL_LOCK_FLUSH_MU)
 #define TL_UNLOCK_FLUSH(tl)   TL_UNLOCK(&(tl)->flush_mu, TL_LOCK_FLUSH_MU)
 
