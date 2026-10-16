@@ -195,9 +195,7 @@ Focus: correctness fixes from the October 2026 review.
 - Linux wheels are hardened: full RELRO, a stack protector
   (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
   partial RELRO and neither of the other two. Every GCC/Clang Release build
-  now compiles with a stack protector and at least `_FORTIFY_SOURCE=2`; a
-  higher level that the compiler or the packager's flags already set (3 on
-  Ubuntu's GCC and in Fedora's flags) is kept.
+  now compiles with the last two.
 - A build for 32-bit x86 stops with "timelog requires 8-byte alignment of
   int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
   performance note. Debug builds on Windows with MinGW or clang-gnu compile;
@@ -225,6 +223,10 @@ Focus: correctness fixes from the October 2026 review.
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- GCC and Clang Release builds add `_FORTIFY_SOURCE=2` only when the
+  compiler and the flags leave the level below 2, so a higher level is kept:
+  3 by default on Ubuntu's GCC, or a packager's `-D_FORTIFY_SOURCE=3` (as
+  Fedora's flags pass). The Linux wheels' compiler sets none and gets 2.
 - Out-of-order records are sorted with an in-tree merge sort when the
   memtable flushes or seals and when a snapshot copies the out-of-order
   buffer: O(n log n) on every platform C library, and its temporary memory
