@@ -1,32 +1,104 @@
 #!/usr/bin/env python3
 """C consumer smoke (F-156), run by tests-pr and by the mutants.py suite "consumer".
 
-    python3 core/tests/consumer/smoke.py BUILD_DIR WORK_DIR    (BUILD_DIR: a built Release tree of this repository)
+    python3 core/tests/consumer/smoke.py BUILD_DIR WORK_DIR [CHECK,...]    (BUILD_DIR: a built Release tree)
 
-1. The core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto).
-2. A Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link.
-3. A parent with no build type keeps none (CMakeLists.txt here checks both at configure).
+The checks, cheapest first; the first failure ends the run. Each uses fresh directories under WORK_DIR (a kept CMake
+cache would hide a changed default).
+  fortify  a Release compile gets _FORTIFY_SOURCE 2 or more, never below the compiler's default (Ubuntu's GCC: 3) or
+           a packager's level (F-202)
+  install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
+  embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
+           build type keeps none (CMakeLists.txt here checks both at configure)
+A step that needs clang prints SKIP with the reason when clang is missing.
 """
+import json
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-build, work = Path(sys.argv[1]), Path(sys.argv[2])
-tl = work / "tl"
-for d in (tl, work / "embed", work / "embed-default"):  # fresh parents: a kept cache would hide a changed default
-    shutil.rmtree(d, ignore_errors=True)
-work.mkdir(parents=True, exist_ok=True)
-for cmd in (["cmake", "--install", build, "--component", "core", "--prefix", tl],
-            ["clang", "-fno-lto", here / "main.c", "-I", tl / "include", tl / "lib" / "libtimelog.a",
-             "-lpthread", "-lm", "-o", work / "consumer"],
-            [work / "consumer"],
-            ["cmake", "-S", here, "-B", work / "embed", "-DCMAKE_BUILD_TYPE=Debug"],
-            ["cmake", "--build", work / "embed", "-j", "2"],
-            [work / "embed" / "consumer"],
-            ["cmake", "-S", here, "-B", work / "embed-default"]):
+root = here.parents[2]
+build, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+clang = shutil.which("clang")
+OFF = ["-DTIMELOG_BUILD_PYTHON=OFF", "-DTIMELOG_BUILD_CORE_TESTS=OFF", "-DTIMELOG_BUILD_DEMOS=OFF"]
+
+
+def sh(*cmd, fail=False, cwd=None) -> str:
+    """Run cmd and return its output; end the smoke if it fails (with fail=True: if it succeeds)."""
     print("+", *cmd, flush=True)
-    if subprocess.run([str(c) for c in cmd]).returncode:
-        sys.exit(f"C consumer smoke failed: {' '.join(map(str, cmd))}")
+    p = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, cwd=cwd)
+    if (p.returncode != 0) != fail:
+        print(p.stdout + p.stderr, end="")
+        sys.exit(f"C consumer smoke failed (exit {p.returncode}): {' '.join(map(str, cmd))}")
+    return p.stdout + p.stderr
+
+
+def need(ok: bool, what: str) -> None:
+    if not ok:
+        sys.exit(f"C consumer smoke failed: {what}")
+
+
+def fresh(name: str) -> Path:
+    shutil.rmtree(work / name, ignore_errors=True)
+    return work / name
+
+
+def compile_line(name: str, *flags: str) -> dict:
+    """The compile command of tl_timelog.c in a fresh Release configure of this repository."""
+    d = fresh(name)
+    sh("cmake", "-S", root, "-B", d, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *OFF, *flags)
+    return next(e for e in json.loads((d / "compile_commands.json").read_text()) if e["file"].endswith("tl_timelog.c"))
+
+
+def fortify_level(args: list, cwd: str) -> int:
+    m = re.search(r"^#define _FORTIFY_SOURCE (\d+)", sh(*args, "-dM", "-E", cwd=cwd), re.M)
+    return int(m.group(1)) if m else 0
+
+
+def fortify() -> None:
+    cases = (("toolchain default", "", None), ("no default", "-U_FORTIFY_SOURCE", 2),
+             ("a packager's 3", "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3", 3))
+    for i, (name, flags, want) in enumerate(cases):
+        e = compile_line(f"fortify{i}", f"-DCMAKE_C_FLAGS={flags}")
+        args = shlex.split(e["command"])  # preprocess instead of compiling: drop "-o OBJ" and "-c"
+        o = args.index("-o")
+        del args[o:o + 2]
+        args.remove("-c")
+        want = want or max(2, fortify_level([args[0], "-O3", "-x", "c", "/dev/null"], e["directory"]))
+        got = fortify_level(args, e["directory"])
+        print(f"fortify, {name}: _FORTIFY_SOURCE {got}, want {want}")
+        need(got == want, f"a Release compile ({name}) gets _FORTIFY_SOURCE {got}, not {want} (F-202)")
+
+
+def install() -> None:
+    tl = fresh("tl")
+    sh("cmake", "--install", build, "--component", "core", "--prefix", tl)
+    need((tl / "lib" / "libtimelog.a").is_file(), "cmake --install --component core installs no libtimelog.a")
+    if not clang:
+        print("SKIP: the clang -fno-lto link of the installed archive (clang not found)")
+        return
+    sh(clang, "-fno-lto", here / "main.c", "-I", tl / "include", tl / "lib" / "libtimelog.a", "-lpthread", "-lm",
+       "-o", work / "consumer")
+    sh(work / "consumer")
+
+
+def embed() -> None:
+    d = fresh("embed")
+    sh("cmake", "-S", here, "-B", d, "-DCMAKE_BUILD_TYPE=Debug")
+    sh("cmake", "--build", d, "-j", "2")
+    sh(d / "consumer")
+    sh("cmake", "-S", here, "-B", fresh("embed-default"))
+
+
+CHECKS = [fortify, install, embed]
+names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
+need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
+work.mkdir(parents=True, exist_ok=True)
+for check in CHECKS:
+    if check.__name__ in names:
+        check()
 print("C consumer smoke: ok")

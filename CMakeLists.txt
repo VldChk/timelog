@@ -113,6 +113,23 @@ else()
     # _POSIX_C_SOURCE=200809L enables POSIX.1-2008 features
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
+    # Hardening (F-085), Release only (FORTIFY needs optimisation): a stack
+    # protector, and _FORTIFY_SOURCE=2 unless the compiler or a packager's
+    # flags already give 2 or more: Ubuntu's GCC and Fedora's flags give 3,
+    # which a forced 2 lowered (F-202). The wheels' manylinux GCC gives none.
+    # ponytail: cached per build tree; changed C flags need a fresh tree.
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
+    check_c_source_compiles("#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
+#error FORTIFY_SOURCE below 2
+#endif
+int main(void) { return 0; }" TIMELOG_FORTIFY_PRESET)
+    unset(CMAKE_REQUIRED_FLAGS)
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -fstack-protector-strong")
+    if(NOT TIMELOG_FORTIFY_PRESET)
+        string(APPEND CMAKE_C_FLAGS_RELEASE " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+    endif()
+
     # Release optimizations, appended: a packager's flags and CMake's
     # -O3 -DNDEBUG stay. Fat LTO objects (GCC) let the installed libtimelog.a
     # link without GCC's LTO plugin, e.g. with Clang (F-156).
@@ -121,11 +138,7 @@ else()
         string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
     endif()
 
-    # Hardening (F-085): stack protector and FORTIFY_SOURCE, which needs
-    # optimisation, so Release only. -U first: some compilers predefine it
-    # (Ubuntu's GCC: 3). Full RELRO for the shared objects on Linux.
-    string(APPEND CMAKE_C_FLAGS_RELEASE
-        " -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+    # Full RELRO for the shared objects on Linux (F-085).
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         string(APPEND CMAKE_SHARED_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
         string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")

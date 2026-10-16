@@ -743,6 +743,9 @@ mut("F-116-long-running", "core", "killed", *CODEX["iter-drops-every-second"],
     why="the read path drops every second record: the long-running test's scans counted nothing (cp2b-c-3)")
 mut("F-116-trigger", "core", "killed", *CODEX["bg-never-compacts"], only("f116_oracle_readers_during_maintenance"),
     why="no compaction: the oracle test's readers must not pass without reading through one (cp2b-c-4)")
+# The build flags and the embedder contract: core/tests/consumer/smoke.py, check named in each row.
+mut("F-202", "consumer", "killed", (CM, "    if(NOT TIMELOG_FORTIFY_PRESET)\n", "    if(TRUE)   # MUTANT\n"),
+    why="Release builds force _FORTIFY_SOURCE=2 below Ubuntu GCC's 3 or a packager's 3 (cp2b-a-2); check fortify")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
