@@ -93,6 +93,7 @@ static void tl_py_pagespan_on_release(void* user)
 PyObject* PyPageSpanIter_Create(PyObject* timelog,
                                 tl_ts_t t1,
                                 tl_ts_t t2,
+                                int t2_unbounded,
                                 const char* kind)
 {
     /* Only "segment" kind is supported. */
@@ -169,7 +170,7 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
         .on_release = tl_py_pagespan_on_release
     };
 
-    uint32_t flags = TL_PAGESPAN_DEFAULT;
+    uint32_t flags = TL_PAGESPAN_DEFAULT | (t2_unbounded ? TL_PAGESPAN_T2_UNBOUNDED : 0);
     tl_pagespan_iter_t* core_iter = NULL;
     tl_status_t st = tl_pagespan_iter_open(tl_obj->tl, t1, t2, flags, &hooks, &core_iter);
     TL_PY_UNLOCK(tl_obj);

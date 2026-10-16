@@ -519,6 +519,55 @@ class TestIntegration:
             with log.views(0, 100) as spans_iter:
                 assert isinstance(spans_iter, PageSpanIter)
 
+    @pytest.mark.parametrize("level", ["l0", "l1"])
+    def test_f010_unbounded_span_queries_include_ts_max(self, level):
+        """views(), all()/since()/point(TL_TS_MAX).view() and page_spans(t1, None) include a record at TL_TS_MAX
+        (1.4.0 left it out); bounded span queries stay half-open, so no bounded t2 includes it."""
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX
+
+        def rows(spans):
+            with spans:
+                return sorted(t for s in spans for t in s.copy_timestamps())
+
+        def view(it):
+            with it:
+                return rows(it.view())
+
+        with Timelog(maintenance="disabled") as log:
+            log.append(0, "zero")
+            log.append(TL_TS_MAX, "max")
+            log.flush()
+            if level == "l1":  # the TL_TS_MAX record alone in the top L1 window
+                log.compact()
+                while log.maint_step():
+                    pass
+            storage = log.stats()["storage"]
+            assert (storage["segments_l0"], storage["segments_l1"]) == {"l0": (1, 0), "l1": (0, 2)}[level], \
+                "trigger not reached"
+            assert rows(log.views()) == [0, TL_TS_MAX]
+            assert view(log.all()) == view(log.since(0)) == [0, TL_TS_MAX]
+            assert view(log.point(TL_TS_MAX)) == [TL_TS_MAX]
+            assert rows(log.page_spans(0, None)) == [0, TL_TS_MAX]
+            assert view(log.range(0, TL_TS_MAX)) == rows(log.views(0, TL_TS_MAX)) == [0]
+
+    def test_f010_no_public_delete_reaches_ts_max(self):
+        """Documented limit (docs/python-api.md, Delete API): every delete is half-open, so none removes a record
+        at TL_TS_MAX."""
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX
+
+        with Timelog(maintenance="disabled") as log:
+            log.append(0, "zero")
+            log.append(TL_TS_MAX, "max")
+            del log[:]
+            del log[0:]
+            log.cutoff(TL_TS_MAX)
+            log.delete(0, TL_TS_MAX)
+            with pytest.raises(ValueError, match="TL_TS_MAX"):
+                log.delete(TL_TS_MAX)
+            assert list(log) == [(TL_TS_MAX, "max")]
+
     def test_runtime_error_matches_reexported_exception(self):
         """Runtime TL_ESTATE translation still uses the facade TimelogError."""
         from timelog import Timelog, TimelogError

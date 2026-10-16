@@ -58,6 +58,12 @@ Focus: correctness fixes from the October 2026 review.
 - Point lookups and narrow counts no longer scan every L1 segment: at 83,334
   segments a point lookup was measured about 96x and a point count about
   1,170x faster.
+- `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
+  `page_spans(t1, None)` (new: `None` is the open end) include a record at
+  `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay
+  half-open. No delete reaches that record: `del log[t:]`, `del log[:]`,
+  `cutoff()` and `delete(t1, t2)` stop below `TL_TS_MAX` (now documented), and
+  only `close()` drops it.
 - C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
   set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
   `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used

@@ -3097,7 +3097,9 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
      * range_t2 to TL_TS_MAX but counts UNBOUNDED (includes TS_MAX), while
      * RANGE(t1, TS_MAX) stays bounded (excludes TS_MAX); EQUAL/POINT at
      * t1 == TS_MAX likewise counts unbounded. Never derive one encoding
-     * from the other — they differ by exactly one record at the boundary. */
+     * from the other — they differ by exactly one record at the boundary.
+     * view() takes the count's unbounded flag with it (range_unbounded),
+     * so its spans include TS_MAX exactly when the iterator does (F-010). */
     tl_ts_t count_t1, count_t2;
     int count_unbounded;
     switch (mode) {
@@ -3126,6 +3128,7 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
             count_t1 = TL_TS_MIN; count_t2 = 0; count_unbounded = 1;
             break;
     }
+    pyit->range_unbounded = count_unbounded;
 
     /* Deliberately NO thread-state detach here. The count is a cheap
      * fence-pointer walk (O(K log P)), but detaching on EVERY iterator
@@ -3263,7 +3266,8 @@ static PyObject* PyTimelog_point(PyTimelog* self, PyObject *const *args, Py_ssiz
  * read-only memoryview via the buffer protocol.
  *
  * @param t1   Range start (inclusive)
- * @param t2   Range end (exclusive)
+ * @param t2   Range end (exclusive), or None for [t1, +inf), which includes
+ *             TL_TS_MAX (no bounded t2 can, F-010)
  * @param kind "segment" (currently supported value)
  * @return PageSpanIter iterator
  */
@@ -3274,17 +3278,19 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
     static char* kwlist[] = {"t1", "t2", "kind", NULL};
     PyObject* t1_obj;
     PyObject* t2_obj;
-    long long t1, t2;
+    long long t1, t2 = TL_TS_MAX;
     const char* kind = "segment";
 
     CHECK_CLOSED(self);
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|s", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|s:page_spans", kwlist,
                                      &t1_obj, &t2_obj, &kind)) {
         return NULL;
     }
 
-    if (tl_py_coerce_ts(t1_obj, &t1) < 0 || tl_py_coerce_ts(t2_obj, &t2) < 0) {
+    int t2_unbounded = (t2_obj == Py_None);
+    if (tl_py_coerce_ts(t1_obj, &t1) < 0 ||
+        (!t2_unbounded && tl_py_coerce_ts(t2_obj, &t2) < 0)) {
         return NULL;
     }
     if (tl_py_validate_ts(t1, "t1") < 0 ||
@@ -3296,7 +3302,8 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
             "t1 (%lld) must be <= t2 (%lld)", t1, t2);
     }
 
-    return PyPageSpanIter_Create((PyObject*)self, (tl_ts_t)t1, (tl_ts_t)t2, kind);
+    return PyPageSpanIter_Create((PyObject*)self, (tl_ts_t)t1, (tl_ts_t)t2,
+                                 t2_unbounded, kind);
 }
 
 /*===========================================================================
@@ -3580,7 +3587,8 @@ static PyMethodDef PyTimelog_methods[] = {
     /* PageSpan factory methods */
     {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
      "page_spans(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
-     "Return an iterator yielding PageSpan objects for [t1, t2).\n"
+     "Return an iterator yielding PageSpan objects for [t1, t2), or for\n"
+     "[t1, +inf) when t2 is None (the only way to reach TL_TS_MAX).\n"
      "Each PageSpan exposes a contiguous slice of page timestamps\n"
      "as a read-only memoryview (zero-copy). Use for bulk timestamp\n"
      "access without per-record Python object allocation.\n\n"
@@ -3588,7 +3596,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "flush() first, or this yields nothing while len(log) is non-zero.\n\n"
      "Parameters:\n"
      "  t1: Range start (inclusive)\n"
-     "  t2: Range end (exclusive)\n"
+     "  t2: Range end (exclusive), or None for no end\n"
      "  kind: 'segment' (currently supported value)\n\n"
      "Returns:\n"
      "  PageSpanIter yielding PageSpan objects"},

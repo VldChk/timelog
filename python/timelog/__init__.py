@@ -601,14 +601,16 @@ class Timelog(_CTimelog):
     def views(self, t1=None, t2=None, *, kind="segment"):
         """Return a PageSpanIter for zero-copy timestamp access.
 
-        Call with no args for all records, or ``views(t1, t2)`` for [t1, t2).
+        Call with no args for all records (``TL_TS_MAX`` included), or
+        ``views(t1, t2)`` for [t1, t2), which no bounded ``t2`` can make reach
+        ``TL_TS_MAX``; ``page_spans(t1, None)`` is the open-ended form.
         Reflects physical storage spans, not tombstone-filtered rows.
 
         Raises:
             ValueError: If only one of t1/t2 is provided.
         """
         if t1 is None and t2 is None:
-            return self.page_spans(TL_TS_MIN, TL_TS_MAX, kind=kind)
+            return self.page_spans(TL_TS_MIN, None, kind=kind)
         if t1 is None or t2 is None:
             raise ValueError("views() requires both t1 and t2, or neither")
         return self.page_spans(_coerce_ts(t1), _coerce_ts(t2), kind=kind)

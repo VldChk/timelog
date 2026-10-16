@@ -72,7 +72,8 @@ struct tl_pagespan_iter {
     tl_alloc_ctx_t*         alloc;      /* Allocator (for iter cleanup) */
     const tl_manifest_t*    manifest;   /* Borrowed from snapshot */
     tl_ts_t                 t1;         /* Range start (inclusive) */
-    tl_ts_t                 t2;         /* Range end (exclusive) */
+    tl_ts_t                 t2;         /* Range end (exclusive); unused when t2_unbounded */
+    bool                    t2_unbounded; /* TL_PAGESPAN_T2_UNBOUNDED: [t1, +inf) */
     uint32_t                flags;      /* TL_PAGESPAN_* flags */
 
     iter_phase_t            phase;      /* Current phase */
@@ -189,15 +190,13 @@ static bool init_segment_cursor(tl_pagespan_iter_t* it, const tl_segment_t* seg)
         return false;
     }
 
-    /* Unbounded ranges are not supported by this iterator yet, so
-     * t2_unbounded is hard-coded to false. */
-    if (!tl_range_overlaps(seg->min_ts, seg->max_ts, it->t1, it->t2, false)) {
+    if (!tl_range_overlaps(seg->min_ts, seg->max_ts, it->t1, it->t2, it->t2_unbounded)) {
         return false;
     }
 
     size_t first = 0;
     size_t last = 0;
-    if (!tl_segment_page_range(seg, it->t1, it->t2, false, &first, &last)) {
+    if (!tl_segment_page_range(seg, it->t1, it->t2, it->t2_unbounded, &first, &last)) {
         return false;
     }
 
@@ -249,8 +248,9 @@ static bool advance_to_next_segment(tl_pagespan_iter_t* it) {
                  *   - records lie within their window: min_ts >= window_start
                  * Chaining these: min_ts[i] >= window_start[i] >=
                  * window_end[i-1] > max_ts[i-1]. So once one segment
-                 * starts at or after t2, all later ones do too. */
-                if (seg->min_ts >= it->t2) {
+                 * starts at or after t2, all later ones do too. An
+                 * unbounded range has no t2 to stop at. */
+                if (!it->t2_unbounded && seg->min_ts >= it->t2) {
                     early_stop = true;
                     break;
                 }
@@ -326,7 +326,8 @@ tl_status_t tl_pagespan_iter_open(
 
     tl_alloc_ctx_t* alloc = &tl->alloc;
 
-    bool empty_range = tl_range_is_empty(t1, t2, false);
+    bool t2_unbounded = (flags & TL_PAGESPAN_T2_UNBOUNDED) != 0;
+    bool empty_range = tl_range_is_empty(t1, t2, t2_unbounded);
 
     /* Acquire a snapshot even for an empty range. Bindings pair
      * pins_enter() before iter_open() with pins_exit() via the
@@ -368,6 +369,7 @@ tl_status_t tl_pagespan_iter_open(
     it->alloc = alloc;
     it->t1 = t1;
     it->t2 = t2;
+    it->t2_unbounded = t2_unbounded;
     it->flags = flags;
     it->closed = false;
     it->manifest = tl_snapshot_manifest(snap);
@@ -426,7 +428,8 @@ tl_status_t tl_pagespan_iter_next(
             const tl_page_t* page = meta->page;
 
             size_t row_start = tl_page_lower_bound(page, it->t1);
-            size_t row_end = tl_page_lower_bound(page, it->t2);
+            size_t row_end = it->t2_unbounded ? page->count
+                                              : tl_page_lower_bound(page, it->t2);
 
             if (row_start >= row_end) {
                 it->page_idx++;
