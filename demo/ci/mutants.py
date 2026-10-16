@@ -921,6 +921,15 @@ mut("F-171-budget", "py-ft-hooks", "killed",
      "                      : SIZE_MAX;   /* MUTANT: a limited drain gates its whole claim */"),
     why="the first limited drain after a mass delete gates the whole backlog "
         "(test_f171_a_limited_drain_gates_at_most_max_limit_and_one_chunk counts the lock holds)")
+mut("F-171-epochs", "py-ft-hooks", "killed",
+    (PYH, "            TL_PY_MUTEX_LOCK(&ctx->live_lock);\n            for (size_t i = 0; i < k; i++) {\n"
+          "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n            }\n"
+          "            TL_PY_MUTEX_UNLOCK(&ctx->live_lock);",
+     "            for (size_t i = 0; i < k; i++) {   /* MUTANT: one live_lock hold per node */\n"
+     "                TL_PY_MUTEX_LOCK(&ctx->live_lock);\n"
+     "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n"
+     "                TL_PY_MUTEX_UNLOCK(&ctx->live_lock);\n            }"),
+    why="the insert epochs take live_lock once per payload again (test_f167_lock_operations_per_call counts it)")
 mut("F-171-exit", "py-ft-hooks", "killed",
     (PYH, "    tl_py_retired_push(ctx, pin->blocked, pin->blocked_tail);",
      "    for (tl_py_drop_node_t* n_ = pin->blocked; n_ != NULL; ) {   /* MUTANT: CP1's exit, node by node */\n"
