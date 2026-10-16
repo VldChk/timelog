@@ -328,9 +328,10 @@ Focus: correctness fixes from the October 2026 review.
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at
-  exit while it held the binding's internal reader lock. Threads now wait for
-  the binding's internal locks without detaching from the interpreter, so none
-  can be frozen holding one.
+  exit while it held the binding's internal reader lock. No thread now
+  re-attaches to the interpreter while it owns one of the log's locks, so none
+  can be frozen holding one at exit. CPython's own per-object lock on an
+  iterator or PageSpan that two threads use at once is not covered.
 - Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
   `views()`, `retired_queue_len`) no longer wait for another thread's
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
