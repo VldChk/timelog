@@ -295,6 +295,14 @@ static double sparse_ingest(void) {   /* F-104: hourly records under the default
     compact_all(tl);
     return (now() - t0) / 100000 * 1e9;
 }
+static double tomb_folded_count(void) {   /* F-102: full count after 20000 flushed point deletes and maintenance */
+    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_snapshot_release(sn);
+    for (int k = 0; k < 20000; k++) { tl_ts_t ts = (tl_ts_t)(50 * k + 7); CHECK(tl_delete_range(tl, ts, ts + 1)); }
+    flush_all(tl); drain(tl);   /* 1.4.0: 1 L0 segment is not due, the 20000 tombstones stay */
+    CHECK(tl_snapshot_acquire(tl, &sn)); uint64_t c; double t0 = now();
+    for (int i = 0; i < 200; i++) CHECK(tl_snapshot_count_range(sn, TL_TS_MIN, 0, 1, &c));
+    return (now() - t0) / 200 * 1e6;
+}
 static double compaction_starvation(void) {   /* F-044: worst L0 while an app thread flushes every 10 ms (background) */
     tl_config_t cfg; CHECK(tl_config_init_defaults(&cfg)); cfg.log_level = TL_LOG_NONE;
     cfg.window_size = (tl_ts_t)1 << 40;   /* one window: each compaction merges everything, longer than 10 ms */
@@ -353,6 +361,7 @@ static const bench_t BENCH[] = {
     {"retention_compaction", "F-045", "ms", retention_compaction},
     {"straggler_compaction", "F-045,F-047", "ms", straggler_compaction},
     {"sparse_ingest", "F-104", "ns/record", sparse_ingest},
+    {"tomb_folded_count", "F-102", "us/op", tomb_folded_count},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
     {"write_amp", "F-103", "ns/record", write_amp},
 };

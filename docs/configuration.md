@@ -179,6 +179,7 @@ This is the case the default protects against.
 Raising `max_delta_segments` above the number of L0 segments your workload ever accumulates stops the
 **automatic L0-count trigger** from firing. Compaction can *still* be driven by:
 
+- pending deletes: compaction is also due once the L0 segments hold 4,096 tombstone intervals (see below);
 - `delete_debt_threshold` (when > 0): delete / TTL-driven compaction still runs and drains the L0 backlog
   as a side effect; and
 - an explicit `compact()` call, which requests compaction regardless of the knob.
@@ -189,6 +190,27 @@ calls `compact()`** — there, L0 (and read-amplification) grow unbounded. In th
 5.3× slower reads. In manual mode (`maintenance="disabled"`) nothing runs between calls: `maint_step()` runs
 the automatic trigger as well as an explicit `compact()`; call `flush()` (or `compact()`) and drive
 `maint_step()` until it returns `False`. With compaction caps that takes one step per capped compaction.
+
+### Pending deletes trigger compaction
+
+Compaction is also due once the L0 segments hold 4,096 tombstone intervals (a fixed constant, not a knob),
+however few segments hold them. Each read pays for the pending tombstones it meets (the cost of iterator
+creation, `len`, `stats` and `next_ts` grows with their count), and 1.4.0 kept them until `max_delta_segments`
+segments arrived, for good on an idle log. A tombstone counts once it is flushed: a background log flushes deletes one memtable at a time
+(about 32,000 point deletes per MiB of `memtable_max_bytes`), so each such compaction folds a memtable's worth.
+Repeated `cutoff()` / `delete_before()` calls coalesce into one interval and never trigger it.
+
+Cost: each compaction it starts rewrites every window that a pending delete touches, all of that window's live
+records, and no other window. Counted in `f102_trigger_write_amplification` (core tests), 100,000 records in 10
+windows and 4 rounds of 5,000 point deletes, each round flushed:
+
+| Deletes | Records rewritten, trigger | One compaction at the end |
+|---|---|---|
+| spread over the whole log | 350,000 (17.5 per deleted record) | 80,000 (4 per deleted record) |
+| in the newest 3 windows | 70,000 (3.5 per deleted record) | 10,000 (0.5 per deleted record) |
+
+Deletes spread over a long history therefore cost a rewrite of the history per flushed memtable of deletes; deletes
+of recent events rewrite only the recent windows.
 
 ### Not a space / delete lever
 

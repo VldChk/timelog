@@ -271,6 +271,13 @@ Focus: correctness fixes from the October 2026 review.
   sparse backfill shares those 24-hour windows, so a delete, cutoff or late
   record in one rewrites up to 24 times the records of a one-hour window. An
   explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
+- Compaction also runs once flushed deletes hold 4,096 tombstone ranges,
+  however few L0 segments that is: per-event deletes (`del log[ts]`, small
+  `delete_range()` calls) no longer pile up and slow every read until
+  `max_delta_segments` segments arrive (for good on an idle log). Cost: each
+  such compaction rewrites every window a pending delete touches; with deletes
+  spread over the whole log that is every live record, once per flushed
+  memtable of deletes (counted in `docs/configuration.md`).
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at

@@ -61,11 +61,12 @@
  * The worker evaluates tl_compact_needed() on every wake-up (periodic or
  * signalled). Trigger state can change without worker-driven flushes: a
  * user-called tl_flush() publishes L0 segments directly (and nudges the
- * worker via tl__maint_request_compact). Delete debt counts only tombstones
- * already in L0 segments, so a delete that is never flushed adds no debt:
- * an idle instance reclaims nothing until tl_flush(). The check is
- * cheap (manifest counters + capped O(T+W) cursor sweep) and runs at
- * most once per maintenance_wakeup_ms when idle.
+ * worker via tl__maint_request_compact). The tombstone trigger and delete
+ * debt count only tombstones already in L0 segments, so a delete that is
+ * never flushed counts for neither: an idle instance reclaims nothing until
+ * its memtable seals or tl_flush() runs. The check is cheap (manifest
+ * counters, one pass over the L0 segments + capped O(T+W) cursor sweep) and
+ * runs at most once per maintenance_wakeup_ms when idle.
  *
  * Handle-drop callback semantics:
  * - Callbacks are DEFERRED until AFTER a successful publish. During merge,
@@ -193,6 +194,7 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx);
  *
  * Triggers:
  * - L0 count >= max_delta_segments
+ * - L0 tombstone intervals >= TL_COMPACT_TOMBSTONE_TRIGGER (4096; F-102)
  * - Delete-debt fraction exceeds delete_debt_threshold (when configured)
  *
  * Briefly acquires writer_mu to pin the manifest (prevents UAF on a

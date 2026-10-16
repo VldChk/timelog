@@ -15,9 +15,10 @@ per row:
           CTest entries set (stress switches, LSan suppressions)
   core-tsan  RelWithDebInfo TSan, ctest -L core_group under setarch -R with no suppressions, as CI's
           thread-sanitizer-core job and the c-tsan leg run it: any report fails its group (threaded)
-  oracle  Debug core/tests/oracle targets, no sanitizer: diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order
-          runs), 9 (delete-heavy), 10 (background worker), 0 with faults in 30 % of the calls, and 14 (a held worker:
-          tl_wait_backpressure must time out); seeded, so one run is a verdict (about 10 s for a survivor)
+  oracle  Debug core/tests/oracle targets, no sanitizer, TL_COMPACT_TOMBSTONE_TRIGGER=64 as in the oracle leg (F-102):
+          diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order runs), 9 (delete-heavy), 10 (background worker), 0
+          with faults in 30 % of the calls, and 14 (a held worker: tl_wait_backpressure must time out); seeded, so one
+          run is a verdict (about 10 s for a survivor)
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
@@ -910,6 +911,15 @@ mut("F-104-freeze-oracle", "oracle", "killed",
      "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
     why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
         "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
+# Compaction due on 4,096 L0 tombstone intervals (F-102 item 5, D19); the oracle builds set the trigger to 64 and
+# diff_model's delete burst checks that maintenance folds them.
+_F102 = (CMP, "    if (tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {",
+         "    if (0 && tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {   /* MUTANT */")
+mut("F-102", "core", "killed", _F102,
+    why="pending tombstones never make compaction due: they wait for max_delta_segments L0 segments, for good on an "
+        "idle log (f102_tombstones_make_compaction_due)")
+mut("F-102-oracle", "oracle", "killed", _F102,
+    why="the same: diff_model's delete burst leaves 64 or more tombstone intervals after maintenance")
 
 
 def killer(out: str, rc: int) -> str:
@@ -969,6 +979,8 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
+        if self.name == "oracle":  # F-102: the tombstone trigger within reach of a log, as in the oracle leg
+            cfg.append("-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64")
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 

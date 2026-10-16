@@ -1132,6 +1132,267 @@ TEST_DECLARE(f104_backfill_then_dense_keeps_the_capped_window) {
     TEST_ASSERT_MSG(reads, "the log does not read what was written");
 }
 
+/*===========================================================================
+ * Compaction Due on Pending Tombstones (F-102 item 5, D19)
+ *
+ * tl_compact_needed() also fires once the L0 segments hold
+ * TL_COMPACT_TOMBSTONE_TRIGGER (4,096) tombstone intervals, below
+ * max_delta_segments. v1.4.0 waited for 8 L0 segments, for good on an idle
+ * log, while every read paid for each pending tombstone.
+ *===========================================================================*/
+
+/* Tombstone intervals in the live manifest's L0 segments. */
+static uint64_t f102_l0_tombstones(tl_timelog_t* tl) {
+    tl_mutex_lock(&tl->writer_mu);
+    tl_manifest_t* m = tl_manifest_acquire(tl->manifest);
+    tl_mutex_unlock(&tl->writer_mu);
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+        n += tl_segment_tombstones_imm(tl_manifest_l0_get(m, i)).len;
+    }
+    tl_manifest_release(m);
+    return n;
+}
+
+static tl_stats_t f102_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
+}
+
+/* F-102: 5,000 point deletes over L1 data, flushed: one L0 segment of 5,000
+ * tombstone intervals makes compaction due, and one step folds them. v1.4.0
+ * waited for max_delta_segments (8) L0 segments. */
+TEST_DECLARE(f102_tombstones_make_compaction_due) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    test_model_t model = {malloc(10000 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    bool loaded = f104_load(tl, &model, 0, 1, 10000, TL_TS_MIN);
+    bool deleted = loaded;
+    for (tl_ts_t ts = 0; ts < 10000 && deleted; ts += 2) {
+        deleted = tl_delete_range(tl, ts, ts + 1) == TL_OK;
+    }
+    model.len = 0;
+    for (tl_ts_t ts = 1; ts < 10000; ts += 2) {
+        model.recs[model.len++] = (tl_record_t){ts, (tl_handle_t)(ts + 1)};
+    }
+    deleted = deleted && tl_flush(tl) == TL_OK;
+    bool reached = deleted && tl_manifest_l0_count(tl->manifest) == 1 && f102_l0_tombstones(tl) == 5000;
+    bool due = tl_compact_needed(tl);
+    tl_status_t st = tl_maint_step(tl);
+    uint32_t l0_after = tl_manifest_l0_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_MSG(reached, "trigger not reached: no single L0 segment of 5,000 tombstone intervals");
+    TEST_ASSERT_MSG(due, "1 L0 segment of 5,000 tombstone intervals does not make compaction due");
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_EQ(0, (long long)l0_after);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
+/* F-102: an idle background log folds pending point deletes. 100,000 of them
+ * over L1 data seal about three memtables; the worker flushes each (some
+ * 32,000 intervals) and compacts it at once, although L0 stays below 8
+ * segments. What stays is the unsealed memtable's share. Liveness poll, up
+ * to 10 s; it takes milliseconds. v1.4.0 kept every flushed tombstone. */
+TEST_DECLARE(f102_idle_background_log_folds_deletes) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    bool written = true;
+    for (tl_ts_t ts = 0; ts < 200000; ts++) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        written = written && (st == TL_OK || st == TL_EBUSY);   /* EBUSY: stored */
+    }
+    written = written && tl_flush(tl) == TL_OK && tl_compact(tl) == TL_OK;
+    tl_stats_t s = f102_stats(tl);
+    for (int i = 0; i < 1000 && (s.segments_l0 > 0 || s.memtable_sealed_runs > 0); i++) {
+        tl_sleep_ms(10);
+        s = f102_stats(tl);
+    }
+    bool compacted = written && s.segments_l0 == 0 && s.segments_l1 > 0;
+    uint64_t before = s.compactions_total;
+
+    for (tl_ts_t ts = 0; ts < 200000 && written; ts += 2) {
+        tl_status_t st = tl_delete_range(tl, ts, ts + 1);
+        written = st == TL_OK || st == TL_EBUSY;
+    }
+    uint64_t pending = f102_l0_tombstones(tl);
+    for (int i = 0; i < 1000; i++) {
+        s = f102_stats(tl);
+        pending = f102_l0_tombstones(tl);
+        if (s.memtable_sealed_runs == 0 && pending < TL_COMPACT_TOMBSTONE_TRIGGER) {
+            break;
+        }
+        tl_sleep_ms(10);
+    }
+    uint64_t count = 0;
+    tl_status_t count_st = tl_count(tl, &count);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(compacted, "trigger not reached: the records did not compact into L1");
+    TEST_ASSERT_MSG(written, "a delete failed");
+    TEST_ASSERT_MSG(s.flushes_total > 0 && s.memtable_sealed_runs == 0,
+                    "trigger not reached: the worker flushed no sealed delete");
+    TEST_ASSERT_MSG(pending < TL_COMPACT_TOMBSTONE_TRIGGER,
+                    "the worker left 4,096 or more flushed tombstone intervals in L0");
+    TEST_ASSERT(s.compactions_total > before);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(100000, count);
+}
+
+/* L1 records a compaction wrote: those of the L1 segments in `after` that
+ * `before` lacks (segments are immutable, so a new one is a rewrite). */
+static uint64_t f102_l1_written(const tl_manifest_t* before, const tl_manifest_t* after) {
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < tl_manifest_l1_count(after); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(after, i);
+        bool old = false;
+        for (uint32_t j = 0; j < tl_manifest_l1_count(before) && !old; j++) {
+            old = tl_manifest_l1_get(before, j) == seg;
+        }
+        n += old ? 0 : seg->record_count;
+    }
+    return n;
+}
+
+#define F102_WINDOWS 10
+#define F102_PER_WINDOW 10000
+
+typedef struct {
+    bool     live[F102_WINDOWS * F102_PER_WINDOW];
+    bool     touched[F102_WINDOWS];
+    uint64_t seed;
+    int      compactions;
+    uint64_t written;       /* L1 records the compactions wrote */
+    uint64_t expected;      /* live records of the windows each compaction's deletes touched */
+} f102_wa_t;
+
+/* One compaction step, counted: the L1 records it wrote and the live records
+ * of the windows touched since the last one, which it must rewrite exactly
+ * (F-045's selection; no other window changes). */
+static tl_status_t f102_wa_step(tl_timelog_t* tl, f102_wa_t* w) {
+    tl_manifest_t* before = tl_manifest_acquire(tl->manifest);
+    tl_status_t st = tl_maint_step(tl);
+    if (st == TL_OK) {
+        w->compactions++;
+        w->written += f102_l1_written(before, tl->manifest);
+        for (int k = 0; k < F102_WINDOWS; k++) {
+            for (int i = 0; w->touched[k] && i < F102_PER_WINDOW; i++) {
+                w->expected += w->live[k * F102_PER_WINDOW + i];
+            }
+            w->touched[k] = false;
+        }
+    }
+    tl_manifest_release(before);
+    return st;
+}
+
+/* 100,000 records in 10 windows, then `rounds` x 5,000 point deletes of live
+ * records drawn from the last `windows` windows, each round flushed. With
+ * `each_round` the trigger compacts after every flush (one L0 segment of
+ * 5,000 intervals); otherwise one compaction at the end stands for 1.4.0's
+ * schedule (at max_delta_segments L0 segments). Returns NULL, or what failed. */
+static const char* f102_wa_run(f102_wa_t* w, int windows, int rounds, bool each_round) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = F102_PER_WINDOW;
+
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return "trigger not reached: tl_open failed";
+    }
+    const char* failed = NULL;
+    for (tl_ts_t ts = 0; ts < F102_WINDOWS * F102_PER_WINDOW && failed == NULL; ts++) {
+        failed = tl_append(tl, ts, (tl_handle_t)(ts + 1)) == TL_OK ? NULL : "trigger not reached: an append failed";
+        w->live[ts] = true;
+    }
+    if (failed == NULL && (tl_flush(tl) != TL_OK || tl_compact(tl) != TL_OK)) {
+        failed = "trigger not reached: the records did not flush";
+    }
+    while (failed == NULL && tl_maint_step(tl) == TL_OK) {}
+    if (failed == NULL && tl_manifest_l1_count(tl->manifest) != F102_WINDOWS) {
+        failed = "trigger not reached: the records did not compact into 10 windows";
+    }
+
+    tl_ts_t lo = (tl_ts_t)(F102_WINDOWS - windows) * F102_PER_WINDOW;
+    tl_ts_t span = (tl_ts_t)windows * F102_PER_WINDOW;
+    for (int r = 0; r < rounds && failed == NULL; r++) {
+        for (int d = 0; d < 5000 && failed == NULL; ) {
+            w->seed ^= w->seed << 13;
+            w->seed ^= w->seed >> 7;
+            w->seed ^= w->seed << 17;
+            tl_ts_t ts = lo + (tl_ts_t)(w->seed % (uint64_t)span);
+            if (w->live[ts]) {
+                failed = tl_delete_range(tl, ts, ts + 1) == TL_OK ? NULL : "trigger not reached: a delete failed";
+                w->live[ts] = false;
+                w->touched[ts / F102_PER_WINDOW] = true;
+                d++;
+            }
+        }
+        if (failed == NULL && (tl_flush(tl) != TL_OK || tl_manifest_l0_count(tl->manifest) != (each_round ? 1u : (uint32_t)r + 1))) {
+            failed = "trigger not reached: a round did not flush into one L0 segment";
+        }
+        if (failed == NULL && each_round &&
+            (f102_wa_step(tl, w) != TL_OK || f102_wa_step(tl, w) != TL_EOF)) {
+            failed = "a flushed round of 5,000 point deletes did not compact on its own";
+        }
+    }
+    if (failed == NULL && !each_round &&
+        (tl_compact(tl) != TL_OK || f102_wa_step(tl, w) != TL_OK || f102_wa_step(tl, w) != TL_EOF)) {
+        failed = "the compaction at the end failed";
+    }
+    tl_close(tl);
+    return failed;
+}
+
+/* F-102, D19: the write amplification of the trigger, counted (not timed).
+ * Each compaction it causes rewrites the windows its deletes touched, all of
+ * their live records, and nothing else. 100,000 records in 10 windows, 4
+ * rounds of 5,000 point deletes, each round flushed:
+ * - deletes spread over the log: the trigger rewrites 350,000 records (17.5
+ *   per deleted record, 5.6 MB of records), one compaction at the end 80,000
+ *   (4 per deleted record);
+ * - deletes in the newest 3 windows: 70,000 against 10,000 (3.5 and 0.5 per
+ *   deleted record); the other 7 windows are never rewritten.
+ * docs/configuration.md quotes these counts. */
+TEST_DECLARE(f102_trigger_write_amplification) {
+    static f102_wa_t w[4];
+    memset(w, 0, sizeof(w));
+    for (int i = 0; i < 4; i++) {
+        w[i].seed = 88172645463325252ull;
+    }
+    const int windows[4] = {F102_WINDOWS, F102_WINDOWS, 3, 3};
+    for (int i = 0; i < 4; i++) {
+        const char* failed = f102_wa_run(&w[i], windows[i], 4, i % 2 == 0);
+        TEST_ASSERT_MSG(failed == NULL, failed);
+    }
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_EQ(i % 2 == 0 ? 4 : 1, w[i].compactions);
+        TEST_ASSERT_EQ_U64(w[i].expected, w[i].written);
+    }
+    TEST_ASSERT_EQ_U64(350000, w[0].written);
+    TEST_ASSERT_EQ_U64(80000, w[1].written);
+    TEST_ASSERT_EQ_U64(70000, w[2].written);
+    TEST_ASSERT_EQ_U64(10000, w[3].written);
+}
+
 #ifdef TL_TEST_HOOKS
 TEST_DECLARE(cint_delete_debt_matches_reference) {
     tl_config_t cfg;
@@ -1564,6 +1825,11 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_widening_stops_at_one_page_per_window);
     RUN_TEST(f104_dense_explicit_and_adaptive_keep_their_window);
     RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
+
+    /* Compaction due on pending tombstones (F-102 item 5) */
+    RUN_TEST(f102_tombstones_make_compaction_due);
+    RUN_TEST(f102_idle_background_log_folds_deletes);
+    RUN_TEST(f102_trigger_write_amplification);
 
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);

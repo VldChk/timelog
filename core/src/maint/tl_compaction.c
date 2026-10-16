@@ -358,6 +358,18 @@ bool tl_compact_needed(const tl_timelog_t* tl) {
         goto done;
     }
 
+    /* Pending tombstones (F-102): every read pays for each one, so fold them
+     * once the L0 segments hold TL_COMPACT_TOMBSTONE_TRIGGER, however few
+     * segments that is (an idle log would otherwise keep them for good). */
+    uint64_t tombs = 0;
+    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+        tombs += tl_segment_tombstones_imm(tl_manifest_l0_get(m, i)).len;
+    }
+    if (tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {
+        needed = true;
+        goto done;
+    }
+
     if (tl->config.delete_debt_threshold > 0.0) {
         if (tl__compute_delete_debt(tl, m, window_size) >=
                 tl->config.delete_debt_threshold) {

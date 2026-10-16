@@ -34,6 +34,14 @@ typedef uint64_t tl_seq_t;
 #define TL_DEFAULT_OOO_RUN_LIMIT          32
 #define TL_MAX_DEBT_WINDOWS               1000
 
+/* Compaction is also due once the L0 segments hold this many tombstone
+ * intervals, below max_delta_segments (F-102): pending point deletes slow
+ * every read until a compaction folds them. Not a knob; set at compile time
+ * only so that the oracle builds (64) reach it. */
+#ifndef TL_COMPACT_TOMBSTONE_TRIGGER
+#define TL_COMPACT_TOMBSTONE_TRIGGER      4096
+#endif
+
 /* Branchless binary-search size gate.
  *
  * The core lower/upper-bound searches use a branchless (cmov) power-of-two-step
