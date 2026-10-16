@@ -24,10 +24,11 @@ Focus: correctness fixes from the October 2026 review.
   negative.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
   part of it and leave every later flush failing.
-- Deletes no longer slow down as earlier deletes pile up before a flush: one
-  costs O(log T + k) for T pending tombstone ranges, k of them touched, plus
-  one O(T) shift when it lands before them; 1.4.0 paid O(T) per delete and
-  O(k x T) for one `delete_before()` over k earlier deletes.
+- Deletes in time order no longer slow down as earlier deletes pile up before
+  a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
+  touched; a delete that lands before pending ones still shifts them once,
+  O(T). 1.4.0 paid O(T) per delete and O(k x T) for one `delete_before()`
+  over k earlier deletes.
 - Out-of-order appends no longer slow down after a delete covers records
   still in the out-of-order buffer: the buffer keeps flushing into sorted
   runs at its chunk size and drops the deleted records on the way; their
