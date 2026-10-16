@@ -444,8 +444,8 @@ TEST(f170_shared_payload_removed_before_and_after_a_reader)
     ASSERT(x != NULL);
     Py_INCREF(x);                 /* the log's references for r1 and r2 */
     Py_INCREF(x);
-    ASSERT_EQ(tl_py_live_note_insert(&ctx, x, tl_py_pin_epoch_now(&ctx)), TL_OK);   /* r1 */
-    ASSERT_EQ(tl_py_live_note_insert(&ctx, x, tl_py_pin_epoch_now(&ctx)), TL_OK);   /* r2 */
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &x, 1, tl_py_pin_epoch_now(&ctx), 1), TL_OK);   /* r1 */
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &x, 1, tl_py_pin_epoch_now(&ctx), 1), TL_OK);   /* r2 */
 
     tl_py_on_drop_handle(&ctx, 1, tl_py_handle_encode(x));   /* r1 removed */
     tl_py_pin_t* p = tl_py_pins_enter(&ctx);                 /* P opens: it can yield r2 */
