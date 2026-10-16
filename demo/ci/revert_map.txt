@@ -35,3 +35,4 @@ d37a911 none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (n
 18d38a15a none  # cp2a-a-7: deletes tl_memtable_validate, a validator with no caller in core/src
 203115f5c none  # F-199: header comments only (tl_maint_step loop rule)
 45f893771 none  # F-028: docstrings and docs only
+12865af6d none  # F-171: the retired push's header comment (its callers)
