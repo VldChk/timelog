@@ -819,6 +819,14 @@ mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARG
 mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
     why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "
         "sanitized_install")
+# The stress scans compare handles too (F-116, cp2b-v-5): each read record carries its neighbour's handle.
+_ITER_NEXT = "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n"
+_NEIGHBOUR = (TL, _ITER_NEXT,
+              _ITER_NEXT + "    if (st == TL_OK) { out->handle += 1; }  /* MUTANT: a neighbour's payload */\n")
+mut("F-116-handle-high-volume", "core", "killed", _NEIGHBOUR, only("stress_high_volume_append_query"),
+    why="the high-volume test's scan compared timestamps only (cp2b-v-5)")
+mut("F-116-handle-long-running", "core", "killed", _NEIGHBOUR, only("stress_long_running_maintenance"),
+    why="the long-running test's scans compared timestamps only (cp2b-v-5)")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
