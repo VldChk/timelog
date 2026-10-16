@@ -1111,6 +1111,54 @@ class TestFinalization:
 class TestReopenConfig:
     """reopen() and configure() reopen with the previous options, updated by the ones passed."""
 
+    def test_f121_reopen_and_configure_keep_the_options_not_passed(self):
+        """1.4.0 reset every option but min_ts and mostly_ordered_default: ms, a worker, raise."""
+        from timelog import Timelog
+
+        want = {"time_unit": "ns", "maintenance": "disabled", "busy_policy": "silent", "min_ts": 100,
+                "mostly_ordered_default": False}
+        log = Timelog(time_unit="ns", maintenance="disabled", busy_policy="silent", min_ts=100,
+                      mostly_ordered_default=False)
+        log.close()
+        log.configure(memtable_max_bytes=64 << 20)
+        assert log.stats()["config"] == want
+        log.close()
+        log.reopen(time_unit="ms")
+        assert log.stats()["config"] == {**want, "time_unit": "ms"}
+        log.close()
+        with pytest.raises(ValueError):
+            log.reopen(memtable_max_bytes=-1)       # a failed reopen keeps the options
+        log.reopen(min_ts=None)
+        assert log.stats()["config"] == {**want, "time_unit": "ms", "min_ts": None}
+        log.close()
+
+    def test_f121_configure_keeps_the_memtable_size(self):
+        """20,000 appends seal a 64 KiB memtable; 1.4.0's configure() reset it to the default and none sealed."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", busy_policy="silent", memtable_max_bytes=64 << 10)
+        log.close()
+        log.configure(time_unit="us")
+        for t in range(20_000):
+            log.append(t, t)
+        assert log.stats()["operational"]["seals_total"] > 0
+        log.close()
+
+    def test_f121_reopen_replaces_a_group_dict_whole(self):
+        """adaptive and compaction: kept as they were at open when not passed, replaced as a whole when passed."""
+        from timelog import Timelog
+
+        adaptive = {"target_records": 1000}
+        log = Timelog(maintenance="disabled", adaptive=adaptive)
+        adaptive["target_records"] = 0                 # the caller reuses its dict
+        log.close()
+        log.reopen(time_unit="us")
+        assert log.stats()["adaptive"]["window"] > 0   # adaptive sizing kept
+        log.close()
+        log.reopen(adaptive={"alpha": 0.5})            # no target_records: adaptive sizing off
+        assert log.stats()["adaptive"]["window"] == 0
+        log.close()
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog

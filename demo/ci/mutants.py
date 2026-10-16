@@ -1151,15 +1151,20 @@ mut("F-059-full-stress", "ci", "killed", (".github/workflows/compatibility-basel
 
 # ---- facade/lifecycle-config (CP3): no delete at open (F-127), deprecated flat keywords (F-124), reopen() merges
 # (F-121), constructor messages (F-125) --------------------------------------------------------------------------------
-mut("F-127", "py", "killed", (PYF, "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n\n    def reopen(",
+mut("F-127", "py", "killed", (PYF, "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n",
                               "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n"
                               "        if min_ts_val is not None:   # MUTANT: 1.4.0's delete at open\n"
-                              "            super().delete_before(min_ts_val)\n\n    def reopen("),
+                              "            super().delete_before(min_ts_val)\n"),
     why="Timelog(min_ts=X) deletes [TL_TS_MIN, X) from the empty engine: a tombstone on every new log")
 mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated keyword(s): \" + \", \".join(",
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
                               "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
     why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
+mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})",
+                              "        Timelog.__init__(self, **{\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
+                              "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
+                              "            **_fold_deprecated(changes)})"),
+    why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 
 
 def killer(out: str, rc: int) -> str:

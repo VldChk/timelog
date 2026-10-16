@@ -244,14 +244,14 @@ class TestAppendMinTsGuard:
             tl.append(50, "below-old")
         tl.close()
         tl.reopen(min_ts=200)               # raise the floor
-        assert tl._min_ts == 200            # property reads the C field
+        assert tl.min_ts_floor == 200        # property reads the C field
         with pytest.raises(ValueError):
             tl.append(150, "below-new")     # was OK under old floor=100
         tl.append(250, "ok")
         assert list(tl.point(250)) == [(250, "ok")]
         tl.close()
         tl.reopen(min_ts=50)                # lower the floor
-        assert tl._min_ts == 50
+        assert tl.min_ts_floor == 50
         tl.append(50, "now_ok")             # rejected under floor=200, ok now
         assert list(tl.point(50)) == [(50, "now_ok")]
         tl.close()
@@ -260,7 +260,7 @@ class TestAppendMinTsGuard:
         # Fresh tp_alloc memory must zero-initialize the floor fields even though
         # PyTimelog_init no longer explicitly resets them.
         tl = timelog.Timelog()
-        assert tl._min_ts is None
+        assert tl.min_ts_floor is None
         tl.append(-999, "neg")              # no floor -> negative ts accepted
         assert list(tl.point(-999)) == [(-999, "neg")]
         tl.close()
@@ -279,7 +279,7 @@ class TestAppendMinTsGuard:
 
         tl = ShadowedFloor(min_ts=100)
         assert not hasattr(tl, "shadowed_setter_seen")
-        assert tl._min_ts == 100
+        assert tl.min_ts_floor == 100
         with pytest.raises(ValueError, match="min_ts"):
             tl.append(50, "blocked")
         tl.close()

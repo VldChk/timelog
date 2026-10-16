@@ -329,6 +329,12 @@ Focus: correctness fixes from the October 2026 review.
   the values still apply. Use `adaptive={...}` and `compaction={...}`; timelog
   2.0 removes the flat keywords (the raw `_timelog.Timelog` keeps them until
   then).
+- `reopen()` and `configure()` keep every option you do not pass:
+  `log.configure(memtable_max_bytes=...)` keeps the log's `time_unit`,
+  `maintenance`, `busy_policy` and sizes; `adaptive` and `compaction` are each
+  replaced as a whole when passed. 1.4.0 reset everything but `min_ts` and
+  `mostly_ordered_default` to the defaults: `time_unit` `"ms"`, a background
+  worker, `busy_policy` `"raise"`. For the defaults, create a new `Timelog()`.
 
 ### For contributors
 

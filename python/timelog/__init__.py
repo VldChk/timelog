@@ -52,8 +52,6 @@ Record = tuple[int, object]
 RecordIter = Iterator[Record]
 RecordBatch = list[Record]
 
-_SENTINEL = object()
-
 # F-124: each deprecated flat keyword with its group dict and key; timelog 2.0 removes them.
 _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
          "max_compaction_inputs": ("compaction", "max_inputs"),
@@ -119,6 +117,12 @@ class Timelog(_CTimelog):
         memoryview exports before closing because they hold snapshot pins.
         If explicit ``close()`` is omitted, collection auto-closes the log
         as a best-effort cleanup path.
+
+    Reopening:
+        ``reopen(**changes)`` (alias ``configure``) reopens a closed log, empty,
+        with its previous options updated by ``changes``. ``adaptive`` and
+        ``compaction`` are replaced as a whole: pass the full dict. For the
+        default configuration, create a new ``Timelog()``.
 
     Example::
 
@@ -232,50 +236,37 @@ class Timelog(_CTimelog):
         PageSpan: Zero-copy timestamp view.
     """
 
-    __slots__ = ("_mostly_ordered_default", "_extend_skipped")
-
-    @property
-    def _min_ts(self):
-        # Single source of truth lives in C (self._min_ts_floor()); this
-        # read-only property keeps older readers of _min_ts working.
-        return _CTimelog._min_ts_floor(self)
+    __slots__ = ("_mostly_ordered_default", "_extend_skipped", "_options")
 
     def __init__(self, *, min_ts=None, mostly_ordered_default=True, **kwargs):
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        super().__init__(**_fold_deprecated(kwargs))
+        kwargs = _fold_deprecated(kwargs)
+        super().__init__(**kwargs)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
+        # What reopen() starts from (F-121): the options of this open, the
+        # group dicts copied so a caller reusing its dict does not change them.
+        self._options = {k: dict(v) if isinstance(v, dict) else v for k, v in kwargs.items()}
+        self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
 
-    def reopen(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
-        """Reopen a closed Timelog with new configuration."""
+    def reopen(self, **changes):
+        """Reopen a closed Timelog, empty, with its previous options updated by changes.
+
+        An option not passed keeps its value, min_ts and mostly_ordered_default
+        included (min_ts=None clears the floor). adaptive and compaction are
+        replaced as a whole: pass the full dict. For the default configuration,
+        create a new Timelog().
+        """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
-        if min_ts is _SENTINEL:
-            min_ts_val = self._min_ts
-        else:
-            min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        if mostly_ordered_default is _SENTINEL:
-            mostly_default = self._mostly_ordered_default
-        else:
-            if not isinstance(mostly_ordered_default, bool):
-                raise TypeError("mostly_ordered_default must be bool")
-            mostly_default = mostly_ordered_default
+        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})
 
-        super().__init__(**_fold_deprecated(kwargs))
-        self._mostly_ordered_default = mostly_default
-        self._extend_skipped = 0
-        _CTimelog._set_min_ts_floor(self, min_ts_val)
-
-    def configure(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
-        """Alias for reopen(); requires closed state."""
-        return self.reopen(
-            min_ts=min_ts,
-            mostly_ordered_default=mostly_ordered_default,
-            **kwargs,
-        )
+    def configure(self, **changes):
+        """Alias for reopen(); requires a closed log."""
+        return self.reopen(**changes)
 
     @classmethod
     def for_streaming(cls, **overrides) -> "Timelog":
