@@ -275,12 +275,12 @@ mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
-_NOTE = "(void)tl_py_live_note_n(hctx, {}, tl_py_pin_epoch_now(hctx), 1);"
+_NOTE = "(void)tl_py_live_note_n(hctx, &{}, 1, tl_py_pin_epoch_now(hctx), 1);"   # one payload per hold, as 1.4.0
 mut("F-092", "py-ft", "killed",
     (PYT, "        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);", "        tl_status_t st = TL_OK; (void)grow;   /* MUTANT: registered after the engine call */"),
-    (PYT, "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n", "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("&obj, 1") + "\n    }\n"),
-    (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        " + _NOTE.format("objs, n")),
-    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            " + _NOTE.format("items, (size_t)bn") + "\n"),
+    (PYT, "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n", "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("obj") + "\n    }\n"),
+    (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        for (size_t i = 0; i < n; i++) {\n            " + _NOTE.format("objs[i]") + "\n        }"),
+    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released (re-anchored by bind/U8: the registration moved "
         "into the insert's hold, the unlock into tl_py_unlock_after_write)")
 mut("F-152", "py", "killed",
