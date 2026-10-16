@@ -602,8 +602,8 @@ class Timelog(_CTimelog):
         """Return a PageSpanIter for zero-copy timestamp access.
 
         Call with no args for all records (``TL_TS_MAX`` included), or
-        ``views(t1, t2)`` for [t1, t2), which no bounded ``t2`` can make reach
-        ``TL_TS_MAX``; ``page_spans(t1, None)`` is the open-ended form.
+        ``views(t1, t2)`` for [t1, t2), which cannot include ``TL_TS_MAX``;
+        ``page_spans(t1, None)`` is the open-ended form.
         Reflects physical storage spans, not tombstone-filtered rows.
 
         Raises:
