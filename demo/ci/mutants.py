@@ -397,11 +397,10 @@ mut("F-084-upload", "ci", "killed",
 mut("F-083", "ci", "killed", (SAN, "          # The stress tests run at full depth (F-083).",
                               '          TIMELOG_SHORT_STRESS: "1"\n          # The stress tests run at full depth (F-083).'),
     why="the free-threaded TSan job runs the stress tests at their short counts again")
+_STRESS_ENV = '            "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \\\n'  # the compat run step
 mut("F-083-compat", "ci", "killed",
-    (".github/workflows/compatibility-baseline-pr.yml", 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
-     '            short-stress: "0"\n', 'compat-legs: "freethreading"\n            stress-tests: "0"\n'
-     '            short-stress: "1"\n'),
-    why="the compat freethreading leg runs the stress tests at their short counts again")
+    (".github/workflows/compatibility-baseline-pr.yml", _STRESS_ENV, _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
+    why="the compat legs run the stress tests at their short counts again (the subinterpreter stress leg did, cp2b-b-1)")
 mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
     why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
 mut("F-186-mutation-skips", "ci", "killed",
@@ -469,8 +468,9 @@ mut("F-138-order", "e2e", "killed",
      "        self._close_engine()  # MUTANT: after the outcome\n        self._close_writers()\n"
      "        self._finalize_artifacts("),
     why="the engine is closed after the outcome is computed, so a close() failure cannot fail the run")
-mut("F-139", "e2e", "killed", (CC, 'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG,UNCONFIRMED_TRANSIENT"',
-                               'FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"'),
+mut("F-139", "e2e", "killed",  # the gate's fail set is the checker's default since cp2b-fix-a (the driver passes none)
+    (CK, 'DEFAULT_FAIL_STATUSES = ",".join((ISSUE_STATUS_CONFIRMED, ISSUE_STATUS_CHECKER, ISSUE_STATUS_TRANSIENT))',
+     'DEFAULT_FAIL_STATUSES = ",".join((ISSUE_STATUS_CONFIRMED, ISSUE_STATUS_CHECKER))'),
     why="a wrong result that heals on a rerun passes the E2E gate (v1.4.0)")
 mut("F-139-depth", "e2e", "killed",
     (CK, "if self.op_index % 100 == 0:\n                    self._boundary_probe()",
@@ -1071,6 +1071,83 @@ mut("F-171-exit", "py-ft-hooks", "killed",
      "        tl_py_drop_node_t* next_ = n_->next;\n        tl_py_retired_push(ctx, n_, n_);\n        n_ = next_;\n    }"),
     why="a closing reader moves its blocked payloads one by one under pin_lock, O(blocked) "
         "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads compares the holds)")
+
+# ---- cp2b-fix-a (CP2b fix-up, part a): the CI gates, the harness scripts and the E2E checker ------------------------
+# The TSan counter and CI's gate (F-084: cp2b-a-9, -6, -12): the f084 tests in demo/tests/test_ci_harnesses.py.
+mut("F-084-capi", "ci", "killed", (VM, "            called = any(TL_FRAME.search(s) for s in racing)\n",
+                                   "            called = False\n"),
+    why="a race inside a C-API call that timelog makes is the interpreter's own: F-004 reverted passes ft-tsan-full "
+        "(cp2b-a-9)")
+mut("F-084-names", "ci", "killed", (VM, 'elif kind == "WARNING" and not ours and any(map(cpython_known, racing)):',
+                                    'elif kind == "WARNING" and any(map(cpython_known, racing)):'),
+    why="CPython's list drops a race in which timelog made an access: a name-based suppression again (cp0-a-9)")
+mut("F-084-nodir", "ci", "killed",
+    (VM, '    if not rep.is_dir():\n        print(f"tsan: no report directory {rep}")\n        return 1\n', ""),
+    why="CI's TSan gate passes when the reports went to a directory it does not read (cp2b-a-6)")
+mut("F-084-gil", "ci", "killed",
+    (SAN, '"${RUNNER_TEMP}/tsan" --gil-build || exit 1', '"${RUNNER_TEMP}/tsan" || exit 1'),
+    why="the GIL-build TSan job drops a race after a finished thread or in the collector's traversal, exemptions only "
+        "the stock free-threaded interpreter needs (cp2b-a-12)")
+# The stock rule for the collector's traversal (F-067's reports): test_f084_the_collectors_traversal_counts_...
+_TRAVERSE = '                  and any(map(collector_traverse, racing))):\n'
+mut("F-084-traverse", "ci", "killed",
+    (VM, '            elif (kind == "WARNING" and stock and body.startswith(": data race")\n' + _TRAVERSE
+     + "                traversed += 1\n", ""),
+    why="ft-tsan and CI's free-threaded job fail on the collector's traversal of an iterator a reader just made, "
+        "which the stop-the-world orders (F-067's reports)")
+mut("F-084-traverse-stock", "ci", "killed",
+    (VM, 'stock and body.startswith(": data race")\n' + _TRAVERSE, 'body.startswith(": data race")\n' + _TRAVERSE),
+    why="ft-tsan-full drops a race in a timelog tp_traverse too, where TSan sees the stop-the-world: a real race")
+mut("F-084-traverse-kind", "ci", "killed", (VM, 'body.startswith(": data race")\n' + _TRAVERSE, "True\n" + _TRAVERSE),
+    why="the stock rule drops a heap-use-after-free in a timelog tp_traverse: the collector walking freed memory")
+mut("F-084-traverse-caller", "ci", "killed",
+    (VM, "    return len(frames) > 1 and bool(TL_TRAVERSE.match(frames[0])) and not TL_FRAME.search(frames[1])\n",
+     "    return any(map(TL_TRAVERSE.match, frames))\n"),
+    why="the stock rule drops a race in a helper a tp_traverse slot calls: the live table's lock-free walk, whose "
+        "writers need not be attached")
+mut("F-203", "ci", "killed",
+    ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
+    why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")
+# The Layer A rules (F-145, cp2b-a-1): test_f145_flags_file_scope_and_static_pointers.
+mut("F-145-filescope", "ci", "killed", (LA, r're.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object',
+                                        r're.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object'),
+    why="a file-scope PyObject* g_cache passes the Layer A gate: the rule needs static again (cp2b-a-1)")
+mut("F-145-static-ptr", "ci", "killed", (LA, '        "process-global mutable pointer",\n        re.compile(r"^',
+                                         '        "process-global mutable pointer",\n        re.compile(r"(?!)^'),
+    why="module state cached in a static pointer passes the Layer A gate (cp2b-a-1)")
+# The Correctness E2E leg (F-139, cp2b-a-8, cp2b-b-5): the f139 tests in demo/tests/test_correctness_ci.py.
+mut("F-139-after-loop", "e2e", "killed", (CK, "            if not self.side_probe_runs:\n                self._side_probes()\n", ""),
+    why="a leg that ends before operation 200 runs no side probe, and nothing fails it (cp2b-a-8)")
+mut("F-139-repro", "e2e", "killed",
+    (CK, '''            f"--ci-profile={cfg.ci_profile} "\n            f"--fail-statuses={','.join(sorted(cfg.fail_statuses))}"\n''',
+     '''            f"--ci-profile={cfg.ci_profile}"\n'''),
+    why="the published repro command drops the run's fail set: it passes a run that failed on another set (cp2b-b-5)")
+# Every compat leg at full stress depth (F-083, cp2b-b-1): test_f083_ci_runs_the_stress_tests_at_full_depth_and_claims_no_soak.
+mut("F-083-compat-main", "ci", "killed",
+    (".github/workflows/compatibility-baseline-main.yml", _STRESS_ENV,
+     _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
+    why="the main-branch compat legs run the stress tests at their short counts again (cp2b-b-1)")
+# The wheel hardening check (F-085, cp2b-c-8, cp2b-b-12): the f085 tests in demo/tests/test_ci_harnesses.py.
+mut("F-085-relro", "ci", "killed",
+    ("demo/ci/wheel_hardening.py", '    ("full RELRO (GNU_RELRO segment)", ["-lW"], r"\\bGNU_RELRO\\b"),\n', ""),
+    why="the wheel check reads BIND_NOW only: a wheel linked with -z norelro passes as full RELRO (cp2b-b-12)")
+mut("F-085-release", "ci", "killed",
+    (".github/workflows/release-pypi.yml", "      - name: Verify wheel hardening (Linux wheels)\n"
+     "        if: runner.os == 'Linux'\n        run: python demo/ci/wheel_hardening.py wheelhouse\n\n", ""),
+    why="the wheels PyPI publishes are never checked for hardening, only packaging-pr's x86_64 ones (cp2b-c-8)")
+# The core TSan step keeps ctest's status itself (F-059, cp2b-a-5): test_f059_ci_runs_the_core_suite_under_tsan_and_...
+mut("F-059-pipestatus", "ci", "killed", (SAN, '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n          exit "${PIPESTATUS[0]}"\n',
+                                         '            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"\n'),
+    why="the core TSan step's status is tee's unless the shell sets pipefail: a race fails it only by luck (cp2b-a-5)")
+# The required-checks list the owner follows (F-059 docs, F-063; cp2b-b-2): test_f059_ci_docs_make_every_tsan_job_...
+mut("F-059-docs", "ci", "killed", ("docs/CI_TESTS.md", "14. `Sanitizers / thread-sanitizer-core (ubuntu-latest)`\n", ""),
+    why="CI_TESTS.md's required checks leave out a TSan job, so it never becomes a merge gate (cp2b-b-2)")
+# The C stress group at full depth on main (cp2b-c-10): test_f059_main_runs_the_c_stress_group_at_full_depth.
+mut("F-059-full-stress", "ci", "killed", (".github/workflows/compatibility-baseline-main.yml",
+                                          "        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
+                                          "        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 TIMELOG_SHORT_STRESS=1 "
+                                          "build/test_timelog\n"),
+    why="no CI job runs the C stress group at full depth again: main runs its short mode (cp2b-c-10)")
 
 
 def killer(out: str, rc: int) -> str:

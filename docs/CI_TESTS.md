@@ -5,11 +5,12 @@ This repository includes a dedicated PR workflow at `.github/workflows/tests-pr.
 ## What It Runs
 
 1. Pure C core tests split by group via labeled CTest entries (`ctest -L core_group`), one `core_group_<name>` test per `TL_TEST_GROUPS` group; `core_group_stress` runs the short stress mode (4 tests, about 10 s).
-2. Production-source Layer A static regression check.
-3. C-level CPython binding tests via `ctest -R ^py_.*_tests$`.
-4. Python facade tests in `python/tests` via `pytest`.
-5. Demo/methodology/correctness tests in `demo/tests` via `unittest`.
-6. Layer A subinterpreter tests on CPython 3.14 via `demo/ci/run_compat_baseline.py --legs subinterpreters`.
+2. C consumer smoke (`core/tests/consumer/smoke.py`, Linux CPython 3.13 leg): C programs built against the installed and the embedded library.
+3. Production-source Layer A static regression check.
+4. C-level CPython binding tests via `ctest -R ^py_.*_tests$`.
+5. Python facade tests in `python/tests` via `pytest`.
+6. Demo/methodology/correctness tests in `demo/tests` via `unittest`.
+7. Layer A subinterpreter tests on CPython 3.14 via `demo/ci/run_compat_baseline.py --legs subinterpreters`.
 
 ## Compatibility Baseline
 
@@ -25,8 +26,10 @@ Purpose:
 Current policy:
 1. Missing host capability is reported as `SKIP`, but a leg that collects no passing or expected-failing tests is a failure.
 2. Layer A subinterpreter tests are required to pass on hosts with `concurrent.interpreters`.
-3. Layer B free-threaded import and short-stress tests are required to pass on the `freethreading-3.14t-ubuntu` compatibility leg.
+3. Layer B free-threaded import and stress tests are required to pass on the `freethreading-3.14t-ubuntu` compatibility leg. Every leg runs the stress tests at full depth; none sets `TIMELOG_SHORT_STRESS`.
 4. `XPASS`, `FAIL`, `ERROR`, and all-skip capability legs fail the compatibility job.
+5. A leg whose process exits non-zero fails, whatever its test counts say (a crash at interpreter teardown included); the summary's Exit column shows the status.
+6. A leg still running after 20 minutes is stopped: every thread's stack goes to the job log, and the leg fails.
 
 Compatibility markers:
 1. `subinterpreters`
@@ -90,9 +93,19 @@ Set these GitHub checks as required:
 11. `Compatibility Baseline (PR) / compatibility-baseline (freethreading-3.14t-ubuntu)`
 12. `Docs Check (PR) / docs-check`
 13. `Dependency Review / dependency-review`
+14. `Sanitizers / thread-sanitizer-core (ubuntu-latest)`
+15. `Sanitizers / thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)`
+16. `Sanitizers / thread-sanitizer-freethreaded (ubuntu-latest, 3.14t)`
 
-The dedicated TSan free-threaded job remains advisory until runner stability is
-characterized.
+The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
+involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
+merge once they are set as required checks here. The free-threaded job runs a
+stock 3.14t, whose allocator and stop-the-world TSan cannot see, so its gate
+leaves out a race whose previous access is by a finished thread and a race
+inside the collector's traversal of a timelog object. Either rule can drop a
+real race (one against a thread that has since finished, or a `tp_traverse`
+against a write made with no thread state attached), which CI then does not
+see; the local `ft-tsan-full` leg (a TSan-built interpreter) counts both kinds.
 
 ## Packaging and Release Workflows
 

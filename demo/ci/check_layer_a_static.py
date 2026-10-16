@@ -83,9 +83,16 @@ RULES = (
         re.compile(r"\bdeclares no subinterpreters\b", re.IGNORECASE),
     ),
     # Generic rules (F-145): each flags a whole class of regression, not a historical name.
+    # A Python object pointer that is static anywhere, or at column 0 (file scope) with or without extern; any other
+    # non-const static pointer, such as module state cached in a static (cp2b-a-1; static char* kwlist[] is allowed).
+    # ponytail: one line at a time; a declaration split over lines, wrapped in a struct or with an attribute passes.
     Rule(
         "process-global Python object",
-        re.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
+        re.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
+    ),
+    Rule(
+        "process-global mutable pointer",
+        re.compile(r"^\s*static\s+(?:volatile\s+)?(?!const\b|Py\w*Object\b)(?:struct\s+)?\w+\s*\*[\s*]*\w+\s*(?:=|;|,)"),
     ),
     Rule(
         "process-global non-atomic C scalar",

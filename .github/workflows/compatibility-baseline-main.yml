@@ -30,23 +30,20 @@ jobs:
             python-version: "3.14"
             compat-legs: "subinterpreters,stress"
             stress-tests: "1"
-            short-stress: "1"
           - leg-label: subinterpreters-3.14-windows
             os: windows-latest
             python-version: "3.14"
             compat-legs: "subinterpreters"
             stress-tests: "0"
-            short-stress: "0"
           # Layer B is supported (Py_mod_gil = Py_MOD_GIL_NOT_USED). The
           # freethreading leg runs the Py_mod_gil-honored import check and
-          # the LLD §7.5-7.9 stress suite at full depth (F-083). No CI leg
-          # is a soak: the long soak is the local lab.
+          # the LLD §7.5-7.9 stress suite. Every leg runs the stress tests at
+          # full depth (F-083); no CI leg is a soak: the long soak is the local lab.
           - leg-label: freethreading-3.14t-ubuntu
             os: ubuntu-latest
             python-version: "3.14t"
             compat-legs: "freethreading"
             stress-tests: "0"
-            short-stress: "0"
 
     steps:
       - name: Checkout
@@ -81,6 +78,12 @@ jobs:
       - name: Build e2e targets
         run: cmake --build build --target timelog_e2e_build --config Release -j 2
 
+      # The C stress group at full depth (2 readers, 100k records, about 60 s),
+      # which the PR jobs run only in short mode (cp2b-c-10).
+      - name: C stress group at full depth
+        if: matrix.leg-label == 'subinterpreters-3.14-ubuntu'
+        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog
+
       - name: Run compatibility baseline
         shell: bash
         run: |
@@ -91,7 +94,6 @@ jobs:
           cmake -E env \
             "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
             "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \
-            "TIMELOG_SHORT_STRESS=${{ matrix.short-stress }}" \
             python demo/ci/run_compat_baseline.py \
               --legs "${{ matrix.compat-legs }}" \
               --summary-json "${RUNNER_TEMP}/compatibility-${{ matrix.leg-label }}.json" \

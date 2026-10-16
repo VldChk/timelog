@@ -78,26 +78,9 @@ jobs:
         run: python -m twine check dist/*
 
       # The manylinux toolchain enables no hardening by default, so only the
-      # project's Release flags can put these in the wheel.
-      - name: Verify wheel hardening (x86_64)
-        if: matrix.arch == 'x86_64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          wheel_path="$(ls dist/timelog_lib-*${{ matrix.wheel_tag }}*.whl)"
-          python -m zipfile -e "${wheel_path}" "${RUNNER_TEMP}/wheel"
-          so="$(ls "${RUNNER_TEMP}"/wheel/timelog/_timelog*.so)"
-          readelf -d "${so}" > "${RUNNER_TEMP}/dynamic.txt"
-          nm -D "${so}" > "${RUNNER_TEMP}/dynsyms.txt"
-          fail=0
-          need() {  # need <what> <regex> <file>
-            if grep -qE "$2" "$3"; then echo "ok: $1"; else echo "::error::${so##*/}: no $1"; fail=1; fi
-          }
-          need "full RELRO (BIND_NOW)" 'BIND_NOW' "${RUNNER_TEMP}/dynamic.txt"
-          need "full RELRO (FLAGS_1 NOW)" 'FLAGS_1.*NOW' "${RUNNER_TEMP}/dynamic.txt"
-          need "stack protector (__stack_chk_fail)" '__stack_chk_fail' "${RUNNER_TEMP}/dynsyms.txt"
-          need "FORTIFY_SOURCE (*_chk imports)" '_chk@' "${RUNNER_TEMP}/dynsyms.txt"
-          exit "${fail}"
+      # project's Release flags can put these in the wheel (F-085).
+      - name: Verify wheel hardening
+        run: python demo/ci/wheel_hardening.py dist
 
       - name: Wheel install + smoke tests
         if: matrix.arch == 'x86_64'

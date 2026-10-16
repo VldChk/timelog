@@ -6,8 +6,10 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,13 +25,21 @@ CRASH_AT_EXIT = """import atexit, os, sys
 if sys.argv[0].endswith("correctness_checker.py"):
     atexit.register(lambda: (sys.stdout.flush(), os._exit(134)))
 """
+# close() of the checker's engine raises: the first log the process opens (the side probes' own logs close as usual)
 CLOSE_RAISES = """import sys
 if sys.argv[0].endswith("correctness_checker.py"):
     import timelog
-    def close(self):
+    init, close, first = timelog.Timelog.__init__, timelog.Timelog.close, []
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        if not first:
+            first.append(self)
+    def close_raises(self):
+        if self is not first[0]:
+            return close(self)
         sys.stderr.write("[inject] close() raised\\n")
         raise RuntimeError("injected close() failure")
-    timelog.Timelog.close = close
+    timelog.Timelog.__init__, timelog.Timelog.close = __init__, close_raises
 """
 # One wrong answer that a rerun does not repeat: the signature of a read-path or publication bug.
 DROP_ONE_ROW = """import sys
@@ -201,15 +211,44 @@ class CorrectnessGateTests(unittest.TestCase):
     def test_f139_probes_run_by_operation_count(self) -> None:
         # Tiny batches make operations fast: a short run passes operation 200.
         with tempfile.TemporaryDirectory() as td:
-            proc, summary = _run_checker(Path(td), "--duration-seconds", "3", "--max-batch", "4", "--seed", "7",
-                                         "--fail-statuses", cci.FAIL_STATUSES)
+            proc, summary = _run_checker(Path(td), "--duration-seconds", "3", "--max-batch", "4", "--seed", "7")
             ops = _jsonl(summary["artifact_paths"]["ops_jsonl"])
         self.assertGreaterEqual(summary["stats"]["ops"], 200, "trigger not reached: fewer than 200 operations")
         side = [o["op_index"] for o in ops if o["op"] == "side_probes_start"]
         boundary = [o["op_index"] for o in ops if o["op"] == "boundary_probe_start"]
         self.assertEqual((side[:1], boundary[:2]), ([200], [100, 200]))
+        self.assertEqual((summary["stats"]["side_probes"], summary["stats"]["boundary_probes"]),
+                         (len(side), len(boundary)))
         self.assertEqual((summary["result"], summary["stats"]["issues_total"], proc.returncode), ("pass", 0, 0),
                          proc.stdout[-2000:])
+
+    def test_f139_a_leg_too_short_for_the_probes_runs_them_once_at_the_end(self) -> None:
+        # cp2b-a-8: the PR leg reaches about 340 operations in 90 s here; a runner 1.7x slower ran no side probe
+        with tempfile.TemporaryDirectory() as td:
+            proc, summary = _run_checker(Path(td), "--duration-seconds", "1", "--min-batch", "5000", "--seed", "7")
+            ops = _jsonl(summary["artifact_paths"]["ops_jsonl"])
+        self.assertLess(summary["stats"]["ops"], 100, "trigger not reached: the loop ran a probe")
+        probes = [o["op"] for o in ops if o["op"] in ("boundary_probe_start", "side_probes_start")]
+        self.assertEqual(probes, ["boundary_probe_start", "side_probes_start"])
+        self.assertEqual((summary["stats"]["boundary_probes"], summary["stats"]["side_probes"]), (1, 1))
+        self.assertEqual((summary["result"], proc.returncode), ("pass", 0), proc.stdout[-2000:])
+
+    def test_f139_the_published_repro_command_reproduces_the_failure(self) -> None:
+        # cp2b-b-5: the failure bundle's command ran the checker with its own narrower fail set, which passed
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            env = _site_env(root, DROP_ONE_ROW)
+            rc, leg, _, _ = _run_driver(root, env, seconds=5)
+            self.assertEqual(rc, 2, "trigger not reached: the gate passed")
+            with tarfile.open(leg["artifacts"]["failure_bundle"]) as tar:
+                repro = json.load(tar.extractfile("issues/ISSUE_0001/evidence.json"))["repro_cmd"]
+            cmd = shlex.split(repro)
+            script = cmd.index("demo/correctness_checker.py")
+            proc, again = _run_checker(root, *cmd[script + 1:], env=env)
+        self.assertEqual((again["result"], proc.returncode), ("fail", 2), repro)
+        self.assertEqual(cmd[:script], ["python"], repro)  # 1.4.0 named the Windows launcher, py -V:3.13
+        for flag in ("--ci-profile=pr", "--fail-statuses=CHECKER_BUG,CONFIRMED_ENGINE_BUG,UNCONFIRMED_TRANSIENT"):
+            self.assertIn(flag, repro)
 
 
 if __name__ == "__main__":

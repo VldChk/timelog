@@ -377,9 +377,44 @@ Focus: correctness fixes from the October 2026 review.
   are uploaded with the job's artifacts but do not fail it. In 1.4.0 the
   name-based rules could hide a race between timelog and CPython, and no report
   file was uploaded.
-- CI: the free-threaded TSan job and the compat freethreading leg run the
-  stress tests at full depth; only the wheel and packaging smoke runs set
-  `TIMELOG_SHORT_STRESS=1`.
+- CI and the local matrix: the TSan counter also counts a race inside a C-API
+  call that timelog makes (timelog called the CPython function that raced,
+  such as `PyDict_Next` on a dict another thread writes), unless
+  CPython's own list names the race (`demo/ci/cpython_tsan_races.txt`, CPython
+  3.14.3's `Tools/tsan/suppressions_free_threading.txt`, applied by the counter
+  to the CPython frames only). On the stock free-threaded interpreter (the
+  ft-tsan leg and CI's free-threaded job) it leaves out a race in a timelog
+  `tp_traverse` slot that the collector calls with the world stopped, which
+  TSan cannot see there; the TSan-built interpreter (ft-tsan-full) still counts
+  it. The GIL-build subinterpreter job counts both a race after a finished
+  thread and one in the collector's traversal (`tsan-gate --gil-build`), and
+  the gate fails when its report directory is missing.
+- `demo/ci/revert_check.py` runs a reverted fix against its C tests registered
+  with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
+  `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
+- The Layer A gate (`demo/ci/check_layer_a_static.py`) flags a Python object
+  pointer declared at file scope with or without `static` or `extern`, and any
+  non-const static pointer (module state cached in a static); its generic rules
+  matched only lines that start with `static`.
+- Correctness E2E (`demo/correctness_checker.py`): a leg that ends before the
+  first boundary or side probe (a slow runner) runs each once at the end, and
+  the summary counts them (`boundary_probes`, `side_probes`). The checker's
+  default fail set is the CI gate's (`CONFIRMED_ENGINE_BUG`, `CHECKER_BUG`,
+  `UNCONFIRMED_TRANSIENT`; the driver passes none of its own), and the
+  reproduction command a failure publishes starts with `python` and carries the
+  run's OOO rates, `--ci-profile` and `--fail-statuses`. In 1.4.0 it named the
+  Windows `py` launcher and, run as published, passed a run the gate failed.
+- CI: every Linux wheel that packaging-pr and the two release workflows build
+  (x86_64 and aarch64) is checked for full RELRO (a `GNU_RELRO` segment as well
+  as `BIND_NOW`), a stack protector and FORTIFY_SOURCE imports, by
+  `demo/ci/wheel_hardening.py`. The check ran on packaging-pr's x86_64 wheels
+  only and read `BIND_NOW` alone.
+- CI: the free-threaded TSan job and every compat leg (the subinterpreter
+  stress leg too) run the stress tests at full depth; only the wheel and
+  packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
+- CI: the main-branch compatibility workflow runs the C stress group at full
+  depth (`TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 test_timelog`); `ctest`
+  and the PR jobs run its short mode. No CI job ran the full depth before.
 
 ## 1.4.0
 
