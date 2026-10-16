@@ -76,21 +76,49 @@ calls to keep up (about removed / N calls per tick), or the queue grows; watch
 L1 segments partition time into windows of `window_size`; the grid freezes
 when the first L1 segment is built, and the window never changes after that.
 With `window_size=0` (the default) and no `adaptive={...}`, that first
-compaction picks the window once: it starts at one hour in `time_unit` and
-doubles while the records waiting in L0 average less than one page per window
-(about 4,000 records with the default 64 KiB pages), up to 24 hours. It needs
-a page of records to decide and reads only record timestamps: a
-`delete_before()` says nothing about density.
+compaction picks the window once, from the records waiting in L0: it starts
+at one hour in `time_unit` and doubles while those records touch more windows
+than they fill pages (a page holds about 4,000 records with the default
+64 KiB pages), up to 24 hours. It counts the windows the records touch, not
+the time from the oldest record to the newest, and reads only record
+timestamps: a `delete_before()` says nothing about density.
+`stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports the
+window in effect, in every mode.
 
+What widens:
 - Hourly data: 20,000 hourly records make 834 L1 segments of 24 hours; 1.4.0
   made 20,000 one-record segments (up to 861 bytes per record). Timestamps in
   `us` or `ns` passed to the default `ms` unit (one "hour" is then 3.6 s or
   3.6 ms) widen the same way, within the same 24x cap.
-- Data with more than a page of records per hour keeps one hour.
-- Cost: the wide window stays for good. Dense data written after a sparse
-  backfill shares the 24-hour windows, and a delete, a retention cutoff or a
-  late record inside one rewrites that whole window at the next compaction:
-  up to 24 times the records of a one-hour window.
+- A first compaction with less than a page of records takes 24 hours at once
+  when every record, two at least, sits alone in its hour: a live hourly
+  series flushed early (eight `flush()` calls start a background log's first
+  compaction) gets 24-hour windows, not one segment per record.
+
+What does not widen:
+- Data with more than a page of records per hour keeps one hour, also with a
+  few records far from the rest (an epoch-0 sentinel, an old backfilled row):
+  each adds one window, not the time up to it.
+- A first compaction with less than a page of records in which two records
+  share an hour keeps one hour, for good.
+- Daily and slower series: the window stops at 24 hours, so one record per
+  day or less still gets one L1 segment per record (about 760 bytes each), as
+  in 1.4.0. Pass `window_size` for such data, for example a week or a month
+  in `time_unit`.
+
+Cost: the wide window stays for good.
+- Dense data written after a sparse backfill shares the 24-hour windows.
+  Every compaction rewrites each window that gets new records, so an in-order
+  stream rewrites its current window at every compaction, and a delete, a
+  retention cutoff or a late record rewrites its window whole: up to 24 times
+  the records of a one-hour window each time (11 to 13 times the copy work
+  of an explicit one-hour window for a stream at 20 to 100 records per
+  second).
+  This stays until compaction can keep the pages it does not change.
+- `delete_debt_threshold` measures the deleted share of a window, so a
+  bounded `delete_range()` over one hour counts 1/24 in a 24-hour window
+  (1.4.0: the whole one-hour window), and debt starts compaction later.
+  `cutoff()` and `delete_before()` count in full, as before.
 - An explicit `window_size` or adaptive sizing keeps 1.4.0's behaviour; pass
   `window_size` when the data's density is known.
 

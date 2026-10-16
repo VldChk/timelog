@@ -307,13 +307,23 @@ Focus: correctness fixes from the October 2026 review.
   The space of records whose delete is not flushed yet comes back when that
   delete is compacted, or earlier if their segment is rewritten anyway.
 - With the default `window_size` and no adaptive sizing, the first
-  compaction widens the window once for sparse data: it doubles the one-hour
-  default until the records average one page (about 4,000 records) per
-  window, up to 24 hours, and keeps it for good. 20,000 hourly records now
-  make 834 L1 segments instead of 20,000. Cost: dense data written after a
-  sparse backfill shares those 24-hour windows, so a delete, cutoff or late
-  record in one rewrites up to 24 times the records of a one-hour window. An
-  explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
+  compaction widens the window once for sparse data and keeps it for good: it
+  doubles the one-hour default while the records touch more windows than they
+  fill pages (a page is about 4,000 records), up to 24 hours. 20,000 hourly
+  records now make 834 L1 segments instead of 20,000, also when early
+  `flush()` calls start the first compaction with less than a page of
+  records, as long as every record sits alone in its hour. Dense data keeps
+  one hour, a record far from the rest included. Daily and slower series
+  still get one L1 segment per record: pass `window_size` (a week or a
+  month). Cost: dense data written after a sparse backfill shares those
+  24-hour windows, so every compaction of an in-order stream rewrites its
+  current window, and a delete, cutoff or late record rewrites its window
+  whole: up to 24 times the records of a one-hour window each time. A bounded
+  `delete_range()` also counts a smaller share of delete debt in a wider
+  window. An explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
+- `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
+  the window in effect in every mode, so the widened default can be read
+  back; without adaptive sizing it read 0.
 - Compaction also runs once flushed deletes hold 4,096 tombstone ranges,
   however few L0 segments that is: per-event deletes (`del log[ts]`, small
   `delete_range()` calls) no longer pile up and slow every read until

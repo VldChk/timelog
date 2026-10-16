@@ -306,8 +306,14 @@ typedef struct tl_config {
     size_t          max_delta_segments;
 
     tl_ts_t         window_size;            /* 0 => default window: 1 hour, widened
-                                             * once at the first compaction for
-                                             * sparse data, to at most 24 hours
+                                             * once at the first compaction, to at
+                                             * most 24 hours, while the L0 records
+                                             * touch more windows than they fill
+                                             * pages (under a page: when each sits
+                                             * alone in its hour). Daily or sparser
+                                             * data: pass a week or a month.
+                                             * tl_stats() reports the window in
+                                             * adaptive_window
                                              * (docs/configuration.md) */
     tl_ts_t         window_origin;          /* default: 0 */
 
