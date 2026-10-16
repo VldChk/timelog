@@ -692,7 +692,8 @@ mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame
 # above F-085 so that reverting the D20 commit, which owns the F-160 row, touches no line next to them.)
 mut("F-156-install", "consumer", "killed", (CM, "    ARCHIVE DESTINATION lib COMPONENT core\n", "    ARCHIVE DESTINATION lib\n"),
     why="cmake --install --component core leaves libtimelog.a out (v1.4.0)")
-mut("F-156-fat-lto", "consumer", "killed", (CM, '        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")\n', ""),
+mut("F-156-fat-lto", "consumer", "killed",
+    (CM, "        target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)\n", ""),
     why="the archive holds LTO bytecode only: clang -fno-lto cannot link it (v1.4.0)")
 mut("F-156-embed-sanitizer", "consumer", "killed",
     (CM, "    set(_timelog_default_sanitizer none)\n", "    set(_timelog_default_sanitizer address-undefined)\n"),
@@ -746,6 +747,12 @@ mut("F-116-trigger", "core", "killed", *CODEX["bg-never-compacts"], only("f116_o
 # The build flags and the embedder contract: core/tests/consumer/smoke.py, check named in each row.
 mut("F-202", "consumer", "killed", (CM, "    if(NOT TIMELOG_FORTIFY_PRESET)\n", "    if(TRUE)   # MUTANT\n"),
     why="Release builds force _FORTIFY_SOURCE=2 below Ubuntu GCC's 3 or a packager's 3 (cp2b-a-2); check fortify")
+mut("F-204", "consumer", "killed", (CM, "if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)\n",
+                                    "if(NOT MSVC AND NOT TIMELOG_BUILD_SHARED)   # MUTANT\n"),
+    why="wheel builds compile fat LTO objects they never ship (+58 % compile work, cp2b-c-6); check skbuild")
+mut("F-156-fat-lto-clang", "consumer", "killed",
+    (CM, "    if(TIMELOG_FAT_LTO)\n", '    if(TIMELOG_FAT_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")   # MUTANT\n'),
+    why="fat LTO objects for GCC only: a Clang-built archive is bitcode only (cp2b-a-4, cp2b-b-3); check clang_embed")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

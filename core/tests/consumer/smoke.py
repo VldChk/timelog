@@ -7,9 +7,11 @@ The checks, cheapest first; the first failure ends the run. Each uses fresh dire
 cache would hide a changed default).
   fortify  a Release compile gets _FORTIFY_SOURCE 2 or more, never below the compiler's default (Ubuntu's GCC: 3) or
            a packager's level (F-202)
+  skbuild  a wheel build (scikit-build sets SKBUILD) compiles no fat LTO objects: it ships no archive (F-204)
   install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
            build type keeps none (CMakeLists.txt here checks both at configure)
+  clang_embed  a Clang Release parent links the embedded libtimelog.a (fat LTO objects), and so does gcc (F-204)
 A step that needs clang prints SKIP with the reason when clang is missing.
 """
 import json
@@ -74,6 +76,11 @@ def fortify() -> None:
         need(got == want, f"a Release compile ({name}) gets _FORTIFY_SOURCE {got}, not {want} (F-202)")
 
 
+def skbuild() -> None:
+    need("-ffat-lto-objects" not in compile_line("skbuild", "-DSKBUILD=2")["command"],
+         "a scikit-build (wheel) build compiles fat LTO objects (F-204)")
+
+
 def install() -> None:
     tl = fresh("tl")
     sh("cmake", "--install", build, "--component", "core", "--prefix", tl)
@@ -94,7 +101,20 @@ def embed() -> None:
     sh("cmake", "-S", here, "-B", fresh("embed-default"))
 
 
-CHECKS = [fortify, install, embed]
+def clang_embed() -> None:
+    if not clang:
+        print("SKIP: clang_embed (clang not found)")
+        return
+    d = fresh("embed-clang")
+    sh("cmake", "-S", here, "-B", d, f"-DCMAKE_C_COMPILER={clang}", "-DCMAKE_BUILD_TYPE=Release")
+    sh("cmake", "--build", d, "-j", "2")
+    sh(d / "consumer")
+    sh(shutil.which("gcc") or "cc", here / "main.c", "-I", root / "core" / "include", d / "timelog" / "libtimelog.a",
+       "-lpthread", "-lm", "-o", work / "consumer-gcc")  # the Clang-built archive, linked by GCC
+    sh(work / "consumer-gcc")
+
+
+CHECKS = [fortify, skbuild, install, embed, clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
 work.mkdir(parents=True, exist_ok=True)

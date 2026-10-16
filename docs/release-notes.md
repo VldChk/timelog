@@ -207,9 +207,12 @@ Focus: correctness fixes from the October 2026 review.
   performance note. Debug builds on Windows with MinGW or clang-gnu compile;
   1.4.0 declared the debug lock tracker in an MSVC-only form.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
-  installed only the headers). With GCC its objects carry machine code next to
-  the LTO bytecode, so the archive links with Clang or without GCC's LTO
-  plugin, and Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE`.
+  installed only the headers). Built with GCC or with Clang 17 or later, its
+  objects carry machine code next to the LTO bytecode, so the archive links
+  with the other compiler or without an LTO plugin, embedded with
+  `add_subdirectory()` too; wheel builds keep 1.4.0's slim objects. GCC and
+  Clang Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE` (MSVC builds
+  still set their own).
 - C library: a project that embeds timelog with `add_subdirectory()` keeps its
   own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
   there); 1.4.0 forced `Release` on a parent with no build type and broke a

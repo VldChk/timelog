@@ -131,12 +131,8 @@ int main(void) { return 0; }" TIMELOG_FORTIFY_PRESET)
     endif()
 
     # Release optimizations, appended: a packager's flags and CMake's
-    # -O3 -DNDEBUG stay. Fat LTO objects (GCC) let the installed libtimelog.a
-    # link without GCC's LTO plugin, e.g. with Clang (F-156).
+    # -O3 -DNDEBUG stay. (The static library adds fat LTO objects below.)
     string(APPEND CMAKE_C_FLAGS_RELEASE " -flto")
-    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
-    endif()
 
     # Full RELRO for the shared objects on Linux (F-085).
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -246,6 +242,18 @@ endif()
 
 add_library(timelog ${TIMELOG_LIB_TYPE} ${TIMELOG_SOURCES})
 set_target_properties(timelog PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Fat LTO objects (machine code next to the LTO bytecode) let an installed or
+# embedded libtimelog.a link without the compiler's LTO plugin, from GCC and
+# Clang 17+ alike (F-156). Only the static archive needs them: a wheel
+# (scikit-build) ships none and keeps its slim-LTO objects (F-204).
+if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-ffat-lto-objects TIMELOG_FAT_LTO)
+    if(TIMELOG_FAT_LTO)
+        target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)
+    endif()
+endif()
 
 target_include_directories(timelog
     PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/core/include>
