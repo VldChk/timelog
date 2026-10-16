@@ -5,11 +5,14 @@
 
 The checks, cheapest first; the first failure ends the run. Each uses fresh directories under WORK_DIR (a kept CMake
 cache would hide a changed default).
-  fortify  a Release compile gets _FORTIFY_SOURCE 2 or more, never below the compiler's default (Ubuntu's GCC: 3) or
-           a packager's level (F-202)
+  fortify  a Release compile gets _FORTIFY_SOURCE 2 or more and -fstack-protector-strong or -all, never below the
+           compiler's default (Ubuntu's GCC: 3, -strong) or a packager's level, nor a parent's, which embeds timelog
+           and sets 3 with add_compile_definitions or add_compile_options (gcc and clang); the compile line, -Werror
+           included, must preprocess (F-202, cp2b-v-4)
   skbuild  a wheel build (scikit-build sets SKBUILD) compiles no fat LTO objects: it ships no archive (F-204)
-  sanitized_install  a top-level Debug build (ASan+UBSan by default) refuses cmake --install --component core
-           (cp2b-a-10: its archive left a plain consumer with thousands of undefined sanitizer references)
+  sanitized_install  a top-level Debug build (ASan+UBSan by default) refuses cmake --install --component core, also
+           with --config Release (cp2b-a-10, cp2b-v-3: its archive left a plain consumer with thousands of undefined
+           sanitizer references)
   parent_variable  a parent's normal variable TIMELOG_SANITIZER reaches timelog on the first configure (CMP0126,
            cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
   shared   TIMELOG_BUILD_SHARED=ON stops at configure while the core tests are on, and the shared library's soname
@@ -58,31 +61,54 @@ def fresh(name: str) -> Path:
     return work / name
 
 
-def compile_line(name: str, *flags: str) -> dict:
-    """The compile command of tl_timelog.c in a fresh Release configure of this repository."""
+def compile_line(name: str, *flags: str, src: Path = root) -> dict:
+    """The compile command of tl_timelog.c in a fresh Release configure of src: this repository, or here (the parent
+    that embeds it)."""
     d = fresh(name)
-    sh("cmake", "-S", root, "-B", d, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *OFF, *flags)
+    sh("cmake", "-S", src, "-B", d, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *OFF, *flags)
     return next(e for e in json.loads((d / "compile_commands.json").read_text()) if e["file"].endswith("tl_timelog.c"))
 
 
-def fortify_level(args: list, cwd: str) -> int:
-    m = re.search(r"^#define _FORTIFY_SOURCE (\d+)", sh(*args, "-dM", "-E", cwd=cwd), re.M)
-    return int(m.group(1)) if m else 0
+def hardening(args: list, cwd: str) -> tuple:
+    """(_FORTIFY_SOURCE level, stack protector macro) of a compile line, -Werror included."""
+    out = sh(*args, "-dM", "-E", cwd=cwd)
+    m = re.search(r"^#define _FORTIFY_SOURCE (\d+)", out, re.MULTILINE)
+    ssp = re.findall(r"^#define (__SSP\w*__)", out, re.MULTILINE)
+    return int(m.group(1)) if m else 0, ssp[0] if ssp else "none"
 
 
 def fortify() -> None:
-    cases = (("toolchain default", "", None), ("no default", "-U_FORTIFY_SOURCE", 2),
-             ("a packager's 3", "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3", 3))
-    for i, (name, flags, want) in enumerate(cases):
-        e = compile_line(f"fortify{i}", f"-DCMAKE_C_FLAGS={flags}")
-        args = shlex.split(e["command"])  # preprocess instead of compiling: drop "-o OBJ" and "-c"
-        o = args.index("-o")
-        del args[o:o + 2]
-        args.remove("-c")
-        want = want or max(2, fortify_level([args[0], "-O3", "-x", "c", "/dev/null"], e["directory"]))
-        got = fortify_level(args, e["directory"])
-        print(f"fortify, {name}: _FORTIFY_SOURCE {got}, want {want}")
+    flags = "-DCMAKE_C_FLAGS="
+    cases = [("toolchain default", [], None, root), ("no default", [flags + "-U_FORTIFY_SOURCE"], 2, root),
+             ("a packager's 3", [flags + "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"], 3, root),
+             ("a packager's -fstack-protector-all", [flags + "-fstack-protector-all"], None, root)]
+    # A parent's level (cp2b-v-4): core/tests/consumer embeds timelog; CMake includes the file after its project().
+    # Its own 1 ends at 2 and redefines nothing; unrelated options keep the probe working (GCC's 3 stays).
+    parents = (("add_compile_definitions(_FORTIFY_SOURCE=3)", 3), ("add_compile_options(-D_FORTIFY_SOURCE=3)", 3),
+               ("add_compile_options(-D_FORTIFY_SOURCE=1)", 2),
+               ("add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> --coverage)", None))
+    for i, (how, want) in enumerate(parents):
+        (work / f"parent{i}.cmake").write_text(how + "\n")
+        for cc in (shutil.which("gcc") or "cc", clang):
+            if not cc:
+                print(f"SKIP: fortify, a clang parent's {how} (clang not found)")
+                continue
+            cases.append((f"a {Path(cc).name} parent's {how}", [f"-DCMAKE_C_COMPILER={cc}",
+                          f"-DCMAKE_PROJECT_timelog_consumer_INCLUDE={work / f'parent{i}.cmake'}"], want, here))
+    for i, (name, args, want, src) in enumerate(cases):
+        e = compile_line(f"fortify{i}", *args, src=src)
+        cmd = shlex.split(e["command"])  # preprocess instead of compiling: drop "-o OBJ" and "-c"
+        o = cmd.index("-o")
+        del cmd[o:o + 2]
+        cmd.remove("-c")
+        level, ssp = hardening([cmd[0], "-O3", "-x", "c", "/dev/null"], e["directory"])  # the compiler's own
+        want = want or max(2, level)
+        all_ = "-fstack-protector-all" in " ".join(args) or ssp == "__SSP_ALL__"  # a packager's, or the compiler's
+        want_ssp = "__SSP_ALL__" if all_ else "__SSP_STRONG__"
+        got, got_ssp = hardening(cmd, e["directory"])
+        print(f"fortify, {name}: _FORTIFY_SOURCE {got}, want {want}; {got_ssp}, want {want_ssp}")
         need(got == want, f"a Release compile ({name}) gets _FORTIFY_SOURCE {got}, not {want} (F-202)")
+        need(got_ssp == want_ssp, f"a Release compile ({name}) gets {got_ssp}, not {want_ssp} (F-202)")
 
 
 def skbuild() -> None:
@@ -93,9 +119,10 @@ def skbuild() -> None:
 def sanitized_install() -> None:
     d, prefix = fresh("debug-install"), fresh("debug-tl")
     sh("cmake", "-S", root, "-B", d, "-DCMAKE_BUILD_TYPE=Debug", *OFF)
-    out = sh("cmake", "--install", d, "--component", "core", "--prefix", prefix, fail=True)
-    need("Debug build is sanitized" in " ".join(out.split()) and not prefix.exists(),
-         "a sanitized Debug build installs (cp2b-a-10)")
+    for config in ([], ["--config", "Release"]):  # what a single-config tree built, whatever --config says (cp2b-v-3)
+        out = sh("cmake", "--install", d, "--component", "core", "--prefix", prefix, *config, fail=True)
+        need("Debug build is sanitized" in " ".join(out.split()) and not prefix.exists(),
+             f"a sanitized Debug build installs (cp2b-a-10) {' '.join(config)}")
 
 
 def parent_variable() -> None:

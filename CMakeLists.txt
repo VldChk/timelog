@@ -121,21 +121,43 @@ else()
     # _POSIX_C_SOURCE=200809L enables POSIX.1-2008 features
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
-    # Hardening (F-085), Release only (FORTIFY needs optimisation): a stack
-    # protector, and _FORTIFY_SOURCE=2 unless the compiler or a packager's
-    # flags already give 2 or more: Ubuntu's GCC and Fedora's flags give 3,
-    # which a forced 2 lowered (F-202). The wheels' manylinux GCC gives none.
-    # ponytail: cached per build tree; changed C flags need a fresh tree.
+    # Hardening (F-085), Release only (FORTIFY needs optimisation):
+    # -fstack-protector-strong unless the compiler or the flags already give
+    # -strong or -all, and _FORTIFY_SOURCE=2 unless they already give 2 or
+    # more: Ubuntu's GCC and Fedora's flags give 3, which a forced 2 lowered,
+    # and a packager's -fstack-protector-all became -strong (F-202). The
+    # probes see what a source here gets, compiling only: the flags and this
+    # directory's definitions and options, a parent project's included; what
+    # they add comes after every option, so no -D_FORTIFY_SOURCE redefines
+    # another under -Werror (cp2b-v-4). The wheels' manylinux GCC gives
+    # neither.
+    # ponytail: an entry with a generator expression or SHELL: is left out
+    # (try_compile would pass it raw), so a level set inside one is not seen
+    # (it ends at 2); cached per build tree, so changed flags need a fresh one.
     include(CheckCSourceCompiles)
-    set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
-    check_c_source_compiles("#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
+    function(_timelog_hardening_probes)
+        get_directory_property(defs COMPILE_DEFINITIONS)
+        get_directory_property(opts COMPILE_OPTIONS)
+        list(TRANSFORM defs PREPEND -D)
+        set(CMAKE_REQUIRED_DEFINITIONS ${defs} ${opts})
+        list(FILTER CMAKE_REQUIRED_DEFINITIONS EXCLUDE REGEX "\\$<|^SHELL:")
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_c_source_compiles("#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
 #error FORTIFY_SOURCE below 2
 #endif
 int main(void) { return 0; }" TIMELOG_FORTIFY_PRESET)
-    unset(CMAKE_REQUIRED_FLAGS)
-    string(APPEND CMAKE_C_FLAGS_RELEASE " -fstack-protector-strong")
+        check_c_source_compiles("#if !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)
+#error stack protector below strong
+#endif
+int main(void) { return 0; }" TIMELOG_SSP_PRESET)
+    endfunction()
+    _timelog_hardening_probes()
+    if(NOT TIMELOG_SSP_PRESET)
+        add_compile_options($<$<CONFIG:Release>:-fstack-protector-strong>)
+    endif()
     if(NOT TIMELOG_FORTIFY_PRESET)
-        string(APPEND CMAKE_C_FLAGS_RELEASE " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)
     endif()
 
     # Release optimizations, appended: a packager's flags and CMake's
@@ -535,12 +557,19 @@ endif()
 # A sanitized build is for tests: every program that links its libtimelog.a
 # would need the sanitizer runtime, so its core component refuses to install,
 # before anything is copied (F-156, cp2b-a-10). Debug builds stay sanitized.
+# A single-config tree holds the build type it was configured with, whatever
+# `cmake --install --config` names (cp2b-v-3).
 if(_timelog_sanitizer_build_types)
     string(TOUPPER "${_timelog_sanitizer_build_types}" _tl_san_configs)
     string(REPLACE ";" "|" _tl_san_configs "${_tl_san_configs}")
-    install(CODE "string(TOUPPER \"\${CMAKE_INSTALL_CONFIG_NAME}\" _tl_config)
+    get_property(_tl_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    set(_tl_built "${CMAKE_BUILD_TYPE}")
+    if(_tl_multi_config)
+        set(_tl_built "\${CMAKE_INSTALL_CONFIG_NAME}")
+    endif()
+    install(CODE "string(TOUPPER \"${_tl_built}\" _tl_config)
 if(_tl_config MATCHES \"^(${_tl_san_configs})$\")
-    message(FATAL_ERROR \"timelog: this \${CMAKE_INSTALL_CONFIG_NAME} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
+    message(FATAL_ERROR \"timelog: this ${_tl_built} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
 endif()" COMPONENT core)
 endif()
 

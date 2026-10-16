@@ -231,8 +231,10 @@ Focus: correctness fixes from the October 2026 review.
   still set their own).
 - C library: `cmake --install --component core` refuses a sanitized build
   (a top-level Debug build is ASan+UBSan by default) with a message that
-  names the way out; 1.4.0 installed its archive, and a plain program that
-  linked it failed with thousands of undefined sanitizer references.
+  names the way out, also when `--config` names another build type (a
+  single-config tree holds the one it was configured with); 1.4.0 installed
+  its archive, and a plain program that linked it failed with thousands of
+  undefined sanitizer references.
 - C library: a project that embeds timelog with `add_subdirectory()` keeps its
   own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
   there); 1.4.0 forced `Release` on a parent with no build type and broke a
@@ -246,9 +248,15 @@ Focus: correctness fixes from the October 2026 review.
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
 - GCC and Clang Release builds add `_FORTIFY_SOURCE=2` only when the
-  compiler and the flags leave the level below 2, so a higher level is kept:
-  3 by default on Ubuntu's GCC, or a packager's `-D_FORTIFY_SOURCE=3` (as
-  Fedora's flags pass). The Linux wheels' compiler sets none and gets 2.
+  compiler, the flags and a parent project's compile definitions and options
+  leave the level below 2, so a higher level is kept: 3 by default on Ubuntu's
+  GCC, a packager's `-D_FORTIFY_SOURCE=3` (as Fedora's flags pass), or a
+  parent's `add_compile_definitions(_FORTIFY_SOURCE=3)` or
+  `add_compile_options(-D_FORTIFY_SOURCE=3)` (a level set inside a generator
+  expression is not seen and ends at 2). In the same way
+  `-fstack-protector-strong` is added only below it, so a packager's
+  `-fstack-protector-all` is kept. The Linux wheels' compiler sets neither and
+  gets both.
 - Out-of-order records are sorted with an in-tree merge sort when the
   memtable flushes or seals and when a snapshot copies the out-of-order
   buffer: O(n log n) on every platform C library, and its temporary memory
@@ -430,17 +438,20 @@ Focus: correctness fixes from the October 2026 review.
   to the CPython frames only). On the stock free-threaded interpreter (the
   ft-tsan leg and CI's free-threaded job) it leaves out a race in a timelog
   `tp_traverse` slot that the collector calls with the world stopped, which
-  TSan cannot see there; the TSan-built interpreter (ft-tsan-full) still counts
-  it. The GIL-build subinterpreter job counts both a race after a finished
+  TSan cannot see there (a release build of CPython 3.14 calls `tp_traverse`
+  only so; a `Py_DEBUG` build does not); the TSan-built interpreter
+  (ft-tsan-full) still counts it. The GIL-build subinterpreter job counts both a race after a finished
   thread and one in the collector's traversal (`tsan-gate --gil-build`), and
   the gate fails when its report directory is missing.
 - `demo/ci/revert_check.py` runs a reverted fix against its C tests registered
   with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
   `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
 - The Layer A gate (`demo/ci/check_layer_a_static.py`) flags a Python object
-  pointer declared at file scope with or without `static` or `extern`, and any
-  non-const static pointer (module state cached in a static); its generic rules
-  matched only lines that start with `static`.
+  pointer, any other non-const pointer (module state cached in a global, a
+  `PyThread_type_lock`) and a non-atomic C scalar declared at file scope with
+  or without `static` or `extern`, or `static` in a function, thread-local ones
+  too; its generic rules matched only lines that start with `static`, and only
+  Python object pointers without it.
 - Correctness E2E (`demo/correctness_checker.py`): a leg that ends before the
   first boundary or side probe (a slow runner) runs each once at the end, and
   the summary counts them (`boundary_probes`, `side_probes`). The checker's

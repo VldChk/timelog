@@ -334,7 +334,8 @@ mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", 
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
-mut("F-145-rules", "ci", "killed", (LA, '"process-global Python object",\n        re.compile(r"^', '"process-global Python object",\n        re.compile(r"(?!)^'),
+mut("F-145-rules", "ci", "killed", (LA, '"process-global Python object",\n        re.compile(GLOBAL',
+                                    '"process-global Python object",\n        re.compile(r"(?!)" + GLOBAL'),
     why="the Layer A gate passes a new process-global static PyObject*")
 mut("F-145-lines", "ci", "killed", (LA, 'lambda m: re.sub(r"[^\\n]", " ", m.group())', 'lambda m: ""'),
     why="comment stripping deletes newlines, so line numbers are too small")
@@ -798,6 +799,44 @@ mut("F-156-soname", "consumer", "killed",
 mut("F-160-mingw", "consumer", "killed", (CM, "    if(NOT MINGW)\n", "    if(TRUE)   # MUTANT\n"),
     why="a MinGW Debug build defaults to ASan+UBSan, which MinGW's GCC cannot link (cp2b-b-6); check mingw")
 
+# ---- cp2b-fix-c (CP2b fix-up, round 2: the fresh verifier's cp2b-v-2 to cp2b-v-5) ----------------------------------
+# A parent's FORTIFY level, a packager's stack protector (F-202, cp2b-v-4): consumer check fortify.
+mut("F-202-parent", "consumer", "killed",
+    (CM, "        set(CMAKE_REQUIRED_DEFINITIONS ${defs} ${opts})\n",
+     '        set(CMAKE_REQUIRED_DEFINITIONS "")   # MUTANT\n'),
+    why="the probe reads the flags only: a clang parent's add_compile_definitions(_FORTIFY_SOURCE=3) ends at 2")
+mut("F-202-ssp", "consumer", "killed", (CM, "    if(NOT TIMELOG_SSP_PRESET)\n", "    if(TRUE)   # MUTANT\n"),
+    why="-fstack-protector-strong is always added: a packager's -fstack-protector-all becomes -strong")
+mut("F-202-last", "consumer", "killed",
+    (CM, ("        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE>"
+          " $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)\n"),
+     '        string(APPEND CMAKE_C_FLAGS_RELEASE " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")   # MUTANT\n'),
+    why="the fallback comes before a parent's options: its -D_FORTIFY_SOURCE=1 wins on GCC and breaks clang (-Werror)")
+mut("F-202-genex", "consumer", "killed",
+    (CM, r'        list(FILTER CMAKE_REQUIRED_DEFINITIONS EXCLUDE REGEX "\\$<|^SHELL:")' + "\n", ""),
+    why="a parent's generator expression reaches try_compile raw: the probe fails and GCC's 3 is lowered to 2")
+mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n", ""),
+    why="the probe links: a parent's --coverage breaks its link and GCC's 3 is lowered to 2")
+mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
+    why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "
+        "sanitized_install")
+# The stress scans compare handles too (F-116, cp2b-v-5): each read record carries its neighbour's handle.
+_ITER_NEXT = "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n"
+_NEIGHBOUR = (TL, _ITER_NEXT,
+              _ITER_NEXT + "    if (st == TL_OK) { out->handle += 1; }  /* MUTANT: a neighbour's payload */\n")
+mut("F-116-handle-high-volume", "core", "killed", _NEIGHBOUR, only("stress_high_volume_append_query"),
+    why="the high-volume test's scan compared timestamps only (cp2b-v-5)")
+mut("F-116-handle-long-running", "core", "killed", _NEIGHBOUR, only("stress_long_running_maintenance"),
+    why="the long-running test's scans compared timestamps only (cp2b-v-5)")
+# The Layer A rules (F-145, cp2b-v-2): test_f145_flags_column_0_typedef_and_thread_local_globals.
+mut("F-145-col0", "ci", "killed", (LA, r'GLOBAL = r"^(?:\s*static\s+|(?:extern\s+)?)', r'GLOBAL = r"^(?:\s*static\s+)'),
+    why="a column-0 global without static passes: tl_py_module_state_t *g = NULL;, int g = 0;")
+mut("F-145-lock", "ci", "killed", (LA, r"|PyThread_type_lock\s+)", ")"),
+    why="a static PyThread_type_lock, a pointer behind a typedef, passes the Layer A gate")
+mut("F-145-tls", "ci", "killed",
+    (LA, "(?:volatile|_Thread_local|thread_local|__thread|TL_THREAD_LOCAL)", "(?:volatile)"),
+    why="a thread-local PyObject* passes: one OS thread shares it across the interpreters it runs")
+
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
 # F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the
@@ -1169,11 +1208,12 @@ mut("F-203", "ci", "killed",
     ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
     why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")
 # The Layer A rules (F-145, cp2b-a-1): test_f145_flags_file_scope_and_static_pointers.
-mut("F-145-filescope", "ci", "killed", (LA, r're.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object',
+mut("F-145-filescope", "ci", "killed", (LA, r're.compile(GLOBAL + r"(?:const\s+)?Py\w*Object',
                                         r're.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object'),
     why="a file-scope PyObject* g_cache passes the Layer A gate: the rule needs static again (cp2b-a-1)")
-mut("F-145-static-ptr", "ci", "killed", (LA, '        "process-global mutable pointer",\n        re.compile(r"^',
-                                         '        "process-global mutable pointer",\n        re.compile(r"(?!)^'),
+mut("F-145-static-ptr", "ci", "killed",
+    (LA, '        "process-global mutable pointer",\n        re.compile(GLOBAL',
+     '        "process-global mutable pointer",\n        re.compile(r"(?!)" + GLOBAL'),
     why="module state cached in a static pointer passes the Layer A gate (cp2b-a-1)")
 # The Correctness E2E leg (F-139, cp2b-a-8, cp2b-b-5): the f139 tests in demo/tests/test_correctness_ci.py.
 mut("F-139-after-loop", "e2e", "killed", (CK, "            if not self.side_probe_runs:\n                self._side_probes()\n", ""),

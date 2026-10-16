@@ -162,15 +162,18 @@ static bool stress_query_once(stress_test_ctx_t* ctx, size_t limit) {
     return ok;
 }
 
-/* The records a full scan of snap returns, if their timestamps are exactly
- * 0, 1, 2, ..., n-1 (one in-order writer stored those, and the read path lost,
- * repeated or reordered none); UINT64_MAX otherwise or on an error (F-116). */
+/* The records a full scan of snap returns, if they are exactly (ts, handle)
+ * = (0, 0), (1, 1), ..., (n-1, n-1): the one in-order writer of each test
+ * stores handle == ts, and the read path lost, repeated or reordered none and
+ * gave none another record's handle; UINT64_MAX otherwise or on an error
+ * (F-116, cp2b-v-5). */
 static uint64_t stress_scan_sequence(const tl_snapshot_t* snap) {
     tl_iter_t* it = NULL;
     uint64_t n = 0;
     tl_record_t rec;
     tl_status_t st = tl_iter_since(snap, TL_TS_MIN, &it);
-    while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK && rec.ts == (tl_ts_t)n) {
+    while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK && rec.ts == (tl_ts_t)n &&
+           rec.handle == (tl_handle_t)n) {
         n++;
     }
     tl_iter_destroy(it);

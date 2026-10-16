@@ -39,3 +39,4 @@ d37a911 none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (n
 b7836cc5e none  # F-001: test seams only, TL_PY_TEST_CALL_HOLD_US and tl_py_test_hold_env, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
 a12326dbf none  # F-167: the probe script; its edits to shipped files time _lock_stats holds in thread CPU time, compiled only with TL_PY_MODULE_TEST_HOOKS
 a24fe517c none  # F-010: the views() docstring only
+df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; docstring and docs
