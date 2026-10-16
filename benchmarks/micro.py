@@ -63,7 +63,7 @@ def ints(n, start=0):
     return array.array("q", range(start, start + n))
 
 
-@bench("F-092,F-152,F-167,F-173", "ns/op")
+@bench("F-092,F-152,F-167,F-173,F-002", "ns/op")
 def py_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
     ap = log.append
@@ -97,6 +97,30 @@ def py_bulk_append():
     t0 = pc()
     log.bulk_append(ts, objs)
     return (pc() - t0) / len(objs) * 1e9
+
+
+@bench("F-002", "ms")
+def py_read_in_flush():
+    """The slowest retired_queue_len read of a thread while the main thread runs one flush() of 2M records:
+    1.4.0 held core_lock across the detached flush, so the read waited for the whole call."""
+    n = 2_000_000
+    log, worst, stop, ready = manual(memtable_max_bytes=1 << 30), [0.0], threading.Event(), threading.Event()
+    log.bulk_append(ints(n), [1.0] * n)
+
+    def reader():
+        ready.set()
+        while not stop.is_set():
+            a = pc()
+            _ = log.retired_queue_len
+            worst[0] = max(worst[0], pc() - a)
+    th = threading.Thread(target=reader)
+    th.start()
+    ready.wait()
+    log.flush()
+    stop.set()
+    th.join()
+    log.close()
+    return worst[0] * 1e3
 
 
 def loaded(n=100_000, **kw):
