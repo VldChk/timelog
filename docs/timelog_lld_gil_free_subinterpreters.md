@@ -327,8 +327,8 @@ Purpose:
 Protects:
 - `self->tl`
 - `self->closed`
-- lifecycle transitions (`open -> running -> closing -> closed`)
-- engine calls that should not overlap on one instance
+- lifecycle (`open -> running -> closing -> closed`) and the engine entries of writes; long calls are excluded
+  by the op token (L1b)
 
 Held only for short attached sections, never across `Py_BEGIN_ALLOW_THREADS`
 (F-002). Writers and lifecycle calls take it through `tl_py_lock_writable`,
@@ -382,16 +382,20 @@ Implementation:
 - A write takes it inside its `core_lock` hold to register its payloads before
   the engine insert (`tl_py_live_note_n`; edge `core_lock -> live_lock`,
   F-173): one `core_lock` acquisition per write. A write whose payloads do not
-  fit grows the table (`tl_py_live_reserve`, a rehash, O(live)) after
-  releasing `core_lock`, then takes it again, so no reader waits for a rehash.
+  fit grows the table (`tl_py_live_reserve`, a rehash, O(live), under
+  `live_lock`) after releasing `core_lock`, then takes it again: a reader does
+  not wait for the rehash on `core_lock`, but on free-threaded builds a drain
+  on another thread waits for `live_lock` until the rehash ends.
 
 #### L2b. `handle_ctx.pin_lock` (interval gate, F-152)
 
 Protects: the list of open readers (pins, each stamped from `pin_epoch`), the
-retired nodes blocked on a pin, `pin_epoch` increments and writes of the ready
-list. Taken by `tl_py_pins_enter` inside the `core_lock` hold that acquires the
-snapshot, by `tl_py_pins_exit_and_maybe_drain`, and by the drain while it gates
-claimed nodes. Leaf lock: nothing else is acquired under it, and `Py_DECREF`
+blocked lists (the retired nodes blocked on a pin) and the `pin_epoch`
+increments. Taken by `tl_py_pins_enter` inside the `core_lock` hold that
+acquires the snapshot, by `tl_py_pins_exit_and_maybe_drain`, and by the drain
+once per 4096-node chunk while it gates claimed nodes. The drain's `pending`
+and ready lists are not under it: they are the drainer's, ordered by
+`drain_guard`. Leaf lock: nothing else is acquired under it, and `Py_DECREF`
 runs only after it is released.
 
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
@@ -460,7 +464,9 @@ Required pattern:
 To avoid ABBA deadlocks, the binding uses this order:
 
 1. attach thread state if needed
-2. acquire `core_lock` when entering instance lifecycle or engine state
+2. acquire `core_lock` when entering instance lifecycle or engine state; `op_lock` (L1b) only under it, taken at
+   the start of a long call (`tl_py_begin_long_op_locked`): a leaf, whose waiters (`TL_PY_WAIT_FREE`) hold no
+   other lock
 3. acquire `live_lock` only inside small bounded sections; it and `pin_lock` are leaves, taken under `core_lock`
    (a write's registration, F-173; a reader's pin entry, F-152) or alone
 4. enter Python object critical sections only for short object-local field access
@@ -476,7 +482,10 @@ No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call
 | `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | No unlocked production reads unless a dedicated atomic mirror is introduced and documented. |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
 | `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
-| `tl_py_handle_ctx` pin list, blocked lists, ready list writes | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
+| `tl_py_handle_ctx` pin list, blocked lists, `pin_epoch` increments | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
+| `tl_py_handle_ctx.pending`, `ready_head`, `ready_tail` | the drainer's (`drain_guard`) | Written only by the drain that holds `drain_guard`; `pending` and `ready_head` are atomic so the drain's fast path can peek. |
+| `PyTimelog.op_busy`, `op_lock` (the op token, L1b) | `core_lock` | Taken under `core_lock`; the holder gives it back without it (`op_busy` is atomic). Readers never look at it. |
+| `PyTimelog.bp_wait_ms` | `core_lock` | The configured `sealed_wait_ms` (F-003); written at open, read in a write's hold. |
 | `tl_pagespan_owner.refcnt` | atomic refcount in core | Required for free-threaded `views()` / `PageSpan` lifetime. |
 | `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `remaining_count` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
 | `PyPageSpan.closed`, `exports` | object critical section | `close()`, buffer acquire/release, and property access can overlap in free-threaded builds. |
