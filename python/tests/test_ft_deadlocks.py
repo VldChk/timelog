@@ -387,9 +387,11 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
         assert pending == n and left == 0, f"trigger not reached: {pending} of {n} blocked, {left} left after the close"
         return hold
 
-    small, big = close_hold(10_000), close_hold(1_000_000)
-    assert big < 10 * small, (f"closing a reader that blocks 1M payloads holds pin_lock {big / small:.1f}x as long "
-                              f"as one that blocks 10k ({big / 1e3:.0f} us of CPU)")
+    # 100x the payloads, the shortest of 3 closes per size: other processes' memory traffic now and then stretches one
+    # 4096-node hold of a big close past 10x (lock_probes.py HOLD); CP1's O(blocked) exit is ~100x in every close.
+    small, big = (min(close_hold(n) for _ in range(3)) for n in (5_000, 500_000))
+    assert big < 10 * small, (f"closing a reader that blocks 500k payloads holds pin_lock {big / small:.1f}x as long "
+                              f"as one that blocks 5k ({big / 1e3:.0f} us of CPU)")
 
 
 @pytest.mark.freethreading
