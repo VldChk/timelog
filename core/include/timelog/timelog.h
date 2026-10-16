@@ -741,10 +741,13 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  * @param tl Timelog instance
  * @return TL_OK       Work was performed
  *         TL_EOF      No work to do
- *         TL_EINVAL   tl is NULL
+ *         TL_EINVAL   tl is NULL, or another tl_maint_step() running at the
+ *                     same time (out of contract: see Thread Safety) took an
+ *                     input of this step's compaction
  *         TL_ESTATE   Mode is not TL_MAINT_DISABLED
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
- *         TL_EBUSY    Publish retries exhausted (retry later)
+ *         TL_EBUSY    Transient (retry later); not returned since 1.5, where a
+ *                     publish no longer loses to a concurrent flush (F-044)
  *         Any other status: the flush or compaction step failed; its inputs
  *         (the sealed memrun, the L0 segments) stay in place.
  *
@@ -783,8 +786,14 @@ typedef struct tl_stats {
                                         * tl_wait_backpressure(); one per event */
     uint64_t flushes_total;            /* Total flush operations completed */
     uint64_t compactions_total;        /* Total compaction operations completed */
-    uint64_t compaction_retries;       /* Compaction publish retries */
-    uint64_t compaction_publish_ebusy; /* Publish attempts returning TL_EBUSY */
+    uint64_t compaction_retries;       /* Manifest rebuilds after a rebase: equal
+                                        * to compaction_publish_ebusy */
+    uint64_t compaction_publish_ebusy; /* Rebases: compaction publishes that found
+                                        * that a flush published during the merge
+                                        * and built again on it (F-044; 1.4
+                                        * returned TL_EBUSY). Minus
+                                        * compaction_retries: the merges thrown
+                                        * away, which 1.4 counted; always 0 now */
     /* Compaction selection observability */
     uint64_t compaction_select_calls;      /* Selection attempts */
     uint64_t compaction_select_l0_inputs;  /* Total L0 inputs selected */

@@ -208,8 +208,8 @@ struct tl_timelog {
     tl_atomic_u64   backpressure_waits;         /* Writer waited on the sealed queue. */
     tl_atomic_u64   flushes_total;
     tl_atomic_u64   compactions_total;
-    tl_atomic_u64   compaction_retries;         /* Interim publish retries. */
-    tl_atomic_u64   compaction_publish_ebusy;   /* Publish gave up with EBUSY. */
+    tl_atomic_u64   compaction_retries;         /* Rebuilds after a lost compare (= rebases). */
+    tl_atomic_u64   compaction_publish_ebusy;   /* Rebases: compares lost to a flush (F-044). */
     tl_atomic_u64   compaction_select_calls;
     tl_atomic_u64   compaction_select_l0_inputs;
     tl_atomic_u64   compaction_select_l1_inputs;

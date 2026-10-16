@@ -42,11 +42,12 @@
  * segments newer than every compaction input, whose tombstones up to the
  * merge's applied_seq the merge already applied. So when the manifest moved
  * during a compaction, publish rebuilds the new manifest on the live one
- * instead of discarding the merge: tl_compact_one() publishes the same merge
- * again, up to max_retries attempts. The rebuilt manifest must still hold
- * every input (the builder's removal check), and L0 additions are placed by
- * generation, so a residual tombstone segment and the newer flushed segments
- * stay in generation order.
+ * instead of discarding the merge. It holds flush_mu from its first build to
+ * the swap, so no flush lands between a build and its compare: the rebuild
+ * cannot lose, and no merge is thrown away (CP5-A-1). The rebuilt manifest
+ * must still hold every input (the builder's removal check), and L0
+ * additions are placed by generation, so a residual tombstone segment and
+ * the newer flushed segments stay in generation order.
  *
  * Thread Safety:
  * - One compaction runs at a time: the background worker is the only
@@ -54,8 +55,9 @@
  *   contract (timelog.h). No lock serialises two compactors: of two
  *   concurrent tl_maint_step() callers, the one that publishes second finds
  *   inputs gone and gets TL_EINVAL.
- * - writer_mu is held only for the short publication phase; the long
- *   merge and the manifest builds run without locks.
+ * - writer_mu is held only for the short publication phase; the long merge
+ *   runs without locks, the manifest builds under flush_mu alone (a flush
+ *   waits for at most two builds and the swap).
  *
  * Trigger coupling with flush (background mode):
  * The worker evaluates tl_compact_needed() on every wake-up (periodic or
@@ -251,43 +253,39 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx);
  * Atomically swap the manifest to one that includes the compaction
  * outputs.
  *
- * The manifest builder runs OFF-LOCK against ctx->base_manifest; writer_mu
- * is then taken only for an O(1) pointer compare and swap protected by the
- * seqlock, so concurrent readers see either the old or new manifest. If the
- * live manifest is no longer that base (a flush published meanwhile),
- * nothing is published: ctx->base_manifest becomes the live manifest and
- * TL_EBUSY is returned. Call again to publish the same merge on it (F-044);
- * that build fails with TL_EINVAL if an input is gone.
+ * Under flush_mu, the manifest builder runs against ctx->base_manifest
+ * without writer_mu; writer_mu is then taken only for an O(1) pointer compare
+ * and swap protected by the seqlock, so concurrent readers see either the old
+ * or new manifest. If the live manifest is no longer that base (a flush
+ * published during the merge), ctx->base_manifest becomes the live manifest
+ * and the build runs again, which nothing can overtake (F-044). Each such
+ * rebase adds 1 to compaction_publish_ebusy and 1 to compaction_retries.
  *
  * @param ctx  Context with built outputs
  * @return TL_OK on success
- *         TL_EBUSY if the manifest moved (ctx rebased; call again)
  *         TL_EINVAL if an input left the manifest (a second compactor took
  *                   it; never within the one-compactor contract)
  *         TL_ENOMEM on allocation failure
+ *         TL_EBUSY only from the test failpoint tl_test_force_ebusy_count
  */
 tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx);
 
 /**
- * Run select -> merge once, then publish up to max_retries times while
- * publish returns TL_EBUSY (each rebased the merge onto the live manifest).
- * Each TL_EBUSY adds 1 to compaction_publish_ebusy and, when another attempt
- * follows, 1 to compaction_retries: an exhausted call adds max_retries and
- * max_retries - 1.
+ * Run select -> merge -> publish once. The publish cannot lose to a flush
+ * (see tl_compact_publish), so a merge is never thrown away.
  *
  * @param tl          Timelog instance
- * @param max_retries Max publish attempts (>= 1)
  * @param capped      Optional (NULL allowed): set to true on TL_OK when a cap
  *                    left L0 segments for a later step, false otherwise.
  *                    Each TL_OK step consumes at least one L0 segment.
  * @return TL_OK on success
  *         TL_EOF if no work needed
- *         TL_EBUSY if all attempts lost to concurrent flushes
  *         TL_EINVAL if an input left the manifest (see tl_compact_publish)
  *         TL_ENOMEM on allocation failure
  *         TL_EOVERFLOW if window span too large
+ *         TL_EBUSY only from the test failpoint (see tl_compact_publish)
  */
-tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped);
+tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped);
 
 #ifdef TL_TEST_HOOKS
 /**
