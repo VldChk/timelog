@@ -1132,6 +1132,46 @@ TEST_DECLARE(f104_backfill_then_dense_keeps_the_capped_window) {
     TEST_ASSERT_MSG(reads, "the log does not read what was written");
 }
 
+/* F-205: one record far from the rest does not widen a dense log's window.
+ * One record at ts 0, or 30 days early, then 350,000 records at 100 per
+ * second (85 pages in under an hour): the records touch 3 one-hour windows,
+ * fewer than their pages, so the window stays one hour and the far record
+ * gets a segment of its own. The span from the oldest to the newest record
+ * widened the window to 24 and 16 hours. */
+TEST_DECLARE(f205_one_far_record_keeps_the_default_window) {
+    const tl_ts_t t0 = (tl_ts_t)1700000000000;   /* 14 Nov 2023, ms */
+    const tl_ts_t far[2] = {0, t0 - 30 * 24 * F104_HOUR};
+    tl_ts_t w[2] = {0, 0};
+    uint64_t far_records[2] = {0, 0};
+    bool reads[2] = {false, false};
+    test_model_t model = {malloc(350001 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    for (int k = 0; k < 2; k++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        tl_timelog_t* tl = NULL;
+        if (tl_open(&cfg, &tl) != TL_OK) {
+            break;
+        }
+        model.recs[0] = (tl_record_t){far[k], 999999};
+        model.len = 1;
+        if (tl_append(tl, far[k], 999999) == TL_OK && f104_load(tl, &model, t0, 10, 350000, TL_TS_MIN)) {
+            w[k] = f104_window(tl);
+            far_records[k] = f104_window_records(tl, far[k]);
+            reads[k] = f044_reads_model(tl, &model);
+        }
+        tl_close(tl);
+    }
+    free(model.recs);
+    for (int k = 0; k < 2; k++) {
+        TEST_ASSERT_MSG(w[k] > 0, "trigger not reached: the records did not load and compact");
+        TEST_ASSERT_EQ(F104_HOUR, w[k]);
+        TEST_ASSERT_EQ_U64(1, far_records[k]);
+        TEST_ASSERT_MSG(reads[k], "the log does not read what was written");
+    }
+}
+
 /*===========================================================================
  * Compaction Due on Pending Tombstones (F-102 item 5, D19)
  *
@@ -1825,6 +1865,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_widening_stops_at_one_page_per_window);
     RUN_TEST(f104_dense_explicit_and_adaptive_keep_their_window);
     RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
+    RUN_TEST(f205_one_far_record_keeps_the_default_window);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);

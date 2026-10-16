@@ -1332,13 +1332,51 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
  * a delete or a late record lands in it. */
 #define TL_SPARSE_WINDOW_CAP 24
 
+/* The windows of size w that the records of m's L0 segments touch, counted up
+ * to stop: from each counted window, the next record past it on any segment.
+ * Distinct across segments, which overlap in time. ponytail: one binary
+ * search per segment and window, at most stop x L0 count of them; a heap over
+ * the segments if a first compaction ever meets hundreds of them. */
+static uint64_t tl__l0_windows(const tl_manifest_t* m, tl_ts_t w, tl_ts_t origin,
+                                uint64_t stop) {
+    uint64_t count = 0;
+    tl_ts_t from = TL_TS_MIN;
+    while (count < stop) {
+        bool found = false;
+        tl_ts_t next = TL_TS_MAX;
+        for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+            tl_segment_iter_t it;
+            tl_record_t rec;
+            tl_segment_iter_init(&it, tl_manifest_l0_get(m, i), from, 0, true);
+            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {
+                next = rec.ts;
+                found = true;
+            }
+        }
+        int64_t wid;
+        tl_ts_t w_start, w_end;
+        bool unbounded;
+        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {
+            break;
+        }
+        count++;
+        tl_window_bounds(wid, w, origin, &w_start, &w_end, &unbounded);
+        if (unbounded) {
+            break;
+        }
+        from = w_end;
+    }
+    return count;
+}
+
 /**
  * The default window for the first compaction of sparse data (F-104): w
- * doubled until the L0 records average one page per window, at most
- * TL_SPARSE_WINDOW_CAP x the default. Needs a page of records as evidence and
- * reads record bounds only: a cutoff's tombstone from TL_TS_MIN says nothing
- * about density. v1.4.0 kept one hour, so one record per hour made one L1
- * segment per record.
+ * doubled while the L0 records touch more windows than they fill pages, at
+ * most TL_SPARSE_WINDOW_CAP x the default. Needs a page of records as
+ * evidence. It counts the windows the records touch, not their span, so one
+ * far record adds one window (F-205), and reads records only: a cutoff's
+ * tombstone says nothing about density. v1.4.0 kept one hour, so one record
+ * per hour made one L1 segment per record.
  */
 static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     TL_LOCK_WRITER(tl);
@@ -1346,29 +1384,16 @@ static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     TL_UNLOCK_WRITER(tl);
 
     uint64_t n = 0;
-    tl_ts_t lo = TL_TS_MAX;
-    tl_ts_t hi = TL_TS_MIN;
     for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
-        const tl_segment_t* seg = tl_manifest_l0_get(m, i);
-        if (tl_segment_has_records(seg)) {
-            n += seg->record_count;
-            lo = TL_MIN(lo, seg->record_min_ts);
-            hi = TL_MAX(hi, seg->record_max_ts);
-        }
+        n += tl_manifest_l0_get(m, i)->record_count;
     }
-    tl_manifest_release(m);
-
-    uint64_t cap = tl_page_builder_compute_capacity(tl->config.target_page_bytes);
-    if (n < cap) {
-        return w;
-    }
+    uint64_t pages = n / tl_page_builder_compute_capacity(tl->config.target_page_bytes);
     tl_ts_t limit = TL_SPARSE_WINDOW_CAP * tl_window_default_size(tl->config.time_unit);
-    uint64_t span = (uint64_t)hi - (uint64_t)lo;   /* hi >= lo: exact in uint64 */
-    /* The records touch at most span / w + 1 windows; widen while that is more
-     * than n / cap, written so that nothing overflows. */
-    while (w < limit && span / (uint64_t)w >= n / cap) {
+    tl_ts_t origin = tl->config.window_origin;
+    while (pages > 0 && w < limit && tl__l0_windows(m, w, origin, pages + 1) > pages) {
         w = (w > limit / 2) ? limit : 2 * w;
     }
+    tl_manifest_release(m);
     return w;
 }
 
