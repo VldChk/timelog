@@ -542,7 +542,7 @@ mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", " 
 # The kwarg rows: f137_every_kwarg_reaches_the_engine (binding ctest py_timelog_tests) reads the engine's config.
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
                     ("kw-window-size", "\"window_size\", &cfg.window_size) < 0) {", "\"window_size\", &(tl_ts_t){0}) < 0) {"),
-                    ("kw-max-inputs-into-windows", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_inputs)", "\"max_compaction_inputs\",\n                        &cfg.max_compaction_windows)")]:
+                    ("kw-max-inputs-into-windows", "\"compaction['max_inputs']\",\n                        &cfg.max_compaction_inputs)", "\"compaction['max_inputs']\",\n                        &cfg.max_compaction_windows)")]:
     mut(n, "py", "killed", (PYT, old, new), why="kwarg not applied (verify-drift); killed by f137_every_kwarg_reaches_the_engine")
 mut("kw-window-origin", "py", "killed", (PYT, "        cfg.window_origin = (tl_ts_t)window_origin.v;", "        (void)window_origin;"),
     why="kwarg not applied (verify-drift); killed by test_f011's grid check since bind/U3")
@@ -1165,6 +1165,14 @@ mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._op
                               "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
                               "            **_fold_deprecated(changes)})"),
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
+mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
+    why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
+mut("F-125-name", "py", "killed", (PYT, "\"|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog\", kwlist,",
+                                   "\"|ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO\", kwlist,   /* MUTANT */"),
+    why="constructor errors say 'this function', and the raw type takes positional arguments")
+mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hysteresis_pct']\",",
+                                   "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
+    why="adaptive={'hysteresis_pct': -1} is named by the deprecated flat keyword")
 
 
 def killer(out: str, rc: int) -> str:

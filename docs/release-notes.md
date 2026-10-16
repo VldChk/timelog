@@ -335,6 +335,15 @@ Focus: correctness fixes from the October 2026 review.
   replaced as a whole when passed. 1.4.0 reset everything but `min_ts` and
   `mostly_ordered_default` to the defaults: `time_unit` `"ms"`, a background
   worker, `busy_policy` `"raise"`. For the defaults, create a new `Timelog()`.
+- Constructor errors name `Timelog()` and the parameter: `Timelog(foo=1)` reads
+  "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
+  ..."). A configuration only the engine rejects (a page, memtable or OOO
+  budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
+  `min_window` above `max_window` or `hysteresis_pct` above 100) reads
+  "Timelog(): invalid configuration: ..." with those rules instead of "invalid
+  argument". `adaptive` and `compaction` values are named by their dict key
+  (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
+  The raw `_timelog.Timelog` takes keyword arguments only.
 
 ### For contributors
 

@@ -45,7 +45,11 @@ Sources of truth:
 
 Valid values, checked when the log opens (anything else raises `ValueError`,
 or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
-`TL_EINVAL`):
+`TL_EINVAL`). The message names the parameter, `adaptive` and `compaction`
+values by their dict key (`adaptive['alpha'] must be finite`); the rules only
+the engine checks (the byte minimum, the sealed-run cap and the two adaptive
+bounds) are listed together in one `Timelog(): invalid configuration: ...`
+message:
 
 | Parameter | Valid values |
 |---|---|

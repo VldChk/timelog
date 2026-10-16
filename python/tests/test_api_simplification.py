@@ -108,13 +108,13 @@ class TestAdaptiveDict:
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_flat(self, val):
         """adaptive_alpha rejects NaN/Inf (flat kwarg)."""
-        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="adaptive_alpha must be finite"):
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive_alpha=val)
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_dict(self, val):
         """adaptive alpha rejects NaN/Inf (dict kwarg)."""
-        with pytest.raises(ValueError, match="adaptive_alpha must be finite"):
+        with pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive={"alpha": val})
 
     def test_f118_adaptive_window_follows_density_then_freezes(self):
@@ -260,8 +260,34 @@ class TestValidation:
 
     def test_adaptive_target_records_negative_rejected_dict(self):
         """Adaptive target_records rejects negative values from dict."""
-        with pytest.raises(ValueError, match="adaptive_target_records must be >= 0"):
+        with pytest.raises(ValueError, match=r"adaptive\['target_records'\] must be >= 0"):
             Timelog(adaptive={"target_records": -1})
+
+    @pytest.mark.parametrize("bad, good, name", [
+        ({"target_page_bytes": 255}, {"target_page_bytes": 256}, "target_page_bytes"),
+        ({"memtable_max_bytes": 255}, {"memtable_max_bytes": 256}, "memtable_max_bytes"),
+        ({"ooo_budget_bytes": 255}, {"ooo_budget_bytes": 256}, "ooo_budget_bytes"),
+        ({"sealed_max_runs": 65537}, {"sealed_max_runs": 65536}, "sealed_max_runs"),
+        ({"adaptive": {"target_records": 10, "hysteresis_pct": 101}},
+         {"adaptive": {"target_records": 10, "hysteresis_pct": 100}}, "hysteresis_pct"),
+        ({"adaptive": {"target_records": 10, "min_window": 6, "max_window": 5}},
+         {"adaptive": {"target_records": 10, "min_window": 5, "max_window": 5}}, "min_window"),
+    ])
+    def test_f125_tl_open_rejection_names_the_rule(self, bad, good, name):
+        """The rules only tl_open checks, named at the bound it uses; 1.4.0 said 'invalid argument'."""
+        with pytest.raises(ValueError, match=rf"^Timelog\(\): invalid configuration: .*\b{name}\b"):
+            Timelog(maintenance="disabled", **bad)
+        Timelog(maintenance="disabled", **good).close()
+
+    @pytest.mark.parametrize("name", sorted(_FLAT_KW))
+    def test_f125_value_errors_use_the_dict_spelling(self, name):
+        """1.4.0 named adaptive={'hysteresis_pct': -1} adaptive_hysteresis_pct, a deprecated keyword."""
+        group, key, _ = _FLAT_KW[name]
+        spelled = re.escape(f"{group}['{key}'] must be")
+        with pytest.raises(ValueError, match=spelled):
+            Timelog(**{group: {key: -1}})
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=spelled):
+            Timelog(**{name: -1})                    # folded into the dict by the facade (F-124)
 
 
 # =============================================================================

@@ -952,6 +952,17 @@ class TestErrorMessages:
             _coerce_ts(True)
         assert "bool" in str(exc_info.value).lower()
 
+    def test_f125_constructor_errors_name_timelog(self):
+        """1.4.0: "this function got an unexpected keyword argument 'foo'", and the raw type took positionals."""
+        from timelog import Timelog
+        from timelog._timelog import Timelog as RawTimelog
+
+        with pytest.raises(TypeError, match=r"^Timelog\(\) got an unexpected keyword argument 'foo'$"
+                                            r"|^'foo' is an invalid keyword argument for Timelog\(\)$"):  # 3.12
+            Timelog(foo=1)
+        with pytest.raises(TypeError, match=r"^Timelog\(\) takes no positional arguments$"):
+            RawTimelog("ms")
+
 
 # =============================================================================
 # Category 12: Finalization (Auto-close)

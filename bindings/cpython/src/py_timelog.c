@@ -861,10 +861,11 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
  * Numeric config-override shapes (PyTimelog_init)
  *
  * Each helper is a no-op when the option was not passed, validates the range,
- * and stores into the tl_config_t field. Error messages are preserved
- * byte-for-byte from the pre-fold longhand blocks. Stragglers with their own
- * shapes (window_origin, the two doubles, adaptive_target_records) stay
- * hand-written at the call site.
+ * and stores into the tl_config_t field. Messages name the keyword; adaptive
+ * and compaction values go by their dict key, the one spelling the facade
+ * passes since it folds the deprecated flat keywords (F-124, F-125).
+ * Stragglers with their own shapes (window_origin, the two doubles,
+ * adaptive target_records) stay hand-written at the call site.
  *===========================================================================*/
 
 /* size_t shape: >= 0, must fit in size_t on this platform. */
@@ -1019,7 +1020,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     PyObject* compaction_dict = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO", kwlist,
+            "|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
             &time_unit_str, &maint_str,
             tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
             tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
@@ -1233,11 +1234,11 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         cfg.delete_debt_threshold = delete_debt_threshold.v;
     }
 
-    if (apply_size_kwarg(compaction_target_bytes, "compaction_target_bytes",
+    if (apply_size_kwarg(compaction_target_bytes, "compaction['target_bytes']",
                          &cfg.compaction_target_bytes) < 0 ||
-        apply_u32_kwarg(max_compaction_inputs, "max_compaction_inputs",
+        apply_u32_kwarg(max_compaction_inputs, "compaction['max_inputs']",
                         &cfg.max_compaction_inputs) < 0 ||
-        apply_u32_kwarg(max_compaction_windows, "max_compaction_windows",
+        apply_u32_kwarg(max_compaction_windows, "compaction['max_windows']",
                         &cfg.max_compaction_windows) < 0) {
         return -1;
     }
@@ -1246,19 +1247,19 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (adaptive_target_records.set) {
         if (adaptive_target_records.v < 0) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_target_records must be >= 0");
+                "adaptive['target_records'] must be >= 0");
             return -1;
         }
         cfg.adaptive.target_records = (uint64_t)adaptive_target_records.v;
     }
 
-    if (apply_ts_kwarg(adaptive_min_window, "adaptive_min_window",
+    if (apply_ts_kwarg(adaptive_min_window, "adaptive['min_window']",
                        &cfg.adaptive.min_window) < 0 ||
-        apply_ts_kwarg(adaptive_max_window, "adaptive_max_window",
+        apply_ts_kwarg(adaptive_max_window, "adaptive['max_window']",
                        &cfg.adaptive.max_window) < 0 ||
-        apply_u32_kwarg(adaptive_hysteresis_pct, "adaptive_hysteresis_pct",
+        apply_u32_kwarg(adaptive_hysteresis_pct, "adaptive['hysteresis_pct']",
                         &cfg.adaptive.hysteresis_pct) < 0 ||
-        apply_ts_kwarg(adaptive_window_quantum, "adaptive_window_quantum",
+        apply_ts_kwarg(adaptive_window_quantum, "adaptive['window_quantum']",
                        &cfg.adaptive.window_quantum) < 0) {
         return -1;
     }
@@ -1266,26 +1267,26 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (adaptive_alpha.set) {
         if (!isfinite(adaptive_alpha.v)) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_alpha must be finite");
+                "adaptive['alpha'] must be finite");
             return -1;
         }
         if (adaptive_alpha.v < 0.0 || adaptive_alpha.v > 1.0) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_alpha must be in [0.0, 1.0]");
+                "adaptive['alpha'] must be in [0.0, 1.0]");
             return -1;
         }
         cfg.adaptive.alpha = adaptive_alpha.v;
     }
 
-    if (apply_u32_kwarg(adaptive_warmup_flushes, "adaptive_warmup_flushes",
+    if (apply_u32_kwarg(adaptive_warmup_flushes, "adaptive['warmup_flushes']",
                         &cfg.adaptive.warmup_flushes) < 0 ||
-        apply_u32_kwarg(adaptive_stale_flushes, "adaptive_stale_flushes",
+        apply_u32_kwarg(adaptive_stale_flushes, "adaptive['stale_flushes']",
                         &cfg.adaptive.stale_flushes) < 0 ||
         apply_u32_kwarg(adaptive_failure_backoff_threshold,
-                        "adaptive_failure_backoff_threshold",
+                        "adaptive['failure_backoff_threshold']",
                         &cfg.adaptive.failure_backoff_threshold) < 0 ||
         apply_u32_kwarg(adaptive_failure_backoff_pct,
-                        "adaptive_failure_backoff_pct",
+                        "adaptive['failure_backoff_pct']",
                         &cfg.adaptive.failure_backoff_pct) < 0) {
         return -1;
     }
@@ -1306,6 +1307,15 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         tl_py_handle_ctx_decref(hctx);
         if (st == TL_EINTERNAL && cfg.maintenance_mode == TL_MAINT_BACKGROUND) {
             tl_py_raise_no_worker(self);
+        } else if (st == TL_EINVAL) {
+            /* F-125: the rules of validate_config that the checks above leave
+             * to the engine; keep the text in step with it. */
+            TL_PY_RAISE_STATUS_FMT(self, TL_EINVAL,
+                "Timelog(): invalid configuration: target_page_bytes, "
+                "memtable_max_bytes and ooo_budget_bytes must be 0 or at least "
+                "256, sealed_max_runs at most 65536; with adaptive enabled "
+                "(target_records > 0), min_window must be <= max_window and "
+                "hysteresis_pct <= 100");
         } else {
             TL_PY_RAISE_STATUS(self, st);
         }
@@ -2766,7 +2776,7 @@ PyTimelog_max_ts(PyTimelog* self, PyObject* Py_UNUSED(args))
 }
 
 /*===========================================================================
- * min_ts floor guard (single source of truth; facade `_min_ts` property)
+ * min_ts floor guard (single source of truth; facade `min_ts_floor` property)
  *
  * NOTE: distinct from min_ts() above, which returns the engine's smallest
  * stored timestamp. The "floor" is the facade's lower-bound REJECTION guard.
