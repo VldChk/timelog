@@ -38,28 +38,32 @@ collapse only* — the L0→L1 merge and L1 non-overlap discipline are invariant
 See [Configuration → Tuning `max_delta_segments`](../../configuration.md) for the measured trade-off curve
 and tuning guidance.
 
-## Publish and Retry
+## Publish and Rebase
 
 `Contract`
 - One compaction runs at a time: the background worker, or a `tl_maint_step()` caller in manual mode (not
   thread-safe by contract). A flush is the only other publisher of the manifest.
-- Publish builds the new manifest off-lock, then takes `writer_mu` only to compare the manifest pointer and swap it
-  inside the `view_seq` window.
+- Publish holds `flush_mu` from its manifest build to the swap: it builds the new manifest without `writer_mu`, then
+  takes `writer_mu` only to compare the manifest pointer and swap it inside the `view_seq` window.
+- A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
+  rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
+  adds. In turn a compaction publish waits for a flush in progress (`tl_flush()` holds `flush_mu` for its whole
+  drain).
 - If a flush published while the compaction merged, the merge stays valid: the flush added only L0 segments newer
   than every input, and the merge already applied their tombstones up to its snapshot's `op_seq`. Publish rebases:
-  it rebuilds on the live manifest and swaps that (F-044). 1.4.0 threw the merge away, so a stream of application
-  flushes (`busy_policy="flush"`, `for_streaming()`) could keep compaction from ever landing.
+  it rebuilds on the live manifest, which no flush can overtake under `flush_mu`, and swaps that (F-044). A merge is
+  never thrown away. 1.4.0 threw it away on any such flush, so a stream of application flushes
+  (`busy_policy="flush"`, `for_streaming()`) could keep compaction from ever landing.
 - The rebuilt manifest must still hold every input (the builder's removal check); otherwise publish fails with
   `TL_EINVAL`, which only a second, out-of-contract compactor can cause.
 - L0 additions are placed by generation, so a residual tombstone segment and the newer flushed L0 segments stay in
   generation order (modulo 2^32).
 
 `Implementation note`
-- `tl_compact_one()` merges once and publishes up to 3 times (`TL_COMPACT_MAX_RETRIES`). An attempt is lost when the
-  manifest moved since its base was taken (since selection for the first attempt, since the previous attempt for the
-  others). Each lost attempt adds 1 to `compaction_publish_ebusy` and, when another attempt follows, 1 to
-  `compaction_retries`: an exhausted step adds 3 and 2 and returns `TL_EBUSY`. Since F-044 a lost attempt costs one
-  manifest rebuild, not a merge, so the counters count rebases: about one per compaction that a flush overlapped.
+- `tl_compact_one()` merges once and publishes once. Each rebase, about one per compaction that a flush overlapped,
+  adds 1 to `compaction_publish_ebusy` and 1 to `compaction_retries`. Their difference counted the steps that gave
+  up after 3 lost publishes (1.4.0 threw a merge away at each lost publish); it stays 0. Only the test failpoint
+  `tl_test_force_ebusy_count` makes a publish return `TL_EBUSY`.
 
 ## Grid Freeze
 

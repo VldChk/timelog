@@ -276,20 +276,31 @@ Focus: correctness fixes from the October 2026 review.
 - `extend(timestamps, "ab")` raises `TypeError`: a `str` or `bytes` objects
   container is rejected, as in `bulk_append()`; 1.4.0 stored one record per
   character.
-- Compaction no longer stalls while the application flushes: a `flush()` that
-  lands during a compaction (as `busy_policy="flush"` and `for_streaming()`
-  issue on backpressure) only adds newer data, so the finished merge is now
-  published on top of it. 1.4.0 threw the merge away and started over, so a
-  steady stream of such flushes could stop compaction for as long as the writes
-  went on, while L0 segments and deleted payloads piled up.
-  `compaction_publish_ebusy` and `compaction_retries` now count these
-  rebases (each a cheap manifest rebuild); an exhausted step still adds 3 and 2.
-- A compaction that removes and re-adds many L1 segments (a late record in a
-  log of sparse windows) now validates its manifest in O(n log n) of the
-  segment count instead of O(n^2). In 1.4.0 one late record in a log of
+- Compaction no longer stalls while the application flushes, however often it
+  flushes: a `flush()` that lands during a compaction (as `busy_policy="flush"`
+  and `for_streaming()` issue on backpressure, or a loop that flushes after
+  each write) only adds newer data, so the finished merge is now published on
+  top of it. 1.4.0 threw the merge away and started over, so a steady stream of
+  such flushes could stop compaction for as long as the writes went on, while
+  L0 segments and deleted payloads piled up. The price: a `flush()` that
+  arrives while a compaction publishes waits for that publish, one or two
+  manifest builds (each copies the segment lists) and the swap, and a
+  compaction publish waits for a `flush()` in progress.
+  `compaction_publish_ebusy` and `compaction_retries` now both count these
+  rebases, one manifest build each; their difference, the compaction steps
+  that gave up after 3 lost publishes in 1.4.0, stays 0.
+- A compaction that removes and re-adds many L1 segments (a delete or a load
+  of late records across many sparse windows) now validates its manifest in
+  O(n log n) of the segment count instead of O(n^2), with an in-tree heap sort
+  that allocates nothing (the C library's `qsort` it replaces has a worst case
+  that depends on the platform, and glibc's allocated a copy of the list
+  outside the configured allocator). In 1.4.0 one late record in a log of
   100,000 one-record windows cost tens of billions of pointer comparisons,
   while the background worker could not flush and writes raised
-  `TimelogBusyError`.
+  `TimelogBusyError`. A manifest build also no longer sorts the whole L1 list
+  again: it merges in the segments a compaction adds, and a flush, which adds
+  none, sorts nothing (1.4.0: 64,608 comparisons per flush over 10,000 L1
+  segments).
 - Compaction rewrites only the L1 segments it changes: those whose window
   gets new records, and those whose records a pending delete covers.
   1.4.0 rewrote every L1 segment between the oldest and the newest timestamp

@@ -792,8 +792,8 @@ typedef struct tl_stats {
                                         * that a flush published during the merge
                                         * and built again on it (F-044; 1.4
                                         * returned TL_EBUSY). Minus
-                                        * compaction_retries: the merges thrown
-                                        * away, which 1.4 counted; always 0 now */
+                                        * compaction_retries: the steps that gave
+                                        * up after 3 lost publishes in 1.4; 0 now */
     /* Compaction selection observability */
     uint64_t compaction_select_calls;      /* Selection attempts */
     uint64_t compaction_select_l0_inputs;  /* Total L0 inputs selected */
