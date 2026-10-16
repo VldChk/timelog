@@ -845,6 +845,11 @@ mut("F-010-py", "py", "killed",
      "    uint32_t flags = TL_PAGESPAN_DEFAULT; (void)t2_unbounded;   /* MUTANT */"),
     why="the binding drops the open end: views(), all().view() and page_spans(t1, None) leave out TL_TS_MAX "
         "(test_f010_unbounded_span_queries_include_ts_max)")
+# The oracle reaches the flag: fuzz_ops' pagespan check runs [a, +inf) with t2 = a after each [a, b) (plan-c-6).
+mut("F-010-oracle", "oracle", "killed", (_PSI, "                if (!it->t2_unbounded && seg->min_ts >= it->t2) {",
+                                         "                if (seg->min_ts >= it->t2) {   /* MUTANT */"),
+    why="an unbounded range stops the L1 scan at t2: the L1 segments from t2 on, the top one at TL_TS_MAX among "
+        "them, are left out (fuzz_ops: pagespan [a, +inf), t2 unread)")
 
 # ---- bind/U7 (CP4): pin_lock and live_lock wait attached (F-167); the dead try-lock (F-101 item 1) ----------------
 _SPIN = "#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)\n#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)\n"
