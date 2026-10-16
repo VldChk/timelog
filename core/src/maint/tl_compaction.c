@@ -27,6 +27,11 @@
  * call boundaries even though tests are single-threaded. Modify only
  * from single-threaded test code. */
 volatile int tl_test_force_ebusy_count = 0;
+
+/* When set, tl_compact_publish() calls it between its manifest build and the
+ * compare under writer_mu, the window a concurrent flush can land in (F-044,
+ * CP5-A-1). Set and cleared while no other thread publishes. */
+void (*tl_test_publish_hook)(tl_timelog_t* tl) = NULL;
 #endif
 
 /*===========================================================================
@@ -1272,6 +1277,11 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
     if (st != TL_OK) {
         return st;
     }
+#ifdef TL_TEST_HOOKS
+    if (tl_test_publish_hook != NULL) {
+        tl_test_publish_hook(tl);
+    }
+#endif
 
     /* Validate and swap under lock. No allocation beyond this point. */
     TL_LOCK_WRITER(tl);
