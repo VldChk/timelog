@@ -263,7 +263,7 @@ static int f137_mismatch(PyTimelog* tl)
     F137_EXPECT(c->sealed_max_runs == 7);
     F137_EXPECT(h != NULL && h->drain_batch_limit == 11);
     F137_EXPECT(c->ooo_budget_bytes == 307208);
-    F137_EXPECT(c->sealed_wait_ms == 13);
+    F137_EXPECT(c->sealed_wait_ms == 0 && tl->bp_wait_ms == 13);   /* F-003: the binding waits */
     F137_EXPECT(c->maintenance_wakeup_ms == 17);
     F137_EXPECT(c->max_delta_segments == 19);
     F137_EXPECT(c->window_size == 5003);

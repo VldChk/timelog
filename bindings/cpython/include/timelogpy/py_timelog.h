@@ -25,8 +25,9 @@
  *   attached thread state on the owning interpreter. The binding detaches
  *   the active thread state, releasing a GIL where present, around long
  *   core calls such as flush(), compact(), maint_step(), stop_maintenance(),
- *   and explicit close(); the long calls hold the op token, not core_lock,
- *   so other threads' reads never wait for them (F-002). Iterator
+ *   a write's backpressure wait (F-003) and explicit close(); the long calls
+ *   hold the op token, not core_lock, so other threads' reads never wait for
+ *   them (F-002). Iterator
  *   range-count precomputation deliberately stays attached (per-creation
  *   detach reset GIL fairness timers and let a hot reader loop starve the
  *   writer; v1.3 fix). Finalizer and dealloc cleanup keep the thread state
@@ -216,6 +217,15 @@ typedef struct {
      * Controls behavior when TL_EBUSY is returned.
      */
     tl_py_busy_policy_t busy_policy;
+
+    /**
+     * The configured sealed_wait_ms (F-003). The engine is opened with
+     * sealed_wait_ms = 0, so no write call waits inside it; a write that
+     * returns TL_EBUSY waits up to bp_wait_ms in tl_wait_backpressure()
+     * instead, under the op token, detached and without core_lock
+     * (tl_py_unlock_after_write). Written and read under core_lock.
+     */
+    uint32_t bp_wait_ms;
 
     /**
      * Cumulative count of write-path TL_EBUSY events, regardless of

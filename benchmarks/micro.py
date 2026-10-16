@@ -123,6 +123,39 @@ def py_read_in_flush():
     return worst[0] * 1e3
 
 
+@bench("F-003", "ms")
+def py_bp_stall():
+    """The longest stall of an unrelated thread while a writer outpaces the background worker (shuffled batches,
+    review-scratch/perf/bpstall.py random): with a GIL a pure-Python ticker's longest gap, free-threaded the longest
+    gc.collect(). 1.4.0 waited for backpressure relief inside the write call, holding the GIL and core_lock."""
+    import gc
+    import random
+    n, chunk, ft = 1_000_000, 1_000, gil_off()
+    ts = ints(n)
+    random.Random(5).shuffle(ts)
+    log, worst, stop = Timelog(busy_policy="silent", memtable_max_bytes=64 << 10), [0.0], threading.Event()
+
+    def watcher():
+        last = pc()
+        while not stop.is_set():
+            if ft:
+                a = pc()
+                gc.collect()
+                worst[0] = max(worst[0], pc() - a)
+                time.sleep(0.001)
+            else:
+                now = pc()
+                worst[0], last = max(worst[0], now - last), now
+    th = threading.Thread(target=watcher)
+    th.start()
+    for i in range(0, n, chunk):
+        log.bulk_append(ts[i:i + chunk], [1.0] * chunk)
+    stop.set()
+    th.join()
+    log.close()
+    return worst[0] * 1e3
+
+
 def loaded(n=100_000, **kw):
     log = manual(memtable_max_bytes=64 << 20, **kw)
     log.bulk_append(ints(n), [1.0] * n)

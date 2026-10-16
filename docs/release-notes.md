@@ -279,6 +279,12 @@ Focus: correctness fixes from the October 2026 review.
   froze every Python thread for as long as the call ran. A second writer from
   another thread, outside the single-writer contract, still waits for the call
   (see `docs/python-api.md`, Threads).
+- A write that waits for backpressure relief (the sealed queue is full and the
+  background worker has not caught up, up to `sealed_wait_ms`) no longer stops
+  other threads: they run and read during the wait, and on 3.14t a garbage
+  collection no longer waits for it. 1.4.0 waited inside the engine call
+  holding the GIL and the log's lock. The wait, its bound and the busy outcome
+  on timeout are unchanged.
 
 ### For contributors
 

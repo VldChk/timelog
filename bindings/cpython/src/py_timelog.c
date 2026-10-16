@@ -24,7 +24,10 @@
  *   calls wait for the token (tl_py_lock_writable). Iterator range-count
  *   precomputation deliberately stays attached (GIL-fairness; v1.3).
  *   Finalizer/dealloc cleanup keeps the thread state attached.
- * - Write operations keep the caller's Python thread state attached throughout
+ * - Write operations stay attached, except the backpressure wait of a write
+ *   that returned TL_EBUSY: the engine is opened with sealed_wait_ms = 0 and
+ *   the wait runs in tl_wait_backpressure under the op token, detached and
+ *   without core_lock (tl_py_unlock_after_write, F-003).
  */
 
 #define PY_SSIZE_T_CLEAN
@@ -704,6 +707,34 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
 }
 
 /*
+ * End a write's core_lock hold; st is the engine write's status (F-003). The
+ * engine runs with sealed_wait_ms = 0, so a write whose seal found the sealed
+ * queue full returns TL_EBUSY at once. The configured wait (bp_wait_ms) runs
+ * here instead: tl_wait_backpressure, a write call, under the op token,
+ * detached and without core_lock, so other threads run and read meanwhile.
+ * It may call on_drop_handle on this thread (the seal it completes).
+ * Returns TL_OK when the wait relieved the queue, else st (TL_EBUSY: the
+ * write stands and the busy policy applies).
+ */
+static tl_status_t
+tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
+{
+    uint32_t wait_ms = self->bp_wait_ms;
+    if (st != TL_EBUSY || wait_ms == 0) {
+        TL_PY_UNLOCK(self);
+        return st;
+    }
+    tl_timelog_t* tl = self->tl;
+    tl_py_begin_long_op_locked(self);
+
+    Py_BEGIN_ALLOW_THREADS
+    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;
+    tl_py_end_long_op(self);
+    Py_END_ALLOW_THREADS
+    return st;
+}
+
+/*
  * Acquire a consistent snapshot with all lifetime guards taken atomically
  * under core_lock — without the lock, a concurrent close() could free
  * handle_ctx or engine_ctx in the window between checking the open state
@@ -949,6 +980,17 @@ apply_ts_kwarg(tl_py_opt_ll_t o, const char* name, tl_ts_t* dest)
 /*===========================================================================
  * PyTimelog_init (tp_init)
  *===========================================================================*/
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test seam (F-003): TL_PY_TEST_DROP_HOLD_US stretches every drop callback,
+ * so the worker's flush of a run that a delete covers takes that long.
+ * Installed only when the variable is set when the log opens. */
+static void tl_py_test_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle)
+{
+    tl_py_test_hold_env("TL_PY_TEST_DROP_HOLD_US");
+    tl_py_on_drop_handle(ctx, ts, handle);
+}
+#endif
 
 /* The body of __init__ / reopen(); PyTimelog_init admits one caller at a time.
  * Builds the new engine in locals and publishes it in one core_lock hold:
@@ -1328,8 +1370,18 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (hctx == NULL) {
         return -1;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Only when asked for at open: no other log's worker reads the environment. */
+    cfg.on_drop_handle = getenv("TL_PY_TEST_DROP_HOLD_US") != NULL ? tl_py_test_on_drop
+                                                                    : tl_py_on_drop_handle;
+#else
     cfg.on_drop_handle = tl_py_on_drop_handle;
+#endif
     cfg.on_drop_ctx = hctx;
+    /* F-003: no write call waits inside the engine; tl_py_unlock_after_write
+     * waits the configured time, detached, outside core_lock. */
+    uint32_t bp_wait_ms = cfg.sealed_wait_ms;
+    cfg.sealed_wait_ms = 0;
 
     /* tl_open() auto-starts maintenance in background mode. */
     tl_timelog_t* tl = NULL;
@@ -1363,6 +1415,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
     self->busy_policy = busy_policy;
+    self->bp_wait_ms = bp_wait_ms;
     self->maint_mode = cfg.maintenance_mode;
     atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
     atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
@@ -1816,7 +1869,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         return NULL;
     }
     st = tl_append(self->tl, ts, h);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     if (st == TL_OK) {
         goto success;
@@ -2011,7 +2064,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                 return NULL;
             }
             st = tl_append_batch(self->tl, records, (size_t)n, flags);
-            TL_PY_UNLOCK(self);
+            st = tl_py_unlock_after_write(self, st);
 
             /* Committed-or-rolled-back either way: objs must not be touched
              * again, so free the arrays and return directly (no error_seq). */
@@ -2088,7 +2141,7 @@ error_seq:
                 goto error_stream;
             }
             st = tl_append_batch(self->tl, records, n, flags);
-            TL_PY_UNLOCK(self);
+            st = tl_py_unlock_after_write(self, st);
 
             if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
                                           /*drain_now=*/0, &busy_seen) < 0) {
@@ -2113,7 +2166,7 @@ error_seq:
             goto error_stream;
         }
         st = tl_append_batch(self->tl, records, n, flags);
-        TL_PY_UNLOCK(self);
+        st = tl_py_unlock_after_write(self, st);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
                                       /*drain_now=*/1, &busy_seen) < 0) {
@@ -2459,7 +2512,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
             return NULL;
         }
         st = tl_append_batch(self->tl, records, (size_t)bn, flags);
-        TL_PY_UNLOCK(self);
+        st = tl_py_unlock_after_write(self, st);
 
         if (st == TL_OK || st == TL_EBUSY) {
             PyMem_Free(records);
@@ -2547,7 +2600,7 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_range(self->tl, (tl_ts_t)t1_ll, (tl_ts_t)t2_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }
@@ -2573,7 +2626,7 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_before(self->tl, (tl_ts_t)cutoff_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }

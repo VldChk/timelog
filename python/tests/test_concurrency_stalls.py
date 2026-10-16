@@ -2,7 +2,8 @@
 
 The long calls come from test seams compiled only with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks, ratchet
 suite py-ft-hooks), never from a slow path that a later fix may remove (F-201): TL_PY_TEST_CALL_HOLD_US stretches
-flush(), compact(), maint_step() and stop_maintenance(). Without the seams these tests skip, or fail when
+flush(), compact(), maint_step() and stop_maintenance(); TL_PY_TEST_DROP_HOLD_US stretches each drop callback, so the
+worker's flush of a deleted record takes that long. Without the seams these tests skip, or fail when
 TL_REQUIRE_TEST_HOOKS=1. They run on GIL and free-threaded builds alike; the freethreading marker only puts them in the
 hooks leg's selection. Each case runs in a child interpreter under a timeout, and every timing check is a ratio against
 the long call the child measured, never a wall-clock bound.
@@ -136,3 +137,77 @@ def test_f173_one_core_lock_hold_per_write():
     log.close()
     assert counts == {"append": 1000, "extend": 100, "bulk_append": 1, "deletes": 2}, counts
     assert first == 2, f"the first insert took core_lock {first} times, not 2 (grow outside, then write)"
+
+
+_BACKPRESSURE = dedent(
+    """
+    import gc, json, os, threading, time
+    from timelog import Timelog
+
+    HOLD = int(os.environ["TL_PY_TEST_DROP_HOLD_US"]) / 1e6
+    log = Timelog(busy_policy="silent", sealed_max_runs=1, memtable_max_bytes=64 << 10,
+                  sealed_wait_ms=int(4000 * HOLD))      # background maintenance, the default
+    log.stop_maintenance()       # set the stage with the worker stopped
+    log.append(0, 0)
+    ts = 1
+    while log.stats()["memtable"]["sealed_runs"] == 0:   # seal one run that holds record 0
+        log.extend([(t, t) for t in range(ts, ts + 1000)])
+        ts += 1000
+    log.delete_range(0, 1)       # the worker's flush of that run drops record 0: the seam holds the worker HOLD s
+    log.start_maintenance()
+    pc, writes, gap, gcs, lat = time.perf_counter, [], [0.0], [0.0], [0.0]
+    done = threading.Event()
+
+    def ticker():                # an unrelated pure-Python thread
+        last = pc()
+        while not done.is_set():
+            now = pc()
+            gap[0], last = max(gap[0], now - last), now
+
+    def collector():             # free-threaded builds: a collection stops the world
+        while not done.is_set():
+            a = pc()
+            gc.collect()
+            gcs[0] = max(gcs[0], pc() - a)
+            time.sleep(0.01)
+
+    def reader():
+        while not done.is_set():
+            a = pc()
+            len(log)
+            lat[0] = max(lat[0], pc() - a)
+            time.sleep(0.001)
+
+    ths = [threading.Thread(target=f) for f in (ticker, collector, reader)]
+    for th in ths:
+        th.start()
+    end = pc() + 20
+    while pc() < end and max(writes, default=0.0) < HOLD / 2:
+        rows = [(t, t) for t in range(ts, ts + 1000)]
+        ts += 1000
+        a = pc()
+        log.extend(rows)          # one write; it waits while the sealed queue is full
+        writes.append(pc() - a)
+    done.set()
+    for th in ths:
+        th.join()
+    waits = log.stats()["operational"]["backpressure_waits"]
+    log.close()
+    print(json.dumps({"write": max(writes), "writes": len(writes), "waits": waits, "gap": gap[0], "gc": gcs[0],
+                      "read": lat[0]}))
+    """
+)
+
+
+def test_f003_a_backpressure_wait_stalls_no_other_thread(compat_package_root):
+    """F-003: a write that finds the sealed queue full (sealed_max_runs=1; the worker sits HOLD s in the drop callback
+    of its flush of a run whose record 0 a later delete covers) waits for relief detached, under the op token, outside
+    core_lock: an unrelated thread keeps running (GIL builds), a collection does not wait for it (3.14t) and neither
+    does a reader. 1.4.0 waited inside the engine write call, attached and under core_lock."""
+    _require_hooks()
+    out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(HOLD * 1e6))})
+    w = out["write"]
+    assert w >= HOLD / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
+    assert out["gap"] < w / 4, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
+    assert out["gc"] < w / 4, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
+    assert out["read"] < w / 4, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"

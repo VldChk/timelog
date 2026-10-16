@@ -391,7 +391,10 @@ contract:
   take the op token and release `core_lock` (`tl_py_begin_long_op_locked`),
   detach, call the core, give the token back (`tl_py_end_long_op`) before
   reattaching, then do Python cleanup after reattach. Never hold `core_lock`
-  across a detach (F-002): readers would wait for the whole call.
+  across a detach (F-002): readers would wait for the whole call. Writes run
+  attached; the engine is opened with `sealed_wait_ms = 0`, and a write that
+  returns `TL_EBUSY` waits in `tl_wait_backpressure` the same way
+  (`tl_py_unlock_after_write`, F-003).
   Finalizer/dealloc cleanup keeps the thread state attached.
 - **Internal locks** (see LLD §5.4):
   - L1 `PyTimelog.core_lock` (`PyThread_type_lock`): lifecycle + engine entry,
