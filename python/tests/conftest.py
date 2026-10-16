@@ -107,9 +107,15 @@ def run_isolated(compat_package_root):
 
     The child runs without PYTHON_GIL and with RuntimeWarning as an error (F-070): on a free-threaded build an
     extension that does not declare Py_mod_gil = Py_MOD_GIL_NOT_USED then fails its import, where PYTHON_GIL=0 would
-    keep the GIL off whatever the module declares."""
+    keep the GIL off whatever the module declares.
+
+    On a sanitizer-built interpreter (ft-tsan-full's) a child gets 5x its timeout: pure Python runs several times
+    slower there, and test_f092's child took 156-160 s against 120 s under the campaign's load (F-210). A hang
+    still fails, only later."""
+    slow = 5 if "sanitizer" in (sysconfig.get_config_var("CONFIG_ARGS") or "") else 1
 
     def run(code: str, *args: object, timeout: float = 120) -> Any:
+        timeout *= slow
         env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
         if compat_package_root:
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, env.get("PYTHONPATH")]))
