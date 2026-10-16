@@ -35,12 +35,21 @@ Sources of truth:
 - `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
   step; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
+- Deprecated: the flat spellings `adaptive_<key>`, `compaction_target_bytes`,
+  `max_compaction_inputs` and `max_compaction_windows`. Each call that uses one
+  emits a `DeprecationWarning` at the caller's line (`-W error` makes it an
+  exception); the value still applies, and timelog 2.0 removes them. One key
+  passed both ways raises `ValueError`.
 - `drain_batch_limit` — payload objects of removed records one call releases
   (Python only; see "Releasing removed payloads" below)
 
 Valid values, checked when the log opens (anything else raises `ValueError`,
 or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
-`TL_EINVAL`):
+`TL_EINVAL`). The message names the parameter, `adaptive` and `compaction`
+values by their dict key (`adaptive['alpha'] must be finite`); the rules only
+the engine checks (the byte minimum, the sealed-run cap and the two adaptive
+bounds) are listed together in one `Timelog(): invalid configuration: ...`
+message:
 
 | Parameter | Valid values |
 |---|---|
@@ -120,10 +129,9 @@ rate, raise `memtable_max_bytes`/`sealed_max_runs`, or switch to
 ## Retention floor: `min_ts`
 
 `Timelog(min_ts=X)` installs a persistent lower bound: writes below `X`
-raise `ValueError`, and the floor is applied as a delete on open. Read it
-back via `log.min_ts_floor` or `stats()["config"]["min_ts"]`. (This is the
-configuration knob; the `min_ts()` METHOD reports the smallest timestamp
-currently visible in the data.)
+raise `ValueError`. Read it back via `log.min_ts_floor` or
+`stats()["config"]["min_ts"]`. (This is the configuration knob; the `min_ts()`
+METHOD reports the smallest timestamp currently visible in the data.)
 
 ## Python Presets
 

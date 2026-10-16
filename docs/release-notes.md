@@ -341,6 +341,30 @@ Focus: correctness fixes from the October 2026 review.
   collection no longer waits for it. 1.4.0 waited inside the engine call
   holding the GIL and the log's lock. The wait, its bound and the busy outcome
   on timeout are unchanged.
+- `Timelog(min_ts=X)` and its `reopen()` no longer delete `[TL_TS_MIN, X)` from
+  the new, empty engine, which only left a tombstone: a new log reports
+  `stats()["storage"]["tombstone_count"]` 0. The floor works as before.
+- The 13 flat constructor keywords documented as deprecated (`adaptive_<key>`,
+  `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`)
+  now emit `DeprecationWarning` at the caller's line, so `-W error` finds them;
+  the values still apply. Use `adaptive={...}` and `compaction={...}`; timelog
+  2.0 removes the flat keywords (the raw `_timelog.Timelog` keeps them until
+  then).
+- `reopen()` and `configure()` keep every option you do not pass:
+  `log.configure(memtable_max_bytes=...)` keeps the log's `time_unit`,
+  `maintenance`, `busy_policy` and sizes; `adaptive` and `compaction` are each
+  replaced as a whole when passed. 1.4.0 reset everything but `min_ts` and
+  `mostly_ordered_default` to the defaults: `time_unit` `"ms"`, a background
+  worker, `busy_policy` `"raise"`. For the defaults, create a new `Timelog()`.
+- Constructor errors name `Timelog()` and the parameter: `Timelog(foo=1)` reads
+  "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
+  ..."). A configuration only the engine rejects (a page, memtable or OOO
+  budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
+  `min_window` above `max_window` or `hysteresis_pct` above 100) reads
+  "Timelog(): invalid configuration: ..." with those rules instead of "invalid
+  argument". `adaptive` and `compaction` values are named by their dict key
+  (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
+  The raw `_timelog.Timelog` takes keyword arguments only.
 
 ### For contributors
 

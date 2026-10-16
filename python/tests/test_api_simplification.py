@@ -1,9 +1,28 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
+import re
 import time
+import warnings
 
 import pytest
 from timelog import Timelog
+
+# F-124: the 13 deprecated flat keywords -> (group dict, key, a valid value)
+_FLAT_KW = {
+    "compaction_target_bytes": ("compaction", "target_bytes", 1 << 20),
+    "max_compaction_inputs": ("compaction", "max_inputs", 4),
+    "max_compaction_windows": ("compaction", "max_windows", 8),
+    "adaptive_target_records": ("adaptive", "target_records", 5000),
+    "adaptive_min_window": ("adaptive", "min_window", 100),
+    "adaptive_max_window": ("adaptive", "max_window", 100_000),
+    "adaptive_hysteresis_pct": ("adaptive", "hysteresis_pct", 10),
+    "adaptive_window_quantum": ("adaptive", "window_quantum", 1000),
+    "adaptive_alpha": ("adaptive", "alpha", 0.5),
+    "adaptive_warmup_flushes": ("adaptive", "warmup_flushes", 3),
+    "adaptive_stale_flushes": ("adaptive", "stale_flushes", 10),
+    "adaptive_failure_backoff_threshold": ("adaptive", "failure_backoff_threshold", 5),
+    "adaptive_failure_backoff_pct": ("adaptive", "failure_backoff_pct", 20),
+}
 
 
 def _adaptive_on(log):
@@ -62,9 +81,11 @@ class TestAdaptiveDict:
             Timelog(adaptive={1: 2})
 
     def test_adaptive_not_dict_rejected(self):
-        """Non-dict adaptive raises TypeError."""
+        """Non-dict adaptive raises TypeError, also next to a flat keyword the facade folds into it (F-124)."""
         with pytest.raises(TypeError, match="adaptive must be a dict"):
             Timelog(adaptive="oops")
+        with pytest.warns(DeprecationWarning), pytest.raises(TypeError, match="adaptive must be a dict"):
+            Timelog(adaptive="oops", adaptive_alpha=0.5)
 
     def test_adaptive_not_dict_list_rejected(self):
         """List adaptive raises TypeError."""
@@ -73,7 +94,9 @@ class TestAdaptiveDict:
 
     def test_adaptive_conflict_raises(self):
         """Flat kwarg + same key in dict is an error."""
-        with pytest.raises(ValueError, match="Cannot specify both"):
+        with pytest.warns(DeprecationWarning), pytest.raises(
+                ValueError, match=re.escape("Cannot specify both adaptive_target_records and "
+                                            "adaptive={'target_records': ...}")):
             Timelog(
                 adaptive_target_records=5000,
                 adaptive={"target_records": 5000},
@@ -81,19 +104,19 @@ class TestAdaptiveDict:
 
     def test_adaptive_flat_still_works(self):
         """Flat adaptive_* kwargs continue to work (backward compat)."""
-        with Timelog(adaptive_target_records=5000) as log:
+        with pytest.warns(DeprecationWarning), Timelog(adaptive_target_records=5000) as log:
             assert _adaptive_on(log)
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_flat(self, val):
         """adaptive_alpha rejects NaN/Inf (flat kwarg)."""
-        with pytest.raises(ValueError, match="adaptive_alpha must be finite"):
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive_alpha=val)
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_dict(self, val):
         """adaptive alpha rejects NaN/Inf (dict kwarg)."""
-        with pytest.raises(ValueError, match="adaptive_alpha must be finite"):
+        with pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive={"alpha": val})
 
     def test_f118_adaptive_window_follows_density_then_freezes(self):
@@ -178,7 +201,9 @@ class TestCompactionDict:
 
     def test_compaction_conflict_raises(self):
         """Flat kwarg + same key in dict is an error."""
-        with pytest.raises(ValueError, match="Cannot specify both"):
+        with pytest.warns(DeprecationWarning), pytest.raises(
+                ValueError, match=re.escape("Cannot specify both compaction_target_bytes and "
+                                            "compaction={'target_bytes': ...}")):
             Timelog(
                 compaction_target_bytes=1048576,
                 compaction={"target_bytes": 1048576},
@@ -186,7 +211,7 @@ class TestCompactionDict:
 
     def test_compaction_flat_still_works(self):
         """Flat compaction kwargs continue to work."""
-        with Timelog(compaction_target_bytes=1048576) as log:
+        with pytest.warns(DeprecationWarning), Timelog(compaction_target_bytes=1048576) as log:
             log.append(1, "a")
             assert len(log) == 1
 
@@ -209,7 +234,7 @@ class TestBothDicts:
 
     def test_mixed_dict_and_flat(self):
         """Dict for one group, flat kwargs for the other."""
-        with Timelog(
+        with pytest.warns(DeprecationWarning), Timelog(
             adaptive={"target_records": 5000},
             compaction_target_bytes=1048576,
         ) as log:
@@ -237,8 +262,72 @@ class TestValidation:
 
     def test_adaptive_target_records_negative_rejected_dict(self):
         """Adaptive target_records rejects negative values from dict."""
-        with pytest.raises(ValueError, match="adaptive_target_records must be >= 0"):
+        with pytest.raises(ValueError, match=r"adaptive\['target_records'\] must be >= 0"):
             Timelog(adaptive={"target_records": -1})
+
+    @pytest.mark.parametrize("bad, good, name", [
+        ({"target_page_bytes": 255}, {"target_page_bytes": 256}, "target_page_bytes"),
+        ({"memtable_max_bytes": 255}, {"memtable_max_bytes": 256}, "memtable_max_bytes"),
+        ({"ooo_budget_bytes": 255}, {"ooo_budget_bytes": 256}, "ooo_budget_bytes"),
+        ({"sealed_max_runs": 65537}, {"sealed_max_runs": 65536}, "sealed_max_runs"),
+        ({"adaptive": {"target_records": 10, "hysteresis_pct": 101}},
+         {"adaptive": {"target_records": 10, "hysteresis_pct": 100}}, "hysteresis_pct"),
+        ({"adaptive": {"target_records": 10, "min_window": 6, "max_window": 5}},
+         {"adaptive": {"target_records": 10, "min_window": 5, "max_window": 5}}, "min_window"),
+    ])
+    def test_f125_tl_open_rejection_names_the_rule(self, bad, good, name):
+        """The rules only tl_open checks, named at the bound it uses; 1.4.0 said 'invalid argument'."""
+        with pytest.raises(ValueError, match=rf"^Timelog\(\): invalid configuration: .*\b{name}\b"):
+            Timelog(maintenance="disabled", **bad)
+        Timelog(maintenance="disabled", **good).close()
+
+    @pytest.mark.parametrize("name", sorted(_FLAT_KW))
+    def test_f125_value_errors_use_the_dict_spelling(self, name):
+        """1.4.0 named adaptive={'hysteresis_pct': -1} adaptive_hysteresis_pct, a deprecated keyword."""
+        group, key, _ = _FLAT_KW[name]
+        spelled = re.escape(f"{group}['{key}'] must be")
+        with pytest.raises(ValueError, match=spelled):
+            Timelog(**{group: {key: -1}})
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=spelled):
+            Timelog(**{name: -1})                    # folded into the dict by the facade (F-124)
+
+
+# =============================================================================
+# Category 3c: deprecated flat keywords (F-124)
+# =============================================================================
+
+
+@pytest.mark.parametrize("name", sorted(_FLAT_KW))
+def test_f124_flat_keyword_warns_at_the_caller(name):
+    """One DeprecationWarning per call, at this file's line; the value still reaches the engine. 1.4.0 was silent."""
+    group, key, value = _FLAT_KW[name]
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        Timelog(maintenance="disabled", **{name: value}).close()
+        with pytest.raises(ValueError):              # the engine's range check sees the value
+            Timelog(maintenance="disabled", **{name: -1})
+    assert [(w.category, w.filename) for w in seen] == [(DeprecationWarning, __file__)] * 2
+    assert f"{name} -> {group}={{'{key}': ...}}" in str(seen[0].message)
+
+
+def test_f124_presets_and_reopen_warn_at_the_caller():
+    """skip_file_prefixes: the warning names the caller's line, through a preset, reopen() and configure()."""
+    with pytest.warns(DeprecationWarning) as seen:
+        log = Timelog.for_bulk_ingest(adaptive_target_records=5000)
+        log.close()
+        log.reopen(compaction_target_bytes=1 << 20)
+        log.close()
+        log.configure(max_compaction_inputs=4)
+        log.close()
+    assert [(w.category, w.filename) for w in seen] == [(DeprecationWarning, __file__)] * 3
+
+
+def test_f124_error_filter_turns_a_flat_keyword_into_an_exception():
+    """A -W error run finds every use: 1.4.0 constructed silently."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(DeprecationWarning, match=re.escape("adaptive_alpha -> adaptive={'alpha': ...}")):
+            Timelog(adaptive_alpha=0.5)
 
 # =============================================================================
 # Category 4: Preset constructors

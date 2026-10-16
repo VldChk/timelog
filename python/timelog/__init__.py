@@ -18,7 +18,7 @@ Example::
 from __future__ import annotations
 
 from itertools import islice as _islice
-from typing import TYPE_CHECKING, Iterator, SupportsIndex
+from typing import TYPE_CHECKING, Any, Iterator, SupportsIndex
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
@@ -52,7 +52,42 @@ Record = tuple[int, object]
 RecordIter = Iterator[Record]
 RecordBatch = list[Record]
 
-_SENTINEL = object()
+# F-124: each deprecated flat keyword with its group dict and key; timelog 2.0 removes them.
+_FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
+         "max_compaction_inputs": ("compaction", "max_inputs"),
+         "max_compaction_windows": ("compaction", "max_windows"),
+         **{"adaptive_" + k: ("adaptive", k) for k in (
+             "target_records", "min_window", "max_window", "hysteresis_pct", "window_quantum", "alpha",
+             "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
+
+
+def _fold_deprecated(options: dict[str, Any]) -> dict[str, Any]:
+    """options with each deprecated flat keyword moved into its group dict (F-124).
+
+    One DeprecationWarning per call, at the caller's line (through presets and
+    reopen() too). The C keywords stay for direct _timelog users until 2.0.
+    """
+    flat = [name for name in options if name in _FLAT]
+    if not flat:
+        return options
+    import os
+    import warnings
+    warnings.warn("Timelog(): deprecated keyword(s): " + ", ".join(
+        f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}" for name in flat)
+        + "; timelog 2.0 removes them", DeprecationWarning,
+        skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
+    out = {k: v for k, v in options.items() if k not in _FLAT}
+    for name in flat:
+        group, key = _FLAT[name]
+        d = out.get(group)
+        if d is None:
+            d = {}
+        elif not isinstance(d, dict):
+            raise TypeError(f"{group} must be a dict or None")
+        if key in d:
+            raise ValueError(f"Cannot specify both {name} and {group}={{'{key}': ...}}")
+        out[group] = {**d, key: options[name]}
+    return out
 
 
 class Timelog(_CTimelog):
@@ -83,6 +118,12 @@ class Timelog(_CTimelog):
         If explicit ``close()`` is omitted, collection auto-closes the log
         as a best-effort cleanup path.
 
+    Reopening:
+        ``reopen(**changes)`` (alias ``configure``) reopens a closed log, empty,
+        with its previous options updated by ``changes``. ``adaptive`` and
+        ``compaction`` are replaced as a whole: pass the full dict. For the
+        default configuration, create a new ``Timelog()``.
+
     Example::
 
         >>> log = Timelog(time_unit="ms")
@@ -99,7 +140,6 @@ class Timelog(_CTimelog):
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
             rejects inserts below this timestamp (raises ValueError).
-            Also deletes any existing records below the threshold on open.
         mostly_ordered_default: Default value for extend(mostly_ordered=...).
             If None is passed to extend(), this value is used.
 
@@ -161,7 +201,8 @@ class Timelog(_CTimelog):
             "failure_backoff_pct" (int): % to grow window on backoff.
             Example: ``adaptive={"target_records": 10000, "alpha": 0.3}``
 
-    Args (Deprecated -- use ``adaptive`` and ``compaction`` dicts instead):
+    Args (Deprecated -- each call warns with DeprecationWarning and timelog 2.0
+    removes them; use the ``adaptive`` and ``compaction`` dicts instead):
         compaction_target_bytes: Use ``compaction={"target_bytes": ...}``.
         max_compaction_inputs: Use ``compaction={"max_inputs": ...}``.
         max_compaction_windows: Use ``compaction={"max_windows": ...}``.
@@ -195,54 +236,37 @@ class Timelog(_CTimelog):
         PageSpan: Zero-copy timestamp view.
     """
 
-    __slots__ = ("_mostly_ordered_default", "_extend_skipped")
-
-    @property
-    def _min_ts(self):
-        # Single source of truth lives in C (self._min_ts_floor()); this
-        # read-only property keeps older readers of _min_ts working.
-        return _CTimelog._min_ts_floor(self)
+    __slots__ = ("_mostly_ordered_default", "_extend_skipped", "_options")
 
     def __init__(self, *, min_ts=None, mostly_ordered_default=True, **kwargs):
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
+        kwargs = _fold_deprecated(kwargs)
         super().__init__(**kwargs)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
-        if min_ts_val is not None:
-            super().delete_before(min_ts_val)
+        # What reopen() starts from (F-121): the options of this open, the
+        # group dicts copied so a caller reusing its dict does not change them.
+        self._options = {k: dict(v) if isinstance(v, dict) else v for k, v in kwargs.items()}
+        self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
 
-    def reopen(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
-        """Reopen a closed Timelog with new configuration."""
+    def reopen(self, **changes):
+        """Reopen a closed Timelog, empty, with its previous options updated by changes.
+
+        An option not passed keeps its value, min_ts and mostly_ordered_default
+        included (min_ts=None clears the floor). adaptive and compaction are
+        replaced as a whole: pass the full dict. For the default configuration,
+        create a new Timelog().
+        """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
-        if min_ts is _SENTINEL:
-            min_ts_val = self._min_ts
-        else:
-            min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        if mostly_ordered_default is _SENTINEL:
-            mostly_default = self._mostly_ordered_default
-        else:
-            if not isinstance(mostly_ordered_default, bool):
-                raise TypeError("mostly_ordered_default must be bool")
-            mostly_default = mostly_ordered_default
+        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})
 
-        super().__init__(**kwargs)
-        self._mostly_ordered_default = mostly_default
-        self._extend_skipped = 0
-        _CTimelog._set_min_ts_floor(self, min_ts_val)
-        if min_ts_val is not None:
-            super().delete_before(min_ts_val)
-
-    def configure(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
-        """Alias for reopen(); requires closed state."""
-        return self.reopen(
-            min_ts=min_ts,
-            mostly_ordered_default=mostly_ordered_default,
-            **kwargs,
-        )
+    def configure(self, **changes):
+        """Alias for reopen(); requires a closed log."""
+        return self.reopen(**changes)
 
     @classmethod
     def for_streaming(cls, **overrides) -> "Timelog":

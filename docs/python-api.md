@@ -43,12 +43,16 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 ## Lifecycle
 
 - `Timelog(**kwargs)`
-- `reopen(...)`
-- `configure(...)` (alias for `reopen`)
+- `reopen(**changes)`
+- `configure(**changes)` (alias for `reopen`)
 - `close()` for deterministic explicit cleanup
 - Context manager is supported, but optional.
 
 `Contract`
+- `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
+  not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
+  `adaptive` and `compaction` are each replaced as a whole, so pass the full dict. For a fresh default
+  configuration, create a new `Timelog()`.
 - `close()` discards all data; Timelog is in-memory and nothing survives close.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.
