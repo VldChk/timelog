@@ -1079,8 +1079,9 @@ class Suite:
                     p = self.tree / rel
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
-                if self.build(log):
-                    expected = r["build_kills"] and r["build_kills"] in log.read_text(errors="replace")
+                if self.build(log):  # GCC quotes 'x' as \u2018x\u2019 in a UTF-8 locale
+                    text = log.read_text(errors="replace").replace("\u2018", "'").replace("\u2019", "'")
+                    expected = r["build_kills"] and r["build_kills"] in text
                     r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:
                     n = max(self.a.repeat, 3 if r["threaded"] and r["expect"] == "killed" else 1)
