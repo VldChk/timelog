@@ -227,8 +227,9 @@ segments arrived, for good on an idle log. A tombstone counts once it is flushed
 (about 32,000 point deletes per MiB of `memtable_max_bytes`), so each such compaction folds a memtable's worth.
 Repeated `cutoff()` / `delete_before()` calls coalesce into one interval and never trigger it.
 
-Cost: each compaction it starts rewrites every window that a pending delete touches, all of that window's live
-records, and no other window. Counted in `f102_trigger_write_amplification` (core tests), 100,000 records in 10
+Cost: each compaction it starts rewrites every window whose record span a flushed delete newer than its segment
+overlaps, all of that window's live records, and, as every compaction does, the windows that get new records.
+Counted in `f102_trigger_write_amplification` (core tests), 100,000 records in 10
 windows and 4 rounds of 5,000 point deletes, each round flushed:
 
 | Deletes | Records rewritten, trigger | One compaction at the end |

@@ -298,7 +298,8 @@ Focus: correctness fixes from the October 2026 review.
   while the background worker could not flush and writes raised
   `TimelogBusyError`.
 - Compaction rewrites only the L1 segments it changes: those whose window
-  gets new records, and those whose records a pending delete covers.
+  gets new records, and those whose record span (first to last record) a
+  flushed delete newer than the segment overlaps.
   1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
   of the flushed data, deletes included, so `cutoff()` / `delete_before()`
   next to fresh appends rewrote the whole retained history at every
