@@ -280,7 +280,7 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
   L0 segments) and the build runs again, which no flush can overtake. The merge is never
   thrown away (1.4.0 threw it away on any flush).
 - The publish in turn waits for a flush in progress, and `flush_mu` is not fair: behind a
-  tight `tl_flush()` loop it can wait for a run of flushes (up to 1,748 measured), then lands.
+  tight `tl_flush()` loop it can wait for a run of flushes (thousands on a loaded machine), then lands.
 - The rebuilt manifest must still hold every input (`validate_removals`); otherwise
   `TL_EINVAL`, no retry: only a second, out-of-contract compactor causes it.
 - L0 additions are placed by generation (modulo 2^32): a residual tombstone segment stays
