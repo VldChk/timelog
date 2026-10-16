@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 from textwrap import dedent
 
 import pytest
@@ -26,8 +27,12 @@ import pytest
 from timelog import _timelog
 
 
-def _require_hooks(compat_runtime) -> None:
-    compat_runtime.require_free_threaded_build()  # with a GIL nothing stops the world: the deadlock cannot exist
+FT_BUILD = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+
+def _require_hooks(compat_runtime, free_threaded: bool = True) -> None:
+    if free_threaded:  # with a GIL nothing stops the world: the deadlock cannot exist
+        compat_runtime.require_free_threaded_build()
     if getattr(_timelog, "_TEST_HOOKS", False):
         return
     if os.environ.get("TL_REQUIRE_TEST_HOOKS") == "1":
@@ -39,7 +44,8 @@ def _run_child(script: str, package_root: str, *args: str) -> dict:
     env = os.environ.copy()
     if package_root:
         env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    env["PYTHON_GIL"] = "0"
+    if FT_BUILD:
+        env["PYTHON_GIL"] = "0"
     try:
         p = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, env=env, text=True,
                            timeout=60, check=False)
@@ -262,16 +268,20 @@ def test_f002_a_writer_waits_for_a_long_call_detached(compat_runtime, compat_pac
     thread appends; then gc.get_referents(log) stops the world.
 
     The append waits for the whole flush (writes and long engine calls never overlap: the engine's single-writer
-    rule), and waits detached (F-001's rule), so the stop completes while the flush still runs.
+    rule), on every build. On free-threaded builds it waits detached (F-001's rule), so the stop completes while the
+    flush still runs; on GIL builds it waits holding the GIL, so the flush must give the op token back before it
+    takes the GIL again (CP4-C-2: reversed, this deadlocks).
     """
-    _require_hooks(compat_runtime)
+    _require_hooks(compat_runtime, free_threaded=False)
     out = _run_child(_LONG_CALL, compat_package_root)
     t, hold = out["t"], out["hold"]
-    # Trigger state: the flush lasted the hold; the append and the stop request came inside it.
+    # Trigger state: the flush lasted the hold; the append (and on 3.14t the stop request) came inside it.
     assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the flush did not last the hold {out}"
-    assert t["w0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: {out}"
+    assert t["w0"] < t["x0"] < t["w0"] + hold, f"trigger not reached: {out}"
     assert t["x1"] >= t["w0"] + hold, f"the append did not wait for the flush: a write overlapped a long call {out}"
-    assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the flush: the writer waited attached {out}"
+    if FT_BUILD:
+        assert t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: {out}"
+        assert t["g1"] < t["w0"] + hold, f"the stop-the-world waited for the flush: the writer waited attached {out}"
 
 
 _EXIT_STORE = dedent(
@@ -365,6 +375,113 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
     # hold ended, so finalization froze the daemons only once the holder had let go.
     assert t["r0"] < t["x0"] < t["d0"] + out["hold"] <= done["h0"], f"trigger not reached: {lines}"
     assert done["r"] == (0 if hook == "len" else "dropped"), lines
+
+
+_TOKEN_STORE = dedent(
+    """
+    import json, os, sys, time
+    from timelog import Timelog
+
+    log = (Timelog(maintenance="disabled", busy_policy="silent") if sys.argv[1] == "maint_step" else
+           Timelog(busy_policy="silent", sealed_max_runs=1, memtable_max_bytes=64 << 10, sealed_wait_ms=30000))
+
+
+    class Closer:                                   # module teardown: runs after CPython froze the daemon threads
+        def __init__(self):                         # keeps all it needs: the module's globals are gone by then
+            self.log, self.w, self.now, self.dumps = log, os.write, time.monotonic, json.dumps
+
+        def __del__(self):
+            h0 = self.now()
+            try:
+                self.log.close()                    # a write call: waits for the op token
+                r = "closed"
+            except Exception as e:                  # an answer too: the parent checks it
+                r = type(e).__name__
+            self.w(1, (self.dumps({"h0": h0, "h1": self.now(), "r": r}) + "\\n").encode())
+
+
+    closer = Closer()
+    """
+)
+
+_TOKEN_MAIN = dedent(
+    """
+    import json, os, sys, threading, time
+
+    HOLD, CASE = 1.0, sys.argv[1]
+    seam = "TL_PY_TEST_CALL_HOLD_US" if CASE == "maint_step" else "TL_PY_TEST_DROP_HOLD_US"
+    os.environ[seam] = str(int(HOLD * 1e6))         # set before any thread runs: no setenv races a getenv
+    import store                                    # the daemons' frames do not hold its globals: torn down at exit
+
+    log, t, inside = store.log, {}, threading.Event()
+    if CASE == "backpressure":                      # the worker's flush of record 0's run sits HOLD s in on_drop
+        log.stop_maintenance()
+        log.append(0, 0)
+        ts = 1
+        while log.stats()["memtable"]["sealed_runs"] == 0:
+            log.extend([(x, x) for x in range(ts, ts + 1000)])
+            ts += 1000
+        log.delete_range(0, 1)
+        log.start_maintenance()
+
+    def daemon():                                   # holds the op token, detached, when the interpreter exits
+        t["c0"] = time.monotonic()
+        inside.set()
+        if CASE == "maint_step":
+            log.maint_step()                        # the call-hold seam keeps it in the engine HOLD s
+        else:
+            x = 10**9
+            while True:                             # the write that finds the queue full waits for the worker
+                log.extend([(y, y) for y in range(x, x + 1000)])
+                x += 1000
+
+    threading.Thread(target=daemon, daemon=True).start()
+    inside.wait()
+    end = time.monotonic() + 10
+    if CASE == "maint_step":
+        time.sleep(0.25)
+    else:
+        while log.stats()["operational"]["backpressure_waits"] == 0 and time.monotonic() < end:
+            time.sleep(0.005)                       # reads go on during the wait
+        t["waits"] = log.stats()["operational"]["backpressure_waits"]
+    t["x0"] = time.monotonic()                      # the interpreter exits while the daemon holds the op token
+    print(json.dumps({"t": t, "hold": HOLD}), flush=True)
+    """
+)
+
+
+@pytest.mark.freethreading
+@pytest.mark.parametrize("case", ["maint_step", "backpressure"])
+def test_f002_teardown_close_after_a_daemon_held_the_op_token(compat_runtime, compat_package_root, tmp_path, case):
+    """F-002 (CP4-C-2), forced: a daemon holds the op token, detached, when the interpreter exits: inside maint_step()
+    (the call-hold seam) or in a write's backpressure wait (the worker sits in the drop seam); a module-teardown hook
+    then calls close(), which waits for the token.
+
+    A long call gives the token back before it re-attaches, so the daemon is frozen at re-attach holding nothing and
+    close() finishes. Reversed, the daemon is frozen owning op_lock and close() hangs (free-threaded), or the hook,
+    waiting for op_lock with the GIL, deadlocks with the daemon that waits for the GIL (GIL builds).
+    """
+    _require_hooks(compat_runtime, free_threaded=False)
+    (tmp_path / "store.py").write_text(_TOKEN_STORE)
+    (tmp_path / "main.py").write_text(_TOKEN_MAIN)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
+    if FT_BUILD:
+        env["PYTHON_GIL"] = "0"
+    try:
+        p = subprocess.run([sys.executable, "main.py", case], cwd=tmp_path, capture_output=True, env=env, text=True,
+                           timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"exit hung: the teardown close() waited for an op token a frozen daemon kept ({case}, F-002)")
+    assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
+    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
+    (out, done), t = lines, lines[0]["t"]
+    if case == "maint_step":                        # the exit came inside the call, the close after it
+        assert t["c0"] < t["x0"] < t["c0"] + out["hold"] <= done["h1"], f"trigger not reached: {lines}"
+    else:
+        assert t["waits"] >= 1, f"trigger not reached: no write waited when the interpreter exited {lines}"
+    assert done["r"] == "closed", lines
 
 
 @pytest.mark.freethreading
