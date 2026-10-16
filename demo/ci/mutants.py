@@ -1097,6 +1097,13 @@ mut("F-104-small", "core", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l
 mut("F-104-small-alone", "core", "killed", (*_SMALL, "        if (n >= 2) {   /* MUTANT */"),
     why="any first compaction under a page widens to the cap: 100 records within one second freeze 24 hours "
         "(f104_dense_explicit_and_adaptive_keep_their_window)")
+mut("F-104-small-oracle", "oracle", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
+    why="the same, reached by diff_model's sparse first phase: a few records alone in their hours keep one hour "
+        "(1 of 40 logs)")
+mut("F-205-stop-oracle", "oracle", "killed",
+    (CMP, "    while (count < stop) {", "    while (count + 1 < stop) {   /* MUTANT */"),
+    why="the window count stops one short, so the first compaction never widens: diff_model's sparse first phase "
+        "freezes one hour (4 of 40 logs)")
 _STATS = (TL, "        out->adaptive_window = tl->effective_window_size;\n        if (tl->config.adaptive.target_records > 0) {\n",
           "        if (tl->config.adaptive.target_records > 0) {\n"
           "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n")
