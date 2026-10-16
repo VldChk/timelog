@@ -582,8 +582,10 @@ class MatrixMachineryTests(unittest.TestCase):
         cases = [("F-168 race with d074506 reverted", "", [live], [], 1),
                  ("F-175 reuse after a finished thread and the interpreter's own race", "",
                   [reuse, _race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so")], [], 0),
-                 ("the GIL job counts a race after a finished thread (cp2b-a-12)", "", [reuse], ["--count-finished"], 1),
-                 ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], [], 1),
+                 ("the GIL job counts a race after a finished thread (cp2b-a-12)", "", [reuse],
+                  ["--count-finished"], 1),
+                 ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], [],
+                  1),
                  ("a clean run", "1 passed\n", [], [], 0)]
         for name, log, reports, args, want in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as td:
@@ -598,14 +600,17 @@ class MatrixMachineryTests(unittest.TestCase):
                 self.assertIn("tsan: ", p.stdout)
                 if want and reports:
                     self.assertIn("SUMMARY: ThreadSanitizer: data race src.c:10 in ", p.stdout)
-        with self.subTest("cp2b-a-6: the reports went where the gate does not look"), \
-                tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td:
             (Path(td) / "job.log").write_text("1 passed\n")
-            p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
-                                str(Path(td) / "job.log"), str(Path(td) / "tsan")],
-                               capture_output=True, text=True, timeout=60)
-            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-            self.assertIn("no report directory", p.stdout)
+            for name, args, want in (("cp2b-a-6: the reports went where the gate does not look", ["nodir"],
+                                      "tsan: no report directory"),
+                                     ("a mistyped flag keeps no exemption", [".", "--count-finshed"], "usage:")):
+                with self.subTest(name):
+                    p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
+                                        str(Path(td) / "job.log"), *[str(Path(td) / args[0]), *args[1:]]],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn(want, p.stdout + p.stderr)
 
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:

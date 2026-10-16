@@ -49,7 +49,7 @@ TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadS
 TL_FRAME = re.compile(r"\(_timelog[\w.-]*\+0x")  # a stack frame in timelog's extension
 # The stack of each racing access of a report ("Previous atomic write of size 8 at ... by thread T1:" and its frames)
 ACCESS_STACK = re.compile(r"^  (?:previous )?(?:atomic )?(?:read|write) of size .*\n((?: +#\d+ .*\n?)+)", re.M | re.I)
-# CPython's own known races (race: any frame, race_top: frame #0), as its list for the ft-tsan-full interpreter names them
+# CPython's own known races (race: any frame, race_top: frame #0), as its list for ft-tsan-full's interpreter has them
 CPYTHON_RACES = re.findall(r"^(race|race_top):(\S+)", (Path(__file__).parent / "cpython_tsan_races.txt").read_text(),
                            re.M)
 
@@ -802,8 +802,10 @@ def heavy_slot(root: Path):
 
 
 def main() -> int:
-    if sys.argv[1:2] == ["tsan-gate"]:  # CI's TSan jobs: validate_matrix.py tsan-gate LOG REPORT_DIR [--count-finished]
-        return tsan_gate(Path(sys.argv[2]), Path(sys.argv[3]), stock=sys.argv[4:] != ["--count-finished"])
+    if sys.argv[1:2] == ["tsan-gate"]:  # CI's TSan jobs
+        if len(sys.argv) not in (4, 5) or sys.argv[4:] not in ([], ["--count-finished"]):  # a typo keeps no exemption
+            raise SystemExit("usage: validate_matrix.py tsan-gate LOG REPORT_DIR [--count-finished]")
+        return tsan_gate(Path(sys.argv[2]), Path(sys.argv[3]), stock=sys.argv[4:] == [])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")
