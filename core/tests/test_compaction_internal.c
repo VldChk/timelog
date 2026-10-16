@@ -916,6 +916,34 @@ TEST_DECLARE(f045_applied_tombstone_selects_nothing) {
     tl_close(tl);
 }
 
+/* F-045 (CP5-C-9): the walk seeks to the next window's start, so an input
+ * record exactly there selects that window's L1 segment. L1 segments in
+ * windows 0 and 1, then records at 999 and 1000 only: both are selected and
+ * the merge replaces both. A seek one past the start skips 1000, leaves
+ * window 1 unselected, and its second L1 segment fails the publish. */
+TEST_DECLARE(f045_record_on_a_window_start_selects_its_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[32];
+    test_model_t model = {recs, 0};
+    TEST_ASSERT_MSG(f045_l1_windows(tl, &model, 2), "trigger not reached: the L1 windows were not built");
+    f044_append(tl, &model, 999, 5000);
+    f044_append(tl, &model, 1000, 5001);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    long long n_l1 = f045_compact_once(tl);
+    TEST_ASSERT_EQ(2, n_l1);
+    TEST_ASSERT_EQ(0, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
 /*===========================================================================
  * The Default Window Widened Once for Sparse Data (F-104, D6)
  *
@@ -1963,6 +1991,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f045_cutoff_selects_only_covered_windows);
     RUN_TEST(f045_straggler_selects_one_window);
     RUN_TEST(f045_applied_tombstone_selects_nothing);
+    RUN_TEST(f045_record_on_a_window_start_selects_its_window);
 
     /* The default window widened once for sparse data (F-104) */
     RUN_TEST(f104_sparse_default_window_widens_once);
