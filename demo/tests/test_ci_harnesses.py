@@ -251,7 +251,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("log_path=${{ runner.temp }}/tsan/report", run)
                 self.assertIn("demo/ci/validate_matrix.py tsan-gate", run)
                 # cp2b-a-12: only the stock free-threaded interpreter needs the finished-thread exemption
-                self.assertEqual("--count-finished" in run, leg == "subinterpreters")
+                self.assertEqual('"${RUNNER_TEMP}/tsan" --count-finished || exit 1' in run, leg == "subinterpreters")
                 self.assertIn("${{ runner.temp }}/tsan/", steps["Upload ThreadSanitizer artifacts"])
         self.assertIn("tsan-core.log", _steps(jobs["thread-sanitizer-core"])["Upload ThreadSanitizer artifacts"])
 

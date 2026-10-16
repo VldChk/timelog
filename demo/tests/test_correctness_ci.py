@@ -25,13 +25,21 @@ CRASH_AT_EXIT = """import atexit, os, sys
 if sys.argv[0].endswith("correctness_checker.py"):
     atexit.register(lambda: (sys.stdout.flush(), os._exit(134)))
 """
+# close() of the checker's engine raises: the first log the process opens (the side probes' own logs close as usual)
 CLOSE_RAISES = """import sys
 if sys.argv[0].endswith("correctness_checker.py"):
     import timelog
-    def close(self):
+    init, close, first = timelog.Timelog.__init__, timelog.Timelog.close, []
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        if not first:
+            first.append(self)
+    def close_raises(self):
+        if self is not first[0]:
+            return close(self)
         sys.stderr.write("[inject] close() raised\\n")
         raise RuntimeError("injected close() failure")
-    timelog.Timelog.close = close
+    timelog.Timelog.__init__, timelog.Timelog.close = __init__, close_raises
 """
 # One wrong answer that a rerun does not repeat: the signature of a read-path or publication bug.
 DROP_ONE_ROW = """import sys
@@ -188,10 +196,8 @@ class CorrectnessGateTests(unittest.TestCase):
                                          env=_site_env(root, CLOSE_RAISES))
             issues = _jsonl(summary["artifact_paths"]["issues_jsonl"])
         self.assertIn("[inject] close() raised", proc.stderr, "trigger not reached: close() was not called")
-        found = [(i["kind"], i["status"], i["title"]) for i in issues]
-        self.assertEqual(found[-1:], [("LIFECYCLE_CONTRACT", "CONFIRMED_ENGINE_BUG", "close() raised at shutdown")])
-        # the side probes run once at the end of so short a run, and their logs' close() raises too
-        self.assertTrue(all(title.endswith("side probe crashed") for _, _, title in found[:-1]), found)
+        self.assertEqual([(i["kind"], i["status"], i["title"]) for i in issues],
+                         [("LIFECYCLE_CONTRACT", "CONFIRMED_ENGINE_BUG", "close() raised at shutdown")])
         self.assertEqual((summary["result"], proc.returncode), ("fail", 2))
 
     def test_f139_wrong_rows_that_heal_on_rerun_fail_the_gate(self) -> None:
