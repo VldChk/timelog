@@ -342,10 +342,9 @@ Held by the one thread inside a long engine call: `flush`, `compact`,
 `maint_step`, `stop_maintenance`, and the backpressure wait of a write that
 returned `TL_EBUSY` (`tl_wait_backpressure`; the engine is opened with
 `sealed_wait_ms = 0` and the binding waits the configured time, F-003). The
-holder sets
-`op_busy` and takes `op_lock` under `core_lock`, releases `core_lock`, detaches,
-calls the engine, then clears `op_busy` and releases `op_lock` before it
-re-attaches. Writes and long calls therefore never overlap (the engine's
+holder sets `op_busy` and takes `op_lock` under `core_lock`, releases
+`core_lock`, detaches, calls the engine, then clears `op_busy` and releases
+`op_lock` before it re-attaches. Writes and long calls therefore never overlap (the engine's
 single-writer rule), while readers run concurrently with the call (the engine
 supports concurrent snapshots). Waiters (`tl_py_lock_writable`) release
 `core_lock` and wait for `op_lock` to be free with `TL_PY_WAIT_FREE`: detached
