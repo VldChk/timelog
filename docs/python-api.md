@@ -139,9 +139,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 `Contract`
 - Point delete at `TL_TS_MAX` is not representable as `[ts, ts+1)` and raises `ValueError`.
 - No delete reaches a record at `TL_TS_MAX`: every delete is a half-open
-  range (`timelog.h`), so `del log[t:]` and `del log[:]` delete
-  `[t, TL_TS_MAX)` and leave it, as do `cutoff(ts)` and `delete(t1, t2)`.
-  Only `close()` drops it. There is no unbounded delete.
+  range (`timelog.h`), so `del log[t:]` deletes `[t, TL_TS_MAX)` and
+  `del log[:]` `[TL_TS_MIN, TL_TS_MAX)`, and the record stays, as it does
+  after `cutoff(ts)` and `delete(t1, t2)`. Only `close()` drops it; there is
+  no unbounded delete.
 - Deletes are logical and immediate for readers; physical memory reclaim
   happens via compaction (see `docs/operations.md`, "Space Reclaim After
   Deletes").
