@@ -18,7 +18,7 @@ Example::
 from __future__ import annotations
 
 from itertools import islice as _islice
-from typing import TYPE_CHECKING, Iterator, SupportsIndex
+from typing import TYPE_CHECKING, Any, Iterator, SupportsIndex
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
@@ -61,7 +61,7 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
 
 
-def _fold_deprecated(options):
+def _fold_deprecated(options: dict[str, Any]) -> dict[str, Any]:
     """options with each deprecated flat keyword moved into its group dict (F-124).
 
     One DeprecationWarning per call, at the caller's line (through presets and
