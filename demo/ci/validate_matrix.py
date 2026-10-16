@@ -39,7 +39,7 @@ QUICK = ["c-asan", "py-313", "py-314t", "static"]
 FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft",
         "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
-FULL += ["py-314t-hooks"]
+FULL += ["py-314t-hooks", "py-313-hooks"]
 FT_KEYS = {"314t", "dbgft"}
 # Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
@@ -398,6 +398,16 @@ def leg_py_314t_hooks(L: Leg) -> None:
     pkg = L.stage("314t-hooks", L.build("py-314t-hooks", "Release", py=py, wrap=seams))
     L.pytest(py, pkg, {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1", "TIMELOG_STRESS_TESTS": "1"},
              ["python/tests", "-m", "freethreading or stress"])
+
+
+def leg_py_313_hooks(L: Leg) -> None:
+    """3.13, a GIL build, with the test seams: the seam tests of the long calls and the backpressure wait, whose GIL
+    halves froze the whole interpreter (F-002, F-003; CP4-A-2). The free-threaded-only cases skip; a few seconds."""
+    py = interp("313")
+    seams = lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
+    pkg = L.stage("313-hooks", L.build("py-313-hooks", "Release", py=py, wrap=seams))
+    L.pytest(py, pkg, {"TL_REQUIRE_TEST_HOOKS": "1"},
+             ["python/tests/test_concurrency_stalls.py", "python/tests/test_ft_deadlocks.py"])
 
 
 def leg_py_asan(L: Leg) -> None:
@@ -766,6 +776,7 @@ LEGS = {"c-asan": leg_c_asan, "c-bind-314t": leg_c_bind_314t, "c-tsan": leg_c_ts
         "py-asan": leg_py_asan, "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static,
         "typing": leg_typing, "pkg": leg_pkg, "mutation": leg_mutation, "perf": leg_perf,
         "oracle": leg_oracle, "fuzz": leg_fuzz, "py-314t-hooks": leg_py_314t_hooks,
+        "py-313-hooks": leg_py_313_hooks,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 

@@ -24,6 +24,7 @@ per row:
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
+  py-hooks  the same seam tests on a GIL build (TL_PY_313 with the seams): the GIL halves of F-002 and F-003
   py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
           ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); a report that the
           ft-tsan-full leg counts (validate_matrix.tsan_findings) fails
@@ -68,6 +69,7 @@ SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": 
           "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "LSAN_OPTIONS": "",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
+SUITES["py-hooks"] = ("313", {"TL_REQUIRE_TEST_HOOKS": "1"})
 SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
 SUITES["consumer"] = (None, {})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
@@ -1264,6 +1266,21 @@ mut("F-003-timeout", "py-ft-hooks", "killed",
      "    TL_UNLOCK_MEMTABLE(tl);\n    if (!have_space) {\n        return TL_OK;   /* MUTANT: a timed-out wait reports success */\n    }"),
     why="a backpressure wait that ran out its timeout reports success: no TimelogBusyError, busy_events not counted "
         "(test_f003_a_timed_out_backpressure_wait_is_busy_a_relieved_one_is_not[300]; CP4-B-3)", threaded=True)
+mut("F-002-reattach", "py-ft-hooks", "killed",
+    (PYT, "    tl_py_test_hold_env(\"TL_PY_TEST_CALL_HOLD_US\");\n#endif\n    tl_py_end_long_op(self);\n    Py_END_ALLOW_THREADS\n",
+     "    tl_py_test_hold_env(\"TL_PY_TEST_CALL_HOLD_US\");\n#endif\n    Py_END_ALLOW_THREADS\n"
+     "    tl_py_end_long_op(self);   /* MUTANT: the op token given back after re-attaching */\n"),
+    (PYT, "    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n    tl_py_end_long_op(self);\n"
+          "    Py_END_ALLOW_THREADS\n",
+     "    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n    Py_END_ALLOW_THREADS\n"
+     "    tl_py_end_long_op(self);   /* MUTANT */\n"),
+    why="a long call and the backpressure wait give the op token back after re-attaching: a daemon frozen at exit "
+        "keeps it and a teardown close() hangs; on GIL builds a second writer deadlocks "
+        "(test_f002_teardown_close_after_a_daemon_held_the_op_token, CP4-C-2)", threaded=True)
+# CP4-A-2, CP4-B-10, CP4-C-5: the same seam rows on a GIL build, where F-002 and F-003 froze the interpreter.
+for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
+           ("F-002", "F-002-exclusion", "F-003", "F-003-lock", "F-173", "F-002-reattach")]:
+    mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
 
 
 def killer(out: str, rc: int) -> str:
@@ -1321,7 +1338,7 @@ class Suite:
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
-        if self.name == "py-ft-hooks":  # the test seams; wheels never define them
+        if self.name in ("py-ft-hooks", "py-hooks"):  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
         if self.name == "oracle":  # F-102: the tombstone trigger within reach of a log, as in the oracle leg
             cfg.append("-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64")
@@ -1370,6 +1387,7 @@ class Suite:
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
                 "py-ft-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
+                "py-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
             rc, out = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log,
