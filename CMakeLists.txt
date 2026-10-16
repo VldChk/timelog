@@ -349,11 +349,13 @@ if(TIMELOG_BUILD_CORE_TESTS)
         )
     endforeach()
 
-    # A selection that runs no test fails (F-060): test_timelog must exit 1.
-    add_test(NAME core_f060_empty_selection COMMAND test_timelog)
+    # A selection that runs no test fails (F-060): test_timelog must exit
+    # non-zero with its message, not just die (expect_fail.cmake).
+    set(_tl_expect_fail -P ${CMAKE_CURRENT_SOURCE_DIR}/core/tests/expect_fail.cmake)
+    add_test(NAME core_f060_empty_selection COMMAND ${CMAKE_COMMAND}
+        -DCMD=$<TARGET_FILE:test_timelog> "-DREGEX=no tests ran" ${_tl_expect_fail})
     set_tests_properties(core_f060_empty_selection PROPERTIES
         ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test"
-        WILL_FAIL TRUE
         LABELS core_group
         TIMEOUT 60
     )
@@ -370,14 +372,15 @@ if(TIMELOG_BUILD_CORE_TESTS)
 
     # Undefined behaviour ends a sanitizer Debug run whatever UBSAN_OPTIONS
     # says (F-149): the canary overflows an int and returns 0 only if UBSan
-    # recovers. Built with test_timelog, so `ctest -L core_group` finds it.
+    # recovers; it must die with UBSan's report. Built with test_timelog, so
+    # `ctest -L core_group` finds it.
     if(NOT MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
        TIMELOG_SANITIZER STREQUAL "address-undefined")
         add_executable(ub_canary core/tests/ub_canary.c)
         add_dependencies(test_timelog ub_canary)
-        add_test(NAME core_f149_ub_canary COMMAND ub_canary)
+        add_test(NAME core_f149_ub_canary COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:ub_canary>
+            "-DREGEX=runtime error: signed integer overflow" ${_tl_expect_fail})
         set_tests_properties(core_f149_ub_canary PROPERTIES
-            WILL_FAIL TRUE
             ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"
             LABELS core_group
             TIMEOUT 60

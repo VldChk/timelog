@@ -713,6 +713,17 @@ mut("F-160", "core-san", "killed", ("core/src/internal/tl_defs.h", '"timelog req
                                     '"tl_record_t must be 8-byte aligned for efficient access"'),
     why="a 32-bit x86 build stops with v1.4.0's performance-note wording; killed by core_f160_i686_unsupported")
 
+# ---- cp2b-fix-b (CP2b fix-up, part b): the build, the C tests, the consumer smoke -----------------------------------
+# The expected-failure entries need their message (F-060, F-149; cp2b-a-14, cp2b-c-7). The trigger is the reviewers'
+# host: a library preloaded ahead of GCC's shared ASan runtime, which then exits 1 before main. WILL_FAIL passed that.
+_PRELOAD = ";LD_PRELOAD=libm.so.6"  # MUTANT
+mut("F-060-startup", "core-san", "killed", (CM, 'ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test"',
+                                            f'ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test{_PRELOAD}"'),
+    why="test_timelog dies at startup under core_f060_empty_selection; the entry must not pass (WILL_FAIL did)")
+mut("F-149-startup", "core-san", "killed", (CM, 'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"',
+                                            f'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0{_PRELOAD}"'),
+    why="ub_canary dies at startup, before its overflow; core_f149_ub_canary must not pass (WILL_FAIL did)")
+
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
 # F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the

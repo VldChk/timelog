@@ -286,6 +286,11 @@ Focus: correctness fixes from the October 2026 review.
 - Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
   first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
   printed the report and went on, so a local run could pass where CI failed.
+- C test suite: the expected-failure entries `core_f060_empty_selection` and
+  `core_f149_ub_canary` pass only when their binary exits non-zero with its
+  own message (`no tests ran`; UBSan's `runtime error: signed integer
+  overflow`), through `core/tests/expect_fail.cmake`. As `WILL_FAIL` entries
+  they passed on any non-zero exit, a binary that died at startup included.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals
