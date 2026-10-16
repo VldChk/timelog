@@ -189,9 +189,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   the step failed; its inputs stay in place. `TimelogBusyError` and
   `MemoryError` are transient: call again. Loop `while log.maint_step(): pass`.
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
-  `stop_maintenance()` (and `close()`) waits for the step in flight only;
-  pending sealed data stays readable and is flushed by `flush()` or the next
-  `start_maintenance()`.
+  `stop_maintenance()` (and `close()`) waits for the step in flight, not for
+  the sealed queue (from another thread, also for a write's backpressure wait:
+  see Threads); pending sealed data stays readable and is flushed by `flush()`
+  or the next `start_maintenance()`.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.
 
 ## Introspection
