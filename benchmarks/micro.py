@@ -63,7 +63,7 @@ def ints(n, start=0):
     return array.array("q", range(start, start + n))
 
 
-@bench("F-092,F-152,F-167", "ns/op")
+@bench("F-092,F-152,F-167,F-173,F-002", "ns/op")
 def py_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
     ap = log.append
@@ -82,7 +82,7 @@ def py_setitem():
     return (pc() - t0) / len(objs) * 1e9
 
 
-@bench("F-092,F-091,F-152,F-107", "ns/record")
+@bench("F-092,F-091,F-152,F-107,F-173", "ns/record")
 def py_extend():
     log, pairs = manual(memtable_max_bytes=64 << 20), [(i, P()) for i in range(200_000)]
     t0 = pc()
@@ -90,13 +90,70 @@ def py_extend():
     return (pc() - t0) / len(pairs) * 1e9
 
 
-@bench("F-092,F-152,F-167", "ns/record")
+@bench("F-092,F-152,F-167,F-173", "ns/record")
 def py_bulk_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(500_000)]
     ts = ints(len(objs))
     t0 = pc()
     log.bulk_append(ts, objs)
     return (pc() - t0) / len(objs) * 1e9
+
+
+@bench("F-002", "ms")
+def py_read_in_flush():
+    """The slowest retired_queue_len read of a thread while the main thread runs one flush() of 2M records:
+    1.4.0 held core_lock across the detached flush, so the read waited for the whole call."""
+    n = 2_000_000
+    log, worst, stop, ready = manual(memtable_max_bytes=1 << 30), [0.0], threading.Event(), threading.Event()
+    log.bulk_append(ints(n), [1.0] * n)
+
+    def reader():
+        ready.set()
+        while not stop.is_set():
+            a = pc()
+            _ = log.retired_queue_len
+            worst[0] = max(worst[0], pc() - a)
+    th = threading.Thread(target=reader)
+    th.start()
+    ready.wait()
+    log.flush()
+    stop.set()
+    th.join()
+    log.close()
+    return worst[0] * 1e3
+
+
+@bench("F-003", "ms")
+def py_bp_stall():
+    """The longest stall of an unrelated thread while a writer outpaces the background worker (shuffled batches,
+    review-scratch/perf/bpstall.py random): with a GIL a pure-Python ticker's longest gap, free-threaded the longest
+    gc.collect(). 1.4.0 waited for backpressure relief inside the write call, holding the GIL and core_lock."""
+    import gc
+    import random
+    n, chunk, ft = 1_000_000, 1_000, gil_off()
+    ts = ints(n)
+    random.Random(5).shuffle(ts)
+    log, worst, stop = Timelog(busy_policy="silent", memtable_max_bytes=64 << 10), [0.0], threading.Event()
+
+    def watcher():
+        last = pc()
+        while not stop.is_set():
+            if ft:
+                a = pc()
+                gc.collect()
+                worst[0] = max(worst[0], pc() - a)
+                time.sleep(0.001)
+            else:
+                now = pc()
+                worst[0], last = max(worst[0], now - last), now
+    th = threading.Thread(target=watcher)
+    th.start()
+    for i in range(0, n, chunk):
+        log.bulk_append(ts[i:i + chunk], [1.0] * chunk)
+    stop.set()
+    th.join()
+    log.close()
+    return worst[0] * 1e3
 
 
 def loaded(n=100_000, **kw):

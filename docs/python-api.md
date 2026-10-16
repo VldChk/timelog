@@ -23,6 +23,23 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   consumes contiguous native-endian int64 timestamp buffers, and
   `PageSpan.timestamps` exposes a read-only memoryview.
 
+## Threads
+
+- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes), maintenance calls (`flush()`,
+  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) and lifecycle calls (`close()`,
+  `reopen()`) of one instance are serialized by the application. Readers (iteration, slices, `len()`, `in`,
+  `min_ts()` and the other navigation calls, `stats()`, `views()`, the properties) may run in any number of
+  threads next to the writer.
+- A reader never waits for another thread's long call (`flush()`, `compact()`, `maint_step()`,
+  `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
+  no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
+- A write that finds the sealed queue full (background maintenance) waits up to `sealed_wait_ms` for the worker the
+  same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
+  collection does not wait for it.
+- A second writer or lifecycle call from another thread, outside the rule above, waits for the whole long call (or
+  that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
+  free-threaded builds it waits detached.
+
 ## Lifecycle
 
 - `Timelog(**kwargs)`

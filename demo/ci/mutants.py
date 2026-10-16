@@ -23,7 +23,7 @@ per row:
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
-          python/tests/test_ft_deadlocks.py, with TL_REQUIRE_TEST_HOOKS=1
+          python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
   py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
           ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); a report that the
           ft-tsan-full leg counts (validate_matrix.tsan_findings) fails
@@ -267,23 +267,29 @@ mut("F-171-walk", "py", "killed",
      "                while (p != NULL && p->stamp > slots[i].stamp) {"),
     why="F-171 (a): the old O(nodes x pins) walk; killed by the gate-cost ratio test")
 PYTL = "bindings/cpython/include/timelogpy/py_timelog.h"
-mut("F-001", "py-ft-hooks", "killed", (PYTL, "            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \\\n", "            PyThread_acquire_lock((self)->core_lock, 1); /* MUTANT */ \\\n            while (0) { \\\n"),
-    why="stack 05/13A: free-threaded core_lock waits attached; the call-hold seam test kills it every run")
+mut("F-001", "py-ft-hooks", "killed",
+    (PYTL, "        Py_BEGIN_ALLOW_THREADS \\\n        PyThread_acquire_lock((lock), 1); \\\n",
+     "        PyThread_acquire_lock((lock), 1); /* MUTANT: waits attached */ \\\n"),
+    (PYTL, "        PyThread_release_lock((lock)); \\\n        Py_END_ALLOW_THREADS \\\n", "        PyThread_release_lock((lock)); \\\n"),
+    why="stack 05/13A: free-threaded waits for core_lock and the op token are attached (TL_PY_WAIT_FREE, re-anchored "
+        "by bind/U8); killed by the wait-seam test and the F-002 writer test", threaded=True)
 mut("F-001-traverse", "py-ft-hooks", "killed",
     (PYT, "#ifndef Py_GIL_DISABLED\n/*\n * Non-blocking variant for tp_traverse", "#if 1   /* MUTANT */\n/*\n * Non-blocking variant for tp_traverse"),
     (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),
-    why="stack 13A: free-threaded tp_traverse try-locks core_lock and skips the payloads while it is held")
+    why="stack 13A: free-threaded tp_traverse try-locks core_lock and skips the payloads while a detached waiter holds "
+        "it (the wait-seam test since bind/U8)", threaded=True)
 mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
-_NOTE = "(void)tl_py_live_note_insert(hctx, {}, tl_py_pin_epoch_now(hctx));"
+_NOTE = "(void)tl_py_live_note_n(hctx, &{}, 1, tl_py_pin_epoch_now(hctx), 1);"   # one payload per hold, as 1.4.0
 mut("F-092", "py-ft", "killed",
-    (PYT, "            nst = tl_py_live_note_insert(hctx, objs[noted], ins_epoch);", "            nst = TL_OK; (void)ins_epoch;   /* MUTANT: registered after the engine call */"),
-    (PYT, "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n", "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("obj") + "\n    }\n"),
+    (PYT, "        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);", "        tl_status_t st = TL_OK; (void)grow;   /* MUTANT: registered after the engine call */"),
+    (PYT, "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n", "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("obj") + "\n    }\n"),
     (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        for (size_t i = 0; i < n; i++) {\n            " + _NOTE.format("objs[i]") + "\n        }"),
-    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
-    why="stack 08: payloads registered after core_lock is released")
+    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
+    why="stack 08: payloads registered after core_lock is released (re-anchored by bind/U8: the registration moved "
+        "into the insert's hold, the unlock into tl_py_unlock_after_write)")
 mut("F-152", "py", "killed",
     (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);",
      "                slots[i].ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch_locked;"),
@@ -846,6 +852,42 @@ mut("F-101-trylock", "py", "killed", (PYC, _SPIN, _SPIN + "static inline int tl_
     build_kills="has no member named",  # GCC quotes the names with the locale's quote marks
     why="the dead try-lock that pokes PyMutex._bits is back (it no longer compiles: no PyMutex)")
 
+# ---- bind/U8 (CP4): the op token (F-002), one core_lock hold per write (F-173), the backpressure wait outside
+# core_lock (F-003). Their seam tests (test_concurrency_stalls.py, test_ft_deadlocks.py) run in py-ft-hooks.
+mut("F-002", "py-ft-hooks", "killed",
+    (PYT, "    PyThread_acquire_lock(self->op_lock, 1);\n    TL_PY_UNLOCK(self);\n}",
+     "    PyThread_acquire_lock(self->op_lock, 1);\n}   /* MUTANT: core_lock stays held across the long call */"),
+    (PYT, "    atomic_store_explicit(&self->op_busy, 0, memory_order_release);\n    PyThread_release_lock(self->op_lock);\n",
+     ("    atomic_store_explicit(&self->op_busy, 0, memory_order_release);\n    PyThread_release_lock(self->op_lock);\n"
+      "    PyThread_release_lock(self->core_lock);   /* MUTANT */\n")),
+    why="a long engine call holds core_lock, detached, for its whole run: every read waits for it "
+        "(test_f002_readers_do_not_wait_for_a_long_engine_call)", threaded=True)
+mut("F-002-exclusion", "py-ft-hooks", "killed",
+    (PYT, "        if (!atomic_load_explicit(&self->op_busy, memory_order_acquire)) {\n            return 0;\n        }",
+     "        if (1) {   /* MUTANT: writes overlap long calls */\n            return 0;\n        }"),
+    why="a write runs while another thread's flush is inside the engine, against the engine's single-writer rule "
+        "(test_f002_a_writer_waits_for_a_long_call_detached)", threaded=True)
+_GROW = "    for (int grow = 0;; grow = 1) {"
+mut("F-173", "py-ft-hooks", "killed",
+    (PYT, _GROW, "    tl_py_handle_ctx_decref(tl_py_acquire_owned_handle_ctx(self));   /* MUTANT: a hold of its own */\n" + _GROW),
+    why="a write takes core_lock twice, its registration in a hold of its own as in 1.4.1 "
+        "(test_f173_one_core_lock_hold_per_write)")
+mut("F-173-grow", "py-ft-hooks", "killed",
+    (PYT, _GROW, "    for (int grow = 1;; grow = 1) {   /* MUTANT: the rehash runs under core_lock */"),
+    why="a write that grows the live table rehashes it, O(live), inside its core_lock hold "
+        "(test_f173_one_core_lock_hold_per_write: the first insert takes core_lock once, not twice)")
+mut("F-003", "py-ft-hooks", "killed",
+    (PYT, "    cfg.sealed_wait_ms = 0;\n", "    /* MUTANT: the engine waits inside the write call, attached, under core_lock */\n"),
+    why="a write waits for backpressure relief inside the engine call: a collection waits for it "
+        "(test_f003_a_backpressure_wait_stalls_no_other_thread)", threaded=True)
+mut("F-003-lock", "py-ft-hooks", "killed",
+    (PYT, ("    tl_py_begin_long_op_locked(self);\n\n    Py_BEGIN_ALLOW_THREADS\n"
+           "    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n    tl_py_end_long_op(self);\n"),
+     ("    Py_BEGIN_ALLOW_THREADS\n    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n"
+      "    TL_PY_UNLOCK(self);   /* MUTANT: the wait holds core_lock */\n")),
+    why="the backpressure wait runs detached but holds core_lock: a read waits for it "
+        "(test_f003_a_backpressure_wait_stalls_no_other_thread)", threaded=True)
+
 
 # ---- perf/ooo-sort (CP5): the OOO head sort is an in-tree merge sort (F-166) ----------------------------------------
 RV = "core/src/internal/tl_recvec.c"
@@ -1253,7 +1295,7 @@ class Suite:
             env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
-                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py"]],  # the smoke tests run in py-ft
+                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
             rc, out = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log,

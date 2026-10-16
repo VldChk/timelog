@@ -26,6 +26,9 @@
  * re-attaches its thread state, takes no critical section and no other lock.
  * Waiters wait attached (py_compat.h, F-167): until the holder releases, a
  * waiter holds up every stop-the-world, so keep the sections short.
+ * Lock order: core_lock -> pin_lock (a reader's pin entry, in the hold that
+ * acquires its snapshot) and core_lock -> live_lock (a write's registration,
+ * in the hold of its engine insert, F-173). Both are leaves.
  *
  * See: docs/internals/components/python-binding-architecture.md
  *      docs/errors-and-retry-semantics.md
@@ -323,10 +326,10 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx);
  * after the record's insert and before its removal was published blocks it.
  *
  * Soundness invariant: pin entry and tl_snapshot_acquire happen in ONE
- * core_lock hold, and every insert samples its epoch before taking
- * core_lock. Acquiring the snapshot after unlocking would let a record
- * appended in between carry ins >= P.stamp, so its removal could be
- * released while that snapshot still yields it.
+ * core_lock hold, and every insert samples its epoch no later than inside
+ * the core_lock hold of the insert. Acquiring the snapshot after unlocking
+ * would let a record appended in between carry ins >= P.stamp, so its
+ * removal could be released while that snapshot still yields it.
  *===========================================================================*/
 
 /**
@@ -412,23 +415,34 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
  *===========================================================================*/
 
 /**
- * Record that a handle was inserted (increments count).
- * Must be called on the owning interpreter with an attached Python thread
- * state.
+ * Register n inserted payloads (increments their counts) under ONE live_lock
+ * hold, all or nothing. A writer calls it inside the core_lock hold of its
+ * engine insert, before the insert (lock order core_lock -> live_lock, F-092,
+ * F-173). grow == 0: if the payloads do not fit without growing the table (a
+ * rehash is O(live)), register none and return TL_EBUSY; the writer then
+ * releases core_lock, grows the table with tl_py_live_reserve() and tries
+ * again with grow == 1. Must be called on the owning interpreter with an
+ * attached Python thread state.
  *
- * @return TL_OK on success, TL_ENOMEM on allocation failure.
- *         On failure, tracking is best-effort; caller should continue.
+ * @return TL_OK, TL_EBUSY (grow == 0 only), or TL_ENOMEM / TL_EOVERFLOW when
+ *         the table cannot grow. On failure nothing is registered.
  */
-tl_status_t tl_py_live_note_insert(tl_py_handle_ctx_t* ctx, PyObject* obj,
-                                   uint64_t ins_epoch);
+tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n,
+                              uint64_t ins_epoch, int grow);
+
+/**
+ * Grow the live table, if needed, so that n more entries fit without a
+ * rehash. Pure C under live_lock; called with no other lock held.
+ */
+tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, size_t n);
 
 /**
  * Current pin epoch. Writers MUST sample it no later than inside the
  * core_lock section of the engine insert (never after the unlock) and pass
- * it to tl_py_live_note_insert(): a pin with stamp <= the sample finished
- * its own core_lock section (pin entry + snapshot acquisition) before the
- * insert and provably cannot see the record. Sampling earlier (before the
- * lock, as tl_py_prenote_and_lock does) is conservative.
+ * it to tl_py_live_note_n(): a pin with stamp <= the sample finished its own
+ * core_lock section (pin entry + snapshot acquisition) before the insert and
+ * provably cannot see the record. tl_py_prenote_and_lock samples it inside
+ * that section; sampling earlier would be conservative.
  */
 static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
     return ctx != NULL
@@ -443,7 +457,7 @@ static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
 void tl_py_live_note_drop(tl_py_handle_ctx_t* ctx, PyObject* obj);
 
 /**
- * Undo n registrations made by tl_py_live_note_insert for payloads the engine
+ * Undo n registrations made by tl_py_live_note_n for payloads the engine
  * rejected, then wait out any in-flight lock-free tp_traverse walker, so the
  * caller may Py_DECREF them. Same preconditions as tl_py_live_note_drop.
  */

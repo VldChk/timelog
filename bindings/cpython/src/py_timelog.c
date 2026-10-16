@@ -14,14 +14,20 @@
  * - Single-writer model: external synchronization required for writes
  * - CPython entry points require an attached thread state; on free-threaded
  *   builds there may be no process-wide GIL.
- * - Core calls are serialized by core_lock and mutable Python-object fields use
- *   per-object critical sections / atomics where they can race.
+ * - Engine entries take core_lock for short attached sections; mutable
+ *   Python-object fields use per-object critical sections / atomics where they
+ *   can race.
  * - Thread state is detached, releasing a GIL where present, around long
  *   core calls: flush, compact, maint_step, stop_maintenance, explicit
- *   close() — after preserving Python lifetimes. Iterator range-count
+ *   close() — after preserving Python lifetimes. The long calls hold the op
+ *   token instead of core_lock (F-002): reads go on, writes and lifecycle
+ *   calls wait for the token (tl_py_lock_writable). Iterator range-count
  *   precomputation deliberately stays attached (GIL-fairness; v1.3).
  *   Finalizer/dealloc cleanup keeps the thread state attached.
- * - Write operations keep the caller's Python thread state attached throughout
+ * - Write operations stay attached, except the backpressure wait of a write
+ *   that returned TL_EBUSY: the engine is opened with sealed_wait_ms = 0 and
+ *   the wait runs in tl_wait_backpressure under the op token, detached and
+ *   without core_lock (tl_py_unlock_after_write, F-003).
  */
 
 #define PY_SSIZE_T_CLEAN
@@ -483,6 +489,54 @@ int tl_py_lock_checked(PyTimelog* self)
 }
 
 /*
+ * core_lock for a write or a lifecycle call (F-002): as tl_py_lock_checked,
+ * then wait until no long engine call holds the op token, so writes and long
+ * calls never overlap (the engine's single-writer rule). Readers take plain
+ * core_lock and never wait for a long call. Returns 0 with core_lock held, or
+ * -1 on a closed log with no lock held (the exception set if raise_closed).
+ */
+static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
+{
+    TL_PY_LOCK(self);
+    for (;;) {
+        if (self->closed || self->tl == NULL) {
+            TL_PY_UNLOCK(self);
+            if (raise_closed) {
+                TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            }
+            return -1;
+        }
+        if (!atomic_load_explicit(&self->op_busy, memory_order_acquire)) {
+            return 0;
+        }
+        TL_PY_UNLOCK(self);
+        TL_PY_WAIT_FREE(self->op_lock);
+        TL_PY_LOCK(self);
+    }
+}
+
+/*
+ * Take the op token, from a tl_py_lock_writable() hold, and release core_lock:
+ * the caller's long engine call comes next, detached, ended by
+ * tl_py_end_long_op() before it re-attaches. op_lock is free here, or held for
+ * an instant by a waiter's TL_PY_WAIT_FREE.
+ */
+static void tl_py_begin_long_op_locked(PyTimelog* self)
+{
+    atomic_store_explicit(&self->op_busy, 1, memory_order_relaxed);
+    PyThread_acquire_lock(self->op_lock, 1);
+    TL_PY_UNLOCK(self);
+}
+
+/* Give the op token back. Detached, before re-attaching (no thread re-attaches
+ * owning a binding lock). */
+static void tl_py_end_long_op(PyTimelog* self)
+{
+    atomic_store_explicit(&self->op_busy, 0, memory_order_release);
+    PyThread_release_lock(self->op_lock);
+}
+
+/*
  * Capture an OWNED reference to handle_ctx while core_lock is already held by
  * the caller. The owned ref keeps the context (and its live/retired tables)
  * alive across post-unlock bookkeeping even if a concurrent close() drops the
@@ -503,8 +557,7 @@ static tl_py_handle_ctx_t* tl_py_own_handle_ctx_locked(PyTimelog* self)
 }
 
 /*
- * Same, but acquires core_lock itself. For paths (flush/compact/maintenance)
- * that release the lock inside a core-call helper before draining.
+ * Same, but acquires core_lock itself: the getters and tl_py_drain_owned.
  */
 static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -517,10 +570,11 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 #ifndef Py_GIL_DISABLED
 /*
  * Non-blocking variant for tp_traverse on GIL builds: a collection holds the
- * GIL and must not wait behind a long detached engine call that holds
- * core_lock. Returns NULL when the lock is contended; the caller
- * under-reports for this GC cycle (over-retention for one cycle, which is
- * always sound). Free-threaded builds traverse lock-free (F-001).
+ * GIL and must never block on core_lock. No detached call holds core_lock
+ * since F-002, so a miss is rare (defense in depth).
+ * Returns NULL when the lock is contended; the caller under-reports for this
+ * GC cycle (over-retention for one cycle, which is always sound).
+ * Free-threaded builds traverse lock-free (F-001).
  */
 static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -534,10 +588,13 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 #endif
 
 /*
- * F-092: register n payloads in the live table BEFORE the engine call, before
- * core_lock is taken (a registration may grow the table, O(live) under
- * live_lock; under core_lock every reader would wait for it), then take
- * core_lock.
+ * F-092, F-173: take core_lock for a write of n payloads (tl_py_lock_writable)
+ * and, in the same hold, register them in the live table before the engine
+ * call: one core_lock acquisition per write. The F-152 insert epoch is sampled
+ * inside the hold (py_handle.h). Lock order core_lock -> live_lock. Payloads
+ * that do not fit the table without a rehash (O(live) under live_lock) make
+ * the write grow it first with core_lock released, so no reader waits for the
+ * rehash, and take core_lock a second time.
  *
  * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
  * every objs[i] registered in *out_hctx. The caller already owns one strong
@@ -555,55 +612,29 @@ static int
 tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
                        tl_py_handle_ctx_t** out_hctx)
 {
-    for (;;) {
-        tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
-        if (hctx == NULL) {
-            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+    for (int grow = 0;; grow = 1) {   /* at most twice: grow == 1 never returns TL_EBUSY */
+        if (tl_py_lock_writable(self, 1) < 0) {
             return -1;
         }
-
-        /* F-152 insert epoch, sampled BEFORE core_lock is taken for the engine
-         * call: a pin whose stamp is <= this sample finished its own core_lock
-         * section (pin entry + snapshot) before ours, so it cannot see these
-         * records; sampling earlier than under the lock only widens the
-         * blocking window (conservative), sampling after the unlock would not
-         * be safe. Re-sampled per attempt (a reopen brings a new context). */
-        uint64_t ins_epoch = tl_py_pin_epoch_now(hctx);
-        tl_status_t nst = TL_OK;
-        size_t noted = 0;
-        for (; noted < n; noted++) {
-            nst = tl_py_live_note_insert(hctx, objs[noted], ins_epoch);
-            if (nst != TL_OK) {
-                break;
-            }
+        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);
+        if (st == TL_OK) {
+            *out_hctx = hctx;
+            return 0;
         }
-
-        int reopened = 0;
-        if (nst == TL_OK && tl_py_lock_checked(self) == 0) {
-            if (atomic_load_explicit(&self->handle_ctx,
-                                     memory_order_acquire) == hctx) {
-                *out_hctx = hctx;
-                return 0;
-            }
-            /* close() + reopen between the two lock holds: the engine now
-             * belongs to another context. Undo and redo against that one. */
-            TL_PY_UNLOCK(self);
-            reopened = 1;
+        TL_PY_UNLOCK(self);
+        if (st == TL_EBUSY) {
+            st = tl_py_live_reserve(hctx, n);   /* the rehash, outside core_lock */
         }
-
-        tl_py_live_unnote_n(hctx, objs, noted);
         {
             TL_PY_PRESERVE_EXC_BEGIN;
             tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
             TL_PY_PRESERVE_EXC_END;
         }
-        if (reopened) {
-            continue;
+        if (st != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, st);
+            return -1;
         }
-        if (nst != TL_OK) {
-            (void)TL_PY_RAISE_STATUS(self, nst);
-        }
-        return -1;
     }
 }
 
@@ -622,55 +653,84 @@ static void tl_py_drain_owned(PyTimelog* self)
     }
 }
 
+/*
+ * A long engine call (flush, compact, maint_step, stop_maintenance): detached,
+ * under the op token and without core_lock, so other threads' reads go on
+ * (F-002). Then the opportunistic drain, through the handle context owned in
+ * the same core_lock hold. Returns 0 with *out_status set, or -1 with an
+ * exception set (closed log, nothing called).
+ */
 static int
 tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_status)
 {
-    if (self == NULL || fn == NULL || out_status == NULL) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return -1;
     }
-
-    if (tl_py_lock_checked(self) < 0) {
-        return -1;
-    }
+    tl_timelog_t* tl = self->tl;
+    tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+    tl_py_begin_long_op_locked(self);
 
     Py_BEGIN_ALLOW_THREADS
-    *out_status = fn(self->tl);
+    *out_status = fn(tl);
 #ifdef TL_PY_MODULE_TEST_HOOKS
-    /* Test seam (F-001): TL_PY_TEST_CALL_HOLD_US stretches the engine call,
-     * detached with core_lock held. Read on every call. */
+    /* Test seam (F-001, F-002): TL_PY_TEST_CALL_HOLD_US stretches the engine
+     * call, detached, under the op token. Read on every call. */
     tl_py_test_hold_env("TL_PY_TEST_CALL_HOLD_US");
 #endif
-    /* Release core_lock before re-attaching the thread state to prevent an
-     * ABBA deadlock on GIL builds. */
-    PyThread_release_lock(self->core_lock);
+    tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
 
+    if (hctx != NULL) {
+        tl_py_drain_retired(hctx, 0);
+        tl_py_handle_ctx_decref(hctx);
+    }
     return 0;
 }
 
+/* The same call for busy_policy="flush": a closed log is TL_ESTATE, no
+ * exception, and the writer that called it drains afterwards. */
 static tl_status_t
 tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
 {
-    if (self == NULL || fn == NULL) {
-        return TL_EINVAL;
+    if (tl_py_lock_writable(self, 0) < 0) {
+        return TL_ESTATE;
     }
+    tl_timelog_t* tl = self->tl;
+    tl_py_begin_long_op_locked(self);
 
-    tl_status_t st = TL_ESTATE;
-    TL_PY_LOCK(self);
-    if (!self->closed && self->tl != NULL) {
-        Py_BEGIN_ALLOW_THREADS
-        st = fn(self->tl);
-        /*
-         * Release core_lock BEFORE re-attaching the thread state to prevent
-         * ABBA deadlock on GIL builds: Thread A holds core_lock + wants the
-         * GIL, Thread B holds the GIL + wants core_lock.
-         */
-        PyThread_release_lock(self->core_lock);
-        Py_END_ALLOW_THREADS
-    } else {
+    tl_status_t st;
+    Py_BEGIN_ALLOW_THREADS
+    st = fn(tl);
+    tl_py_end_long_op(self);
+    Py_END_ALLOW_THREADS
+    return st;
+}
+
+/*
+ * End a write's core_lock hold; st is the engine write's status (F-003). The
+ * engine runs with sealed_wait_ms = 0, so a write whose seal found the sealed
+ * queue full returns TL_EBUSY at once. The configured wait (bp_wait_ms) runs
+ * here instead: tl_wait_backpressure, a write call, under the op token,
+ * detached and without core_lock, so other threads run and read meanwhile.
+ * It may call on_drop_handle on this thread (the seal it completes).
+ * Returns TL_OK when the wait relieved the queue, else st (TL_EBUSY: the
+ * write stands and the busy policy applies).
+ */
+static tl_status_t
+tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
+{
+    uint32_t wait_ms = self->bp_wait_ms;
+    if (st != TL_EBUSY || wait_ms == 0) {
         TL_PY_UNLOCK(self);
+        return st;
     }
+    tl_timelog_t* tl = self->tl;
+    tl_py_begin_long_op_locked(self);
 
+    Py_BEGIN_ALLOW_THREADS
+    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;
+    tl_py_end_long_op(self);
+    Py_END_ALLOW_THREADS
     return st;
 }
 
@@ -921,6 +981,17 @@ apply_ts_kwarg(tl_py_opt_ll_t o, const char* name, tl_ts_t* dest)
  * PyTimelog_init (tp_init)
  *===========================================================================*/
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test seam (F-003): TL_PY_TEST_DROP_HOLD_US stretches every drop callback,
+ * so the worker's flush of a run that a delete covers takes that long.
+ * Installed only when the variable is set when the log opens. */
+static void tl_py_test_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle)
+{
+    tl_py_test_hold_env("TL_PY_TEST_DROP_HOLD_US");
+    tl_py_on_drop_handle(ctx, ts, handle);
+}
+#endif
+
 /* The body of __init__ / reopen(); PyTimelog_init admits one caller at a time.
  * Builds the new engine in locals and publishes it in one core_lock hold:
  * error paths free only locals, and no method sees a half-built log. */
@@ -942,14 +1013,17 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* core_lock is per object, not per engine, and close() keeps it, so a
-     * reopen reuses it; fresh tp_alloc memory starts with NULL. */
+    /* core_lock and op_lock are per object, not per engine, and close() keeps
+     * them, so a reopen reuses them; fresh tp_alloc memory starts with NULL. */
     if (self->core_lock == NULL) {
         self->core_lock = PyThread_allocate_lock();
-        if (self->core_lock == NULL) {
-            PyErr_NoMemory();
-            return -1;
-        }
+    }
+    if (self->op_lock == NULL) {
+        self->op_lock = PyThread_allocate_lock();
+    }
+    if (self->core_lock == NULL || self->op_lock == NULL) {
+        PyErr_NoMemory();
+        return -1;
     }
 
     /* A log its finalizer closed while readers pinned it (then resurrected)
@@ -1296,8 +1370,18 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (hctx == NULL) {
         return -1;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Only when asked for at open: no other log's worker reads the environment. */
+    cfg.on_drop_handle = getenv("TL_PY_TEST_DROP_HOLD_US") != NULL ? tl_py_test_on_drop
+                                                                    : tl_py_on_drop_handle;
+#else
     cfg.on_drop_handle = tl_py_on_drop_handle;
+#endif
     cfg.on_drop_ctx = hctx;
+    /* F-003: no write call waits inside the engine; tl_py_unlock_after_write
+     * waits the configured time, detached, outside core_lock. */
+    uint32_t bp_wait_ms = cfg.sealed_wait_ms;
+    cfg.sealed_wait_ms = 0;
 
     /* tl_open() auto-starts maintenance in background mode. */
     tl_timelog_t* tl = NULL;
@@ -1331,6 +1415,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
     self->busy_policy = busy_policy;
+    self->bp_wait_ms = bp_wait_ms;
     self->maint_mode = cfg.maintenance_mode;
     atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
     atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
@@ -1391,9 +1476,9 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
     tl_py_engine_ctx_t* engine_ctx = NULL;
     tl_py_handle_ctx_t* handle_ctx = NULL;
 
-    TL_PY_LOCK(self);
-    if (self->closed || self->tl == NULL || self->engine_ctx == NULL) {
-        TL_PY_UNLOCK(self);
+    /* Wait out another thread's long engine call: it runs on the engine
+     * without core_lock (F-002). engine_ctx goes NULL in lockstep with tl. */
+    if (tl_py_lock_writable(self, 0) < 0) {
         return 0;
     }
     handle_ctx = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
@@ -1581,6 +1666,10 @@ PyTimelog_dealloc(PyTimelog* self)
         PyThread_type_lock lk = self->core_lock;
         self->core_lock = NULL;
         PyThread_free_lock(lk);
+    }
+    if (self->op_lock) {
+        PyThread_free_lock(self->op_lock);
+        self->op_lock = NULL;
     }
 
     tl_py_timelog_drop_engine_ctx(self);
@@ -1780,7 +1869,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         return NULL;
     }
     st = tl_append(self->tl, ts, h);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     if (st == TL_OK) {
         goto success;
@@ -1832,9 +1921,8 @@ success:
  * back and the status is raised (previously the chunk/tail paths returned
  * NULL without setting an exception -> SystemError).
  *
- * drain_now=1 drains the retired queue on success (single-batch sequence
- * path); the chunked streaming paths pass 0 and defer to tl_py_drain_owned
- * at end of stream.
+ * drain_now=1 drains the retired queue on success (the sequence path and the
+ * streaming path's last chunk); full streaming chunks pass 0.
  *
  * Returns 0 on success, -1 with a Python exception set on failure. On -1 the
  * caller must NOT touch objs[0..n-1] again: they are either committed to the
@@ -1976,7 +2064,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                 return NULL;
             }
             st = tl_append_batch(self->tl, records, (size_t)n, flags);
-            TL_PY_UNLOCK(self);
+            st = tl_py_unlock_after_write(self, st);
 
             /* Committed-or-rolled-back either way: objs must not be touched
              * again, so free the arrays and return directly (no error_seq). */
@@ -2053,7 +2141,7 @@ error_seq:
                 goto error_stream;
             }
             st = tl_append_batch(self->tl, records, n, flags);
-            TL_PY_UNLOCK(self);
+            st = tl_py_unlock_after_write(self, st);
 
             if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
                                           /*drain_now=*/0, &busy_seen) < 0) {
@@ -2069,7 +2157,8 @@ error_seq:
         }
     }
 
-    /* Flush remaining chunk */
+    /* Flush remaining chunk. It drains through its own handle context, so an
+     * extend() of up to one chunk takes core_lock once (F-173). */
     if (n > 0) {
         tl_status_t st;
         tl_py_handle_ctx_t* hctx = NULL;
@@ -2077,19 +2166,20 @@ error_seq:
             goto error_stream;
         }
         st = tl_append_batch(self->tl, records, n, flags);
-        TL_PY_UNLOCK(self);
+        st = tl_py_unlock_after_write(self, st);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                      /*drain_now=*/0, &busy_seen) < 0) {
+                                      /*drain_now=*/1, &busy_seen) < 0) {
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
+    } else {
+        tl_py_drain_owned(self);   /* empty, or ended on a chunk boundary */
     }
 
     free(records);
     free(objs);
     Py_DECREF(it);
-    tl_py_drain_owned(self);
     if (busy_seen) {
         /* Every record of the stream is committed now, so the message is true. */
         TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s",
@@ -2422,7 +2512,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
             return NULL;
         }
         st = tl_append_batch(self->tl, records, (size_t)bn, flags);
-        TL_PY_UNLOCK(self);
+        st = tl_py_unlock_after_write(self, st);
 
         if (st == TL_OK || st == TL_EBUSY) {
             PyMem_Free(records);
@@ -2505,12 +2595,12 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
     }
 
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_range(self->tl, (tl_ts_t)t1_ll, (tl_ts_t)t2_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }
@@ -2531,12 +2621,12 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     }
 
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_before(self->tl, (tl_ts_t)cutoff_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }
@@ -2562,11 +2652,6 @@ PyTimelog_flush(PyTimelog* self, PyObject* Py_UNUSED(args))
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Drain under GIL, holding an owned handle_ctx ref so a concurrent
-     * close() cannot free the context mid-drain. */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -2587,11 +2672,6 @@ PyTimelog_compact(PyTimelog* self, PyObject* Py_UNUSED(args))
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Opportunistic drain after compact (owned ref guards against a
-     * concurrent close() freeing the context). */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -2682,7 +2762,6 @@ PyTimelog_maint_step(PyTimelog* self, PyObject* Py_UNUSED(args))
     }
 
     if (st == TL_OK) {
-        tl_py_drain_owned(self);
         Py_RETURN_TRUE;
     }
     if (st == TL_EOF) {
@@ -2877,7 +2956,7 @@ static PyObject*
 tl_py_maint_start_locked(PyTimelog* self)
 {
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     st = tl_maint_start(self->tl);
@@ -2924,11 +3003,6 @@ PyTimelog_stop_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Drain after stop - no more on_drop callbacks possible. Owned ref guards
-     * against a concurrent close() freeing the context mid-drain. */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -3370,7 +3444,8 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /* Test builds: _lock_stats(reset=False) -> {"pin_lock": (acquisitions, longest
  * hold in ns of the holder's CPU time), "live_lock": (...)} of the current
- * handle context; reset zeroes them after the read. */
+ * handle context, and "core_lock": (acquisitions, 0) of this object (holds are
+ * not timed); reset zeroes them after the read. */
 static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
 {
     int reset = 0;
@@ -3392,7 +3467,11 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
         }
     }
     tl_py_handle_ctx_decref(hctx);
-    return Py_BuildValue("{s:(KK),s:(KK)}", "pin_lock", v[0], v[1], "live_lock", v[2], v[3]);
+    unsigned long long core = (reset   /* minus this call's own acquisition */
+        ? atomic_exchange_explicit(&self->test_core_lock_ops, 0, memory_order_relaxed)
+        : atomic_load_explicit(&self->test_core_lock_ops, memory_order_relaxed)) - 1;
+    return Py_BuildValue("{s:(KK),s:(KK),s:(KK)}", "pin_lock", v[0], v[1], "live_lock", v[2], v[3],
+                         "core_lock", core, 0ULL);
 }
 #endif
 

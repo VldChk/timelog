@@ -330,6 +330,28 @@ Protects:
 - lifecycle transitions (`open -> running -> closing -> closed`)
 - engine calls that should not overlap on one instance
 
+Held only for short attached sections, never across `Py_BEGIN_ALLOW_THREADS`
+(F-002). Writers and lifecycle calls take it through `tl_py_lock_writable`,
+which also waits out a long engine call (L1b); readers and getters take it
+plainly and never wait for one. On free-threaded builds a waiter waits detached
+(`TL_PY_WAIT_FREE`, F-001); on GIL builds it blocks attached.
+
+#### L1b. Op token: `PyTimelog.op_busy` + `op_lock` (F-002)
+
+Held by the one thread inside a long engine call: `flush`, `compact`,
+`maint_step`, `stop_maintenance`, and the backpressure wait of a write that
+returned `TL_EBUSY` (`tl_wait_backpressure`; the engine is opened with
+`sealed_wait_ms = 0` and the binding waits the configured time, F-003). The
+holder sets `op_busy` and takes `op_lock` under `core_lock`, releases
+`core_lock`, detaches, calls the engine, then clears `op_busy` and releases
+`op_lock` before it re-attaches. Writes and long calls therefore never overlap (the engine's
+single-writer rule), while readers run concurrently with the call (the engine
+supports concurrent snapshots). Waiters (`tl_py_lock_writable`) release
+`core_lock` and wait for `op_lock` to be free with `TL_PY_WAIT_FREE`: detached
+on free-threaded builds, attached on GIL builds (the waiter keeps the GIL, so
+it goes first when the call ends and cannot be starved). The holder takes no
+other binding lock.
+
 #### L2. `handle_ctx.live_lock` (new)
 
 Purpose:
@@ -355,8 +377,13 @@ gates; borrowed pointers stay alive because drains defer their `Py_DECREF`s
 registered.
 
 Implementation:
-- `PyMutex` or `PyThread_type_lock`
-- prefer `PyMutex` if already available in minimum supported CPython without portability pain
+- `tl_py_mutex_t` (py_compat.h): a yield spinlock whose waiter stays attached
+  and never detaches (F-167). Holders run pure C and take no other lock.
+- A write takes it inside its `core_lock` hold to register its payloads before
+  the engine insert (`tl_py_live_note_n`; edge `core_lock -> live_lock`,
+  F-173): one `core_lock` acquisition per write. A write whose payloads do not
+  fit grows the table (`tl_py_live_reserve`, a rehash, O(live)) after
+  releasing `core_lock`, then takes it again, so no reader waits for a rehash.
 
 #### L2b. `handle_ctx.pin_lock` (interval gate, F-152)
 
@@ -434,12 +461,13 @@ To avoid ABBA deadlocks, the binding uses this order:
 
 1. attach thread state if needed
 2. acquire `core_lock` when entering instance lifecycle or engine state
-3. acquire `live_lock` only inside small bounded sections
+3. acquire `live_lock` only inside small bounded sections; it and `pin_lock` are leaves, taken under `core_lock`
+   (a write's registration, F-173; a reader's pin entry, F-152) or alone
 4. enter Python object critical sections only for short object-local field access
 5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
-Existing code already releases `core_lock` before reacquiring Python execution after `Py_BEGIN_ALLOW_THREADS` sections. Keep that rule.
+No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call holds the op token (L1b) instead, and the op token is released before re-attaching. Keep that rule.
 
 ### Synchronization matrix
 
