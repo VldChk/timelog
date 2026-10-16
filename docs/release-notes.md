@@ -240,9 +240,15 @@ Focus: correctness fixes from the October 2026 review.
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
 - GCC and Clang Release builds add `_FORTIFY_SOURCE=2` only when the
-  compiler and the flags leave the level below 2, so a higher level is kept:
-  3 by default on Ubuntu's GCC, or a packager's `-D_FORTIFY_SOURCE=3` (as
-  Fedora's flags pass). The Linux wheels' compiler sets none and gets 2.
+  compiler, the flags and a parent project's compile definitions and options
+  leave the level below 2, so a higher level is kept: 3 by default on Ubuntu's
+  GCC, a packager's `-D_FORTIFY_SOURCE=3` (as Fedora's flags pass), or a
+  parent's `add_compile_definitions(_FORTIFY_SOURCE=3)` or
+  `add_compile_options(-D_FORTIFY_SOURCE=3)` (a level set inside a generator
+  expression is not seen and ends at 2). In the same way
+  `-fstack-protector-strong` is added only below it, so a packager's
+  `-fstack-protector-all` is kept. The Linux wheels' compiler sets neither and
+  gets both.
 - Out-of-order records are sorted with an in-tree merge sort when the
   memtable flushes or seals and when a snapshot copies the out-of-order
   buffer: O(n log n) on every platform C library, and its temporary memory

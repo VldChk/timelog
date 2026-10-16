@@ -798,6 +798,25 @@ mut("F-156-soname", "consumer", "killed",
 mut("F-160-mingw", "consumer", "killed", (CM, "    if(NOT MINGW)\n", "    if(TRUE)   # MUTANT\n"),
     why="a MinGW Debug build defaults to ASan+UBSan, which MinGW's GCC cannot link (cp2b-b-6); check mingw")
 
+# ---- cp2b-fix-c (CP2b fix-up, round 2: the fresh verifier's cp2b-v-2 to cp2b-v-5) ----------------------------------
+# A parent's FORTIFY level, a packager's stack protector (F-202, cp2b-v-4): consumer check fortify.
+mut("F-202-parent", "consumer", "killed",
+    (CM, "        set(CMAKE_REQUIRED_DEFINITIONS ${defs} ${opts})\n",
+     '        set(CMAKE_REQUIRED_DEFINITIONS "")   # MUTANT\n'),
+    why="the probe reads the flags only: a clang parent's add_compile_definitions(_FORTIFY_SOURCE=3) ends at 2")
+mut("F-202-ssp", "consumer", "killed", (CM, "    if(NOT TIMELOG_SSP_PRESET)\n", "    if(TRUE)   # MUTANT\n"),
+    why="-fstack-protector-strong is always added: a packager's -fstack-protector-all becomes -strong")
+mut("F-202-last", "consumer", "killed",
+    (CM, ("        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE>"
+          " $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)\n"),
+     '        string(APPEND CMAKE_C_FLAGS_RELEASE " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")   # MUTANT\n'),
+    why="the fallback comes before a parent's options: its -D_FORTIFY_SOURCE=1 wins on GCC and breaks clang (-Werror)")
+mut("F-202-genex", "consumer", "killed",
+    (CM, r'        list(FILTER CMAKE_REQUIRED_DEFINITIONS EXCLUDE REGEX "\\$<|^SHELL:")' + "\n", ""),
+    why="a parent's generator expression reaches try_compile raw: the probe fails and GCC's 3 is lowered to 2")
+mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n", ""),
+    why="the probe links: a parent's --coverage breaks its link and GCC's 3 is lowered to 2")
+
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
 # F-162 is a 3.12-only defect and no suite has a 3.12 with _testcapi, so the row plants 3.12's error swallowing in the
