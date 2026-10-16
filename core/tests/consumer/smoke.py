@@ -12,6 +12,8 @@ cache would hide a changed default).
            (cp2b-a-10: its archive left a plain consumer with thousands of undefined sanitizer references)
   parent_variable  a parent's normal variable TIMELOG_SANITIZER reaches timelog on the first configure (CMP0126,
            cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
+  shared   TIMELOG_BUILD_SHARED=ON stops at configure while the core tests are on, and the shared library's soname
+           is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read from the link command)
   install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
            build type keeps none (CMakeLists.txt here checks both at configure)
@@ -39,7 +41,8 @@ def sh(*cmd, fail=False, cwd=None) -> str:
     p = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, cwd=cwd)
     if (p.returncode != 0) != fail:
         print(p.stdout + p.stderr, end="")
-        sys.exit(f"C consumer smoke failed (exit {p.returncode}): {' '.join(map(str, cmd))}")
+        sys.exit(f"C consumer smoke failed (exit {p.returncode}{', expected a failure' if fail else ''}): "
+                 f"{' '.join(map(str, cmd))}")
     return p.stdout + p.stderr
 
 
@@ -89,11 +92,26 @@ def sanitized_install() -> None:
     d, prefix = fresh("debug-install"), fresh("debug-tl")
     sh("cmake", "-S", root, "-B", d, "-DCMAKE_BUILD_TYPE=Debug", *OFF)
     out = sh("cmake", "--install", d, "--component", "core", "--prefix", prefix, fail=True)
-    need("build is sanitized" in out and not prefix.exists(), "a sanitized Debug build installs (cp2b-a-10)")
+    need("Debug build is sanitized" in " ".join(out.split()) and not prefix.exists(),
+         "a sanitized Debug build installs (cp2b-a-10)")
 
 
 def parent_variable() -> None:
     sh("cmake", "-S", here, "-B", fresh("embed-var"), "-DCONSUMER_SANITIZER=thread")
+
+
+def shared() -> None:
+    out = sh("cmake", "-S", root, "-B", fresh("shared-tests"), "-DTIMELOG_BUILD_SHARED=ON",
+             "-DTIMELOG_BUILD_PYTHON=OFF", fail=True)
+    need("needs -DTIMELOG_BUILD_CORE_TESTS=OFF" in " ".join(out.split()),
+         "a SHARED build with the core tests passes configure (cp2b-b-10)")
+    d = fresh("shared")
+    sh("cmake", "-S", root, "-B", d, "-G", "Unix Makefiles", "-DCMAKE_BUILD_TYPE=Release", "-DTIMELOG_BUILD_SHARED=ON",
+       *OFF)
+    v = re.search(r'^version = "(\d+)\.(\d+)\.', (root / "pyproject.toml").read_text(), re.M)
+    soname = f"libtimelog.so.{v[1]}.{v[2]}"
+    need(f"-soname,{soname} " in (d / "CMakeFiles" / "timelog.dir" / "link.txt").read_text(),
+         f"the shared library's soname is not {soname} (cp2b-b-10)")
 
 
 def install() -> None:
@@ -129,7 +147,7 @@ def clang_embed() -> None:
     sh(work / "consumer-gcc")
 
 
-CHECKS = [fortify, skbuild, sanitized_install, parent_variable, install, embed, clang_embed]
+CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, install, embed, clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
 work.mkdir(parents=True, exist_ok=True)

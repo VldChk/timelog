@@ -758,6 +758,12 @@ mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer
 mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
     why="CMP0126 OLD: a parent's normal TIMELOG_SANITIZER is dropped on the first configure (cp2b-a-3); check "
         "parent_variable")
+mut("F-156-shared-guard", "consumer", "killed",
+    (CM, "if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)\n", "if(FALSE)   # MUTANT\n"),
+    why="SHARED with the core tests passes configure and fails at link (v1.4.0, cp2b-b-10); check shared")
+mut("F-156-soname", "consumer", "killed",
+    (CM, "        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}\n", ""),
+    why="the shared library's soname is unversioned again (cp2a-a-5, cp2b-b-10); check shared")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
