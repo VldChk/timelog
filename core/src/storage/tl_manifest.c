@@ -329,7 +329,16 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * Builder: Comparator for L1 Sorting
  *===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* Calls of compare_l1_by_window_start: a test counts the sort work of a
+ * build's L1 placement (F-047, CP5-A-4). */
+tl_atomic_u64 tl_test_l1_order_compares;
+#endif
+
 static int compare_l1_by_window_start(const void* a, const void* b) {
+#ifdef TL_TEST_HOOKS
+    tl_atomic_fetch_add_u64(&tl_test_l1_order_compares, 1, TL_MO_RELAXED);
+#endif
     const tl_segment_t* sa = *(const tl_segment_t**)a;
     const tl_segment_t* sb = *(const tl_segment_t**)b;
 
