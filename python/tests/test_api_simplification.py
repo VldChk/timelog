@@ -81,9 +81,11 @@ class TestAdaptiveDict:
             Timelog(adaptive={1: 2})
 
     def test_adaptive_not_dict_rejected(self):
-        """Non-dict adaptive raises TypeError."""
+        """Non-dict adaptive raises TypeError, also next to a flat keyword the facade folds into it (F-124)."""
         with pytest.raises(TypeError, match="adaptive must be a dict"):
             Timelog(adaptive="oops")
+        with pytest.warns(DeprecationWarning), pytest.raises(TypeError, match="adaptive must be a dict"):
+            Timelog(adaptive="oops", adaptive_alpha=0.5)
 
     def test_adaptive_not_dict_list_rejected(self):
         """List adaptive raises TypeError."""
