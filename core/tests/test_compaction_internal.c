@@ -1476,11 +1476,12 @@ static tl_status_t f102_wa_step(tl_timelog_t* tl, f102_wa_t* w) {
 }
 
 /* 100,000 records in 10 windows, then `rounds` x 5,000 point deletes of live
- * records drawn from the last `windows` windows, each round flushed. With
- * `each_round` the trigger compacts after every flush (one L0 segment of
- * 5,000 intervals); otherwise one compaction at the end stands for 1.4.0's
- * schedule (at max_delta_segments L0 segments). Returns NULL, or what failed. */
-static const char* f102_wa_run(f102_wa_t* w, int windows, int rounds, bool each_round) {
+ * records drawn from the last `windows` windows, each round flushed; the
+ * first round draws none from window `skip` (-1: none). With `each_round` the
+ * trigger compacts after every flush (one L0 segment of 5,000 intervals);
+ * otherwise one compaction at the end stands for 1.4.0's schedule (at
+ * max_delta_segments L0 segments). Returns NULL, or what failed. */
+static const char* f102_wa_run(f102_wa_t* w, int windows, int rounds, bool each_round, int skip) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
@@ -1511,7 +1512,7 @@ static const char* f102_wa_run(f102_wa_t* w, int windows, int rounds, bool each_
             w->seed ^= w->seed >> 7;
             w->seed ^= w->seed << 17;
             tl_ts_t ts = lo + (tl_ts_t)(w->seed % (uint64_t)span);
-            if (w->live[ts]) {
+            if (w->live[ts] && !(r == 0 && ts / F102_PER_WINDOW == skip)) {
                 failed = tl_delete_range(tl, ts, ts + 1) == TL_OK ? NULL : "trigger not reached: a delete failed";
                 w->live[ts] = false;
                 w->touched[ts / F102_PER_WINDOW] = true;
@@ -1543,19 +1544,21 @@ static const char* f102_wa_run(f102_wa_t* w, int windows, int rounds, bool each_
  *   (4 per deleted record);
  * - deletes in the newest 3 windows: 70,000 against 10,000 (3.5 and 0.5 per
  *   deleted record); the other 7 windows are never rewritten.
- * docs/configuration.md quotes these counts. */
+ * docs/configuration.md quotes these counts. A fifth run's first round
+ * deletes in windows 7 and 9 only: its compaction must leave window 8 alone,
+ * which the hull of 1.4.0's selection rewrote (CP5-C-3). */
 TEST_DECLARE(f102_trigger_write_amplification) {
-    static f102_wa_t w[4];
+    static f102_wa_t w[5];
     memset(w, 0, sizeof(w));
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         w[i].seed = 88172645463325252ull;
     }
-    const int windows[4] = {F102_WINDOWS, F102_WINDOWS, 3, 3};
-    for (int i = 0; i < 4; i++) {
-        const char* failed = f102_wa_run(&w[i], windows[i], 4, i % 2 == 0);
+    const int windows[5] = {F102_WINDOWS, F102_WINDOWS, 3, 3, 3};
+    for (int i = 0; i < 5; i++) {
+        const char* failed = f102_wa_run(&w[i], windows[i], 4, i % 2 == 0, i == 4 ? 8 : -1);
         TEST_ASSERT_MSG(failed == NULL, failed);
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         TEST_ASSERT_EQ(i % 2 == 0 ? 4 : 1, w[i].compactions);
         TEST_ASSERT_EQ_U64(w[i].expected, w[i].written);
     }
