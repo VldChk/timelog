@@ -25,11 +25,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 ## Threads
 
-- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes), maintenance calls (`flush()`,
-  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) and lifecycle calls (`close()`,
-  `reopen()`) of one instance are serialized by the application. Readers (iteration, slices, `len()`, `in`,
-  `min_ts()` and the other navigation calls, `stats()`, `views()`, the properties) may run in any number of
-  threads next to the writer.
+- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`,
+  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance are serialized by
+  the application. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
+  `stats()`, `views()`, the properties) may run in any number of threads next to the writer. Lifecycle calls
+  (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
+  included.
 - A reader never waits for another thread's long call (`flush()`, `compact()`, `maint_step()`,
   `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
   no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
