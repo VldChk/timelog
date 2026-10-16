@@ -26,7 +26,6 @@ import pytest
 
 from timelog import _timelog
 
-
 FT_BUILD = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
