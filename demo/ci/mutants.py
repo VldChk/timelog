@@ -1000,13 +1000,28 @@ mut("F-044-order", "core", "killed",
 mut("S8", "oracle", "killed", _S8, threaded=True,
     why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
 
-# ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044) ---------------------------------
+# ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
+# sort and L1 merge (CP5-A-4, F-047) ----------------------------------------------------------------------------------
 mut("F-044-flush-mu", "core", "killed",
     (CMP, "    TL_LOCK_FLUSH(tl);\n    tl_manifest_t* new_manifest = NULL;", "    tl_manifest_t* new_manifest = NULL;   /* MUTANT */"),
     (CMP, "            TL_UNLOCK_FLUSH(tl);\n            return st;", "            return st;"),
     (CMP, "    TL_UNLOCK_WRITER(tl);\n    TL_UNLOCK_FLUSH(tl);\n", "    TL_UNLOCK_WRITER(tl);\n"),
     why="the publish takes no flush_mu: a flush lands between each build and its compare, and an application that "
         "flushes faster than a manifest build starves compaction (f044_flush_in_the_publish_window_waits)")
+mut("F-047-resort", "core", "killed",
+    (MS, "        TL_ASSERT(mb->add_l1_len == 0);\n    }\n",
+     "        TL_ASSERT(mb->add_l1_len == 0);\n    }\n"
+     "    tl__sort((void*)m->l1, m->n_l1, sizeof(*m->l1), compare_l1_by_window_start);   /* MUTANT: 1.4.0's re-sort */\n"),
+    why="every build sorts the whole L1 array again: O(B log B) per flush with B L1 segments "
+        "(f047_build_merges_l1_instead_of_sorting)")
+mut("F-047-insertion", "core", "killed",
+    ("core/src/internal/tl_sort.h", "    unsigned char* a = (unsigned char*)base;\n    size_t start = n / 2;",
+     "    unsigned char* a = (unsigned char*)base;\n"
+     "    for (size_t i = 1; i < n; i++) {   /* MUTANT: an insertion sort, O(n^2) */\n"
+     "        for (size_t j = i; j > 0 && cmp(a + (j - 1) * size, a + j * size) > 0; j--) {\n"
+     "            tl__sort_swap(a + (j - 1) * size, a + j * size, size);\n        }\n    }\n"
+     "    n = 0;\n    size_t start = n / 2;"),
+    why="the builder's in-tree sort is quadratic; the results are the same (f166_in_tree_sorts_make_n_log_n_comparisons)")
 
 # ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
 mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",

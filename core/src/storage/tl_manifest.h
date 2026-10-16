@@ -169,8 +169,10 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * the cached global bounds are recomputed, and the version is bumped to
  * base->version + 1 (or 1 for an initial build). Every segment in the new
  * manifest is acquired, so the caller may release its own references on
- * success. The removal lists and the L1 additions are sorted in place, by
- * address: validation costs O((A + R + B) log(A + R)) (F-047).
+ * success. The removal lists are sorted in place by address, the L1
+ * additions by address and then by window (an in-tree heap sort):
+ * validation costs O((A + R + B) log(A + R)), and the additions are merged
+ * into the base's L1, O(B + A log A), so a flush sorts nothing (F-047).
  *
  * Returned manifest has refcnt = 1 (caller owns reference).
  *
