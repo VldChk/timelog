@@ -588,7 +588,51 @@ static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
     n_checks++;
 }
 
-/* Pagespan check: only meaningful when all data is in segments. */
+/* One pagespan pass over [a, b), or over [a, +inf) (TL_PAGESPAN_T2_UNBOUNDED, F-010), where b is passed as t2 but
+ * must not be read. */
+static void pagespan_pass(const tl_record_t* s, size_t n, tl_ts_t a, tl_ts_t b, bool unb, uint64_t tombstones) {
+    const char* what = unb ? "pagespan [a, +inf), t2 unread" : "pagespan [a, b)";
+    tl_pagespan_iter_t* pit = NULL;
+    tl_status_t rc;
+    /* READ draws from the RNG when faults are on: only the bounded pass arms one, so every seeded run's operations
+     * stay what they were before the unbounded pass existed */
+    if (unb) rc = tl_pagespan_iter_open(g_tl, a, b, TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED, NULL, &pit);
+    else READ(rc, tl_pagespan_iter_open(g_tl, a, b, 0, NULL, &pit));
+    if (rc != TL_OK) die("%s open -> %s", what, tl_strerror(rc));
+    size_t got = 0; tl_pagespan_view_t v;
+    while ((rc = tl_pagespan_iter_next(pit, &v)) == TL_OK) {
+        if (v.len == 0 || v.first_ts != v.ts[0] || v.last_ts != v.ts[v.len - 1]) die("%s view invariants broken", what);
+        for (uint32_t i = 0; i < v.len; i++) {
+            if (v.ts[i] < a || (!unb && v.ts[i] >= b)) die("%s row ts %" PRId64 " outside [%" PRId64 ",%" PRId64 ")", what, v.ts[i], a, b);
+            if (i > 0 && v.ts[i] < v.ts[i - 1]) die("%s rows not sorted", what);
+            if (got == eb_cap) { eb_cap = eb_cap ? eb_cap * 2 : 8192; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
+            eb[got].ts = v.ts[i]; eb[got].handle = v.h[i]; got++;
+        }
+        tl_pagespan_view_release(&v);
+    }
+    if (rc != TL_EOF) die("%s next -> %s", what, tl_strerror(rc));
+    tl_pagespan_iter_close(pit);
+    if (got) qsort(eb, got, sizeof(*eb), cmp_rec);
+    size_t i0 = lb(s, n, a), i1 = unb ? n : (a < b) ? lb(s, n, b) : i0;
+    size_t want = i1 - i0;
+    if (tombstones == 0) {
+        /* no tombstones anywhere => every physical row is visible */
+        expect_set(unb ? "pagespan [a, +inf), t2 unread (segment rows, no tombstones)" : "pagespan(segment rows, no tombstones)",
+                   got, s + i0, want, a, b);
+    } else {
+        /* physical rows must be a superset of visible rows */
+        size_t j = 0;
+        for (size_t i = i0; i < i1; i++) {
+            while (j < got && cmp_rec(&eb[j], &s[i]) < 0) j++;
+            if (j >= got || cmp_rec(&eb[j], &s[i]) != 0)
+                die("%s [%" PRId64 ",%" PRId64 "): visible record (ts=%" PRId64 ",h=%" PRIu64 ") missing from physical rows", what, a, b, s[i].ts, s[i].handle);
+            j++;
+        }
+    }
+}
+
+/* Pagespan check: only meaningful when all data is in segments. The unbounded pass must also yield the records at
+ * TL_TS_MAX, which no bounded pass can; it passes t2 = a, so a read of t2 the flag should stop empties its range. */
 static void verify_pagespans(const tl_record_t* s, size_t n) {
     tl_snapshot_t* snap = NULL; tl_stats_t st;
     if (tl_snapshot_acquire(g_tl, &snap) != TL_OK) die("snapshot acquire failed");
@@ -599,39 +643,8 @@ static void verify_pagespans(const tl_record_t* s, size_t n) {
     tl_ts_t a = gen_query_ts(s, n), b = gen_query_ts(s, n);
     if (a > b) { tl_ts_t x = a; a = b; b = x; }
     if (chance(30)) { a = TL_TS_MIN; b = TL_TS_MAX; }
-    tl_pagespan_iter_t* pit = NULL;
-    tl_status_t rc;
-    READ(rc, tl_pagespan_iter_open(g_tl, a, b, 0, NULL, &pit));
-    if (rc != TL_OK) die("pagespan open -> %s", tl_strerror(rc));
-    size_t got = 0; tl_pagespan_view_t v;
-    while ((rc = tl_pagespan_iter_next(pit, &v)) == TL_OK) {
-        if (v.len == 0 || v.first_ts != v.ts[0] || v.last_ts != v.ts[v.len - 1]) die("pagespan view invariants broken");
-        for (uint32_t i = 0; i < v.len; i++) {
-            if (v.ts[i] < a || v.ts[i] >= b) die("pagespan row ts %" PRId64 " outside [%" PRId64 ",%" PRId64 ")", v.ts[i], a, b);
-            if (i > 0 && v.ts[i] < v.ts[i - 1]) die("pagespan rows not sorted");
-            if (got == eb_cap) { eb_cap = eb_cap ? eb_cap * 2 : 8192; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
-            eb[got].ts = v.ts[i]; eb[got].handle = v.h[i]; got++;
-        }
-        tl_pagespan_view_release(&v);
-    }
-    if (rc != TL_EOF) die("pagespan next -> %s", tl_strerror(rc));
-    tl_pagespan_iter_close(pit);
-    if (got) qsort(eb, got, sizeof(*eb), cmp_rec);
-    size_t i0 = lb(s, n, a), i1 = (a < b) ? lb(s, n, b) : i0;
-    size_t want = i1 - i0;
-    if (st.tombstone_count == 0) {
-        /* no tombstones anywhere => every physical row is visible */
-        expect_set("pagespan(segment rows, no tombstones)", got, s + i0, want, a, b);
-    } else {
-        /* physical rows must be a superset of visible rows */
-        size_t j = 0;
-        for (size_t i = i0; i < i1; i++) {
-            while (j < got && cmp_rec(&eb[j], &s[i]) < 0) j++;
-            if (j >= got || cmp_rec(&eb[j], &s[i]) != 0)
-                die("pagespan [%" PRId64 ",%" PRId64 "): visible record (ts=%" PRId64 ",h=%" PRIu64 ") missing from physical rows", a, b, s[i].ts, s[i].handle);
-            j++;
-        }
-    }
+    pagespan_pass(s, n, a, b, false, st.tombstone_count);
+    pagespan_pass(s, n, a, a, true, st.tombstone_count);
 }
 
 /*---------------------------------------------------------------------------*/

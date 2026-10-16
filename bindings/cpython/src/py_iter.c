@@ -441,7 +441,7 @@ TL_PY_DEFINE_CLOSED_GETTER(PyTimelogIter_get_closed, PyTimelogIter)
 
 static PyObject* PyTimelogIter_view(PyTimelogIter* self, PyObject* Py_UNUSED(noargs))
 {
-    int closed;
+    int closed, unbounded;
     PyObject* owner;
     tl_ts_t t1, t2;
     TL_PY_OBJ_LOCK(self);
@@ -450,6 +450,7 @@ static PyObject* PyTimelogIter_view(PyTimelogIter* self, PyObject* Py_UNUSED(noa
     owner = self->owner ? Py_NewRef(self->owner) : NULL;
     t1 = self->range_t1;
     t2 = self->range_t2;
+    unbounded = self->range_unbounded;
     TL_PY_OBJ_UNLOCK();
 
     if (closed) {
@@ -461,7 +462,7 @@ static PyObject* PyTimelogIter_view(PyTimelogIter* self, PyObject* Py_UNUSED(noa
         PyErr_SetString(PyExc_RuntimeError, "iterator owner is no longer available");
         return NULL;
     }
-    PyObject* result = PyPageSpanIter_Create(owner, t1, t2, "segment");
+    PyObject* result = PyPageSpanIter_Create(owner, t1, t2, unbounded, "segment");
     Py_DECREF(owner);
     return result;
 }

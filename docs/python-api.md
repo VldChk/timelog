@@ -155,6 +155,11 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`
 - Point delete at `TL_TS_MAX` is not representable as `[ts, ts+1)` and raises `ValueError`.
+- No delete reaches a record at `TL_TS_MAX`: every delete is a half-open
+  range (`timelog.h`), so `del log[t:]` deletes `[t, TL_TS_MAX)` and
+  `del log[:]` `[TL_TS_MIN, TL_TS_MAX)`, and the record stays, as it does
+  after `cutoff(ts)` and `delete(t1, t2)`. Only `close()` drops it; there is
+  no unbounded delete.
 - Deletes are logical and immediate for readers; physical memory reclaim
   happens via compaction (see `docs/operations.md`, "Space Reclaim After
   Deletes").
@@ -254,6 +259,14 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 ## Zero-Copy Views
 
 - `views(t1=None, t2=None, kind="segment")`
+- `page_spans(t1, t2, kind="segment")`: `t2=None` is the open end `[t1, +inf)`
+- `TimelogIter.view()`: the spans of the iterator's own range
+
+`Contract`
+- A record at `TL_TS_MAX` is in `views()` (no bounds), in `page_spans(t1, None)`
+  and in `view()` of `all()`, `since(t)`, `log[t:]` and `point(TL_TS_MAX)`.
+  Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)
+  are half-open, so no bounded `t2` includes it.
 
 `Implementation note`
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.

@@ -510,6 +510,79 @@ TEST_DECLARE(pagespan_range_no_overlap_returns_eof) {
 }
 
 /*===========================================================================
+ * Unbounded Upper End (1 test, F-010)
+ *===========================================================================*/
+
+/* The rows the iterator yields, in its order, up to cap; -1 on an iterator error. */
+static int span_rows(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2, uint32_t flags, tl_ts_t* out, int cap) {
+    tl_pagespan_iter_t* it = NULL;
+    if (tl_pagespan_iter_open(tl, t1, t2, flags, NULL, &it) != TL_OK) {
+        return -1;
+    }
+    int n = 0;
+    tl_pagespan_view_t v;
+    tl_status_t st;
+    while ((st = tl_pagespan_iter_next(it, &v)) == TL_OK) {
+        for (uint32_t i = 0; i < v.len && n < cap; i++) {
+            out[n++] = v.ts[i];
+        }
+        tl_pagespan_view_release(&v);
+    }
+    tl_pagespan_iter_close(it);
+    return st == TL_EOF ? n : -1;
+}
+
+/**
+ * F-010: TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf), so the iterator
+ * yields records at TL_TS_MAX, which no bounded t2 can include: the last row
+ * of an L0 segment and an L1 segment of its own (min_ts == TL_TS_MAX, where
+ * the L1 scan stops early for a bounded t2). With the flag t2 is not read;
+ * without it t2 = TL_TS_MAX stays exclusive.
+ */
+TEST_DECLARE(f010_pagespan_t2_unbounded_reaches_ts_max) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+
+    /* L1: a segment at 0 and one holding only TL_TS_MAX */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 0, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    while (tl_maint_step(tl) == TL_OK) {}
+    /* L0: a segment whose last row is TL_TS_MAX */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 3));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 4));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t st = tl_stats(snap, &stats);
+    tl_snapshot_release(snap);
+
+    const uint32_t unb = TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED;
+    const tl_ts_t want[4] = {0, TL_TS_MAX, TL_TS_MAX - 1, TL_TS_MAX};  /* L1 by window, then L0 */
+    tl_ts_t rows[8], scratch[8];
+    int bounded = span_rows(tl, 0, TL_TS_MAX, 0, scratch, 8);
+    int all = span_rows(tl, 0, TL_TS_MAX, unb, rows, 8);
+    int t2_ignored = span_rows(tl, 0, TL_TS_MIN, unb, scratch, 8);
+    int at_max = span_rows(tl, TL_TS_MAX, TL_TS_MAX, unb, scratch, 8);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(stats.segments_l1 == 2 && stats.segments_l0 == 1,
+                    "trigger not reached: want 2 L1 segments and 1 L0 segment");
+    TEST_ASSERT_EQ(2, bounded);     /* [0, TL_TS_MAX): 0 and TL_TS_MAX - 1 */
+    TEST_ASSERT_EQ(4, all);
+    TEST_ASSERT(memcmp(rows, want, sizeof(want)) == 0);
+    TEST_ASSERT_EQ(4, t2_ignored);  /* a bounded [0, TL_TS_MIN) would be empty */
+    TEST_ASSERT_EQ(2, at_max);      /* [TL_TS_MAX, +inf) is not empty */
+}
+
+/*===========================================================================
  * Owner Refcounting (2 tests)
  *===========================================================================*/
 
@@ -861,6 +934,9 @@ void run_pagespan_iter_tests(void) {
     /* Range Filtering */
     RUN_TEST(pagespan_range_excludes_earlier_segments);
     RUN_TEST(pagespan_range_no_overlap_returns_eof);
+
+    /* Unbounded Upper End */
+    RUN_TEST(f010_pagespan_t2_unbounded_reaches_ts_max);
 
     /* Owner Refcounting */
     RUN_TEST(pagespan_owner_refcount_incremented_per_view);
