@@ -276,19 +276,20 @@ Focus: correctness fixes from the October 2026 review.
 - `extend(timestamps, "ab")` raises `TypeError`: a `str` or `bytes` objects
   container is rejected, as in `bulk_append()`; 1.4.0 stored one record per
   character.
-- Compaction no longer stalls while the application flushes, however often it
-  flushes: a `flush()` that lands during a compaction (as `busy_policy="flush"`
-  and `for_streaming()` issue on backpressure, or a loop that flushes after
-  each write) only adds newer data, so the finished merge is now published on
-  top of it. 1.4.0 threw the merge away and started over, so a steady stream of
-  such flushes could stop compaction for as long as the writes went on, while
-  L0 segments and deleted payloads piled up. The price: a `flush()` that
-  arrives while a compaction publishes waits for that publish, one or two
-  manifest builds (each copies the segment lists) and the swap, and a
-  compaction publish waits for the `flush()` in progress. The lock is not
-  fair: next to a thread that calls `flush()` in a tight loop, a publish can
-  wait for a run of its flushes (thousands in a row on a loaded machine,
-  while L0 grows by one segment per flush) before it lands with its merge.
+- Compaction no longer throws its merge away when the application flushes,
+  however often it flushes: a `flush()` that lands during a compaction (as
+  `busy_policy="flush"` and `for_streaming()` issue on backpressure, or a loop
+  that flushes after each write) only adds newer data, so the finished merge
+  is now published on top of it. 1.4.0 threw the merge away and started over,
+  so a steady stream of such flushes could stop compaction for as long as the
+  writes went on, while L0 segments and deleted payloads piled up. The price:
+  a `flush()` that arrives while a compaction publishes waits for that
+  publish, one or two manifest builds (each copies the segment lists) and the
+  swap, and a compaction publish waits for the `flush()` in progress. The lock
+  is not fair: next to a thread that calls `flush()` in a tight loop, a
+  publish can still wait for a run of its flushes (thousands in a row on a
+  loaded machine, while L0 grows by one segment per flush) before it lands
+  with its merge.
   `compaction_publish_ebusy` and `compaction_retries` now both count these
   rebases, one manifest build each; their difference, the compaction steps
   that gave up after 3 lost publishes in 1.4.0, stays 0.
