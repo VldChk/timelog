@@ -695,13 +695,17 @@ mut("F-156-install", "consumer", "killed", (CM, "    ARCHIVE DESTINATION lib COM
 mut("F-156-fat-lto", "consumer", "killed",
     (CM, "        target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)\n", ""),
     why="the archive holds LTO bytecode only: clang -fno-lto cannot link it (v1.4.0)")
-mut("F-156-embed-sanitizer", "consumer", "killed",
-    (CM, "    set(_timelog_default_sanitizer none)\n", "    set(_timelog_default_sanitizer address-undefined)\n"),
+mut("F-156-embed-sanitizer", "consumer", "killed",  # re-anchored by cp2b-fix-b (the MinGW default, F-160)
+    (CM, "set(_timelog_default_sanitizer none)\nif(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n",
+     "set(_timelog_default_sanitizer none)\nif(NOT MINGW)   # MUTANT: embedded builds too\n"
+     "    set(_timelog_default_sanitizer address-undefined)\nendif()\n"
+     "if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n"),
     why="an embedded timelog defaults to ASan+UBSan, which breaks a Debug parent's link (v1.4.0)")
 mut("F-156-embed-build-type", "consumer", "killed",
-    (CM, "else()\n    set(_timelog_default_sanitizer none)\nendif()",
-     "else()\n    set(_timelog_default_sanitizer none)\n    if(NOT CMAKE_BUILD_TYPE)   # MUTANT\n"
-     "        set(CMAKE_BUILD_TYPE Release CACHE STRING \"Build type\" FORCE)\n    endif()\nendif()"),
+    (CM, '    if(NOT CMAKE_BUILD_TYPE)\n        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)\n'
+     "    endif()\nendif()",
+     'endif()\nif(NOT CMAKE_BUILD_TYPE)   # MUTANT\n    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)\n'
+     "endif()"),
     why="an embedded timelog writes Release into a parent's cache that has no build type (v1.4.0)")
 # F-085: only full RELRO shows in a local build (Ubuntu's GCC adds the stack protector and FORTIFY by itself); the
 # packaging-pr step checks all three on the manylinux wheel.
@@ -764,6 +768,9 @@ mut("F-156-shared-guard", "consumer", "killed",
 mut("F-156-soname", "consumer", "killed",
     (CM, "        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}\n", ""),
     why="the shared library's soname is unversioned again (cp2a-a-5, cp2b-b-10); check shared")
+# F-160, MinGW (D20: no MinGW build here; the check is a clang MinGW-target configure).
+mut("F-160-mingw", "consumer", "killed", (CM, "    if(NOT MINGW)\n", "    if(TRUE)   # MUTANT\n"),
+    why="a MinGW Debug build defaults to ASan+UBSan, which MinGW's GCC cannot link (cp2b-b-6); check mingw")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

@@ -46,17 +46,19 @@ if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)
         "the core tests call internal functions that the shared library does not export.")
 endif()
 
-# A top-level build defaults to Release and to sanitized Debug builds. A project
-# that embeds timelog with add_subdirectory() keeps its own build type and gets
-# no sanitizer: sanitizer flags on the library alone break the parent's link
+# A top-level build defaults to Release and to sanitized Debug builds, except
+# with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that
+# embeds timelog with add_subdirectory() keeps its own build type and gets no
+# sanitizer: sanitizer flags on the library alone break the parent's link
 # (F-156). (PROJECT_IS_TOP_LEVEL needs CMake 3.21.)
+set(_timelog_default_sanitizer none)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(_timelog_default_sanitizer address-undefined)
+    if(NOT MINGW)
+        set(_timelog_default_sanitizer address-undefined)
+    endif()
     if(NOT CMAKE_BUILD_TYPE)
         set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
     endif()
-else()
-    set(_timelog_default_sanitizer none)
 endif()
 set(TIMELOG_SANITIZER "${_timelog_default_sanitizer}" CACHE STRING
     "Sanitizer set for non-MSVC Debug builds: address-undefined, thread, or none")

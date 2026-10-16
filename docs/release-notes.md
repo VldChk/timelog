@@ -196,10 +196,16 @@ Focus: correctness fixes from the October 2026 review.
   (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
   partial RELRO and neither of the other two. Every GCC/Clang Release build
   now compiles with the last two.
-- A build for 32-bit x86 stops with "timelog requires 8-byte alignment of
+- A 32-bit x86 Linux build stops with "timelog requires 8-byte alignment of
   int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
-  performance note. Debug builds on Windows with MinGW or clang-gnu compile;
-  1.4.0 declared the debug lock tracker in an MSVC-only form.
+  performance note. (32-bit Windows aligns `int64_t` to 8 bytes, so its
+  builds are not stopped; they are not supported either.) On Windows with
+  MinGW or clang-gnu, the debug lock tracker's declaration now matches its
+  definition (1.4.0 declared it in an MSVC-only form), and a MinGW Debug
+  build defaults to no sanitizer, since MinGW's GCC ships no sanitizer
+  runtime. Both were checked with clang only (a type-check against stub
+  Windows headers, a MinGW-target configure); no CI job builds MinGW yet, so
+  the MinGW build itself is pending CI.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
   installed only the headers). Built with GCC or with Clang 17 or later, its
   objects carry machine code next to the LTO bytecode, so the archive links

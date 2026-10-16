@@ -14,6 +14,8 @@ cache would hide a changed default).
            cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
   shared   TIMELOG_BUILD_SHARED=ON stops at configure while the core tests are on, and the shared library's soname
            is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read from the link command)
+  mingw    a top-level MinGW Debug configure (clang for x86_64-w64-windows-gnu, which sets CMake's MINGW) defaults
+           to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here)
   install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
            build type keeps none (CMakeLists.txt here checks both at configure)
@@ -114,6 +116,18 @@ def shared() -> None:
          f"the shared library's soname is not {soname} (cp2b-b-10)")
 
 
+def mingw() -> None:
+    if not clang:
+        print("SKIP: mingw (clang not found)")
+        return
+    d = fresh("mingw")
+    sh("cmake", "-S", root, "-B", d, "-DCMAKE_SYSTEM_NAME=Windows", f"-DCMAKE_C_COMPILER={clang}",
+       "-DCMAKE_C_COMPILER_TARGET=x86_64-w64-windows-gnu", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+       "-DCMAKE_BUILD_TYPE=Debug", *OFF)
+    need("TIMELOG_SANITIZER:STRING=none\n" in (d / "CMakeCache.txt").read_text(),
+         "a MinGW Debug build defaults to a sanitizer MinGW cannot link (F-160)")
+
+
 def install() -> None:
     tl = fresh("tl")
     sh("cmake", "--install", build, "--component", "core", "--prefix", tl)
@@ -147,7 +161,7 @@ def clang_embed() -> None:
     sh(work / "consumer-gcc")
 
 
-CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, install, embed, clang_embed]
+CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, mingw, install, embed, clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
 work.mkdir(parents=True, exist_ok=True)
