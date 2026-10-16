@@ -47,7 +47,7 @@ LAB_ALL = 112
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
 TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadSanitizer: reported \d+ warnings")
 TL_FRAME = re.compile(r"\(_timelog[\w.-]*\+0x")  # a stack frame in timelog's extension
-TL_TRAVERSE = re.compile(r"^ +#\d+ \w+_traverse .*" + TL_FRAME.pattern, re.M)  # a timelog tp_traverse frame
+TL_TRAVERSE = re.compile(r" +#\d+ \w+_traverse .*" + TL_FRAME.pattern)  # a frame in a timelog *_traverse function
 # The stack of each racing access of a report ("Previous atomic write of size 8 at ... by thread T1:" and its frames)
 ACCESS_STACK = re.compile(r"^  (?:previous )?(?:atomic )?(?:read|write) of size .*\n((?: +#\d+ .*\n?)+)", re.M | re.I)
 # CPython's own known races (race: any frame, race_top: frame #0), as its list for ft-tsan-full's interpreter has them
@@ -172,6 +172,13 @@ def cpython_known(stack: str) -> bool:
     return any(entry in f for kind, entry in CPYTHON_RACES for f in (lead if kind == "race" else lead[:1]))
 
 
+def collector_traverse(stack: str) -> bool:
+    """The collector raced in a timelog tp_traverse slot: the stack's first frame outside libtsan is a _timelog
+    *_traverse function, and the frame that called it is not timelog's (the interpreter made the call)."""
+    frames = [f for f in stack.splitlines() if "(libtsan" not in f]
+    return len(frames) > 1 and bool(TL_TRAVERSE.match(frames[0])) and not TL_FRAME.search(frames[1])
+
+
 def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
     """The TSan findings in texts (leg logs, log_path reports) that fail a gate, and a tally line. Counted: any other
     ThreadSanitizer line than a report's header, summary or final count (a FATAL, a CHECK failure, ignores left
@@ -185,13 +192,15 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
     On a stock free-threaded interpreter (stock: ft-tsan and CI's free-threaded job), whose allocator and stop-the-world
     are atomics in uninstrumented libpython, two kinds of data race are not counted either. One whose previous access is
     by a finished thread: that is how memory a joined thread's object used looks when a new object reuses it (F-175's
-    reports, and the same in iterator code, cp0-c-6). And one with a timelog tp_traverse frame (TL_TRAVERSE: a
-    *_traverse function in _timelog) in a racing stack: CPython 3.14's free-threaded build calls tp_traverse only with
-    the world stopped (both pauses of gc_collect_internal, gc.get_referents, gc.get_referrers), which orders it against
-    every write a thread makes with its thread state attached (F-067's reports: PyPageSpanIter_traverse against
-    PyPageSpanIter_Create in a reader). Blind spot: a traverse against a write timelog makes with no thread state
-    attached (between Py_BEGIN_ALLOW_THREADS and Py_END_ALLOW_THREADS, which the stop-the-world does not wait for) is
-    a real race that the stock rule drops. ft-tsan-full's instrumented interpreter counts both kinds: it sees the
+    reports, and the same in iterator code, cp0-c-6). And one where the collector raced in a timelog tp_traverse slot
+    (collector_traverse on a racing stack): CPython 3.14's free-threaded build calls tp_traverse only with the world
+    stopped (both pauses of gc_collect_internal, gc.get_referents, gc.get_referrers), which orders it against every
+    write a thread makes with its thread state attached (F-067's reports: PyPageSpanIter_traverse under
+    gc_propagate_alive against PyPageSpanIter_Create in a reader). Blind spot: a slot's read against a write timelog
+    makes with no thread state attached (between Py_BEGIN_ALLOW_THREADS and Py_END_ALLOW_THREADS, which the
+    stop-the-world does not wait for) is a real race that the stock rule drops. A helper the slot calls is not covered:
+    tl_py_handle_ctx_traverse, PyTimelog_traverse's lock-free walk of the live table, runs against writers that need
+    not be attached, so a race there counts. ft-tsan-full's instrumented interpreter counts both kinds: it sees the
     allocator and the stop-the-world. CI's GIL-build job counts both too: TSan sees the GIL's mutex."""
     counted, died, foreign, known, joined, traversed = [], [], 0, 0, 0, 0
     for text in texts:
@@ -211,7 +220,7 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
                   and re.search(rf"Thread {prev.group(1)} .*\(tid=\d+, finished\)", body)):
                 joined += 1
             elif (kind == "WARNING" and stock and body.startswith(": data race")
-                  and any(map(TL_TRAVERSE.search, racing))):
+                  and any(map(collector_traverse, racing))):
                 traversed += 1
             else:
                 counted.append(f"{kind}: ThreadSanitizer{body}")

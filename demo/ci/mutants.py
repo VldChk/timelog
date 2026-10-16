@@ -898,7 +898,7 @@ mut("F-084-gil", "ci", "killed",
     why="the GIL-build TSan job drops a race after a finished thread or in the collector's traversal, exemptions only "
         "the stock free-threaded interpreter needs (cp2b-a-12)")
 # The stock rule for the collector's traversal (F-067's reports): test_f084_the_collectors_traversal_counts_...
-_TRAVERSE = '                  and any(map(TL_TRAVERSE.search, racing))):\n'
+_TRAVERSE = '                  and any(map(collector_traverse, racing))):\n'
 mut("F-084-traverse", "ci", "killed",
     (VM, '            elif (kind == "WARNING" and stock and body.startswith(": data race")\n' + _TRAVERSE
      + "                traversed += 1\n", ""),
@@ -909,6 +909,11 @@ mut("F-084-traverse-stock", "ci", "killed",
     why="ft-tsan-full drops a race in a timelog tp_traverse too, where TSan sees the stop-the-world: a real race")
 mut("F-084-traverse-kind", "ci", "killed", (VM, 'body.startswith(": data race")\n' + _TRAVERSE, "True\n" + _TRAVERSE),
     why="the stock rule drops a heap-use-after-free in a timelog tp_traverse: the collector walking freed memory")
+mut("F-084-traverse-caller", "ci", "killed",
+    (VM, "    return len(frames) > 1 and bool(TL_TRAVERSE.match(frames[0])) and not TL_FRAME.search(frames[1])\n",
+     "    return any(map(TL_TRAVERSE.match, frames))\n"),
+    why="the stock rule drops a race in a helper a tp_traverse slot calls: the live table's lock-free walk, whose "
+        "writers need not be attached")
 mut("F-203", "ci", "killed",
     ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
     why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")

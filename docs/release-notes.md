@@ -305,9 +305,9 @@ Focus: correctness fixes from the October 2026 review.
   CPython's own list names the race (`demo/ci/cpython_tsan_races.txt`, CPython
   3.14.3's `Tools/tsan/suppressions_free_threading.txt`, applied by the counter
   to the CPython frames only). On the stock free-threaded interpreter (the
-  ft-tsan leg and CI's free-threaded job) it leaves out a race inside a
-  timelog `tp_traverse`, which the collector runs with the world stopped, out
-  of TSan's sight there; the TSan-built interpreter (ft-tsan-full) still counts
+  ft-tsan leg and CI's free-threaded job) it leaves out a race in a timelog
+  `tp_traverse` slot that the collector calls with the world stopped, which
+  TSan cannot see there; the TSan-built interpreter (ft-tsan-full) still counts
   it. The GIL-build subinterpreter job counts both a race after a finished
   thread and one in the collector's traversal (`tsan-gate --gil-build`), and
   the gate fails when its report directory is missing.
