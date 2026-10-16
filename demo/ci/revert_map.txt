@@ -36,3 +36,7 @@ d37a911 none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (n
 203115f5c none  # F-199: header comments only (tl_maint_step loop rule)
 45f893771 none  # F-028: docstrings and docs only
 12865af6d none  # F-171: the retired push's header comment (its callers)
+7bcd97f none  # F-044 (cp5-fix-a): the publish-window test seam, a NULL hook pointer outside tests
+30835be none  # F-047 (cp5-fix-a): a TL_TEST_HOOKS counter of the builder's L1 sort comparisons
+241f04a none  # F-166 (cp5-fix-a): a TL_TEST_HOOKS comparison counter in the head sort; guard tests, static rule
+5f52fb7 none  # F-044, F-047 (cp5-fix-a): timelog.h comment wording; guides and docs
