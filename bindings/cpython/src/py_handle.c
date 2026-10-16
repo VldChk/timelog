@@ -293,7 +293,7 @@ static tl_status_t tl_py_live_rehash(tl_py_handle_ctx_t* ctx, size_t new_cap)
 /*
  * Push a [head..tail] sublist onto the lock-free retired stack (Treiber,
  * multi-producer). Used both by tl_py_on_drop_handle() (a single node, where
- * head==tail) and by the bounded-drain reattach path (an undrained suffix).
+ * head==tail) and by the reader exit (the pin's blocked list, F-171 c).
  *
  * The CAS is ACQ_REL, not plain RELEASE: the acquire half makes each producer
  * synchronize-with the producer that published the head it links behind, so
