@@ -408,8 +408,9 @@ Focus: correctness fixes from the October 2026 review.
   to the CPython frames only). On the stock free-threaded interpreter (the
   ft-tsan leg and CI's free-threaded job) it leaves out a race in a timelog
   `tp_traverse` slot that the collector calls with the world stopped, which
-  TSan cannot see there; the TSan-built interpreter (ft-tsan-full) still counts
-  it. The GIL-build subinterpreter job counts both a race after a finished
+  TSan cannot see there (a release build of CPython 3.14 calls `tp_traverse`
+  only so; a `Py_DEBUG` build does not); the TSan-built interpreter
+  (ft-tsan-full) still counts it. The GIL-build subinterpreter job counts both a race after a finished
   thread and one in the collector's traversal (`tsan-gate --gil-build`), and
   the gate fails when its report directory is missing.
 - `demo/ci/revert_check.py` runs a reverted fix against its C tests registered

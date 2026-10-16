@@ -193,10 +193,12 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
     are atomics in uninstrumented libpython, two kinds of data race are not counted either. One whose previous access is
     by a finished thread: that is how memory a joined thread's object used looks when a new object reuses it (F-175's
     reports, and the same in iterator code, cp0-c-6). And one where the collector raced in a timelog tp_traverse slot
-    (collector_traverse on a racing stack): CPython 3.14's free-threaded build calls tp_traverse only with the world
-    stopped (both pauses of gc_collect_internal, gc.get_referents, gc.get_referrers), which orders it against every
-    write a thread makes with its thread state attached (F-067's reports: PyPageSpanIter_traverse under
-    gc_propagate_alive against PyPageSpanIter_Create in a reader). Blind spot: a slot's read against a write timelog
+    (collector_traverse on a racing stack): a release build of CPython 3.14 (free-threaded) calls tp_traverse only with
+    the world stopped (both pauses of gc_collect_internal, gc.get_referents, gc.get_referrers; read in 3.14.3, where a
+    Py_DEBUG build also calls it from PyObject_GC_Track without a stop, so the rule holds for release builds only, as
+    ft-tsan's and CI's 3.14t are; cp2b-v-1), which orders it against every write a thread makes with its thread state
+    attached (F-067's reports: PyPageSpanIter_traverse under gc_propagate_alive against PyPageSpanIter_Create in a
+    reader). Blind spot: a slot's read against a write timelog
     makes with no thread state attached (between Py_BEGIN_ALLOW_THREADS and Py_END_ALLOW_THREADS, which the
     stop-the-world does not wait for) is a real race that the stock rule drops. A helper the slot calls is not covered:
     tl_py_handle_ctx_traverse, PyTimelog_traverse's lock-free walk of the live table, runs against writers that need

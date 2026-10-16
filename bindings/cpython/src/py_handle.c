@@ -1315,9 +1315,12 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
      * The retired Treiber stack is deliberately NOT walked here. Walking it
      * would read node->next non-atomically while a concurrent
      * tl_py_drain_retired() on another thread atomically claims the list and
-     * free()s the nodes — a use-after-free under free-threaded builds where
-     * tp_traverse can be invoked outside a stop-the-world collection (e.g.
-     * gc.get_referents() / gc.get_objects()).
+     * free()s the nodes: a use-after-free whenever tp_traverse runs while
+     * other threads do. In CPython 3.14.3 a free-threaded release build calls
+     * tp_traverse only with the world stopped (the collector,
+     * gc.get_referents(), gc.get_referrers()), but a Py_DEBUG build also
+     * calls it from PyObject_GC_Track without a stop, and other versions
+     * promise neither.
      *
      * This loses nothing for GC correctness: an object enters the retired
      * stack via on_drop_handle but is removed from the live table only later,

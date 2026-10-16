@@ -102,7 +102,11 @@ involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
 merge once they are set as required checks here. The free-threaded job runs a
 stock 3.14t, whose allocator and stop-the-world TSan cannot see, so its gate
 leaves out a race whose previous access is by a finished thread and a race
-inside the collector's traversal of a timelog object. Either rule can drop a
+inside the collector's traversal of a timelog object. The traversal rule holds
+for a release build of CPython 3.14, which calls `tp_traverse` only with the
+world stopped (a `Py_DEBUG` build also calls it from `PyObject_GC_Track`
+without a stop); CI's 3.14t and the local `ft-tsan` interpreter are release
+builds. Either rule can drop a
 real race (one against a thread that has since finished, or a `tp_traverse`
 against a write made with no thread state attached), which CI then does not
 see; the local `ft-tsan-full` leg (a TSan-built interpreter) counts both kinds.
