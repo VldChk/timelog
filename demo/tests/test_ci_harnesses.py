@@ -250,8 +250,8 @@ class WorkflowTests(unittest.TestCase):
                 run = next(s for s in steps.values() if f"--legs {leg}" in s)
                 self.assertIn("log_path=${{ runner.temp }}/tsan/report", run)
                 self.assertIn("demo/ci/validate_matrix.py tsan-gate", run)
-                # cp2b-a-12: only the stock free-threaded interpreter needs the finished-thread exemption
-                self.assertEqual('"${RUNNER_TEMP}/tsan" --count-finished || exit 1' in run, leg == "subinterpreters")
+                # cp2b-a-12: only the stock free-threaded interpreter needs the gate's exemptions; TSan sees the GIL
+                self.assertEqual('"${RUNNER_TEMP}/tsan" --gil-build || exit 1' in run, leg == "subinterpreters")
                 self.assertIn("${{ runner.temp }}/tsan/", steps["Upload ThreadSanitizer artifacts"])
         self.assertIn("tsan-core.log", _steps(jobs["thread-sanitizer-core"])["Upload ThreadSanitizer artifacts"])
 
@@ -363,6 +363,32 @@ F084_CAPI_RACE_UNDER_TIMELOG = "".join(  # the report holds both orders of the r
          "Include/cpython/pyatomic_gcc.h:565 in _Py_atomic_store_ptr_release"),
         (_F084_WALK.format("Read"), _F084_WRITE.format("Previous atomic write"),
          "Objects/dictobject.c:2976 in _PyDict_Next")))
+
+# ft-tsan with the F-067 read stress's collector on (abridged, e2e/u-tests-can-fail-dev/tsan/rep1, the first of its 6):
+# the collector traverses a new iterator under its stop-the-world, which TSan cannot see on a stock interpreter.
+GC_TRAVERSE_RACE = """==================
+WARNING: ThreadSanitizer: data race (pid=744846)
+  Read of size 8 at 0x7fffb82327e8 by thread T4:
+    #0 PyPageSpanIter_traverse py_span_iter.c:270 (_timelog.cpython-314t-x86_64-linux-gnu.so+0x15ef9)
+    #1 gc_propagate_alive Python/gc_free_threading.c:1361 (libpython3.14t.so.1.0+0x2d3aec)
+    #2 gc_mark_alive_from_roots Python/gc_free_threading.c:1433 (libpython3.14t.so.1.0+0x2d3aec)
+
+  Previous write of size 8 at 0x7fffb82327e8 by thread T5:
+    #0 PyPageSpanIter_Create py_span_iter.c:202 (_timelog.cpython-314t-x86_64-linux-gnu.so+0x16a13)
+    #1 PyTimelog_page_spans py_timelog.c:3288 (_timelog.cpython-314t-x86_64-linux-gnu.so+0xda64)
+    #2 method_vectorcall_VARARGS_KEYWORDS Objects/descrobject.c:359 (libpython3.14t.so.1.0+0x128d30)
+
+  Thread T4 'Thread-2 (colle' (tid=745195, running) created by main thread at:
+    #0 pthread_create tsan_interceptors_posix.cpp:1022 (libtsan.so+0x5ac1a)
+    #1 do_start_joinable_thread Python/thread_pthread.h:289 (libpython3.14t.so.1.0+0x336a06)
+
+  Thread T5 'Thread-3 (reade' (tid=745197, running) created by main thread at:
+    #0 pthread_create tsan_interceptors_posix.cpp:1022 (libtsan.so+0x5ac1a)
+    #1 do_start_joinable_thread Python/thread_pthread.h:289 (libpython3.14t.so.1.0+0x336a06)
+
+SUMMARY: ThreadSanitizer: data race py_span_iter.c:270 in PyPageSpanIter_traverse
+==================
+"""
 
 
 def _alive(pid: int) -> bool:
@@ -575,6 +601,17 @@ class MatrixMachineryTests(unittest.TestCase):
                 with self.subTest(name, leg=leg):
                     self.assertEqual(self._tsan(leg, report), want)
 
+    def test_f084_the_collectors_traversal_counts_where_tsan_sees_the_stop_the_world(self) -> None:
+        # u-tests-can-fail (F-067): a collection that traversed a timelog object a reader had just written was a counted
+        # race on the stock interpreter, though the stop-the-world orders the two; the TSan-built one sees it and counts
+        freed = GC_TRAVERSE_RACE.replace(": data race (pid", ": heap-use-after-free (pid")
+        cases = (("the collector's traversal against a reader's new iterator", GC_TRAVERSE_RACE, 0, 1),
+                 ("the collector traverses freed memory", freed, 1, 1))
+        for name, report, on_stock, on_full in cases:
+            for leg, want in (("ft-tsan", on_stock), ("ft-tsan-full", on_full)):
+                with self.subTest(name, leg=leg):
+                    self.assertEqual(self._tsan(leg, report), want)
+
     def test_f084_the_ci_gate_counts_like_the_local_legs(self) -> None:
         # The command sanitizers.yml runs after each Python TSan job: validate_matrix.py tsan-gate LOG REPORT_DIR.
         live = _race("tl_py_pins_exit_and_maybe_drain", "tl_py_pins_exit_and_maybe_drain", "running")  # F-168
@@ -583,7 +620,7 @@ class MatrixMachineryTests(unittest.TestCase):
                  ("F-175 reuse after a finished thread and the interpreter's own race", "",
                   [reuse, _race("_Py_Dealloc", "_PyObject_Free", "running", lib="libpython3.14t.so")], [], 0),
                  ("the GIL job counts a race after a finished thread (cp2b-a-12)", "", [reuse],
-                  ["--count-finished"], 1),
+                  ["--gil-build"], 1),
                  ("a TSan death in the job log", "FATAL: ThreadSanitizer: unexpected memory mapping 0x6108\n", [], [],
                   1),
                  ("a clean run", "1 passed\n", [], [], 0)]
@@ -604,7 +641,7 @@ class MatrixMachineryTests(unittest.TestCase):
             (Path(td) / "job.log").write_text("1 passed\n")
             for name, args, want in (("cp2b-a-6: the reports went where the gate does not look", ["nodir"],
                                       "tsan: no report directory"),
-                                     ("a mistyped flag keeps no exemption", [".", "--count-finshed"], "usage:")):
+                                     ("a mistyped flag keeps no exemption", [".", "--gil-buld"], "usage:")):
                 with self.subTest(name):
                     p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "tsan-gate",
                                         str(Path(td) / "job.log"), *[str(Path(td) / args[0]), *args[1:]]],
