@@ -379,7 +379,9 @@ def test_f167_lock_operations_per_call(compat_runtime):
     from timelog import Timelog
 
     log = Timelog(maintenance="disabled", busy_policy="silent")
-    log.append(-1, object())                        # the first insert allocates the live table
+    # Grow the live table for what follows: a write it does not fit grows it outside core_lock first, two more
+    # live_lock holds (F-173).
+    log.bulk_append(array.array("q", range(-3000, -1500)), [object() for _ in range(1500)])
     log._lock_stats(True)
     for ts in range(1000):
         log.append(ts, object())

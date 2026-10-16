@@ -326,32 +326,36 @@ tl_py_end_drain(tl_py_handle_ctx_t* ctx)
     atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_release);
 }
 
-static tl_status_t tl_py_live_ensure(tl_py_handle_ctx_t* ctx, size_t needed)
+/* Room for `needed` more entries at a load factor <= ~0.7 (tombstones
+ * included). grow == 0: TL_EBUSY instead of the rehash (O(live)), so a writer
+ * holding core_lock can grow the table after releasing it (F-173). */
+static tl_status_t tl_py_live_ensure(tl_py_handle_ctx_t* ctx, size_t needed, int grow)
 {
     tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
                                                    memory_order_relaxed);
     size_t cap = (tab != NULL) ? tab->cap : 0;
-    if (cap == 0) {
-        size_t init_cap = 64;
-        if (init_cap < needed) {
-            while (init_cap < needed) {
-                init_cap *= 2;
-            }
-        }
-        return tl_py_live_rehash(ctx, init_cap);
-    }
-
-    /* Keep load factor <= ~0.7 (including tombstones) */
-    size_t used = ctx->live_len + ctx->live_tombstones + needed;
-    if (used * 10 <= cap * 7) {
+    if (cap != 0 && (ctx->live_len + ctx->live_tombstones + needed) * 10 <= cap * 7) {
         return TL_OK;
     }
-
-    size_t new_cap = cap * 2;
-    if (new_cap < cap) {
-        return TL_EOVERFLOW;
+    if (!grow) {
+        return TL_EBUSY;
     }
-    return tl_py_live_rehash(ctx, new_cap);
+    size_t new_cap = (cap != 0) ? cap : 32;
+    tl_status_t st = TL_OK;
+    do {   /* double at least once; a rehash drops the tombstones */
+        if (new_cap > SIZE_MAX / 128) {
+            st = TL_EOVERFLOW;
+            break;
+        }
+        new_cap *= 2;
+    } while ((ctx->live_len + needed) * 10 > new_cap * 7);
+    if (st == TL_OK) {
+        st = tl_py_live_rehash(ctx, new_cap);
+    }
+    if (st != TL_OK) {
+        atomic_store_explicit(&ctx->live_tracking_failed, 1, memory_order_release);
+    }
+    return st;
 }
 /*===========================================================================
  * Compile-Time Validation
@@ -911,15 +915,10 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
  * Py_DECREF or visit() touches each entry.
  *===========================================================================*/
 
-static tl_status_t tl_py_live_insert_locked(tl_py_handle_ctx_t* ctx, PyObject* obj,
-                                            uint64_t ins_epoch)
+/* The caller made room (tl_py_live_ensure). */
+static void tl_py_live_insert_locked(tl_py_handle_ctx_t* ctx, PyObject* obj,
+                                     uint64_t ins_epoch)
 {
-    tl_status_t st = tl_py_live_ensure(ctx, 1);
-    if (st != TL_OK) {
-        atomic_store_explicit(&ctx->live_tracking_failed, 1, memory_order_release);
-        return st;
-    }
-
     tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
                                                    memory_order_relaxed);
     size_t mask = tab->cap - 1;
@@ -942,7 +941,7 @@ static tl_status_t tl_py_live_insert_locked(tl_py_handle_ctx_t* ctx, PyObject* o
             atomic_store_explicit(&e->state, TL_PY_LIVE_FULL,
                                   memory_order_release);
             ctx->live_len++;
-            return TL_OK;
+            return;
         }
         if (state == TL_PY_LIVE_TOMBSTONE) {
             if (first_tombstone == (size_t)-1) {
@@ -953,7 +952,7 @@ static tl_status_t tl_py_live_insert_locked(tl_py_handle_ctx_t* ctx, PyObject* o
                 e->epoch = ins_epoch;   /* keep the oldest (most conservative) */
             }
             atomic_fetch_add_explicit(&e->count, 1, memory_order_relaxed);
-            return TL_OK;
+            return;
         }
         idx = (idx + 1) & mask;
     }
@@ -1000,20 +999,31 @@ static void tl_py_live_drop_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
     }
 }
 
-tl_status_t tl_py_live_note_insert(tl_py_handle_ctx_t* ctx, PyObject* obj,
-                                   uint64_t ins_epoch)
+tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n,
+                              uint64_t ins_epoch, int grow)
 {
 #ifndef NDEBUG
     assert(tl_py_attached_to_interp(ctx) &&
-           "tl_py_live_note_insert requires owning interpreter");
+           "tl_py_live_note_n requires owning interpreter");
 #endif
 
-    if (ctx == NULL || obj == NULL) {
+    if (ctx == NULL) {
         return TL_EINVAL;
     }
 
     TL_PY_MUTEX_LOCK(&ctx->live_lock);
-    tl_status_t st = tl_py_live_insert_locked(ctx, obj, ins_epoch);
+    tl_status_t st = tl_py_live_ensure(ctx, n, grow);   /* room for all n: no insert fails */
+    for (size_t i = 0; st == TL_OK && i < n; i++) {
+        tl_py_live_insert_locked(ctx, objs[i], ins_epoch);
+    }
+    TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
+    return st;
+}
+
+tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, size_t n)
+{
+    TL_PY_MUTEX_LOCK(&ctx->live_lock);
+    tl_status_t st = tl_py_live_ensure(ctx, n, 1);
     TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
     return st;
 }

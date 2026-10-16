@@ -17,7 +17,6 @@ import sys
 from textwrap import dedent
 
 import pytest
-
 from timelog import _timelog
 
 pytestmark = [pytest.mark.freethreading]
@@ -103,3 +102,37 @@ def test_f002_readers_do_not_wait_for_a_long_engine_call(compat_package_root):
     assert call >= HOLD and out["reads"] > 0, f"trigger not reached: no read started inside the flush {out}"
     assert out["worst"] < call / 4, f"a read waited {out['worst']:.3f} s for the {call:.3f} s flush (F-002) {out}"
     assert out["gap"] < call / 4, f"an unrelated thread stalled {out['gap']:.3f} s in the {call:.3f} s flush {out}"
+
+
+def test_f173_one_core_lock_hold_per_write():
+    """F-173: a write takes core_lock once (test builds count the acquisitions): lock_writable, the F-152 insert epoch,
+    the payloads' live-table registration (under live_lock, the edge core_lock -> live_lock) and the engine insert
+    share one hold. 1.4.1's F-092 fix registered first, in a hold of its own, and took core_lock again for the insert.
+    A write whose payloads do not fit the live table grows it outside core_lock (the rehash is O(live)) and takes the
+    lock twice: here the first insert, which creates the table."""
+    _require_hooks()
+    from array import array
+
+    from timelog import Timelog
+
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log._lock_stats(True)
+    log.append(-1, object())                        # creates the live table, outside core_lock
+    first = log._lock_stats(True)["core_lock"][0]
+    log.bulk_append(array("q", range(-3000, -1500)), [object() for _ in range(1500)])   # grows it to fit what follows
+    log._lock_stats(True)
+    counts = {}
+    for ts in range(1000):
+        log.append(ts, object())
+    counts["append"] = log._lock_stats(True)["core_lock"][0]
+    for ts in range(1000, 1100):
+        log.extend([(ts, object())])
+    counts["extend"] = log._lock_stats(True)["core_lock"][0]
+    log.bulk_append(array("q", range(2000, 2100)), [object() for _ in range(100)])
+    counts["bulk_append"] = log._lock_stats(True)["core_lock"][0]
+    log.delete_range(0, 10)
+    log.delete_before(-2000)
+    counts["deletes"] = log._lock_stats(True)["core_lock"][0]
+    log.close()
+    assert counts == {"append": 1000, "extend": 100, "bulk_append": 1, "deletes": 2}, counts
+    assert first == 2, f"the first insert took core_lock {first} times, not 2 (grow outside, then write)"

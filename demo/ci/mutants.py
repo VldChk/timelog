@@ -275,13 +275,14 @@ mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
-_NOTE = "(void)tl_py_live_note_insert(hctx, {}, tl_py_pin_epoch_now(hctx));"
+_NOTE = "(void)tl_py_live_note_n(hctx, {}, tl_py_pin_epoch_now(hctx), 1);"
 mut("F-092", "py-ft", "killed",
-    (PYT, "            nst = tl_py_live_note_insert(hctx, objs[noted], ins_epoch);", "            nst = TL_OK; (void)ins_epoch;   /* MUTANT: registered after the engine call */"),
-    (PYT, "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n", "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("obj") + "\n    }\n"),
-    (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        for (size_t i = 0; i < n; i++) {\n            " + _NOTE.format("objs[i]") + "\n        }"),
-    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
-    why="stack 08: payloads registered after core_lock is released")
+    (PYT, "        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);", "        tl_status_t st = TL_OK; (void)grow;   /* MUTANT: registered after the engine call */"),
+    (PYT, "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n", "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("&obj, 1") + "\n    }\n"),
+    (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        " + _NOTE.format("objs, n")),
+    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        TL_PY_UNLOCK(self);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            " + _NOTE.format("items, (size_t)bn") + "\n"),
+    why="stack 08: payloads registered after core_lock is released (re-anchored by bind/U8: the registration moved "
+        "into the insert's hold)")
 mut("F-152", "py", "killed",
     (PYH, "        n->ins = tl_py_live_first_epoch(ctx, n->obj);", "        n->ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch;"),
     (PYH, "            while (p != NULL && p->stamp > n->stamp) {\n                p = p->prev;\n            }", "            /* MUTANT: any live pin blocks every release */"),
@@ -782,6 +783,15 @@ mut("F-002-exclusion", "py-ft-hooks", "killed",
      "        if (1) {   /* MUTANT: writes overlap long calls */\n            return 0;\n        }"),
     why="a write runs while another thread's flush is inside the engine, against the engine's single-writer rule "
         "(test_f002_a_writer_waits_for_a_long_call_detached)", threaded=True)
+_GROW = "    for (int grow = 0;; grow = 1) {"
+mut("F-173", "py-ft-hooks", "killed",
+    (PYT, _GROW, "    tl_py_handle_ctx_decref(tl_py_acquire_owned_handle_ctx(self));   /* MUTANT: a hold of its own */\n" + _GROW),
+    why="a write takes core_lock twice, its registration in a hold of its own as in 1.4.1 "
+        "(test_f173_one_core_lock_hold_per_write)")
+mut("F-173-grow", "py-ft-hooks", "killed",
+    (PYT, _GROW, "    for (int grow = 1;; grow = 1) {   /* MUTANT: the rehash runs under core_lock */"),
+    why="a write that grows the live table rehashes it, O(live), inside its core_lock hold "
+        "(test_f173_one_core_lock_hold_per_write: the first insert takes core_lock once, not twice)")
 
 
 # ---- perf/ooo-sort (CP5): the OOO head sort is an in-tree merge sort (F-166) ----------------------------------------

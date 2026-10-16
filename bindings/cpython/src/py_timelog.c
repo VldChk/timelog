@@ -554,8 +554,7 @@ static tl_py_handle_ctx_t* tl_py_own_handle_ctx_locked(PyTimelog* self)
 }
 
 /*
- * Same, but acquires core_lock itself. For paths (flush/compact/maintenance)
- * that release the lock inside a core-call helper before draining.
+ * Same, but acquires core_lock itself: the getters and tl_py_drain_owned.
  */
 static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -586,10 +585,13 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 #endif
 
 /*
- * F-092: register n payloads in the live table BEFORE the engine call, before
- * core_lock is taken (a registration may grow the table, O(live) under
- * live_lock; under core_lock every reader would wait for it), then take
- * core_lock.
+ * F-092, F-173: take core_lock for a write of n payloads (tl_py_lock_writable)
+ * and, in the same hold, register them in the live table before the engine
+ * call: one core_lock acquisition per write. The F-152 insert epoch is sampled
+ * inside the hold (py_handle.h). Lock order core_lock -> live_lock. Payloads
+ * that do not fit the table without a rehash (O(live) under live_lock) make
+ * the write grow it first with core_lock released, so no reader waits for the
+ * rehash, and take core_lock a second time.
  *
  * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
  * every objs[i] registered in *out_hctx. The caller already owns one strong
@@ -607,55 +609,29 @@ static int
 tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
                        tl_py_handle_ctx_t** out_hctx)
 {
-    for (;;) {
-        tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
-        if (hctx == NULL) {
-            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+    for (int grow = 0;; grow = 1) {   /* at most twice: grow == 1 never returns TL_EBUSY */
+        if (tl_py_lock_writable(self, 1) < 0) {
             return -1;
         }
-
-        /* F-152 insert epoch, sampled BEFORE core_lock is taken for the engine
-         * call: a pin whose stamp is <= this sample finished its own core_lock
-         * section (pin entry + snapshot) before ours, so it cannot see these
-         * records; sampling earlier than under the lock only widens the
-         * blocking window (conservative), sampling after the unlock would not
-         * be safe. Re-sampled per attempt (a reopen brings a new context). */
-        uint64_t ins_epoch = tl_py_pin_epoch_now(hctx);
-        tl_status_t nst = TL_OK;
-        size_t noted = 0;
-        for (; noted < n; noted++) {
-            nst = tl_py_live_note_insert(hctx, objs[noted], ins_epoch);
-            if (nst != TL_OK) {
-                break;
-            }
+        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);
+        if (st == TL_OK) {
+            *out_hctx = hctx;
+            return 0;
         }
-
-        int reopened = 0;
-        if (nst == TL_OK && tl_py_lock_writable(self, 1) == 0) {
-            if (atomic_load_explicit(&self->handle_ctx,
-                                     memory_order_acquire) == hctx) {
-                *out_hctx = hctx;
-                return 0;
-            }
-            /* close() + reopen between the two lock holds: the engine now
-             * belongs to another context. Undo and redo against that one. */
-            TL_PY_UNLOCK(self);
-            reopened = 1;
+        TL_PY_UNLOCK(self);
+        if (st == TL_EBUSY) {
+            st = tl_py_live_reserve(hctx, n);   /* the rehash, outside core_lock */
         }
-
-        tl_py_live_unnote_n(hctx, objs, noted);
         {
             TL_PY_PRESERVE_EXC_BEGIN;
             tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
             TL_PY_PRESERVE_EXC_END;
         }
-        if (reopened) {
-            continue;
+        if (st != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, st);
+            return -1;
         }
-        if (nst != TL_OK) {
-            (void)TL_PY_RAISE_STATUS(self, nst);
-        }
-        return -1;
     }
 }
 
@@ -1892,9 +1868,8 @@ success:
  * back and the status is raised (previously the chunk/tail paths returned
  * NULL without setting an exception -> SystemError).
  *
- * drain_now=1 drains the retired queue on success (single-batch sequence
- * path); the chunked streaming paths pass 0 and defer to tl_py_drain_owned
- * at end of stream.
+ * drain_now=1 drains the retired queue on success (the sequence path and the
+ * streaming path's last chunk); full streaming chunks pass 0.
  *
  * Returns 0 on success, -1 with a Python exception set on failure. On -1 the
  * caller must NOT touch objs[0..n-1] again: they are either committed to the
@@ -2129,7 +2104,8 @@ error_seq:
         }
     }
 
-    /* Flush remaining chunk */
+    /* Flush remaining chunk. It drains through its own handle context, so an
+     * extend() of up to one chunk takes core_lock once (F-173). */
     if (n > 0) {
         tl_status_t st;
         tl_py_handle_ctx_t* hctx = NULL;
@@ -2140,16 +2116,17 @@ error_seq:
         TL_PY_UNLOCK(self);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                      /*drain_now=*/0, &busy_seen) < 0) {
+                                      /*drain_now=*/1, &busy_seen) < 0) {
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
+    } else {
+        tl_py_drain_owned(self);   /* empty, or ended on a chunk boundary */
     }
 
     free(records);
     free(objs);
     Py_DECREF(it);
-    tl_py_drain_owned(self);
     if (busy_seen) {
         /* Every record of the stream is committed now, so the message is true. */
         TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s",

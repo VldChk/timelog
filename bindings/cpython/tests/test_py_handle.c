@@ -103,7 +103,7 @@ TEST(ctx_last_decref_releases_live_table)
     Py_INCREF(obj);  /* Simulating engine-owned ref. */
     Py_ssize_t refcnt_with_engine_ref = Py_REFCNT(obj);
 
-    ASSERT_EQ(tl_py_live_note_insert(ctx, obj, tl_py_pin_epoch_now(ctx)), TL_OK);
+    ASSERT_EQ(tl_py_live_note_n(ctx, &obj, 1, tl_py_pin_epoch_now(ctx), 1), TL_OK);
     ASSERT_EQ(ctx->live_len, 1);
 
     tl_py_handle_ctx_decref(ctx);
@@ -368,8 +368,8 @@ TEST(f171_cursor_restarts_on_rising_stamps)
     ASSERT(a != NULL && b != NULL);
     Py_INCREF(a);  /* the log's references */
     Py_INCREF(b);
-    ASSERT_EQ(tl_py_live_note_insert(&ctx, a, 0), TL_OK);  /* inserted before every pin */
-    ASSERT_EQ(tl_py_live_note_insert(&ctx, b, 0), TL_OK);
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &a, 1, 0, 1), TL_OK);  /* inserted before every pin */
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &b, 1, 0, 1), TL_OK);
 
     tl_py_pin_t* p0 = tl_py_pins_enter(&ctx);
     tl_py_on_drop_handle(&ctx, 1, tl_py_handle_encode(a));  /* p0 may still yield a */

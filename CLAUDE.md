@@ -402,8 +402,10 @@ contract:
     inside a long engine call, detached, without `core_lock`. Waiters use
     `TL_PY_WAIT_FREE` (detached on free-threaded builds, attached on GIL
     builds).
-  - L2 `handle_ctx.live_lock` (`PyMutex` / `PyThread_type_lock` fallback):
-    live-handle hash table.
+  - L2 `handle_ctx.live_lock` (`tl_py_mutex_t`, a yield spinlock that waits
+    attached, F-167): live-handle hash table. A write registers its payloads
+    under it inside its `core_lock` hold (`core_lock → live_lock`, F-173); a
+    write the table cannot fit grows it (O(live)) with `core_lock` released.
   - L4 per-object `TL_PY_OBJ_LOCK` (`Py_BEGIN_CRITICAL_SECTION`): mutable
     fields on PyTimelog{Iter}, PyPageSpan{Iter}, PyPageSpanObjects{View,Iter}.
 - **Hard invariant**: no `Py_DECREF`, weakref callback, warning, or any code
@@ -437,8 +439,8 @@ drain_retired:   exchange head (ACQ_REL) → Py_DECREF each → free node
 
 **Pins and the interval gate (F-152)**: `pins_enter()` stamps a pin from `pin_epoch` in the
 same `core_lock` hold as `tl_snapshot_acquire`; `pins_exit_and_maybe_drain()` after releasing.
-A retired node carries its payload's insert epoch (`ins`, sampled before `core_lock`) and its
-removal stamp; it is released unless an open pin P has `ins < P.stamp <= stamp`. The pin list
+A retired node carries its payload's insert epoch (`ins`, sampled inside the write's `core_lock`
+hold) and its removal stamp; it is released unless an open pin P has `ins < P.stamp <= stamp`. The pin list
 lives under `pin_lock`; the atomic `pins` count only gates `close()` and `reopen()`.
 
 ### Reference Counting

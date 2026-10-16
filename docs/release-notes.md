@@ -123,8 +123,9 @@ Focus: correctness fixes from the October 2026 review.
 - A computed adaptive window below half a `window_quantum` (below 0.5
   without a quantum) now shrinks the window to one quantum instead of
   keeping the current one.
-- Known cost: a single `append()` is about 30 % slower than in 1.4.0
-  (payload registration now happens before the write); batch writes 3-15 %.
+- Known cost: a single `append()` is slower than in 1.4.0 (each write
+  registers its payloads before the engine insert, in the same lock hold);
+  batch writes less so.
 - `timelog._timelog.__version__` reports the package version. The version
   lives only in `pyproject.toml`; CMake reads it from there.
 - `timelog.__version__` is the version the extension was built from

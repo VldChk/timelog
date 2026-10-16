@@ -63,7 +63,7 @@ def ints(n, start=0):
     return array.array("q", range(start, start + n))
 
 
-@bench("F-092,F-152,F-167", "ns/op")
+@bench("F-092,F-152,F-167,F-173", "ns/op")
 def py_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(200_000)]
     ap = log.append
@@ -82,7 +82,7 @@ def py_setitem():
     return (pc() - t0) / len(objs) * 1e9
 
 
-@bench("F-092,F-091,F-152,F-107", "ns/record")
+@bench("F-092,F-091,F-152,F-107,F-173", "ns/record")
 def py_extend():
     log, pairs = manual(memtable_max_bytes=64 << 20), [(i, P()) for i in range(200_000)]
     t0 = pc()
@@ -90,7 +90,7 @@ def py_extend():
     return (pc() - t0) / len(pairs) * 1e9
 
 
-@bench("F-092,F-152,F-167", "ns/record")
+@bench("F-092,F-152,F-167,F-173", "ns/record")
 def py_bulk_append():
     log, objs = manual(memtable_max_bytes=64 << 20), [P() for _ in range(500_000)]
     ts = ints(len(objs))
