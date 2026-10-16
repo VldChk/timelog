@@ -660,8 +660,11 @@ mut("F-028-py-raise", "py", "killed",
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
-mut("F-055", "core-san", "killed", (CM, '"TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})', '"TL_TEST_GROUPS=${_tl_group}")'),
-    why="the core_group entries lose the LSan suppressions: a bare ctest on a Debug tree reports the by-design leaks")
+mut("F-055", "core-san", "killed",  # cp2b-fix-b: test_timelog carries the suppressions (the CTest entries set none)
+    ("core/tests/test_main.c", '    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\\n"\n'
+     '           "leak:test_lifetime_close_with_outstanding_debug_assert\\n";\n', '    return "";  /* MUTANT */\n'),
+    why="test_timelog loses its LSan suppressions: a bare ctest or a direct run on a Debug tree reports the by-design "
+        "leaks (cp2b-b-7)")
 mut("F-060", "core-san", "killed",
     ("core/tests/test_main.c", "    if (g_test_ctx.passed + g_test_ctx.failed == 0) {", "    if (0) {   /* MUTANT */"),
     why="a selection that runs no test passes; killed by the core_f060_empty_selection entry")

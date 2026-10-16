@@ -139,7 +139,7 @@ else()
     # Debug flags. -Og, not -O0: the always_inline atomic wrappers then see a
     # constant memory order, so Debug and sanitizer runs use the shipped
     # orders instead of seq_cst (F-159). Frame pointers stay, as at -O0:
-    # ASan's malloc stacks need them, and .lsan-suppressions matches on the
+    # ASan's malloc stacks need them, and the LSan suppressions match on the
     # test functions in those stacks.
     set(CMAKE_C_FLAGS_DEBUG "-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1")
     if(TIMELOG_SANITIZER STREQUAL "address-undefined")
@@ -321,15 +321,9 @@ if(TIMELOG_BUILD_CORE_TESTS)
         target_link_libraries(test_timelog PRIVATE Threads::Threads)
     endif()
 
-    # LeakSanitizer suppressions for the two by-design misuse tests, so a bare
-    # ctest on a Debug (ASan) tree passes; ignored without LSan (F-055).
-    set(_tl_lsan "")
-    if(NOT WIN32)
-        set(_tl_lsan "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/.lsan-suppressions")
-    endif()
-
+    # test_timelog carries its LeakSanitizer suppressions (test_main.c), so a
+    # bare ctest or a direct run on a Debug (ASan) tree passes (F-055).
     add_test(NAME timelog_tests COMMAND test_timelog)
-    set_tests_properties(timelog_tests PROPERTIES ENVIRONMENT "${_tl_lsan}")
 
     # Per-group CTest entries (CI runs `ctest -L core_group -j <n>`).
     # Group names MUST match the k_test_suites[] table in
@@ -341,7 +335,7 @@ if(TIMELOG_BUILD_CORE_TESTS)
         concurrency stress
     )
     foreach(_tl_group IN LISTS TIMELOG_TEST_GROUPS)
-        set(_tl_env "TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})
+        set(_tl_env "TL_TEST_GROUPS=${_tl_group}")
         if(_tl_group STREQUAL "stress")
             # Short mode: 4 tests, about 10 s. Without the switch the group
             # runs no test, which test_timelog reports as a failure.

@@ -21,6 +21,19 @@ static bool test_name_in_list(const char* list, const char* name);
  * The slowest test, the full-mode stress run, takes about 60 s. */
 #define TEST_WATCHDOG_SECONDS 300
 
+/* LeakSanitizer reads these suppressions itself, so a direct run of this binary
+ * on a Debug (ASan) tree needs no LSAN_OPTIONS (F-055): the two snapshot-lifetime
+ * misuse tests leak by design (.lsan-suppressions has the same entries). Default
+ * visibility: GCC's shared ASan runtime finds the hook only in .dynsym. */
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
+const char* __lsan_default_suppressions(void);
+const char* __lsan_default_suppressions(void) {
+    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\n"
+           "leak:test_lifetime_close_with_outstanding_debug_assert\n";
+}
+
 #ifndef _WIN32
 static void test_watchdog(int sig) {
     static const char msg[] = "TIMEOUT: the test ran past the per-test watchdog\n";

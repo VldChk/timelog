@@ -766,7 +766,7 @@ Markers defined: `subinterpreters`, `freethreading`, `stress`.
 PYTHONPATH=python python3.14t -m pytest python/tests/test_free_threading.py -v
 
 # Compatibility-baseline legs (same harness CI uses; legs: subinterpreters, freethreading, stress)
-PYTHONPATH=python python3 demo/ci/run_compat_baseline.py --legs subinterpreters,freethreading \
+PYTHONPATH=python python3.14t demo/ci/run_compat_baseline.py --legs subinterpreters,freethreading \
   --summary-json demo/benchmark_runs/compat.local.json --summary-md demo/benchmark_runs/compat.local.md
 
 # Static phase checks (run in tests-pr.yml / docs-check.yml)
