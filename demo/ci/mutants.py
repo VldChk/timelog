@@ -773,8 +773,8 @@ mut("F-002", "py-ft-hooks", "killed",
     (PYT, "    PyThread_acquire_lock(self->op_lock, 1);\n    TL_PY_UNLOCK(self);\n}",
      "    PyThread_acquire_lock(self->op_lock, 1);\n}   /* MUTANT: core_lock stays held across the long call */"),
     (PYT, "    atomic_store_explicit(&self->op_busy, 0, memory_order_release);\n    PyThread_release_lock(self->op_lock);\n",
-     "    atomic_store_explicit(&self->op_busy, 0, memory_order_release);\n    PyThread_release_lock(self->op_lock);\n"
-     "    PyThread_release_lock(self->core_lock);   /* MUTANT */\n"),
+     ("    atomic_store_explicit(&self->op_busy, 0, memory_order_release);\n    PyThread_release_lock(self->op_lock);\n"
+      "    PyThread_release_lock(self->core_lock);   /* MUTANT */\n")),
     why="a long engine call holds core_lock, detached, for its whole run: every read waits for it "
         "(test_f002_readers_do_not_wait_for_a_long_engine_call)", threaded=True)
 mut("F-002-exclusion", "py-ft-hooks", "killed",
