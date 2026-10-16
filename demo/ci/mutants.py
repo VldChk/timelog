@@ -101,7 +101,7 @@ ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
 CODEX = {
     "adaptive-candidate-identity": [(CMP, "        candidate_window = tl_adaptive_compute_candidate(\n            &tl->adaptive,\n            &tl->config.adaptive,\n            original_window);\n", "        candidate_window = original_window; /* MUTATION */\n")],
-    "adaptive-never-commits": [(CMP, "                    tl->effective_window_size = candidate_window;\n", "                    /* MUTATION: window never committed */\n")],
+    "adaptive-never-commits": [(CMP, "            tl->effective_window_size = candidate_window;\n", "            /* MUTATION: window never committed */\n")],
     "adaptive-no-density": [(TL, "    if (st == TL_OK && tl->config.adaptive.target_records > 0) {\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n", "    if (0 && st == TL_OK && tl->config.adaptive.target_records > 0) { /* MUTATION */\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n")],
     "bg-never-compacts": [(TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) && /* MUTATION */\n")],
     "bg-never-flushes": [(TL, "        if (work & TL_WORK_FLUSH) {\n            tl_status_t st = TL_EOF;\n", "        if (0 && (work & TL_WORK_FLUSH)) { /* MUTATION */\n            tl_status_t st = TL_EOF;\n")],
@@ -110,10 +110,10 @@ CODEX = {
                          (TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);\n", "    (void)cutoff; tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, TL_TS_MAX, seq); /* MUTATION */\n")],
     "flush-fails": [(TL, "tl_status_t tl_flush(tl_timelog_t* tl) {\n", "tl_status_t tl_flush(tl_timelog_t* tl) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "append-fails": [(TL, "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n", "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
-    "compact-always-einternal": [(CMP, "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n", "    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
-    "no-grid-freeze": [(CMP, "                        tl->window_grid_frozen = true;\n", "                        /* MUTATION: grid never frozen */\n")],
+    "compact-always-einternal": [(CMP, "tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {\n    TL_ASSERT(tl != NULL);\n", "tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {\n    TL_ASSERT(tl != NULL);\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
+    "no-grid-freeze": [(CMP, "                tl->window_grid_frozen = true;\n", "                /* MUTATION: grid never frozen */\n")],
     "pending-never-cleared": [(TL, "        if (was_explicit && !keep) {\n", "        if (0 && was_explicit && !keep) { /* MUTATION */\n")],
-    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n\n        /* An explicit request stays armed", "        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* An explicit request stays armed")],
+    "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, &capped);\n\n        /* An explicit request stays armed", "        tl_status_t st = tl_compact_one(tl, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* An explicit request stays armed")],
     "no-open-log": [(TL, "    TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",", "    if (0) TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",")],
 }
 # Left out as equivalent on the stack: eoverflow-keeps-pending (= S3; compaction cannot return TL_EOVERFLOW after stack
@@ -121,6 +121,8 @@ CODEX = {
 # The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a). The two bg-never-* rows (re-anchored
 # by core/U2) are killed by its background-worker tests; bg-never-flushes also by f003_wait_backpressure_relieved; both
 # by f118_background_worker_liveness. adaptive-no-density and no-grid-freeze: f118_adaptive_grid_freeze (unit killers).
+# adaptive-never-commits, compact-always-einternal, no-grid-freeze and enomem-wipes-data re-anchored by cp5-fix-a
+# (tl_compact_one publishes once, without its attempt loop).
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("adaptive-no-density", "killed"), ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
@@ -187,12 +189,13 @@ _FIND_WINDOW = ("core/src/storage/tl_manifest.c",
 mut("S7b", "core", "killed", (*_FIND_WINDOW, "    return (ts >= seg->min_ts && ts <= seg->max_ts) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="an input record's L1 segment found by its records' range, not its window (guide pitfall 6); "
         "f118_compact_l1_selection_by_window")
-_S8 = (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);",
-       "    if (tl->manifest != ctx->base_manifest && 0) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);")
+_S8 = (CMP, "        if (tl->manifest == ctx->base_manifest) {\n            break;\n        }",
+       "        if (tl->manifest == ctx->base_manifest || 1) {\n            break;\n        }")
 mut("S8", "core", "killed", _S8,
     why="compaction publishes on a stale manifest, dropping the newer L0 segment a flush added (re-anchored by F-044's "
-        "rebase); f044_publish_rebases_over_a_flush")
-# M* rows were planted for the fuzz harness; the review never ran them against the C suite. Those marked
+        "rebase, then by cp5-fix-a's publish loop); f044_publish_rebases_over_a_flush")
+# M* rows were planted for the fuzz harness; the review never ran them against the C suite (M10a and M10d re-anchored
+# by cp5-fix-a: tl_compact_one publishes once). Those marked
 # survives:F-118 survive it on the integration branch (new members of the F-118 class, found 2026-10-09); those in
 # ORACLE are killed by the oracle suite.
 ALGO_M = [
@@ -212,10 +215,10 @@ ALGO_M = [
     ("M08c", "core/src/storage/tl_manifest.c", "        if (m->l1[mid]->max_ts < t1) {", "        if (m->l1[mid]->max_ts <= t1) {", "L1 search skips a segment whose max_ts == t1", "killed"),
     ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview", "killed"),
     ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview", "killed"),
-    ("M10a", CMP, "                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                    }", "                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                        ctx.on_drop_handle(ctx.on_drop_ctx,\n                                           ctx.dropped_records[i].ts,\n                                           ctx.dropped_records[i].handle);\n                    }", "drop callback fired twice per compaction drop", "killed"),
+    ("M10a", CMP, "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "drop callback fired twice per compaction drop", "killed"),
     ("M10b", TL, "            if (st == TL_OK) {\n                tl__emit_drop_callbacks(tl, dropped, dropped_len);\n            } else if (dropped != NULL) {", "            if (st == TL_OK) {\n                if (dropped != NULL) tl__free(&tl->alloc, dropped);\n            } else if (dropped != NULL) {", "drop callback never fired by a flush", "killed"),
     ("M10c", TL, "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);", "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    if (dropped != NULL) tl__free(&tl->alloc, dropped);", "drop callback never fired by a sealing write", "killed"),
-    ("M10d", CMP, "        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "        if (ctx.on_drop_handle != NULL) { /* MUTANT */\n            for (size_t i = 0; i < ctx.dropped_len; i++) {\n                ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n            }\n            ctx.dropped_len = 0;\n        }\n        st = tl_compact_publish(&ctx);\n        if (st != TL_EBUSY) {\n            if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "killed"),
+    ("M10d", CMP, "    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "    if (ctx.on_drop_handle != NULL) { /* MUTANT */\n        for (size_t i = 0; i < ctx.dropped_len; i++) {\n            ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n        }\n        ctx.dropped_len = 0;\n    }\n    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "killed"),
     ("M11", "core/src/internal/tl_heap.c", "    return a->tie_break_key < b->tie_break_key;", "    return a->tie_break_key > b->tie_break_key;", "equal timestamps merged in reverse source order", "killed"),
     ("M12", TL, "        tl_scan_decision_t decision = fn(ctx, &rec);", "        tl_record_t bad = rec; bad.handle ^= 1;\n        tl_scan_decision_t decision = fn(ctx, &bad);", "tl_scan_range passes a corrupted handle", "killed"),
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1", "killed"),
@@ -976,12 +979,12 @@ mut("F-047", "core", "killed",
      "    for (size_t i = 0; i < len; i++) {   /* MUTANT: v1.4.0's linear membership */\n"
      "        if (arr[i] == seg) return true;\n    }\n    return false;"),
     why="builder membership is a linear scan again: O(n^2) per remove-and-re-add (f047_builder_cost_is_flat)")
-mut("F-044", "core", "killed",
+mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the publish loop
     (CMP, "        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);\n        TL_UNLOCK_WRITER(tl);\n"
           "        tl_manifest_release(new_manifest);\n        tl_manifest_release(ctx->base_manifest);\n"
-          "        ctx->base_manifest = live;\n        return TL_EBUSY;",
+          "        ctx->base_manifest = live;\n",
      "        TL_UNLOCK_WRITER(tl);   /* MUTANT: v1.4.0's strict publish, the merge never lands */\n"
-     "        tl_manifest_release(new_manifest);\n        return TL_EBUSY;"),
+     "        TL_UNLOCK_FLUSH(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n"),
     why="publish discards the merge after any flush instead of rebasing (f044_publish_rebases_over_a_flush)")
 mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
     why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
@@ -996,6 +999,14 @@ mut("F-044-order", "core", "killed",
 # compaction: threaded, 3 kills of 3.
 mut("S8", "oracle", "killed", _S8, threaded=True,
     why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
+
+# ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044) ---------------------------------
+mut("F-044-flush-mu", "core", "killed",
+    (CMP, "    TL_LOCK_FLUSH(tl);\n    tl_manifest_t* new_manifest = NULL;", "    tl_manifest_t* new_manifest = NULL;   /* MUTANT */"),
+    (CMP, "            TL_UNLOCK_FLUSH(tl);\n            return st;", "            return st;"),
+    (CMP, "    TL_UNLOCK_WRITER(tl);\n    TL_UNLOCK_FLUSH(tl);\n", "    TL_UNLOCK_WRITER(tl);\n"),
+    why="the publish takes no flush_mu: a flush lands between each build and its compare, and an application that "
+        "flushes faster than a manifest build starves compaction (f044_flush_in_the_publish_window_waits)")
 
 # ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
 mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
