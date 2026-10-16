@@ -1283,6 +1283,11 @@ mut("F-171-walk", "py-ft-hooks", "killed",
      "                while (p != NULL && p->stamp > slots[i].stamp) {"),
     why="F-171 (a): CP1's O(nodes x pins) walk; the gate counts chunk x readers pin steps per hold "
         "(test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold; lock_probes.py hold_readers, F-212)")
+mut("F-002-oplock-rule", "ci", "killed",
+    ("demo/ci/check_layer_a_static.py", "    return violations + check_heap_traverse_invariants(rel, text) + check_op_lock_waits(rel, text)\n",
+     "    return violations + check_heap_traverse_invariants(rel, text)   # MUTANT: op_lock waits unchecked\n"),
+    why="the Layer A gate checks core_lock waits only: an attached op_lock wait anywhere passes "
+        "(test_f002_op_lock_is_taken_only_by_the_op_token_helpers, CP4-A-8)")
 # CP4-A-2, CP4-B-10, CP4-C-5: the same seam rows on a GIL build, where F-002 and F-003 froze the interpreter.
 for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
            ("F-002", "F-002-exclusion", "F-003", "F-003-lock", "F-173", "F-002-reattach")]:
