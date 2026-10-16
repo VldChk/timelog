@@ -334,7 +334,8 @@ mut("F-169", "py", "killed", ("bindings/cpython/include/timelogpy/py_compat.h", 
 
 # ---- CI gate scripts (suite ci) -------------------------------------------------------------------------------------
 LA = "demo/ci/check_layer_a_static.py"
-mut("F-145-rules", "ci", "killed", (LA, '"process-global Python object",\n        re.compile(r"^', '"process-global Python object",\n        re.compile(r"(?!)^'),
+mut("F-145-rules", "ci", "killed", (LA, '"process-global Python object",\n        re.compile(GLOBAL',
+                                    '"process-global Python object",\n        re.compile(r"(?!)" + GLOBAL'),
     why="the Layer A gate passes a new process-global static PyObject*")
 mut("F-145-lines", "ci", "killed", (LA, 'lambda m: re.sub(r"[^\\n]", " ", m.group())', 'lambda m: ""'),
     why="comment stripping deletes newlines, so line numbers are too small")
@@ -827,6 +828,14 @@ mut("F-116-handle-high-volume", "core", "killed", _NEIGHBOUR, only("stress_high_
     why="the high-volume test's scan compared timestamps only (cp2b-v-5)")
 mut("F-116-handle-long-running", "core", "killed", _NEIGHBOUR, only("stress_long_running_maintenance"),
     why="the long-running test's scans compared timestamps only (cp2b-v-5)")
+# The Layer A rules (F-145, cp2b-v-2): test_f145_flags_column_0_typedef_and_thread_local_globals.
+mut("F-145-col0", "ci", "killed", (LA, r'GLOBAL = r"^(?:\s*static\s+|(?:extern\s+)?)', r'GLOBAL = r"^(?:\s*static\s+)'),
+    why="a column-0 global without static passes: tl_py_module_state_t *g = NULL;, int g = 0;")
+mut("F-145-lock", "ci", "killed", (LA, r"|PyThread_type_lock\s+)", ")"),
+    why="a static PyThread_type_lock, a pointer behind a typedef, passes the Layer A gate")
+mut("F-145-tls", "ci", "killed",
+    (LA, "(?:volatile|_Thread_local|thread_local|__thread|TL_THREAD_LOCAL)", "(?:volatile)"),
+    why="a thread-local PyObject* passes: one OS thread shares it across the interpreters it runs")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
@@ -1181,11 +1190,12 @@ mut("F-203", "ci", "killed",
     ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
     why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")
 # The Layer A rules (F-145, cp2b-a-1): test_f145_flags_file_scope_and_static_pointers.
-mut("F-145-filescope", "ci", "killed", (LA, r're.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object',
+mut("F-145-filescope", "ci", "killed", (LA, r're.compile(GLOBAL + r"(?:const\s+)?Py\w*Object',
                                         r're.compile(r"^\s*static\s+(?:const\s+)?Py\w*Object'),
     why="a file-scope PyObject* g_cache passes the Layer A gate: the rule needs static again (cp2b-a-1)")
-mut("F-145-static-ptr", "ci", "killed", (LA, '        "process-global mutable pointer",\n        re.compile(r"^',
-                                         '        "process-global mutable pointer",\n        re.compile(r"(?!)^'),
+mut("F-145-static-ptr", "ci", "killed",
+    (LA, '        "process-global mutable pointer",\n        re.compile(GLOBAL',
+     '        "process-global mutable pointer",\n        re.compile(r"(?!)" + GLOBAL'),
     why="module state cached in a static pointer passes the Layer A gate (cp2b-a-1)")
 # The Correctness E2E leg (F-139, cp2b-a-8, cp2b-b-5): the f139 tests in demo/tests/test_correctness_ci.py.
 mut("F-139-after-loop", "e2e", "killed", (CK, "            if not self.side_probe_runs:\n                self._side_probes()\n", ""),

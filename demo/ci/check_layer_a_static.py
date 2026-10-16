@@ -29,6 +29,10 @@ class Rule:
     allowed_in: tuple[str, ...] = ()  # files where the pattern is the sanctioned implementation
 
 
+# Where a declaration is process-global (F-145): static anywhere, or at column 0 (file scope) with or without extern,
+# thread-local included, as one OS thread runs several interpreters (cp2b-a-1, cp2b-v-2).
+GLOBAL = r"^(?:\s*static\s+|(?:extern\s+)?)(?:(?:volatile|_Thread_local|thread_local|__thread|TL_THREAD_LOCAL)\s+)*"
+
 RULES = (
     Rule(
         "static extension type address",
@@ -82,23 +86,28 @@ RULES = (
         "false no-subinterpreter wording",
         re.compile(r"\bdeclares no subinterpreters\b", re.IGNORECASE),
     ),
-    # Generic rules (F-145): each flags a whole class of regression, not a historical name.
-    # A Python object pointer that is static anywhere, or at column 0 (file scope) with or without extern; any other
-    # non-const static pointer, such as module state cached in a static (cp2b-a-1; static char* kwlist[] is allowed).
-    # ponytail: one line at a time; a declaration split over lines, wrapped in a struct or with an attribute passes.
+    # Generic rules (F-145): each flags a whole class of regression, not a historical name. A GLOBAL Python object
+    # pointer, any other non-const pointer (the pointer typedef PyThread_type_lock too) and a non-atomic C scalar;
+    # static char* kwlist[] is allowed.
+    # ponytail: one line at a time; a declaration split over lines, wrapped in a struct or with an attribute passes, and
+    # so does a by-value struct, enum or other typedef (static PyMutex g;, a function pointer typedef).
     Rule(
         "process-global Python object",
-        re.compile(r"^(?:\s*static\s+|(?:extern\s+)?)(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
+        re.compile(GLOBAL + r"(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
     ),
     Rule(
         "process-global mutable pointer",
-        re.compile(r"^\s*static\s+(?:volatile\s+)?(?!const\b|Py\w*Object\b)(?:struct\s+)?\w+\s*\*[\s*]*\w+\s*(?:=|;|,)"),
+        re.compile(GLOBAL + r"(?!const\b|Py\w*Object\b)(?:(?:struct\s+)?\w+\s*\*[\s*]*|PyThread_type_lock\s+)"
+                   r"\w+\s*(?:=|;|,)"),
     ),
     Rule(
         "process-global non-atomic C scalar",
         re.compile(
-            r"^\s*static\s+(?:volatile\s+)?(?:(?:unsigned|signed|short|long|char|int|bool|_Bool|float"
-            r"|double|size_t|Py_ssize_t|u?int(?:8|16|32|64)_t)\s+)+\w+\s*(?:=|;|\[|,)"
+            GLOBAL + r"(?:(?:unsigned|signed|short|long|char|int|bool|_Bool|float"
+            r"|double|size_t|Py_ssize_t|u?int(?:8|16|32|64)_t)\s+)+"
+            # allowed: py_iter.c:34-35, the py_iter C test's two failpoints, built only with TL_PY_ITER_TEST_HOOKS
+            # into that test's executable, never into the extension
+            r"(?!tl_py_iter_fail_after_fetch_)\w+\s*(?:=|;|\[|,)"
         ),
     ),
     Rule(

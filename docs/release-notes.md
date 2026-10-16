@@ -416,9 +416,11 @@ Focus: correctness fixes from the October 2026 review.
   with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
   `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
 - The Layer A gate (`demo/ci/check_layer_a_static.py`) flags a Python object
-  pointer declared at file scope with or without `static` or `extern`, and any
-  non-const static pointer (module state cached in a static); its generic rules
-  matched only lines that start with `static`.
+  pointer, any other non-const pointer (module state cached in a global, a
+  `PyThread_type_lock`) and a non-atomic C scalar declared at file scope with
+  or without `static` or `extern`, or `static` in a function, thread-local ones
+  too; its generic rules matched only lines that start with `static`, and only
+  Python object pointers without it.
 - Correctness E2E (`demo/correctness_checker.py`): a leg that ends before the
   first boundary or side probe (a slow runner) runs each once at the end, and
   the summary counts them (`boundary_probes`, `side_probes`). The checker's

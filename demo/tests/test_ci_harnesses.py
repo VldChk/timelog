@@ -74,6 +74,18 @@ class LayerAStaticCheckTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue(layer_a.scan_c_text("m.c", line + "\n"), "not flagged")
 
+    def test_f145_flags_column_0_typedef_and_thread_local_globals(self) -> None:
+        # cp2b-v-2: the verifier's four lines passed (only Python object pointers were caught at column 0)
+        for line in ("tl_py_module_state_t *g = NULL;", "int g = 0;", "static PyThread_type_lock g = NULL;",
+                     "static _Thread_local PyObject *g;"):
+            with self.subTest(line=line):
+                self.assertTrue(layer_a.scan_c_text("m.c", line + "\n"), "not flagged")
+        # allowed: py_iter.c's two test failpoints (TL_PY_ITER_TEST_HOOKS only) and a column-0 prototype
+        for line in ("volatile int tl_py_iter_fail_after_fetch_iternext = 0;",
+                     "volatile int tl_py_iter_fail_after_fetch_next_batch = 0;", "int tl_py_count(PyObject* x);"):
+            with self.subTest(line=line):
+                self.assertEqual(layer_a.scan_c_text("bindings/cpython/src/py_iter.c", line + "\n"), [])
+
     def test_f145_allowed_lines_are_not_flagged(self) -> None:
         for line in F145_ALLOWED:
             with self.subTest(line=line):
@@ -84,7 +96,7 @@ class LayerAStaticCheckTests(unittest.TestCase):
             "/* A rationale comment may name PyTimelogError\n"
             " * over several lines.\n"
             " */\n"
-            "int ok; // PyTimelogError in a line comment\n"
+            "    int ok; // PyTimelogError in a line comment\n"
             "    PyObject* e = PyTimelogError;\n"
         )
         lines = [v.split(":")[1] for v in layer_a.scan_c_text("m.c", text)]
