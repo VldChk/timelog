@@ -99,7 +99,12 @@ Set these GitHub checks as required:
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
-merge once they are set as required checks here.
+merge once they are set as required checks here. The free-threaded job runs a
+stock 3.14t, whose allocator and stop-the-world TSan cannot see, so its gate
+leaves out a race after a finished thread and a race inside the collector's
+traversal of a timelog object. A race between a timelog `tp_traverse` and a
+write made with no thread state attached is therefore out of CI's sight; the
+local `ft-tsan-full` leg (a TSan-built interpreter) counts both kinds.
 
 ## Packaging and Release Workflows
 

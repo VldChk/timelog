@@ -894,9 +894,21 @@ mut("F-084-nodir", "ci", "killed",
     (VM, '    if not rep.is_dir():\n        print(f"tsan: no report directory {rep}")\n        return 1\n', ""),
     why="CI's TSan gate passes when the reports went to a directory it does not read (cp2b-a-6)")
 mut("F-084-gil", "ci", "killed",
-    (SAN, '"${RUNNER_TEMP}/tsan" --count-finished || exit 1', '"${RUNNER_TEMP}/tsan" || exit 1'),
-    why="the GIL-build TSan job drops a race after a finished thread, an exemption only the stock free-threaded "
-        "interpreter needs (cp2b-a-12)")
+    (SAN, '"${RUNNER_TEMP}/tsan" --gil-build || exit 1', '"${RUNNER_TEMP}/tsan" || exit 1'),
+    why="the GIL-build TSan job drops a race after a finished thread or in the collector's traversal, exemptions only "
+        "the stock free-threaded interpreter needs (cp2b-a-12)")
+# The stock rule for the collector's traversal (F-067's reports): test_f084_the_collectors_traversal_counts_...
+_TRAVERSE = '                  and any(map(TL_TRAVERSE.search, racing))):\n'
+mut("F-084-traverse", "ci", "killed",
+    (VM, '            elif (kind == "WARNING" and stock and body.startswith(": data race")\n' + _TRAVERSE
+     + "                traversed += 1\n", ""),
+    why="ft-tsan and CI's free-threaded job fail on the collector's traversal of an iterator a reader just made, "
+        "which the stop-the-world orders (F-067's reports)")
+mut("F-084-traverse-stock", "ci", "killed",
+    (VM, 'stock and body.startswith(": data race")\n' + _TRAVERSE, 'body.startswith(": data race")\n' + _TRAVERSE),
+    why="ft-tsan-full drops a race in a timelog tp_traverse too, where TSan sees the stop-the-world: a real race")
+mut("F-084-traverse-kind", "ci", "killed", (VM, 'body.startswith(": data race")\n' + _TRAVERSE, "True\n" + _TRAVERSE),
+    why="the stock rule drops a heap-use-after-free in a timelog tp_traverse: the collector walking freed memory")
 mut("F-203", "ci", "killed",
     ("demo/ci/revert_check.py", r'names(r"RUN_TEST(_OR_EXIT)?\([a-z0-9_]+\)"', r'names(r"RUN_TEST\([a-z0-9_]+\)"'),
     why="revert_check sees no RUN_TEST_OR_EXIT test: a revert of F-003's fixes reads as NOTEST (cp2b-c-1)")

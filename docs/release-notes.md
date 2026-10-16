@@ -304,9 +304,13 @@ Focus: correctness fixes from the October 2026 review.
   such as `PyDict_Next` on a dict another thread writes), unless
   CPython's own list names the race (`demo/ci/cpython_tsan_races.txt`, CPython
   3.14.3's `Tools/tsan/suppressions_free_threading.txt`, applied by the counter
-  to the CPython frames only). The GIL-build subinterpreter job counts a race
-  after a finished thread (`tsan-gate --count-finished`), and the gate fails
-  when its report directory is missing.
+  to the CPython frames only). On the stock free-threaded interpreter (the
+  ft-tsan leg and CI's free-threaded job) it leaves out a race inside a
+  timelog `tp_traverse`, which the collector runs with the world stopped, out
+  of TSan's sight there; the TSan-built interpreter (ft-tsan-full) still counts
+  it. The GIL-build subinterpreter job counts both a race after a finished
+  thread and one in the collector's traversal (`tsan-gate --gil-build`), and
+  the gate fails when its report directory is missing.
 - `demo/ci/revert_check.py` runs a reverted fix against its C tests registered
   with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
   `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
