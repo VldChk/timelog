@@ -605,8 +605,15 @@ class MatrixMachineryTests(unittest.TestCase):
         # u-tests-can-fail (F-067): a collection that traversed a timelog object a reader had just written was a counted
         # race on the stock interpreter, though the stop-the-world orders the two; the TSan-built one sees it and counts
         freed = GC_TRAVERSE_RACE.replace(": data race (pid", ": heap-use-after-free (pid")
+        walk = GC_TRAVERSE_RACE.replace(  # PyTimelog_traverse's lock-free live-table walk: writers need not be attached
+            "    #0 PyPageSpanIter_traverse py_span_iter.c:270 (_timelog.cpython-314t-x86_64-linux-gnu.so+0x15ef9)\n"
+            "    #1 gc_propagate_alive", "    #0 tl_py_handle_ctx_traverse py_handle.c:1210 (_timelog.cpython-314t-"
+            "x86_64-linux-gnu.so+0x9a1c)\n    #1 PyTimelog_traverse py_timelog.c:1609 (_timelog.cpython-314t-x86_64-"
+            "linux-gnu.so+0x9a1c)\n    #2 gc_propagate_alive")
+        self.assertIn("tl_py_handle_ctx_traverse", walk, "trigger not reached: the fixture has no walker frame")
         cases = (("the collector's traversal against a reader's new iterator", GC_TRAVERSE_RACE, 0, 1),
-                 ("the collector traverses freed memory", freed, 1, 1))
+                 ("the collector traverses freed memory", freed, 1, 1),
+                 ("a race in the live-table walk a tp_traverse slot calls", walk, 1, 1))
         for name, report, on_stock, on_full in cases:
             for leg, want in (("ft-tsan", on_stock), ("ft-tsan-full", on_full)):
                 with self.subTest(name, leg=leg):
