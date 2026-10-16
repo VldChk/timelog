@@ -120,10 +120,9 @@ rate, raise `memtable_max_bytes`/`sealed_max_runs`, or switch to
 ## Retention floor: `min_ts`
 
 `Timelog(min_ts=X)` installs a persistent lower bound: writes below `X`
-raise `ValueError`, and the floor is applied as a delete on open. Read it
-back via `log.min_ts_floor` or `stats()["config"]["min_ts"]`. (This is the
-configuration knob; the `min_ts()` METHOD reports the smallest timestamp
-currently visible in the data.)
+raise `ValueError`. Read it back via `log.min_ts_floor` or
+`stats()["config"]["min_ts"]`. (This is the configuration knob; the `min_ts()`
+METHOD reports the smallest timestamp currently visible in the data.)
 
 ## Python Presets
 

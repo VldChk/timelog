@@ -320,6 +320,9 @@ Focus: correctness fixes from the October 2026 review.
   exit while it held the binding's internal reader lock. Threads now wait for
   the binding's internal locks without detaching from the interpreter, so none
   can be frozen holding one.
+- `Timelog(min_ts=X)` and its `reopen()` no longer delete `[TL_TS_MIN, X)` from
+  the new, empty engine, which only left a tombstone: a new log reports
+  `stats()["storage"]["tombstone_count"]` 0. The floor works as before.
 
 ### For contributors
 

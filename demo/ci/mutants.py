@@ -1149,6 +1149,14 @@ mut("F-059-full-stress", "ci", "killed", (".github/workflows/compatibility-basel
                                           "build/test_timelog\n"),
     why="no CI job runs the C stress group at full depth again: main runs its short mode (cp2b-c-10)")
 
+# ---- facade/lifecycle-config (CP3): no delete at open (F-127), deprecated flat keywords (F-124), reopen() merges
+# (F-121), constructor messages (F-125) --------------------------------------------------------------------------------
+mut("F-127", "py", "killed", (PYF, "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n\n    def reopen(",
+                              "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n"
+                              "        if min_ts_val is not None:   # MUTANT: 1.4.0's delete at open\n"
+                              "            super().delete_before(min_ts_val)\n\n    def reopen("),
+    why="Timelog(min_ts=X) deletes [TL_TS_MIN, X) from the empty engine: a tombstone on every new log")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

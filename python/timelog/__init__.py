@@ -99,7 +99,6 @@ class Timelog(_CTimelog):
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
             rejects inserts below this timestamp (raises ValueError).
-            Also deletes any existing records below the threshold on open.
         mostly_ordered_default: Default value for extend(mostly_ordered=...).
             If None is passed to extend(), this value is used.
 
@@ -211,8 +210,6 @@ class Timelog(_CTimelog):
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
-        if min_ts_val is not None:
-            super().delete_before(min_ts_val)
 
     def reopen(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
         """Reopen a closed Timelog with new configuration."""
@@ -233,8 +230,6 @@ class Timelog(_CTimelog):
         self._mostly_ordered_default = mostly_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
-        if min_ts_val is not None:
-            super().delete_before(min_ts_val)
 
     def configure(self, *, min_ts=_SENTINEL, mostly_ordered_default=_SENTINEL, **kwargs):
         """Alias for reopen(); requires closed state."""

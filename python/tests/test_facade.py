@@ -1101,3 +1101,28 @@ class TestFinalization:
 
         assert ref() is None
         assert not gc.garbage
+
+
+# =============================================================================
+# Category 13: reopen() / configure() keep the configuration (F-121, F-127)
+# =============================================================================
+
+
+class TestReopenConfig:
+    """reopen() and configure() reopen with the previous options, updated by the ones passed."""
+
+    def test_f127_min_ts_plants_no_tombstone(self):
+        """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
+        from timelog import Timelog
+
+        log = Timelog(min_ts=100, maintenance="disabled")
+        for _ in range(2):                             # open, then reopen
+            assert log.stats()["storage"]["tombstone_count"] == 0
+            assert log.min_ts() is None and "[" not in repr(log)
+            log.append(150, "y")
+            log.flush()
+            assert log.stats()["storage"]["tombstone_count"] == 0
+            assert log.min_ts() == 150 and repr(log).endswith(" [150..150]>")
+            log.close()
+            log.reopen()
+        log.close()
