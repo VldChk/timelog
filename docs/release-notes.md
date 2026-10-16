@@ -139,8 +139,9 @@ Focus: correctness fixes from the October 2026 review.
   without a quantum) now shrinks the window to one quantum instead of
   keeping the current one.
 - Known cost: a single `append()` is slower than in 1.4.0 (each write
-  registers its payloads before the engine insert, in the same lock hold);
-  batch writes less so.
+  registers its payloads before the engine insert, in the same lock hold; a
+  write of more than 4096 payloads registers them before that hold, 4096 at a
+  time); batch writes less so.
 - `timelog._timelog.__version__` reports the package version.
 - `timelog.__version__` is the version the extension was built from
   (`timelog._timelog.__version__`): a `--target` install inside an app
@@ -340,7 +341,10 @@ Focus: correctness fixes from the October 2026 review.
   other threads: they run and read during the wait, and on 3.14t a garbage
   collection no longer waits for it. 1.4.0 waited inside the engine call
   holding the GIL and the log's lock. The wait, its bound and the busy outcome
-  on timeout are unchanged.
+  on timeout are unchanged. A write that is busy for another reason (an
+  out-of-order flush refused at the run limit or by an allocation) stays busy
+  without waiting, as in 1.4.0, and `backpressure_waits` counts only waits
+  that started.
 - `Timelog(min_ts=X)` and its `reopen()` no longer delete `[TL_TS_MIN, X)` from
   the new, empty engine, which only left a tombstone: a new log reports
   `stats()["storage"]["tombstone_count"]` 0. The floor works as before.
