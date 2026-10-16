@@ -300,8 +300,8 @@ Focus: correctness fixes from the October 2026 review.
   name-based rules could hide a race between timelog and CPython, and no report
   file was uploaded.
 - CI and the local matrix: the TSan counter also counts a race inside a C-API
-  call that timelog makes (a `_timelog` frame below CPython's in a racing
-  stack, such as `PyDict_Next` on a dict another thread writes), unless
+  call that timelog makes (timelog called the CPython function that raced,
+  such as `PyDict_Next` on a dict another thread writes), unless
   CPython's own list names the race (`demo/ci/cpython_tsan_races.txt`, CPython
   3.14.3's `Tools/tsan/suppressions_free_threading.txt`, applied by the counter
   to the CPython frames only). The GIL-build subinterpreter job counts a race
