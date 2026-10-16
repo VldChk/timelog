@@ -557,12 +557,19 @@ endif()
 # A sanitized build is for tests: every program that links its libtimelog.a
 # would need the sanitizer runtime, so its core component refuses to install,
 # before anything is copied (F-156, cp2b-a-10). Debug builds stay sanitized.
+# A single-config tree holds the build type it was configured with, whatever
+# `cmake --install --config` names (cp2b-v-3).
 if(_timelog_sanitizer_build_types)
     string(TOUPPER "${_timelog_sanitizer_build_types}" _tl_san_configs)
     string(REPLACE ";" "|" _tl_san_configs "${_tl_san_configs}")
-    install(CODE "string(TOUPPER \"\${CMAKE_INSTALL_CONFIG_NAME}\" _tl_config)
+    get_property(_tl_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    set(_tl_built "${CMAKE_BUILD_TYPE}")
+    if(_tl_multi_config)
+        set(_tl_built "\${CMAKE_INSTALL_CONFIG_NAME}")
+    endif()
+    install(CODE "string(TOUPPER \"${_tl_built}\" _tl_config)
 if(_tl_config MATCHES \"^(${_tl_san_configs})$\")
-    message(FATAL_ERROR \"timelog: this \${CMAKE_INSTALL_CONFIG_NAME} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
+    message(FATAL_ERROR \"timelog: this ${_tl_built} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
 endif()" COMPONENT core)
 endif()
 

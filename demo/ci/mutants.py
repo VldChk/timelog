@@ -816,6 +816,9 @@ mut("F-202-genex", "consumer", "killed",
     why="a parent's generator expression reaches try_compile raw: the probe fails and GCC's 3 is lowered to 2")
 mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n", ""),
     why="the probe links: a parent's --coverage breaks its link and GCC's 3 is lowered to 2")
+mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
+    why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "
+        "sanitized_install")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

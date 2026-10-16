@@ -10,8 +10,9 @@ cache would hide a changed default).
            and sets 3 with add_compile_definitions or add_compile_options (gcc and clang); the compile line, -Werror
            included, must preprocess (F-202, cp2b-v-4)
   skbuild  a wheel build (scikit-build sets SKBUILD) compiles no fat LTO objects: it ships no archive (F-204)
-  sanitized_install  a top-level Debug build (ASan+UBSan by default) refuses cmake --install --component core
-           (cp2b-a-10: its archive left a plain consumer with thousands of undefined sanitizer references)
+  sanitized_install  a top-level Debug build (ASan+UBSan by default) refuses cmake --install --component core, also
+           with --config Release (cp2b-a-10, cp2b-v-3: its archive left a plain consumer with thousands of undefined
+           sanitizer references)
   parent_variable  a parent's normal variable TIMELOG_SANITIZER reaches timelog on the first configure (CMP0126,
            cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
   shared   TIMELOG_BUILD_SHARED=ON stops at configure while the core tests are on, and the shared library's soname
@@ -118,9 +119,10 @@ def skbuild() -> None:
 def sanitized_install() -> None:
     d, prefix = fresh("debug-install"), fresh("debug-tl")
     sh("cmake", "-S", root, "-B", d, "-DCMAKE_BUILD_TYPE=Debug", *OFF)
-    out = sh("cmake", "--install", d, "--component", "core", "--prefix", prefix, fail=True)
-    need("Debug build is sanitized" in " ".join(out.split()) and not prefix.exists(),
-         "a sanitized Debug build installs (cp2b-a-10)")
+    for config in ([], ["--config", "Release"]):  # what a single-config tree built, whatever --config says (cp2b-v-3)
+        out = sh("cmake", "--install", d, "--component", "core", "--prefix", prefix, *config, fail=True)
+        need("Debug build is sanitized" in " ".join(out.split()) and not prefix.exists(),
+             f"a sanitized Debug build installs (cp2b-a-10) {' '.join(config)}")
 
 
 def parent_variable() -> None:
