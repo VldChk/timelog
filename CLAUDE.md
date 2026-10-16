@@ -421,8 +421,12 @@ contract:
     attached, F-167): live-handle hash table. A write registers its payloads
     under it inside its `core_lock` hold (`core_lock → live_lock`, F-173); a
     write the table cannot fit grows it (O(live)) with `core_lock` released.
+  - L2b `handle_ctx.pin_lock` (`tl_py_mutex_t`, waits attached, F-167): the
+    pin list and the blocked lists; taken under `core_lock` at pin entry.
   - L4 per-object `TL_PY_OBJ_LOCK` (`Py_BEGIN_CRITICAL_SECTION`): mutable
     fields on PyTimelog{Iter}, PyPageSpan{Iter}, PyPageSpanObjects{View,Iter}.
+  - Binding lock order: `core_lock → {op_lock, pin_lock, live_lock}`; the
+    three are leaves (their holders take no other binding lock).
 - **Hard invariant**: no `Py_DECREF`, weakref callback, warning, or any code
   that may execute Python may run while ANY internal lock is held. Use the
   collect-under-lock / execute-outside-lock pattern.
@@ -448,15 +452,20 @@ When compaction drops handles, the `on_drop_handle` callback enqueues them to a
 lock-free Treiber stack (MPSC). The callback does NOT hold the GIL.
 
 ```
-on_drop_handle: malloc node → push to retired stack (CAS, RELEASE)
-drain_retired:   exchange head (ACQ_REL) → Py_DECREF each → free node
+on_drop_handle: malloc node {next, obj, stamp} → push to retired stack (CAS, ACQ_REL)
+drain_retired:   exchange head (ACQ_REL) → gate per 4096-node chunk (pins; blocked nodes
+                 wait on their pin) → Py_DECREF each releasable node, no lock held → free node
 ```
 
 **Pins and the interval gate (F-152)**: `pins_enter()` stamps a pin from `pin_epoch` in the
 same `core_lock` hold as `tl_snapshot_acquire`; `pins_exit_and_maybe_drain()` after releasing.
-A retired node carries its payload's insert epoch (`ins`, sampled inside the write's `core_lock`
-hold) and its removal stamp; it is released unless an open pin P has `ins < P.stamp <= stamp`.
-The pin list lives under `pin_lock`; the atomic `pins` count only gates `close()` and `reopen()`.
+A retired node is `{next, obj, stamp}`, 24 bytes: its removal stamp. The drain looks up its
+payload's first live insert epoch (`ins`, sampled inside the write's `core_lock` hold, kept in the
+live table) per 4096-node chunk and releases the node unless an open pin P has
+`ins < P.stamp <= stamp`; immortal payloads go at once (F-170). A closing pin hands its blocked
+list back to the retired stack in O(1), and the drain gates it again (F-171).
+The pin list and the blocked lists live under `pin_lock`; the atomic `pins` count only gates
+`close()` and `reopen()`.
 
 ### Reference Counting
 
