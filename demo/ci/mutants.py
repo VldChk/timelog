@@ -293,8 +293,9 @@ mut("F-092", "py-ft", "killed",
 mut("F-152", "py", "killed",
     (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);",
      "                slots[i].ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch_locked;"),
-    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {\n                    p = p->prev;\n                }",
-     "                /* MUTANT: any live pin blocks every release */"),
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {\n                    p = p->prev;\n                    steps++;\n"
+          "                }",
+     "                /* MUTANT: any live pin blocks every release */"),   # re-anchored after F-212's step count
     why="stack 09: a payload is released only when no pin is live")
 # The safety half of the F-152 gate (cp1-c-2): an unsafe gate releases a payload that an open reader can still yield.
 # Killer: test_f152_gate_never_releases_what_an_open_reader_can_yield (no threads: one subprocess).
@@ -533,11 +534,13 @@ _BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n   
 mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
     why="a write waits sealed_wait_ms for a stopped worker (re-anchored after F-003)")
 # F-003 (core/U10): tl_wait_backpressure's contract, killed by the f003_* tests in test_concurrency.c.
+_BP_WAIT = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        !tl_memtable_should_seal(&tl->memtable)) {"
+_BP_COUNT = "        tl_atomic_inc_u64(&tl->backpressure_waits);   /* counted when a wait starts */"
 mut("F-003-zero-wait-count", "core", "killed", (TL, _BP_WRITE, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT */"),
     why="a write with sealed_wait_ms = 0 counts a wait, so the binding's wait counts each event twice")
-mut("F-003-stopped-worker", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64", "    if (0) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64"),
+mut("F-003-stopped-worker", "core", "killed", (TL, _BP_WAIT, "    if (0) {   /* MUTANT */"),   # re-anchored after F-209
     why="tl_wait_backpressure waits for a stopped worker")
-mut("F-003-wait-uncounted", "core", "killed", (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_LOCK_MEMTABLE(tl);", "    TL_LOCK_MEMTABLE(tl);   /* MUTANT */"),
+mut("F-003-wait-uncounted", "core", "killed", (TL, _BP_COUNT, "        /* MUTANT: no count */"),   # re-anchored after F-209
     why="tl_wait_backpressure counts no wait")
 mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
@@ -1252,6 +1255,15 @@ mut("F-211-chunk", "py-ft-hooks", "killed",
      "            size_t k = n - done;   /* MUTANT: the whole batch in one live_lock hold */"),
     why="a large batch registers outside core_lock but in one live_lock hold: a drain spins through it "
         "(test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold)")
+mut("F-209", "py", "killed",
+    (TL, _BP_WAIT, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT: F-209 reverted */"),
+    why="a write whose TL_EBUSY came from its insert (the OOO run limit) with room in the sealed queue reports "
+        "success and counts a wait (test_f209_an_insert_side_ebusy_stays_busy_and_counts_no_wait)")
+mut("F-003-timeout", "py-ft-hooks", "killed",
+    (TL, "    TL_UNLOCK_MEMTABLE(tl);\n    if (!have_space) {\n        return TL_EBUSY;\n    }",
+     "    TL_UNLOCK_MEMTABLE(tl);\n    if (!have_space) {\n        return TL_OK;   /* MUTANT: a timed-out wait reports success */\n    }"),
+    why="a backpressure wait that ran out its timeout reports success: no TimelogBusyError, busy_events not counted "
+        "(test_f003_a_timed_out_backpressure_wait_is_busy_a_relieved_one_is_not[300]; CP4-B-3)", threaded=True)
 
 
 def killer(out: str, rc: int) -> str:

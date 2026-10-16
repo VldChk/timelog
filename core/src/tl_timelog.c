@@ -762,13 +762,20 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
 tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
     TL_CHECK_OPEN(tl);
 
-    /* No worker runs: nothing can free a slot (F-031). */
-    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {
+    /* No worker runs: nothing can free a slot (F-031). No seal pending: the
+     * write's TL_EBUSY came from its insert (an OOO head flush that failed),
+     * not from the sealed queue, so there is nothing to wait for and the
+     * TL_EBUSY stands (F-209). Only write calls change the active memtable,
+     * and this is one: the check needs no lock. */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
+        !tl_memtable_should_seal(&tl->memtable)) {
         return TL_EBUSY;
     }
 
-    tl_atomic_inc_u64(&tl->backpressure_waits);
     TL_LOCK_MEMTABLE(tl);
+    if (tl->memtable.sealed_len >= tl->memtable.sealed_max_runs) {
+        tl_atomic_inc_u64(&tl->backpressure_waits);   /* counted when a wait starts */
+    }
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,

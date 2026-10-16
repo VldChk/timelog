@@ -771,7 +771,9 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
  * detached and without core_lock, so other threads run and read meanwhile.
  * It may call on_drop_handle on this thread (the seal it completes).
  * Returns TL_OK when the wait relieved the queue, else st (TL_EBUSY: the
- * write stands and the busy policy applies).
+ * write stands and the busy policy applies). An EBUSY of the insert itself
+ * leaves no seal pending: tl_wait_backpressure returns TL_EBUSY at once and
+ * counts no wait (F-209).
  */
 static tl_status_t
 tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
