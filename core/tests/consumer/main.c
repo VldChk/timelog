@@ -1,7 +1,8 @@
-/* C consumer smoke (F-156): uses only the installed public header. tests-pr
+/* C consumer smoke (F-156): uses only the installed public header. smoke.py
  * links it against an installed libtimelog.a with clang -fno-lto (no GCC LTO
- * plugin), and builds it in a Debug parent that embeds timelog
- * (CMakeLists.txt next to this file). */
+ * plugin), builds it in a Debug and a Clang Release parent that embed timelog
+ * (CMakeLists.txt next to this file), and links it with gcc against that
+ * Clang-built archive. */
 #include <stdio.h>
 #include <timelog/timelog.h>
 

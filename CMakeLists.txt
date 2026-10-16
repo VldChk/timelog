@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.15)
+# A parent project's normal variable (set(TIMELOG_SANITIZER thread) before
+# add_subdirectory) wins over the cache defaults below from the first
+# configure on (CMake 3.21+); OLD dropped it once, then kept it (cp2b-a-3).
+if(POLICY CMP0126)
+    cmake_policy(SET CMP0126 NEW)
+endif()
 
 # The version lives only in pyproject.toml ([project] version, the one the
 # release tag check reads). TIMELOG_VERSION_STRING keeps it whole (1.5.0rc1);
@@ -40,17 +46,19 @@ if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)
         "the core tests call internal functions that the shared library does not export.")
 endif()
 
-# A top-level build defaults to Release and to sanitized Debug builds. A project
-# that embeds timelog with add_subdirectory() keeps its own build type and gets
-# no sanitizer: sanitizer flags on the library alone break the parent's link
+# A top-level build defaults to Release and to sanitized Debug builds, except
+# with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that
+# embeds timelog with add_subdirectory() keeps its own build type and gets no
+# sanitizer: sanitizer flags on the library alone break the parent's link
 # (F-156). (PROJECT_IS_TOP_LEVEL needs CMake 3.21.)
+set(_timelog_default_sanitizer none)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(_timelog_default_sanitizer address-undefined)
+    if(NOT MINGW)
+        set(_timelog_default_sanitizer address-undefined)
+    endif()
     if(NOT CMAKE_BUILD_TYPE)
         set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
     endif()
-else()
-    set(_timelog_default_sanitizer none)
 endif()
 set(TIMELOG_SANITIZER "${_timelog_default_sanitizer}" CACHE STRING
     "Sanitizer set for non-MSVC Debug builds: address-undefined, thread, or none")
@@ -113,19 +121,28 @@ else()
     # _POSIX_C_SOURCE=200809L enables POSIX.1-2008 features
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
-    # Release optimizations, appended: a packager's flags and CMake's
-    # -O3 -DNDEBUG stay. Fat LTO objects (GCC) let the installed libtimelog.a
-    # link without GCC's LTO plugin, e.g. with Clang (F-156).
-    string(APPEND CMAKE_C_FLAGS_RELEASE " -flto")
-    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")
+    # Hardening (F-085), Release only (FORTIFY needs optimisation): a stack
+    # protector, and _FORTIFY_SOURCE=2 unless the compiler or a packager's
+    # flags already give 2 or more: Ubuntu's GCC and Fedora's flags give 3,
+    # which a forced 2 lowered (F-202). The wheels' manylinux GCC gives none.
+    # ponytail: cached per build tree; changed C flags need a fresh tree.
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
+    check_c_source_compiles("#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
+#error FORTIFY_SOURCE below 2
+#endif
+int main(void) { return 0; }" TIMELOG_FORTIFY_PRESET)
+    unset(CMAKE_REQUIRED_FLAGS)
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -fstack-protector-strong")
+    if(NOT TIMELOG_FORTIFY_PRESET)
+        string(APPEND CMAKE_C_FLAGS_RELEASE " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
     endif()
 
-    # Hardening (F-085): stack protector and FORTIFY_SOURCE, which needs
-    # optimisation, so Release only. -U first: some compilers predefine it
-    # (Ubuntu's GCC: 3). Full RELRO for the shared objects on Linux.
-    string(APPEND CMAKE_C_FLAGS_RELEASE
-        " -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+    # Release optimizations, appended: a packager's flags and CMake's
+    # -O3 -DNDEBUG stay. (The static library adds fat LTO objects below.)
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -flto")
+
+    # Full RELRO for the shared objects on Linux (F-085).
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         string(APPEND CMAKE_SHARED_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
         string(APPEND CMAKE_MODULE_LINKER_FLAGS_RELEASE " -Wl,-z,relro,-z,now")
@@ -139,7 +156,7 @@ else()
     # Debug flags. -Og, not -O0: the always_inline atomic wrappers then see a
     # constant memory order, so Debug and sanitizer runs use the shipped
     # orders instead of seq_cst (F-159). Frame pointers stay, as at -O0:
-    # ASan's malloc stacks need them, and .lsan-suppressions matches on the
+    # ASan's malloc stacks need them, and the LSan suppressions match on the
     # test functions in those stacks.
     set(CMAKE_C_FLAGS_DEBUG "-Og -g3 -fno-omit-frame-pointer -DTL_DEBUG=1")
     if(TIMELOG_SANITIZER STREQUAL "address-undefined")
@@ -234,6 +251,18 @@ endif()
 add_library(timelog ${TIMELOG_LIB_TYPE} ${TIMELOG_SOURCES})
 set_target_properties(timelog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Fat LTO objects (machine code next to the LTO bytecode) let an installed or
+# embedded libtimelog.a link without the compiler's LTO plugin, from GCC and
+# Clang 17+ alike (F-156). Only the static archive needs them: a wheel
+# (scikit-build) ships none and keeps its slim-LTO objects (F-204).
+if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-ffat-lto-objects TIMELOG_FAT_LTO)
+    if(TIMELOG_FAT_LTO)
+        target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)
+    endif()
+endif()
+
 target_include_directories(timelog
     PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/core/include>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src
@@ -321,15 +350,9 @@ if(TIMELOG_BUILD_CORE_TESTS)
         target_link_libraries(test_timelog PRIVATE Threads::Threads)
     endif()
 
-    # LeakSanitizer suppressions for the two by-design misuse tests, so a bare
-    # ctest on a Debug (ASan) tree passes; ignored without LSan (F-055).
-    set(_tl_lsan "")
-    if(NOT WIN32)
-        set(_tl_lsan "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/.lsan-suppressions")
-    endif()
-
+    # test_timelog carries its LeakSanitizer suppressions (test_main.c), so a
+    # bare ctest or a direct run on a Debug (ASan) tree passes (F-055).
     add_test(NAME timelog_tests COMMAND test_timelog)
-    set_tests_properties(timelog_tests PROPERTIES ENVIRONMENT "${_tl_lsan}")
 
     # Per-group CTest entries (CI runs `ctest -L core_group -j <n>`).
     # Group names MUST match the k_test_suites[] table in
@@ -341,7 +364,7 @@ if(TIMELOG_BUILD_CORE_TESTS)
         concurrency stress
     )
     foreach(_tl_group IN LISTS TIMELOG_TEST_GROUPS)
-        set(_tl_env "TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})
+        set(_tl_env "TL_TEST_GROUPS=${_tl_group}")
         if(_tl_group STREQUAL "stress")
             # Short mode: 4 tests, about 10 s. Without the switch the group
             # runs no test, which test_timelog reports as a failure.
@@ -355,11 +378,13 @@ if(TIMELOG_BUILD_CORE_TESTS)
         )
     endforeach()
 
-    # A selection that runs no test fails (F-060): test_timelog must exit 1.
-    add_test(NAME core_f060_empty_selection COMMAND test_timelog)
+    # A selection that runs no test fails (F-060): test_timelog must exit
+    # non-zero with its message, not just die (expect_fail.cmake).
+    set(_tl_expect_fail -P ${CMAKE_CURRENT_SOURCE_DIR}/core/tests/expect_fail.cmake)
+    add_test(NAME core_f060_empty_selection COMMAND ${CMAKE_COMMAND}
+        -DCMD=$<TARGET_FILE:test_timelog> "-DREGEX=no tests ran" ${_tl_expect_fail})
     set_tests_properties(core_f060_empty_selection PROPERTIES
         ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test"
-        WILL_FAIL TRUE
         LABELS core_group
         TIMEOUT 60
     )
@@ -376,14 +401,15 @@ if(TIMELOG_BUILD_CORE_TESTS)
 
     # Undefined behaviour ends a sanitizer Debug run whatever UBSAN_OPTIONS
     # says (F-149): the canary overflows an int and returns 0 only if UBSan
-    # recovers. Built with test_timelog, so `ctest -L core_group` finds it.
+    # recovers; it must die with UBSan's report. Built with test_timelog, so
+    # `ctest -L core_group` finds it.
     if(NOT MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
        TIMELOG_SANITIZER STREQUAL "address-undefined")
         add_executable(ub_canary core/tests/ub_canary.c)
         add_dependencies(test_timelog ub_canary)
-        add_test(NAME core_f149_ub_canary COMMAND ub_canary)
+        add_test(NAME core_f149_ub_canary COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:ub_canary>
+            "-DREGEX=runtime error: signed integer overflow" ${_tl_expect_fail})
         set_tests_properties(core_f149_ub_canary PROPERTIES
-            WILL_FAIL TRUE
             ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"
             LABELS core_group
             TIMEOUT 60
@@ -505,6 +531,18 @@ endif()
 # =============================================================================
 # Installation (optional)
 # =============================================================================
+
+# A sanitized build is for tests: every program that links its libtimelog.a
+# would need the sanitizer runtime, so its core component refuses to install,
+# before anything is copied (F-156, cp2b-a-10). Debug builds stay sanitized.
+if(_timelog_sanitizer_build_types)
+    string(TOUPPER "${_timelog_sanitizer_build_types}" _tl_san_configs)
+    string(REPLACE ";" "|" _tl_san_configs "${_tl_san_configs}")
+    install(CODE "string(TOUPPER \"\${CMAKE_INSTALL_CONFIG_NAME}\" _tl_config)
+if(_tl_config MATCHES \"^(${_tl_san_configs})$\")
+    message(FATAL_ERROR \"timelog: this \${CMAKE_INSTALL_CONFIG_NAME} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
+endif()" COMPONENT core)
+endif()
 
 # COMPONENT after each kind: written once at the end it binds to the last kind
 # only, and `cmake --install --component core` skipped libtimelog.a (F-156).

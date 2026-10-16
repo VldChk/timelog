@@ -162,6 +162,21 @@ static bool stress_query_once(stress_test_ctx_t* ctx, size_t limit) {
     return ok;
 }
 
+/* The records a full scan of snap returns, if their timestamps are exactly
+ * 0, 1, 2, ..., n-1 (one in-order writer stored those, and the read path lost,
+ * repeated or reordered none); UINT64_MAX otherwise or on an error (F-116). */
+static uint64_t stress_scan_sequence(const tl_snapshot_t* snap) {
+    tl_iter_t* it = NULL;
+    uint64_t n = 0;
+    tl_record_t rec;
+    tl_status_t st = tl_iter_since(snap, TL_TS_MIN, &it);
+    while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK && rec.ts == (tl_ts_t)n) {
+        n++;
+    }
+    tl_iter_destroy(it);
+    return st == TL_EOF ? n : UINT64_MAX;
+}
+
 /*===========================================================================
  * Stress Tests
  *===========================================================================*/
@@ -331,10 +346,12 @@ TEST_DECLARE(stress_high_volume_append_query) {
         printf("    [INFO] Backpressure events: %llu\n", (unsigned long long)backpressure);
     }
 
-    /* No data loss: every stored record is visible, exactly once */
+    /* No data loss: a full scan returns every stored record (ts 0..n-1),
+     * exactly once and in order; the count agrees */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    TEST_ASSERT_EQ_U64(appends, stress_scan_sequence(snap));
 
     tl_stats_t stats;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
@@ -684,21 +701,16 @@ TEST_DECLARE(stress_long_running_maintenance) {
             }
         }
 
-        /* Occasional queries with TL_TS_MIN */
+        /* Occasional full scans: each returns every record stored so far
+         * (one writer, so the number is exact) while the worker runs */
         if ((batch % 10) == 0) {
             tl_snapshot_t* snap = NULL;
-            if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
-                tl_iter_t* it = NULL;
-                if (tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK) {
-                    tl_record_t rec;
-                    while (tl_iter_next(it, &rec) == TL_OK) {
-                        /* Just iterate */
-                    }
-                    tl_iter_destroy(it);
-                    total_queries++;
-                }
-                tl_snapshot_release(snap);
+            if (tl_snapshot_acquire(tl, &snap) != TL_OK ||
+                stress_scan_sequence(snap) != total_appends) {
+                error_count++;
             }
+            tl_snapshot_release(snap);
+            total_queries++;
         }
 
         /* Occasional explicit flush with error tracking */
@@ -722,9 +734,10 @@ TEST_DECLARE(stress_long_running_maintenance) {
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
 
     /* Verify work was done: no record lost, the worker flushed and compacted */
-    TEST_ASSERT_EQ(0, error_count);  /* No unexpected errors */
+    TEST_ASSERT_EQ(0, error_count);  /* No unexpected errors, no short scan */
     TEST_ASSERT(total_appends > 0);
     TEST_ASSERT(total_queries > 0);
+    TEST_ASSERT_EQ_U64(total_appends, stress_scan_sequence(snap));
     TEST_ASSERT_EQ_U64(total_appends, stats.records_estimate);
     TEST_ASSERT(stats.flushes_total > 0);
     TEST_ASSERT(stats.compactions_total > 0);

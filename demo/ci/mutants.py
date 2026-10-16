@@ -665,8 +665,11 @@ mut("F-028-py-raise", "py", "killed",
 
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
-mut("F-055", "core-san", "killed", (CM, '"TL_TEST_GROUPS=${_tl_group}" ${_tl_lsan})', '"TL_TEST_GROUPS=${_tl_group}")'),
-    why="the core_group entries lose the LSan suppressions: a bare ctest on a Debug tree reports the by-design leaks")
+mut("F-055", "core-san", "killed",  # cp2b-fix-b: test_timelog carries the suppressions (the CTest entries set none)
+    ("core/tests/test_main.c", '    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\\n"\n'
+     '           "leak:test_lifetime_close_with_outstanding_debug_assert\\n";\n', '    return "";  /* MUTANT */\n'),
+    why="test_timelog loses its LSan suppressions: a bare ctest or a direct run on a Debug tree reports the by-design "
+        "leaks (cp2b-b-7)")
 mut("F-060", "core-san", "killed",
     ("core/tests/test_main.c", "    if (g_test_ctx.passed + g_test_ctx.failed == 0) {", "    if (0) {   /* MUTANT */"),
     why="a selection that runs no test passes; killed by the core_f060_empty_selection entry")
@@ -677,8 +680,6 @@ mut("F-060-env", "core-san", "killed", (CM, "_tl_env TIMELOG_STRESS_TESTS=1 TIME
 mut("F-059", "core-tsan", "killed", ("core/src/internal/tl_refcount.h", "(refcnt_ptr), 1, TL_MO_ACQ_REL)",
                                      "(refcnt_ptr), 1, TL_MO_RELAXED)"),
     why="a relaxed refcount release: the last releaser frees memory another releaser's writes have not reached")
-mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"), threaded=True,
-    why="M17 (delete_before also deletes ts == cutoff), a core-suite survivor until f116_oracle_readers_during_maintenance")
 mut("F-178", "core", "killed",
     ("core/tests/test_compaction_internal.c", "    cfg.maintenance_mode = TL_MAINT_DISABLED;\n    cfg.max_delta_segments = 2;",
      "    cfg.max_delta_segments = 2;"),
@@ -696,15 +697,20 @@ mut("F-159-frame-pointers", "core-san", "killed", (CM, '"-Og -g3 -fno-omit-frame
 # above F-085 so that reverting the D20 commit, which owns the F-160 row, touches no line next to them.)
 mut("F-156-install", "consumer", "killed", (CM, "    ARCHIVE DESTINATION lib COMPONENT core\n", "    ARCHIVE DESTINATION lib\n"),
     why="cmake --install --component core leaves libtimelog.a out (v1.4.0)")
-mut("F-156-fat-lto", "consumer", "killed", (CM, '        string(APPEND CMAKE_C_FLAGS_RELEASE " -ffat-lto-objects")\n', ""),
+mut("F-156-fat-lto", "consumer", "killed",
+    (CM, "        target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)\n", ""),
     why="the archive holds LTO bytecode only: clang -fno-lto cannot link it (v1.4.0)")
-mut("F-156-embed-sanitizer", "consumer", "killed",
-    (CM, "    set(_timelog_default_sanitizer none)\n", "    set(_timelog_default_sanitizer address-undefined)\n"),
+mut("F-156-embed-sanitizer", "consumer", "killed",  # re-anchored by cp2b-fix-b (the MinGW default, F-160)
+    (CM, "set(_timelog_default_sanitizer none)\nif(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n",
+     "set(_timelog_default_sanitizer none)\nif(NOT MINGW)   # MUTANT: embedded builds too\n"
+     "    set(_timelog_default_sanitizer address-undefined)\nendif()\n"
+     "if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n"),
     why="an embedded timelog defaults to ASan+UBSan, which breaks a Debug parent's link (v1.4.0)")
 mut("F-156-embed-build-type", "consumer", "killed",
-    (CM, "else()\n    set(_timelog_default_sanitizer none)\nendif()",
-     "else()\n    set(_timelog_default_sanitizer none)\n    if(NOT CMAKE_BUILD_TYPE)   # MUTANT\n"
-     "        set(CMAKE_BUILD_TYPE Release CACHE STRING \"Build type\" FORCE)\n    endif()\nendif()"),
+    (CM, '    if(NOT CMAKE_BUILD_TYPE)\n        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)\n'
+     "    endif()\nendif()",
+     'endif()\nif(NOT CMAKE_BUILD_TYPE)   # MUTANT\n    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)\n'
+     "endif()"),
     why="an embedded timelog writes Release into a parent's cache that has no build type (v1.4.0)")
 # F-085: only full RELRO shows in a local build (Ubuntu's GCC adds the stack protector and FORTIFY by itself); the
 # packaging-pr step checks all three on the manylinux wheel.
@@ -714,6 +720,62 @@ mut("F-085", "py", "killed", (CM, '        string(APPEND CMAKE_MODULE_LINKER_FLA
 mut("F-160", "core-san", "killed", ("core/src/internal/tl_defs.h", '"timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)"',
                                     '"tl_record_t must be 8-byte aligned for efficient access"'),
     why="a 32-bit x86 build stops with v1.4.0's performance-note wording; killed by core_f160_i686_unsupported")
+
+# ---- cp2b-fix-b (CP2b fix-up, part b): the build, the C tests, the consumer smoke -----------------------------------
+# The expected-failure entries need their message (F-060, F-149; cp2b-a-14, cp2b-c-7). The trigger is the reviewers'
+# host: a library preloaded ahead of GCC's shared ASan runtime, which then exits 1 before main. WILL_FAIL passed that.
+_PRELOAD = ";LD_PRELOAD=libm.so.6"  # MUTANT
+mut("F-060-startup", "core-san", "killed", (CM, 'ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test"',
+                                            f'ENVIRONMENT "TL_TEST_FILTER=f060_no_such_test{_PRELOAD}"'),
+    why="test_timelog dies at startup under core_f060_empty_selection; the entry must not pass (WILL_FAIL did)")
+mut("F-149-startup", "core-san", "killed", (CM, 'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"',
+                                            f'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0{_PRELOAD}"'),
+    why="ub_canary dies at startup, before its overflow; core_f149_ub_canary must not pass (WILL_FAIL did)")
+
+
+def only(*tests: str) -> tuple:
+    """A row's edit: the core suite's test_timelog runs these tests alone (stress tests in short mode), so they and no
+    other test must kill the row (cp2b-a-7, cp2b-c-2: f039 killed row F-116 first, with its oracle checks deleted)."""
+    return ("core/tests/test_main.c", '    g_test_filter = getenv("TL_TEST_FILTER");\n',
+            f'    g_test_filter = "{",".join(tests)}";  /* MUTANT: these tests alone */\n'
+            '    setenv("TIMELOG_STRESS_TESTS", "1", 1);\n    setenv("TIMELOG_SHORT_STRESS", "1", 1);\n')
+
+
+# F-116: the stress and concurrency tests see what their names say.
+mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"),
+    only("f116_oracle_readers_during_maintenance"), threaded=True,
+    why="M17 (delete_before also deletes ts == cutoff): the oracle test's model must see it")
+mut("F-116-high-volume", "core", "killed", *CODEX["iter-drops-every-second"],
+    only("stress_high_volume_append_query"),
+    why="the read path drops every second record: the high-volume test counted only records_estimate (cp2b-c-3)")
+mut("F-116-long-running", "core", "killed", *CODEX["iter-drops-every-second"],
+    only("stress_long_running_maintenance"),
+    why="the read path drops every second record: the long-running test's scans counted nothing (cp2b-c-3)")
+mut("F-116-trigger", "core", "killed", *CODEX["bg-never-compacts"], only("f116_oracle_readers_during_maintenance"),
+    why="no compaction: the oracle test's readers must not pass without reading through one (cp2b-c-4)")
+# The build flags and the embedder contract: core/tests/consumer/smoke.py, check named in each row.
+mut("F-202", "consumer", "killed", (CM, "    if(NOT TIMELOG_FORTIFY_PRESET)\n", "    if(TRUE)   # MUTANT\n"),
+    why="Release builds force _FORTIFY_SOURCE=2 below Ubuntu GCC's 3 or a packager's 3 (cp2b-a-2); check fortify")
+mut("F-204", "consumer", "killed", (CM, "if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)\n",
+                                    "if(NOT MSVC AND NOT TIMELOG_BUILD_SHARED)   # MUTANT\n"),
+    why="wheel builds compile fat LTO objects they never ship (+58 % compile work, cp2b-c-6); check skbuild")
+mut("F-156-fat-lto-clang", "consumer", "killed",
+    (CM, "    if(TIMELOG_FAT_LTO)\n", '    if(TIMELOG_FAT_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")   # MUTANT\n'),
+    why="fat LTO objects for GCC only: a Clang-built archive is bitcode only (cp2b-a-4, cp2b-b-3); check clang_embed")
+mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer_build_types)\n", "if(FALSE)   # MUTANT\n"),
+    why="a sanitized Debug build installs its archive for plain consumers (cp2b-a-10); check sanitized_install")
+mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
+    why="CMP0126 OLD: a parent's normal TIMELOG_SANITIZER is dropped on the first configure (cp2b-a-3); check "
+        "parent_variable")
+mut("F-156-shared-guard", "consumer", "killed",
+    (CM, "if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)\n", "if(FALSE)   # MUTANT\n"),
+    why="SHARED with the core tests passes configure and fails at link (v1.4.0, cp2b-b-10); check shared")
+mut("F-156-soname", "consumer", "killed",
+    (CM, "        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}\n", ""),
+    why="the shared library's soname is unversioned again (cp2a-a-5, cp2b-b-10); check shared")
+# F-160, MinGW (D20: no MinGW build here; the check is a clang MinGW-target configure).
+mut("F-160-mingw", "consumer", "killed", (CM, "    if(NOT MINGW)\n", "    if(TRUE)   # MUTANT\n"),
+    why="a MinGW Debug build defaults to ASan+UBSan, which MinGW's GCC cannot link (cp2b-b-6); check mingw")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

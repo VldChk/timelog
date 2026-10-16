@@ -125,8 +125,7 @@ Focus: correctness fixes from the October 2026 review.
   keeping the current one.
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
-- `timelog._timelog.__version__` reports the package version. The version
-  lives only in `pyproject.toml`; CMake reads it from there.
+- `timelog._timelog.__version__` reports the package version.
 - `timelog.__version__` is the version the extension was built from
   (`timelog._timelog.__version__`): a `--target` install inside an app
   directory no longer reports the app's version, and a malformed app
@@ -134,9 +133,6 @@ Focus: correctness fixes from the October 2026 review.
 - `import timelog` no longer loads `importlib.metadata`, `tomllib` and
   `pathlib`; 1.4.0 imported them only to look up its version, most of its
   import time.
-- Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
-  a compiler warning in the binding, as they already did in the core (GCC and
-  Clang; MSVC unchanged). pip and wheel builds are unaffected.
 - `maint_step()` raises when its flush fails (`TimelogBusyError` and
   `MemoryError` are transient: call again); 1.4.0 returned `False` ("no work")
   and left the data queued. A background worker whose flush or compaction
@@ -200,23 +196,43 @@ Focus: correctness fixes from the October 2026 review.
   (`-fstack-protector-strong`) and `_FORTIFY_SOURCE=2`. 1.4.0 wheels had
   partial RELRO and neither of the other two. Every GCC/Clang Release build
   now compiles with the last two.
-- A build for 32-bit x86 stops with "timelog requires 8-byte alignment of
+- A 32-bit x86 Linux build stops with "timelog requires 8-byte alignment of
   int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
-  performance note. Debug builds on Windows with MinGW or clang-gnu compile;
-  1.4.0 declared the debug lock tracker in an MSVC-only form.
+  performance note. (32-bit Windows aligns `int64_t` to 8 bytes, so its
+  builds are not stopped; they are not supported either.) On Windows with
+  MinGW or clang-gnu, the debug lock tracker's declaration now matches its
+  definition (1.4.0 declared it in an MSVC-only form), and a MinGW Debug
+  build defaults to no sanitizer, since MinGW's GCC ships no sanitizer
+  runtime. Both were checked with clang only (a type-check against stub
+  Windows headers, a MinGW-target configure); no CI job builds MinGW yet, so
+  the MinGW build itself is pending CI.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
-  installed only the headers). With GCC its objects carry machine code next to
-  the LTO bytecode, so the archive links with Clang or without GCC's LTO
-  plugin, and Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE`.
+  installed only the headers). Built with GCC or with Clang 17 or later, its
+  objects carry machine code next to the LTO bytecode, so the archive links
+  with the other compiler or without an LTO plugin, embedded with
+  `add_subdirectory()` too; wheel builds keep 1.4.0's slim objects. GCC and
+  Clang Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE` (MSVC builds
+  still set their own).
+- C library: `cmake --install --component core` refuses a sanitized build
+  (a top-level Debug build is ASan+UBSan by default) with a message that
+  names the way out; 1.4.0 installed its archive, and a plain program that
+  linked it failed with thousands of undefined sanitizer references.
 - C library: a project that embeds timelog with `add_subdirectory()` keeps its
   own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
   there); 1.4.0 forced `Release` on a parent with no build type and broke a
-  Debug parent's link with thousands of sanitizer references.
+  Debug parent's link with thousands of sanitizer references. A parent that
+  sets `TIMELOG_SANITIZER` as a normal variable before `add_subdirectory()`
+  gets it from the first configure on (CMake 3.21 or later; before, the
+  first configure ignored it and the next one used it).
 - C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
   `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- GCC and Clang Release builds add `_FORTIFY_SOURCE=2` only when the
+  compiler and the flags leave the level below 2, so a higher level is kept:
+  3 by default on Ubuntu's GCC, or a packager's `-D_FORTIFY_SOURCE=3` (as
+  Fedora's flags pass). The Linux wheels' compiler sets none and gets 2.
 - Out-of-order records are sorted with an in-tree merge sort when the
   memtable flushes or seals and when a snapshot copies the out-of-order
   buffer: O(n log n) on every platform C library, and its temporary memory
@@ -298,18 +314,46 @@ Focus: correctness fixes from the October 2026 review.
 
 ### For contributors
 
+- Build: the version lives only in `pyproject.toml`; CMake reads it from
+  there, so a vendored copy of the sources needs that file too.
+- Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
+  a compiler warning in the binding, as they already did in the core (GCC and
+  Clang; MSVC unchanged). pip and wheel builds are unaffected.
+- CI: the Layer A gate (`demo/ci/check_layer_a_static.py`) checks generic
+  rules instead of historical names: process-global Python objects and
+  static non-atomic scalars, static or extern `PyTypeObject` objects, the
+  `PyGILState` attach calls, `PyState_*` lookups, single-phase
+  `PyModule_Create` and `Py_MOD_GIL_USED`. It scans only the files git tracks
+  (outside a git checkout it fails), reports true line numbers, and fails
+  when it finds no source to scan.
+- CI: a compat leg (`demo/ci/run_compat_baseline.py`) whose process exits
+  non-zero fails whatever pytest's counts say (a crash, an abort, TSan's exit
+  66; the summary table has an Exit column); a leg still running after 20
+  minutes is stopped with every thread's stack; the log has each leg's pytest
+  output and the child's stderr (1.4.0 dropped both).
+- CI: Correctness E2E fails when the checker crashes after writing a passing
+  summary, when the summary is missing or unreadable, when `close()` or a
+  non-busy `flush()` raises at shutdown, and on an `UNCONFIRMED_TRANSIENT`
+  result (a wrong answer that a re-query no longer shows); its side probes
+  run in CI, and each run uses a new, logged seed.
 - C test suite (`test_timelog`): a failed threaded test ends the run (1.4.0
   kept going while its threads ran on), and on POSIX a test still running
   after 300 s ends it with exit code 124.
 - C test suite: a `TL_TEST_GROUPS` or `TL_TEST_FILTER` selection that runs no
   test exits 1 (1.4.0 passed with 0 tests), and `ctest` runs the stress group
   in short mode (`core_group_stress`, 4 tests, about 10 s; 1.4.0 ran none).
-- C test suite: `ctest` on a Debug (ASan) tree applies the LeakSanitizer
-  suppressions to the core tests itself; 1.4.0 failed `timelog_tests` and
-  `core_group_snapshot_lifetime` unless `LSAN_OPTIONS` was set by hand.
+- C test suite: `test_timelog` carries its LeakSanitizer suppressions, so
+  `ctest` and a direct run on a Debug (ASan) tree pass without
+  `LSAN_OPTIONS`; 1.4.0 failed `timelog_tests` and
+  `core_group_snapshot_lifetime` unless it was set by hand.
 - Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
   first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
   printed the report and went on, so a local run could pass where CI failed.
+- C test suite: the expected-failure entries `core_f060_empty_selection` and
+  `core_f149_ub_canary` pass only when their binary exits non-zero with its
+  own message (`no tests ran`; UBSan's `runtime error: signed integer
+  overflow`), through `core/tests/expect_fail.cmake`. As `WILL_FAIL` entries
+  they passed on any non-zero exit, a binary that died at startup included.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals

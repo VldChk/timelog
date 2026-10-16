@@ -373,9 +373,11 @@ TEST_DECLARE(conc_snapshot_acquire_during_publication) {
  * memtable and a low L0 threshold keep the worker busy while the main thread
  * writes a fixed schedule of in-order and out-of-order appends, deletes and
  * flushes, mirroring every stored write in the model. Each reader checks, on
- * its own snapshots, timestamp order and that the count equals the scan. At
- * the end a full scan must equal the model, and the worker must have
- * compacted.
+ * its own snapshots, timestamp order and that the count equals the scan. The
+ * readers read on until the worker has compacted and a read has started after
+ * it ("trigger not reached" otherwise: they once stopped with the writer, in
+ * most runs before any compaction). At the end a full scan must equal the
+ * model.
  *---------------------------------------------------------------------------*/
 #define F116_READERS 3
 #define F116_ROUNDS  40
@@ -468,16 +470,22 @@ TEST_DECLARE(f116_oracle_readers_during_maintenance) {
     }
     f116_delete(&c, TL_TS_MIN, 1000);  /* tl_delete_before at a stored timestamp */
 
+    /* The readers read on through a compaction: once the worker has compacted,
+     * wait for more reads than there are readers, so at least one read started
+     * after the compaction (liveness poll, up to 10 s). */
+    uint32_t mark = UINT32_MAX;
+    for (int i = 0; i < 1000 && tl_atomic_load_relaxed_u32(&c.reads) <= mark; i++) {
+        if (mark == UINT32_MAX && conc_stats(c.tl).compactions_total > 0) {
+            mark = tl_atomic_load_relaxed_u32(&c.reads) + F116_READERS;
+        }
+        tl_sleep_ms(10);
+    }
+    bool reached = mark != UINT32_MAX && tl_atomic_load_relaxed_u32(&c.reads) > mark;
     tl_atomic_store_release_u32(&c.stop, 1);
     for (int i = 0; i < started; i++) {
         tl_thread_join(&readers[i], NULL);
     }
 
-    uint64_t compactions = conc_stats(c.tl).compactions_total;
-    for (int i = 0; i < 1000 && compactions == 0; i++) {  /* liveness poll, up to 10 s */
-        tl_sleep_ms(10);
-        compactions = conc_stats(c.tl).compactions_total;
-    }
     tl_snapshot_t* snap = NULL;
     bool matches = false;
     uint64_t count = 0;
@@ -491,11 +499,10 @@ TEST_DECLARE(f116_oracle_readers_during_maintenance) {
     tl_close(c.tl);
 
     TEST_ASSERT_EQ(F116_READERS, started);
+    TEST_ASSERT_MSG(reached, "trigger not reached: no read after a compaction within 10 s");
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
-    TEST_ASSERT(tl_atomic_load_relaxed_u32(&c.reads) >= F116_READERS);
     TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
     TEST_ASSERT_EQ_U64(expected, count);
-    TEST_ASSERT_MSG(compactions > 0, "the worker did not compact within 10 s");
 }
 
 /*---------------------------------------------------------------------------
