@@ -2160,16 +2160,18 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->compaction_select_no_work = tl_atomic_load_relaxed_u64(&tl->compaction_select_no_work);
         out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
-        /* Adaptive metrics live behind maint_mu; when adaptive sizing is
-         * disabled the fields are left at zero. */
+        /* The window and the adaptive metrics live behind maint_mu. The
+         * window is the effective one in every mode: the default widens at
+         * the first compaction (F-104). The other adaptive fields stay zero
+         * when adaptive sizing is disabled. */
+        TL_LOCK_MAINT(tl);
+        out->adaptive_window = tl->effective_window_size;
         if (tl->config.adaptive.target_records > 0) {
-            TL_LOCK_MAINT(tl);
-            out->adaptive_window = tl->effective_window_size;
             out->adaptive_ewma_density = tl->adaptive.ewma_density;
             out->adaptive_flush_count = tl->adaptive.flush_count;
             out->adaptive_failures = tl->adaptive.consecutive_failures;
-            TL_UNLOCK_MAINT(tl);
         }
+        TL_UNLOCK_MAINT(tl);
     }
 
     return TL_OK;

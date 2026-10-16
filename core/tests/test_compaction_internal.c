@@ -1247,6 +1247,35 @@ TEST_DECLARE(f104_small_first_compaction_widens_when_every_record_is_alone) {
     TEST_ASSERT_EQ_U64(850, s.segments_l1);
 }
 
+/* CP5-B-3: tl_stats() reports the effective window in every mode, so the
+ * widened default can be read back: one hour at open, 24 hours once 20,000
+ * hourly records compacted. The other adaptive fields stay zero with
+ * adaptive sizing off. The widening's first version reported 0. */
+TEST_DECLARE(f104_stats_report_the_effective_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_stats_t s_open = f102_stats(tl);
+    tl_close(tl);
+
+    test_model_t model = {malloc(20000 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 20000, TL_TS_MIN);
+    free(model.recs);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the sparse records did not load and compact");
+    tl_stats_t s = f102_stats(tl);
+    tl_ts_t w = f104_window(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_EQ(F104_HOUR, s_open.adaptive_window);
+    TEST_ASSERT_EQ(24 * F104_HOUR, w);
+    TEST_ASSERT_EQ(w, s.adaptive_window);
+    TEST_ASSERT_EQ_U64(0, s.adaptive_flush_count);
+    TEST_ASSERT_EQ(0, (long long)s.adaptive_failures);
+}
+
 /*===========================================================================
  * Compaction Due on Pending Tombstones (F-102 item 5, D19)
  *
@@ -1942,6 +1971,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
     RUN_TEST(f205_one_far_record_keeps_the_default_window);
     RUN_TEST(f104_small_first_compaction_widens_when_every_record_is_alone);
+    RUN_TEST(f104_stats_report_the_effective_window);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);

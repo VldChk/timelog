@@ -791,8 +791,9 @@ typedef struct tl_stats {
     uint64_t compaction_select_l1_inputs;  /* Total L1 inputs selected */
     uint64_t compaction_select_no_work;    /* Selections with no L0s */
 
-    /* Adaptive segmentation metrics.
-     * Only populated when adaptive.target_records > 0 in config. */
+    /* Adaptive segmentation metrics. adaptive_window is filled in every mode
+     * (the default window widens at the first compaction); the other three
+     * only when adaptive.target_records > 0 in config. */
     tl_ts_t  adaptive_window;          /* Current effective window size */
     double   adaptive_ewma_density;    /* EWMA density (records per time unit) */
     uint64_t adaptive_flush_count;     /* Flush count for density tracking */
