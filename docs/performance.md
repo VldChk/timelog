@@ -31,7 +31,8 @@ CPython `3.13.12`, median of 5:
 
 The `delete_range` row is not a per-delete constant: it averages 100,000 point deletes, and up to
 v1.4.0 each one cost O(T) in the T tombstones already pending, so the figure grew with the length of
-the run (F-048). Deletes now cost O(log T + k); the row has not been re-measured since.
+the run (F-048). Deletes in time order now cost O(log T + k); one that lands before pending tombstones
+still shifts them once, O(T). The row has not been re-measured since.
 
 `bulk_append` measured provenance:
 

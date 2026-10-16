@@ -53,7 +53,9 @@ extern "C" {
  *
  * - Maintenance (tl_maint_start, tl_maint_stop):
  *   Thread-safe. See function docs for mode constraints and idempotency.
- *   tl_maint_step is NOT thread-safe (manual mode only).
+ *   tl_maint_step: manual mode only; a write call: serialize it with the
+ *   writes and the other maintenance calls; readers may run concurrently
+ *   (snapshot isolation); never race tl_close().
  *
  * - Lifecycle (tl_close):
  *   NOT thread-safe. tl_close() must not race with any other API call on
@@ -751,7 +753,9 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *         Any other status: the flush or compaction step failed; its inputs
  *         (the sealed memrun, the L0 segments) stay in place.
  *
- * Thread Safety: NOT thread-safe. Caller must ensure single-threaded access.
+ * Thread Safety: manual mode only; a write call: serialize it with the writes
+ * and the other maintenance calls; readers may run concurrently (snapshot
+ * isolation); never race tl_close().
  */
 TL_API tl_status_t tl_maint_step(tl_timelog_t* tl);
 

@@ -34,11 +34,15 @@
   busy; a failing compaction does not hold flushes back. An explicit
   `compact()` whose step fails with anything but busy or out-of-memory is
   counted once and dropped.
-- `stop_maintenance()` and `close()` wait only for the maintenance step in
-  flight. Sealed data the worker did not flush stays readable; `flush()` or the
-  next `start_maintenance()` flushes it, and a `compact()` the stop interrupted
-  runs after that start. A write waiting for backpressure relief when
-  `stop_maintenance()` is called reports busy at once (the write is stored).
+- `stop_maintenance()` and `close()` wait for the maintenance step in flight,
+  not for the sealed queue. Sealed data the worker did not flush stays
+  readable; `flush()` or the next `start_maintenance()` flushes it, and a
+  `compact()` the stop interrupted runs after that start. In the C API,
+  `tl_maint_stop()` ends a write's backpressure wait at once (the write
+  reports busy; it is stored). In Python, `stop_maintenance()` and `close()`
+  called from another thread first wait for a write's backpressure wait to
+  end, up to `sealed_wait_ms`, as for any long call (see
+  `docs/python-api.md`, Threads).
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
@@ -56,6 +60,11 @@
   wake-up (default 100 ms): new L0 segments — including ones you publish
   with explicit `flush()` — and the `delete_debt_threshold` knob both fire
   without further writes once the tombstones have reached L0 segments.
+- Point deletes (`del log[ts]`, small `delete_range()` calls): once 4,096 of
+  them are flushed, compaction runs on its own, idle or not, and rewrites
+  every window they touch (cost: `docs/configuration.md`, "Pending deletes
+  trigger compaction"). `delete_debt_threshold` hardly sees them: it measures
+  the share of a window's time span that deletes cover.
 - The standard retention pattern (background mode):
   `Timelog(delete_debt_threshold=0.2)`; on each retention tick call
   `cutoff(horizon)` then `flush()`. The flush lands the tombstone in L0;

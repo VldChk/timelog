@@ -20,9 +20,10 @@ Sources:
 
 ## Tuning: `max_delta_segments` (the tiering↔leveling dial)
 
-`tl_compact_needed()` requests compaction when **either** the L0 segment count reaches
-`max_delta_segments` **or** delete-debt reaches `delete_debt_threshold`; an explicit `tl_compact()` requests
-compaction regardless of either. The background worker or manual `tl_maint_step()` call performs the merge.
+`tl_compact_needed()` requests compaction when the L0 segment count reaches `max_delta_segments`, when the L0
+segments hold `TL_COMPACT_TOMBSTONE_TRIGGER` (4,096, a compile-time constant) tombstone intervals (F-102), or when
+delete-debt reaches `delete_debt_threshold`; an explicit `tl_compact()` requests compaction regardless of all three.
+The background worker or manual `tl_maint_step()` call performs the merge.
 `max_delta_segments` (default 8) is the tiering↔leveling dial: lower
 collapses the overlapping L0 tier into leveled L1 eagerly (low read fan-in, high write-amp + compaction
 CPU); higher lets L0 accumulate (cheap writes, higher read fan-in). It controls the *eagerness of L0

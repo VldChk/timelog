@@ -87,7 +87,10 @@ append(ts, handle)
 ```
 
 **Key design decisions:**
-- `ooo_head`: Mutable append-only buffer, O(1) ingestion, sorted only at seal
+- `ooo_head`: Mutable append-only buffer, O(1) insert; sorted into a new OOO run when it reaches
+  `ooo_chunk_records` (below the OOO run limit) and at seal
+- A head flush moves the records a newer tombstone covers into `pending_drops`; their drop callbacks
+  fire at the next seal (F-046)
 - `ooo_runs`: Immutable sorted runs stored in refcounted `tl_ooorunset_t`
 - Queries use `tl_submerge` for internal k-way merge of delta components
 - Tie-break ordering: `active_run` before `ooo_runs` (by generation) before `ooo_head`
@@ -431,8 +434,12 @@ contract:
     attached, F-167): live-handle hash table. A write registers its payloads
     under it inside its `core_lock` hold (`core_lock → live_lock`, F-173); a
     write the table cannot fit grows it (O(live)) with `core_lock` released.
+  - L2b `handle_ctx.pin_lock` (`tl_py_mutex_t`, waits attached, F-167): the
+    pin list and the blocked lists; taken under `core_lock` at pin entry.
   - L4 per-object `TL_PY_OBJ_LOCK` (`Py_BEGIN_CRITICAL_SECTION`): mutable
     fields on PyTimelog{Iter}, PyPageSpan{Iter}, PyPageSpanObjects{View,Iter}.
+  - Binding lock order: `core_lock → {op_lock, pin_lock, live_lock}`; the
+    three are leaves (their holders take no other binding lock).
 - **Hard invariant**: no `Py_DECREF`, weakref callback, warning, or any code
   that may execute Python may run while ANY internal lock is held. Use the
   collect-under-lock / execute-outside-lock pattern.
@@ -458,15 +465,20 @@ When compaction drops handles, the `on_drop_handle` callback enqueues them to a
 lock-free Treiber stack (MPSC). The callback does NOT hold the GIL.
 
 ```
-on_drop_handle: malloc node → push to retired stack (CAS, RELEASE)
-drain_retired:   exchange head (ACQ_REL) → Py_DECREF each → free node
+on_drop_handle: malloc node {next, obj, stamp} → push to retired stack (CAS, ACQ_REL)
+drain_retired:   exchange head (ACQ_REL) → gate per 4096-node chunk (pins; blocked nodes
+                 wait on their pin) → Py_DECREF each releasable node, no lock held → free node
 ```
 
 **Pins and the interval gate (F-152)**: `pins_enter()` stamps a pin from `pin_epoch` in the
 same `core_lock` hold as `tl_snapshot_acquire`; `pins_exit_and_maybe_drain()` after releasing.
-A retired node carries its payload's insert epoch (`ins`, sampled inside the write's `core_lock`
-hold) and its removal stamp; it is released unless an open pin P has `ins < P.stamp <= stamp`.
-The pin list lives under `pin_lock`; the atomic `pins` count only gates `close()` and `reopen()`.
+A retired node is `{next, obj, stamp}`, 24 bytes: its removal stamp. The drain looks up its
+payload's first live insert epoch (`ins`, sampled inside the write's `core_lock` hold, kept in the
+live table) per 4096-node chunk and releases the node unless an open pin P has
+`ins < P.stamp <= stamp`; immortal payloads go at once (F-170). A closing pin hands its blocked
+list back to the retired stack in O(1), and the drain gates it again (F-171).
+The pin list and the blocked lists live under `pin_lock`; the atomic `pins` count only gates
+`close()` and `reopen()`.
 
 ### Reference Counting
 
@@ -514,7 +526,10 @@ The `on_drop_handle` callback has a specific, narrow contract:
 **When it fires:**
 - During compaction when a tombstone physically deletes a record
 - During flush when a tombstone removes sealed records
-- AFTER successful manifest publish (not speculatively)
+- For both: AFTER successful manifest publish (not speculatively)
+- At a seal, for records a tombstone deleted while still in the memtable: the active run's, and those
+  an OOO head flush moved into `pending_drops` (F-046). After `writer_mu` is released, on the thread
+  that sealed (a write, `tl_wait_backpressure()` or `tl_flush()`)
 
 **When it does NOT fire:**
 - During tl_close()
@@ -587,7 +602,7 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | Operation | Time | Space |
 |-----------|------|-------|
 | Append (in-order) | O(1) amortized | O(1) |
-| Append (OOO) | O(1) amortized | O(1) |
+| Append (OOO) | O(log H + T/H) amortized: one sort and one tombstone pass per head flush of H records | O(1) |
 | OOO seal | O(H log H) | O(H) |
 | Range query [t1, t2) | O(K log P + M) | O(K) |
 | Point query at T | O(K log P) | O(K) |

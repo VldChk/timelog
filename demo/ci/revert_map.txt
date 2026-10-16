@@ -45,3 +45,5 @@ df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; do
 241f04a none  # F-166 (cp5-fix-a): a TL_TEST_HOOKS comparison counter in the head sort; guard tests, static rule
 5f52fb7 none  # F-044, F-047 (cp5-fix-a): timelog.h comment wording; guides and docs
 0e324cd none  # F-044 (cp5-fix-a): flush_mu's comments only
+845316b22 none  # F-207: the window_size and max_delta_segments docstrings only
+152c9c257 none  # F-002: tl_maint_step thread-safety comments in timelog.h only

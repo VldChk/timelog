@@ -25,11 +25,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 ## Threads
 
-- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes), maintenance calls (`flush()`,
-  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) and lifecycle calls (`close()`,
-  `reopen()`) of one instance are serialized by the application. Readers (iteration, slices, `len()`, `in`,
-  `min_ts()` and the other navigation calls, `stats()`, `views()`, the properties) may run in any number of
-  threads next to the writer.
+- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`,
+  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance are serialized by
+  the application. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
+  `stats()`, `views()`, the properties) may run in any number of threads next to the writer. Lifecycle calls
+  (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
+  included.
 - A reader never waits for another thread's long call (`flush()`, `compact()`, `maint_step()`,
   `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
   no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
@@ -147,7 +148,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   iterate a bounded window and reverse the materialized list, or walk
   backwards with `prev_ts()`.
 - `log[ts] = obj` APPENDS — it never replaces (multimap semantics). For
-  upsert behavior, `del log[ts]` first.
+  upsert behavior, `del log[ts]` first; each such delete is a tombstone, and
+  once 4,096 of them are flushed a compaction runs that rewrites each window
+  they touch (`docs/configuration.md`, "Pending deletes trigger compaction").
 
 ## Delete API
 
@@ -187,9 +190,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   the step failed; its inputs stay in place. `TimelogBusyError` and
   `MemoryError` are transient: call again. Loop `while log.maint_step(): pass`.
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
-  `stop_maintenance()` (and `close()`) waits for the step in flight only;
-  pending sealed data stays readable and is flushed by `flush()` or the next
-  `start_maintenance()`.
+  `stop_maintenance()` (and `close()`) waits for the step in flight, not for
+  the sealed queue (from another thread, also for a write's backpressure wait:
+  see Threads); pending sealed data stays readable and is flushed by `flush()`
+  or the next `start_maintenance()`.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.
 
 ## Introspection

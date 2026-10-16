@@ -24,10 +24,11 @@ Focus: correctness fixes from the October 2026 review.
   negative.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
   part of it and leave every later flush failing.
-- Deletes no longer slow down as earlier deletes pile up before a flush: one
-  costs O(log T + k) for T pending tombstone ranges, k of them touched, plus
-  one O(T) shift when it lands before them; 1.4.0 paid O(T) per delete and
-  O(k x T) for one `delete_before()` over k earlier deletes.
+- Deletes in time order no longer slow down as earlier deletes pile up before
+  a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
+  touched; a delete that lands before pending ones still shifts them once,
+  O(T). 1.4.0 paid O(T) per delete and O(k x T) for one `delete_before()`
+  over k earlier deletes.
 - Out-of-order appends no longer slow down after a delete covers records
   still in the out-of-order buffer: the buffer keeps flushing into sorted
   runs at its chunk size and drops the deleted records on the way; their
@@ -171,9 +172,11 @@ Focus: correctness fixes from the October 2026 review.
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
   Runs left behind stay readable, and `flush()` or the next
   `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
-  after that start. A write that waits for backpressure relief when
-  `stop_maintenance()` is called reports busy at once (the write is stored)
-  instead of waiting out `sealed_wait_ms`.
+  after that start. C API: a write that waits for backpressure relief when
+  `tl_maint_stop()` is called reports busy at once (the write is stored)
+  instead of waiting out `sealed_wait_ms`. In Python, `stop_maintenance()` and
+  `close()` from another thread wait for a write's backpressure wait, up to
+  `sealed_wait_ms`, as for any long call (see `docs/python-api.md`, Threads).
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
@@ -320,7 +323,8 @@ Focus: correctness fixes from the October 2026 review.
   none, sorts nothing (1.4.0: 64,608 comparisons per flush over 10,000 L1
   segments).
 - Compaction rewrites only the L1 segments it changes: those whose window
-  gets new records, and those whose records a pending delete covers.
+  gets new records, and those whose record span (first to last record) a
+  flushed delete newer than the segment overlaps.
   1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
   of the flushed data, deletes included, so `cutoff()` / `delete_before()`
   next to fresh appends rewrote the whole retained history at every
@@ -347,9 +351,10 @@ Focus: correctness fixes from the October 2026 review.
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at
-  exit while it held the binding's internal reader lock. Threads now wait for
-  the binding's internal locks without detaching from the interpreter, so none
-  can be frozen holding one.
+  exit while it held the binding's internal reader lock. No thread now
+  re-attaches to the interpreter while it owns one of the log's locks, so none
+  can be frozen holding one at exit. CPython's own per-object lock on an
+  iterator or PageSpan that two threads use at once is not covered.
 - Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
   `views()`, `retired_queue_len`) no longer wait for another thread's
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
