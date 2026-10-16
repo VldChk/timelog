@@ -13,9 +13,10 @@ says why. --only/--skip take name prefixes. Exit status 1 if any run FAILs.
 Each probe's tag says what a recorded red run shows it catches (F-212); "smoke" marks a natural probe that passes on
 its finding's revert, so it proves nothing alone: F-001's acceptance is the seam test
 test_f001_stop_the_world_while_a_thread_waits_for_core_lock, F-167's test_f167_teardown_hook_after_a_daemon_waited_for_
-pin_lock (python/tests/test_ft_deadlocks.py). Red runs (CP4 review c, scratchpad rv4c): exit_longcall hangs 3 of 3 on
-the op token given back after re-attaching (opend); hold_gate 95-218x on an unchunked gate; hold_exit 44-123x on CP1's
-exit; hold_readers counts chunk x readers pin steps on CP1's walk; stall 0.95-0.98x on F-002 or F-001 reverted.
+pin_lock (python/tests/test_ft_deadlocks.py). Red runs, 3 of 3 each (CP4 review c; cp4-fix-a on 3.13 and 3.14t hooks
+builds): exit_longcall hangs on the op token given back after re-attaching (opend); hold_gate 95-218x on an unchunked
+gate; hold_exit 44-123x on CP1's exit; hold_readers 4,096,000 pin steps per hold (chunk x readers) on CP1's walk;
+stall 0.95-0.98x on F-002 or F-001 reverted.
 starve and convoy are gone: no core_lock holder detaches since F-002, so they passed on every base they were written
 for, and F-002's seam tests carry "no core_lock holder detaches".
 """
