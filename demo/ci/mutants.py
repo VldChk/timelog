@@ -15,9 +15,10 @@ per row:
           CTest entries set (stress switches, LSan suppressions)
   core-tsan  RelWithDebInfo TSan, ctest -L core_group under setarch -R with no suppressions, as CI's
           thread-sanitizer-core job and the c-tsan leg run it: any report fails its group (threaded)
-  oracle  Debug core/tests/oracle targets, no sanitizer: diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order
-          runs), 9 (delete-heavy), 10 (background worker), 0 with faults in 30 % of the calls, and 14 (a held worker:
-          tl_wait_backpressure must time out); seeded, so one run is a verdict (about 10 s for a survivor)
+  oracle  Debug core/tests/oracle targets, no sanitizer, TL_COMPACT_TOMBSTONE_TRIGGER=64 as in the oracle leg (F-102):
+          diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order runs), 9 (delete-heavy), 10 (background worker), 0
+          with faults in 30 % of the calls, and 14 (a held worker: tl_wait_backpressure must time out); seeded, so one
+          run is a verdict (about 10 s for a survivor)
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
@@ -100,7 +101,7 @@ ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
 CODEX = {
     "adaptive-candidate-identity": [(CMP, "        candidate_window = tl_adaptive_compute_candidate(\n            &tl->adaptive,\n            &tl->config.adaptive,\n            original_window);\n", "        candidate_window = original_window; /* MUTATION */\n")],
-    "adaptive-never-commits": [(CMP, "                        tl->effective_window_size = candidate_window;\n", "                        /* MUTATION: window never committed */\n")],
+    "adaptive-never-commits": [(CMP, "                    tl->effective_window_size = candidate_window;\n", "                    /* MUTATION: window never committed */\n")],
     "adaptive-no-density": [(TL, "    if (st == TL_OK && tl->config.adaptive.target_records > 0) {\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n", "    if (0 && st == TL_OK && tl->config.adaptive.target_records > 0) { /* MUTATION */\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n")],
     "bg-never-compacts": [(TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) && /* MUTATION */\n")],
     "bg-never-flushes": [(TL, "        if (work & TL_WORK_FLUSH) {\n            tl_status_t st = TL_EOF;\n", "        if (0 && (work & TL_WORK_FLUSH)) { /* MUTATION */\n            tl_status_t st = TL_EOF;\n")],
@@ -180,8 +181,12 @@ mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {
     why="residual tombstones never emitted")
 mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
-mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
-    why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); f118_compact_l1_selection_by_window")
+# Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
+_FIND_WINDOW = ("core/src/storage/tl_manifest.c",
+                "    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;")
+mut("S7b", "core", "killed", (*_FIND_WINDOW, "    return (ts >= seg->min_ts && ts <= seg->max_ts) ? lo - 1 : m->n_l1;   /* MUTANT */"),
+    why="an input record's L1 segment found by its records' range, not its window (guide pitfall 6); "
+        "f118_compact_l1_selection_by_window")
 _S8 = (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);",
        "    if (tl->manifest != ctx->base_manifest && 0) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);")
 mut("S8", "core", "killed", _S8,
@@ -243,8 +248,8 @@ mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (
     why="stack 03: window id refuses ts - origin overflow; killed by stack 03's tests")
 mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
     why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
-mut("F-027", "core", "killed", (CMP, "    if (!seg->window_end_unbounded && seg->window_end <= output_first_wstart) {", "    if (seg->window_end <= output_first_wstart) {"),
-    why="stack 03: an unbounded L1 window ends at TL_TS_MAX")
+mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
+    why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
 mut("F-110", "core", "killed", (CMP, "                span_diff = INT64_MAX;", "                return TL_EOVERFLOW;   /* MUTANT */"),
     why="stack 03: a window span over 2^63 fails selection; killed by stack 03's test")
 mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
@@ -904,6 +909,51 @@ mut("F-067-garbage", "py-ft", "killed",
     why="slices return three garbage rows in a reader thread; killed by test_f067_readers_check_their_rows_while_gc_"
         "runs")
 
+# ---- perf/selection-and-first-window (CP5): L1 selection by what the merge changes (F-045) --------------------------
+mut("F-045", "core", "killed",
+    (CMP, "                if (!iv->end_unbounded && l1->min_ts >= iv->end) {\n                    break;\n                }\n", ""),
+    why="an input tombstone selects every L1 segment from its start on: a cutoff next to fresh appends rewrites the "
+        "retained history again (f045_cutoff_selects_only_covered_windows)")
+mut("F-045-records-oracle", "oracle", "killed",
+    (CMP, "            tl_segment_iter_seek(&it, w_end);\n", "            break;   /* MUTANT */\n"),
+    why="only the first window of each input L0 segment selects its L1 segment: the merge emits a second segment "
+        "for a window it did not select and the publish fails (TL_EINVAL)")
+mut("F-045-tombs-oracle", "oracle", "killed",
+    (CMP, "                if (iv->max_seq > tl_segment_applied_seq(l1)) {",
+     "                if (0 && iv->max_seq > tl_segment_applied_seq(l1)) {   /* MUTANT */"),
+    why="an input tombstone selects no L1 segment: the records it deletes come back once the merge consumes it")
+# The default window widened once at the first compaction, at most 24x (F-104, D6). Re-anchored for its commit, which
+# now also commits the widened window: adaptive-never-commits (the window commit is one line for both).
+mut("F-104", "core", "killed",
+    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n    }",
+     "    if (sparse_check && 0) {   /* MUTANT: v1.4.0 keeps the one-hour default */\n"
+     "        candidate_window = tl__sparse_window(tl, original_window);\n    }"),
+    why="the default window is never widened: sparse data makes one L1 segment per record "
+        "(f104_sparse_default_window_widens_once)")
+mut("F-104-cap", "core", "killed",
+    (CMP, "#define TL_SPARSE_WINDOW_CAP 24", "#define TL_SPARSE_WINDOW_CAP 1000000   /* MUTANT: no cap */"),
+    why="the widening has no cap (D6): 20,000 hourly records take 8,192-hour windows, and every later delete or late "
+        "record rewrites up to 8,192 hours (f104_sparse_default_window_widens_once)")
+mut("F-104-evidence", "core", "killed",
+    (CMP, "            lo = TL_MIN(lo, seg->record_min_ts);\n            hi = TL_MAX(hi, seg->record_max_ts);",
+     "            lo = TL_MIN(lo, seg->min_ts);\n            hi = TL_MAX(hi, seg->max_ts);   /* MUTANT */"),
+    why="the widening reads L0 bounds that tombstones widen: dense data with a cutoff takes the 24-hour cap "
+        "(f104_dense_explicit_and_adaptive_keep_their_window)")
+mut("F-104-freeze-oracle", "oracle", "killed",
+    (CMP, "    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {",
+     "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
+    why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
+        "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
+# Compaction due on 4,096 L0 tombstone intervals (F-102 item 5, D19); the oracle builds set the trigger to 64 and
+# diff_model's delete burst checks that maintenance folds them.
+_F102 = (CMP, "    if (tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {",
+         "    if (0 && tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {   /* MUTANT */")
+mut("F-102", "core", "killed", _F102,
+    why="pending tombstones never make compaction due: they wait for max_delta_segments L0 segments, for good on an "
+        "idle log (f102_tombstones_make_compaction_due)")
+mut("F-102-oracle", "oracle", "killed", _F102,
+    why="the same: diff_model's delete burst leaves 64 or more tombstone intervals after maintenance")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
@@ -962,6 +1012,8 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name == "py-ft-hooks":  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
+        if self.name == "oracle":  # F-102: the tombstone trigger within reach of a log, as in the oracle leg
+            cfg.append("-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64")
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
@@ -1060,8 +1112,9 @@ class Suite:
                     p = self.tree / rel
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
-                if self.build(log):
-                    expected = r["build_kills"] and r["build_kills"] in log.read_text(errors="replace")
+                if self.build(log):  # GCC quotes 'x' as \u2018x\u2019 in a UTF-8 locale
+                    text = log.read_text(errors="replace").replace("\u2018", "'").replace("\u2019", "'")
+                    expected = r["build_kills"] and r["build_kills"] in text
                     r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:
                     n = max(self.a.repeat, 3 if r["threaded"] and r["expect"] == "killed" else 1)

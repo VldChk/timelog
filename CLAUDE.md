@@ -173,6 +173,8 @@ Once any L1 segment exists, the adaptive window grid is **frozen**:
 - `window_grid_frozen` flag set on first L1 creation
 - Prevents window resizing that would invalidate L1 partitioning
 - Checked in `tl_compact_one()` before applying new window size
+- Without adaptive sizing, the default window (`window_size = 0`) is widened at most once, before the freeze, for
+  sparse L0 records: doubled to one page of records per window, at most 24x (F-104)
 
 ### 10. L1 Validation in Release Mode (H-12, H-14)
 
@@ -259,6 +261,13 @@ Uses cursor to avoid O(T) lookup per record — amortized O(1).
 ```
 Trigger check → Selection (window-based) → K-way merge (OFF-LOCK) → Publication (brief lock)
 ```
+**Triggers**: L0 count >= `max_delta_segments`; L0 tombstone intervals >= `TL_COMPACT_TOMBSTONE_TRIGGER` (4096, a
+compile-time constant, 64 in the oracle builds; F-102); delete debt (when configured).
+
+**L1 selection (F-045)**: the L1 segment whose window holds an input L0 record (`tl_manifest_l1_find_window`), and
+each L1 segment whose records an input tombstone newer than its `applied_seq` covers. Never every L1 inside the
+hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every compaction rewrite the history).
+
 **Deferred drops**: Handle drop callbacks fire AFTER successful manifest publish, never during merge.
 
 **Strict Publish Protocol (H-17):**

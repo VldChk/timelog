@@ -307,6 +307,32 @@ static void adaptive(tl_config_t* cfg, uint64_t seed) {
 #undef RA
 }
 
+/* F-102: compaction is due once the L0 segments hold TL_COMPACT_TOMBSTONE_TRIGGER tombstone intervals, however few
+ * segments hold them. The oracle builds set the trigger to 64 (a library default of 4,096 is out of a log's reach), and
+ * this tail phase reaches it: twice as many point deletes, flushed, then maintenance to the end must leave fewer
+ * intervals than that. After a flush every tombstone is in L0. The main loop's operations stay what they were: the
+ * phase runs after them, with its own generator. */
+static void delete_burst(uint64_t seed) {
+#ifdef TL_COMPACT_TOMBSTONE_TRIGGER
+    uint64_t r = seed * 0x2545F4914F6CDD1Dull | 1;
+    for (int i = 0; i < 2 * TL_COMPACT_TOMBSTONE_TRIGGER; i++) {
+        r ^= r << 13, r ^= r >> 7, r ^= r << 17;
+        tl_ts_t a = mn ? M[r % mn].ts : sat(base, (int64_t)(r % (uint64_t)span));
+        del(a, sat(a, 1));
+    }
+    flush_all();
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    if (st != TL_EOF) bad("tl_maint_step after a delete burst -> %s", tl_strerror(st));
+    tl_stats_t s = stats();
+    if (s.tombstone_count >= TL_COMPACT_TOMBSTONE_TRIGGER)
+        bad("maintenance left %" PRIu64 " tombstone intervals after a delete burst (trigger %d, l0=%" PRIu64 ")",
+            s.tombstone_count, TL_COMPACT_TOMBSTONE_TRIGGER, s.segments_l0);
+#else
+    (void)seed;
+#endif
+}
+
 static void one_log(uint64_t seed) {
     static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
@@ -415,6 +441,7 @@ static void one_log(uint64_t seed) {
         }
     }
     check(48);
+    delete_burst(seed);
     quiesce();
     check(24);
     tl_close(tl);

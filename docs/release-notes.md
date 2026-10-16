@@ -264,6 +264,31 @@ Focus: correctness fixes from the October 2026 review.
   100,000 one-record windows cost tens of billions of pointer comparisons,
   while the background worker could not flush and writes raised
   `TimelogBusyError`.
+- Compaction rewrites only the L1 segments it changes: those whose window
+  gets new records, and those whose records a pending delete covers.
+  1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
+  of the flushed data, deletes included, so `cutoff()` / `delete_before()`
+  next to fresh appends rewrote the whole retained history at every
+  compaction, and so did one late record.
+  `stats()["compaction_selection"]["select_l1_inputs"]` (C:
+  `compaction_select_l1_inputs`) now counts only the segments rewritten.
+  The space of records whose delete is not flushed yet comes back when that
+  delete is compacted, or earlier if their segment is rewritten anyway.
+- With the default `window_size` and no adaptive sizing, the first
+  compaction widens the window once for sparse data: it doubles the one-hour
+  default until the records average one page (about 4,000 records) per
+  window, up to 24 hours, and keeps it for good. 20,000 hourly records now
+  make 834 L1 segments instead of 20,000. Cost: dense data written after a
+  sparse backfill shares those 24-hour windows, so a delete, cutoff or late
+  record in one rewrites up to 24 times the records of a one-hour window. An
+  explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
+- Compaction also runs once flushed deletes hold 4,096 tombstone ranges,
+  however few L0 segments that is: per-event deletes (`del log[ts]`, small
+  `delete_range()` calls) no longer pile up and slow every read until
+  `max_delta_segments` segments arrive (for good on an idle log). Cost: each
+  such compaction rewrites every window a pending delete touches; with deletes
+  spread over the whole log that is every live record, once per flushed
+  memtable of deletes (counted in `docs/configuration.md`).
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at

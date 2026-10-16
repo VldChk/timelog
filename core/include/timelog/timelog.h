@@ -298,14 +298,17 @@ typedef struct tl_config {
      * L1's non-overlap discipline. Lower = eager leveling (low read fan-in, high
      * write-amp + compaction CPU); higher = lazy tiering (cheap writes, higher
      * read fan-in). Raising it above the L0 count a workload accumulates stops
-     * the *automatic* L0 trigger -- delete_debt_threshold and an explicit
-     * tl_compact() still fire, but a delete-free workload that never calls
-     * tl_compact() then grows read-amp unbounded. Measured curve + guidance:
-     * docs/configuration.md.
+     * the *automatic* L0 trigger -- 4096 tombstone intervals in L0,
+     * delete_debt_threshold and an explicit tl_compact() still fire, but a
+     * delete-free workload that never calls tl_compact() then grows read-amp
+     * unbounded. Measured curve + guidance: docs/configuration.md.
      */
     size_t          max_delta_segments;
 
-    tl_ts_t         window_size;            /* 0 => default window (1 hour) */
+    tl_ts_t         window_size;            /* 0 => default window: 1 hour, widened
+                                             * once at the first compaction for
+                                             * sparse data, to at most 24 hours
+                                             * (docs/configuration.md) */
     tl_ts_t         window_origin;          /* default: 0 */
 
     double          delete_debt_threshold;  /* [0.0, 1.0], NaN rejected; 0.0 =>

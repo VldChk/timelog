@@ -227,6 +227,17 @@ TL_INLINE tl_segment_t* tl_manifest_l1_get(const tl_manifest_t* m, size_t idx) {
  */
 size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1);
 
+/**
+ * Index of the L1 segment whose WINDOW contains ts, or m->n_l1 if none.
+ *
+ * Window containment, not record bounds (guide pitfall 6): the segment of
+ * window [0, 3600) may hold one record at 0, and a new record at 1000 still
+ * belongs to it. Compaction selection uses this (F-045).
+ *
+ * Complexity: O(log n_l1)
+ */
+size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts);
+
 /*===========================================================================
  * Validation
  *===========================================================================*/

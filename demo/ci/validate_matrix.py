@@ -646,8 +646,10 @@ def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
 def leg_oracle(L: Leg) -> None:
     """core/tests/oracle under ASan+UBSan: diff_model over random logs, every fuzz_ops configuration with and without
     injected faults, cfg 4 (adaptive sizing, drawn from the seed) over seeds 1-9; x10 in rigor, where every seed is
-    offset by a base taken from the tip's commit, so each commit runs other logs (the notes print the base)."""
-    bd = L.build("oracle", "Debug", python=False)
+    offset by a base taken from the tip's commit, so each commit runs other logs (the notes print the base). Built with
+    TL_COMPACT_TOMBSTONE_TRIGGER=64 (F-102): the library's 4,096 tombstone intervals are out of a log's reach."""
+    trigger = lambda c: inside({"CFLAGS": "-DTL_COMPACT_TOMBSTONE_TRIGGER=64"}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
+    bd = L.build("oracle", "Debug", python=False, wrap=trigger)
     if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_diff_model", "oracle_fuzz_ops"]):
         raise Fail("build of the oracle targets failed")
     x = 10 if L.a.tier == "rigor" else 1
@@ -690,7 +692,8 @@ def leg_fuzz(L: Leg) -> None:
             ("tsan", "thread", {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0"},
              lambda c: nopreload(["setarch", "-R", *c]))]:
         bd = L.build(f"fuzz-{flavour}", "Debug", san=san, python=False,
-                     wrap=lambda c: inside({"CC": cc, "CFLAGS": "-fsanitize=fuzzer-no-link"}, c))
+                     wrap=lambda c: inside({"CC": cc, "CFLAGS": "-fsanitize=fuzzer-no-link "
+                                                        "-DTL_COMPACT_TOMBSTONE_TRIGGER=64"}, c))  # as the oracle leg
         if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_lf_ops"]):
             raise Fail(f"build of oracle_lf_ops ({flavour}) failed")
         art = L.a.root / "fuzz" / f"artifacts-{flavour}"

@@ -358,6 +358,18 @@ bool tl_compact_needed(const tl_timelog_t* tl) {
         goto done;
     }
 
+    /* Pending tombstones (F-102): every read pays for each one, so fold them
+     * once the L0 segments hold TL_COMPACT_TOMBSTONE_TRIGGER, however few
+     * segments that is (an idle log would otherwise keep them for good). */
+    uint64_t tombs = 0;
+    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+        tombs += tl_segment_tombstones_imm(tl_manifest_l0_get(m, i)).len;
+    }
+    if (tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {
+        needed = true;
+        goto done;
+    }
+
     if (tl->config.delete_debt_threshold > 0.0) {
         if (tl__compute_delete_debt(tl, m, window_size) >=
                 tl->config.delete_debt_threshold) {
@@ -373,107 +385,105 @@ done:
 
 /*===========================================================================
  * Selection
- *===========================================================================*/
-
-/**
- * Does an L1 segment's WINDOW intersect the compaction output range?
- *
- * Overlap MUST use window bounds (window_start, window_end), not record
- * bounds (min_ts, max_ts). L1 segments partition the time domain by
- * window, and records within a window may be sparse:
- *
- *   L1 segment for window [0, 3600) holds a single record at ts=0
- *   -> seg->min_ts = seg->max_ts = 0, but seg->window_end = 3600
- *   Incoming L0 data at ts=1000 lives in the same window. A record-bound
- *   test (max_ts(0) >= 1000) would reject the L1 from selection; the
- *   merge would then emit a NEW L1 for [0, 3600), violating L1
- *   non-overlap.
- *
- * @param seg                  L1 segment to test
- * @param output_first_wstart  First output window start
- * @param output_last_wend     Last output window end (TL_TS_MAX if unbounded)
- * @param output_unbounded     True iff the last output window is unbounded
- */
-static bool tl__l1_overlaps_window_range(const tl_segment_t* seg,
-                                          tl_ts_t output_first_wstart,
-                                          tl_ts_t output_last_wend,
-                                          bool output_unbounded) {
-    /* L1 segment overlaps if its window intersects output window range.
-     * Use half-open intervals: seg window is [window_start, window_end).
-     * Output range is [output_first_wstart, output_last_wend) unless unbounded. */
-
-    /* Segment ends before output starts - no overlap. An unbounded segment
-     * never ends: its window_end is only the TL_TS_MAX sentinel. */
-    if (!seg->window_end_unbounded && seg->window_end <= output_first_wstart) {
-        return false;
-    }
-
-    /* If output is unbounded, any segment starting before infinity overlaps */
-    if (output_unbounded) {
-        return true;
-    }
-
-    /* Segment starts at or after output ends - no overlap */
-    if (seg->window_start >= output_last_wend) {
-        return false;
-    }
-
-    return true;
-}
-
-/*===========================================================================
- * Selection Helper Functions
  *
  * tl_compact_select() pins the manifest and invokes greedy L0 selection,
- * which in turn calls the L1 helper to pull in any window-overlapping L1
- * segments. L1 overlap MUST use window bounds (not record bounds) to
- * preserve the L1 non-overlap invariant.
+ * which in turn calls the L1 helper to pull in the L1 segments the merge
+ * changes.
  *===========================================================================*/
 
+/* Mark L1 segment k for selection. */
+static void tl__pick_l1(bool* pick, size_t* n_pick, size_t k) {
+    if (!pick[k]) {
+        pick[k] = true;
+        (*n_pick)++;
+    }
+}
+
 /**
- * Select L1 segments whose windows overlap the output window range.
+ * Select the L1 segments the merge changes (F-045):
+ * (a) the segment whose window holds an input record: one lookup per window
+ *     an input L0 segment touches, then a seek past that window. Window
+ *     containment, not record bounds (guide pitfall 6): left out, the
+ *     segment would meet a second L1 output for its window;
+ * (b) the segment whose records an input tombstone newer than the segment's
+ *     watermark covers: the merge consumes that tombstone.
+ * Any other L1 segment inside the output range is unaffected: the merge
+ * emits nothing in its window, and every input tombstone over its records
+ * was applied when it was built. v1.4.0 took every L1 segment inside the
+ * range, which an input tombstone widens: a cutoff next to fresh appends
+ * rewrote the whole retained history at every compaction.
  */
 static tl_status_t tl__compact_select_l1(tl_compact_ctx_t* ctx,
                                           const tl_manifest_t* m) {
-    /* Compute output window bounds */
-    tl_ts_t output_first_wstart, output_first_wend;
-    bool output_first_unbounded;
-    tl_window_bounds(ctx->output_min_wid, ctx->window_size, ctx->window_origin,
-                      &output_first_wstart, &output_first_wend, &output_first_unbounded);
-
-    tl_ts_t output_last_wstart, output_last_wend;
-    bool output_last_unbounded;
-    tl_window_bounds(ctx->output_max_wid, ctx->window_size, ctx->window_origin,
-                      &output_last_wstart, &output_last_wend, &output_last_unbounded);
-
     uint32_t n_l1 = tl_manifest_l1_count(m);
     if (n_l1 == 0) {
         return TL_OK;
     }
 
-    /* One pass: allocate n_l1 pointers upfront (matching the L0 selection
-     * style) so each segment's window overlap is evaluated exactly once.
-     * The transient over-allocation is 8 bytes per non-overlapping L1
-     * segment; ctx_destroy tolerates len < allocation. */
-    if (tl__alloc_would_overflow((size_t)n_l1, sizeof(tl_segment_t*))) {
-        return TL_EOVERFLOW;
-    }
-
-    ctx->input_l1 = (tl_segment_t**)tl__malloc(ctx->alloc,
-                                                (size_t)n_l1 * sizeof(tl_segment_t*));
-    if (ctx->input_l1 == NULL) {
+    /* ponytail: one mark per L1 segment and one pass to collect them in
+     * window order, O(n_l1); the manifest build of the publish copies every
+     * L1 pointer anyway. */
+    bool* pick = (bool*)tl__calloc(ctx->alloc, n_l1, sizeof(bool));
+    if (pick == NULL) {
         return TL_ENOMEM;
     }
+    size_t n_pick = 0;
+    tl_status_t st = TL_OK;
 
-    for (uint32_t i = 0; i < n_l1; i++) {
-        tl_segment_t* seg = tl_manifest_l1_get(m, i);
-        if (tl__l1_overlaps_window_range(seg, output_first_wstart,
-                                          output_last_wend, output_last_unbounded)) {
-            ctx->input_l1[ctx->input_l1_len++] = tl_segment_acquire(seg);
+    for (size_t i = 0; i < ctx->input_l0_len && st == TL_OK; i++) {
+        const tl_segment_t* seg = ctx->input_l0[i];
+
+        tl_segment_iter_t it;
+        tl_record_t rec;
+        tl_segment_iter_init(&it, seg, TL_TS_MIN, 0, true);
+        while (tl_segment_iter_next(&it, &rec) == TL_OK) {
+            size_t k = tl_manifest_l1_find_window(m, rec.ts);
+            if (k < n_l1) {
+                tl__pick_l1(pick, &n_pick, k);
+            }
+            int64_t wid;
+            tl_ts_t w_start, w_end;
+            bool w_unbounded;
+            st = tl_window_id_for_ts(rec.ts, ctx->window_size, ctx->window_origin, &wid);
+            if (st != TL_OK) {
+                break;
+            }
+            tl_window_bounds(wid, ctx->window_size, ctx->window_origin,
+                              &w_start, &w_end, &w_unbounded);
+            if (w_unbounded) {
+                break;
+            }
+            tl_segment_iter_seek(&it, w_end);
+        }
+
+        tl_intervals_imm_t tombs = tl_segment_tombstones_imm(seg);
+        for (size_t t = 0; t < tombs.len; t++) {
+            const tl_interval_t* iv = &tombs.data[t];
+            for (size_t k = tl_manifest_l1_find_first_overlap(m, iv->start); k < n_l1; k++) {
+                const tl_segment_t* l1 = tl_manifest_l1_get(m, k);
+                if (!iv->end_unbounded && l1->min_ts >= iv->end) {
+                    break;
+                }
+                if (iv->max_seq > tl_segment_applied_seq(l1)) {
+                    tl__pick_l1(pick, &n_pick, k);
+                }
+            }
         }
     }
 
-    return TL_OK;
+    if (st == TL_OK && n_pick > 0) {
+        ctx->input_l1 = (tl_segment_t**)tl__mallocarray(ctx->alloc, n_pick, sizeof(tl_segment_t*));
+        if (ctx->input_l1 == NULL) {
+            st = TL_ENOMEM;
+        }
+    }
+    for (uint32_t k = 0; st == TL_OK && k < n_l1; k++) {
+        if (pick[k]) {
+            ctx->input_l1[ctx->input_l1_len++] = tl_segment_acquire(tl_manifest_l1_get(m, k));
+        }
+    }
+    tl__free(ctx->alloc, pick);
+    return st;
 }
 
 /* Saturating size arithmetic (C17 + MSVC, so no <stdckdint.h>). The estimate
@@ -1317,6 +1327,51 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
  * Main Entry Point
  *===========================================================================*/
 
+/* The widest default window a first compaction picks: 24 x 1 hour (D6). A
+ * wider window costs a rewrite of up to that many hours of records each time
+ * a delete or a late record lands in it. */
+#define TL_SPARSE_WINDOW_CAP 24
+
+/**
+ * The default window for the first compaction of sparse data (F-104): w
+ * doubled until the L0 records average one page per window, at most
+ * TL_SPARSE_WINDOW_CAP x the default. Needs a page of records as evidence and
+ * reads record bounds only: a cutoff's tombstone from TL_TS_MIN says nothing
+ * about density. v1.4.0 kept one hour, so one record per hour made one L1
+ * segment per record.
+ */
+static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
+    TL_LOCK_WRITER(tl);
+    tl_manifest_t* m = tl_manifest_acquire(tl->manifest);
+    TL_UNLOCK_WRITER(tl);
+
+    uint64_t n = 0;
+    tl_ts_t lo = TL_TS_MAX;
+    tl_ts_t hi = TL_TS_MIN;
+    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+        const tl_segment_t* seg = tl_manifest_l0_get(m, i);
+        if (tl_segment_has_records(seg)) {
+            n += seg->record_count;
+            lo = TL_MIN(lo, seg->record_min_ts);
+            hi = TL_MAX(hi, seg->record_max_ts);
+        }
+    }
+    tl_manifest_release(m);
+
+    uint64_t cap = tl_page_builder_compute_capacity(tl->config.target_page_bytes);
+    if (n < cap) {
+        return w;
+    }
+    tl_ts_t limit = TL_SPARSE_WINDOW_CAP * tl_window_default_size(tl->config.time_unit);
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;   /* hi >= lo: exact in uint64 */
+    /* The records touch at most span / w + 1 windows; widen while that is more
+     * than n / cap, written so that nothing overflows. */
+    while (w < limit && span / (uint64_t)w >= n / cap) {
+        w = (w > limit / 2) ? limit : 2 * w;
+    }
+    return w;
+}
+
 tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
     TL_ASSERT(tl != NULL);
     TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */
@@ -1324,11 +1379,11 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
         *capped = false;
     }
 
-    /* Compute the adaptive candidate window under maint_mu, but do NOT
-     * commit it yet. Committing before publish would change the live
-     * window even if publish later fails or returns EBUSY. The commit
-     * happens only after a successful publish; failure path records the
-     * miss for backoff. */
+    /* Compute the candidate window (adaptive, or the default widened for
+     * sparse data) under maint_mu, but do NOT commit it yet. Committing
+     * before publish would change the live window even if publish later
+     * fails or returns EBUSY. The commit happens only after a successful
+     * publish; failure path records the miss for backoff. */
     tl_ts_t original_window;
     tl_ts_t candidate_window;
 
@@ -1338,13 +1393,20 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
 
     /* Grid frozen means L1 segments already exist; the window grid is
      * locked in and adaptive resizing is suppressed. */
+    bool sparse_check = false;
     if (!tl->window_grid_frozen && tl->config.adaptive.target_records > 0) {
         candidate_window = tl_adaptive_compute_candidate(
             &tl->adaptive,
             &tl->config.adaptive,
             original_window);
+    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {
+        sparse_check = true;   /* the default window, before the first L1 segment */
     }
     TL_UNLOCK_MAINT(tl);
+
+    if (sparse_check) {
+        candidate_window = tl__sparse_window(tl, original_window);
+    }
 
     tl_compact_ctx_t ctx;
     tl_compact_ctx_init(&ctx, tl, &tl->alloc, candidate_window);
@@ -1385,9 +1447,13 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
                     *capped = ctx.capped;
                 }
 
-                /* Grid freeze and adaptive commit happen under a single
-                 * maint_mu acquisition. */
-                if (ctx.output_l1_len > 0 || tl->config.adaptive.target_records > 0) {
+                /* Grid freeze and window commit happen under a single
+                 * maint_mu acquisition. The window is the one this merge
+                 * used: the adaptive candidate, or the default widened for
+                 * sparse data (F-104), which commits only with the freeze.
+                 * Once frozen, it is the frozen window. */
+                bool adaptive = tl->config.adaptive.target_records > 0;
+                if (ctx.output_l1_len > 0 || adaptive) {
                     TL_LOCK_MAINT(tl);
 
                     /* First L1 segment seals the window grid; subsequent
@@ -1396,8 +1462,8 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
                         tl->window_grid_frozen = true;
                     }
 
-                    if (tl->config.adaptive.target_records > 0) {
-                        tl->effective_window_size = candidate_window;
+                    tl->effective_window_size = candidate_window;
+                    if (adaptive) {
                         tl_adaptive_record_success(&tl->adaptive);
                     }
 
