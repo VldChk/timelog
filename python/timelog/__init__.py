@@ -171,11 +171,15 @@ class Timelog(_CTimelog):
             compaction collapses them into L1. Lower = eager leveling (faster
             reads, more compaction CPU/write-amp); higher = lazy tiering
             (cheaper writes, higher read fan-in). Raising it above the L0 count
-            your workload accumulates stops the *automatic* trigger -- a
-            delete-free workload that never calls compact() then grows
-            read-amplification unbounded. See docs/configuration.md for the
-            measured trade-off curve and guidance.
-        window_size: L1 window size (0 = engine default based on time_unit).
+            your workload accumulates stops the automatic L0-count trigger
+            only: 4,096 flushed tombstone intervals, delete_debt_threshold and
+            compact() still compact -- a delete-free workload that never calls
+            compact() then grows read-amplification unbounded. See
+            docs/configuration.md for the measured trade-off curve and
+            guidance.
+        window_size: L1 window size (0 = one hour in time_unit, widened once
+            at the first compaction for sparse data, up to 24 hours; see
+            docs/configuration.md, "The default window").
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
             compaction. 0.0 = disabled (no delete-debt compaction).
