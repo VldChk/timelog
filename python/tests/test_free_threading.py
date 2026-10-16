@@ -8,12 +8,13 @@ synchronized for genuine parallelism.
 
 The thread tests run in a child interpreter with a timeout: on a
 regression they hang or corrupt reference counts, and the parent must
-survive to report it.
+survive to report it. The children (conftest's run_isolated) run without
+PYTHON_GIL and with RuntimeWarning as an error, so the declaration, not
+an override, keeps the GIL off (F-070).
 """
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -25,22 +26,7 @@ import pytest
 pytestmark = [pytest.mark.freethreading]
 
 
-def _run_child(script: str, package_root: str, timeout: float, *args: object):
-    """Run `script` on a GIL-less child; return the JSON of its last stdout line."""
-    env = os.environ.copy()
-    if package_root:
-        existing = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = package_root + (os.pathsep + existing if existing else "")
-    env["PYTHON_GIL"] = "0"
-    completed = subprocess.run(
-        [sys.executable, "-c", script, *map(str, args)], capture_output=True, env=env, text=True,
-        timeout=timeout, check=False,
-    )
-    assert completed.returncode == 0, completed.stderr[-2000:]
-    return json.loads(completed.stdout.strip().splitlines()[-1])
-
-
-def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
+def test_import_does_not_enable_gil(compat_runtime, run_isolated):
     compat_runtime.require_free_threaded_build()
 
     script = dedent(
@@ -55,8 +41,8 @@ def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
         """
     )
 
-    payload = _run_child(script, compat_package_root, timeout=60)
-    assert payload["before"] is False, "PYTHON_GIL=0 should disable GIL before import"
+    payload = run_isolated(script, timeout=60)
+    assert payload["before"] is False, "free-threaded build must start without the GIL"
     assert payload["after"] is False, (
         "Importing timelog re-enabled the GIL on a free-threaded build. "
         "This indicates Py_mod_gil = Py_MOD_GIL_NOT_USED was not set, or "
@@ -65,7 +51,7 @@ def test_import_does_not_enable_gil(compat_runtime, compat_package_root):
 
 
 @pytest.mark.parametrize("readers, seconds", [(8, 2.0), pytest.param(10, 10.0, marks=pytest.mark.stress)])
-def test_f001_smoke_readers_and_gc_collect(compat_runtime, compat_package_root, readers, seconds):
+def test_f001_smoke_readers_and_gc_collect(compat_runtime, run_isolated, readers, seconds):
     """No-hook smoke of F-001; the deterministic test is in test_ft_deadlocks.py.
 
     Readers loop min_ts() while the main thread loops gc.collect(). v1.4.0
@@ -105,15 +91,12 @@ def test_f001_smoke_readers_and_gc_collect(compat_runtime, compat_package_root, 
         """
     )
 
-    try:
-        out = _run_child(script, compat_package_root, seconds + 50, readers, seconds)
-    except subprocess.TimeoutExpired:
-        pytest.fail("readers + gc.collect() deadlocked (F-001)")
+    out = run_isolated(script, readers, seconds, timeout=seconds + 50)  # a hang is F-001's deadlock
     # Trigger state: every reader ran while the collector stopped the world.
     assert min(out["reads"]) > 0 and out["collections"] >= 10, out
 
 
-def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
+def test_f001_smoke_traverse_during_flush(compat_runtime, run_isolated):
     """No-hook smoke of F-001's traverse half; the deterministic test is in test_ft_deadlocks.py.
 
     gc.get_referents(log) while another thread's flush holds core_lock must
@@ -156,13 +139,13 @@ def test_f001_smoke_traverse_during_flush(compat_runtime, compat_package_root):
         """
     )
 
-    out = _run_child(script, compat_package_root, 120)
+    out = run_isolated(script, timeout=120)
     assert out["in_flush_samples"] >= 1, f"trigger not reached: no sample inside the flush {out}"
     assert out["misses"] == 0, out
 
 
 @pytest.mark.parametrize("seconds", [3.0, pytest.param(10.0, marks=pytest.mark.stress)])
-def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_package_root, seconds):
+def test_f004_config_dict_mutated_during_construction(compat_runtime, run_isolated, seconds):
     """Four threads build Timelog(adaptive=d) while two insert and pop keys of d.
 
     Mutating a config dict during construction is misuse, but it must end in a ValueError or a log, never a
@@ -219,7 +202,7 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_pac
         """
     )
 
-    out = _run_child(script, compat_package_root, seconds + 50, seconds)
+    out = run_isolated(script, seconds, timeout=seconds + 50)
     # Trigger state: a construction met a key another thread had just inserted.
     assert out["unknown"] > 0 and out["mutations"] > 0, f"trigger not reached: {out}"
     assert out["built"] > 0 and not out["other"], out
@@ -227,7 +210,7 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, compat_pac
 
 @pytest.mark.parametrize("op, rounds", [("append", 300), ("min_ts", 300), ("iter", 300),
                                         pytest.param("min_ts", 3000, marks=pytest.mark.stress)])
-def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_root, op, rounds):
+def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, op, rounds):
     """Each round two threads reopen() one closed log, then use it.
 
     Concurrent lifecycle calls are misuse, but exactly one reopen() may win: v1.4.0 let both build an engine, so
@@ -304,7 +287,7 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_
         """
     )
 
-    out = _run_child(script, compat_package_root, 60 if rounds <= 300 else 300, op, rounds)
+    out = run_isolated(script, op, rounds, timeout=60 if rounds <= 300 else 300)
     # Trigger state: in some round both threads were inside reopen() at once.
     assert out["raced"] > 0, f"trigger not reached: the two reopen() calls never overlapped {out}"
     assert out["both_won"] == 0, out
@@ -312,7 +295,7 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, compat_package_
     assert base is None or now == base, f"leaked worker threads: {out}"
 
 
-def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_package_root):
+def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, run_isolated):
     """A second writer deletes + flushes each batch the moment it is visible.
 
     Out of the README contract (writes must be serialised), but it must not
@@ -364,7 +347,7 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
         """
     )
 
-    rounds = _run_child(script, compat_package_root, timeout=120)
+    rounds = run_isolated(script, timeout=120)
     assert all(r["left"] == 1_000_000 - 1000 for r in rounds), rounds
     # Trigger state: the second writer saw a batch while bulk_append was still running.
     assert any(r["in_flight"] for r in rounds), rounds
@@ -373,8 +356,9 @@ def test_f092_two_writers_never_release_a_payload_twice(compat_runtime, compat_p
 
 def test_f070_import_keeps_the_gil_off_without_python_gil(compat_runtime, compat_package_root):
     """F-070: the GIL stays off after the import with no PYTHON_GIL override.
-    The other tests force PYTHON_GIL=0, which keeps the GIL off whatever the
-    module declares, so a module declaring Py_MOD_GIL_USED passed them."""
+    The other tests forced PYTHON_GIL=0 until run_isolated, which keeps the GIL
+    off whatever the module declares, so a module declaring Py_MOD_GIL_USED
+    passed them. This one does not depend on that helper."""
     compat_runtime.require_free_threaded_build()
     env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
     if compat_package_root:
