@@ -1041,10 +1041,11 @@ TEST_DECLARE(f104_widening_stops_at_one_page_per_window) {
 }
 
 /* F-104 controls, each keeping its window: dense data (1 kHz) with a cutoff
- * (the evidence is the records' bounds, never a tombstone's); 100 hourly
- * records (less than a page of evidence); an explicit window_size (the
- * default's value: 5,000 hourly records stay 5,000 segments); adaptive sizing
- * (capped here at 2 hours). */
+ * (the evidence is the records, never a tombstone); under a page, 100
+ * records within one second and a single record (D31 widens only when every
+ * record, two at least, sits alone in its window); an explicit window_size
+ * (the default's value: 5,000 hourly records stay 5,000 segments); adaptive
+ * sizing (capped here at 2 hours). */
 TEST_DECLARE(f104_dense_explicit_and_adaptive_keep_their_window) {
     test_model_t model = {malloc(20100 * sizeof(tl_record_t)), 0};
     TEST_ASSERT_NOT_NULL(model.recs);
@@ -1056,9 +1057,17 @@ TEST_DECLARE(f104_dense_explicit_and_adaptive_keep_their_window) {
     tl_close(tl);
 
     model.len = 0;
-    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 100, TL_TS_MIN);
-    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the small log did not load and compact");
+    tl = f104_open_and_load(&model, 0, false, 10, 100, TL_TS_MIN);
+    TEST_ASSERT_MSG(tl != NULL && tl_manifest_l1_count(tl->manifest) == 1,
+                    "trigger not reached: the 100 records did not compact into L1");
     tl_ts_t w_small = f104_window(tl);
+    tl_close(tl);
+
+    model.len = 0;
+    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 1, TL_TS_MIN);
+    TEST_ASSERT_MSG(tl != NULL && tl_manifest_l1_count(tl->manifest) == 1,
+                    "trigger not reached: the single record did not compact into L1");
+    tl_ts_t w_single = f104_window(tl);
     tl_close(tl);
 
     model.len = 0;
@@ -1079,6 +1088,7 @@ TEST_DECLARE(f104_dense_explicit_and_adaptive_keep_their_window) {
     TEST_ASSERT_EQ(F104_HOUR, w_dense);
     TEST_ASSERT_MSG(reads_dense, "the dense log does not read what was written");
     TEST_ASSERT_EQ(F104_HOUR, w_small);
+    TEST_ASSERT_EQ(F104_HOUR, w_single);
     TEST_ASSERT_EQ(F104_HOUR, w_explicit);
     TEST_ASSERT_EQ(5000, (long long)l1_explicit);
     TEST_ASSERT_MSG(w_adaptive <= 2 * F104_HOUR, "adaptive sizing took the sparse widening");
@@ -1170,6 +1180,71 @@ TEST_DECLARE(f205_one_far_record_keeps_the_default_window) {
         TEST_ASSERT_EQ_U64(1, far_records[k]);
         TEST_ASSERT_MSG(reads[k], "the log does not read what was written");
     }
+}
+
+static tl_stats_t f102_stats(tl_timelog_t* tl);
+
+/* D31 (CP5-B-2): a first compaction with less than a page of records widens,
+ * straight to the cap, when every record sits alone in its default window.
+ * 10 hourly records compacted first, then 20,000 more: 834 L1 segments of 24
+ * hours. A background log flushed 8 times with 50 hourly records: the
+ * worker's first compaction (8 L0 segments, 400 records) takes 24 hours, and
+ * 20,000 more records make 850 segments. Both kept one hour for good before:
+ * 20,010 and 20,400 segments. Liveness polls, up to 10 s each. */
+TEST_DECLARE(f104_small_first_compaction_widens_when_every_record_is_alone) {
+    test_model_t model = {malloc(20010 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 10, TL_TS_MIN);
+    if (tl == NULL) {
+        free(model.recs);
+        TEST_ASSERT_MSG(0, "trigger not reached: the 10 records did not load and compact");
+    }
+    tl_ts_t w_first = f104_window(tl);
+    bool loaded = f104_load(tl, &model, 10 * F104_HOUR, F104_HOUR, 20000, TL_TS_MIN);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);   /* background maintenance */
+    tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    bool written = true;
+    tl_ts_t ts = 0;
+    for (int f = 0; f < 8 && written; f++) {
+        for (int i = 0; i < 50 && written; i++, ts += F104_HOUR) {
+            written = tl_append(tl, ts, (tl_handle_t)(ts + 1)) == TL_OK;
+        }
+        written = written && tl_flush(tl) == TL_OK;
+    }
+    tl_stats_t s = f102_stats(tl);
+    for (int i = 0; i < 1000 && s.compactions_total == 0; i++) {
+        tl_sleep_ms(10);
+        s = f102_stats(tl);
+    }
+    bool first = written && s.compactions_total > 0;
+    tl_ts_t w_bg = f104_window(tl);
+    for (int i = 0; i < 20000 && written; i++, ts += F104_HOUR) {
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        written = st == TL_OK || st == TL_EBUSY;   /* EBUSY: stored */
+    }
+    written = written && tl_flush(tl) == TL_OK && tl_compact(tl) == TL_OK;
+    s = f102_stats(tl);
+    for (int i = 0; i < 1000 && (s.segments_l0 > 0 || s.memtable_sealed_runs > 0); i++) {
+        tl_sleep_ms(10);
+        s = f102_stats(tl);
+    }
+    tl_close(tl);
+
+    TEST_ASSERT_EQ(24 * F104_HOUR, w_first);
+    TEST_ASSERT_MSG(loaded, "trigger not reached: the 20,000 records did not load and compact");
+    TEST_ASSERT_EQ(834, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+    TEST_ASSERT_MSG(first, "trigger not reached: the worker did not compact the 8 flushed segments");
+    TEST_ASSERT_EQ(24 * F104_HOUR, w_bg);
+    TEST_ASSERT_MSG(written && s.segments_l0 == 0, "the background log did not compact the 20,000 records");
+    TEST_ASSERT_EQ_U64(850, s.segments_l1);
 }
 
 /*===========================================================================
@@ -1866,6 +1941,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_dense_explicit_and_adaptive_keep_their_window);
     RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
     RUN_TEST(f205_one_far_record_keeps_the_default_window);
+    RUN_TEST(f104_small_first_compaction_widens_when_every_record_is_alone);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);

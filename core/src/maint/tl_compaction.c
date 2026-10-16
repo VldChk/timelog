@@ -1370,13 +1370,15 @@ static uint64_t tl__l0_windows(const tl_manifest_t* m, tl_ts_t w, tl_ts_t origin
 }
 
 /**
- * The default window for the first compaction of sparse data (F-104): w
- * doubled while the L0 records touch more windows than they fill pages, at
- * most TL_SPARSE_WINDOW_CAP x the default. Needs a page of records as
- * evidence. It counts the windows the records touch, not their span, so one
- * far record adds one window (F-205), and reads records only: a cutoff's
- * tombstone says nothing about density. v1.4.0 kept one hour, so one record
- * per hour made one L1 segment per record.
+ * The default window for the first compaction (F-104, D31): w doubled while
+ * the L0 records touch more windows than they fill pages, at most
+ * TL_SPARSE_WINDOW_CAP x the default. It counts the windows the records touch,
+ * not their span, so one far record adds one window (F-205), and reads
+ * records only: a cutoff's tombstone says nothing about density. Below a page
+ * it widens, straight to the cap, only when every record (two at least) sits
+ * alone in its window: a log flushed early would otherwise keep one hour for
+ * good (CP5-B-2). v1.4.0 kept one hour, so one record per hour made one L1
+ * segment per record.
  */
 static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     TL_LOCK_WRITER(tl);
@@ -1390,8 +1392,14 @@ static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     uint64_t pages = n / tl_page_builder_compute_capacity(tl->config.target_page_bytes);
     tl_ts_t limit = TL_SPARSE_WINDOW_CAP * tl_window_default_size(tl->config.time_unit);
     tl_ts_t origin = tl->config.window_origin;
-    while (pages > 0 && w < limit && tl__l0_windows(m, w, origin, pages + 1) > pages) {
-        w = (w > limit / 2) ? limit : 2 * w;
+    if (pages == 0) {
+        if (n >= 2 && tl__l0_windows(m, w, origin, n) == n) {
+            w = limit;
+        }
+    } else {
+        while (w < limit && tl__l0_windows(m, w, origin, pages + 1) > pages) {
+            w = (w > limit / 2) ? limit : 2 * w;
+        }
     }
     tl_manifest_release(m);
     return w;
