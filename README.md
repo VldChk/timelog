@@ -71,6 +71,14 @@ from timelog import Timelog
   (`libtimelog.so.<major>.<minor>`), so C code linked against it is rebuilt for
   each minor release. Its five `tl_pagespan_*` exports are internal to the
   Python binding, not part of the C API.
+- Embedding the C library: `add_subdirectory()` after setting
+  `TIMELOG_BUILD_PYTHON`, `TIMELOG_BUILD_CORE_TESTS` and `TIMELOG_BUILD_DEMOS`
+  to `OFF` (as `core/tests/consumer/CMakeLists.txt` does), or link the
+  installed `libtimelog.a` (`cmake --install <build> --component core`) with
+  `-lpthread -lm`. A vendored copy needs `pyproject.toml` next to
+  `CMakeLists.txt`: CMake reads the version from it. GCC and Clang Release
+  builds keep a packager's `CMAKE_C_FLAGS_RELEASE`; MSVC builds replace it
+  with their own (`/O2 /Ob2 /DNDEBUG /GL`).
 
 The Python API remains single-writer at the instance level: writes and lifecycle
 operations must be externally serialized. Independent snapshot readers can run

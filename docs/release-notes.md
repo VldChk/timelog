@@ -125,8 +125,7 @@ Focus: correctness fixes from the October 2026 review.
   keeping the current one.
 - Known cost: a single `append()` is about 30 % slower than in 1.4.0
   (payload registration now happens before the write); batch writes 3-15 %.
-- `timelog._timelog.__version__` reports the package version. The version
-  lives only in `pyproject.toml`; CMake reads it from there.
+- `timelog._timelog.__version__` reports the package version.
 - `timelog.__version__` is the version the extension was built from
   (`timelog._timelog.__version__`): a `--target` install inside an app
   directory no longer reports the app's version, and a malformed app
@@ -134,9 +133,6 @@ Focus: correctness fixes from the October 2026 review.
 - `import timelog` no longer loads `importlib.metadata`, `tomllib` and
   `pathlib`; 1.4.0 imported them only to look up its version, most of its
   import time.
-- Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
-  a compiler warning in the binding, as they already did in the core (GCC and
-  Clang; MSVC unchanged). pip and wheel builds are unaffected.
 - `maint_step()` raises when its flush fails (`TimelogBusyError` and
   `MemoryError` are transient: call again); 1.4.0 returned `False` ("no work")
   and left the data queued. A background worker whose flush or compaction
@@ -285,6 +281,28 @@ Focus: correctness fixes from the October 2026 review.
 
 ### For contributors
 
+- Build: the version lives only in `pyproject.toml`; CMake reads it from
+  there, so a vendored copy of the sources needs that file too.
+- Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
+  a compiler warning in the binding, as they already did in the core (GCC and
+  Clang; MSVC unchanged). pip and wheel builds are unaffected.
+- CI: the Layer A gate (`demo/ci/check_layer_a_static.py`) checks generic
+  rules instead of historical names: process-global Python objects and
+  static non-atomic scalars, static or extern `PyTypeObject` objects, the
+  `PyGILState` attach calls, `PyState_*` lookups, single-phase
+  `PyModule_Create` and `Py_MOD_GIL_USED`. It scans only the files git tracks
+  (outside a git checkout it fails), reports true line numbers, and fails
+  when it finds no source to scan.
+- CI: a compat leg (`demo/ci/run_compat_baseline.py`) whose process exits
+  non-zero fails whatever pytest's counts say (a crash, an abort, TSan's exit
+  66; the summary table has an Exit column); a leg still running after 20
+  minutes is stopped with every thread's stack; the log has each leg's pytest
+  output and the child's stderr (1.4.0 dropped both).
+- CI: Correctness E2E fails when the checker crashes after writing a passing
+  summary, when the summary is missing or unreadable, when `close()` or a
+  non-busy `flush()` raises at shutdown, and on an `UNCONFIRMED_TRANSIENT`
+  result (a wrong answer that a re-query no longer shows); its side probes
+  run in CI, and each run uses a new, logged seed.
 - C test suite (`test_timelog`): a failed threaded test ends the run (1.4.0
   kept going while its threads ran on), and on POSIX a test still running
   after 300 s ends it with exit code 124.
