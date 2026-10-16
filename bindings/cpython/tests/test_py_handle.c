@@ -112,6 +112,37 @@ TEST(ctx_last_decref_releases_live_table)
     Py_DECREF(obj);
 }
 
+/* F-173: tl_py_live_note_n registers all n payloads or none. With grow == 0, payloads that do not fit the table
+ * return TL_EBUSY with nothing registered: the writer grows the table with core_lock released and registers them
+ * again, so a partial registration would count those payloads twice and release them twice. */
+TEST(f173_note_n_all_or_nothing)
+{
+    tl_py_handle_ctx_t* ctx = tl_py_handle_ctx_new(0);
+    ASSERT(ctx != NULL);
+    PyObject* objs[100];
+    for (int i = 0; i < 100; i++) {
+        objs[i] = PyDict_New();
+        ASSERT(objs[i] != NULL);
+        Py_INCREF(objs[i]);  /* the log's reference */
+    }
+
+    ASSERT_EQ(tl_py_live_note_n(ctx, objs, 1, 0, 0), TL_EBUSY);  /* no table yet */
+    ASSERT_EQ(tl_py_live_reserve(ctx, 1), TL_OK);
+    ASSERT_EQ(tl_py_live_note_n(ctx, objs, 1, 0, 0), TL_OK);
+    ASSERT_EQ(tl_py_live_note_n(ctx, objs + 1, 99, 0, 0), TL_EBUSY);  /* 99 more do not fit the first table */
+    ASSERT_EQ(ctx->live_len, 1);
+    ASSERT_EQ(tl_py_live_reserve(ctx, 99), TL_OK);
+    ASSERT_EQ(tl_py_live_note_n(ctx, objs + 1, 99, 0, 0), TL_OK);
+    ASSERT_EQ(ctx->live_len, 100);
+
+    Py_ssize_t before = Py_REFCNT(objs[99]);
+    tl_py_handle_ctx_decref(ctx);  /* releases the log's reference of each payload once */
+    ASSERT_EQ(Py_REFCNT(objs[99]), before - 1);
+    for (int i = 0; i < 100; i++) {
+        Py_DECREF(objs[i]);
+    }
+}
+
 TEST(pins_enter_exit)
 {
     tl_py_handle_ctx_t ctx;
@@ -417,6 +448,7 @@ int run_py_handle_tests(void)
     run_ctx_new_refcount_incref_decref();
     run_ctx_last_decref_drains_retired_queue();
     run_ctx_last_decref_releases_live_table();
+    run_f173_note_n_all_or_nothing();
     run_pins_enter_exit();
     run_handle_encode_decode_roundtrip();
     run_on_drop_enqueues();
