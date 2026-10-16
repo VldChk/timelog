@@ -31,7 +31,9 @@ STARVE_WAIT = 10     # starve_*: a waiter's longest wait (one in progress counts
 STARVE_CALLS = 0.1   # starve_*: every waiter completes at least one call per 10 engine calls
 CONVOY = 0.1         # convoy: a core_lock getter completes >= 0.1x the calls of a pure-Python getter beside it
 STALL = 0.5          # stall: an unrelated thread's longest gap <= 0.5x the engine call another thread waits for
-HOLD = 10            # hold_gate, hold_exit: pin_lock's longest hold (holder CPU time) grows < 10x for 100x the nodes
+HOLD = 10            # hold_gate, hold_exit: pin_lock's longest hold (holder CPU time) grows < 10x for 100x the nodes,
+                     # the shortest of 3 runs per size: other processes' memory traffic now and then stretches one
+                     # 4096-node hold of a 1M run past 10x; CP1's exit, one O(nodes) hold, measures 44-123x this way
 HOLD_READERS = 20    # hold_readers: ... and < 20x for 1,000x the open readers (the gate walks the pin list once per
                      # 4096-node chunk, O(pins) per hold by design; the defect, O(nodes x pins), is ~1000x)
 
@@ -488,14 +490,14 @@ def hold_blocked(n):                            # scratchpad rv-cp1-b r6_pin_exi
 
 @probe("F-167", needs="hooks")
 def hold_gate(run):
-    small, big = hold_blocked(10_000)[0], hold_blocked(1_000_000)[0]
+    small, big = (min(hold_blocked(n)[0] for _ in range(3)) for n in (10_000, 1_000_000))
     emit(big < HOLD * small, f"a drain gating 1M nodes holds pin_lock {big / small:.2f}x as long as one gating "
                              f"10k ({big / 1e3:.0f} us CPU)")
 
 
 @probe("F-171", needs="hooks")
 def hold_exit(run):
-    small, big = hold_blocked(10_000)[1], hold_blocked(1_000_000)[1]
+    small, big = (min(hold_blocked(n)[1] for _ in range(3)) for n in (10_000, 1_000_000))
     emit(big < HOLD * small, f"a reader exit with 1M blocked nodes holds pin_lock {big / small:.2f}x as long as one "
                              f"with 10k ({big / 1e3:.0f} us CPU)")
 

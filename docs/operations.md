@@ -71,17 +71,30 @@
   entrypoints; `log.retired_queue_len` exposes the pending count. Monitor
   reclaim with `stats()["storage"]` (`tombstone_count`, `records_estimate`
   vs `pages_total`).
+- By default (`drain_batch_limit=0`) a drain frees every payload it may, so
+  the call after a large retention delete, or the `close()` of a reader that
+  held many payloads back, pauses in proportion to the payloads it frees
+  (their `__del__` included). Latency-sensitive callers can set
+  `drain_batch_limit=N`: each call then frees at most N and checks at most
+  max(N, 4096) removed payloads against the open readers, which spreads the
+  pause over later calls. Each tick must then make enough calls to free what
+  it removed (about removed / N per tick), or the queue grows; watch
+  `retired_queue_len`. `close()` frees everything.
 - An open reader (iterator, `PageSpan`, view) delays the release of
   payloads whose records were inserted before it opened and physically
   removed (by a flush or a compaction) after it opened, even when the
   delete itself came first. Readers opened after the removal delay nothing.
   Close readers you no longer need before large retention deletes.
 - Limit: release is tracked per payload object, not per record. A payload
-  object stored many times (`None`, a shared sentinel, small ints, interned
-  strings) carries the time of its first insert, so its references are
-  released only once no reader opened since that first insert is alive.
-  While such a reader stays open, every removed record of that object keeps
-  a pending entry of about 50 bytes (`retired_queue_len`), without bound.
+  object stored many times (a shared sentinel, an enum member, a large int
+  or a string used as an event code) carries the time of its first insert,
+  so its references are released only once no reader opened since that
+  first insert is alive. While such a reader stays open, every removed record
+  of that object keeps a pending entry of 32 bytes (64-bit glibc, measured by
+  `benchmarks/micro.py py_retained_bytes`; `retired_queue_len`), without
+  bound. Objects the interpreter made immortal (`None`, `True`, `False`,
+  ints from -5 to 256, the empty string and tuple; on free-threaded 3.14t also
+  interned strings and code constants) need no release and go at once.
   Store distinct objects, or close long-lived readers, if this matters.
 
 ## Process Exit Behavior

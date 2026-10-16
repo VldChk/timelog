@@ -206,7 +206,91 @@ def py_parked_reader():
     return float(alive)
 
 
-@bench("F-108", "ms")
+@bench("F-170", "B/record")
+def py_retained_bytes():
+    """Heap bytes per removed record that a parked reader keeps back: one shared mortal payload stored many times,
+    so the reader blocks every removed record of it. glibc's mallinfo2: the retired nodes are libc allocations (32 B
+    per record in v1.4.0, 48 in CP1, 32 again after F-170). SKIP without glibc 2.33."""
+    import ctypes
+    try:
+        mallinfo2 = ctypes.CDLL(None).mallinfo2
+    except (OSError, AttributeError):
+        return None
+
+    class Info(ctypes.Structure):
+        _fields_ = [(f, ctypes.c_size_t) for f in ("arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks",
+                                                     "fsmblks", "uordblks", "fordblks", "keepcost")]
+    mallinfo2.restype = Info
+    log, shared, t, n = manual(), P(), 1, 100_000
+    log.append(0, shared)
+    it = iter(log[0:1])   # parked, opened after the payload's first insert
+    settle(log)
+    used0, held0 = mallinfo2().uordblks, log.retired_queue_len
+    for _ in range(4):
+        log.bulk_append(ints(n, t), [shared] * n)
+        t += n
+        log.cutoff(t)
+        settle(log)
+    held = log.retired_queue_len - held0
+    used = mallinfo2().uordblks - used0
+    it.close()
+    log.close()
+    return used / held
+
+
+@bench("F-171", "ms")
+def py_limited_first_drain():
+    """The first append after the worker removed 500k payloads, with drain_batch_limit=100: CP1 gated the whole backlog
+    there (r11b_drain_limit_bg.py: 64 ms for 2M); it gates one 4096-payload chunk now."""
+    log, n = Timelog(busy_policy="silent", drain_batch_limit=100), 500_000
+    log.stop_maintenance()   # nothing retires or drains until the timed call
+    log.bulk_append(ints(n), [P() for _ in range(n)])
+    log.flush()
+    log.delete_range(0, n)
+    log.flush()
+    log.compact()
+    log.start_maintenance()   # the worker compacts and retires the n payloads; no drain runs
+    end = time.monotonic() + 60
+    while log.retired_queue_len < n and time.monotonic() < end:
+        time.sleep(0.01)
+    t0 = pc()
+    log.append(n + 1, None)
+    dt = pc() - t0
+    log.close()
+    return dt * 1e3
+
+
+@bench("F-171", "ms")
+def py_reader_exit_stall():
+    """Free-threaded only: another thread's longest len(log) while a reader that blocks 1M removed payloads closes
+    (r6_pin_exit_stall.py; CP1: the exit walked them under pin_lock, 4 ms against 0.05 in 1.4.0). With a GIL the
+    closing thread holds it throughout, so the number would be the whole close."""
+    if not gil_off():
+        return None
+    log, n = manual(), 1_000_000
+    log.bulk_append(ints(n), [P() for _ in range(n)])
+    reader = iter(log[0:1])   # opened after the inserts: blocks their release
+    log.delete_range(0, n)
+    log.flush()               # its drain blocks the n payloads on the reader
+    stop, worst = threading.Event(), [0.0]
+
+    def probe():
+        while not stop.is_set():
+            t0 = pc()
+            len(log)
+            worst[0] = max(worst[0], pc() - t0)
+    th = threading.Thread(target=probe)
+    th.start()
+    time.sleep(0.2)
+    worst[0] = 0.0
+    reader.close()
+    stop.set()
+    th.join()
+    log.close()
+    return worst[0] * 1e3
+
+
+@bench("F-108,F-171", "ms")
 def py_drain_pause():
     log, n = manual(), 200_000
     log.bulk_append(ints(n), [P() for _ in range(n)])

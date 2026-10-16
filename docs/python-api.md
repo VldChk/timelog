@@ -199,7 +199,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `min_ts_floor` (property) -> the configured `min_ts` retention floor or
   `None`. Distinct from `min_ts()`, which reports the smallest timestamp in
   the data.
-- `retired_queue_len` (property) -> objects awaiting deferred release.
+- `retired_queue_len` (property) -> objects awaiting deferred release. A call
+  into the log releases those no open reader can still yield: all of them by
+  default, at most `drain_batch_limit` per call when the constructor got one
+  (0, the default, is unlimited; see `docs/configuration.md`).
 
 ## Export API
 

@@ -35,6 +35,8 @@ Sources of truth:
 - `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
   step; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
+- `drain_batch_limit` — payload objects of removed records one call releases
+  (Python only; see "Releasing removed payloads" below)
 
 Valid values, checked when the log opens (anything else raises `ValueError`,
 or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
@@ -51,6 +53,23 @@ or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
 | `compaction` caps | 0 (unlimited, the default) or any count |
 | `adaptive` | `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100, no negative window, `min_window` at most `max_window` |
+| `drain_batch_limit` | 0 (unlimited, the default) to 4,294,967,295 |
+
+## Releasing removed payloads: `drain_batch_limit`
+
+When a flush or compaction physically removes a record, the log's reference
+to its payload object is released later, by a drain on the next call into the
+log (any write, read or maintenance call), once no open reader can still
+yield the record. With the default `drain_batch_limit=0` a drain releases
+every payload it may, so it pauses in proportion to what it frees (each
+payload's `__del__` included): the call after a large retention delete, or
+the `close()` of a reader that held many payloads back.
+
+For latency-sensitive callers, `drain_batch_limit=N` spreads that pause: a
+call releases at most N payloads and checks at most max(N, 4096) against the
+open readers; the rest wait for later calls. Each tick must then make enough
+calls to keep up (about removed / N calls per tick), or the queue grows; watch
+`retired_queue_len`. `close()` releases everything.
 
 ## The default window
 

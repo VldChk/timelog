@@ -444,6 +444,117 @@ class TestSealDropRelease:
             env=_subprocess_env(), timeout=120, cwd=REPO_ROOT)
         assert proc.returncode == 0 and proc.stdout.strip() == "ok", (proc.returncode, proc.stderr[-2000:])
 
+    def test_f170_parked_reader_does_not_retain_immortal_payloads(self):
+        # The retention runbook beside one parked reader. A payload stored many
+        # times carries its first insert, so the reader keeps every removed record
+        # of it. Py_DECREF does nothing to None and the other immortal objects, so
+        # their records are let go at once; a shared mortal payload still waits for
+        # the reader. 1.4.0 kept a pending entry per removed None record, without bound.
+        log = Timelog(maintenance="disabled")
+        shared = object()
+        log.append(0, None)
+        log.append(1, shared)
+        reader = iter(log[0:2])          # parked; opened after both payloads' first insert
+        t, n, ticks = 2, 10_000, 5
+        for _ in range(ticks):
+            log.extend([(t + i, None) for i in range(n)])
+            log.append(t + n, shared)
+            t += n + 1
+            log.cutoff(t)                # every record so far; the reader's two rows stay in its snapshot
+            log.flush()                  # the seal drops them; the flush drains
+        pending = log.retired_queue_len
+        assert pending >= ticks + 1, f"trigger not reached: the reader blocked {pending} of the shared payload's records"
+        assert pending == ticks + 1, f"{pending} removed records held back by the parked reader, None's included"
+        assert list(reader) == [(0, None), (1, shared)]
+        reader.close()
+        assert log.retired_queue_len == 0
+        log.close()
+
+    def test_f171_regated_payloads_wait_for_every_reader_that_can_yield_them(self):
+        # The gate's safety direction once a closing reader's payloads are gated
+        # again (F-171 c): up to 1,000 open readers, payloads removed at many
+        # different times, readers closed in random order; drain_batch_limit keeps
+        # a backlog, so the drain gates re-gated payloads among fresh ones. No
+        # payload may be finalized while a reader opened after its insert and before
+        # its removal is open, and each one goes once none is. A gate that releases
+        # early is a use-after-free, hence the child.
+        code = (
+            "import bisect, random\n"
+            "from timelog import Timelog\n"
+            "freed = []\n"
+            "class P:\n"
+            "    __slots__ = ('k', '__weakref__')\n"
+            "    def __init__(self, k): self.k = k\n"
+            "    def __del__(self): freed.append(self.k)\n"
+            "rnd = random.Random(1171)\n"
+            "log = Timelog(maintenance='disabled', drain_batch_limit=64)\n"
+            "clock, ins, gone, readers, opened, live, k, seen = 0, {}, {}, {}, [], [], 0, 0\n"
+            "def insert(m):\n"
+            "    global k\n"
+            "    for _ in range(m):\n"
+            "        ins[k] = clock\n"
+            "        log.append(k, P(k))\n"
+            "        live.append(k)\n"
+            "        k += 1\n"
+            "def open_reader():\n"
+            "    global clock\n"
+            "    clock += 1\n"
+            "    readers[clock] = log.range(0, 1 << 62)\n"
+            "    opened.append(clock)                    # clocks only grow: stays sorted\n"
+            "def check(where):\n"
+            "    global seen\n"
+            "    for x in freed[seen:]:\n"
+            "        assert x in gone, (where, 'freed before its removal', x)\n"
+            "        i = bisect.bisect_right(opened, ins[x])\n"
+            "        assert i == len(opened) or opened[i] > gone[x], (where, 'freed while a reader can yield it', x)\n"
+            "    seen = len(freed)\n"
+            "for i in range(1000):                       # 1,000 readers, each opened after the batches before it\n"
+            "    insert(10)\n"
+            "    open_reader()\n"
+            "    if i % 50 == 49:\n"
+            "        log.flush()\n"
+            "blocked_max = 0\n"
+            "for step in range(5000):\n"
+            "    r = rnd.random()\n"
+            "    if r < 0.45 and live:                   # remove a run of live payloads, physically\n"
+            "        a = rnd.randrange(len(live))\n"
+            "        run = live[a:a + rnd.randrange(1, 60)]\n"
+            "        del live[a:a + len(run)]\n"
+            "        log.delete_range(run[0], run[-1] + 1)\n"
+            "        log.flush()\n"
+            "        log.compact()\n"
+            "        while log.maint_step():\n"
+            "            pass\n"
+            "        for x in run:\n"
+            "            gone[x] = clock\n"
+            "    elif r < 0.8 and readers:               # close a random reader\n"
+            "        c = rnd.choice(opened)\n"
+            "        opened.remove(c)\n"
+            "        readers.pop(c).close()\n"
+            "    elif r < 0.9:\n"
+            "        insert(rnd.randrange(1, 20))\n"
+            "    elif len(readers) < 1000:\n"
+            "        open_reader()\n"
+            "    check(step)\n"
+            "    blocked_max = max(blocked_max, log.retired_queue_len)\n"
+            "assert blocked_max > 4096 and len(gone) > 4096, ('trigger', blocked_max, len(gone))\n"
+            "for c in opened:\n"
+            "    readers.pop(c).close()\n"
+            "opened.clear()\n"
+            "for _ in range(10**5):\n"
+            "    if not log.retired_queue_len:\n"
+            "        break\n"
+            "    len(log)                                # every reader exit drains, 64 at a time\n"
+            "check('end')\n"
+            "assert sorted(freed) == sorted(gone), ('released', len(freed), len(gone))\n"
+            "log.close()\n"
+            "print('ok')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            env=_subprocess_env(), timeout=300, cwd=REPO_ROOT)
+        assert proc.returncode == 0 and proc.stdout.strip() == "ok", (proc.returncode, proc.stderr[-2000:])
+
 
 class TestExitSilenceWithRetiredQueue:
     def test_exit_after_retention_tick_is_silent(self):

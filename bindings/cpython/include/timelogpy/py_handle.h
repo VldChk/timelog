@@ -93,11 +93,14 @@ static inline PyObject* tl_py_handle_decode(tl_handle_t h) {
  * Allocated in on_drop callback, freed in drain.
  *===========================================================================*/
 
+/* One per removed record while its payload waits: 24 bytes, a 32-byte malloc
+ * chunk on 64-bit glibc (F-170: the CP1 node carried the insert epoch too, 48).
+ * The drain looks the epoch up per chunk instead: a blocked node is gated
+ * again when its pin exits. */
 typedef struct tl_py_drop_node {
     struct tl_py_drop_node* next;   /**< Intrusive list link */
     PyObject*               obj;    /**< Object to DECREF */
     uint64_t                stamp;  /**< pin_epoch when on_drop pushed the node */
-    uint64_t                ins;    /**< pin_epoch when obj was first inserted (0 = unknown) */
 } tl_py_drop_node_t;
 
 /**
@@ -110,6 +113,7 @@ typedef struct tl_py_pin {
     struct tl_py_pin*  next;     /**< next younger live pin */
     uint64_t           stamp;    /**< pin_epoch value assigned at entry (unique, increasing) */
     tl_py_drop_node_t* blocked;  /**< retired nodes whose release this pin currently blocks */
+    tl_py_drop_node_t* blocked_tail;  /**< last of them: the exit hands the list back in O(1) */
 } tl_py_pin_t;
 
 /*===========================================================================
@@ -153,7 +157,8 @@ typedef struct tl_py_handle_ctx {
     _Atomic(uint64_t) pins;
 
     /**
-     * Configuration: max objects to drain per call (0 = unlimited).
+     * Configuration: max objects to drain per call (0 = unlimited). A limited
+     * drain also gates at most max(limit, 4096) claimed nodes per call.
      * Set during init, immutable after.
      */
     uint32_t drain_batch_limit;
@@ -183,9 +188,9 @@ typedef struct tl_py_handle_ctx {
     atomic_flag drain_guard;
 
     /**
-     * Guards the pin list, the blocked lists hanging off pins, pin_epoch
-     * increments and writes of the ready list. The drainer takes it to gate
-     * the nodes it claimed; Py_DECREF always runs after unlocking.
+     * Guards the pin list, the blocked lists hanging off pins and pin_epoch
+     * increments. The drainer takes it to gate the nodes it claimed;
+     * Py_DECREF always runs after unlocking.
      */
     tl_py_mutex_t pin_lock;
 
@@ -195,15 +200,22 @@ typedef struct tl_py_handle_ctx {
      * pin_epoch: +1 on every pin entry (under pin_lock); read lock-free by
      * on_drop (node stamp) and by writers (insert epoch).
      * A retired node may be released unless a LIVE pin P satisfies
-     *     node.ins < P.stamp <= node.stamp
-     * i.e. P's snapshot was taken after the record was inserted and before
-     * its removal was published. Blocked nodes hang off the youngest such
-     * pin; when it exits they move to the next older one or to `ready`.
+     *     ins < P.stamp <= node.stamp
+     * (ins: the pin_epoch of its payload's first live insert), i.e. P's
+     * snapshot was taken after the record was inserted and before its removal
+     * was published. Blocked nodes hang off the youngest such pin; when it
+     * exits they go back to the retired stack and the drain gates them again.
+     * Only pins still live can block them then: a pin entered after a node was
+     * stamped never can.
      */
     _Atomic(uint64_t) pin_epoch;
     struct tl_py_pin* pin_head;   /**< oldest live pin; pin_lock */
     struct tl_py_pin* pin_tail;   /**< youngest live pin; pin_lock */
-    _Atomic(tl_py_drop_node_t*) ready_head; /**< releasable, not yet DECREF'd; written under pin_lock */
+
+    /* The drainer's own lists (written only under drain_guard; atomic so the
+     * drain's fast path may peek without it): */
+    _Atomic(tl_py_drop_node_t*) pending;    /**< claimed, not gated yet (a limited drain's rest) */
+    _Atomic(tl_py_drop_node_t*) ready_head; /**< gated releasable, not yet DECREF'd (a limited drain's rest) */
     tl_py_drop_node_t* ready_tail;
 
     /**
@@ -329,8 +341,9 @@ tl_py_pin_t* tl_py_pins_enter(tl_py_handle_ctx_t* ctx);  /* NULL = out of memory
 
 /**
  * Exit a pinned region (after snapshot release). Hands what this pin was
- * blocking to the next older pin that can still see it, or to the ready
- * list, then drains (every exit is a drain opportunity).
+ * blocking back to the retired stack in O(1), so the drain gates it again
+ * against the pins still live, then drains (every exit is a drain
+ * opportunity).
  *
  * PRECONDITION: Caller runs on the owning interpreter with an attached
  * Python thread state (drain may run).
@@ -379,7 +392,10 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle);
  * Behavior:
  * - force=0: releases, up to drain_batch_limit objects (0 = all), the
  *   retired objects that no live pin can still see; the rest stay blocked
- *   on the pin that sees them
+ *   on the pin that sees them. Immortal objects are released at once (their
+ *   Py_DECREF does nothing). A limited drain gates at most
+ *   max(drain_batch_limit, 4096) claimed objects per call; the rest wait,
+ *   claimed, for the next call.
  * - force=1: releases everything, blocked objects included (teardown only)
  *
  * @param ctx   Handle context

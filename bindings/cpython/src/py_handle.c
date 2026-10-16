@@ -16,7 +16,9 @@
  * Memory ordering model:
  * - pin_epoch: seq_cst fetch_add on pin entry (under pin_lock), so a node
  *   stamped below a pin's stamp was pushed before that pin's snapshot
- * - pin list, blocked lists, ready list: under pin_lock
+ * - pin list, blocked lists: under pin_lock
+ * - pending and ready lists: the drainer's, ordered between drainers by
+ *   drain_guard (acquire test-and-set, release clear)
  * - Stack push CAS: ACQ_REL (make node fields visible and chain producers)
  * - Stack exchange (drain): ACQ_REL (see all pushed nodes)
  */
@@ -173,17 +175,21 @@ static int tl_py_attached_to_interp(const tl_py_handle_ctx_t* ctx)
     return cur != NULL && cur == ctx->interp;
 }
 
+/* Whether retired objects wait for a drain: pushed, claimed or left over (not
+ * counting those blocked on live pins). Relaxed peeks; cast away const:
+ * atomic_load does not modify. */
+static int tl_py_drain_lists_nonempty(const tl_py_handle_ctx_t* ctx)
+{
+    tl_py_handle_ctx_t* c = (tl_py_handle_ctx_t*)ctx;
+    return atomic_load_explicit(&c->retired_head, memory_order_relaxed) != NULL ||
+           atomic_load_explicit(&c->pending, memory_order_relaxed) != NULL ||
+           atomic_load_explicit(&c->ready_head, memory_order_relaxed) != NULL;
+}
+
 static void tl_py_handle_ctx_warn_unsafe_destroy(const tl_py_handle_ctx_t* ctx,
                                                  const char* reason)
 {
-    tl_py_drop_node_t* remaining = atomic_load_explicit(
-        (_Atomic(tl_py_drop_node_t*)*)&ctx->retired_head,
-        memory_order_relaxed);
-    if (remaining == NULL) {
-        remaining = atomic_load_explicit(
-            (_Atomic(tl_py_drop_node_t*)*)&ctx->ready_head,
-            memory_order_relaxed);
-    }
+    int remaining = tl_py_drain_lists_nonempty(ctx);
     uint64_t pins = atomic_load_explicit(
         (_Atomic(uint64_t)*)&ctx->pins, memory_order_relaxed);
 
@@ -203,14 +209,14 @@ static void tl_py_handle_ctx_warn_unsafe_destroy(const tl_py_handle_ctx_t* ctx,
         return;
     }
 
-    if (remaining != NULL || ctx->live_len != 0 || pins != 0) {
+    if (remaining || ctx->live_len != 0 || pins != 0) {
         fprintf(stderr,
             "timelog: handle context destroyed outside interpreter "
             "finalization with %zu tracked object(s), %s pending deferred "
             "release(s), %" PRIu64 " active buffer pin(s) (%s). "
             "Call close() for deterministic release.\n",
             ctx->live_len,
-            remaining != NULL ? "some" : "no",
+            remaining ? "some" : "no",
             pins,
             reason);
     }
@@ -287,7 +293,7 @@ static tl_status_t tl_py_live_rehash(tl_py_handle_ctx_t* ctx, size_t new_cap)
 /*
  * Push a [head..tail] sublist onto the lock-free retired stack (Treiber,
  * multi-producer). Used both by tl_py_on_drop_handle() (a single node, where
- * head==tail) and by the bounded-drain reattach path (an undrained suffix).
+ * head==tail) and by the reader exit (the pin's blocked list, F-171 c).
  *
  * The CAS is ACQ_REL, not plain RELEASE: the acquire half makes each producer
  * synchronize-with the producer that published the head it links behind, so
@@ -389,6 +395,7 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     atomic_init(&ctx->pin_epoch, 0);
     ctx->pin_head = NULL;
     ctx->pin_tail = NULL;
+    atomic_init(&ctx->pending, NULL);
     atomic_init(&ctx->ready_head, NULL);
     ctx->ready_tail = NULL;
 
@@ -496,9 +503,7 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
     /* Warn on leaked resources (cannot DECREF without owning thread state). */
 #ifndef NDEBUG
     if (!TL_PY_IS_FINALIZING()) {
-        tl_py_drop_node_t* remaining = atomic_load_explicit(
-            &ctx->retired_head, memory_order_relaxed);
-        if (remaining != NULL) {
+        if (tl_py_drain_lists_nonempty(ctx)) {
             fprintf(stderr,
                 "WARNING: tl_py_handle_ctx_destroy called with non-empty queue. "
                 "Objects will leak.\n");
@@ -562,6 +567,7 @@ tl_py_pin_t* tl_py_pins_enter(tl_py_handle_ctx_t* ctx)
     }
     pin->next = NULL;
     pin->blocked = NULL;
+    pin->blocked_tail = NULL;
 
     TL_PY_MUTEX_LOCK(&ctx->pin_lock);
     /* seq_cst: orders this entry against on_drop's stamp load, so a node
@@ -590,7 +596,6 @@ void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx, tl_py_pin_t* pin)
 #endif
 
     TL_PY_MUTEX_LOCK(&ctx->pin_lock);
-    tl_py_pin_t* older = pin->prev;
     if (pin->prev != NULL) {
         pin->prev->next = pin->next;
     } else {
@@ -602,28 +607,11 @@ void tl_py_pins_exit_and_maybe_drain(tl_py_handle_ctx_t* ctx, tl_py_pin_t* pin)
         ctx->pin_tail = pin->prev;
     }
 
-    /* Hand over what this pin was blocking. Invariant: a node hangs off the
-     * YOUNGEST live pin inside its (ins, stamp] window, so the only other
-     * candidates are older; the next older pin either is inside the window
-     * (stamp > ins) or nobody is. Pure pointer moves, no Python. */
-    tl_py_drop_node_t* node = pin->blocked;
-    while (node != NULL) {
-        tl_py_drop_node_t* next = node->next;
-        if (older != NULL && older->stamp > node->ins) {
-            node->next = older->blocked;
-            older->blocked = node;
-        } else {
-            node->next = NULL;
-            if (ctx->ready_tail != NULL) {
-                ctx->ready_tail->next = node;
-            } else {
-                atomic_store_explicit(&ctx->ready_head, node,
-                                      memory_order_release);
-            }
-            ctx->ready_tail = node;
-        }
-        node = next;
-    }
+    /* What this pin was blocking goes back to the retired stack in O(1), and
+     * the drain gates it again (F-171 c): only pins still live can block it,
+     * since a pin entered after a node was stamped never can. Pushed before
+     * the count drops, so whoever sees pins == 0 sees no node off a pin. */
+    tl_py_retired_push(ctx, pin->blocked, pin->blocked_tail);
 
     uint64_t old_pins = atomic_fetch_sub_explicit(
         &ctx->pins, 1, memory_order_release);
@@ -697,7 +685,6 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
     /* The record is already unpublished (on_drop fires after the publish),
      * so every pin entered from now on gets a stamp above this value. */
     node->stamp = atomic_load_explicit(&ctx->pin_epoch, memory_order_seq_cst);
-    node->ins = 0;
 
     /* Single-node push (head == tail); ACQ_REL rationale in tl_py_retired_push. */
     tl_py_retired_push(ctx, node, node);
@@ -715,11 +702,10 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
  *===========================================================================*/
 
 /* Epoch at which obj's live-table entry was first inserted; 0 ("assume
- * oldest") when there is no entry (tracking failure). */
-static uint64_t tl_py_live_first_epoch(tl_py_handle_ctx_t* ctx, PyObject* obj)
+ * oldest") when there is no entry (tracking failure). Caller holds live_lock. */
+static uint64_t tl_py_live_first_epoch_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
     uint64_t epoch = 0;
-    TL_PY_MUTEX_LOCK(&ctx->live_lock);
     tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
                                                    memory_order_relaxed);
     if (tab != NULL && tab->cap != 0) {
@@ -739,11 +725,48 @@ static uint64_t tl_py_live_first_epoch(tl_py_handle_ctx_t* ctx, PyObject* obj)
             idx = (idx + 1) & mask;
         }
     }
-    TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
     return epoch;
 }
 
 #define TL_PY_GATE_CHUNK 4096   /* max nodes gated per pin_lock hold */
+
+/* A claimed node while its chunk is gated. The node keeps no insert epoch
+ * (F-170: 24 bytes), so the chunk looks the epochs up once and keeps them here. */
+typedef struct {
+    uint64_t           stamp;
+    uint64_t           ins;
+    tl_py_drop_node_t* node;
+} tl_py_gate_slot_t;
+
+static int tl_py_slot_newer_first(const void* a, const void* b)
+{
+    uint64_t x = ((const tl_py_gate_slot_t*)a)->stamp;
+    uint64_t y = ((const tl_py_gate_slot_t*)b)->stamp;
+    return (x < y) - (x > y);
+}
+
+static void tl_py_list_add(tl_py_drop_node_t** head, tl_py_drop_node_t** tail,
+                           tl_py_drop_node_t* n)
+{
+    n->next = NULL;
+    if (*tail != NULL) {
+        (*tail)->next = n;
+    } else {
+        *head = n;
+    }
+    *tail = n;
+}
+
+/* Appends a whole list, O(its length): teardown only. */
+static void tl_py_list_add_all(tl_py_drop_node_t** head, tl_py_drop_node_t** tail,
+                               tl_py_drop_node_t* list)
+{
+    while (list != NULL) {
+        tl_py_drop_node_t* next = list->next;
+        tl_py_list_add(head, tail, list);
+        list = next;
+    }
+}
 
 size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
 {
@@ -752,93 +775,145 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
            "tl_py_drain_retired requires owning interpreter");
 #endif
 
-    /* Fast path: nothing pushed, nothing unblocked. */
-    if (!force &&
-        atomic_load_explicit(&ctx->retired_head, memory_order_relaxed) == NULL &&
-        atomic_load_explicit(&ctx->ready_head, memory_order_relaxed) == NULL) {
+    /* Fast path: nothing pushed, nothing claimed, nothing left over. */
+    if (!force && !tl_py_drain_lists_nonempty(ctx)) {
         return 0;
     }
-    /* One drainer at a time; also stops re-entry from a payload __del__. */
+    /* One drainer at a time; also stops re-entry from a payload __del__.
+     * pending and ready are the drainer's: nobody else writes them. */
     if (atomic_flag_test_and_set_explicit(&ctx->drain_guard,
                                           memory_order_acquire)) {
         return 0;
     }
 
-    /* 1. Claim everything pushed so far. No lock: each node's fate is
-     *    decided against the live pins below, and a pin entered after the
-     *    node was stamped can never need it. */
-    tl_py_drop_node_t* fresh = atomic_exchange_explicit(
-        &ctx->retired_head, NULL, memory_order_acq_rel);
+    /* The previous call's leftovers go first. */
+    tl_py_drop_node_t* rel_head = atomic_load_explicit(&ctx->ready_head,
+                                                       memory_order_relaxed);
+    tl_py_drop_node_t* rel_tail = ctx->ready_tail;
+    tl_py_drop_node_t* todo = atomic_load_explicit(&ctx->pending,
+                                                   memory_order_relaxed);
+    atomic_store_explicit(&ctx->ready_head, NULL, memory_order_relaxed);
+    ctx->ready_tail = NULL;
 
-    /* 2. Insert epochs (live_lock only, never under pin_lock). The epoch is
-     *    per payload object, not per record: a payload stored many times
-     *    (None, a shared constant) carries the epoch of its first live
-     *    insert, so any reader opened since then keeps every removed record
-     *    of that object (F-170). */
-    for (tl_py_drop_node_t* n = fresh; n != NULL; n = n->next) {
-        n->ins = tl_py_live_first_epoch(ctx, n->obj);
-    }
-
-    /* 3. Gate. */
-    tl_py_drop_node_t* rel_head = NULL;
-    tl_py_drop_node_t* rel_tail = NULL;
-    int took_ready = 0;
-    do {
+    if (force) {
+        /* Teardown: everything goes, what live pins still block included. */
+        tl_py_list_add_all(&rel_head, &rel_tail, todo);
+        todo = NULL;
+        tl_py_list_add_all(&rel_head, &rel_tail, atomic_exchange_explicit(
+            &ctx->retired_head, NULL, memory_order_acq_rel));
         TL_PY_MUTEX_LOCK(&ctx->pin_lock);
-#ifdef TL_PY_MODULE_TEST_HOOKS
-        tl_py_test_hold(ctx->test_drain_hold_us);
-#endif
-        if (!took_ready) {
-            took_ready = 1;
-            rel_head = atomic_load_explicit(&ctx->ready_head,
-                                            memory_order_relaxed);
-            rel_tail = ctx->ready_tail;
-            atomic_store_explicit(&ctx->ready_head, NULL,
-                                  memory_order_release);
-            ctx->ready_tail = NULL;
-            if (force) {
-                /* Teardown override: take what live pins still block. */
-                for (tl_py_pin_t* p = ctx->pin_head; p != NULL; p = p->next) {
-                    while (p->blocked != NULL) {
-                        tl_py_drop_node_t* n = p->blocked;
-                        p->blocked = n->next;
-                        n->next = NULL;
-                        if (rel_tail != NULL) { rel_tail->next = n; } else { rel_head = n; }
-                        rel_tail = n;
-                    }
-                }
-            }
-        }
-        /* Youngest live pin entered before each node was stamped. The pin
-         * list cannot change under pin_lock, and fresh nodes come off a LIFO
-         * stack with mostly non-increasing stamps, so the search continues
-         * from the previous node's pin and restarts from the tail only when a
-         * stamp goes up: O(nodes + pins) per chunk, not O(nodes x pins). */
-        tl_py_pin_t* p = force ? NULL : ctx->pin_tail;
-        uint64_t last_stamp = UINT64_MAX;
-        for (int i = 0; i < TL_PY_GATE_CHUNK && fresh != NULL; i++) {
-            tl_py_drop_node_t* n = fresh;
-            fresh = n->next;
-            n->next = NULL;
-            if (!force && n->stamp > last_stamp) {
-                p = ctx->pin_tail;
-            }
-            last_stamp = n->stamp;
-            while (p != NULL && p->stamp > n->stamp) {
-                p = p->prev;
-            }
-            if (p != NULL && p->stamp > n->ins) {
-                n->next = p->blocked;      /* p's snapshot may hold the record */
-                p->blocked = n;
-            } else {
-                if (rel_tail != NULL) { rel_tail->next = n; } else { rel_head = n; }
-                rel_tail = n;
+        for (tl_py_pin_t* p = ctx->pin_head; p != NULL; p = p->next) {
+            if (p->blocked != NULL) {
+                if (rel_tail != NULL) { rel_tail->next = p->blocked; } else { rel_head = p->blocked; }
+                rel_tail = p->blocked_tail;
+                p->blocked = NULL;
+                p->blocked_tail = NULL;
             }
         }
         TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);
-    } while (fresh != NULL);
+    } else {
+        /* 1. Claim what was pushed so far, once the previous claim is gated.
+         *    No lock: a node's fate is decided against the pins live when its
+         *    chunk is gated, and a pin entered after the node was stamped can
+         *    never need it. */
+        if (todo == NULL) {
+            todo = atomic_exchange_explicit(&ctx->retired_head, NULL,
+                                            memory_order_acq_rel);
+        }
 
-    /* 4. Release, with no lock held (Py_DECREF may run arbitrary Python). */
+        /* 2. Gate, one chunk per pin_lock hold. A limited drain gates once the
+         *    previous calls' releasable leftovers are gone, and then at most
+         *    max(limit, chunk) nodes; the rest stay claimed for later calls
+         *    (F-171 b). So a call costs O(limit), and one call in every
+         *    max(limit, chunk) / limit O(max(limit, chunk)). */
+        size_t limit = ctx->drain_batch_limit;
+        size_t budget = limit == 0 ? SIZE_MAX
+                      : rel_head != NULL ? 0
+                      : limit > TL_PY_GATE_CHUNK ? limit : TL_PY_GATE_CHUNK;
+        tl_py_gate_slot_t* slots = NULL;
+        while (todo != NULL && budget != 0) {
+            size_t want = budget < TL_PY_GATE_CHUNK ? budget : TL_PY_GATE_CHUNK;
+            if (slots == NULL) {
+                /* No later chunk is larger than the first. libc malloc, as
+                 * for the nodes; out of memory leaves the nodes claimed. */
+                size_t m = 0;
+                for (tl_py_drop_node_t* t = todo; t != NULL && m < want; t = t->next) {
+                    m++;
+                }
+                slots = (tl_py_gate_slot_t*)malloc(m * sizeof(*slots));
+                if (slots == NULL) {
+                    break;
+                }
+            }
+
+            /* 2a. Take the chunk. An immortal payload needs no gate: its
+             *     Py_DECREF does nothing, so no reader can lose it (F-170:
+             *     None, small ints, constants stored many times). */
+            size_t k = 0;
+            for (size_t i = 0; i < want && todo != NULL; i++) {
+                tl_py_drop_node_t* n = todo;
+                todo = n->next;
+                if (_Py_IsImmortal(n->obj)) {
+                    tl_py_list_add(&rel_head, &rel_tail, n);
+                } else {
+                    slots[k].stamp = n->stamp;
+                    slots[k].node = n;
+                    k++;
+                }
+            }
+            budget -= want;
+            if (k == 0) {
+                continue;
+            }
+
+            /* 2b. Insert epochs, one live_lock hold per chunk, never under
+             *     pin_lock. The epoch is per payload object, not per record: a
+             *     payload stored many times carries the epoch of its first live
+             *     insert, so a reader opened since then keeps every removed
+             *     record of that object (F-170). */
+            TL_PY_MUTEX_LOCK(&ctx->live_lock);
+            for (size_t i = 0; i < k; i++) {
+                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);
+            }
+            TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
+
+            /* 2c. Newest stamp first, so the pin search below only steps back:
+             *     O(chunk + pins) per hold. Claimed stamps are not monotone:
+             *     producers race, and a closing reader's nodes come back among
+             *     fresh ones. */
+            size_t sorted = 1;
+            while (sorted < k && slots[sorted - 1].stamp >= slots[sorted].stamp) {
+                sorted++;
+            }
+            if (sorted < k) {
+                qsort(slots, k, sizeof(*slots), tl_py_slot_newer_first);
+            }
+
+            /* 2d. Gate: the youngest live pin entered before a node was stamped
+             *     blocks it if that pin's snapshot came after the payload's
+             *     insert; every older pin came earlier still. */
+            TL_PY_MUTEX_LOCK(&ctx->pin_lock);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            tl_py_test_hold(ctx->test_drain_hold_us);
+#endif
+            tl_py_pin_t* p = ctx->pin_tail;
+            for (size_t i = 0; i < k; i++) {
+                while (p != NULL && p->stamp > slots[i].stamp) {
+                    p = p->prev;
+                }
+                if (p != NULL && p->stamp > slots[i].ins) {
+                    /* p's snapshot may hold the record */
+                    tl_py_list_add(&p->blocked, &p->blocked_tail, slots[i].node);
+                } else {
+                    tl_py_list_add(&rel_head, &rel_tail, slots[i].node);
+                }
+            }
+            TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);
+        }
+        free(slots);
+    }
+
+    /* 3. Release, with no lock held (Py_DECREF may run arbitrary Python). */
     size_t count = 0;
     uint32_t batch_limit = force ? 0 : ctx->drain_batch_limit;
     while (rel_head != NULL) {
@@ -875,19 +950,13 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
         count++;
     }
 
+    /* Batch limit / walker deferral: the leftovers, and what was claimed but
+     * not gated, wait for the next call. O(1): no re-walk of the backlog. */
     if (rel_head != NULL) {
-        /* Batch limit / walker deferral: leftovers go back to the FRONT of
-         * the ready list in O(1) (no re-walk of the backlog). */
-        TL_PY_MUTEX_LOCK(&ctx->pin_lock);
-        rel_tail->next = atomic_load_explicit(&ctx->ready_head,
-                                              memory_order_relaxed);
-        if (ctx->ready_tail == NULL) {
-            ctx->ready_tail = rel_tail;
-        }
-        atomic_store_explicit(&ctx->ready_head, rel_head,
-                              memory_order_release);
-        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);
+        ctx->ready_tail = rel_tail;
     }
+    atomic_store_explicit(&ctx->ready_head, rel_head, memory_order_relaxed);
+    atomic_store_explicit(&ctx->pending, todo, memory_order_relaxed);
 
     if (count != 0) {
         atomic_fetch_add_explicit(&ctx->drained_count, count,

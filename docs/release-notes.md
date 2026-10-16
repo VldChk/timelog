@@ -46,6 +46,15 @@ Focus: correctness fixes from the October 2026 review.
 - An open reader no longer holds back payloads written after it opened; it
   delays only payloads inserted before it and removed after it (see
   `docs/operations.md`).
+- An open reader no longer holds back removed records of `None` and the other
+  immortal objects (`True`, `False`, small ints): they need no release and go
+  at once. Another payload object stored many times still waits, 32 bytes per
+  removed record as in 1.4.0, while a reader opened after its first insert is
+  open.
+- `drain_batch_limit=N` now bounds every call, the first after a mass delete
+  included: a call releases at most N removed payloads and checks at most
+  max(N, 4096) of them against the open readers. 1.4.0 walked the whole
+  backlog on every write.
 - Point lookups and narrow counts no longer scan every L1 segment: at 83,334
   segments a point lookup was measured about 96x and a point count about
   1,170x faster.
