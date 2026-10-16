@@ -87,7 +87,10 @@ append(ts, handle)
 ```
 
 **Key design decisions:**
-- `ooo_head`: Mutable append-only buffer, O(1) ingestion, sorted only at seal
+- `ooo_head`: Mutable append-only buffer, O(1) insert; sorted into a new OOO run when it reaches
+  `ooo_chunk_records` (below the OOO run limit) and at seal
+- A head flush moves the records a newer tombstone covers into `pending_drops`; their drop callbacks
+  fire at the next seal (F-046)
 - `ooo_runs`: Immutable sorted runs stored in refcounted `tl_ooorunset_t`
 - Queries use `tl_submerge` for internal k-way merge of delta components
 - Tie-break ordering: `active_run` before `ooo_runs` (by generation) before `ooo_head`
@@ -501,7 +504,10 @@ The `on_drop_handle` callback has a specific, narrow contract:
 **When it fires:**
 - During compaction when a tombstone physically deletes a record
 - During flush when a tombstone removes sealed records
-- AFTER successful manifest publish (not speculatively)
+- For both: AFTER successful manifest publish (not speculatively)
+- At a seal, for records a tombstone deleted while still in the memtable: the active run's, and those
+  an OOO head flush moved into `pending_drops` (F-046). After `writer_mu` is released, on the thread
+  that sealed (a write, `tl_wait_backpressure()` or `tl_flush()`)
 
 **When it does NOT fire:**
 - During tl_close()
@@ -574,7 +580,7 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | Operation | Time | Space |
 |-----------|------|-------|
 | Append (in-order) | O(1) amortized | O(1) |
-| Append (OOO) | O(1) amortized | O(1) |
+| Append (OOO) | O(log H + T/H) amortized: one sort and one tombstone pass per head flush of H records | O(1) |
 | OOO seal | O(H log H) | O(H) |
 | Range query [t1, t2) | O(K log P + M) | O(K) |
 | Point query at T | O(K log P) | O(K) |

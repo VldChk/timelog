@@ -18,6 +18,8 @@ Sources:
 - active run + seq vector
 - OOO head + seq vector
 - immutable OOO runset
+- `pending_drops`: records a tombstone deleted in an OOO head flush; the next seal hands them out for their
+  drop callbacks, and close frees them without callbacks (F-046)
 - coalesced tombstone intervals
 - fixed-capacity sealed memrun ring queue
 
