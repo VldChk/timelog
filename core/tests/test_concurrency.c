@@ -857,10 +857,15 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
  * CP5-A-1 (F-044): an application thread that appends one record and flushes,
  * as fast as it can, next to the background worker (the review's starve.c,
  * over 200 one-record L1 segments that every manifest build copies). A flush
- * lands in most merges, and the publish rebases over it; none may throw its
- * merge away. 3b91e01 lost 3 publish windows in a row now and then and did
- * (1 to 62 merges per 4 s run in the review), as 1.4.0 did on any flush.
- * Counts only: the loop length is a number of flushes.
+ * that lands during a merge makes the publish rebase; none may throw its merge
+ * away. 3b91e01 lost 3 publish windows in a row now and then and did: 3 to 6
+ * merges in each of 30 Debug runs (1 to 62 per 4 s run in the review), as
+ * 1.4.0 did on any flush. How many flushes land during a merge depends on the
+ * build and the CPUs (none on one CPU), so the test does not ask for a rebase;
+ * f044_flush_in_the_publish_window_waits is the deterministic test. The L0
+ * bound leaves room for a publish that waits for flush_mu behind a run of the
+ * loop's flushes (mutexes are not fair): peaks up to 1,473, 4 runs at once on
+ * 2 CPUs. Counts only: the loop length is a number of flushes.
  *---------------------------------------------------------------------------*/
 #define F044_FLUSHES 4000
 
@@ -913,14 +918,15 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
     TEST_ASSERT_EQ_U64(0, s0.segments_l0);
     TEST_ASSERT_EQ_U64(200, s0.segments_l1);
     TEST_ASSERT_EQ(0, errors);
-    TEST_ASSERT_MSG(rebases > 0, "trigger not reached: no flush landed during a merge");
-    char msg[200];
-    snprintf(msg, sizeof msg, "%llu merges thrown away, %llu failed steps (%llu rebases, peak L0 %llu)",
+    char msg[256];
+    snprintf(msg, sizeof msg,
+             "%llu merges thrown away, %llu failed steps (%llu rebases, %llu + %llu compactions, peak L0 %llu)",
              (unsigned long long)exhausted, (unsigned long long)(s1.maint_failures - s0.maint_failures),
-             (unsigned long long)rebases, (unsigned long long)peak_l0);
+             (unsigned long long)rebases, (unsigned long long)(done_mid - s0.compactions_total),
+             (unsigned long long)(s1.compactions_total - done_mid), (unsigned long long)peak_l0);
     TEST_ASSERT_MSG(exhausted == 0 && s1.maint_failures == s0.maint_failures, msg);
-    TEST_ASSERT_MSG(s1.compactions_total > done_mid, "compactions stopped landing during the flush loop");
-    TEST_ASSERT_MSG(peak_l0 < F044_FLUSHES / 2, msg);   /* compaction kept up with the flushes */
+    TEST_ASSERT_MSG(s1.compactions_total > done_mid, msg);   /* compactions still landed in the second half */
+    TEST_ASSERT_MSG(peak_l0 < F044_FLUSHES * 3 / 4, msg);    /* L0 stayed below most of the loop's flushes */
     TEST_ASSERT_MSG(s2.segments_l0 <= 8, "L0 did not drain back to max_delta_segments");
 }
 
