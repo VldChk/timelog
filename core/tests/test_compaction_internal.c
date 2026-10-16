@@ -770,6 +770,152 @@ TEST_DECLARE(f044_conflicting_publish_is_refused) {
     f044_conflict_case(true);
 }
 
+/*===========================================================================
+ * L1 Selection by What the Merge Changes (F-045)
+ *
+ * A compaction takes the L1 segment of each window that holds an input
+ * record, and each L1 segment whose records an input tombstone newer than
+ * the segment covers. v1.4.0 took every L1 segment inside the hull of the
+ * L0 bounds, which tombstones widen: a cutoff from TL_TS_MIN next to fresh
+ * appends rewrote the whole retained history on every compaction.
+ *===========================================================================*/
+
+/* n windows of 10 records each (window 1000), compacted into n L1 segments. */
+static bool f045_l1_windows(tl_timelog_t* tl, test_model_t* model, int n) {
+    for (tl_ts_t w = 0; w < n; w++) {
+        for (tl_ts_t j = 0; j < 10; j++) {
+            f044_append(tl, model, w * 1000 + j * 100, (tl_handle_t)(w * 1000 + j * 100 + 1));
+        }
+    }
+    tl_status_t st = tl_flush(tl);
+    if (st == TL_OK) {
+        st = tl_compact(tl);
+    }
+    while (st == TL_OK) {
+        st = tl_maint_step(tl);
+    }
+    return st == TL_EOF && tl_manifest_l1_count(tl->manifest) == (uint32_t)n &&
+           tl_manifest_l0_count(tl->manifest) == 0;
+}
+
+/* Select, merge and publish one compaction by hand; returns its L1 input
+ * count, or -1 if a step failed. */
+static long long f045_compact_once(tl_timelog_t* tl) {
+    tl_compact_ctx_t ctx;
+    tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
+    long long n_l1 = -1;
+    if (tl_compact_select(&ctx) == TL_OK) {
+        n_l1 = (long long)ctx.input_l1_len;
+        if (tl_compact_merge(&ctx) != TL_OK || tl_compact_publish(&ctx) != TL_OK) {
+            n_l1 = -1;
+        }
+    }
+    tl_compact_ctx_destroy(&ctx);
+    return n_l1;
+}
+
+static void f045_cutoff_case(bool fresh_window_has_l1) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[600];
+    test_model_t model = {recs, 0};
+    int n = fresh_window_has_l1 ? 51 : 50;
+    TEST_ASSERT_MSG(f045_l1_windows(tl, &model, n), "trigger not reached: the L1 windows were not built");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, 10000));   /* windows 0..9 */
+    test_model_delete(&model, TL_TS_MIN, 10000);
+    for (tl_ts_t ts = 50005; ts < 50010; ts++) {                /* fresh appends in window 50 */
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    long long n_l1 = f045_compact_once(tl);
+    TEST_ASSERT_EQ(fresh_window_has_l1 ? 11 : 10, n_l1);
+    TEST_ASSERT_EQ(0, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_EQ(41, (long long)tl_manifest_l1_count(tl->manifest));   /* windows 10..50 */
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
+/* F-045: a cutoff over windows 0..9 plus fresh appends in window 50 rewrites
+ * the 10 windows the cutoff deletes from (11 when window 50 already has an L1
+ * segment). v1.4.0 rewrote all 50 (51). */
+TEST_DECLARE(f045_cutoff_selects_only_covered_windows) {
+    f045_cutoff_case(false);
+    f045_cutoff_case(true);
+}
+
+/* F-045: one late record in window 0 next to fresh appends in a new window 50
+ * rewrites window 0 only. v1.4.0 rewrote all 50 windows in between. */
+TEST_DECLARE(f045_straggler_selects_one_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[600];
+    test_model_t model = {recs, 0};
+    TEST_ASSERT_MSG(f045_l1_windows(tl, &model, 50), "trigger not reached: the L1 windows were not built");
+
+    f044_append(tl, &model, 5, 6);                              /* late, window 0 */
+    for (tl_ts_t ts = 50000; ts < 50005; ts++) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    long long n_l1 = f045_compact_once(tl);
+    TEST_ASSERT_EQ(1, n_l1);
+    TEST_ASSERT_EQ(51, (long long)tl_manifest_l1_count(tl->manifest));
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
+/* F-045: a tombstone that an L1 segment already applied does not select it.
+ * The delete is still in the memtable when window 0 compacts, so the merge
+ * applies it and stamps the segment past it; once the delete flushes, the
+ * next compaction (fresh records in window 5) leaves window 0 alone. v1.4.0
+ * rewrote it: the tombstone put it inside the hull. */
+TEST_DECLARE(f045_applied_tombstone_selects_nothing) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[32];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 0; ts < 1000; ts += 100) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 300));  /* stays in the memtable */
+    test_model_delete(&model, 100, 300);
+    long long n_l1 = f045_compact_once(tl);
+    TEST_ASSERT_EQ(0, n_l1);
+    TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 &&
+                    tl_manifest_l1_get(tl->manifest, 0)->record_count == 8,
+                    "trigger not reached: window 0 did not compact with the delete applied");
+
+    for (tl_ts_t ts = 5000; ts < 5005; ts++) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));   /* the delete and window 5's records reach L0 */
+    n_l1 = f045_compact_once(tl);
+    TEST_ASSERT_EQ(0, n_l1);
+    TEST_ASSERT_EQ(0, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
 #ifdef TL_TEST_HOOKS
 TEST_DECLARE(cint_delete_debt_matches_reference) {
     tl_config_t cfg;
@@ -1191,6 +1337,11 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f044_publish_rebases_over_a_flush);
     RUN_TEST(f044_rebase_keeps_generation_order);
     RUN_TEST(f044_conflicting_publish_is_refused);
+
+    /* L1 selection by what the merge changes (F-045) */
+    RUN_TEST(f045_cutoff_selects_only_covered_windows);
+    RUN_TEST(f045_straggler_selects_one_window);
+    RUN_TEST(f045_applied_tombstone_selects_nothing);
 
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);

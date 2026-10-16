@@ -282,6 +282,12 @@ static double retention_compaction(void) {   /* F-045: each delete_before makes 
     }
     return maint * 1e3;
 }
+static double straggler_compaction(void) {   /* F-045: one late record in the oldest of 20000 L1 windows, one new one */
+    l1_setup(); tl_snapshot_release(g_snap);
+    append(g_tl, 0, 1); append(g_tl, NSEG + 5, 2);
+    flush_all(g_tl);
+    double t0 = now(); CHECK(tl_compact(g_tl)); drain(g_tl); return (now() - t0) * 1e3;
+}
 static double compaction_starvation(void) {   /* F-044: worst L0 while an app thread flushes every 10 ms (background) */
     tl_config_t cfg; CHECK(tl_config_init_defaults(&cfg)); cfg.log_level = TL_LOG_NONE;
     cfg.window_size = (tl_ts_t)1 << 40;   /* one window: each compaction merges everything, longer than 10 ms */
@@ -338,6 +344,7 @@ static const bench_t BENCH[] = {
     {"stale_cache", "F-161", "B/record", stale_cache},
     {"l1_rewrite_all", "F-047,F-045", "ms", l1_rewrite_all},
     {"retention_compaction", "F-045", "ms", retention_compaction},
+    {"straggler_compaction", "F-045,F-047", "ms", straggler_compaction},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
     {"write_amp", "F-103", "ns/record", write_amp},
 };

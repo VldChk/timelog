@@ -253,6 +253,16 @@ Focus: correctness fixes from the October 2026 review.
   100,000 one-record windows cost tens of billions of pointer comparisons,
   while the background worker could not flush and writes raised
   `TimelogBusyError`.
+- Compaction rewrites only the L1 segments it changes: those whose window
+  gets new records, and those whose records a pending delete covers.
+  1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
+  of the flushed data, deletes included, so `cutoff()` / `delete_before()`
+  next to fresh appends rewrote the whole retained history at every
+  compaction, and so did one late record.
+  `stats()["compaction_selection"]["select_l1_inputs"]` (C:
+  `compaction_select_l1_inputs`) now counts only the segments rewritten.
+  The space of records whose delete is not flushed yet comes back when that
+  delete is compacted, or earlier if their segment is rewritten anyway.
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at

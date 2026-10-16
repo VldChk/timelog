@@ -102,6 +102,28 @@ size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1) {
     return lo;
 }
 
+size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts) {
+    TL_ASSERT(m != NULL);
+
+    /* The last segment whose window starts at or before ts, if its window
+     * reaches ts: windows are sorted by start and disjoint. */
+    size_t lo = 0;
+    size_t hi = m->n_l1;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (m->l1[mid]->window_start <= ts) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) {
+        return m->n_l1;
+    }
+    const tl_segment_t* seg = m->l1[lo - 1];
+    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;
+}
+
 /*===========================================================================
  * Builder: Lifecycle
  *

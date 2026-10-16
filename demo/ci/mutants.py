@@ -180,8 +180,12 @@ mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {
     why="residual tombstones never emitted")
 mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
-mut("S7b", "core", "killed", (CMP, "        if (tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded)) {", "        if ((void)tl__l1_overlaps_window_range(seg, output_first_wstart,\n                                          output_last_wend, output_last_unbounded),\n            (seg->max_ts >= ctx->output_min_ts && seg->min_ts <= ctx->output_max_ts)) {"),
-    why="L1 inputs selected by L0 record range, not window range (guide pitfall 6); f118_compact_l1_selection_by_window")
+# Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
+_FIND_WINDOW = ("core/src/storage/tl_manifest.c",
+                "    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;")
+mut("S7b", "core", "killed", (*_FIND_WINDOW, "    return (ts >= seg->min_ts && ts <= seg->max_ts) ? lo - 1 : m->n_l1;   /* MUTANT */"),
+    why="an input record's L1 segment found by its records' range, not its window (guide pitfall 6); "
+        "f118_compact_l1_selection_by_window")
 _S8 = (CMP, "    if (tl->manifest != ctx->base_manifest) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);",
        "    if (tl->manifest != ctx->base_manifest && 0) {\n        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);")
 mut("S8", "core", "killed", _S8,
@@ -243,8 +247,8 @@ mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (
     why="stack 03: window id refuses ts - origin overflow; killed by stack 03's tests")
 mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
     why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
-mut("F-027", "core", "killed", (CMP, "    if (!seg->window_end_unbounded && seg->window_end <= output_first_wstart) {", "    if (seg->window_end <= output_first_wstart) {"),
-    why="stack 03: an unbounded L1 window ends at TL_TS_MAX")
+mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
+    why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
 mut("F-110", "core", "killed", (CMP, "                span_diff = INT64_MAX;", "                return TL_EOVERFLOW;   /* MUTANT */"),
     why="stack 03: a window span over 2^63 fails selection; killed by stack 03's test")
 mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
@@ -870,6 +874,20 @@ mut("F-044-order", "core", "killed",
 # compaction: threaded, 3 kills of 3.
 mut("S8", "oracle", "killed", _S8, threaded=True,
     why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
+
+# ---- perf/selection-and-first-window (CP5): L1 selection by what the merge changes (F-045) --------------------------
+mut("F-045", "core", "killed",
+    (CMP, "                if (!iv->end_unbounded && l1->min_ts >= iv->end) {\n                    break;\n                }\n", ""),
+    why="an input tombstone selects every L1 segment from its start on: a cutoff next to fresh appends rewrites the "
+        "retained history again (f045_cutoff_selects_only_covered_windows)")
+mut("F-045-records-oracle", "oracle", "killed",
+    (CMP, "            tl_segment_iter_seek(&it, w_end);\n", "            break;   /* MUTANT */\n"),
+    why="only the first window of each input L0 segment selects its L1 segment: the merge emits a second segment "
+        "for a window it did not select and the publish fails (TL_EINVAL)")
+mut("F-045-tombs-oracle", "oracle", "killed",
+    (CMP, "                if (iv->max_seq > tl_segment_applied_seq(l1)) {",
+     "                if (0 && iv->max_seq > tl_segment_applied_seq(l1)) {   /* MUTANT */"),
+    why="an input tombstone selects no L1 segment: the records it deletes come back once the merge consumes it")
 
 
 def killer(out: str, rc: int) -> str:

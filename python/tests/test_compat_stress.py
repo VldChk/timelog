@@ -96,15 +96,29 @@ def test_snapshot_and_pagespan_lifecycle_harness(compat_runtime):
 
 # The for_streaming() retention loop of the review (perf_streaming_starvation.py), shortened: writes that never wait
 # (sealed_wait_ms=0) and a small memtable make busy_policy="flush" flush from the application thread whenever the two
-# sealed slots are full, i.e. during most compactions. Prints [L0 segments, compactions, rebases] every 250k appends.
+# sealed slots are full. Since F-045 a cutoff no longer makes a compaction rewrite the retained history, so few
+# compactions outlast two memtables; a second application thread therefore flushes every millisecond, inside the
+# compactions, each of which merges a backlog of max_delta_segments L0 segments. Prints [L0 segments, compactions,
+# rebases] every 250k appends.
 _STREAMING_RETENTION = dedent(
     """
-    import faulthandler, json, sys
+    import faulthandler, json, sys, threading
     faulthandler.dump_traceback_later(240, exit=True)
     from timelog import Timelog, TimelogBusyError
 
     n, retention = int(sys.argv[1]), int(sys.argv[2])
     log = Timelog.for_streaming(sealed_wait_ms=0, memtable_max_bytes=256 * 1024, sealed_max_runs=2)
+    stop = threading.Event()
+
+    def flusher():
+        while not stop.wait(0.001):
+            try:
+                log.flush()
+            except TimelogBusyError:
+                pass
+
+    th = threading.Thread(target=flusher)
+    th.start()
     t, samples = 1_700_000_000_000, []
     for i in range(n):
         t += 100
@@ -121,6 +135,8 @@ _STREAMING_RETENTION = dedent(
             op = log.stats()["operational"]
             samples.append([log.stats()["storage"]["segments_l0"], op["compactions_total"],
                             op["compaction_publish_ebusy"]])
+    stop.set()
+    th.join()
     log.close()
     print(json.dumps(samples))
     """
@@ -129,10 +145,10 @@ _STREAMING_RETENTION = dedent(
 
 def test_f044_streaming_compaction_keeps_up(compat_runtime, compat_package_root):
     """F-044: a flush from the application thread during a compaction only adds newer L0 segments; the compaction
-    rebases onto it and lands. 1.4.0 threw the merge away: here compactions stopped at 6 after 750k appends while L0
-    climbed past 300 segments. Now compactions keep coming and L0 stays near the trigger (8)."""
-    # One size, short_stress or not: 4M appends stay quick even on a debug interpreter, where the first 2M race no
-    # compaction (the races start once the cutoffs drop whole L1 windows).
+    rebases onto it and lands. 1.4.0 threw the merge away: here compactions stopped within the first 750k appends while
+    L0 climbed past 450 segments, in 1.4.0 and with F-045 fixed but the rebase reverted alike. Now compactions keep
+    coming and L0 stays near the trigger (8)."""
+    # One size, short_stress or not: 4M appends stay quick even on a debug interpreter.
     compat_runtime.require_stress_enabled()
     env = os.environ.copy()
     if compat_package_root:

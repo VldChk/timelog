@@ -1496,6 +1496,52 @@ TEST_DECLARE(storage_manifest_l1_find_first_overlap_sparse) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-045: the L1 segment whose window holds ts, by window bounds, not by the
+ * bounds of its records: windows [0, 100) holding 0, [100, 200) holding 150,
+ * a gap, and the unbounded top window from 300 holding 400. */
+TEST_DECLARE(f045_manifest_l1_find_window) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r1[1] = {{0, 1}};
+    tl_record_t r2[1] = {{150, 2}};
+    tl_record_t r3[1] = {{400, 3}};
+    tl_segment_t *s1 = NULL, *s2 = NULL, *s3 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r1, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 0, 100, false, 1, &s1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r2, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 100, 200, false, 2, &s2));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r3, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 300, TL_TS_MAX, true, 3, &s3));
+
+    tl_manifest_t* empty = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_create(&alloc, &empty));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(empty, 0));
+    tl_manifest_release(empty);
+
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s3));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s2));
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, TL_TS_MIN));
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, -1));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(m, 0));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(m, 99));   /* past its records, inside its window */
+    TEST_ASSERT_EQ(1, tl_manifest_l1_find_window(m, 100));
+    TEST_ASSERT_EQ(1, tl_manifest_l1_find_window(m, 199));
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 200));  /* the gap */
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 299));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, 300));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, TL_TS_MAX));
+
+    tl_manifest_release(m);
+    tl_segment_release(s1);
+    tl_segment_release(s2);
+    tl_segment_release(s3);
+    tl__alloc_destroy(&alloc);
+}
+
 TEST_DECLARE(storage_manifest_bounds_cached) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -2276,6 +2322,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_manifest_builder_remove_l0);
     RUN_TEST(storage_manifest_l1_find_first_overlap);
     RUN_TEST(storage_manifest_l1_find_first_overlap_sparse);
+    RUN_TEST(f045_manifest_l1_find_window);
     RUN_TEST(storage_manifest_bounds_cached);
     RUN_TEST(storage_manifest_builder_remove_nonexistent);
     RUN_TEST(storage_manifest_builder_remove_duplicate);

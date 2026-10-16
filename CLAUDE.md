@@ -259,6 +259,10 @@ Uses cursor to avoid O(T) lookup per record — amortized O(1).
 ```
 Trigger check → Selection (window-based) → K-way merge (OFF-LOCK) → Publication (brief lock)
 ```
+**L1 selection (F-045)**: the L1 segment whose window holds an input L0 record (`tl_manifest_l1_find_window`), and
+each L1 segment whose records an input tombstone newer than its `applied_seq` covers. Never every L1 inside the
+hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every compaction rewrite the history).
+
 **Deferred drops**: Handle drop callbacks fire AFTER successful manifest publish, never during merge.
 
 **Strict Publish Protocol (H-17):**

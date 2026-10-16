@@ -33,8 +33,9 @@
  * - Selection is anchored on the oldest backlog and capped at
  *   max_compaction_windows windows, max_compaction_inputs L0 segments,
  *   and compaction_target_bytes estimated output.
- * - L1 segments are pulled in only when their window bounds overlap the
- *   bounded output range.
+ * - L1 segments are pulled in only when the merge changes them: their
+ *   window holds an input record, or an input tombstone newer than the
+ *   segment covers its records (F-045).
  *
  * Publish rebases (F-044):
  * A flush is the only other manifest publisher, and it only adds L0
@@ -208,7 +209,8 @@ bool tl_compact_needed(const tl_timelog_t* tl);
  *
  * Pins the current manifest, greedily picks L0 segments (subject to
  * input/window/byte caps), computes their covered time range, and pulls
- * in every L1 segment whose window overlaps that range.
+ * in each L1 segment whose window holds an input record or whose records an
+ * input tombstone newer than the segment covers (F-045).
  *
  * The caller MUST call tl_compact_ctx_destroy() regardless of the
  * return value: this function acquires manifest pins and segment refs
