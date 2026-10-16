@@ -675,8 +675,6 @@ mut("F-060-env", "core-san", "killed", (CM, "_tl_env TIMELOG_STRESS_TESTS=1 TIME
 mut("F-059", "core-tsan", "killed", ("core/src/internal/tl_refcount.h", "(refcnt_ptr), 1, TL_MO_ACQ_REL)",
                                      "(refcnt_ptr), 1, TL_MO_RELAXED)"),
     why="a relaxed refcount release: the last releaser frees memory another releaser's writes have not reached")
-mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"), threaded=True,
-    why="M17 (delete_before also deletes ts == cutoff), a core-suite survivor until f116_oracle_readers_during_maintenance")
 mut("F-178", "core", "killed",
     ("core/tests/test_compaction_internal.c", "    cfg.maintenance_mode = TL_MAINT_DISABLED;\n    cfg.max_delta_segments = 2;",
      "    cfg.max_delta_segments = 2;"),
@@ -723,6 +721,28 @@ mut("F-060-startup", "core-san", "killed", (CM, 'ENVIRONMENT "TL_TEST_FILTER=f06
 mut("F-149-startup", "core-san", "killed", (CM, 'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0"',
                                             f'ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=0{_PRELOAD}"'),
     why="ub_canary dies at startup, before its overflow; core_f149_ub_canary must not pass (WILL_FAIL did)")
+
+
+def only(*tests: str) -> tuple:
+    """A row's edit: the core suite's test_timelog runs these tests alone (stress tests in short mode), so they and no
+    other test must kill the row (cp2b-a-7, cp2b-c-2: f039 killed row F-116 first, with its oracle checks deleted)."""
+    return ("core/tests/test_main.c", '    g_test_filter = getenv("TL_TEST_FILTER");\n',
+            f'    g_test_filter = "{",".join(tests)}";  /* MUTANT: these tests alone */\n'
+            '    setenv("TIMELOG_STRESS_TESTS", "1", 1);\n    setenv("TIMELOG_SHORT_STRESS", "1", 1);\n')
+
+
+# F-116: the stress and concurrency tests see what their names say.
+mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"),
+    only("f116_oracle_readers_during_maintenance"), threaded=True,
+    why="M17 (delete_before also deletes ts == cutoff): the oracle test's model must see it")
+mut("F-116-high-volume", "core", "killed", *CODEX["iter-drops-every-second"],
+    only("stress_high_volume_append_query"),
+    why="the read path drops every second record: the high-volume test counted only records_estimate (cp2b-c-3)")
+mut("F-116-long-running", "core", "killed", *CODEX["iter-drops-every-second"],
+    only("stress_long_running_maintenance"),
+    why="the read path drops every second record: the long-running test's scans counted nothing (cp2b-c-3)")
+mut("F-116-trigger", "core", "killed", *CODEX["bg-never-compacts"], only("f116_oracle_readers_during_maintenance"),
+    why="no compaction: the oracle test's readers must not pass without reading through one (cp2b-c-4)")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
