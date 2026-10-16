@@ -48,7 +48,8 @@ and tuning guidance.
 - A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
   rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
   adds. In turn a compaction publish waits for a flush in progress (`tl_flush()` holds `flush_mu` for its whole
-  drain).
+  drain). `flush_mu` is not fair: next to a thread that calls `tl_flush()` in a tight loop, a publish can wait for a
+  run of flushes (up to 1,748 in a row measured) before it takes the lock; it then lands with its merge.
 - If a flush published while the compaction merged, the merge stays valid: the flush added only L0 segments newer
   than every input, and the merge already applied their tombstones up to its snapshot's `op_seq`. Publish rebases:
   it rebuilds on the live manifest, which no flush can overtake under `flush_mu`, and swaps that (F-044). A merge is
