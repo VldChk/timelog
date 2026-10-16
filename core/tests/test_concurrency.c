@@ -862,13 +862,13 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
  * merges in each of 30 Debug runs (1 to 62 per 4 s run in the review), as
  * 1.4.0 did on any flush. A short merge (Release) sees no flush in some runs
  * of F044_FLUSHES, so the loop goes on until a publish has rebased, up to 100
- * times as many flushes ("trigger not reached" otherwise; it needs two CPUs:
- * on one, the worker mostly compacts between two flushes, and 1 run in 10
- * missed it). L0 must drain once the loop stops; its peak is only reported:
- * flush_mu is not fair, and on a loaded machine the loop can hold a publish
- * off for thousands of flushes (1 Release run in 300, at a load of 8 on 8
- * CPUs, landed no compaction in its second half, peak L0 2,551). Counts only:
- * the loop length is a number of flushes.
+ * times as many flushes, while L0 stays under F044_FLUSHES segments ("trigger
+ * not reached" otherwise; it needs two CPUs: on one, the worker mostly
+ * compacts between two flushes). L0 must drain once the loop stops; its peak
+ * is only reported: flush_mu is not fair, and on a loaded machine the loop
+ * can hold a publish off for thousands of flushes (1 Release run in 300, at a
+ * load of 8 on 8 CPUs, landed no compaction in its second half, peak L0
+ * 2,551). Counts only: the loop length is a number of flushes.
  *---------------------------------------------------------------------------*/
 #define F044_FLUSHES 4000
 
@@ -897,7 +897,8 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
     uint64_t done_mid = 0;
     uint64_t rebases = 0;
     int flushes = 0;
-    for (; flushes < F044_FLUSHES || (rebases == 0 && flushes < 100 * F044_FLUSHES); flushes++) {
+    for (; flushes < F044_FLUSHES ||
+           (rebases == 0 && peak_l0 < F044_FLUSHES && flushes < 100 * F044_FLUSHES); flushes++) {
         tl_ts_t ts = 200 * 1000 + flushes;   /* into the newest windows */
         tl_status_t ast = tl_append(tl, ts, (tl_handle_t)1);
         tl_status_t fst = tl_flush(tl);
@@ -931,7 +932,7 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
     TEST_ASSERT_EQ_U64(0, s0.segments_l0);
     TEST_ASSERT_EQ_U64(200, s0.segments_l1);
     TEST_ASSERT_EQ(0, errors);
-    TEST_ASSERT_MSG(rebases > 0, "trigger not reached: no flush landed during a merge in 100 x F044_FLUSHES");
+    TEST_ASSERT_MSG(rebases > 0, "trigger not reached: no flush landed during a merge");
     TEST_ASSERT_MSG(exhausted == 0 && s1.maint_failures == s0.maint_failures, msg);
     TEST_ASSERT_MSG(s2.segments_l0 <= 8, "L0 did not drain back to max_delta_segments");
 }
