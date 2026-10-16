@@ -1277,6 +1277,12 @@ mut("F-002-reattach", "py-ft-hooks", "killed",
     why="a long call and the backpressure wait give the op token back after re-attaching: a daemon frozen at exit "
         "keeps it and a teardown close() hangs; on GIL builds a second writer deadlocks "
         "(test_f002_teardown_close_after_a_daemon_held_the_op_token, CP4-C-2)", threaded=True)
+mut("F-171-walk", "py-ft-hooks", "killed",
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {",
+     "                p = ctx->pin_tail;   /* MUTANT: each node searches from the youngest pin again */\n"
+     "                while (p != NULL && p->stamp > slots[i].stamp) {"),
+    why="F-171 (a): CP1's O(nodes x pins) walk; the gate counts chunk x readers pin steps per hold "
+        "(test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold; lock_probes.py hold_readers, F-212)")
 # CP4-A-2, CP4-B-10, CP4-C-5: the same seam rows on a GIL build, where F-002 and F-003 froze the interpreter.
 for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
            ("F-002", "F-002-exclusion", "F-003", "F-003-lock", "F-173", "F-002-reattach")]:

@@ -585,6 +585,44 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
 
 
 @pytest.mark.freethreading
+def test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold(compat_runtime):
+    """F-171 (a), F-212: payloads removed by the worker, then 100 readers opened (younger than every removal), then one
+    drain: each pin_lock hold of its gate steps over at most readers + 1 pins (the cursor only steps back), counted by
+    the test build's Timelog._lock_stats(). CP1's walk searched from the youngest pin for every node: 4096 x 100 steps
+    per hold. lock_probes.py's hold_readers takes its verdict from the same count; its time ratio moved with other
+    processes' memory traffic (CP4 review c)."""
+    _require_hooks(compat_runtime, free_threaded=False)
+    import array
+    import time
+
+    from timelog import Timelog
+
+    n, readers = 10_000, 100
+    log = Timelog(busy_policy="silent")
+    log.stop_maintenance()
+    log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+    log.flush()
+    log.delete_range(0, n)
+    log.flush()
+    log.compact()                                   # requested only: the worker is stopped
+    log.start_maintenance()                         # the worker compacts and drops the n records; nobody drains
+    end = time.monotonic() + 30
+    while log.retired_queue_len < n and time.monotonic() < end:
+        time.sleep(0.01)
+    pending = log.retired_queue_len
+    its = [iter(log[n:n + 1]) for _ in range(readers)]   # younger than every removal: the gate steps past them
+    log._lock_stats(True)
+    log.append(n + 5, None)                         # one drain gates the n nodes, a chunk per pin_lock hold
+    holds, _, steps = log._lock_stats(True)["pin_lock"]
+    left = log.retired_queue_len
+    for it in its:
+        it.close()
+    log.close()
+    assert pending == n and left == 0 and holds >= 3, f"trigger not reached: {pending} pending, {left} left, {holds} holds"
+    assert steps <= readers + 1, f"a gate hold stepped over {steps} pins with {readers} open readers (F-171 a)"
+
+
+@pytest.mark.freethreading
 @pytest.mark.stress
 def test_f167_lock_probes(compat_runtime, compat_repo_root):
     """One run of every probe in benchmarks/lock_probes.py, the binding-lock gate of CP4, CP6 and CP11 (20 runs on
