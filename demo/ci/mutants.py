@@ -753,6 +753,8 @@ mut("F-204", "consumer", "killed", (CM, "if(NOT MSVC AND NOT SKBUILD AND NOT TIM
 mut("F-156-fat-lto-clang", "consumer", "killed",
     (CM, "    if(TIMELOG_FAT_LTO)\n", '    if(TIMELOG_FAT_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")   # MUTANT\n'),
     why="fat LTO objects for GCC only: a Clang-built archive is bitcode only (cp2b-a-4, cp2b-b-3); check clang_embed")
+mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer_build_types)\n", "if(FALSE)   # MUTANT\n"),
+    why="a sanitized Debug build installs its archive for plain consumers (cp2b-a-10); check sanitized_install")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"

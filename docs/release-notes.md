@@ -213,6 +213,10 @@ Focus: correctness fixes from the October 2026 review.
   `add_subdirectory()` too; wheel builds keep 1.4.0's slim objects. GCC and
   Clang Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE` (MSVC builds
   still set their own).
+- C library: `cmake --install --component core` refuses a sanitized build
+  (a top-level Debug build is ASan+UBSan by default) with a message that
+  names the way out; 1.4.0 installed its archive, and a plain program that
+  linked it failed with thousands of undefined sanitizer references.
 - C library: a project that embeds timelog with `add_subdirectory()` keeps its
   own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
   there); 1.4.0 forced `Release` on a parent with no build type and broke a

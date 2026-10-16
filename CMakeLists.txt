@@ -524,6 +524,18 @@ endif()
 # Installation (optional)
 # =============================================================================
 
+# A sanitized build is for tests: every program that links its libtimelog.a
+# would need the sanitizer runtime, so its core component refuses to install,
+# before anything is copied (F-156, cp2b-a-10). Debug builds stay sanitized.
+if(_timelog_sanitizer_build_types)
+    string(TOUPPER "${_timelog_sanitizer_build_types}" _tl_san_configs)
+    string(REPLACE ";" "|" _tl_san_configs "${_tl_san_configs}")
+    install(CODE "string(TOUPPER \"\${CMAKE_INSTALL_CONFIG_NAME}\" _tl_config)
+if(_tl_config MATCHES \"^(${_tl_san_configs})$\")
+    message(FATAL_ERROR \"timelog: this \${CMAKE_INSTALL_CONFIG_NAME} build is sanitized (TIMELOG_SANITIZER=${TIMELOG_SANITIZER}); a program that links its libtimelog.a would need the sanitizer runtime. Install a Release build, or configure with -DTIMELOG_SANITIZER=none.\")
+endif()" COMPONENT core)
+endif()
+
 # COMPONENT after each kind: written once at the end it binds to the last kind
 # only, and `cmake --install --component core` skipped libtimelog.a (F-156).
 install(TARGETS timelog
