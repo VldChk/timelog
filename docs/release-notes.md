@@ -220,7 +220,10 @@ Focus: correctness fixes from the October 2026 review.
 - C library: a project that embeds timelog with `add_subdirectory()` keeps its
   own build type and gets no sanitizer (`TIMELOG_SANITIZER` defaults to `none`
   there); 1.4.0 forced `Release` on a parent with no build type and broke a
-  Debug parent's link with thousands of sanitizer references.
+  Debug parent's link with thousands of sanitizer references. A parent that
+  sets `TIMELOG_SANITIZER` as a normal variable before `add_subdirectory()`
+  gets it from the first configure on (CMake 3.21 or later; before, the
+  first configure ignored it and the next one used it).
 - C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
   `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:

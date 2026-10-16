@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.15)
+# A parent project's normal variable (set(TIMELOG_SANITIZER thread) before
+# add_subdirectory) wins over the cache defaults below from the first
+# configure on (CMake 3.21+); OLD dropped it once, then kept it (cp2b-a-3).
+if(POLICY CMP0126)
+    cmake_policy(SET CMP0126 NEW)
+endif()
 
 # The version lives only in pyproject.toml ([project] version, the one the
 # release tag check reads). TIMELOG_VERSION_STRING keeps it whole (1.5.0rc1);

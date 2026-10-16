@@ -10,6 +10,8 @@ cache would hide a changed default).
   skbuild  a wheel build (scikit-build sets SKBUILD) compiles no fat LTO objects: it ships no archive (F-204)
   sanitized_install  a top-level Debug build (ASan+UBSan by default) refuses cmake --install --component core
            (cp2b-a-10: its archive left a plain consumer with thousands of undefined sanitizer references)
+  parent_variable  a parent's normal variable TIMELOG_SANITIZER reaches timelog on the first configure (CMP0126,
+           cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
   install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
            build type keeps none (CMakeLists.txt here checks both at configure)
@@ -90,6 +92,10 @@ def sanitized_install() -> None:
     need("build is sanitized" in out and not prefix.exists(), "a sanitized Debug build installs (cp2b-a-10)")
 
 
+def parent_variable() -> None:
+    sh("cmake", "-S", here, "-B", fresh("embed-var"), "-DCONSUMER_SANITIZER=thread")
+
+
 def install() -> None:
     tl = fresh("tl")
     sh("cmake", "--install", build, "--component", "core", "--prefix", tl)
@@ -123,7 +129,7 @@ def clang_embed() -> None:
     sh(work / "consumer-gcc")
 
 
-CHECKS = [fortify, skbuild, sanitized_install, install, embed, clang_embed]
+CHECKS = [fortify, skbuild, sanitized_install, parent_variable, install, embed, clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
 work.mkdir(parents=True, exist_ok=True)
