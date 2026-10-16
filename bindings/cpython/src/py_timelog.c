@@ -607,11 +607,65 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
  *
  * Failure: returns -1 with an exception set, nothing registered, lock not
  * held (closed log, or the table could not grow: nothing was inserted).
+ *
+ * F-211: a write of more than TL_PY_NOTE_CHUNK payloads registers them before
+ * it takes core_lock for the insert, TL_PY_NOTE_CHUNK per live_lock hold, so
+ * a reader's core_lock wait and a drain's live_lock wait are bounded by a
+ * chunk, not by the batch. Its insert epoch, sampled before the insert's
+ * hold, is older than one sampled inside it: conservative (py_handle.h). A
+ * log closed meanwhile, or reopened with a new handle context, gets the
+ * registration rolled back with no lock held; then the write raises, or
+ * registers again in the new context.
  */
+static int
+tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
+                             tl_py_handle_ctx_t** out_hctx)
+{
+    for (;;) {
+        tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
+        if (hctx == NULL) {
+            (void)TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            return -1;
+        }
+        uint64_t ins = tl_py_pin_epoch_now(hctx);
+        size_t done = 0;
+        tl_status_t st = TL_OK;
+        while (st == TL_OK && done < n) {
+            size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;
+            st = tl_py_live_note_n(hctx, objs + done, k, ins, 1);   /* no core_lock: it may grow */
+            done += st == TL_OK ? k : 0;
+        }
+        int rc = st == TL_OK ? tl_py_lock_writable(self, 1) : -1;
+        if (rc == 0 && atomic_load_explicit(&self->handle_ctx, memory_order_acquire) == hctx) {
+            *out_hctx = hctx;
+            return 0;
+        }
+        if (rc == 0) {
+            TL_PY_UNLOCK(self);   /* reopened meanwhile */
+        }
+        tl_py_live_unnote_n(hctx, objs, done);
+        {
+            TL_PY_PRESERVE_EXC_BEGIN;
+            tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
+            TL_PY_PRESERVE_EXC_END;
+        }
+        if (st != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, st);
+            return -1;
+        }
+        if (rc < 0) {
+            return -1;   /* closed: tl_py_lock_writable raised */
+        }
+    }
+}
+
 static int
 tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
                        tl_py_handle_ctx_t** out_hctx)
 {
+    if (n > TL_PY_NOTE_CHUNK) {
+        return tl_py_prenote_large_and_lock(self, objs, n, out_hctx);
+    }
     for (int grow = 0;; grow = 1) {   /* at most twice: grow == 1 never returns TL_EBUSY */
         if (tl_py_lock_writable(self, 1) < 0) {
             return -1;
@@ -619,12 +673,15 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
         tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
         tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);
         if (st == TL_OK) {
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            tl_py_test_note_max(&self->test_core_lock_noted, n);
+#endif
             *out_hctx = hctx;
             return 0;
         }
         TL_PY_UNLOCK(self);
         if (st == TL_EBUSY) {
-            st = tl_py_live_reserve(hctx, n);   /* the rehash, outside core_lock */
+            st = tl_py_live_reserve(hctx, objs, n);   /* the rehash, outside core_lock */
         }
         {
             TL_PY_PRESERVE_EXC_BEGIN;
@@ -3460,9 +3517,12 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /* Test builds: _lock_stats(reset=False) -> {"pin_lock": (acquisitions, longest
- * hold in ns of the holder's CPU time), "live_lock": (...)} of the current
- * handle context, and "core_lock": (acquisitions, 0) of this object (holds are
- * not timed); reset zeroes them after the read. */
+ * hold in ns of the holder's CPU time, most pin-list steps of one drain gate
+ * hold), "live_lock": (acquisitions, longest hold, most payloads one write
+ * registered in one hold)} of the current handle context, "core_lock":
+ * (acquisitions, 0, most payloads registered in one hold) of this object
+ * (holds are not timed), and "live_cap", the live table's capacity; reset
+ * zeroes the counters after the read. */
 static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
 {
     int reset = 0;
@@ -3474,21 +3534,27 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
     }
     tl_py_mutex_t* locks[2] = {&hctx->pin_lock, &hctx->live_lock};
-    unsigned long long v[4];
+    unsigned long long v[6];
     for (int i = 0; i < 2; i++) {
-        v[2 * i] = atomic_load_explicit(&locks[i]->ops, memory_order_relaxed);
-        v[2 * i + 1] = atomic_load_explicit(&locks[i]->max_hold_ns, memory_order_relaxed);
+        v[3 * i] = atomic_load_explicit(&locks[i]->ops, memory_order_relaxed);
+        v[3 * i + 1] = atomic_load_explicit(&locks[i]->max_hold_ns, memory_order_relaxed);
+        v[3 * i + 2] = atomic_load_explicit(&locks[i]->max_steps, memory_order_relaxed);
         if (reset) {
             atomic_store_explicit(&locks[i]->ops, 0, memory_order_relaxed);
             atomic_store_explicit(&locks[i]->max_hold_ns, 0, memory_order_relaxed);
+            atomic_store_explicit(&locks[i]->max_steps, 0, memory_order_relaxed);
         }
     }
+    unsigned long long cap = tl_py_test_live_cap(hctx);
     tl_py_handle_ctx_decref(hctx);
     unsigned long long core = (reset   /* minus this call's own acquisition */
         ? atomic_exchange_explicit(&self->test_core_lock_ops, 0, memory_order_relaxed)
         : atomic_load_explicit(&self->test_core_lock_ops, memory_order_relaxed)) - 1;
-    return Py_BuildValue("{s:(KK),s:(KK),s:(KK)}", "pin_lock", v[0], v[1], "live_lock", v[2], v[3],
-                         "core_lock", core, 0ULL);
+    unsigned long long noted = reset
+        ? atomic_exchange_explicit(&self->test_core_lock_noted, 0, memory_order_relaxed)
+        : atomic_load_explicit(&self->test_core_lock_noted, memory_order_relaxed);
+    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K}", "pin_lock", v[0], v[1], v[2],
+                         "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap);
 }
 #endif
 
@@ -3702,8 +3768,8 @@ static PyMethodDef PyTimelog_methods[] = {
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
-     "_lock_stats(reset=False) -> dict (test builds only): acquisitions and the longest hold (ns of the holder's "
-     "CPU time) of pin_lock and live_lock."},
+     "_lock_stats(reset=False) -> dict (test builds only): per lock (acquisitions, longest hold in ns of the "
+     "holder's CPU time, most work in one hold), and live_cap."},
 #endif
 
     {NULL, NULL, 0, NULL}

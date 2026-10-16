@@ -139,6 +139,57 @@ def test_f173_one_core_lock_hold_per_write():
     assert first == 2, f"the first insert took core_lock {first} times, not 2 (grow outside, then write)"
 
 
+@pytest.mark.parametrize("payload", ["shared", "None"])
+def test_f208_a_batch_of_one_payload_grows_the_live_table_by_one_entry(payload):
+    """F-208: a write reserves live-table room only for the payloads it can add. 1M records of one shared payload, or
+    of None, need one entry; bind-u8's registration reserved room for all 1M (a table of 2^21 slots, 64 MiB), and the
+    table never shrinks. Counted: the table's capacity (Timelog._lock_stats()["live_cap"], test builds)."""
+    _require_hooks()
+    from array import array
+
+    from timelog import Timelog
+
+    n, obj = 1_000_000, (object() if payload == "shared" else None)
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log.bulk_append(array("q", range(n)), [obj] * n)
+    cap, stored = log._lock_stats()["live_cap"], len(log)
+    log.close()
+    assert stored == n, f"trigger not reached: {stored} of {n} records stored"
+    assert cap < 1024, f"1M records of one payload ({payload}) grew the live table to {cap} slots (F-208)"
+
+
+def test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold():
+    """F-211: a write of more than 4096 payloads registers them before it takes core_lock for the insert, 4096 per
+    live_lock hold, so a reader (core_lock) and a drain (live_lock) wait for at most one chunk. bind-u8 registered a
+    whole batch inside the insert's core_lock hold, in one live_lock hold: on 3.14t a reader's len() waited 60 ms
+    during a 1M-payload bulk_append. A single append still registers inside its one core_lock hold, one live_lock
+    hold (F-173). Counted (Timelog._lock_stats(), test builds): the most payloads registered in one core_lock hold and
+    in one live_lock hold."""
+    _require_hooks()
+    import sys
+    from array import array
+
+    from timelog import Timelog
+
+    n = 1_000_000
+    objs = [object() for _ in range(n)]
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log._lock_stats(True)
+    log.bulk_append(array("q", range(n)), objs)
+    batch = log._lock_stats(True)
+    log.append(n, object())
+    one = log._lock_stats(True)
+    stored, held = len(log), sys.getrefcount(objs[7])
+    log.close()
+    released = held - sys.getrefcount(objs[7])     # outside the assert: its rewriting holds a reference
+    assert stored == n + 1, f"trigger not reached: {stored} records stored"
+    assert released == 1, f"close() released a payload {released} times, not once"
+    assert (batch["core_lock"][2], batch["live_lock"][2]) == (0, 4096), (
+        f"a 1M-payload bulk_append registered {batch['core_lock'][2]} payloads in one core_lock hold and "
+        f"{batch['live_lock'][2]} in one live_lock hold (F-211) {batch}")
+    assert (one["core_lock"][0], one["core_lock"][2], one["live_lock"][0]) == (1, 1, 1), one
+
+
 _BACKPRESSURE = dedent(
     """
     import gc, json, os, threading, time

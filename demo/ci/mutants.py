@@ -1234,6 +1234,25 @@ mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hy
                                    "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
     why="adaptive={'hysteresis_pct': -1} is named by the deprecated flat keyword")
 
+# ---- cp4-fix-a (CP4 fix-up a): the batch registration (F-208, F-211), the backpressure outcome (F-209), the op
+# token's order (F-002-reattach), the probe count (F-212); suite py-hooks: the seam tests on a GIL build (CP4-A-2).
+mut("F-208", "py-ft-hooks", "killed",
+    (PYH, "    if (tl_py_live_ensure(ctx, n, 0) == TL_OK) {\n        return TL_OK;\n    }",
+     "    if (1) {\n        return tl_py_live_ensure(ctx, n, grow);   /* MUTANT: room for every record */\n    }"),
+    why="a batch reserves live-table room for all its records, 1M records of one payload a 2^21-slot table "
+        "(test_f208_a_batch_of_one_payload_grows_the_live_table_by_one_entry)")
+mut("F-211", "py-ft-hooks", "killed",
+    (PYT, "    if (n > TL_PY_NOTE_CHUNK) {\n        return tl_py_prenote_large_and_lock(",
+     "    if (0) {   /* MUTANT: a large batch registers inside the insert's core_lock hold */\n"
+     "        return tl_py_prenote_large_and_lock("),
+    why="a 1M-payload bulk_append registers all its payloads inside core_lock, in one live_lock hold "
+        "(test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold)")
+mut("F-211-chunk", "py-ft-hooks", "killed",
+    (PYT, "            size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;",
+     "            size_t k = n - done;   /* MUTANT: the whole batch in one live_lock hold */"),
+    why="a large batch registers outside core_lock but in one live_lock hold: a drain spins through it "
+        "(test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

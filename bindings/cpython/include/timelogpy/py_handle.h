@@ -27,8 +27,10 @@
  * Waiters wait attached (py_compat.h, F-167): until the holder releases, a
  * waiter holds up every stop-the-world, so keep the sections short.
  * Lock order: core_lock -> pin_lock (a reader's pin entry, in the hold that
- * acquires its snapshot) and core_lock -> live_lock (a write's registration,
- * in the hold of its engine insert, F-173). Both are leaves.
+ * acquires its snapshot), core_lock -> live_lock (a write's registration of at
+ * most TL_PY_NOTE_CHUNK payloads, in the hold of its engine insert, F-173) and
+ * core_lock -> op_lock (taken at the start of a long call; an op_lock holder
+ * takes no binding lock, so it is a leaf). pin_lock and live_lock are leaves.
  *
  * See: docs/internals/components/python-binding-architecture.md
  *      docs/errors-and-retry-semantics.md
@@ -105,6 +107,8 @@ typedef struct tl_py_drop_node {
     PyObject*               obj;    /**< Object to DECREF */
     uint64_t                stamp;  /**< pin_epoch when on_drop pushed the node */
 } tl_py_drop_node_t;
+_Static_assert(sizeof(tl_py_drop_node_t) == 3 * sizeof(void*),
+               "F-170: the retired node is 24 bytes, 32 bytes per retained record");
 
 /**
  * One live snapshot pin. Heap node, created by tl_py_pins_enter() and
@@ -414,15 +418,20 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
  * remaining objects even if they were never tombstoned/compacted.
  *===========================================================================*/
 
+/** Most payloads a write registers in one live_lock hold (F-211). */
+#define TL_PY_NOTE_CHUNK 4096
+
 /**
  * Register n inserted payloads (increments their counts) under ONE live_lock
- * hold, all or nothing. A writer calls it inside the core_lock hold of its
- * engine insert, before the insert (lock order core_lock -> live_lock, F-092,
- * F-173). grow == 0: if the payloads do not fit without growing the table (a
- * rehash is O(live)), register none and return TL_EBUSY; the writer then
- * releases core_lock, grows the table with tl_py_live_reserve() and tries
- * again with grow == 1. Must be called on the owning interpreter with an
- * attached Python thread state.
+ * hold, all or nothing; the table grows only by the entries they can add
+ * (F-208). A write of at most TL_PY_NOTE_CHUNK payloads calls it inside the
+ * core_lock hold of its engine insert, before the insert (lock order
+ * core_lock -> live_lock, F-092, F-173); a larger write calls it chunk by
+ * chunk before taking core_lock (F-211). grow == 0: if the payloads do not
+ * fit without growing the table (a rehash is O(live)), register none and
+ * return TL_EBUSY; the writer then releases core_lock, grows the table with
+ * tl_py_live_reserve() and tries again with grow == 1. Must be called on the
+ * owning interpreter with an attached Python thread state.
  *
  * @return TL_OK, TL_EBUSY (grow == 0 only), or TL_ENOMEM / TL_EOVERFLOW when
  *         the table cannot grow. On failure nothing is registered.
@@ -431,10 +440,15 @@ tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, si
                               uint64_t ins_epoch, int grow);
 
 /**
- * Grow the live table, if needed, so that n more entries fit without a
- * rehash. Pure C under live_lock; called with no other lock held.
+ * Grow the live table, if needed, so that objs[0..n) fit without a rehash.
+ * Pure C under live_lock; called with no other lock held.
  */
-tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, size_t n);
+tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n);
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/** Test builds: the live table's capacity (Timelog._lock_stats). */
+size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx);
+#endif
 
 /**
  * Current pin epoch. Writers MUST sample it no later than inside the

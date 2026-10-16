@@ -83,8 +83,10 @@ void __tsan_release(void* addr);
  * instructions on 3.14t (a call into libpython, a clock read, two semaphore
  * operations) and min_ts takes two pairs.
  * ponytail: a spin, no queue. A waiter burns a CPU for as long as a long hold
- * lasts (a live-table rehash, close()'s release_all, a reader exit with a large
- * blocked list); park attached (futex) if that ever shows in a profile.
+ * lasts (a live-table rehash, close()'s release_all); the other holds are
+ * bounded: a write registers at most 4096 payloads per live_lock hold (F-211),
+ * a drain gates 4096 nodes per hold, a reader exit is O(1) (F-171 c). Park
+ * attached (futex) if a long hold ever shows in a profile.
  *===========================================================================*/
 
 typedef struct {
@@ -92,9 +94,25 @@ typedef struct {
 #ifdef TL_PY_MODULE_TEST_HOOKS
     _Atomic(uint64_t) ops;           /* test builds: acquisitions */
     _Atomic(uint64_t) max_hold_ns;   /* test builds: the longest hold */
+    _Atomic(uint64_t) max_steps;     /* test builds: the most work in one hold (TL_PY_MUTEX_NOTE_STEPS) */
     uint64_t since_ns;               /* test builds: start of the current hold (the holder's) */
 #endif
 } tl_py_mutex_t;
+
+/* Test builds: the holder records the work units of its hold (pin_lock: the
+ * pin-list steps of a drain gate; live_lock: the payloads a write registers),
+ * for Timelog._lock_stats(). Written only by holders. */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+static inline void tl_py_test_note_max(_Atomic(uint64_t)* mx, uint64_t v)
+{
+    if (v > atomic_load_explicit(mx, memory_order_relaxed)) {
+        atomic_store_explicit(mx, v, memory_order_relaxed);
+    }
+}
+#define TL_PY_MUTEX_NOTE_STEPS(m, k) tl_py_test_note_max(&(m)->max_steps, (uint64_t)(k))
+#else
+#define TL_PY_MUTEX_NOTE_STEPS(m, k) ((void)(k))
+#endif
 
 void tl_py_mutex_wait(tl_py_mutex_t* m);      /* py_handle.c: the contended path */
 #ifdef TL_PY_MODULE_TEST_HOOKS
@@ -108,6 +126,7 @@ static inline void tl_py_mutex_init(tl_py_mutex_t* m)
 #ifdef TL_PY_MODULE_TEST_HOOKS
     atomic_init(&m->ops, 0);
     atomic_init(&m->max_hold_ns, 0);
+    atomic_init(&m->max_steps, 0);
     m->since_ns = 0;
 #endif
 }
