@@ -46,11 +46,34 @@ or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
 | `sealed_max_runs` | 0 (default 4) or 1 to 65,536 |
 | `sealed_wait_ms`, `maintenance_wakeup_ms` | 0 to 4,294,967,295 ms, default 100; `maintenance_wakeup_ms=0` means the default, `sealed_wait_ms=0` busy at once |
 | `max_delta_segments` | 0 (default 8) or any count |
-| `window_size` | 0 (one hour in `time_unit`) or positive |
+| `window_size` | 0 (one hour in `time_unit`, widened once at the first compaction for sparse data: see below) or positive |
 | `window_origin` | any timestamp (default 0) |
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
 | `compaction` caps | 0 (unlimited, the default) or any count |
 | `adaptive` | `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100, no negative window, `min_window` at most `max_window` |
+
+## The default window
+
+L1 segments partition time into windows of `window_size`; the grid freezes
+when the first L1 segment is built, and the window never changes after that.
+With `window_size=0` (the default) and no `adaptive={...}`, that first
+compaction picks the window once: it starts at one hour in `time_unit` and
+doubles while the records waiting in L0 average less than one page per window
+(about 4,000 records with the default 64 KiB pages), up to 24 hours. It needs
+a page of records to decide and reads only record timestamps: a
+`delete_before()` says nothing about density.
+
+- Hourly data: 20,000 hourly records make 834 L1 segments of 24 hours; 1.4.0
+  made 20,000 one-record segments (up to 861 bytes per record). Timestamps in
+  `us` or `ns` passed to the default `ms` unit (one "hour" is then 3.6 s or
+  3.6 ms) widen the same way, within the same 24x cap.
+- Data with more than a page of records per hour keeps one hour.
+- Cost: the wide window stays for good. Dense data written after a sparse
+  backfill shares the 24-hour windows, and a delete, a retention cutoff or a
+  late record inside one rewrites that whole window at the next compaction:
+  up to 24 times the records of a one-hour window.
+- An explicit `window_size` or adaptive sizing keeps 1.4.0's behaviour; pass
+  `window_size` when the data's density is known.
 
 ## Backpressure: `busy_policy`
 

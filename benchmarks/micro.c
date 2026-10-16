@@ -288,6 +288,13 @@ static double straggler_compaction(void) {   /* F-045: one late record in the ol
     flush_all(g_tl);
     double t0 = now(); CHECK(tl_compact(g_tl)); drain(g_tl); return (now() - t0) * 1e3;
 }
+static double sparse_ingest(void) {   /* F-104: hourly records under the default window (ms), loaded and compacted */
+    tl_config_t cfg = manual(); cfg.memtable_max_bytes = (size_t)16 << 20;
+    tl_timelog_t* tl = open_log(&cfg); double t0 = now();
+    for (int i = 0; i < 100000; i++) append(tl, (tl_ts_t)i * 3600000, (tl_handle_t)(i + 1));
+    compact_all(tl);
+    return (now() - t0) / 100000 * 1e9;
+}
 static double compaction_starvation(void) {   /* F-044: worst L0 while an app thread flushes every 10 ms (background) */
     tl_config_t cfg; CHECK(tl_config_init_defaults(&cfg)); cfg.log_level = TL_LOG_NONE;
     cfg.window_size = (tl_ts_t)1 << 40;   /* one window: each compaction merges everything, longer than 10 ms */
@@ -345,6 +352,7 @@ static const bench_t BENCH[] = {
     {"l1_rewrite_all", "F-047,F-045", "ms", l1_rewrite_all},
     {"retention_compaction", "F-045", "ms", retention_compaction},
     {"straggler_compaction", "F-045,F-047", "ms", straggler_compaction},
+    {"sparse_ingest", "F-104", "ns/record", sparse_ingest},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
     {"write_amp", "F-103", "ns/record", write_amp},
 };

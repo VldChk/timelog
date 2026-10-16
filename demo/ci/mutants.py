@@ -100,7 +100,7 @@ ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
 CODEX = {
     "adaptive-candidate-identity": [(CMP, "        candidate_window = tl_adaptive_compute_candidate(\n            &tl->adaptive,\n            &tl->config.adaptive,\n            original_window);\n", "        candidate_window = original_window; /* MUTATION */\n")],
-    "adaptive-never-commits": [(CMP, "                        tl->effective_window_size = candidate_window;\n", "                        /* MUTATION: window never committed */\n")],
+    "adaptive-never-commits": [(CMP, "                    tl->effective_window_size = candidate_window;\n", "                    /* MUTATION: window never committed */\n")],
     "adaptive-no-density": [(TL, "    if (st == TL_OK && tl->config.adaptive.target_records > 0) {\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n", "    if (0 && st == TL_OK && tl->config.adaptive.target_records > 0) { /* MUTATION */\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n")],
     "bg-never-compacts": [(TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) && /* MUTATION */\n")],
     "bg-never-flushes": [(TL, "        if (work & TL_WORK_FLUSH) {\n            tl_status_t st = TL_EOF;\n", "        if (0 && (work & TL_WORK_FLUSH)) { /* MUTATION */\n            tl_status_t st = TL_EOF;\n")],
@@ -888,6 +888,28 @@ mut("F-045-tombs-oracle", "oracle", "killed",
     (CMP, "                if (iv->max_seq > tl_segment_applied_seq(l1)) {",
      "                if (0 && iv->max_seq > tl_segment_applied_seq(l1)) {   /* MUTANT */"),
     why="an input tombstone selects no L1 segment: the records it deletes come back once the merge consumes it")
+# The default window widened once at the first compaction, at most 24x (F-104, D6). Re-anchored for its commit, which
+# now also commits the widened window: adaptive-never-commits (the window commit is one line for both).
+mut("F-104", "core", "killed",
+    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n    }",
+     "    if (sparse_check && 0) {   /* MUTANT: v1.4.0 keeps the one-hour default */\n"
+     "        candidate_window = tl__sparse_window(tl, original_window);\n    }"),
+    why="the default window is never widened: sparse data makes one L1 segment per record "
+        "(f104_sparse_default_window_widens_once)")
+mut("F-104-cap", "core", "killed",
+    (CMP, "#define TL_SPARSE_WINDOW_CAP 24", "#define TL_SPARSE_WINDOW_CAP 1000000   /* MUTANT: no cap */"),
+    why="the widening has no cap (D6): 20,000 hourly records take 8,192-hour windows, and every later delete or late "
+        "record rewrites up to 8,192 hours (f104_sparse_default_window_widens_once)")
+mut("F-104-evidence", "core", "killed",
+    (CMP, "            lo = TL_MIN(lo, seg->record_min_ts);\n            hi = TL_MAX(hi, seg->record_max_ts);",
+     "            lo = TL_MIN(lo, seg->min_ts);\n            hi = TL_MAX(hi, seg->max_ts);   /* MUTANT */"),
+    why="the widening reads L0 bounds that tombstones widen: dense data with a cutoff takes the 24-hour cap "
+        "(f104_dense_explicit_and_adaptive_keep_their_window)")
+mut("F-104-freeze-oracle", "oracle", "killed",
+    (CMP, "    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {",
+     "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
+    why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
+        "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
 
 
 def killer(out: str, rc: int) -> str:

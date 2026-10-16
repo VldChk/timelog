@@ -916,6 +916,222 @@ TEST_DECLARE(f045_applied_tombstone_selects_nothing) {
     tl_close(tl);
 }
 
+/*===========================================================================
+ * The Default Window Widened Once for Sparse Data (F-104, D6)
+ *
+ * The first compaction of a log with the default window (no window_size, no
+ * adaptive sizing) doubles the window until its L0 records average one page
+ * per window, up to 24 hours (24x the default); the grid then freezes with
+ * it. v1.4.0 kept one hour: sparse data made one L1 segment per record.
+ *===========================================================================*/
+
+#define F104_HOUR ((tl_ts_t)3600 * 1000)   /* the default window, ms */
+
+/* n records `step` apart from `from`, then delete_before(cutoff) unless it is
+ * TL_TS_MIN; flushed and compacted to the end. */
+static bool f104_load(tl_timelog_t* tl, test_model_t* model, tl_ts_t from, tl_ts_t step, size_t n,
+                      tl_ts_t cutoff) {
+    for (size_t i = 0; i < n; i++) {
+        tl_ts_t ts = from + (tl_ts_t)i * step;
+        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(i + 1));
+        if (st != TL_OK && st != TL_EBUSY) {
+            return false;
+        }
+        model->recs[model->len++] = (tl_record_t){ts, (tl_handle_t)(i + 1)};
+    }
+    if (cutoff > TL_TS_MIN) {
+        if (tl_delete_before(tl, cutoff) != TL_OK) {
+            return false;
+        }
+        test_model_delete(model, TL_TS_MIN, cutoff);
+    }
+    tl_status_t st = tl_flush(tl);
+    if (st == TL_OK) {
+        st = tl_compact(tl);
+    }
+    while (st == TL_OK) {
+        st = tl_maint_step(tl);
+    }
+    return st == TL_EOF && tl_manifest_l0_count(tl->manifest) == 0;
+}
+
+static tl_ts_t f104_window(tl_timelog_t* tl) {
+    tl_mutex_lock(&tl->maint_mu);
+    tl_ts_t w = tl->effective_window_size;
+    tl_mutex_unlock(&tl->maint_mu);
+    return w;
+}
+
+/* Opens a manual log with the default window, or `window`, or adaptive sizing
+ * capped at 2 hours, and loads n records `step` apart from 0. */
+static tl_timelog_t* f104_open_and_load(test_model_t* model, tl_ts_t window, bool adaptive,
+                                        tl_ts_t step, size_t n, tl_ts_t cutoff) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = window;
+    if (adaptive) {
+        cfg.adaptive.target_records = 4096;
+        cfg.adaptive.max_window = 2 * F104_HOUR;
+        cfg.adaptive.alpha = 1.0;
+    }
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return NULL;
+    }
+    if (!f104_load(tl, model, 0, step, n, cutoff)) {
+        tl_close(tl);
+        return NULL;
+    }
+    return tl;
+}
+
+/* F-104: 20,000 hourly records under the default window: 834 L1 segments of
+ * 24 hours, the cap (doubling alone went on to 8,192 hours). v1.4.0 built
+ * 20,000 one-record segments. A later compaction keeps the frozen window. */
+TEST_DECLARE(f104_sparse_default_window_widens_once) {
+    test_model_t model = {malloc(20100 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 20000, TL_TS_MIN);
+    if (tl == NULL) {
+        free(model.recs);
+        TEST_ASSERT_MSG(0, "trigger not reached: the sparse records did not load and compact");
+    }
+    tl_ts_t w = f104_window(tl);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+
+    bool late = f104_load(tl, &model, 20000 * F104_HOUR, F104_HOUR, 100, TL_TS_MIN);
+    tl_ts_t w_after = f104_window(tl);
+    bool reads_after = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_EQ(834, (long long)n_l1);
+    TEST_ASSERT_EQ(24 * F104_HOUR, w);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+    TEST_ASSERT_MSG(late, "trigger not reached: the second load did not compact");
+    TEST_ASSERT_EQ(24 * F104_HOUR, w_after);
+    TEST_ASSERT_MSG(reads_after, "the log does not read what was written after the second load");
+}
+
+/* F-104: the doubling stops once the records average one page per window: 4
+ * pages of records over just under 8 hours take 2 hours. The grid then
+ * freezes there: 5,000 hourly records compacted next keep 2 hours. */
+TEST_DECLARE(f104_widening_stops_at_one_page_per_window) {
+    size_t n = 4 * tl_page_builder_compute_capacity(TL_DEFAULT_TARGET_PAGE_BYTES);
+    test_model_t model = {malloc((n + 5000) * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, 8 * F104_HOUR / (tl_ts_t)n, n, TL_TS_MIN);
+    if (tl == NULL) {
+        free(model.recs);
+        TEST_ASSERT_MSG(0, "trigger not reached: the records did not load and compact");
+    }
+    tl_ts_t w = f104_window(tl);
+    bool late = f104_load(tl, &model, 8 * F104_HOUR, F104_HOUR, 5000, TL_TS_MIN);
+    tl_ts_t w_after = f104_window(tl);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_EQ(2 * F104_HOUR, w);
+    TEST_ASSERT_MSG(late, "the sparse load after the freeze did not compact (a window change under L1?)");
+    TEST_ASSERT_EQ(2 * F104_HOUR, w_after);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
+/* F-104 controls, each keeping its window: dense data (1 kHz) with a cutoff
+ * (the evidence is the records' bounds, never a tombstone's); 100 hourly
+ * records (less than a page of evidence); an explicit window_size (the
+ * default's value: 5,000 hourly records stay 5,000 segments); adaptive sizing
+ * (capped here at 2 hours). */
+TEST_DECLARE(f104_dense_explicit_and_adaptive_keep_their_window) {
+    test_model_t model = {malloc(20100 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, 1, 20000, 5000);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the dense records did not load and compact");
+    tl_ts_t w_dense = f104_window(tl);
+    bool reads_dense = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    model.len = 0;
+    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 100, TL_TS_MIN);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the small log did not load and compact");
+    tl_ts_t w_small = f104_window(tl);
+    tl_close(tl);
+
+    model.len = 0;
+    tl = f104_open_and_load(&model, F104_HOUR, false, F104_HOUR, 5000, TL_TS_MIN);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the explicit-window log did not load and compact");
+    tl_ts_t w_explicit = f104_window(tl);
+    uint32_t l1_explicit = tl_manifest_l1_count(tl->manifest);
+    tl_close(tl);
+
+    model.len = 0;
+    tl = f104_open_and_load(&model, 0, true, F104_HOUR, 5000, TL_TS_MIN);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the adaptive log did not load and compact");
+    tl_ts_t w_adaptive = f104_window(tl);
+    bool reads_adaptive = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_EQ(F104_HOUR, w_dense);
+    TEST_ASSERT_MSG(reads_dense, "the dense log does not read what was written");
+    TEST_ASSERT_EQ(F104_HOUR, w_small);
+    TEST_ASSERT_EQ(F104_HOUR, w_explicit);
+    TEST_ASSERT_EQ(5000, (long long)l1_explicit);
+    TEST_ASSERT_MSG(w_adaptive <= 2 * F104_HOUR, "adaptive sizing took the sparse widening");
+    TEST_ASSERT_MSG(reads_adaptive, "the adaptive log does not read what was written");
+}
+
+/* The record count of the L1 segment whose window holds ts, 0 if none. */
+static uint64_t f104_window_records(const tl_timelog_t* tl, tl_ts_t ts) {
+    for (uint32_t i = 0; i < tl_manifest_l1_count(tl->manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(tl->manifest, i);
+        if (seg->window_start <= ts && (seg->window_end_unbounded || ts < seg->window_end)) {
+            return seg->record_count;
+        }
+    }
+    return 0;
+}
+
+/* F-104 (D6, plan-b-8): backfill, then dense data. 5,000 hourly records widen
+ * the window to the cap, 24 hours, and freeze the grid; 20,000 records at
+ * 1 kHz written next share one 24-hour window with that day's 8 hourly
+ * records, and a 100 ms delete inside it rewrites the whole window. That
+ * rewrite, up to 24 times the records of a one-hour window, is the cost the
+ * cap bounds. */
+TEST_DECLARE(f104_backfill_then_dense_keeps_the_capped_window) {
+    test_model_t model = {malloc(25100 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 5000, TL_TS_MIN);
+    if (tl == NULL) {
+        free(model.recs);
+        TEST_ASSERT_MSG(0, "trigger not reached: the backfill did not load and compact");
+    }
+    tl_ts_t w_backfill = f104_window(tl);
+    tl_ts_t dense_from = 5000 * F104_HOUR;   /* day 208, which holds hourly records 4992..4999 */
+    bool dense = f104_load(tl, &model, dense_from, 1, 20000, TL_TS_MIN);
+    tl_ts_t w_dense = f104_window(tl);
+
+    bool deleted = tl_delete_range(tl, dense_from + 100, dense_from + 200) == TL_OK &&
+                   tl_flush(tl) == TL_OK;
+    test_model_delete(&model, dense_from + 100, dense_from + 200);
+    uint64_t window_records = f104_window_records(tl, dense_from);
+    long long n_l1 = f045_compact_once(tl);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_EQ(24 * F104_HOUR, w_backfill);
+    TEST_ASSERT_MSG(dense && deleted, "trigger not reached: the dense data or the delete did not land");
+    TEST_ASSERT_EQ(24 * F104_HOUR, w_dense);
+    TEST_ASSERT_EQ(1, n_l1);
+    TEST_ASSERT_EQ_U64(20008, window_records);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
 #ifdef TL_TEST_HOOKS
 TEST_DECLARE(cint_delete_debt_matches_reference) {
     tl_config_t cfg;
@@ -1342,6 +1558,12 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f045_cutoff_selects_only_covered_windows);
     RUN_TEST(f045_straggler_selects_one_window);
     RUN_TEST(f045_applied_tombstone_selects_nothing);
+
+    /* The default window widened once for sparse data (F-104) */
+    RUN_TEST(f104_sparse_default_window_widens_once);
+    RUN_TEST(f104_widening_stops_at_one_page_per_window);
+    RUN_TEST(f104_dense_explicit_and_adaptive_keep_their_window);
+    RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
 
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);

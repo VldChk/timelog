@@ -1315,6 +1315,51 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
  * Main Entry Point
  *===========================================================================*/
 
+/* The widest default window a first compaction picks: 24 x 1 hour (D6). A
+ * wider window costs a rewrite of up to that many hours of records each time
+ * a delete or a late record lands in it. */
+#define TL_SPARSE_WINDOW_CAP 24
+
+/**
+ * The default window for the first compaction of sparse data (F-104): w
+ * doubled until the L0 records average one page per window, at most
+ * TL_SPARSE_WINDOW_CAP x the default. Needs a page of records as evidence and
+ * reads record bounds only: a cutoff's tombstone from TL_TS_MIN says nothing
+ * about density. v1.4.0 kept one hour, so one record per hour made one L1
+ * segment per record.
+ */
+static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
+    TL_LOCK_WRITER(tl);
+    tl_manifest_t* m = tl_manifest_acquire(tl->manifest);
+    TL_UNLOCK_WRITER(tl);
+
+    uint64_t n = 0;
+    tl_ts_t lo = TL_TS_MAX;
+    tl_ts_t hi = TL_TS_MIN;
+    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+        const tl_segment_t* seg = tl_manifest_l0_get(m, i);
+        if (tl_segment_has_records(seg)) {
+            n += seg->record_count;
+            lo = TL_MIN(lo, seg->record_min_ts);
+            hi = TL_MAX(hi, seg->record_max_ts);
+        }
+    }
+    tl_manifest_release(m);
+
+    uint64_t cap = tl_page_builder_compute_capacity(tl->config.target_page_bytes);
+    if (n < cap) {
+        return w;
+    }
+    tl_ts_t limit = TL_SPARSE_WINDOW_CAP * tl_window_default_size(tl->config.time_unit);
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;   /* hi >= lo: exact in uint64 */
+    /* The records touch at most span / w + 1 windows; widen while that is more
+     * than n / cap, written so that nothing overflows. */
+    while (w < limit && span / (uint64_t)w >= n / cap) {
+        w = (w > limit / 2) ? limit : 2 * w;
+    }
+    return w;
+}
+
 tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
     TL_ASSERT(tl != NULL);
     TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */
@@ -1322,11 +1367,11 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
         *capped = false;
     }
 
-    /* Compute the adaptive candidate window under maint_mu, but do NOT
-     * commit it yet. Committing before publish would change the live
-     * window even if publish later fails or returns EBUSY. The commit
-     * happens only after a successful publish; failure path records the
-     * miss for backoff. */
+    /* Compute the candidate window (adaptive, or the default widened for
+     * sparse data) under maint_mu, but do NOT commit it yet. Committing
+     * before publish would change the live window even if publish later
+     * fails or returns EBUSY. The commit happens only after a successful
+     * publish; failure path records the miss for backoff. */
     tl_ts_t original_window;
     tl_ts_t candidate_window;
 
@@ -1336,13 +1381,20 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
 
     /* Grid frozen means L1 segments already exist; the window grid is
      * locked in and adaptive resizing is suppressed. */
+    bool sparse_check = false;
     if (!tl->window_grid_frozen && tl->config.adaptive.target_records > 0) {
         candidate_window = tl_adaptive_compute_candidate(
             &tl->adaptive,
             &tl->config.adaptive,
             original_window);
+    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {
+        sparse_check = true;   /* the default window, before the first L1 segment */
     }
     TL_UNLOCK_MAINT(tl);
+
+    if (sparse_check) {
+        candidate_window = tl__sparse_window(tl, original_window);
+    }
 
     tl_compact_ctx_t ctx;
     tl_compact_ctx_init(&ctx, tl, &tl->alloc, candidate_window);
@@ -1383,9 +1435,13 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
                     *capped = ctx.capped;
                 }
 
-                /* Grid freeze and adaptive commit happen under a single
-                 * maint_mu acquisition. */
-                if (ctx.output_l1_len > 0 || tl->config.adaptive.target_records > 0) {
+                /* Grid freeze and window commit happen under a single
+                 * maint_mu acquisition. The window is the one this merge
+                 * used: the adaptive candidate, or the default widened for
+                 * sparse data (F-104), which commits only with the freeze.
+                 * Once frozen, it is the frozen window. */
+                bool adaptive = tl->config.adaptive.target_records > 0;
+                if (ctx.output_l1_len > 0 || adaptive) {
                     TL_LOCK_MAINT(tl);
 
                     /* First L1 segment seals the window grid; subsequent
@@ -1394,8 +1450,8 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
                         tl->window_grid_frozen = true;
                     }
 
-                    if (tl->config.adaptive.target_records > 0) {
-                        tl->effective_window_size = candidate_window;
+                    tl->effective_window_size = candidate_window;
+                    if (adaptive) {
                         tl_adaptive_record_success(&tl->adaptive);
                     }
 

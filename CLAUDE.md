@@ -173,6 +173,8 @@ Once any L1 segment exists, the adaptive window grid is **frozen**:
 - `window_grid_frozen` flag set on first L1 creation
 - Prevents window resizing that would invalidate L1 partitioning
 - Checked in `tl_compact_one()` before applying new window size
+- Without adaptive sizing, the default window (`window_size = 0`) is widened at most once, before the freeze, for
+  sparse L0 records: doubled to one page of records per window, at most 24x (F-104)
 
 ### 10. L1 Validation in Release Mode (H-12, H-14)
 

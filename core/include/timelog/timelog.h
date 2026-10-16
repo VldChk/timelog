@@ -305,7 +305,10 @@ typedef struct tl_config {
      */
     size_t          max_delta_segments;
 
-    tl_ts_t         window_size;            /* 0 => default window (1 hour) */
+    tl_ts_t         window_size;            /* 0 => default window: 1 hour, widened
+                                             * once at the first compaction for
+                                             * sparse data, to at most 24 hours
+                                             * (docs/configuration.md) */
     tl_ts_t         window_origin;          /* default: 0 */
 
     double          delete_debt_threshold;  /* [0.0, 1.0], NaN rejected; 0.0 =>
