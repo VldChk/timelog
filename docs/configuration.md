@@ -35,6 +35,11 @@ Sources of truth:
 - `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
   step; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
+- Deprecated: the flat spellings `adaptive_<key>`, `compaction_target_bytes`,
+  `max_compaction_inputs` and `max_compaction_windows`. Each call that uses one
+  emits a `DeprecationWarning` at the caller's line (`-W error` makes it an
+  exception); the value still applies, and timelog 2.0 removes them. One key
+  passed both ways raises `ValueError`.
 - `drain_batch_limit` — payload objects of removed records one call releases
   (Python only; see "Releasing removed payloads" below)
 

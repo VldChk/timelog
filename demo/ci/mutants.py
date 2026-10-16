@@ -1156,6 +1156,10 @@ mut("F-127", "py", "killed", (PYF, "        _CTimelog._set_min_ts_floor(self, mi
                               "        if min_ts_val is not None:   # MUTANT: 1.4.0's delete at open\n"
                               "            super().delete_before(min_ts_val)\n\n    def reopen("),
     why="Timelog(min_ts=X) deletes [TL_TS_MIN, X) from the empty engine: a tombstone on every new log")
+mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated keyword(s): \" + \", \".join(",
+                              "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
+                              "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
+    why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
 
 
 def killer(out: str, rc: int) -> str:

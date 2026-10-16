@@ -54,6 +54,43 @@ RecordBatch = list[Record]
 
 _SENTINEL = object()
 
+# F-124: each deprecated flat keyword with its group dict and key; timelog 2.0 removes them.
+_FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
+         "max_compaction_inputs": ("compaction", "max_inputs"),
+         "max_compaction_windows": ("compaction", "max_windows"),
+         **{"adaptive_" + k: ("adaptive", k) for k in (
+             "target_records", "min_window", "max_window", "hysteresis_pct", "window_quantum", "alpha",
+             "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
+
+
+def _fold_deprecated(options):
+    """options with each deprecated flat keyword moved into its group dict (F-124).
+
+    One DeprecationWarning per call, at the caller's line (through presets and
+    reopen() too). The C keywords stay for direct _timelog users until 2.0.
+    """
+    flat = [name for name in options if name in _FLAT]
+    if not flat:
+        return options
+    import os
+    import warnings
+    warnings.warn("Timelog(): deprecated keyword(s): " + ", ".join(
+        f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}" for name in flat)
+        + "; timelog 2.0 removes them", DeprecationWarning,
+        skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
+    out = {k: v for k, v in options.items() if k not in _FLAT}
+    for name in flat:
+        group, key = _FLAT[name]
+        d = out.get(group)
+        if d is None:
+            d = {}
+        elif not isinstance(d, dict):
+            raise TypeError(f"{group} must be a dict or None")
+        if key in d:
+            raise ValueError(f"Cannot specify both {name} and {group}={{'{key}': ...}}")
+        out[group] = {**d, key: options[name]}
+    return out
+
 
 class Timelog(_CTimelog):
     """Time-indexed multimap for (timestamp, object) records.
@@ -160,7 +197,8 @@ class Timelog(_CTimelog):
             "failure_backoff_pct" (int): % to grow window on backoff.
             Example: ``adaptive={"target_records": 10000, "alpha": 0.3}``
 
-    Args (Deprecated -- use ``adaptive`` and ``compaction`` dicts instead):
+    Args (Deprecated -- each call warns with DeprecationWarning and timelog 2.0
+    removes them; use the ``adaptive`` and ``compaction`` dicts instead):
         compaction_target_bytes: Use ``compaction={"target_bytes": ...}``.
         max_compaction_inputs: Use ``compaction={"max_inputs": ...}``.
         max_compaction_windows: Use ``compaction={"max_windows": ...}``.
@@ -206,7 +244,7 @@ class Timelog(_CTimelog):
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        super().__init__(**kwargs)
+        super().__init__(**_fold_deprecated(kwargs))
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
@@ -226,7 +264,7 @@ class Timelog(_CTimelog):
                 raise TypeError("mostly_ordered_default must be bool")
             mostly_default = mostly_ordered_default
 
-        super().__init__(**kwargs)
+        super().__init__(**_fold_deprecated(kwargs))
         self._mostly_ordered_default = mostly_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)

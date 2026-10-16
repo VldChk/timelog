@@ -323,6 +323,12 @@ Focus: correctness fixes from the October 2026 review.
 - `Timelog(min_ts=X)` and its `reopen()` no longer delete `[TL_TS_MIN, X)` from
   the new, empty engine, which only left a tombstone: a new log reports
   `stats()["storage"]["tombstone_count"]` 0. The floor works as before.
+- The 13 flat constructor keywords documented as deprecated (`adaptive_<key>`,
+  `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`)
+  now emit `DeprecationWarning` at the caller's line, so `-W error` finds them;
+  the values still apply. Use `adaptive={...}` and `compaction={...}`; timelog
+  2.0 removes the flat keywords (the raw `_timelog.Timelog` keeps them until
+  then).
 
 ### For contributors
 
