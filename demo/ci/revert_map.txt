@@ -39,3 +39,5 @@ d37a911 none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (n
 b7836cc5e none  # F-001: test seams only, TL_PY_TEST_CALL_HOLD_US and tl_py_test_hold_env, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
 a12326dbf none  # F-167: the probe script; its edits to shipped files time _lock_stats holds in thread CPU time, compiled only with TL_PY_MODULE_TEST_HOOKS
 a24fe517c none  # F-010: the views() docstring only
+845316b22 none  # F-207: the window_size and max_delta_segments docstrings only
+152c9c257 none  # F-002: tl_maint_step thread-safety comments in timelog.h only
