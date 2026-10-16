@@ -102,7 +102,8 @@ struct tl_timelog {
      * off-lock and only the final pointer swap is performed here. */
     tl_mutex_t      writer_mu;
 
-    /* Serialises flush build+publish so there is only ever one flusher. */
+    /* Serialises the manifest publishers: a flush's build and publish (one
+     * flusher at a time) and a compaction's builds and swap (CP5-A-1). */
     tl_mutex_t      flush_mu;
 
     /* Protects the maintenance state machine and the pending-work flags. */
@@ -208,8 +209,8 @@ struct tl_timelog {
     tl_atomic_u64   backpressure_waits;         /* Writer waited on the sealed queue. */
     tl_atomic_u64   flushes_total;
     tl_atomic_u64   compactions_total;
-    tl_atomic_u64   compaction_retries;         /* Interim publish retries. */
-    tl_atomic_u64   compaction_publish_ebusy;   /* Publish gave up with EBUSY. */
+    tl_atomic_u64   compaction_retries;         /* Rebuilds after a lost compare (= rebases). */
+    tl_atomic_u64   compaction_publish_ebusy;   /* Rebases: compares lost to a flush (F-044). */
     tl_atomic_u64   compaction_select_calls;
     tl_atomic_u64   compaction_select_l0_inputs;
     tl_atomic_u64   compaction_select_l1_inputs;

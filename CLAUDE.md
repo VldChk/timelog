@@ -197,7 +197,7 @@ maint_mu → flush_mu → writer_mu → memtable.mu
 | Lock | Purpose | Held By | Duration |
 |------|---------|---------|----------|
 | `maint_mu` | Coordinate background worker | Maintenance thread | Long (compaction merge) |
-| `flush_mu` | Serialize flush operations | Flush path | Medium |
+| `flush_mu` | Serialize manifest publishers | Flush path, compaction publish | Medium (a flush drain, or a compaction's builds and swap) |
 | `writer_mu` | Protect manifest publication | Writers | **SHORT ONLY** |
 | `memtable.mu` | Protect memtable internals | Append path | Very short |
 
@@ -270,12 +270,25 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
 
 **Deferred drops**: Handle drop callbacks fire AFTER successful manifest publish, never during merge.
 
-**Strict Publish Protocol (H-17):**
-- Publication uses bounded retries (3 attempts) with `TL_EBUSY` on manifest change
-- Metrics: `compaction_publish_ebusy` (incremented on EVERY publish attempt returning
-  TL_EBUSY — a 3-attempt exhaustion adds +3), `compaction_retries` (interim retries only,
-  i.e. EBUSY attempts followed by another attempt — same exhaustion adds +2)
-- STRICT mode: Returns EBUSY if manifest changed; REBASE mode: Rebuilds and retries
+**Rebasing Publish Protocol (H-17, F-044):**
+- `tl_compact_publish()` holds `flush_mu` from its manifest build to the swap: it builds
+  OFF `writer_mu` on its pinned base, then takes `writer_mu` only to compare `tl->manifest`
+  with that base and swap inside the `view_seq` window.
+- A flush is the only other publisher and needs `flush_mu`: it waits for the publish (at
+  most two builds and the swap) instead of landing inside it. One that published during the
+  merge fails the first compare: the base becomes the live manifest (flushes only add newer
+  L0 segments) and the build runs again, which no flush can overtake. The merge is never
+  thrown away (1.4.0 threw it away on any flush).
+- The publish in turn waits for a flush in progress, and `flush_mu` is not fair: behind a
+  tight `tl_flush()` loop it can wait for a run of flushes (thousands on a loaded machine), then lands.
+- The rebuilt manifest must still hold every input (`validate_removals`); otherwise
+  `TL_EINVAL`, no retry: only a second, out-of-contract compactor causes it.
+- L0 additions are placed by generation (modulo 2^32): a residual tombstone segment stays
+  older than the segments a flush added during the merge.
+- Metrics: each rebase adds +1 to `compaction_publish_ebusy` and +1 to `compaction_retries`;
+  their difference (the steps that gave up after 3 lost publishes, in 1.4.0) stays 0.
+  `tl_compact_one()` publishes once; only the test failpoint `tl_test_force_ebusy_count`
+  makes a publish return `TL_EBUSY`.
 
 **Delete Debt Calculation (H-18):**
 - Uses cursor-based O(T+W) algorithm, not O(T*W)
@@ -698,7 +711,8 @@ All critical and high-priority issues have been resolved:
 - **Window grid freeze**: Prevents L1 partitioning violation (C-10)
 - **Release-mode L1 validation**: Catches corruption early (H-12, H-14)
 - **O(T+W) delete debt**: Linear cursor-based algorithm (H-18)
-- **Strict publish protocol**: Bounded retries with metrics (H-17)
+- **Rebasing publish protocol**: the compaction publish holds `flush_mu` from build to swap and
+  rebases over a flush instead of throwing the merge away (H-17, F-044)
 
 **GIL-free milestone (merged June 2026, PR #20):**
 - **Layer A (interpreter isolation)**: Multi-phase module init, per-module state,

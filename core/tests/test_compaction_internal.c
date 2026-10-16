@@ -608,11 +608,11 @@ static void f044_append(tl_timelog_t* tl, test_model_t* model, tl_ts_t ts, tl_ha
 }
 
 /* F-044: a flush that publishes between merge and publish adds a newer L0
- * segment and nothing else. The first publish finds the manifest moved and
- * returns TL_EBUSY with the context rebased onto the live manifest; the next
- * publishes the same merge. v1.4.0 returned TL_EBUSY for good (a strict
- * pointer compare), so with periodic application flushes no compaction
- * landed. */
+ * segment and nothing else. The publish finds the manifest moved, rebases
+ * onto the live manifest and publishes the same merge in the same call, after
+ * one lost compare (counted once in compaction_publish_ebusy and once in
+ * compaction_retries). v1.4.0 returned TL_EBUSY for good (a strict pointer
+ * compare), so with periodic application flushes no compaction landed. */
 TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -644,10 +644,12 @@ TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     TEST_ASSERT_MSG(tl->manifest != ctx.base_manifest, "trigger not reached: the flush published nothing");
     tl_segment_t* flushed = f044_newest_l0(tl);
 
-    TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&ctx));
-    TEST_ASSERT_MSG(ctx.base_manifest == tl->manifest, "publish did not rebase onto the live manifest");
+    uint64_t lost0 = tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy);
+    uint64_t retries0 = tl_atomic_load_relaxed_u64(&tl->compaction_retries);
     TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
     tl_compact_ctx_destroy(&ctx);
+    TEST_ASSERT_EQ_U64(lost0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy));
+    TEST_ASSERT_EQ_U64(retries0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_retries));
 
     TEST_ASSERT_EQ(1, (long long)tl_manifest_l0_count(tl->manifest));
     TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 0));
@@ -699,8 +701,7 @@ TEST_DECLARE(f044_rebase_keeps_generation_order) {
     TEST_ASSERT_MSG(step != 0 && step <= UINT32_MAX / 2,
                     "trigger not reached: the flushed segment is not newer than the compaction");
 
-    TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&ctx));
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));   /* rebased in the call */
     tl_compact_ctx_destroy(&ctx);
 
     TEST_ASSERT_EQ(2, (long long)tl_manifest_l0_count(tl->manifest));
@@ -713,8 +714,8 @@ TEST_DECLARE(f044_rebase_keeps_generation_order) {
 }
 
 /* Two contexts select the same inputs and merge; A publishes, then B. B's
- * first publish rebases onto A's manifest, the second finds its inputs gone
- * and fails with TL_EINVAL (validate_removals), leaving A's manifest. Within
+ * publish rebases onto A's manifest, finds its inputs gone in the rebuild and
+ * fails with TL_EINVAL (validate_removals), leaving A's manifest. Within
  * the contract one compactor runs at a time (timelog.h: tl_maint_step is not
  * thread-safe), so this is the white-box form of two tl_maint_step callers.
  * all_deleted: no record survives, so B has no L1 output for the L1 overlap
@@ -751,7 +752,6 @@ static void f044_conflict_case(bool all_deleted) {
 
     TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&a));
     const tl_manifest_t* after_a = tl->manifest;
-    TEST_ASSERT_STATUS(TL_EBUSY, tl_compact_publish(&b));
     TEST_ASSERT_STATUS(TL_EINVAL, tl_compact_publish(&b));
     TEST_ASSERT_PTR_EQ(after_a, tl->manifest);
     tl_compact_ctx_destroy(&a);
@@ -769,6 +769,112 @@ TEST_DECLARE(f044_conflicting_publish_is_refused) {
     f044_conflict_case(false);
     f044_conflict_case(true);
 }
+
+#ifdef TL_TEST_HOOKS
+extern void (*tl_test_publish_hook)(tl_timelog_t* tl);   /* tl_compaction.c */
+
+/* A flush on another thread, started inside a publish window: one record, then
+ * tl_flush(). state: 0 starting, 1 published, 2 found flush_mu held (it then
+ * waits for it). */
+typedef struct {
+    tl_timelog_t* tl;
+    tl_thread_t thread;
+    tl_status_t appended;
+    tl_atomic_u32 state;
+} f044_flusher_t;
+
+static f044_flusher_t g_f044_flushers[3];
+static int g_f044_started;
+
+static void* f044_flusher(void* arg) {
+    f044_flusher_t* f = (f044_flusher_t*)arg;
+    tl_ts_t ts = 9000 + (tl_ts_t)(f - g_f044_flushers);
+    f->appended = tl_append(f->tl, ts, (tl_handle_t)(ts + 1));
+    bool free_mu = tl_mutex_trylock(&f->tl->flush_mu);
+    if (free_mu) {
+        tl_mutex_unlock(&f->tl->flush_mu);
+    } else {
+        tl_atomic_store_release_u32(&f->state, 2);
+    }
+    (void)tl_flush(f->tl);
+    if (free_mu) {
+        tl_atomic_store_release_u32(&f->state, 1);
+    }
+    return NULL;
+}
+
+/* tl_test_publish_hook: each of the first 3 windows starts a flush and returns
+ * once it published, or once it found flush_mu held and queued behind the
+ * publish. */
+static void f044_flush_in_window(tl_timelog_t* tl) {
+    if (g_f044_started == 3) {
+        return;
+    }
+    f044_flusher_t* f = &g_f044_flushers[g_f044_started];
+    f->tl = tl;
+    tl_atomic_init_u32(&f->state, 0);
+    if (tl_thread_create(&f->thread, f044_flusher, f) != TL_OK) {
+        return;
+    }
+    g_f044_started++;
+    while (tl_atomic_load_acquire_u32(&f->state) == 0) {
+        tl_sleep_ms(1);
+    }
+}
+
+/* CP5-A-1 (F-044): a flush that would publish inside the publish window,
+ * between the compaction's manifest build and its compare, waits for the swap
+ * instead: the publish holds flush_mu from its build on. 3b91e01 lost every
+ * attempt to such a flush and discarded the merge after 3 (TL_EBUSY), as 1.4.0
+ * did, so an application that flushed faster than a manifest build starved
+ * compaction. The flushes run on other threads, started from the window by the
+ * test seam, never from a slow path (F-201). */
+TEST_DECLARE(f044_flush_in_the_publish_window_waits) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    cfg.max_delta_segments = 100;   /* only the explicit request compacts */
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[32];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 1000; ts < 3000; ts += 100) {   /* two L0 segments */
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+        if (ts == 1900) {
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+
+    uint64_t lost0 = tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy);
+    uint64_t done0 = tl_atomic_load_relaxed_u64(&tl->compactions_total);
+    g_f044_started = 0;
+    tl_test_publish_hook = f044_flush_in_window;
+    tl_status_t st = tl_maint_step(tl);
+    tl_test_publish_hook = NULL;
+    for (int i = 0; i < g_f044_started; i++) {
+        tl_thread_join(&g_f044_flushers[i].thread, NULL);
+        if (g_f044_flushers[i].appended == TL_OK) {
+            model.recs[model.len++] = (tl_record_t){9000 + i, (tl_handle_t)(9001 + i)};
+        }
+    }
+    uint64_t lost = tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy) - lost0;
+    uint64_t done = tl_atomic_load_relaxed_u64(&tl->compactions_total) - done0;
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(g_f044_started > 0, "trigger not reached: no flush started in the publish window");
+    char msg[160];
+    snprintf(msg, sizeof msg, "the publish lost %llu compares to flushes in its window: %s, %llu compactions",
+             (unsigned long long)lost, tl_strerror(st), (unsigned long long)done);
+    TEST_ASSERT_MSG(st == TL_OK && lost == 0 && done == 1, msg);
+    TEST_ASSERT_EQ(1, g_f044_started);   /* one build, one window */
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+#endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
  * L1 Selection by What the Merge Changes (F-045)
@@ -1603,92 +1709,36 @@ TEST_DECLARE(cint_manual_mode_explicit_request) {
 }
 
 /*===========================================================================
- * Compaction Retry Limit Tests (Internal API)
+ * A Failed Compaction Publish (Internal API)
  *
- * These test the internal retry behavior when TL_EBUSY occurs repeatedly.
+ * The failpoint fails a publish, which a flush can no longer do (F-044).
  * Requires TL_TEST_HOOKS to be defined for fault injection.
  *===========================================================================*/
 
 #ifdef TL_TEST_HOOKS
 extern volatile int tl_test_force_ebusy_count;
 
-/**
- * Test: compact_one_exhausts_retries
- *
- * Purpose: Verify TL_EBUSY is returned after max retries, inputs remain intact.
- */
-TEST_DECLARE(cint_one_exhausts_retries) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    /* Create L0 segments to compact */
-    compact_flush_n_times(tl, 2, 1000, 10);
-
-    /* Get L0 count before compaction attempt */
+static tl_stats_t cint_stats(tl_timelog_t* tl) {
+    tl_stats_t s;
+    memset(&s, 0, sizeof(s));
     tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    tl_stats_t stats_before;
-    tl_stats(snap, &stats_before);
-    tl_snapshot_release(snap);
-
-    TEST_ASSERT(stats_before.segments_l0 >= 2);
-
-    /* Force EBUSY for more than max_retries (default is 3) */
-    tl_test_force_ebusy_count = 5;
-
-    uint64_t ebusy_before =
-        tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy);
-    uint64_t retries_before =
-        tl_atomic_load_relaxed_u64(&tl->compaction_retries);
-
-    /* Should exhaust retries and return EBUSY */
-    tl_status_t st = tl_compact_one(tl, 3, NULL);
-    TEST_ASSERT_STATUS(TL_EBUSY, st);
-
-    TEST_ASSERT_EQ_U64(ebusy_before + 3,
-                       tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy));
-    TEST_ASSERT_EQ_U64(retries_before + 2,
-                       tl_atomic_load_relaxed_u64(&tl->compaction_retries));
-
-    /* Verify inputs remain intact (L0 segments not consumed) */
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    tl_stats_t stats_after;
-    tl_stats(snap, &stats_after);
-    tl_snapshot_release(snap);
-
-    TEST_ASSERT_EQ((long long)stats_before.segments_l0,
-                   (long long)stats_after.segments_l0);
-    TEST_ASSERT_EQ((long long)stats_before.records_estimate,
-                   (long long)stats_after.records_estimate);
-
-    /* Reset hook and verify compaction now succeeds */
-    tl_test_force_ebusy_count = 0;
-    st = tl_compact_one(tl, 3, NULL);
-    TEST_ASSERT_STATUS(TL_OK, st);
-
-    /* Verify compaction actually happened (L1 created) */
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    tl_stats(snap, &stats_after);
-    tl_snapshot_release(snap);
-    TEST_ASSERT(stats_after.segments_l1 > 0);
-
-    tl_close(tl);
+    if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        (void)tl_stats(snap, &s);
+        tl_snapshot_release(snap);
+    }
+    return s;
 }
 
 /**
- * Test: exhaustion keeps an explicit compaction request armed.
+ * Test: a failed publish keeps the step's inputs and an explicit request.
  *
- * tl_maint_step() consumes compact_pending on TL_OK/TL_EOF/TL_EOVERFLOW but
- * keeps it armed on TL_EBUSY. Retry exhaustion always surfaces TL_EBUSY
- * (header contract for tl_compact_one), so an explicit request that exhausts
- * its publish retries must stay pending — leaving the flag armed for one
- * extra step — and the NEXT tl_maint_step() must retry and consume it.
+ * The step's one publish fails (failpoint): tl_maint_step() returns TL_EBUSY,
+ * publishes nothing, counts no rebase and leaves the L0 inputs in place. An
+ * explicit tl_compact() request survives it (tl_maint_step consumes it on
+ * TL_OK, TL_EOF and other failures, not on TL_EBUSY or TL_ENOMEM), so the
+ * NEXT step compacts and consumes it.
  */
-TEST_DECLARE(cint_maint_step_keeps_pending_on_exhaustion) {
+TEST_DECLARE(cint_failed_publish_keeps_inputs_and_request) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;   /* Manual mode */
@@ -1701,38 +1751,35 @@ TEST_DECLARE(cint_maint_step_keeps_pending_on_exhaustion) {
 
     /* Drain any residual flush work so the steps below hit compaction. */
     while (tl_maint_step(tl) == TL_OK) {}
+    tl_stats_t before = cint_stats(tl);
+    TEST_ASSERT(before.segments_l0 >= 2);
 
-    /* Explicit request arms compact_pending. */
+    /* Explicit request arms compact_pending; the step's publish fails. */
     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
-
-    /* Exhaust all publish attempts (TL_COMPACT_MAX_RETRIES is 3) via the
-     * manifest-change failpoint. */
-    tl_test_force_ebusy_count = 3;
+    tl_test_force_ebusy_count = 1;
     TEST_ASSERT_STATUS(TL_EBUSY, tl_maint_step(tl));
+    tl_test_force_ebusy_count = 0;
 
-    /* The explicit request must survive the EBUSY exhaustion. */
     tl_mutex_lock(&tl->maint_mu);
     bool pending_after_ebusy = tl->compact_pending;
     tl_mutex_unlock(&tl->maint_mu);
     TEST_ASSERT(pending_after_ebusy);
+    tl_stats_t failed = cint_stats(tl);
+    TEST_ASSERT_EQ_U64(before.segments_l0, failed.segments_l0);
+    TEST_ASSERT_EQ_U64(before.records_estimate, failed.records_estimate);
+    TEST_ASSERT_EQ_U64(before.compaction_publish_ebusy, failed.compaction_publish_ebusy);
+    TEST_ASSERT_EQ_U64(before.compaction_retries, failed.compaction_retries);
 
-    /* Failpoint spent: the next step retries the armed request, succeeds,
-     * and consumes the flag. (The heuristic cannot fire at threshold 100,
-     * so TL_OK here proves the flag drove the retry.) */
+    /* The next step retries the armed request, succeeds, and consumes the
+     * flag. (The heuristic cannot fire at threshold 100, so TL_OK here
+     * proves the flag drove the retry.) */
     TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));
 
     tl_mutex_lock(&tl->maint_mu);
     bool pending_after_ok = tl->compact_pending;
     tl_mutex_unlock(&tl->maint_mu);
     TEST_ASSERT(!pending_after_ok);
-
-    /* And the retry really compacted. */
-    tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    tl_stats_t stats;
-    tl_stats(snap, &stats);
-    tl_snapshot_release(snap);
-    TEST_ASSERT(stats.segments_l1 > 0);
+    TEST_ASSERT(cint_stats(tl).segments_l1 > 0);   /* the retry really compacted */
 
     tl_close(tl);
 }
@@ -1747,8 +1794,8 @@ static void f118_count_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
 }
 
 /* F-118 (ratchet row M10d): on_drop_handle fires only after a successful
- * compaction publish. A compaction whose every publish attempt fails reports
- * no drop; the one that publishes reports each dropped record exactly once. */
+ * compaction publish. A compaction whose publish fails reports no drop; the
+ * one that publishes reports each dropped record exactly once. */
 TEST_DECLARE(f118_compaction_drops_only_after_publish) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1768,7 +1815,7 @@ TEST_DECLARE(f118_compaction_drops_only_after_publish) {
     size_t drops_before = g_f118_drops;
 
     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
-    tl_test_force_ebusy_count = 3;  /* every publish attempt of one step fails */
+    tl_test_force_ebusy_count = 1;  /* the step's publish fails */
     tl_status_t st_failed = tl_maint_step(tl);
     size_t drops_failed = g_f118_drops;
     tl_test_force_ebusy_count = 0;
@@ -1814,6 +1861,9 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f044_publish_rebases_over_a_flush);
     RUN_TEST(f044_rebase_keeps_generation_order);
     RUN_TEST(f044_conflicting_publish_is_refused);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f044_flush_in_the_publish_window_waits);
+#endif
 
     /* L1 selection by what the merge changes (F-045) */
     RUN_TEST(f045_cutoff_selects_only_covered_windows);
@@ -1839,9 +1889,8 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(cint_delete_debt_unbounded_returns_max);
     /* Delete debt extreme range (1 test) */
     RUN_TEST(cint_delete_debt_extreme_range);
-    /* Retry limit tests */
-    RUN_TEST(cint_one_exhausts_retries);
-    RUN_TEST(cint_maint_step_keeps_pending_on_exhaustion);
+    /* A failed publish */
+    RUN_TEST(cint_failed_publish_keeps_inputs_and_request);
     RUN_TEST(f118_compaction_drops_only_after_publish);
 #endif
 }

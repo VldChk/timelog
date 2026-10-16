@@ -40,3 +40,8 @@ b7836cc5e none  # F-001: test seams only, TL_PY_TEST_CALL_HOLD_US and tl_py_test
 a12326dbf none  # F-167: the probe script; its edits to shipped files time _lock_stats holds in thread CPU time, compiled only with TL_PY_MODULE_TEST_HOOKS
 a24fe517c none  # F-010: the views() docstring only
 df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; docstring and docs
+7bcd97f none  # F-044 (cp5-fix-a): the publish-window test seam, a NULL hook pointer outside tests
+30835be none  # F-047 (cp5-fix-a): a TL_TEST_HOOKS counter of the builder's L1 sort comparisons
+241f04a none  # F-166 (cp5-fix-a): a TL_TEST_HOOKS comparison counter in the head sort; guard tests, static rule
+5f52fb7 none  # F-044, F-047 (cp5-fix-a): timelog.h comment wording; guides and docs
+0e324cd none  # F-044 (cp5-fix-a): flush_mu's comments only

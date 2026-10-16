@@ -1,6 +1,7 @@
 #include "tl_manifest.h"
 #include "../internal/tl_refcount.h"
-#include <stdlib.h>  /* qsort, bsearch */
+#include "../internal/tl_sort.h"
+#include <stdlib.h>  /* bsearch */
 
 /*===========================================================================
  * Internal: Destroy Manifest (called when refcnt hits 0)
@@ -132,7 +133,8 @@ size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts) {
  * - Segments must remain valid until build() completes or builder is destroyed
  * - On build() success: new manifest acquires refs; caller may release originals
  * - On build() failure: caller still owns segments, must handle cleanup
- * - build() sorts the removal lists and add_l1 in place, by address
+ * - build() sorts the removal lists in place by address, add_l1 by address
+ *   and then by window
  * - destroy() frees internal arrays only, does NOT release segments
  *
  * Rollback safety:
@@ -246,9 +248,7 @@ static int compare_seg_addr(const void* a, const void* b) {
 }
 
 static void sort_by_addr(tl_segment_t** arr, size_t len) {
-    if (len > 1) {
-        qsort((void*)arr, len, sizeof(*arr), compare_seg_addr);
-    }
+    tl__sort((void*)arr, len, sizeof(*arr), compare_seg_addr);
 }
 
 static bool in_sorted(const tl_segment_t* seg, tl_segment_t* const* arr, size_t len) {
@@ -329,7 +329,16 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * Builder: Comparator for L1 Sorting
  *===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* Calls of compare_l1_by_window_start: a test counts the sort work of a
+ * build's L1 placement (F-047, CP5-A-4). */
+tl_atomic_u64 tl_test_l1_order_compares;
+#endif
+
 static int compare_l1_by_window_start(const void* a, const void* b) {
+#ifdef TL_TEST_HOOKS
+    tl_atomic_fetch_add_u64(&tl_test_l1_order_compares, 1, TL_MO_RELAXED);
+#endif
     const tl_segment_t* sa = *(const tl_segment_t**)a;
     const tl_segment_t* sb = *(const tl_segment_t**)b;
 
@@ -439,8 +448,8 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
     tl_alloc_ctx_t* alloc = mb->alloc;
     tl_status_t st = TL_OK;
 
-    /* The order of these lists does not matter (L1 is re-sorted by window
-     * below); add_l0 keeps its order. */
+    /* The order of these lists does not matter (add_l1 is sorted by window
+     * once validated); add_l0 keeps its order. */
     sort_by_addr(mb->remove_l0, mb->remove_l0_len);
     sort_by_addr(mb->remove_l1, mb->remove_l1_len);
     sort_by_addr(mb->add_l1, mb->add_l1_len);
@@ -524,25 +533,27 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
         TL_ASSERT(mb->add_l0_len == 0);
     }
 
-    /* L1 will be re-sorted by window_start below. */
+    /* L1 in window order: the kept base L1 is in window order already, so the
+     * additions, sorted by window, are merged into it. A flush adds none and
+     * sorts nothing (CP5-A-4: 1.4.0 re-sorted all of L1 on every build). */
     if (new_l1_count > 0) {
-        if (mb->base != NULL) {
-            for (uint32_t i = 0; i < mb->base->n_l1; i++) {
-                const tl_segment_t* seg = mb->base->l1[i];
-                if (!in_sorted(seg, mb->remove_l1, mb->remove_l1_len)) {
-                    m->l1[m->n_l1++] = tl_segment_acquire((tl_segment_t*)seg);
-                }
+        tl__sort((void*)mb->add_l1, mb->add_l1_len, sizeof(*mb->add_l1), compare_l1_by_window_start);
+        size_t j = 0;
+        for (uint32_t i = 0; mb->base != NULL && i < mb->base->n_l1; i++) {
+            tl_segment_t* seg = mb->base->l1[i];
+            if (in_sorted(seg, mb->remove_l1, mb->remove_l1_len)) {
+                continue;
             }
+            while (j < mb->add_l1_len && mb->add_l1[j]->window_start < seg->window_start) {
+                m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[j++]);
+            }
+            m->l1[m->n_l1++] = tl_segment_acquire(seg);
         }
-        for (size_t i = 0; i < mb->add_l1_len; i++) {
-            m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[i]);
+        while (j < mb->add_l1_len) {
+            m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[j++]);
         }
     } else {
         TL_ASSERT(mb->add_l1_len == 0);
-    }
-
-    if (m->n_l1 > 1) {
-        qsort((void*)m->l1, m->n_l1, sizeof(tl_segment_t*), compare_l1_by_window_start);
     }
 
     /* L1 segments must partition the time domain into non-overlapping

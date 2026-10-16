@@ -1,4 +1,5 @@
 #include "tl_recvec.h"
+#include "tl_atomic.h"
 #include <string.h>
 
 /*===========================================================================
@@ -121,6 +122,12 @@ tl_status_t tl_recvec_push_n(tl_recvec_t* rv, const tl_record_t* records, size_t
 /* Sorting With Seq */
 /*===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* Comparisons tl_recvec_sort_with_seqs made, its calls summed: a test pins its
+ * O(n log n) bound (CP5-A-3). */
+tl_atomic_u64 tl_test_recvec_sort_compares;
+#endif
+
 /* (ts, handle, seq) order of records a and b. */
 static bool recseq_le(const tl_record_t* r, const tl_seq_t* s, size_t a, size_t b) {
     if (r[a].ts != r[b].ts) return r[a].ts < r[b].ts;
@@ -154,13 +161,16 @@ tl_status_t tl_recvec_sort_with_seqs(tl_recvec_t* rv, tl_seq_t* seqs) {
      * passes of O(n) on every input (the worst case of qsort depends on the
      * platform C library). A merge whose two runs are already in order is a
      * copy. */
+    uint64_t cmps = 0;
     for (size_t width = 1; width < n; width *= 2) {
         for (size_t lo = 0; lo < n; lo += 2 * width) {
             size_t mid = width < n - lo ? lo + width : n;
             size_t hi = 2 * width < n - lo ? lo + 2 * width : n;
             size_t i = lo, j = mid, k = lo;
+            cmps += mid < hi;
             if (mid < hi && !recseq_le(r, s, mid - 1, mid)) {
                 while (i < mid && j < hi) {
+                    cmps++;
                     size_t t = recseq_le(r, s, i, j) ? i++ : j++;
                     r2[k] = r[t];
                     s2[k++] = s[t];
@@ -182,6 +192,11 @@ tl_status_t tl_recvec_sort_with_seqs(tl_recvec_t* rv, tl_seq_t* seqs) {
     }
 
     tl__free(rv->alloc, buf);
+#ifdef TL_TEST_HOOKS
+    tl_atomic_fetch_add_u64(&tl_test_recvec_sort_compares, cmps, TL_MO_RELAXED);
+#else
+    (void)cmps;
+#endif
     return TL_OK;
 }
 

@@ -1038,11 +1038,11 @@ TEST_DECLARE(f028_compaction_failure_warns_once_per_streak) {
         tl_test_force_ebusy_count = 0;
         TEST_ASSERT_STATUS(TL_OK, st);
     }
-    /* Ingest until flushes have succeeded between three failed compactions
-     * (3 failed publish attempts each), for at most 5 s. */
+    /* Ingest until flushes have succeeded between three failed compactions,
+     * for at most 5 s. */
     uint64_t start = tl_monotonic_ms();
     tl_stats_t s = api_stats(tl);
-    for (tl_ts_t ts = 0; (s.compaction_publish_ebusy < 9 || s.flushes_total < 4) &&
+    for (tl_ts_t ts = 0; (s.maint_failures < 3 || s.flushes_total < 4) &&
                          tl_monotonic_ms() - start < 5000; ts++) {
         st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
         if (st != TL_OK && st != TL_EBUSY) {
@@ -1058,7 +1058,7 @@ TEST_DECLARE(f028_compaction_failure_warns_once_per_streak) {
     tl_test_force_ebusy_count = 0;
 
     TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
-    TEST_ASSERT_MSG(s.compaction_publish_ebusy >= 9 && s.flushes_total >= 4,
+    TEST_ASSERT_MSG(s.maint_failures >= 3 && s.flushes_total >= 4,
                     "trigger not reached: no flushes between failed compactions");
     TEST_ASSERT_EQ(1, warns);
 }

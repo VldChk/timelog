@@ -488,10 +488,21 @@ def leg_lab(L: Leg, key: str) -> None:
         raise Fail(f"lab rc={rc}" + (f"; {short}" if short else ""))
 
 
-def f038_hits(tree: Path) -> list[str]:
-    """F-038: is_open could only be read after free and was deleted (61d0fcd); no runtime test can see it come back."""
+def src_hits(tree: Path, pattern: str) -> list[str]:
+    """file:line of each line of core/src that matches pattern: for what no runtime test can see come back."""
     return [f"{p.relative_to(tree)}:{n}" for p in sorted((tree / "core" / "src").rglob("*.[ch]"))
-            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1) if re.search(r"\bis_open\b", line)]
+            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1) if re.search(pattern, line)]
+
+
+def f038_hits(tree: Path) -> list[str]:
+    """F-038: is_open could only be read after free and was deleted (61d0fcd)."""
+    return src_hits(tree, r"\bis_open\b")
+
+
+def qsort_hits(tree: Path) -> list[str]:
+    """F-166, F-047: core/src sorts with its own O(n log n) sorts. The C library's qsort has a worst case that depends
+    on the platform, and glibc's allocates outside the configured allocator; a revert would change no result."""
+    return src_hits(tree, r"\bqsort\s*\(")
 
 
 def leg_static(L: Leg) -> None:
@@ -503,6 +514,8 @@ def leg_static(L: Leg) -> None:
             bad.append(name)
     if hits := f038_hits(SRC):
         bad.append(f"is_open is back (F-038): {', '.join(hits[:3])}")
+    if hits := qsort_hits(SRC):
+        bad.append(f"core/src calls qsort (F-166, F-047): {', '.join(hits[:3])}")
     tu = L.a.root / "header_tu.c"
     tu.write_text('#include "timelog/timelog.h"\nint main(void) { return 0; }\n')
     for std in ["c89", "c99", "c11", "c17", "c2x"]:

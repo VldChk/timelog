@@ -1839,6 +1839,104 @@ TEST_DECLARE(f047_builder_cost_is_flat) {
     TEST_ASSERT_MSG(0, msg);
 }
 
+#ifdef TL_TEST_HOOKS
+extern tl_atomic_u64 tl_test_l1_order_compares;   /* tl_manifest.c */
+
+/* L1 sort comparisons of one build of base that removes rm[0..n) from L1
+ * and adds add[0..n) to it, plus one L0 segment l0 if not NULL (a flush). */
+static uint64_t f047_order_compares(tl_alloc_ctx_t* alloc, const tl_manifest_t* base, tl_segment_t* l0,
+                                    tl_segment_t* const* rm, tl_segment_t* const* add, size_t n,
+                                    tl_manifest_t** out) {
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, alloc, base);
+    tl_status_t st = (l0 != NULL) ? tl_manifest_builder_add_l0(&mb, l0) : TL_OK;
+    for (size_t i = 0; st == TL_OK && i < n; i++) {
+        st = tl_manifest_builder_remove_l1(&mb, rm[i]);
+        if (st == TL_OK) {
+            st = tl_manifest_builder_add_l1(&mb, add[i]);
+        }
+    }
+    uint64_t before = tl_atomic_load_relaxed_u64(&tl_test_l1_order_compares);
+    *out = NULL;
+    if (st == TL_OK) {
+        st = tl_manifest_builder_build(&mb, out);
+    }
+    uint64_t done = tl_atomic_load_relaxed_u64(&tl_test_l1_order_compares) - before;
+    tl_manifest_builder_destroy(&mb);
+    return st == TL_OK ? done : UINT64_MAX;
+}
+
+/* CP5-A-4 (F-047): a build merges its L1 additions into the base's L1, which
+ * is sorted already, instead of sorting the whole array again: a flush (no L1
+ * addition) compares no L1 window, and a compaction sorts only its additions.
+ * 3b91e01 sorted all B L1 segments on every build, O(B log B) per flush, in the
+ * window a flush could hit (CP5-A-1). Base: 10,000 one-record L1 segments; the
+ * compaction replaces every 100th of them, its additions in reverse order. */
+TEST_DECLARE(f047_build_merges_l1_instead_of_sorting) {
+    enum { B = 10000, A = 100 };
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_segment_t** segs = malloc(B * sizeof(*segs));
+    TEST_ASSERT_NOT_NULL(segs);
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (size_t i = 0; i < B; i++) {
+        tl_record_t rec = {(tl_ts_t)(i * 100), (tl_handle_t)(i + 1)};
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 1, &segs[i]));
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, segs[i]));
+    }
+    tl_manifest_t* base = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_record_t r0 = {B * 100, 1};
+    tl_segment_t* l0 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, &r0, 1, NULL, 0, 256, 2, &l0));
+    tl_manifest_t* flushed = NULL;
+    uint64_t flush_cmps = f047_order_compares(&alloc, base, l0, NULL, NULL, 0, &flushed);
+
+    tl_segment_t* rm[A];
+    tl_segment_t* add[A];
+    for (size_t k = 0; k < A; k++) {
+        size_t i = (A - 1 - k) * (B / A);   /* reverse window order */
+        tl_record_t rec = {(tl_ts_t)(i * 100 + 1), (tl_handle_t)(i + 1)};
+        rm[k] = segs[i];
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &rec, 1, 256, (tl_ts_t)(i * 100),
+                                                      (tl_ts_t)(i * 100 + 100), false, 3, &add[k]));
+    }
+    tl_manifest_t* compacted = NULL;
+    uint64_t compact_cmps = f047_order_compares(&alloc, flushed, NULL, rm, add, A, &compacted);
+    bool placed = compacted != NULL && tl_manifest_validate(compacted) && tl_manifest_l1_count(compacted) == B;
+    for (size_t k = 0; placed && k < A; k++) {
+        size_t i = (A - 1 - k) * (B / A);
+        placed = tl_manifest_l1_get(compacted, (uint32_t)i) == add[k];
+    }
+
+    tl_manifest_release(compacted);
+    tl_manifest_release(flushed);
+    tl_manifest_release(base);
+    tl_segment_release(l0);
+    for (size_t k = 0; k < A; k++) {
+        tl_segment_release(add[k]);
+    }
+    for (size_t i = 0; i < B; i++) {
+        tl_segment_release(segs[i]);
+    }
+    free(segs);
+    tl__alloc_destroy(&alloc);
+
+    char msg[160];
+    snprintf(msg, sizeof msg, "L1 sort comparisons over %d L1 segments: %llu for a flush, want 0",
+             (int)B, (unsigned long long)flush_cmps);
+    TEST_ASSERT_MSG(flush_cmps == 0, msg);
+    /* The additions' sort alone: the heap sort's bound 2 A log2 A + 2 A is 1,529 */
+    snprintf(msg, sizeof msg, "L1 sort comparisons for %d L1 additions: %llu, want < 1600",
+             (int)A, (unsigned long long)compact_cmps);
+    TEST_ASSERT_MSG(compact_cmps < 1600, msg);
+    TEST_ASSERT_MSG(placed, "the additions are not in window order among the kept L1 segments");
+}
+#endif /* TL_TEST_HOOKS */
+
 /* F-044: an L0 addition goes in by generation among the kept L0 segments, not
  * at the end. A compaction that rebased over a flush adds its residual
  * tombstone segment, older than the flushed one; a flush can publish after a
@@ -2328,6 +2426,9 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_manifest_builder_remove_duplicate);
     RUN_TEST(f047_builder_rejects_every_invalid_list);
     RUN_TEST(f047_builder_cost_is_flat);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f047_build_merges_l1_instead_of_sorting);
+#endif
     RUN_TEST(f044_builder_places_l0_by_generation);
 
     /* Edge case tests */

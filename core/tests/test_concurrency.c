@@ -853,6 +853,90 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
     TEST_ASSERT_EQ_U64(0, manual_waits);
 }
 
+/*---------------------------------------------------------------------------
+ * CP5-A-1 (F-044): an application thread that appends one record and flushes,
+ * as fast as it can, next to the background worker (the review's starve.c,
+ * over 200 one-record L1 segments that every manifest build copies). A flush
+ * that lands during a merge makes the publish rebase; none may throw its merge
+ * away. 3b91e01 lost 3 publish windows in a row now and then and did: 3 to 6
+ * merges in each of 30 Debug runs (1 to 62 per 4 s run in the review), as
+ * 1.4.0 did on any flush. A short merge (Release) sees no flush in some runs
+ * of F044_FLUSHES, so the loop goes on until a publish has rebased, up to 100
+ * times as many flushes, while L0 stays under F044_FLUSHES segments ("trigger
+ * not reached" otherwise; it needs two CPUs: on one, the worker mostly
+ * compacts between two flushes). L0 must drain once the loop stops; its peak
+ * is only reported: flush_mu is not fair, and on a loaded machine the loop
+ * can hold a publish off for thousands of flushes (1 Release run in 300, at a
+ * load of 8 on 8 CPUs, landed no compaction in its second half, peak L0
+ * 2,551). Counts only: the loop length is a number of flushes.
+ *---------------------------------------------------------------------------*/
+#define F044_FLUSHES 4000
+
+TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t pre[200];
+    for (int i = 0; i < 200; i++) {
+        pre[i] = (tl_record_t){ .ts = (tl_ts_t)i * 1000, .handle = 1 };
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append_batch(tl, pre, 200, 0));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_stats_t s0 = conc_stats(tl);
+    for (int i = 0; i < 1000 && (s0.segments_l0 != 0 || s0.segments_l1 != 200); i++) {
+        tl_sleep_ms(10);   /* liveness poll: the preload compacts (up to 10 s) */
+        s0 = conc_stats(tl);
+    }
+
+    uint32_t errors = 0;
+    uint64_t peak_l0 = 0;
+    uint64_t done_mid = 0;
+    uint64_t rebases = 0;
+    int flushes = 0;
+    for (; flushes < F044_FLUSHES ||
+           (rebases == 0 && peak_l0 < F044_FLUSHES && flushes < 100 * F044_FLUSHES); flushes++) {
+        tl_ts_t ts = 200 * 1000 + flushes;   /* into the newest windows */
+        tl_status_t ast = tl_append(tl, ts, (tl_handle_t)1);
+        tl_status_t fst = tl_flush(tl);
+        errors += (ast != TL_OK && ast != TL_EBUSY) || (fst != TL_OK && fst != TL_EBUSY);
+        if (flushes % 64 == 0 || flushes == F044_FLUSHES / 2) {
+            tl_stats_t s = conc_stats(tl);
+            peak_l0 = TL_MAX(peak_l0, s.segments_l0);
+            rebases = s.compaction_publish_ebusy - s0.compaction_publish_ebusy;
+            if (flushes == F044_FLUSHES / 2) {
+                done_mid = s.compactions_total;
+            }
+        }
+    }
+    tl_stats_t s1 = conc_stats(tl);
+    tl_stats_t s2 = s1;
+    for (int i = 0; i < 1000 && s2.segments_l0 > 8; i++) {
+        tl_sleep_ms(10);   /* liveness poll: the worker catches up (up to 10 s) */
+        s2 = conc_stats(tl);
+    }
+    tl_close(tl);
+
+    rebases = s1.compaction_publish_ebusy - s0.compaction_publish_ebusy;
+    uint64_t exhausted = rebases - (s1.compaction_retries - s0.compaction_retries);
+    char msg[256];
+    snprintf(msg, sizeof msg,
+             "%llu merges thrown away, %llu failed steps (%llu rebases in %d flushes, %llu + %llu compactions, "
+             "peak L0 %llu)",
+             (unsigned long long)exhausted, (unsigned long long)(s1.maint_failures - s0.maint_failures),
+             (unsigned long long)rebases, flushes, (unsigned long long)(done_mid - s0.compactions_total),
+             (unsigned long long)(s1.compactions_total - done_mid), (unsigned long long)peak_l0);
+    TEST_ASSERT_EQ_U64(0, s0.segments_l0);
+    TEST_ASSERT_EQ_U64(200, s0.segments_l1);
+    TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_MSG(rebases > 0, "trigger not reached: no flush landed during a merge");
+    TEST_ASSERT_MSG(exhausted == 0 && s1.maint_failures == s0.maint_failures, msg);
+    TEST_ASSERT_MSG(s2.segments_l0 <= 8, "L0 did not drain back to max_delta_segments");
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -864,6 +948,7 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(conc_snapshot_acquire_during_publication);
     RUN_TEST_OR_EXIT(f116_oracle_readers_during_maintenance);
     RUN_TEST_OR_EXIT(conc_writer_reader_interleave);
+    RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
 
     /* Backpressure wait (F-003) */
     RUN_TEST_OR_EXIT(f003_zero_wait_write_counts_no_wait);

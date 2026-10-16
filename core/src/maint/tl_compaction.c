@@ -20,13 +20,19 @@
 
 #ifdef TL_TEST_HOOKS
 /* When > 0, tl_compact_publish() decrements this counter and returns
- * TL_EBUSY instead of publishing, simulating manifest races for retry
- * exhaustion tests.
+ * TL_EBUSY instead of publishing: a failed compaction step for the tests of
+ * the worker's backoff and of tl_maint_step's pending request (a publish no
+ * longer loses to a flush, CP5-A-1).
  *
  * volatile: keeps the compiler from caching the value across publish
  * call boundaries even though tests are single-threaded. Modify only
  * from single-threaded test code. */
 volatile int tl_test_force_ebusy_count = 0;
+
+/* When set, tl_compact_publish() calls it between its manifest build and the
+ * compare under writer_mu, the window a concurrent flush can land in (F-044,
+ * CP5-A-1). Set and cleared while no other thread publishes. */
+void (*tl_test_publish_hook)(tl_timelog_t* tl) = NULL;
 #endif
 
 /*===========================================================================
@@ -1266,29 +1272,43 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
     }
 #endif
 
-    /* Build new manifest off-lock (must not hold writer_mu). */
+    /* flush_mu from the build to the swap: a flush, the only other publisher,
+     * waits for this publish instead of landing between its build and its
+     * compare (CP5-A-1). One that published during the merge moved the
+     * manifest: rebase and build again, which no flush can overtake now, so
+     * the loop runs at most twice and the merge is never thrown away. */
+    TL_LOCK_FLUSH(tl);
     tl_manifest_t* new_manifest = NULL;
-    st = tl__build_compaction_manifest(ctx, ctx->base_manifest, &new_manifest);
-    if (st != TL_OK) {
-        return st;
-    }
+    for (;;) {
+        /* Build off writer_mu. */
+        st = tl__build_compaction_manifest(ctx, ctx->base_manifest, &new_manifest);
+        if (st != TL_OK) {
+            TL_UNLOCK_FLUSH(tl);
+            return st;
+        }
+#ifdef TL_TEST_HOOKS
+        if (tl_test_publish_hook != NULL) {
+            tl_test_publish_hook(tl);
+        }
+#endif
+        /* Compare and swap under writer_mu: no allocation beyond this point. */
+        TL_LOCK_WRITER(tl);
+        if (tl->manifest == ctx->base_manifest) {
+            break;
+        }
 
-    /* Validate and swap under lock. No allocation beyond this point. */
-    TL_LOCK_WRITER(tl);
-
-    /* The manifest moved since the base was pinned: a flush published, the
-     * only other publisher. It added L0 segments newer than every input and
-     * whose tombstones up to applied_seq the merge applied, so the merge
-     * stays valid: rebase onto the live manifest and let the caller publish
-     * again (F-044). That build's validate_removals is the presence check:
-     * every input must still be there. */
-    if (tl->manifest != ctx->base_manifest) {
+        /* The flush added L0 segments newer than every input and whose
+         * tombstones up to applied_seq the merge applied, so the merge stays
+         * valid: rebase onto the live manifest (F-044). The rebuild's
+         * validate_removals is the presence check: every input must still be
+         * there, or TL_EINVAL (only a second, out-of-contract compactor). */
         tl_manifest_t* live = tl_manifest_acquire(tl->manifest);
         TL_UNLOCK_WRITER(tl);
         tl_manifest_release(new_manifest);
         tl_manifest_release(ctx->base_manifest);
         ctx->base_manifest = live;
-        return TL_EBUSY;
+        tl_atomic_inc_u64(&tl->compaction_publish_ebusy);   /* the lost compare */
+        tl_atomic_inc_u64(&tl->compaction_retries);         /* and the build after it */
     }
 
     /* Seqlock-bracketed manifest swap so concurrent readers retry past
@@ -1308,6 +1328,7 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
 #endif
 
     TL_UNLOCK_WRITER(tl);
+    TL_UNLOCK_FLUSH(tl);
 
     tl_manifest_release(old_manifest);
 
@@ -1372,9 +1393,8 @@ static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     return w;
 }
 
-tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
+tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
     TL_ASSERT(tl != NULL);
-    TL_ASSERT(max_retries > 0);  /* publish loop must execute at least once */
     if (capped != NULL) {
         *capped = false;
     }
@@ -1420,74 +1440,50 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, int max_retries, bool* capped) {
         return st;
     }
 
-    /* Bounded publish loop over one merge. TL_EBUSY from publish: a flush
-     * published since the attempt's base was taken (at selection for the
-     * first attempt), and publish rebased ctx onto the live manifest, so the
-     * next attempt publishes the same merge (F-044). Exhaustion always
-     * returns TL_EBUSY per the header contract; any other failure propagates
-     * as-is. */
-    for (int attempt = 0; attempt < max_retries; attempt++) {
-        st = tl_compact_publish(&ctx);
-        if (st != TL_EBUSY) {
-            if (st == TL_OK) {
-                /* Drop callbacks fire only after publish succeeds: at this
-                 * point the records are truly retired from the live
-                 * manifest. Firing earlier would let user code free a
-                 * payload that is still visible to readers. */
-                if (ctx.on_drop_handle != NULL) {
-                    for (size_t i = 0; i < ctx.dropped_len; i++) {
-                        ctx.on_drop_handle(ctx.on_drop_ctx,
-                                           ctx.dropped_records[i].ts,
-                                           ctx.dropped_records[i].handle);
-                    }
-                }
-
-                tl_atomic_inc_u64(&tl->compactions_total);
-                if (capped != NULL) {
-                    *capped = ctx.capped;
-                }
-
-                /* Grid freeze and window commit happen under a single
-                 * maint_mu acquisition. The window is the one this merge
-                 * used: the adaptive candidate, or the default widened for
-                 * sparse data (F-104), which commits only with the freeze.
-                 * Once frozen, it is the frozen window. */
-                bool adaptive = tl->config.adaptive.target_records > 0;
-                if (ctx.output_l1_len > 0 || adaptive) {
-                    TL_LOCK_MAINT(tl);
-
-                    /* First L1 segment seals the window grid; subsequent
-                     * adaptive resizes would invalidate L1 partitioning. */
-                    if (ctx.output_l1_len > 0) {
-                        tl->window_grid_frozen = true;
-                    }
-
-                    tl->effective_window_size = candidate_window;
-                    if (adaptive) {
-                        tl_adaptive_record_success(&tl->adaptive);
-                    }
-
-                    TL_UNLOCK_MAINT(tl);
-                }
+    /* One publish: it rebases over a flush instead of losing to it (F-044), so
+     * the merge is never thrown away. TL_EBUSY comes only from the test
+     * failpoint; any failure propagates as-is. */
+    st = tl_compact_publish(&ctx);
+    if (st == TL_OK) {
+        /* Drop callbacks fire only after publish succeeds: at this point the
+         * records are truly retired from the live manifest. Firing earlier
+         * would let user code free a payload that is still visible to
+         * readers. */
+        if (ctx.on_drop_handle != NULL) {
+            for (size_t i = 0; i < ctx.dropped_len; i++) {
+                ctx.on_drop_handle(ctx.on_drop_ctx,
+                                   ctx.dropped_records[i].ts,
+                                   ctx.dropped_records[i].handle);
             }
-            tl_compact_ctx_destroy(&ctx);
-            return st;
         }
 
-        /* EBUSY: count the missed publish; a retry is counted only when
-         * another attempt actually follows. */
-        tl_atomic_inc_u64(&tl->compaction_publish_ebusy);
-        if (attempt + 1 < max_retries) {
-            tl_atomic_inc_u64(&tl->compaction_retries);
+        tl_atomic_inc_u64(&tl->compactions_total);
+        if (capped != NULL) {
+            *capped = ctx.capped;
+        }
+
+        /* Grid freeze and window commit happen under a single maint_mu
+         * acquisition. The window is the one this merge used: the adaptive
+         * candidate, or the default widened for sparse data (F-104), which
+         * commits only with the freeze. Once frozen, it is the frozen window. */
+        bool adaptive = tl->config.adaptive.target_records > 0;
+        if (ctx.output_l1_len > 0 || adaptive) {
+            TL_LOCK_MAINT(tl);
+
+            /* First L1 segment seals the window grid; subsequent adaptive
+             * resizes would invalidate L1 partitioning. */
+            if (ctx.output_l1_len > 0) {
+                tl->window_grid_frozen = true;
+            }
+
+            tl->effective_window_size = candidate_window;
+            if (adaptive) {
+                tl_adaptive_record_success(&tl->adaptive);
+            }
+
+            TL_UNLOCK_MAINT(tl);
         }
     }
     tl_compact_ctx_destroy(&ctx);
-
-    /* Retries exhausted: tell the adaptive policy to back off next time. */
-    if (tl->config.adaptive.target_records > 0) {
-        TL_LOCK_MAINT(tl);
-        tl_adaptive_record_failure(&tl->adaptive);
-        TL_UNLOCK_MAINT(tl);
-    }
-    return TL_EBUSY;
+    return st;
 }

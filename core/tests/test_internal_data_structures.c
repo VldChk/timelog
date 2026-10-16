@@ -19,6 +19,9 @@
 #include "internal/tl_intervals.h"
 #include "internal/tl_heap.h"
 #include "internal/tl_math.h"
+#include "internal/tl_sort.h"
+#include "internal/tl_atomic.h"
+#include <math.h>
 
 #include <string.h>
 #include <time.h>
@@ -340,6 +343,83 @@ TEST_DECLARE(ds_recvec_sort_with_seqs_shapes) {
     }
     tl__alloc_destroy(&alloc);
 }
+
+#ifdef TL_TEST_HOOKS
+extern tl_atomic_u64 tl_test_recvec_sort_compares;   /* tl_recvec.c */
+
+static uint64_t g_f166_ptr_cmps;
+
+static int f166_ptr_cmp(const void* a, const void* b) {
+    g_f166_ptr_cmps++;
+    uintptr_t x = (uintptr_t)*(const char* const*)a;
+    uintptr_t y = (uintptr_t)*(const char* const*)b;
+    return (x > y) - (x < y);
+}
+
+/* CP5-A-3 (F-166, F-157 part c; F-047): the in-tree sorts make O(n log n)
+ * comparisons on every input, nothing else in the suite would notice an
+ * O(n^2) sort (the results are the same). At n = 100,000 a sort may make at
+ * most 3 n log2 n: the bottom-up merge sort makes at most n per pass over
+ * ceil(log2 n) = 17 passes, 1.03 n log2 n; the heap sort two per level of
+ * each sift-down, at most 2 n log2 n + 2 n, 2.12 n log2 n. An insertion sort
+ * makes about n^2 / 4 on shuffled input, 500 times the bound. Inputs sorted,
+ * reversed, all equal and shuffled: tl_recvec_sort_with_seqs on (ts, seq)
+ * pairs, tl__sort on pointers into one buffer. */
+TEST_DECLARE(f166_in_tree_sorts_make_n_log_n_comparisons) {
+    enum { N = 100000 };
+    const double bound = 3.0 * N * log2((double)N);
+    static const char* names[4] = {"sorted", "reversed", "equal", "shuffled"};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_seq_t* seqs = malloc(N * sizeof *seqs);
+    size_t* perm = malloc(N * sizeof *perm);
+    char* buf = malloc(N);
+    const char** ptrs = malloc(N * sizeof *ptrs);
+    TEST_ASSERT(seqs != NULL && perm != NULL && buf != NULL && ptrs != NULL);
+    uint64_t x = 88172645463325252ull;
+    for (size_t i = 0; i < N; i++) {   /* Fisher-Yates, xorshift64 */
+        perm[i] = i;
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        size_t k = (size_t)(x % (i + 1));
+        size_t t = perm[k]; perm[k] = perm[i]; perm[i] = t;
+    }
+    for (int shape = 0; shape < 4; shape++) {
+        tl_recvec_t rv;
+        tl_recvec_init(&rv, &alloc);
+        for (size_t i = 0; i < N; i++) {
+            size_t key = shape == 0 ? i : shape == 1 ? N - 1 - i : shape == 2 ? 0 : perm[i];
+            TEST_ASSERT_STATUS(TL_OK, tl_recvec_push(&rv, (tl_ts_t)key, 0));
+            seqs[i] = (tl_seq_t)i;   /* equal records keep their seq order */
+            ptrs[i] = buf + key;
+        }
+        uint64_t rv0 = tl_atomic_load_relaxed_u64(&tl_test_recvec_sort_compares);
+        TEST_ASSERT_STATUS(TL_OK, tl_recvec_sort_with_seqs(&rv, seqs));
+        uint64_t rv_cmps = tl_atomic_load_relaxed_u64(&tl_test_recvec_sort_compares) - rv0;
+        g_f166_ptr_cmps = 0;
+        tl__sort((void*)ptrs, N, sizeof *ptrs, f166_ptr_cmp);
+        uint64_t ptr_cmps = g_f166_ptr_cmps;
+
+        bool sorted = true;
+        for (size_t i = 1; i < N && sorted; i++) {
+            const tl_record_t* a = tl_recvec_get(&rv, i - 1);
+            const tl_record_t* b = tl_recvec_get(&rv, i);
+            sorted = (a->ts < b->ts || (a->ts == b->ts && seqs[i - 1] < seqs[i])) && ptrs[i - 1] <= ptrs[i];
+        }
+        tl_recvec_destroy(&rv);
+        char msg[200];
+        snprintf(msg, sizeof msg, "%s input of %d: %llu merge sort and %llu heap sort comparisons, bound %.0f",
+                 names[shape], (int)N, (unsigned long long)rv_cmps, (unsigned long long)ptr_cmps, bound);
+        TEST_ASSERT_MSG(rv_cmps > 0 && ptr_cmps > 0, msg);   /* else the counters missed the sorts */
+        TEST_ASSERT_MSG((double)rv_cmps <= bound && (double)ptr_cmps <= bound, msg);
+        TEST_ASSERT_MSG(sorted, msg);
+    }
+    free(seqs);
+    free(perm);
+    free(buf);
+    free(ptrs);
+    tl__alloc_destroy(&alloc);
+}
+#endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
  * Interval Set Tests
@@ -1494,6 +1574,9 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(ds_recvec_destroy_idempotent);
     RUN_TEST(ds_recvec_sort_with_seqs_tie_breaker);
     RUN_TEST(ds_recvec_sort_with_seqs_shapes);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f166_in_tree_sorts_make_n_log_n_comparisons);
+#endif
 
     /* Math helper tests */
     RUN_TEST(ds_math_overflow_i64);

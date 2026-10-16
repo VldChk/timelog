@@ -785,15 +785,6 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
 }
 
 /*===========================================================================
- * Compaction Delegation
- *===========================================================================*/
-
-/* Cap on publish retries when a concurrent writer races us during compaction:
- * we rebuild and try again, but bound the loop so a runaway producer cannot
- * starve the maintenance worker. */
-#define TL_COMPACT_MAX_RETRIES 3
-
-/*===========================================================================
  * Flush Implementation
  *
  * Flush uses the rebase-publish pattern (shared with compaction) to keep the
@@ -999,9 +990,9 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
         return TL_OK;
     }
 
-    /* Bounded retry: a concurrent compaction may move the manifest while we
-     * publish. Rebuild and try again, but cap the loop so a heavy writer
-     * cannot starve the flusher. */
+    /* Bounded retry, a guard only: a compaction publishes under flush_mu
+     * too, which this flush holds, so nothing moves the manifest while it
+     * publishes (CP5-A-1). */
     for (int attempt = 0; attempt < 3; attempt++) {
         st = flush_publish(tl, mr, seg);
         if (st != TL_EBUSY) {
@@ -1814,7 +1805,7 @@ static void* tl__maint_worker_entry(void* arg) {
         if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&
             tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {
             bool capped = false;
-            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
+            tl_status_t st = tl_compact_one(tl, &capped);
 
             if (st == TL_OK || st == TL_EOF) {
                 compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
@@ -2007,7 +1998,7 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
 
     if (do_compact) {
         bool capped = false;
-        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES, &capped);
+        tl_status_t st = tl_compact_one(tl, &capped);
 
         /* An explicit request stays armed while a cap left L0 work (F-155)
          * and after a transient failure; anything else consumes it. */
