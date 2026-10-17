@@ -139,6 +139,57 @@ def test_f173_one_core_lock_hold_per_write():
     assert first == 2, f"the first insert took core_lock {first} times, not 2 (grow outside, then write)"
 
 
+@pytest.mark.parametrize("payload", ["shared", "None"])
+def test_f208_a_batch_of_one_payload_grows_the_live_table_by_one_entry(payload):
+    """F-208: a write reserves live-table room only for the payloads it can add. 1M records of one shared payload, or
+    of None, need one entry; bind-u8's registration reserved room for all 1M (a table of 2^21 slots, 64 MiB), and the
+    table never shrinks. Counted: the table's capacity (Timelog._lock_stats()["live_cap"], test builds)."""
+    _require_hooks()
+    from array import array
+
+    from timelog import Timelog
+
+    n, obj = 1_000_000, (object() if payload == "shared" else None)
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log.bulk_append(array("q", range(n)), [obj] * n)
+    cap, stored = log._lock_stats()["live_cap"], len(log)
+    log.close()
+    assert stored == n, f"trigger not reached: {stored} of {n} records stored"
+    assert cap < 1024, f"1M records of one payload ({payload}) grew the live table to {cap} slots (F-208)"
+
+
+def test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold():
+    """F-211: a write of more than 4096 payloads registers them before it takes core_lock for the insert, 4096 per
+    live_lock hold, so a reader (core_lock) and a drain (live_lock) wait for at most one chunk. bind-u8 registered a
+    whole batch inside the insert's core_lock hold, in one live_lock hold: on 3.14t a reader's len() waited 60 ms
+    during a 1M-payload bulk_append. A single append still registers inside its one core_lock hold, one live_lock
+    hold (F-173). Counted (Timelog._lock_stats(), test builds): the most payloads registered in one core_lock hold and
+    in one live_lock hold."""
+    _require_hooks()
+    import sys
+    from array import array
+
+    from timelog import Timelog
+
+    n = 1_000_000
+    objs = [object() for _ in range(n)]
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log._lock_stats(True)
+    log.bulk_append(array("q", range(n)), objs)
+    batch = log._lock_stats(True)
+    log.append(n, object())
+    one = log._lock_stats(True)
+    stored, held = len(log), sys.getrefcount(objs[7])
+    log.close()
+    released = held - sys.getrefcount(objs[7])     # outside the assert: its rewriting holds a reference
+    assert stored == n + 1, f"trigger not reached: {stored} records stored"
+    assert released == 1, f"close() released a payload {released} times, not once"
+    assert (batch["core_lock"][2], batch["live_lock"][2]) == (0, 4096), (
+        f"a 1M-payload bulk_append registered {batch['core_lock'][2]} payloads in one core_lock hold and "
+        f"{batch['live_lock'][2]} in one live_lock hold (F-211) {batch}")
+    assert (one["core_lock"][0], one["core_lock"][2], one["live_lock"][0]) == (1, 1, 1), one
+
+
 _BACKPRESSURE = dedent(
     """
     import gc, json, os, threading, time
@@ -211,3 +262,111 @@ def test_f003_a_backpressure_wait_stalls_no_other_thread(compat_package_root):
     assert out["gap"] < w / 4, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
     assert out["gc"] < w / 4, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
     assert out["read"] < w / 4, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"
+
+
+_BUSY_OUTCOME = dedent(
+    """
+    import json, os, time
+    from timelog import Timelog, TimelogBusyError
+
+    WAIT = int(os.environ["WAIT_MS"])
+    log = Timelog(busy_policy="raise", sealed_max_runs=1, memtable_max_bytes=64 << 10, sealed_wait_ms=WAIT)
+    log.stop_maintenance()       # set the stage with the worker stopped
+    log.append(0, 0)
+    ts = 1
+    while log.stats()["memtable"]["sealed_runs"] == 0:   # seal one run that holds record 0
+        log.extend([(t, t) for t in range(ts, ts + 1000)])
+        ts += 1000
+    log.delete_range(0, 1)       # the worker's flush of that run drops record 0: the seam holds the worker
+    log.start_maintenance()
+    pc, op = time.perf_counter, log.stats()["operational"]
+    w0, b0, out = op["backpressure_waits"], log.busy_events, {"raised": False, "write": 0.0}
+    end = pc() + 20
+    while pc() < end:
+        a = pc()
+        try:
+            log.append(ts, ts)   # the write that seals into the full queue waits up to WAIT ms
+        except TimelogBusyError:
+            out["raised"] = True
+        out["write"], out["ts"] = pc() - a, ts
+        ts += 1
+        if out["raised"] or out["write"] >= 0.25:   # the first write that waited for the held worker
+            break
+    out["stored"] = out["ts"] in log
+    out["waits"] = log.stats()["operational"]["backpressure_waits"] - w0
+    out["busy"] = log.busy_events - b0
+    log.close()
+    print(json.dumps(out))
+    """
+)
+
+
+@pytest.mark.parametrize("wait_ms", [300, 4000])
+def test_f003_a_timed_out_backpressure_wait_is_busy_a_relieved_one_is_not(compat_package_root, wait_ms):
+    """F-003 (CP4-B-3): the binding's backpressure wait keeps the engine's outcome. The worker sits 2 s in the drop
+    callback of its flush (the seam), so the write that seals into the full queue (sealed_max_runs=1) waits: with
+    sealed_wait_ms=300 it times out, raises TimelogBusyError under busy_policy="raise" with its record stored, and
+    busy_events and backpressure_waits grow by one each; with sealed_wait_ms=4000 the hold ends first and the write
+    returns without raising. A binding that reported a timed-out wait as success passed every suite."""
+    _require_hooks()
+    out = _run_child(_BUSY_OUTCOME, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": "2000000",
+                                                          "WAIT_MS": str(wait_ms)})
+    if wait_ms == 300:
+        assert out["raised"] and out["write"] >= 0.3, f"trigger not reached: no write timed out in its wait {out}"
+        assert out["stored"] and (out["busy"], out["waits"]) == (1, 1), f"a timed-out wait's outcome is wrong {out}"
+    else:
+        assert out["write"] >= 1.0 and out["waits"] >= 1, f"trigger not reached: no write waited for the hold {out}"
+        assert not out["raised"] and out["busy"] == 0, f"a relieved wait reported busy {out}"
+
+
+def test_f209_an_insert_side_ebusy_stays_busy_and_counts_no_wait():
+    """F-209: a write's TL_EBUSY that came from its insert (an out-of-order head flush refused at the OOO run limit,
+    32 runs) with room in the sealed queue stays busy: TimelogBusyError under busy_policy="raise", the record stored,
+    no backpressure wait counted. bind-u8's wait turned it into success: tl_wait_backpressure found room, counted a
+    wait that never happened and returned TL_OK. No seam: the run limit is reached by the write pattern."""
+    import time
+    from array import array
+
+    from timelog import Timelog, TimelogBusyError
+
+    chunk = 16384                                   # the OOO chunk for this budget (TL_OOO_CHUNK_MAX_RECORDS)
+    log = Timelog(busy_policy="raise", sealed_max_runs=1, sealed_wait_ms=4000, memtable_max_bytes=64 << 20,
+                  ooo_budget_bytes=48 << 20)
+    log.stop_maintenance()
+    top = [10**12]
+
+    def ooo_batch():                                # 16384 records below every earlier one: an OOO head flush
+        ts = array("q", range(top[0], top[0] - chunk, -1))
+        top[0] -= chunk
+        try:
+            log.bulk_append(ts, [None] * chunk)
+        except TimelogBusyError:                    # stored; the worker is stopped
+            pass
+
+    log.append(top[0] + 1, None)                    # the active run's last timestamp: what follows is out of order
+    for _ in range(40):                             # 32 runs seal the first memtable into the empty queue
+        ooo_batch()
+        if log.stats()["memtable"]["sealed_runs"]:
+            break
+    for _ in range(40):                             # 32 more runs: the run limit, and the queue full
+        ooo_batch()
+    log.start_maintenance()                         # the worker flushes the queued run: room again
+    end = time.monotonic() + 30
+    while log.stats()["memtable"]["sealed_runs"] and time.monotonic() < end:
+        time.sleep(0.01)
+    op, busy = log.stats(), log.busy_events
+    raised = False
+    try:
+        log.append(top[0], None)                    # the head flush is refused at the run limit; the seal succeeds
+    except TimelogBusyError:
+        raised = True
+    after = log.stats()
+    stored, events = top[0] in log, log.busy_events
+    log.close()
+    assert op["memtable"]["sealed_runs"] == 0, f"trigger not reached: the queue never had room {op['memtable']}"
+    assert after["operational"]["seals_total"] == op["operational"]["seals_total"] + 1, (
+        f"trigger not reached: the write did not seal {op['operational']} {after['operational']}")
+    assert raised and stored, f"an insert-side TL_EBUSY was reported as success (F-209); stored={stored}"
+    assert after["operational"]["backpressure_waits"] == op["operational"]["backpressure_waits"], (
+        f"a wait was counted that never started (F-209) {op['operational']} {after['operational']}")
+    assert events == busy + 1, f"busy_events grew by {events - busy}, not 1"

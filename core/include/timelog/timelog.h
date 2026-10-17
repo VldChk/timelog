@@ -472,18 +472,23 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  * (returns at once if there is room), then performs the seal the write could
  * not, as the in-write wait does: TL_OK leaves the engine where a relieved
  * in-write wait leaves it, the run sealed and queued for the worker. The seal
- * may call on_drop_handle for records it drops, like a write.
+ * may call on_drop_handle for records it drops, like a write. A write whose
+ * TL_EBUSY came from its insert (an out-of-order head flush that failed:
+ * cause (c) above) leaves no seal pending: then nothing is waited for and the
+ * TL_EBUSY stands.
  *
- * @return TL_OK     Room in the queue, and any pending seal is done
+ * @return TL_OK     Room in the queue, and the pending seal is done
  *         TL_EBUSY  Timeout, or the seal failed (the records stay stored); or
  *                   at once, with no wait, when no worker runs (manual mode,
- *                   or after tl_maint_stop()): nothing can free a slot
+ *                   or after tl_maint_stop()): nothing can free a slot; or at
+ *                   once when no seal is pending
  *         TL_EINVAL tl is NULL
  *
- * backpressure_waits counts one per call while a worker runs; a write that
- * returned TL_EBUSY without waiting (sealed_wait_ms == 0) counts none, so an
- * event counts once. A tl_maint_stop() that lands during the wait ends it
- * (TL_EBUSY), as it ends a write's in-call wait.
+ * backpressure_waits counts one per wait that starts (the sealed queue full
+ * when the call begins); a write that returned TL_EBUSY without waiting
+ * (sealed_wait_ms == 0) counts none, so an event counts once. A
+ * tl_maint_stop() that lands during the wait ends it (TL_EBUSY), as it ends
+ * a write's in-call wait.
  *
  * Threading: a write call, under the same contract as tl_append (serialize
  * it with the other writes; never race tl_close()).

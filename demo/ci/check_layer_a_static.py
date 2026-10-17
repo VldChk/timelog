@@ -210,7 +210,30 @@ def scan_c_text(rel: str, text: str) -> list[str]:
         for rule in RULES
         if rule.pattern.search(line) and rel not in rule.allowed_in
     ]
-    return violations + check_heap_traverse_invariants(rel, text)
+    return violations + check_heap_traverse_invariants(rel, text) + check_op_lock_waits(rel, text)
+
+
+# F-002 (CP4-A-8): an op_lock holder runs a long engine call detached, so a thread that waits for op_lock attached holds
+# up every stop-the-world for the whole call on free-threaded builds (F-001's shape). TL_PY_WAIT_FREE (py_timelog.h)
+# waits detached there; the one other acquisition is tl_py_begin_long_op_locked's, which can only meet a waiter's
+# instant acquire and release. ponytail: one line at a time, as for core_lock.
+OP_LOCK_WAIT = re.compile(r"\bPyThread_acquire_lock(?:_timed)?\s*\([^;]*\bop_lock\b")
+OP_LOCK_HEADER = "bindings/cpython/include/timelogpy/py_timelog.h"
+OP_LOCK_BEGIN = ("bindings/cpython/src/py_timelog.c", "PyThread_acquire_lock(self->op_lock, 1);")
+
+
+def check_op_lock_waits(rel: str, text: str) -> list[str]:
+    """op_lock acquisitions outside py_timelog.h and the first one of tl_py_begin_long_op_locked's line."""
+    if rel == OP_LOCK_HEADER:
+        return []
+    out, spent = [], False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if OP_LOCK_WAIT.search(line):
+            if (rel, line.strip()) == OP_LOCK_BEGIN and not spent:
+                spent = True
+                continue
+            out.append(f"{rel}:{lineno}: op_lock acquired outside the op-token helpers: {line.strip()}")
+    return out
 
 
 def check_heap_traverse_invariants(rel: str, text: str) -> list[str]:

@@ -127,11 +127,11 @@ TEST(f173_note_n_all_or_nothing)
     }
 
     ASSERT_EQ(tl_py_live_note_n(ctx, objs, 1, 0, 0), TL_EBUSY);  /* no table yet */
-    ASSERT_EQ(tl_py_live_reserve(ctx, 1), TL_OK);
+    ASSERT_EQ(tl_py_live_reserve(ctx, objs, 1), TL_OK);
     ASSERT_EQ(tl_py_live_note_n(ctx, objs, 1, 0, 0), TL_OK);
     ASSERT_EQ(tl_py_live_note_n(ctx, objs + 1, 99, 0, 0), TL_EBUSY);  /* 99 more do not fit the first table */
     ASSERT_EQ(ctx->live_len, 1);
-    ASSERT_EQ(tl_py_live_reserve(ctx, 99), TL_OK);
+    ASSERT_EQ(tl_py_live_reserve(ctx, objs + 1, 99), TL_OK);
     ASSERT_EQ(tl_py_live_note_n(ctx, objs + 1, 99, 0, 0), TL_OK);
     ASSERT_EQ(ctx->live_len, 100);
 

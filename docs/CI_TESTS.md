@@ -111,6 +111,12 @@ real race (one against a thread that has since finished, or a `tp_traverse`
 against a write made with no thread state attached), which CI then does not
 see; the local `ft-tsan-full` leg (a TSan-built interpreter) counts both kinds.
 
+GitHub CI builds no variant with the test seams (`-DTL_PY_MODULE_TEST_HOOKS`). The
+local matrix (`demo/ci/validate_matrix.py --tier full`) runs the seam tests in two
+legs: `py-314t-hooks` (3.14t) and `py-313-hooks` (3.13, a GIL build:
+`test_concurrency_stalls.py` and `test_ft_deadlocks.py`, whose free-threaded-only
+cases skip; the GIL halves of F-002 and F-003).
+
 ## Packaging and Release Workflows
 
 1. PR packaging validation: `.github/workflows/packaging-pr.yml`

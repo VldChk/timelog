@@ -123,6 +123,15 @@ class LayerAStaticCheckTests(unittest.TestCase):
         self.assertTrue(layer_a.scan_c_text("bindings/cpython/src/py_timelog.c", line), "bypass not flagged")
         self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_timelog.h", line), [])
 
+    def test_f002_op_lock_is_taken_only_by_the_op_token_helpers(self) -> None:
+        begin = "    PyThread_acquire_lock(self->op_lock, 1);\n"   # tl_py_begin_long_op_locked's one acquisition
+        src = "bindings/cpython/src/py_timelog.c"
+        self.assertEqual(layer_a.scan_c_text(src, begin), [])
+        self.assertTrue(layer_a.scan_c_text(src, begin + begin), "a second attached op_lock wait not flagged")
+        self.assertTrue(layer_a.scan_c_text("bindings/cpython/src/py_iter.c", begin), "an op_lock wait elsewhere passed")
+        self.assertTrue(layer_a.scan_c_text(src, "    PyThread_acquire_lock(self->op_lock, 0);\n"), "try-lock passed")
+        self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_timelog.h", begin + begin), [])
+
     def test_f145_live_tree_is_clean(self) -> None:
         if not (layer_a.ROOT / ".git").exists():
             self.skipTest("not a git checkout (the matrix runs demo/tests in a copy without the binding "

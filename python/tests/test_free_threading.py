@@ -96,6 +96,58 @@ def test_f001_smoke_readers_and_gc_collect(compat_runtime, run_isolated, readers
     assert min(out["reads"]) > 0 and out["collections"] >= 10, out
 
 
+def test_f002_a_reader_iterates_while_maint_step_compacts(compat_runtime, run_isolated):
+    """F-002 (CP4-B-4): maint_step() runs under the op token without core_lock, so other threads acquire snapshots,
+    iterate and count while the engine compacts: the binding relies on tl_maint_step being safe beside readers. A
+    reader iterates while the main thread's maint_step() merges eight overlapping L0 segments. The ft-tsan and
+    ft-tsan-full legs run this file with the extension built with TSan, so a race between the compaction and a reader
+    is a report there; here every read must see every record.
+    """
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import array, json, random, threading, time
+        from timelog import Timelog
+
+        n, segs = 20_000, 8
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        rnd = random.Random(7)
+        for _ in range(segs):                   # overlapping L0 segments: the compaction merges them
+            log.bulk_append(array.array("q", [rnd.randrange(10**7) for _ in range(n)]), [None] * n)
+            log.flush()
+        log.compact()                           # requested: the next maint_step() runs it
+        stop, reads = threading.Event(), []
+
+        def reader():
+            while not stop.is_set():
+                a = time.monotonic()
+                k = sum(1 for _ in log.range(0, 10**7))
+                reads.append((a, time.monotonic(), k, len(log)))
+
+        th = threading.Thread(target=reader)
+        th.start()
+        while not reads:
+            time.sleep(0.001)
+        m0 = time.monotonic()
+        while log.maint_step():                 # the compaction, detached, under the op token
+            pass
+        m1 = time.monotonic()
+        stop.set()
+        th.join()
+        st = log.stats()
+        log.close()
+        print(json.dumps({"compactions": st["operational"]["compactions_total"], "l0": st["storage"]["segments_l0"],
+                          "inside": sum(a < m1 and b > m0 for a, b, _, _ in reads),
+                          "counts": sorted({(k, c) for _, _, k, c in reads}), "n": n * segs}))
+        """
+    )
+
+    out = run_isolated(script, timeout=300)
+    assert out["compactions"] >= 1 and out["l0"] == 0 and out["inside"] >= 1, f"trigger not reached: {out}"
+    assert out["counts"] == [[out["n"], out["n"]]], f"a read during the compaction saw a wrong count {out}"
+
+
 def test_f001_smoke_traverse_during_flush(compat_runtime, run_isolated):
     """No-hook smoke of F-001's traverse half; the deterministic test is in test_ft_deadlocks.py.
 

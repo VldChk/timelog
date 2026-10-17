@@ -236,6 +236,7 @@ typedef struct {
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     _Atomic(uint64_t) test_core_lock_ops;   /**< test builds: core_lock acquisitions (Timelog._lock_stats) */
+    _Atomic(uint64_t) test_core_lock_noted; /**< test builds: most payloads registered in one core_lock hold */
 #endif
 
 } PyTimelog;

@@ -24,6 +24,7 @@ per row:
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
+  py-hooks  the same seam tests on a GIL build (TL_PY_313 with the seams): the GIL halves of F-002 and F-003
   py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
           ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); a report that the
           ft-tsan-full leg counts (validate_matrix.tsan_findings) fails
@@ -68,6 +69,7 @@ SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": 
           "core-san": (None, {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "LSAN_OPTIONS": "",
                               "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})}
 SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1"})
+SUITES["py-hooks"] = ("313", {"TL_REQUIRE_TEST_HOOKS": "1"})
 SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
 SUITES["consumer"] = (None, {})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
@@ -296,8 +298,9 @@ mut("F-092", "py-ft", "killed",
 mut("F-152", "py", "killed",
     (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);",
      "                slots[i].ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch_locked;"),
-    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {\n                    p = p->prev;\n                }",
-     "                /* MUTANT: any live pin blocks every release */"),
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {\n                    p = p->prev;\n                    steps++;\n"
+          "                }",
+     "                /* MUTANT: any live pin blocks every release */"),   # re-anchored after F-212's step count
     why="stack 09: a payload is released only when no pin is live")
 # The safety half of the F-152 gate (cp1-c-2): an unsafe gate releases a payload that an open reader can still yield.
 # Killer: test_f152_gate_never_releases_what_an_open_reader_can_yield (no threads: one subprocess).
@@ -537,11 +540,13 @@ _BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n   
 mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
     why="a write waits sealed_wait_ms for a stopped worker (re-anchored after F-003)")
 # F-003 (core/U10): tl_wait_backpressure's contract, killed by the f003_* tests in test_concurrency.c.
+_BP_WAIT = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        !tl_memtable_should_seal(&tl->memtable)) {"
+_BP_COUNT = "        tl_atomic_inc_u64(&tl->backpressure_waits);   /* counted when a wait starts */"
 mut("F-003-zero-wait-count", "core", "killed", (TL, _BP_WRITE, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT */"),
     why="a write with sealed_wait_ms = 0 counts a wait, so the binding's wait counts each event twice")
-mut("F-003-stopped-worker", "core", "killed", (TL, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64", "    if (0) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    tl_atomic_inc_u64"),
+mut("F-003-stopped-worker", "core", "killed", (TL, _BP_WAIT, "    if (0) {   /* MUTANT */"),   # re-anchored after F-209
     why="tl_wait_backpressure waits for a stopped worker")
-mut("F-003-wait-uncounted", "core", "killed", (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_LOCK_MEMTABLE(tl);", "    TL_LOCK_MEMTABLE(tl);   /* MUTANT */"),
+mut("F-003-wait-uncounted", "core", "killed", (TL, _BP_COUNT, "        /* MUTANT: no count */"),   # re-anchored after F-209
     why="tl_wait_backpressure counts no wait")
 mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
@@ -1356,6 +1361,60 @@ mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hy
                                    "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
     why="adaptive={'hysteresis_pct': -1} is named by the deprecated flat keyword")
 
+# ---- cp4-fix-a (CP4 fix-up a): the batch registration (F-208, F-211), the backpressure outcome (F-209), the op
+# token's order (F-002-reattach), the probe count (F-212); suite py-hooks: the seam tests on a GIL build (CP4-A-2).
+mut("F-208", "py-ft-hooks", "killed",
+    (PYH, "    if (tl_py_live_ensure(ctx, n, 0) == TL_OK) {\n        return TL_OK;\n    }",
+     "    if (1) {\n        return tl_py_live_ensure(ctx, n, grow);   /* MUTANT: room for every record */\n    }"),
+    why="a batch reserves live-table room for all its records, 1M records of one payload a 2^21-slot table "
+        "(test_f208_a_batch_of_one_payload_grows_the_live_table_by_one_entry)")
+mut("F-211", "py-ft-hooks", "killed",
+    (PYT, "    if (n > TL_PY_NOTE_CHUNK) {\n        return tl_py_prenote_large_and_lock(",
+     "    if (0) {   /* MUTANT: a large batch registers inside the insert's core_lock hold */\n"
+     "        return tl_py_prenote_large_and_lock("),
+    why="a 1M-payload bulk_append registers all its payloads inside core_lock, in one live_lock hold "
+        "(test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold)")
+mut("F-211-chunk", "py-ft-hooks", "killed",
+    (PYT, "            size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;",
+     "            size_t k = n - done;   /* MUTANT: the whole batch in one live_lock hold */"),
+    why="a large batch registers outside core_lock but in one live_lock hold: a drain spins through it "
+        "(test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per_hold)")
+mut("F-209", "py", "killed",
+    (TL, _BP_WAIT, "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT: F-209 reverted */"),
+    why="a write whose TL_EBUSY came from its insert (the OOO run limit) with room in the sealed queue reports "
+        "success and counts a wait (test_f209_an_insert_side_ebusy_stays_busy_and_counts_no_wait)")
+mut("F-003-timeout", "py-ft-hooks", "killed",
+    (TL, "    TL_UNLOCK_MEMTABLE(tl);\n    if (!have_space) {\n        return TL_EBUSY;\n    }",
+     "    TL_UNLOCK_MEMTABLE(tl);\n    if (!have_space) {\n        return TL_OK;   /* MUTANT: a timed-out wait reports success */\n    }"),
+    why="a backpressure wait that ran out its timeout reports success: no TimelogBusyError, busy_events not counted "
+        "(test_f003_a_timed_out_backpressure_wait_is_busy_a_relieved_one_is_not[300]; CP4-B-3)", threaded=True)
+mut("F-002-reattach", "py-ft-hooks", "killed",
+    (PYT, "    tl_py_test_hold_env(\"TL_PY_TEST_CALL_HOLD_US\");\n#endif\n    tl_py_end_long_op(self);\n    Py_END_ALLOW_THREADS\n",
+     "    tl_py_test_hold_env(\"TL_PY_TEST_CALL_HOLD_US\");\n#endif\n    Py_END_ALLOW_THREADS\n"
+     "    tl_py_end_long_op(self);   /* MUTANT: the op token given back after re-attaching */\n"),
+    (PYT, "    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n    tl_py_end_long_op(self);\n"
+          "    Py_END_ALLOW_THREADS\n",
+     "    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;\n    Py_END_ALLOW_THREADS\n"
+     "    tl_py_end_long_op(self);   /* MUTANT */\n"),
+    why="a long call and the backpressure wait give the op token back after re-attaching: a daemon frozen at exit "
+        "keeps it and a teardown close() hangs; on GIL builds a second writer deadlocks "
+        "(test_f002_teardown_close_after_a_daemon_held_the_op_token, CP4-C-2)", threaded=True)
+mut("F-171-walk", "py-ft-hooks", "killed",
+    (PYH, "                while (p != NULL && p->stamp > slots[i].stamp) {",
+     "                p = ctx->pin_tail;   /* MUTANT: each node searches from the youngest pin again */\n"
+     "                while (p != NULL && p->stamp > slots[i].stamp) {"),
+    why="F-171 (a): CP1's O(nodes x pins) walk; the gate counts chunk x readers pin steps per hold "
+        "(test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold; lock_probes.py hold_readers, F-212)")
+mut("F-002-oplock-rule", "ci", "killed",
+    ("demo/ci/check_layer_a_static.py", "    return violations + check_heap_traverse_invariants(rel, text) + check_op_lock_waits(rel, text)\n",
+     "    return violations + check_heap_traverse_invariants(rel, text)   # MUTANT: op_lock waits unchecked\n"),
+    why="the Layer A gate checks core_lock waits only: an attached op_lock wait anywhere passes "
+        "(test_f002_op_lock_is_taken_only_by_the_op_token_helpers, CP4-A-8)")
+# CP4-A-2, CP4-B-10, CP4-C-5: the same seam rows on a GIL build, where F-002 and F-003 froze the interpreter.
+for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
+           ("F-002", "F-002-exclusion", "F-003", "F-003-lock", "F-173", "F-002-reattach")]:
+    mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
@@ -1412,7 +1471,7 @@ class Suite:
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
-        if self.name == "py-ft-hooks":  # the test seams; wheels never define them
+        if self.name in ("py-ft-hooks", "py-hooks"):  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
         if self.name == "oracle":  # F-102: the tombstone trigger within reach of a log, as in the oracle leg
             cfg.append("-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64")
@@ -1461,6 +1520,7 @@ class Suite:
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
                 "py-ft-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
+                "py-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
             rc, out = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log,

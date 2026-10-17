@@ -4,12 +4,21 @@
     python3 benchmarks/lock_probes.py [--runs 20] [--jobs 2] [--only a,b] [--skip a,b]
 
 The review's lock repros that cannot become plain tests (review-scratch f001-variant/probes,
-verify-f001-variant/probes, fixstack-b/convoy_bench2.py; scratchpad rv-cp1-b r6 and r15b for the holds), as one
-script with its pass thresholds below. Every run of a probe is a child interpreter (this file, --child) under a
-timeout, so a hang is a FAIL, not a stuck gate. The thresholds are in-process ratios and counts, never a wall-clock
-bound (PLAN 4a), and generous: the defects they catch are 10-1000x off. A probe that needs the test seams
-(-DTL_PY_MODULE_TEST_HOOKS) or a GIL SKIPs elsewhere and says why. --only/--skip take name prefixes.
-Exit status 1 if any run FAILs.
+verify-f001-variant/probes; scratchpad rv-cp1-b r6 and r15b for the holds), as one script with its pass thresholds
+below. Every run of a probe is a child interpreter (this file, --child) under a timeout, so a hang is a FAIL, not a
+stuck gate. The thresholds are in-process ratios and counts, never a wall-clock bound (PLAN 4a), and generous: the
+defects they catch are 10-1000x off. A probe that needs the test seams (-DTL_PY_MODULE_TEST_HOOKS) SKIPs elsewhere and
+says why. --only/--skip take name prefixes. Exit status 1 if any run FAILs.
+
+Each probe's tag says what a recorded red run shows it catches (F-212); "smoke" marks a natural probe that passes on
+its finding's revert, so it proves nothing alone: F-001's acceptance is the seam test
+test_f001_stop_the_world_while_a_thread_waits_for_core_lock, F-167's test_f167_teardown_hook_after_a_daemon_waited_for_
+pin_lock (python/tests/test_ft_deadlocks.py). Red runs, 3 of 3 each (CP4 review c; cp4-fix-a on 3.13 and 3.14t hooks
+builds): exit_longcall hangs on the op token given back after re-attaching (opend); hold_gate 95-218x on an unchunked
+gate; hold_exit 44-123x on CP1's exit; hold_readers 4,096,000 pin steps per hold (chunk x readers) on CP1's walk;
+stall 0.95-0.98x on F-002 or F-001 reverted.
+starve and convoy are gone: no core_lock holder detaches since F-002, so they passed on every base they were written
+for, and F-002's seam tests carry "no core_lock holder detaches".
 """
 import argparse
 import gc
@@ -27,15 +36,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 from timelog import Timelog, TimelogError, _timelog
 
-STARVE_WAIT = 10     # starve_*: a waiter's longest wait (one in progress counts) < 10x the longest engine call
-STARVE_CALLS = 0.1   # starve_*: every waiter completes at least one call per 10 engine calls
-CONVOY = 0.1         # convoy: a core_lock getter completes >= 0.1x the calls of a pure-Python getter beside it
 STALL = 0.5          # stall: an unrelated thread's longest gap <= 0.5x the engine call another thread waits for
 HOLD = 10            # hold_gate, hold_exit: pin_lock's longest hold (holder CPU time) grows < 10x for 100x the nodes,
                      # the shortest of 3 runs per size: other processes' memory traffic now and then stretches one
                      # 4096-node hold of a 1M run past 10x; CP1's exit, one O(nodes) hold, measures 44-123x this way
-HOLD_READERS = 20    # hold_readers: ... and < 20x for 1,000x the open readers (the gate walks the pin list once per
-                     # 4096-node chunk, O(pins) per hold by design; the defect, O(nodes x pins), is ~1000x)
+# hold_readers: a count, not a time (F-212): the most pin-list steps in one drain-gate hold is at most readers + 1 (the
+# cursor only steps back, once per 4096-node chunk); CP1's walk takes chunk x readers. The time ratio is printed only:
+# memory traffic from other processes moves the 1,000-reader hold 3-5x (CP4 review c).
 
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 HOOKS = bool(getattr(_timelog, "_TEST_HOOKS", False))
@@ -195,38 +202,39 @@ def exit_pins(hook, readers=4, ranges=2, batch=20_000):   # f001-variant v5_pins
     exit_after(closer, prog)
 
 
-@probe("F-001", timeout=60)
+@probe("F-001 smoke", timeout=60)
 def exit_holder_close(run):
     exit_holder("close")
 
 
-@probe("F-001", timeout=60)
+@probe("F-001 smoke", timeout=60)
 def exit_holder_len(run):
     exit_holder("len")
 
 
-@probe("F-167", timeout=60)
+@probe("F-167 smoke", timeout=60)
 def exit_pins_heavy(run):                       # natural: no seam, the review's heavy shape
     exit_pins("close", readers=8, ranges=4, batch=100_000)
 
 
-@probe("F-167", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
+@probe("F-167 smoke", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
 def exit_pins_close(run):                       # forced: every drain holds pin_lock 2 ms
     exit_pins("close")
 
 
-@probe("F-167", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
+@probe("F-167 smoke", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
 def exit_pins_len(run):
     exit_pins("len")
 
 
-@probe("F-167", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
+@probe("F-167 smoke", needs="hooks", timeout=60, TL_PY_TEST_DRAIN_HOLD_US="2000")
 def exit_pins_drop(run):
     exit_pins("drop")
 
 
-@probe("F-001", needs="hooks", timeout=90)
-def exit_longcall(run):                         # verify-f001-variant v7: a healthy daemon is inside maint_step
+@probe("F-002", needs="hooks", timeout=90)
+def exit_longcall(run):                         # verify-f001-variant v7: a healthy daemon is inside maint_step;
+                                                # it hangs if the call gives the op token back after re-attaching
     lg, closer = exit_setup("close", expect="closed")
     ooo_log(100_000, lg)
     long_calls()
@@ -242,104 +250,7 @@ def exit_longcall(run):                         # verify-f001-variant v7: a heal
         closer.why = "trigger not reached: maint_step ended before the exit"
 
 
-# --- starvation, convoy, stall: core_lock waiters against long engine calls (F-001, F-002) --------------------------
-
-def starve(w, seconds=2.0, batch=200_000):     # f001-variant fair_bench.py, op retired_queue_len
-    log = Timelog(maintenance="disabled", busy_policy="silent")
-    eng, res, cur = [], [None] * w, [None] * w
-
-    def engine(stop):
-        base, i, objs = 0, 0, [None] * batch
-        while not stop.is_set():
-            ts = array("q", range(base, base + batch))
-            base += batch
-            t0 = pc()
-            log.bulk_append(ts, objs)
-            t1 = pc()
-            log.flush()
-            eng.extend((t1 - t0, pc() - t1))
-            if i % 4 == 3:
-                t0 = pc()
-                log.compact()
-                log.maint_step()
-                eng.append(pc() - t0)
-            i += 1
-
-    def waiter(k, stop):
-        n, mx = 0, 0.0
-        while not stop.is_set():
-            cur[k] = t0 = pc()
-            log.retired_queue_len
-            d = pc() - t0
-            cur[k] = None
-            n, mx = n + 1, max(mx, d)
-        res[k] = (n, mx)
-
-    stop = threading.Event()
-    ths = [spawn(engine, stop, daemon=False)] + [spawn(waiter, k, stop, daemon=False) for k in range(w)]
-    time.sleep(seconds)
-    now = pc()
-    waiting = [now - c for c in cur if c is not None]
-    stop.set()
-    for th in ths:
-        th.join()
-    log.close()
-    if len(eng) < 4:
-        return emit(False, f"trigger not reached: {len(eng)} engine calls")
-    longest, fewest = max(eng), min(n for n, _ in res)
-    worst = max([mx for _, mx in res] + waiting)
-    emit(worst < STARVE_WAIT * longest and fewest >= STARVE_CALLS * len(eng),
-         f"longest wait {worst / longest:.2f}x the longest engine call; fewest calls {fewest} for {len(eng)} "
-         f"engine calls")
-
-
-@probe("F-001,F-002")
-def starve_1(run):
-    starve(1)
-
-
-@probe("F-001,F-002")
-def starve_4(run):
-    starve(4)
-
-
-@probe("F-002", needs="gil")
-def convoy(run, seconds=2.0, batch=5000):       # f001-variant convoy_min.py, fixstack-b convoy_bench2.py
-    log, plain, n = Timelog(maintenance="disabled", busy_policy="silent"), types.SimpleNamespace(x=0), {}
-
-    def engine(stop):                           # flush: the op token held, thread state detached
-        base, objs, k = 0, [None] * batch, 0
-        while not stop.is_set():
-            log.bulk_append(array("q", range(base, base + batch)), objs)
-            base += batch
-            log.flush()
-            k += 1
-        n["engine"] = k
-
-    def getter(key, f):
-        def run(stop):
-            k = 0
-            while not stop.is_set():
-                f()
-                k += 1
-            n[key] = k
-        return run
-
-    def burner(stop):                           # pure-Python CPU: competes for the GIL only
-        x = 0
-        while not stop.is_set():
-            for _ in range(1000):
-                x += 1
-
-    run_for(seconds, engine, getter("lock", lambda: log.retired_queue_len), getter("plain", lambda: plain.x),
-            burner, burner)
-    log.close()
-    if n["engine"] < 10:
-        return emit(False, f"trigger not reached: {n['engine']} engine iterations")
-    ratio = n["lock"] / max(n["plain"], 1)
-    emit(ratio >= CONVOY, f"core_lock getter {ratio:.2f}x the pure-Python getter's calls; "
-                          f"{n['engine']} engine iterations")
-
+# --- stall: an unrelated thread while another thread waits for a long engine call (F-002, F-001) ------------------
 
 def stall_once(op, n):
     log, t = ooo_log(n), {}
@@ -386,7 +297,7 @@ def stall_once(op, n):
     return t
 
 
-@probe("F-002", needs="hooks")
+@probe("F-002,F-001", needs="hooks")
 def stall(run, n=100_000):                      # f001-variant e1_gil_stall.py
     bad, worst = [], 0.0
     # A second writer next to another thread's long call is outside the single-writer contract: it waits for the
@@ -405,7 +316,7 @@ def stall(run, n=100_000):                      # f001-variant e1_gil_stall.py
     emit(not bad, "; ".join(bad) or f"worst stall {worst:.3f}x the engine call; gc.collect() never waited")
 
 
-@probe("F-001,F-167")
+@probe("F-001,F-167 smoke")
 def stw(run, seconds=3.0):                      # verify-f001-variant mix_gc2.py and e2_ft_deadlock.py
     log, c = Timelog(busy_policy="silent"), {"read": 0, "gc": 0}
 
@@ -492,7 +403,7 @@ def hold_blocked(n):                            # scratchpad rv-cp1-b r6_pin_exi
     return gate, leave
 
 
-@probe("F-167", needs="hooks")
+@probe("F-171", needs="hooks")
 def hold_gate(run):
     small, big = (min(hold_blocked(n)[0] for _ in range(3)) for n in (10_000, 1_000_000))
     emit(big < HOLD * small, f"a drain gating 1M nodes holds pin_lock {big / small:.2f}x as long as one gating "
@@ -522,25 +433,26 @@ def hold_young(readers, n=100_000):             # scratchpad rv-cp1-b r15b_gate_
     its = [iter(log[n:n + 1]) for _ in range(readers)]   # younger than every node: the gate walks past them
     log._lock_stats(True)
     log.append(n + 5, None)                     # one drain gates the n nodes
-    hold, left = log._lock_stats(True)["pin_lock"][1], log.retired_queue_len
+    stats, left = log._lock_stats(True)["pin_lock"], log.retired_queue_len
     for it in its:
         it.close()
     log.close()
     if pending != n or left != 0:
         raise SystemExit(f"trigger not reached: {pending} of {n} nodes pending, {left} left after the drain")
-    return hold
+    return stats[1], stats[2]                   # the longest hold (holder CPU ns), the most pin-list steps in one
 
 
-@probe("F-167,F-171", needs="hooks")
+@probe("F-171", needs="hooks")
 def hold_readers(run):
-    small, big = hold_young(1), hold_young(1000)
-    emit(big < HOLD_READERS * small, f"a drain with 1,000 open readers holds pin_lock {big / small:.2f}x as long as "
-                                     f"with one ({big / 1e3:.0f} us CPU)")
+    (t1, s1), (tn, sn) = hold_young(1), hold_young(1000)
+    emit(sn <= 1000 + 1 and s1 <= 1 + 1,
+         f"a drain gate hold steps over at most {sn} pins with 1,000 open readers, {s1} with one (limit readers + 1); "
+         f"its longest hold {tn / t1:.2f}x the one-reader hold ({tn / 1e3:.0f} us CPU)")
 
 
 # --- exactly once: every payload released once, none leaked, under every thread kind (f001-variant d4_stress.py) ---
 
-@probe("F-167")
+@probe("F-167 smoke")
 def exact_once(run, seconds=3.0):
     seed = int(run)
     maint = ("background", "disabled")[seed % 2]
@@ -678,8 +590,6 @@ def run_one(name, run):
     _, _, needs, timeout, env = PROBES[name]
     if needs == "hooks" and not HOOKS:
         return "SKIP", "needs a -DTL_PY_MODULE_TEST_HOOKS build (its seams and Timelog._lock_stats)"
-    if needs == "gil" and FT:
-        return "SKIP", "no GIL: a convoy needs threads queued for the GIL"
     env = {**os.environ, **env, **({"PYTHON_GIL": "0"} if FT else {})}
     try:
         p = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", name, str(run)],
@@ -721,7 +631,7 @@ def main():
         if bad:
             failed.append(n)
         tally = " ".join(f"{s} {c}" for s, c in counts.items() if c)
-        print(f"  {n:18s} {PROBES[n][1]:12s} {tally:16s} {bad[0] if bad else rs[-1][1]}")
+        print(f"  {n:18s} {PROBES[n][1]:18s} {tally:16s} {bad[0] if bad else rs[-1][1]}")
     print("RESULT:", f"FAIL ({', '.join(failed)})" if failed else "PASS")
     return 1 if failed else 0
 

@@ -705,31 +705,33 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
  * Performs deferred Py_DECREF for retired objects on that thread.
  *===========================================================================*/
 
+/* obj's live-table entry, or NULL. Caller holds live_lock. */
+static tl_py_live_entry_t* tl_py_live_find_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
+{
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
+                                                   memory_order_relaxed);
+    if (tab == NULL || tab->cap == 0) {
+        return NULL;
+    }
+    size_t mask = tab->cap - 1;
+    for (size_t idx = tl_py_live_hash_ptr(obj) & mask;; idx = (idx + 1) & mask) {
+        tl_py_live_entry_t* e = &tab->e[idx];
+        uint8_t state = atomic_load_explicit(&e->state, memory_order_relaxed);
+        if (state == TL_PY_LIVE_EMPTY) {
+            return NULL;
+        }
+        if (state == TL_PY_LIVE_FULL && e->obj == obj) {
+            return e;
+        }
+    }
+}
+
 /* Epoch at which obj's live-table entry was first inserted; 0 ("assume
  * oldest") when there is no entry (tracking failure). Caller holds live_lock. */
 static uint64_t tl_py_live_first_epoch_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
-    uint64_t epoch = 0;
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
-    if (tab != NULL && tab->cap != 0) {
-        size_t mask = tab->cap - 1;
-        size_t idx = tl_py_live_hash_ptr(obj) & mask;
-        for (;;) {
-            tl_py_live_entry_t* e = &tab->e[idx];
-            uint8_t state = atomic_load_explicit(&e->state,
-                                                 memory_order_relaxed);
-            if (state == TL_PY_LIVE_EMPTY) {
-                break;
-            }
-            if (state == TL_PY_LIVE_FULL && e->obj == obj) {
-                epoch = e->epoch;
-                break;
-            }
-            idx = (idx + 1) & mask;
-        }
-    }
-    return epoch;
+    tl_py_live_entry_t* e = tl_py_live_find_locked(ctx, obj);
+    return e != NULL ? e->epoch : 0;
 }
 
 #define TL_PY_GATE_CHUNK 4096   /* max nodes gated per pin_lock hold */
@@ -901,9 +903,11 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
             tl_py_test_hold(ctx->test_drain_hold_us);
 #endif
             tl_py_pin_t* p = ctx->pin_tail;
+            size_t steps = 0;   /* pin-list steps of this hold: at most the live pins (F-171 a, F-212) */
             for (size_t i = 0; i < k; i++) {
                 while (p != NULL && p->stamp > slots[i].stamp) {
                     p = p->prev;
+                    steps++;
                 }
                 if (p != NULL && p->stamp > slots[i].ins) {
                     /* p's snapshot may hold the record */
@@ -912,6 +916,7 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
                     tl_py_list_add(&rel_head, &rel_tail, slots[i].node);
                 }
             }
+            TL_PY_MUTEX_NOTE_STEPS(&ctx->pin_lock, steps);
             TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);
         }
         free(slots);
@@ -1068,6 +1073,23 @@ static void tl_py_live_drop_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
     }
 }
 
+/* Room for every entry objs[0..n) can add (F-208): n when that fits as it is,
+ * else the payloads without an entry yet, a pointer equal to its predecessor
+ * skipped (an upper bound: a repeat further apart counts again). A batch of
+ * one shared payload or of None needs one entry, not n. Caller holds live_lock. */
+static tl_status_t tl_py_live_ensure_for(tl_py_handle_ctx_t* ctx, PyObject* const* objs,
+                                         size_t n, int grow)
+{
+    if (tl_py_live_ensure(ctx, n, 0) == TL_OK) {
+        return TL_OK;
+    }
+    size_t fresh = 0;
+    for (size_t i = 0; i < n; i++) {
+        fresh += (i == 0 || objs[i] != objs[i - 1]) && tl_py_live_find_locked(ctx, objs[i]) == NULL;
+    }
+    return tl_py_live_ensure(ctx, fresh, grow);
+}
+
 tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n,
                               uint64_t ins_epoch, int grow)
 {
@@ -1081,21 +1103,30 @@ tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, si
     }
 
     TL_PY_MUTEX_LOCK(&ctx->live_lock);
-    tl_status_t st = tl_py_live_ensure(ctx, n, grow);   /* room for all n: no insert fails */
+    tl_status_t st = tl_py_live_ensure_for(ctx, objs, n, grow);   /* room for all: no insert fails */
     for (size_t i = 0; st == TL_OK && i < n; i++) {
         tl_py_live_insert_locked(ctx, objs[i], ins_epoch);
     }
+    TL_PY_MUTEX_NOTE_STEPS(&ctx->live_lock, st == TL_OK ? n : 0);
     TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
     return st;
 }
 
-tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, size_t n)
+tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n)
 {
     TL_PY_MUTEX_LOCK(&ctx->live_lock);
-    tl_status_t st = tl_py_live_ensure(ctx, n, 1);
+    tl_status_t st = tl_py_live_ensure_for(ctx, objs, n, 1);
     TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
     return st;
 }
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx)
+{
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_acquire);
+    return tab != NULL ? tab->cap : 0;
+}
+#endif
 
 void tl_py_live_note_drop(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
@@ -1339,7 +1370,8 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
 
 uint64_t tl_py_retired_queue_len(const tl_py_handle_ctx_t* ctx)
 {
-    /* Approximate: may briefly undercount during batch re-attachment. */
+    /* Approximate: retired minus drained, relaxed loads; nodes claimed, pending
+     * or blocked on a pin all count. */
     uint64_t retired = atomic_load_explicit(
         (_Atomic(uint64_t)*)&ctx->retired_count,
         memory_order_relaxed);
