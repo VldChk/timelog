@@ -47,3 +47,4 @@ df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; do
 0e324cd none  # F-044 (cp5-fix-a): flush_mu's comments only
 845316b22 none  # F-207: the window_size and max_delta_segments docstrings only
 152c9c257 none  # F-002: tl_maint_step thread-safety comments in timelog.h only
+7ec2fcded none  # F-104: docs and the window_size comment in timelog.h only

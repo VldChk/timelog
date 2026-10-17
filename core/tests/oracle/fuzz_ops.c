@@ -67,7 +67,7 @@ typedef struct {
     uint64_t    seed;
     uint64_t    n_ops;
     tl_config_t cfg;
-    tl_ts_t     win;            /* nominal window size (for edge generation) */
+    tl_ts_t     win;            /* window size for edge generation: the engine's (tl_stats) after each full check */
     tl_ts_t     origin;
     int         domain;         /* 0 dense, 1 drift, 2 wide, 3 mix */
     bool        background;
@@ -458,6 +458,8 @@ static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
     if (rc != TL_OK) die("%s: tl_validate -> %s", tag, tl_strerror(rc));
     READ(rc, tl_stats(snap, &st));
     if (rc != TL_OK) die("%s: tl_stats -> %s", tag, tl_strerror(rc));
+    /* window edges follow the engine's grid: the default window widens at the first compaction (F-104, CP5-C-2) */
+    if (current && st.adaptive_window > 0) G.win = st.adaptive_window;
 
     /* full scan */
     tl_iter_t* it = NULL;

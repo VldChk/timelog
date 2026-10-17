@@ -1125,9 +1125,11 @@ typedef struct {
     int         countdown;
     const void* watch;
     int         failed_growths;
+    int         calls;          /* allocation calls, failed or not */
 } fail_alloc_t;
 
 static bool fail_now(fail_alloc_t* fa) {
+    fa->calls++;
     return fa->countdown > 0 && --fa->countdown == 0;
 }
 
@@ -1332,6 +1334,60 @@ TEST_DECLARE(f048_splice_cost_is_flat) {
              "cost(10n) / cost(n) = %.1f, want < 40 (O(n log n): about 12, O(n^2): about 100)",
              ratio);
     TEST_ASSERT_MSG(ratio < 40.0, msg);
+}
+
+/* F-048 (CP5-C-4): the splice builds up to 2k + 1 pieces for k touched
+ * intervals in a stack buffer, without an allocation. Here k = 3, the most
+ * the buffer takes: three intervals at seq 9, then [0, 70) at seq 1 over them
+ * gives the 7 pieces 1 9 1 9 1 9 1. Every allocation fails during that insert
+ * (countdown 1), so it succeeds only if it allocates nothing: the set's own
+ * array already holds 8. */
+TEST_DECLARE(f048_splice_widest_stack_union_allocates_nothing) {
+    fail_alloc_t fa = {0};
+    tl_allocator_t user = {&fa, fail_malloc, fail_calloc, fail_realloc, fail_free};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, &user);
+    tl_intervals_t iv;
+    tl_intervals_init(&iv, &alloc);
+    for (tl_ts_t s = 10; s < 70; s += 20) {
+        TEST_ASSERT_STATUS(TL_OK, intervals_insert_seq(&iv, s, s + 10, 9));
+    }
+    TEST_ASSERT_MSG(iv.len == 3 && iv.cap >= 7, "trigger not reached: no set of 3 intervals with room for 7");
+
+    fa.countdown = 1;
+    tl_status_t st = intervals_insert_seq(&iv, 0, 70, 1);
+    fa.countdown = 0;
+    tl_interval_t want[7];
+    for (int i = 0; i < 7; i++) {
+        want[i] = (tl_interval_t){.start = 10 * i, .end = 10 * i + 10, .max_seq = i % 2 ? 9 : 1};
+    }
+    bool same = same_intervals(&iv, want, 7);
+    tl_intervals_destroy(&iv);
+    tl__alloc_destroy(&alloc);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(same, "the 7-piece union is wrong");
+}
+
+/* F-048 (CP5-C-4): point deletes in append order (one touched interval each)
+ * allocate only when the set's array grows: 10 doublings from 8 to 4,096
+ * entries for 4,096 deletes, O(log n). A per-delete scratch allocation would
+ * make 4,096 more. */
+TEST_DECLARE(f048_point_deletes_allocate_log_n_times) {
+    fail_alloc_t fa = {0};
+    tl_allocator_t user = {&fa, fail_malloc, fail_calloc, fail_realloc, fail_free};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, &user);
+    tl_intervals_t iv;
+    tl_intervals_init(&iv, &alloc);
+    bool ok = true;
+    for (tl_ts_t i = 0; i < 4096 && ok; i++) {
+        ok = intervals_insert_seq(&iv, 2 * i, 2 * i + 1, (tl_seq_t)(i + 1)) == TL_OK;
+    }
+    size_t len = iv.len;
+    tl_intervals_destroy(&iv);
+    tl__alloc_destroy(&alloc);
+    TEST_ASSERT_MSG(ok && len == 4096, "trigger not reached: the 4,096 point deletes did not land");
+    TEST_ASSERT_EQ(10, fa.calls);
 }
 
 /*===========================================================================
@@ -1616,6 +1672,8 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(f048_splice_matches_cell_model);
     RUN_TEST(f022_splice_enomem_changes_nothing);
     RUN_TEST(f048_splice_cost_is_flat);
+    RUN_TEST(f048_splice_widest_stack_union_allocates_nothing);
+    RUN_TEST(f048_point_deletes_allocate_log_n_times);
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);

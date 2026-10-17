@@ -26,6 +26,9 @@
 #include <unistd.h>
 
 #include "timelog/timelog.h"
+#include "internal/tl_defs.h"     /* TL_DEFAULT_TARGET_PAGE_BYTES */
+#include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
+#include "storage/tl_window.h"    /* tl_window_default_size */
 
 static uint64_t R;
 static uint64_t rn(uint64_t n) { R ^= R << 13; R ^= R >> 7; R ^= R << 17; return n ? R % n : 0; }
@@ -333,6 +336,38 @@ static void delete_burst(uint64_t seed) {
 #endif
 }
 
+/* F-104, D31 (CP5-C-7): most default-window logs start with a sparse first compaction, so that each branch of the
+ * first-window estimate runs and a widening after the freeze has room to show (at the cap it changes nothing).
+ * seed % 4 == 1: 2 to 6 records, each alone in its default window, take the 24x cap below a page. 2 and 3: one page
+ * of records over 2, 4 or 8 default windows from the origin stops there; then two records, each alone in a window
+ * next to that L1 segment, compact on the frozen grid (a widening now would build a 24x segment over the old one,
+ * and the publish fails). 0: as drawn. The phase's records are then deleted, and it draws nothing from the log's
+ * generator: the main loop's operations stay what they were. */
+static void sparse_first(const tl_config_t* cfg, uint64_t seed) {
+    if (cfg->window_size != 0 || cfg->adaptive.target_records != 0 || seed % 4 == 0) return;
+    tl_ts_t o = cfg->window_origin, d = tl_window_default_size(cfg->time_unit), w = 24 * d;
+    size_t n = 2 + (size_t)(seed % 5);
+    if (seed % 4 == 1) {
+        for (size_t i = 0; i < n; i++) append(o + (tl_ts_t)i * d + d / 2, (tl_handle_t)(i + 1));
+    } else {
+        w = ((tl_ts_t)2 << (seed % 3)) * d;
+        n = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
+                                                                    : TL_DEFAULT_TARGET_PAGE_BYTES);
+        for (size_t i = 0; i < n; i++) append(o + (tl_ts_t)i * (w / (tl_ts_t)n), (tl_handle_t)(i + 1));
+    }
+    flush_all();
+    compact_all();
+    tl_stats_t s = stats();
+    if (s.adaptive_window != w) bad("the sparse first phase froze %" PRId64 ", want %" PRId64, s.adaptive_window, w);
+    if (seed % 4 != 1) {
+        append(o + w, 1);
+        append(o + 2 * w + w / 2, 2);
+        flush_all();
+        compact_all();
+    }
+    del(o, o + 3 * w);
+}
+
 static void one_log(uint64_t seed) {
     static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
@@ -390,6 +425,7 @@ static void one_log(uint64_t seed) {
     alarm(300);
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }
+    sparse_first(&cfg, seed);
 
     tl_ts_t cursor = base, last = base;
     unsigned p_app = 1000 - 83 - mp[0] - mp[1] - mp[2];

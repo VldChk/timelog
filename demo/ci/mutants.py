@@ -1149,9 +1149,10 @@ mut("F-104-cap", "core", "killed",
     (CMP, "#define TL_SPARSE_WINDOW_CAP 24", "#define TL_SPARSE_WINDOW_CAP 1000000   /* MUTANT: no cap */"),
     why="the widening has no cap (D6): 20,000 hourly records take 8,192-hour windows, and every later delete or late "
         "record rewrites up to 8,192 hours (f104_sparse_default_window_widens_once)")
-mut("F-104-evidence", "core", "killed",
-    (CMP, "            lo = TL_MIN(lo, seg->record_min_ts);\n            hi = TL_MAX(hi, seg->record_max_ts);",
-     "            lo = TL_MIN(lo, seg->min_ts);\n            hi = TL_MAX(hi, seg->max_ts);   /* MUTANT */"),
+mut("F-104-evidence", "core", "killed",  # re-anchored by cp5-fix-c: the estimate walks the records (F-205)
+    (CMP, "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n",
+     "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n"
+     "                rec.ts = TL_MAX(TL_MIN(rec.ts, tl_manifest_l0_get(m, i)->min_ts), from);   /* MUTANT */\n"),
     why="the widening reads L0 bounds that tombstones widen: dense data with a cutoff takes the 24-hour cap "
         "(f104_dense_explicit_and_adaptive_keep_their_window)")
 mut("F-104-freeze-oracle", "oracle", "killed",
@@ -1159,6 +1160,48 @@ mut("F-104-freeze-oracle", "oracle", "killed",
      "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
     why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
         "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
+# ---- cp5-fix-c (CP5 fix-up): the windows the records touch (F-205), a small first compaction (D31), the window in
+# tl_stats (CP5-B-3), and the CP5 tests that pinned nothing (CP5-C-9, CP5-C-4) ----------------------------------------
+_SMALL = (CMP, "        if (n >= 2 && tl__l0_windows(m, w, origin, n) == n) {")
+mut("F-205", "core", "killed",
+    (CMP, "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {",
+     "        next = (found && from != TL_TS_MIN) ? from : next;   /* MUTANT: every window in the span */\n"
+     "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {"),
+    why="the estimate counts every window from the oldest record to the newest, the span: one far record makes dense "
+        "data take the 24-hour cap (f205_one_far_record_keeps_the_default_window)")
+mut("F-104-small", "core", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
+    why="a first compaction under a page keeps one hour for good: 10 hourly records compacted first, then 20,000, "
+        "make 20,010 L1 segments (f104_small_first_compaction_widens_when_every_record_is_alone)")
+mut("F-104-small-alone", "core", "killed", (*_SMALL, "        if (n >= 2) {   /* MUTANT */"),
+    why="any first compaction under a page widens to the cap: 100 records within one second freeze 24 hours "
+        "(f104_dense_explicit_and_adaptive_keep_their_window)")
+mut("F-104-small-oracle", "oracle", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
+    why="the same, reached by diff_model's sparse first phase: a few records alone in their hours keep one hour "
+        "(1 of 40 logs)")
+mut("F-205-stop-oracle", "oracle", "killed",
+    (CMP, "    while (count < stop) {", "    while (count + 1 < stop) {   /* MUTANT */"),
+    why="the window count stops one short, so the first compaction never widens: diff_model's sparse first phase "
+        "freezes one hour (4 of 40 logs)")
+_STATS = (TL, "        out->adaptive_window = tl->effective_window_size;\n        if (tl->config.adaptive.target_records > 0) {\n",
+          "        if (tl->config.adaptive.target_records > 0) {\n"
+          "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n")
+mut("F-104-stats", "core", "killed", _STATS,
+    why="tl_stats reports the window 0 without adaptive sizing: the widened default cannot be read back "
+        "(f104_stats_report_the_effective_window)")
+mut("F-104-stats-py", "py", "killed", _STATS,
+    why="the same through stats()['adaptive']['window'] (test_stats_window_shows_the_widened_default)")
+mut("F-045-seek", "core", "killed",
+    (CMP, "            tl_segment_iter_seek(&it, w_end);\n", "            tl_segment_iter_seek(&it, w_end + 1);   /* MUTANT */\n"),
+    why="the selection walk skips an input record on the next window's start: that window's L1 segment stays "
+        "unselected and the publish fails (f045_record_on_a_window_start_selects_its_window)")
+mut("F-048-heap", "core", "killed",
+    (IV, "    if (k > 3) {\n        pieces.data = NULL;", "    if (k > 3 || iv != NULL) {   /* MUTANT: always the heap */\n        pieces.data = NULL;"),
+    why="every delete allocates its pieces on the heap (f048_point_deletes_allocate_log_n_times)")
+mut("F-048-buffer6", "core", "killed",
+    (IV, "    tl_interval_t local[8];\n    tl_intervals_t pieces = {.data = local, .len = 0, .cap = 8, .alloc = iv->alloc};",
+     "    tl_interval_t local[6];   /* MUTANT */\n    tl_intervals_t pieces = {.data = local, .len = 0, .cap = 6, .alloc = iv->alloc};"),
+    why="a stack buffer of 6 cannot hold the 2k + 1 = 7 pieces of k = 3: the union reallocates a stack pointer "
+        "(f048_splice_widest_stack_union_allocates_nothing)")
 # Compaction due on 4,096 L0 tombstone intervals (F-102 item 5, D19); the oracle builds set the trigger to 64 and
 # diff_model's delete burst checks that maintenance folds them.
 _F102 = (CMP, "    if (tombs >= TL_COMPACT_TOMBSTONE_TRIGGER) {",

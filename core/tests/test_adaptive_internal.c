@@ -932,8 +932,9 @@ TEST_DECLARE(adapt_e2e_open_valid_accepted) {
     tl_close(tl);
 }
 
-TEST_DECLARE(adapt_e2e_stats_disabled_zeros) {
-    /* When adaptive is disabled, stats show zeros */
+TEST_DECLARE(adapt_e2e_stats_disabled_shows_window) {
+    /* When adaptive is disabled, stats show the effective window (the
+     * default widens at the first compaction, F-104) and zeros elsewhere */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     /* adaptive is all zeros (disabled) */
@@ -950,8 +951,7 @@ TEST_DECLARE(adapt_e2e_stats_disabled_zeros) {
     st = tl_stats(snap, &stats);
     TEST_ASSERT_STATUS(TL_OK, st);
 
-    /* Adaptive stats should be zero when disabled */
-    TEST_ASSERT_EQ((tl_ts_t)0, stats.adaptive_window);
+    TEST_ASSERT_EQ(tl_window_default_size(TL_TIME_MS), stats.adaptive_window);
     TEST_ASSERT_EQ((uint64_t)0, stats.adaptive_flush_count);
     TEST_ASSERT_EQ((uint32_t)0, stats.adaptive_failures);
 
@@ -1186,7 +1186,7 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_e2e_config_defaults_zeros);
     RUN_TEST(adapt_e2e_open_invalid_rejected);
     RUN_TEST(adapt_e2e_open_valid_accepted);
-    RUN_TEST(adapt_e2e_stats_disabled_zeros);
+    RUN_TEST(adapt_e2e_stats_disabled_shows_window);
     RUN_TEST(adapt_e2e_stats_enabled_window);
     RUN_TEST(f032_adapt_e2e_compaction_commits_window);
 }

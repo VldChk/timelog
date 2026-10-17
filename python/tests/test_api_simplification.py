@@ -26,8 +26,30 @@ _FLAT_KW = {
 
 
 def _adaptive_on(log):
-    """The engine reports an adaptive window only when adaptive sizing is on."""
-    return log.stats()["adaptive"]["window"] > 0
+    """The engine counts flushes for density only when adaptive sizing is on
+    (the window it reports in every mode, F-104)."""
+    log.append(0, None)
+    log.flush()
+    return log.stats()["adaptive"]["flush_count"] > 0
+
+
+def test_stats_window_shows_the_widened_default():
+    """CP5-B-3: stats()["adaptive"]["window"] is the effective window in every
+    mode. 20,000 hourly records widen the one-hour default to 24 hours at the
+    first compaction (834 L1 segments); with adaptive sizing off the field
+    read 0, so the widened window could not be read back."""
+    hour = 3_600_000
+    with Timelog(maintenance="disabled") as log:
+        assert log.stats()["adaptive"]["window"] == hour
+        for i in range(20_000):
+            log.append(i * hour, None)
+        log.flush()
+        log.compact()
+        while log.maint_step():
+            pass
+        s = log.stats()
+        assert s["storage"]["segments_l1"] == 834, "trigger not reached: the window did not widen"
+        assert s["adaptive"]["window"] == 24 * hour
 
 
 # =============================================================================
