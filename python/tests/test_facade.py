@@ -1213,10 +1213,14 @@ class TestReopenConfig:
         adaptive["target_records"] = 0                 # the caller reuses its dict
         log.close()
         log.reopen(time_unit="us")
-        assert log.stats()["adaptive"]["window"] > 0   # adaptive sizing kept
+        log.append(0, None)
+        log.flush()                                    # the engine counts flushes only with adaptive sizing on;
+        assert log.stats()["adaptive"]["flush_count"] > 0   # the window it reports in every mode (F-104)
         log.close()
         log.reopen(adaptive={"alpha": 0.5})            # no target_records: adaptive sizing off
-        assert log.stats()["adaptive"]["window"] == 0
+        log.append(0, None)
+        log.flush()
+        assert log.stats()["adaptive"]["flush_count"] == 0
         log.close()
 
     def test_f127_min_ts_plants_no_tombstone(self):
