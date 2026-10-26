@@ -704,6 +704,23 @@ class TestPageSpanBuffers:
             span.close()
             log.close()
 
+    def test_f013_exhausted_objects_iterator_stays_exhausted_after_close(self):
+        """StopIteration is final; 1.4.0 raised ValueError('PageSpan is closed') once the span closed."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            it = iter(span.objects())
+            assert list(it) == ["a", "b", "c"]
+            span.close()
+            assert next(it, "STOP") == "STOP"
+        finally:
+            span.close()
+            log.close()
+
 
 # =============================================================================
 # Category 9: Weakrefs

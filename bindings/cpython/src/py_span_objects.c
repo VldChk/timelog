@@ -144,6 +144,7 @@ typedef struct {
     PyObject_HEAD
     PyObject* view;     /* Strong ref to objects view */
     Py_ssize_t index;   /* Current position */
+    int exhausted;      /* StopIteration was raised: raise it for good (F-013) */
 } PyPageSpanObjectsViewIter;
 
 static void objectsviewiter_dealloc(PyPageSpanObjectsViewIter* self)
@@ -192,13 +193,14 @@ static PyObject* objectsviewiter_next(PyPageSpanObjectsViewIter* self)
     PyObject* obj = NULL;
 
     TL_PY_OBJ_LOCK2(self, span);
-    if (self->view == NULL) {
+    if (self->view == NULL || self->exhausted) {
         err = 1;
     } else if (span->closed) {
         err = 2;
     } else {
         Py_ssize_t len = (Py_ssize_t)span->len;
         if (self->index >= len) {
+            self->exhausted = 1;
             err = 1;
         } else {
             /* h non-NULL and decode non-NULL while open — see getitem. */

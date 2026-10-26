@@ -410,6 +410,9 @@ Focus: correctness fixes from the October 2026 review.
 - `PageSpan.objects()`: an index below `-len(view)` raises `IndexError`; 1.4.0
   added the length a second time and returned a payload (`view[-4]` of three
   was `view[-1]`).
+- An exhausted iterator over `PageSpan.objects()` keeps raising
+  `StopIteration` after its span is closed; 1.4.0 raised
+  `ValueError: PageSpan is closed`.
 
 ### For contributors
 

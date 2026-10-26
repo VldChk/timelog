@@ -1116,6 +1116,10 @@ mut("F-009", "py", "killed",
      "/* MUTANT: len() added again */"),
     why="the objects view adds len() to a negative index CPython already adjusted: view[-4] of 3 is view[-1] "
         "(test_f009_objects_view_negative_index_out_of_range_raises)")
+mut("F-013", "py", "killed", (_PSO, "    if (self->view == NULL || self->exhausted) {",
+                              "    if (self->view == NULL) {   /* MUTANT: exhaustion not latched */"),
+    why="an exhausted objects-view iterator raises ValueError once its span closes "
+        "(test_f013_exhausted_objects_iterator_stays_exhausted_after_close)")
 
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",
