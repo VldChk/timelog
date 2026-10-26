@@ -73,9 +73,8 @@
  * Handle-drop callback semantics:
  * - Callbacks are DEFERRED until AFTER a successful publish. During merge,
  *   dropped (ts, handle) pairs are collected but not fired.
- * - A rebased publish keeps them (same merge). On failure or exhausted
- *   attempts, pending drops are discarded and will be re-collected from
- *   the next merge.
+ * - A rebased publish keeps them (same merge). On failure, pending drops
+ *   are discarded and will be re-collected from the next merge.
  * - The callback is a "retired" notification, NOT a "safe to free" signal:
  *   existing snapshots may still reference the dropped record. Users who
  *   need safe payload reclamation must layer their own epoch / RCU /
