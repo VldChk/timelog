@@ -468,7 +468,9 @@ To avoid ABBA deadlocks, the binding uses this order:
    the start of a long call (`tl_py_begin_long_op_locked`): a leaf, whose waiters (`TL_PY_WAIT_FREE`) hold no
    other lock
 3. acquire `live_lock` only inside small bounded sections; it and `pin_lock` are leaves, taken under `core_lock`
-   (a write's registration, F-173; a reader's pin entry, F-152) or alone
+   (a write's registration, F-173; a reader's pin entry, F-152) or alone. A write registers at most 4,096
+   payloads per `live_lock` hold; a larger batch registers its payloads before it takes `core_lock`, chunk by
+   chunk (F-211)
 4. enter Python object critical sections only for short object-local field access
 5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
