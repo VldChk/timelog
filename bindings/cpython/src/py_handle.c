@@ -73,6 +73,14 @@ void tl_py_test_hold_env(const char* name)
     tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
 }
 
+/* Test seam (F-158): the next live-table growth fails as if its calloc did. */
+static atomic_int tl_py_test_fail_growth;
+
+void tl_py_test_fail_next_live_growth(void)
+{
+    atomic_store_explicit(&tl_py_test_fail_growth, 1, memory_order_relaxed);
+}
+
 /* Acquisitions and the longest hold of each binding mutex, for
  * Timelog._lock_stats(). Written only by the holder. A hold is timed in the
  * holder's CPU time where the platform has a thread clock, so a holder the OS
@@ -239,6 +247,11 @@ static tl_status_t tl_py_live_rehash(tl_py_handle_ctx_t* ctx, size_t new_cap)
     tl_py_live_table_t* old_tab = atomic_load_explicit(&ctx->live_tab,
                                                        memory_order_relaxed);
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    if (atomic_exchange_explicit(&tl_py_test_fail_growth, 0, memory_order_relaxed)) {
+        return TL_ENOMEM;
+    }
+#endif
     tl_py_live_table_t* tab = (tl_py_live_table_t*)calloc(
         1, sizeof(*tab) + new_cap * sizeof(tab->e[0]));
     if (tab == NULL) {

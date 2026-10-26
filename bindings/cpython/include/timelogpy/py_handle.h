@@ -448,6 +448,8 @@ tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, PyObject* const* objs, s
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /** Test builds: the live table's capacity (Timelog._lock_stats). */
 size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx);
+/** Test builds: the next live-table growth fails as if its calloc did (F-158). */
+void tl_py_test_fail_next_live_growth(void);
 #endif
 
 /**
