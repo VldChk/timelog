@@ -18,7 +18,7 @@ Example::
 from __future__ import annotations
 
 from itertools import islice as _islice
-from typing import TYPE_CHECKING, Any, Iterator, SupportsIndex
+from typing import TYPE_CHECKING, Any, Iterator, NoReturn, SupportsIndex
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
@@ -541,6 +541,14 @@ class Timelog(_CTimelog):
             "mostly_ordered_default": self._mostly_ordered_default,
         }
         return s
+
+    # ------------------------------------------------------------------
+    # Protocols: pickling and copying (F-133)
+    # ------------------------------------------------------------------
+
+    def __reduce__(self) -> NoReturn:
+        """A log holds live engine state: pickle.dumps (every protocol), copy.copy and copy.deepcopy raise."""
+        raise TypeError(f"cannot pickle {type(self).__name__!r} object")
 
     # ------------------------------------------------------------------
     # Read path

@@ -96,10 +96,10 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
                                 int t2_unbounded,
                                 const char* kind)
 {
-    /* Only "segment" kind is supported. */
+    /* Only "segment" kind is supported. No function name: views() reaches here too (F-133). */
     if (kind == NULL || strcmp(kind, "segment") != 0) {
         PyErr_Format(PyExc_ValueError,
-            "page_spans: kind must be 'segment', got '%s'", kind ? kind : "(null)");
+            "kind must be 'segment', got '%s'", kind ? kind : "(null)");
         return NULL;
     }
 
@@ -380,6 +380,8 @@ static PyMethodDef PyPageSpanIter_methods[] = {
      "Context manager entry."},
     {"__exit__", (PyCFunction)PyPageSpanIter_exit, METH_VARARGS,
      "Context manager exit (closes iterator)."},
+    {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
+     "Raises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 

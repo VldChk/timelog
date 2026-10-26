@@ -84,7 +84,6 @@ REQUIRED_BINDING_METHODS = [
     "prev_ts",
     "validate",
     "page_spans",
-    "views",
     "__enter__",
     "__exit__",
 ]

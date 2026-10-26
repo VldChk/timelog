@@ -470,6 +470,8 @@ static PyMethodDef PyPageSpan_methods[] = {
      "Context manager entry."},
     {"__exit__", (PyCFunction)PyPageSpan_exit, METH_VARARGS,
      "Context manager exit (closes span if no buffers exported)."},
+    {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
+     "Raises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 
