@@ -150,9 +150,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   iterate a bounded window and reverse the materialized list, or walk
   backwards with `prev_ts()`.
 - `log[ts] = obj` APPENDS — it never replaces (multimap semantics). For
-  upsert behavior, `del log[ts]` first; each such delete is a tombstone, and
-  once 4,096 of them are flushed a compaction runs that rewrites each window
-  they touch (`docs/configuration.md`, "Pending deletes trigger compaction").
+  upsert behavior, `del log[ts]` first; each such delete adds about one
+  tombstone interval, and once the flushed ones hold 4,096 a compaction runs
+  that rewrites each window they touch (`docs/configuration.md`, "Pending
+  deletes trigger compaction").
 
 ## Delete API
 
