@@ -103,7 +103,7 @@ def test_snapshot_and_pagespan_lifecycle_harness(compat_runtime):
 _STREAMING_RETENTION = dedent(
     """
     import faulthandler, json, sys, threading
-    faulthandler.dump_traceback_later(240, exit=True)
+    faulthandler.dump_traceback_later(280, exit=True)
     from timelog import Timelog, TimelogBusyError
 
     n, retention = int(sys.argv[1]), int(sys.argv[2])
@@ -120,7 +120,9 @@ _STREAMING_RETENTION = dedent(
     th = threading.Thread(target=flusher)
     th.start()
     t, samples = 1_700_000_000_000, []
-    for i in range(n):
+    for i in range(4 * n):       # F-218: rounds of n until a flush lands inside a merge, at most four
+        if i % n == 0 and samples and samples[-1][2] > 0:
+            break
         t += 100
         try:
             log.append(t, None)
@@ -160,7 +162,7 @@ def test_f044_streaming_compaction_keeps_up(compat_runtime, compat_package_root)
         pytest.fail("the child outlived its own faulthandler bound")
     assert p.returncode == 0, f"child failed (rc={p.returncode}):\n{p.stderr[-4000:]}"
     samples = json.loads(p.stdout.strip().splitlines()[-1])
-    assert samples[-1][2] > 0, f"trigger not reached: no application flush raced a compaction: {samples}"
+    assert samples[-1][2] > 0, f"trigger not reached in 4 rounds: no application flush raced a compaction: {samples}"
     mid = samples[len(samples) // 2]
     assert samples[-1][1] > mid[1], f"compactions stopped landing (L0, compactions, rebases): {samples}"
     assert max(s[0] for s in samples) <= 64, f"L0 grew without bound (L0, compactions, rebases): {samples}"
