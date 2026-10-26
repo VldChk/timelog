@@ -48,3 +48,4 @@ df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; do
 845316b22 none  # F-207: the window_size and max_delta_segments docstrings only
 152c9c257 none  # F-002: tl_maint_step thread-safety comments in timelog.h only
 7ec2fcded none  # F-104: docs and the window_size comment in timelog.h only
+a735765 none  # packaging only: the sdist leaves out lab/ and the coverage files; the pkg leg checks the sdist list (CP9b)
