@@ -21,7 +21,8 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 ## Maintenance and Flush Retries
 
 `Contract`
-- `TL_EBUSY` from maintenance/flush paths can indicate publish contention and is retryable.
+- `TL_EBUSY` from `tl_maint_start()` / `tl_maint_stop()` means a stop is in progress: retry later. Flush and
+  `tl_maint_step()` no longer return it for publish contention: flushes and compactions publish in turn (F-044).
 - `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation.
 - `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
   step's inputs stay in place. `TL_EBUSY` and `TL_ENOMEM` (`TimelogBusyError`, `MemoryError`) are transient:

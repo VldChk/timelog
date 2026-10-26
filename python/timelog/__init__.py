@@ -149,9 +149,9 @@ class Timelog(_CTimelog):
             "raise": Raise TimelogBusyError (record still inserted).
             "silent": Silently continue (record inserted).
             "flush": Auto-flush then continue (record inserted).
-            Note: TL_EBUSY can also occur for flush/maintenance publish
-            retries; those are safe to retry and are not controlled by
-            busy_policy.
+            Note: since 1.5 flush() and maint_step() no longer raise
+            TimelogBusyError for a publish conflict (F-044); busy_policy
+            covers writes only.
         memtable_max_bytes: Maximum bytes before memtable seals (0 = engine
             default; else at least 256).
         target_page_bytes: Target size for storage pages (0 = engine default).
