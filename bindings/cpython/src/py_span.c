@@ -252,7 +252,7 @@ static int pagespan_getbuffer(PyObject* exporter, Py_buffer* view, int flags)
         } else {
             view->shape = NULL;
         }
-        if (flags & PyBUF_STRIDES) {
+        if ((flags & PyBUF_STRIDES) == PyBUF_STRIDES) {   /* not PyBUF_ND alone (F-101) */
             view->strides = self->strides;
         } else {
             view->strides = NULL;

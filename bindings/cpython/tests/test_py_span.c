@@ -1367,6 +1367,48 @@ TEST(buffer_strides)
     close_and_dealloc(tl);
 }
 
+/**
+ * Test (F-101): a PyBUF_ND request gets a shape and no strides. PyBUF_STRIDES
+ * includes the PyBUF_ND bit, so 1.4.0's flags & PyBUF_STRIDES exported strides.
+ */
+TEST(f101_nd_buffer_has_no_strides)
+{
+    PyTimelog* tl = create_timelog_default();
+    ASSERT_NOT_NULL(tl);
+
+    PyObject* obj = PyLong_FromLong(42);
+    ASSERT_NOT_NULL(obj);
+
+    tl_ts_t timestamps[] = {100, 200, 300};
+    PyObject* objects[] = {obj, obj, obj};
+    Py_INCREF(obj);
+    Py_INCREF(obj);
+
+    int rc = append_and_flush(tl, timestamps, objects, 3);
+    ASSERT_EQ(rc, 0);
+
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
+    ASSERT_NOT_NULL(iter);
+
+    PyObject* span = PyIter_Next(iter);
+    ASSERT_NOT_NULL(span);
+
+    Py_buffer view;
+    rc = PyObject_GetBuffer(span, &view, PyBUF_ND);
+    ASSERT_EQ(rc, 0);
+    const Py_ssize_t* shape = view.shape;
+    const Py_ssize_t* strides = view.strides;
+
+    PyBuffer_Release(&view);
+    Py_DECREF(span);
+    Py_DECREF(iter);
+    Py_DECREF(obj);
+    close_and_dealloc(tl);
+
+    ASSERT_NOT_NULL(shape);
+    ASSERT_NULL(strides);
+}
+
 /*===========================================================================
  * Additional Close Semantics Tests
  *===========================================================================*/
@@ -1718,6 +1760,7 @@ int main(void)
     run_buffer_format_is_q();
     run_buffer_itemsize();
     run_buffer_strides();
+    run_f101_nd_buffer_has_no_strides();
     run_buffer_length_correct();
 
     /* Close Semantics */

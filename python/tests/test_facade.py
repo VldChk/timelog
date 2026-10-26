@@ -1040,6 +1040,16 @@ class TestNonContextManagerLifecycle:
         assert box_ref() is None
         assert not gc.garbage
 
+    def test_f101_uninitialised_instance_reports_closed(self):
+        """__new__ without __init__ has no engine and every method raises 'Timelog is closed'; 1.4.0's closed read
+        False."""
+        import timelog
+        from timelog import _timelog
+
+        assert _timelog.Timelog.__new__(_timelog.Timelog).closed is True
+        log = timelog.Timelog.__new__(timelog.Timelog)
+        assert log.closed is True and repr(log) == "<Timelog closed>"
+
 
 # =============================================================================
 # Category 11: Error Messages

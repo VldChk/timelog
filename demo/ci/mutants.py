@@ -1124,6 +1124,17 @@ mut("F-096", "py", "killed", ("bindings/cpython/src/py_iter.c", "    Py_ssize_t 
                               "    Py_ssize_t cap = n;   /* MUTANT: 1.4.0 preallocates n slots */"),
     why="next_batch(n) preallocates n slots: 160 MB for next_batch(10**7) on 3 rows, MemoryError for sys.maxsize "
         "(test_f096_next_batch_allocates_for_the_rows_it_returns)")
+mut("F-101-nd-strides", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "        if ((flags & PyBUF_STRIDES) == PyBUF_STRIDES) {",
+     "        if (flags & PyBUF_STRIDES) {   /* MUTANT: PyBUF_ND alone gets strides */"),
+    why="a PyBUF_ND buffer request gets strides it did not ask for (C f101_nd_buffer_has_no_strides)")
+mut("F-101-new-closed", "py", "killed",
+    (PYT, "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||\n"
+          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);",
+     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire));   "
+     "/* MUTANT: no engine reads as open */"),
+    why="Timelog.__new__(Timelog), which has no engine, reports closed=False "
+        "(test_f101_uninitialised_instance_reports_closed)")
 
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",
