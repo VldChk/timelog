@@ -21,7 +21,7 @@ def test_f066_thread_exception_fails_the_run(tmp_path, compat_repo_root):
     ini = Path(compat_repo_root) / "pyproject.toml"
     p = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", str(ini), "--rootdir", str(tmp_path),
-         str(tmp_path / "test_t.py")],
+         "--confcutdir", str(tmp_path), str(tmp_path / "test_t.py")],  # F-217: never list tmp_path's parents
         capture_output=True, text=True, timeout=300, check=False,  # pytest starts in 41 s on ft-tsan-full's interpreter
     )
     assert p.returncode == 1 and "1 failed" in p.stdout and "ZeroDivisionError" in p.stdout, p.stdout[-3000:] + p.stderr
