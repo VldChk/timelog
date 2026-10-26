@@ -685,6 +685,25 @@ class TestPageSpanBuffers:
                 span_iter.close()
             log.close()
 
+    def test_f009_objects_view_negative_index_out_of_range_raises(self):
+        """CPython adds len() to a negative index before the view sees it; 1.4.0 added it again: view[-4] was 'c'."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            view = span.objects()
+            assert len(view) == 3, "trigger not reached: the 3 records are not in one span"
+            assert (view[-1], view[-3], view[2]) == ("c", "a", "c")
+            for i in (-4, -6, 3):
+                with pytest.raises(IndexError):
+                    view[i]
+        finally:
+            span.close()
+            log.close()
+
 
 # =============================================================================
 # Category 9: Weakrefs

@@ -407,6 +407,9 @@ Focus: correctness fixes from the October 2026 review.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
+- `PageSpan.objects()`: an index below `-len(view)` raises `IndexError`; 1.4.0
+  added the length a second time and returned a payload (`view[-4]` of three
+  was `view[-1]`).
 
 ### For contributors
 
