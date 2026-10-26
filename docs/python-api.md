@@ -208,7 +208,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   `operational.busy_events` counts write-path backpressure under
   EVERY `busy_policy` (including `"silent"`); `config` echoes the effective
   instance configuration (`time_unit`, `maintenance`, `busy_policy`,
-  `min_ts`, `mostly_ordered_default`) for dashboards.
+  `min_ts`, `mostly_ordered_default`) for dashboards. `adaptive.window` is
+  the L1 window in effect in every mode, so a default window widened at the
+  first compaction reads back there.
   `operational.maintenance_failures` counts failed background flush and
   compaction attempts: the worker retries with backoff (at most about 10
   attempts per second), so a growing value means maintenance is stuck. An

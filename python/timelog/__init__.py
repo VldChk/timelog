@@ -178,7 +178,9 @@ class Timelog(_CTimelog):
             docs/configuration.md for the measured trade-off curve and
             guidance.
         window_size: L1 window size (0 = one hour in time_unit, widened once
-            at the first compaction for sparse data, up to 24 hours; see
+            at the first compaction, up to 24 hours, when its records touch
+            more windows than they fill pages, or, below a page, when each
+            record, two at least, sits alone in its hour; see
             docs/configuration.md, "The default window").
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
