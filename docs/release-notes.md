@@ -266,26 +266,26 @@ Focus: correctness fixes from the October 2026 review.
   buffer: O(n log n) on every platform C library, and its temporary memory
   comes from the configured allocator. 1.4.0 used the C library's `qsort`.
 - `extend()` validates a sized input (a list, a tuple, both containers of
-  `extend(timestamps, objects)`) and any input with `insert_on_error=False`
-  whole before storing it: a bad row (below `min_ts`, not a pair, an invalid
-  timestamp that raises) now stores nothing. 1.4.0 had already committed
-  `floor(k/1024)*1024` rows, so a retry after fixing the row duplicated them.
-  An iterator is still stored chunk by chunk; an error after a commit now
-  carries a note with the number of records committed. `insert_on_error=False`
-  accepts iterators (validated whole first); 1.4.0 raised `TypeError`.
+  `extend(timestamps, objects)`) whole before storing it: a bad row (below
+  `min_ts`, not a pair, an invalid timestamp) now stores nothing. 1.4.0 had
+  already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
+  duplicated them. An iterator is still stored chunk by chunk; an error after
+  a commit now carries a note with the number of records committed.
   `extend()` takes its rows, or its timestamps and objects, positionally only,
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword.
-- A default `extend()` in which no timestamp is valid (float epoch seconds,
-  datetimes, dict rows, 2-character strings) raises the first `TypeError` or
-  `OverflowError`; 1.4.0 stored nothing and emitted one `RuntimeWarning`. A
-  partly invalid input still skips its invalid rows, now with a
-  `FutureWarning` that gives the count and the first error; timelog 2.0 will
-  raise by default. `insert_on_error=True` keeps the 1.4 behaviour (skip with a
-  `RuntimeWarning`), `False` raises at the first invalid row. Skip warnings
-  name the caller's line.
-- `extend_skipped` and the skip warning count the rows skipped before an error
-  that stops `extend()`; 1.4.0 lost them.
+- `extend()` now raises on an invalid timestamp, like `append()`: a `bool`,
+  `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one
+  outside int64 `OverflowError`. 1.4.0 skipped such rows with a
+  `RuntimeWarning`, so float epoch seconds or datetimes stored nothing without
+  an error. `insert_on_error` is deprecated (`DeprecationWarning` at the
+  caller's line) and timelog 2.0 removes it with `extend_skipped`; until then
+  `insert_on_error=True` keeps skipping with the `RuntimeWarning`, and
+  `insert_on_error=False`, now the default behaviour, also accepts an iterator
+  (1.4.0 raised `TypeError`).
+- `extend_skipped` and the skip warning count the rows that
+  `insert_on_error=True` skipped before an error that stops `extend()`; 1.4.0
+  lost them.
 - `log[ts] = obj` is the C `append(ts, obj)`, without a Python layer; its
   errors read like `append()`'s.
 - Raw `_timelog.Timelog.extend`: an item whose timestamp conversion raises

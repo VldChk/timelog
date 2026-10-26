@@ -1016,9 +1016,10 @@ mut("F-007", "py", "killed", (PYF, "            super().extend(iter(tuple(pairs)
 mut("F-007-note", "py", "killed", (PYT, "    if (committed > 0) {\n        /* PEP 678 note",
                                    "    if (0 && committed > 0) {   /* MUTANT */\n        /* PEP 678 note"),
     why="an error that stops extend() after a commit does not say how many records were committed")
-mut("F-019", "py", "killed", (PYF, "            if first is not None and not valid and insert_on_error is None:",
-                              "            if False:   # MUTANT"),
-    why="a default extend() with no valid timestamp stores nothing and only warns")
+mut("F-019", "py", "killed", (PYF, "                        if not insert_on_error:\n",  # re-expressed by extend-like-append
+                              "                        if insert_on_error is False:   # MUTANT: the default skips again\n"),
+    why="a default extend() skips a row whose timestamp append() rejects (owner D2; "
+        "test_f019_extend_raises_what_append_raises)")
 mut("F-128", "py", "killed", (PYF, "        finally:\n            if skipped:\n",
                               "        except BaseException:   # MUTANT: counted only at exhaustion\n            raise\n"
                               "        else:\n            if skipped:\n"),
@@ -1034,6 +1035,16 @@ mut("F-099", "py", "killed", (PYT, "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pai
 mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (str, bytes, bytearray)):",
                                     "            if False:   # MUTANT"),
     why="extend(timestamps, 'ab') stores one record per character")
+
+# ---- facade/extend-like-append (CP3, owner D2 and D3 of 26 Oct): an iterator streams up to its bad row (F-007 under
+# D3); insert_on_error, which 2.0 removes, warns. F-019's row above is re-expressed for the new default --------------
+mut("F-007-stream", "py", "killed", (PYF, "        if sized:\n", "        if True:   # MUTANT: every input is read whole\n"),
+    why="extend() reads an iterator whole before storing it; D3 streams it, so a bad row keeps the chunks before it "
+        "(test_f007_an_iterator_streams_up_to_its_invalid_timestamp)")
+mut("F-019-deprecated", "py", "killed", (PYF, "        if insert_on_error is not None:\n            import os\n",
+                                         "        if False:   # MUTANT: no warning\n            import os\n"),
+    why="extend(insert_on_error=...) is accepted without a DeprecationWarning, though 2.0 removes the keyword "
+        "(test_f019_insert_on_error_true_skips_with_a_deprecation_warning)")
 
 # ---- perf/manifest-and-rebase (CP5): sorted builder validation (F-047), publish rebase (F-044) ----------------------
 mut("F-047", "core", "killed",
