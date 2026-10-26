@@ -259,9 +259,10 @@ def test_f003_a_backpressure_wait_stalls_no_other_thread(compat_package_root):
     out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(HOLD * 1e6))})
     w = out["write"]
     assert w >= HOLD / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
-    assert out["gap"] < w / 4, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
-    assert out["gc"] < w / 4, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
-    assert out["read"] < w / 4, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"
+    # F-219: the defect stalls each of these for the whole wait (>= w); a collection under load took 0.157 s.
+    assert out["gap"] < w / 2, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
+    assert out["gc"] < w / 2, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
+    assert out["read"] < w / 2, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"
 
 
 _BUSY_OUTCOME = dedent(
