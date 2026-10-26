@@ -33,7 +33,9 @@ Adaptive segmentation tunes effective window size to keep segment density near a
 - Evidence: the windows the records touch, counted by `tl__l0_windows` (from each counted window, the next record
   past it on any L0 segment: one binary search per segment and window, distinct across overlapping segments, and
   the count stops past what the loop needs). Never the span from the oldest record to the newest, where one far
-  record made dense data take the cap (F-205), and never tombstones.
+  record made dense data take the cap (F-205), and never tombstones. A far record still counts one window at every
+  size, so a first compaction of a page or more with at least as many far records as full pages takes the cap
+  (CP5-V-6, CP6d's to fix).
 - Below a page of L0 records: the cap when every record, two at least, sits alone in its default window, the case
   that made one L1 segment per record (D31, CP5-B-2); otherwise the default.
 - The candidate commits only with the grid freeze, after a successful publish that built L1 segments; a compaction
