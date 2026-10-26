@@ -1603,12 +1603,6 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
     /* Degradation metrics read from our captured ref (field already NULL). */
     uint64_t alloc_failures = handle_ctx != NULL ?
         tl_py_alloc_failures(handle_ctx) : 0;
-    int live_tracking_failed = 0;
-    if (handle_ctx != NULL) {
-        live_tracking_failed = atomic_load_explicit(
-            &handle_ctx->live_tracking_failed,
-            memory_order_acquire) != 0;
-    }
 
     /*
      * Drop the canonical handle_ctx reference. We deliberately do NOT drain
@@ -1628,12 +1622,11 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
         TL_PY_PRESERVE_EXC_END;
     }
 
-    if (!finalizing && (alloc_failures > 0 || live_tracking_failed)) {
+    if (!finalizing && alloc_failures > 0) {
         TL_PY_PRESERVE_EXC_BEGIN;
         if (PyErr_WarnFormat(PyExc_ResourceWarning, 1,
                              "Timelog close detected handle-tracking degradation "
-                             "(live_tracking_failed=%d, alloc_failures=%llu)",
-                             live_tracking_failed,
+                             "(alloc_failures=%llu)",
                              (unsigned long long)alloc_failures) < 0) {
             PyErr_Clear();
         }

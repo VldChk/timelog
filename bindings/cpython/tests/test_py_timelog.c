@@ -1117,6 +1117,58 @@ TEST(close_releases_tracked_objects)
     Py_DECREF(tl);
 }
 
+/* F-158: a write whose live-table growth fails raises MemoryError before the
+ * engine insert (F-092), so it stores nothing and keeps no reference, and
+ * close() has no degradation to warn about. 1.4.0 stored the batch and leaked
+ * its payloads; until F-158, close() still warned after the clean failure. */
+static const char k_f158_setup[] =
+    "import array, sys, warnings\n"
+    "prior = [object() for _ in range(3)]\n"
+    "prior_base = [sys.getrefcount(p) for p in prior]\n"
+    "for i in range(3):\n"
+    "    log.append(i, prior[i])\n"
+    "payloads = [object() for _ in range(5000)]\n"
+    "base = [sys.getrefcount(p) for p in payloads]\n";
+
+static const char k_f158_check[] =
+    "try:\n"
+    "    log.bulk_append(array.array('q', range(100, 5100)), payloads)\n"
+    "    raised = False\n"
+    "except MemoryError:\n"
+    "    raised = True\n"
+    "assert raised, 'trigger not reached: the bulk_append did not raise MemoryError'\n"
+    "n = log.stats()['storage']['records_estimate']\n"
+    "assert n == 3, f'the failed bulk_append stored records: {n} instead of 3'\n"
+    "assert [sys.getrefcount(p) for p in payloads] == base, 'the failed bulk_append kept payload references'\n"
+    "with warnings.catch_warnings(record=True) as caught:\n"
+    "    warnings.simplefilter('always')\n"
+    "    log.close()\n"
+    "warned = [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]\n"
+    "assert not warned, f'close() warned after a clean MemoryError (F-158): {warned}'\n"
+    "assert [sys.getrefcount(p) for p in prior] == prior_base, 'close() did not release the stored payloads'\n";
+
+TEST(f158_failed_table_growth_stores_nothing_and_close_does_not_warn)
+{
+    PyTimelog* tl = create_timelog_custom("disabled", NULL);
+    ASSERT_NOT_NULL(tl);
+    PyObject* g = PyDict_New();
+    PyObject* r = NULL;
+    if (g != NULL && PyDict_SetItemString(g, "__builtins__", PyEval_GetBuiltins()) == 0 &&
+        PyDict_SetItemString(g, "log", (PyObject*)tl) == 0) {
+        r = PyRun_String(k_f158_setup, Py_file_input, g, g);   /* the table exists: 3 payloads */
+    }
+    if (r != NULL) {
+        Py_DECREF(r);
+        tl_py_test_fail_next_live_growth();   /* 5000 new payloads must grow it */
+        r = PyRun_String(k_f158_check, Py_file_input, g, g);
+    }
+    Py_XDECREF(r);
+    PyObject* failed = PyErr_GetRaisedException();   /* a failed assert, kept across the cleanup */
+    Py_XDECREF(g);
+    close_and_dealloc(tl);
+    PyErr_SetRaisedException(failed);
+}
+
 TEST(stats_empty)
 {
     PyTimelog* tl = create_timelog_default();
@@ -1733,6 +1785,7 @@ int main(int argc, char* argv[])
     run_close_idempotent();
     run_reopen_reuses_core_lock();
     run_close_releases_tracked_objects();
+    run_f158_failed_table_growth_stores_nothing_and_close_does_not_warn();
     run_close_sets_state();
     run_close_refuses_with_pins();
     run_dealloc_handles_unclosed();

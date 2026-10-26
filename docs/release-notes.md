@@ -24,6 +24,10 @@ Focus: correctness fixes from the October 2026 review.
   negative.
 - A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
   part of it and leave every later flush failing.
+- A write that fails with `MemoryError` because the log cannot grow its
+  payload table stores nothing, and `close()` no longer warns about
+  handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
+  payloads alive after `close()` and only emitted that `ResourceWarning`.
 - Deletes in time order no longer slow down as earlier deletes pile up before
   a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
   touched; a delete that lands before pending ones still shifts them once,
