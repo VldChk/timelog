@@ -62,9 +62,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `close()` can raise while active iterators, `PageSpan` objects, memoryview exports, or other snapshot pins are still alive. Release those readers first, then close again.
   There is no forced close: a reader you cannot reach (one held by a suspended generator or an uncollected reference
   cycle) keeps `close()` raising until the reader is closed or collected.
-- After `close()` the log's methods raise `TimelogError` and `repr(log)` reads `<Timelog closed>`. A closed
-  `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0); a closed `PageSpan` raises
-  `ValueError` from its attributes, its timestamps and its objects view, while `len(span)` is 0.
+- After `close()` the log's methods raise `TimelogError`, `bool(log)` is `False` and `repr(log)` reads
+  `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
+  a closed `PageSpan` raises `ValueError` from its attributes, its timestamps and its objects view, while `len(span)`
+  is 0.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
   or copied: `pickle.dumps()` at every protocol, `copy.copy()` and `copy.deepcopy()` raise
   `TypeError: cannot pickle '<type>' object`. Export the records instead (`to_dict()`, `to_numpy()`, `list(log)`).
@@ -133,7 +134,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `at(ts)` -> alias for exact timestamp lookup
 - `ts in log` -> True if any record exists at exactly `ts` (O(log n) point check)
 - `__iter__()` -> full iterator
-- `__len__()` -> tombstone-aware estimated visible count from `stats()`
+- `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(components): the memtable's runs
+  and every L0 and L1 segment)
+- `bool(log)` -> `False` when the log is closed or empty, so `if log:` means open and holding records and is safe
+  after `close()`; as with any container, `log or default` replaces an empty log
 
 Named query methods (equivalent to the slice forms, useful when passing
 callables around): `range(t1, t2)`, `since(t1)`, `until(t2)`, `all()`,

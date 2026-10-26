@@ -1362,7 +1362,7 @@ mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hy
     why="adaptive={'hysteresis_pct': -1} is named by the deprecated flat keyword")
 
 # ---- facade/protocol-pickle-bool (CP3): pickling refuses at dump time (F-133 items 1, 11), the raw views alias
-# (item 10); killers in python/tests/test_facade.py::TestProtocols ----------------------------------------------------
+# (item 10), bool() of a closed log (F-020); killers in python/tests/test_facade.py::TestProtocols --------------------
 mut("F-133", "py", "killed", (PYF, "    def __reduce__(self) -> NoReturn:\n",
                               "    def _reduce_mutant(self) -> NoReturn:   # MUTANT: no __reduce__, as in 1.4.0\n"),
     why="pickle.dumps(log, 0 or 1) raises copyreg's 'Timelog() takes no positional arguments' "
@@ -1381,6 +1381,10 @@ mut("F-133-views-msg", "py", "killed",
     ("bindings/cpython/src/py_span_iter.c", "            \"kind must be 'segment', got '%s'\", kind ? kind : \"(null)\");",
      "            \"page_spans: kind must be 'segment', got '%s'\", kind ? kind : \"(null)\");   /* MUTANT */"),
     why="views(kind='other') names page_spans in its error (test_f133_views_is_the_facade_name_only)")
+mut("F-020", "py", "killed", (PYF, "    def __bool__(self) -> bool:\n",
+                              "    def _bool_mutant(self) -> bool:   # MUTANT: truthiness through __len__, as in 1.4.0\n"),
+    why="bool() of a closed log raises TimelogError, so `if log: log.close()` raises after a close "
+        "(test_f020_bool_is_open_and_non_empty)")
 
 # ---- cp4-fix-a (CP4 fix-up a): the batch registration (F-208, F-211), the backpressure outcome (F-209), the op
 # token's order (F-002-reattach), the probe count (F-212); suite py-hooks: the seam tests on a GIL build (CP4-A-2).

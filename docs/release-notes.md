@@ -413,6 +413,9 @@ Focus: correctness fixes from the October 2026 review.
   `copy.deepcopy()` do. 1.4.0 gave the log's protocols 0 and 1 the message
   "argument 1 must be str", and the readers' protocols 0 and 1 wrote a payload
   that failed only at `pickle.loads()`, possibly in another process.
+- `bool(log)` of a closed log is `False`; 1.4.0 raised `TimelogError`, so
+  `if log: log.close()` raised after a close. An open log keeps container
+  truthiness: an empty one is falsy.
 - The raw `_timelog.Timelog.views`, a second name of `page_spans`, is removed;
   `timelog.Timelog.views()` is unchanged. A `kind=` error from `views()` no
   longer names `page_spans`.

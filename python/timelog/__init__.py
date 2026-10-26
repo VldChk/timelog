@@ -543,8 +543,12 @@ class Timelog(_CTimelog):
         return s
 
     # ------------------------------------------------------------------
-    # Protocols: pickling and copying (F-133)
+    # Protocols: truthiness (F-020), pickling and copying (F-133)
     # ------------------------------------------------------------------
+
+    def __bool__(self) -> bool:
+        """False when the log is closed or empty: ``if log:`` means open and holding records."""
+        return not self.closed and len(self) > 0
 
     def __reduce__(self) -> NoReturn:
         """A log holds live engine state: pickle.dumps (every protocol), copy.copy and copy.deepcopy raise."""
