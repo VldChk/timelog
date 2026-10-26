@@ -433,7 +433,9 @@ contract:
   - L2 `handle_ctx.live_lock` (`tl_py_mutex_t`, a yield spinlock that waits
     attached, F-167): live-handle hash table. A write registers its payloads
     under it inside its `core_lock` hold (`core_lock → live_lock`, F-173); a
-    write the table cannot fit grows it (O(live)) with `core_lock` released.
+    batch of more than 4,096 payloads registers them before it takes
+    `core_lock`, 4,096 per `live_lock` hold (F-211); a write the table cannot
+    fit grows it (O(live)) with `core_lock` released.
   - L2b `handle_ctx.pin_lock` (`tl_py_mutex_t`, waits attached, F-167): the
     pin list and the blocked lists; taken under `core_lock` at pin entry.
   - L4 per-object `TL_PY_OBJ_LOCK` (`Py_BEGIN_CRITICAL_SECTION`): mutable
