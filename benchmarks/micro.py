@@ -173,6 +173,19 @@ def py_iter_small():
     return (pc() - t0) / q * 1e6
 
 
+@bench("F-096", "ns/row")
+def py_next_batch():
+    """next_batch(4096) through 100,000 rows, 10 times: F-096 allocates for the rows returned and must keep 1.4.0's
+    per-row cost at this batch size (the brief's gate: within 5 %)."""
+    log = loaded()
+    t0 = pc()
+    for _ in range(10):
+        it = log[:]
+        while it.next_batch(4096):
+            pass
+    return (pc() - t0) / 1_000_000 * 1e9
+
+
 @bench("F-152,F-167", "us/op")
 def py_point():
     log, q = loaded(), 50_000

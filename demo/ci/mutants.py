@@ -1120,6 +1120,10 @@ mut("F-013", "py", "killed", (_PSO, "    if (self->view == NULL || self->exhaust
                               "    if (self->view == NULL) {   /* MUTANT: exhaustion not latched */"),
     why="an exhausted objects-view iterator raises ValueError once its span closes "
         "(test_f013_exhausted_objects_iterator_stays_exhausted_after_close)")
+mut("F-096", "py", "killed", ("bindings/cpython/src/py_iter.c", "    Py_ssize_t cap = n < 4096 ? n : 4096;",
+                              "    Py_ssize_t cap = n;   /* MUTANT: 1.4.0 preallocates n slots */"),
+    why="next_batch(n) preallocates n slots: 160 MB for next_batch(10**7) on 3 rows, MemoryError for sys.maxsize "
+        "(test_f096_next_batch_allocates_for_the_rows_it_returns)")
 
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",

@@ -380,7 +380,12 @@ static PyObject* PyTimelogIter_next_batch(PyTimelogIter* self, PyObject* arg_n)
         }
     }
 
-    PyObject* list = PyList_New(n);
+    /* Allocate for the rows returned, not for n (F-096): preallocate at most
+     * 4096 slots, filled as in 1.4.0, and append the rows beyond them.
+     * ponytail: the common batch sizes keep the preallocated path; a batch
+     * above 4096 pays PyList_Append's per-row cost past that point. */
+    Py_ssize_t cap = n < 4096 ? n : 4096;
+    PyObject* list = PyList_New(cap);
     if (!list) {
         return NULL;
     }
@@ -396,12 +401,20 @@ static PyObject* PyTimelogIter_next_batch(PyTimelogIter* self, PyObject* arg_n)
             }
             goto fail;    /* error (exception set) or a fired failpoint */
         }
-        PyList_SET_ITEM(list, i, tup);  /* steals ref */
+        if (i < cap) {
+            PyList_SET_ITEM(list, i, tup);  /* steals ref */
+        } else {
+            int rc = PyList_Append(list, tup);
+            Py_DECREF(tup);
+            if (rc < 0) {
+                goto fail;
+            }
+        }
     }
 
-    /* Trim list if exhausted before n. */
-    if (i < n) {
-        if (PyList_SetSlice(list, i, n, NULL) < 0) {
+    /* Trim list if exhausted before cap. */
+    if (i < cap) {
+        if (PyList_SetSlice(list, i, cap, NULL) < 0) {
             goto fail;
         }
     }

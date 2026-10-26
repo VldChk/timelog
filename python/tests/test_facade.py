@@ -430,6 +430,26 @@ class TestIteration:
             result = list(log)
             assert result == []
 
+    def test_f096_next_batch_allocates_for_the_rows_it_returns(self):
+        """1.4.0 preallocated n slots: next_batch(10**7) on 3 rows peaked at 160 MB (the list, then the trim's copy of
+        its empty slots), next_batch(sys.maxsize) raised MemoryError."""
+        import tracemalloc
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(i, i) for i in range(3)])
+        rows = [(0, 0), (1, 1), (2, 2)]
+        it = log[:]
+        tracemalloc.start()
+        try:
+            assert it.next_batch(10**7) == rows
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 1 << 20, f"next_batch(10**7) on 3 rows peaked at {peak:,} bytes"
+        assert log[:].next_batch(sys.maxsize) == rows
+        log.close()
+
 
 # =============================================================================
 # Category 6: at() Method

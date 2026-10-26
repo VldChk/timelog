@@ -413,6 +413,10 @@ Focus: correctness fixes from the October 2026 review.
 - An exhausted iterator over `PageSpan.objects()` keeps raising
   `StopIteration` after its span is closed; 1.4.0 raised
   `ValueError: PageSpan is closed`.
+- `next_batch(n)` allocates for the rows it returns, not for `n`:
+  `next_batch(sys.maxsize)` returns the remaining rows (1.4.0 raised
+  `MemoryError`), and `next_batch(10**7)` on three rows no longer allocates
+  160 MB.
 
 ### For contributors
 
