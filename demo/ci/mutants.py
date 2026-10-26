@@ -1414,6 +1414,14 @@ mut("F-002-oplock-rule", "ci", "killed",
 for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
            ("F-002", "F-002-exclusion", "F-003", "F-003-lock", "F-173", "F-002-reattach")]:
     mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
+# ---- bind/U6 (CP3): live-table hygiene (F-158); the test runs in the py suite's binding ctests --------------------------
+mut("F-158", "py", "killed",
+    (PYH, "        st = tl_py_live_rehash(ctx, new_cap);\n    }\n    return st;\n",
+     "        st = tl_py_live_rehash(ctx, new_cap);\n    }\n"
+     "    if (st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
+     "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
+    why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
+        "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -255,13 +255,10 @@ typedef struct tl_py_handle_ctx {
      * counter is transient by construction.
      */
     _Atomic(size_t)         traverse_readers;
-    /* Atomic so close-time consumers can sample without taking live_lock.
-     * Writes happen under live_lock for ordering with table mutations. */
-    _Atomic(uint8_t)        live_tracking_failed;
 
     /**
      * Lock protecting the live-handle table (entries, cap, len,
-     * tombstones, tracking_failed). Mandatory under free-threaded
+     * tombstones). Mandatory under free-threaded
      * builds; with a GIL it is never contended. Held ONLY around
      * bounded sections that mutate or scan the table (holder rule
      * above); never across Py_DECREF, warnings, weakref callbacks, or
@@ -414,8 +411,10 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
 /*===========================================================================
  * Live Handle Tracking (Multiset)
  *
- * Best-effort tracking of inserted handles so close() can DECREF all
- * remaining objects even if they were never tombstoned/compacted.
+ * Tracking of inserted handles so close() can DECREF all remaining objects
+ * even if they were never tombstoned/compacted. Exact: a write registers its
+ * payloads before its engine insert, and a table that cannot grow fails the
+ * write with nothing stored (F-092, F-158).
  *===========================================================================*/
 
 /** Most payloads a write registers in one live_lock hold (F-211). */

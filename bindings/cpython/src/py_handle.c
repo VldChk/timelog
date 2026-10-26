@@ -371,9 +371,6 @@ static tl_status_t tl_py_live_ensure(tl_py_handle_ctx_t* ctx, size_t needed, int
     if (st == TL_OK) {
         st = tl_py_live_rehash(ctx, new_cap);
     }
-    if (st != TL_OK) {
-        atomic_store_explicit(&ctx->live_tracking_failed, 1, memory_order_release);
-    }
     return st;
 }
 /*===========================================================================
@@ -423,7 +420,6 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     ctx->live_len = 0;
     ctx->live_tombstones = 0;
     atomic_init(&ctx->traverse_readers, 0);
-    atomic_init(&ctx->live_tracking_failed, 0);
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {
         const char* hold = getenv("TL_PY_TEST_DRAIN_HOLD_US");
@@ -558,8 +554,6 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
     }
     ctx->live_len = 0;
     ctx->live_tombstones = 0;
-    atomic_store_explicit(&ctx->live_tracking_failed, 0,
-                          memory_order_relaxed);
 }
 
 /*===========================================================================
@@ -740,7 +734,7 @@ static tl_py_live_entry_t* tl_py_live_find_locked(tl_py_handle_ctx_t* ctx, PyObj
 }
 
 /* Epoch at which obj's live-table entry was first inserted; 0 ("assume
- * oldest") when there is no entry (tracking failure). Caller holds live_lock. */
+ * oldest") when there is no entry. Caller holds live_lock. */
 static uint64_t tl_py_live_first_epoch_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
     tl_py_live_entry_t* e = tl_py_live_find_locked(ctx, obj);
@@ -1198,15 +1192,6 @@ void tl_py_live_release_all(tl_py_handle_ctx_t* ctx)
         return;
     }
 
-#ifndef NDEBUG
-    if (atomic_load_explicit(&ctx->live_tracking_failed,
-                             memory_order_acquire)) {
-        fprintf(stderr,
-            "WARNING: live handle tracking encountered allocation failures; "
-            "some objects may leak.\n");
-    }
-#endif
-
     /* Two-pass: count the multiset total (live_len counts distinct
      * entries; total refs = sum of e->count over FULL entries). */
     size_t needed = 0;
@@ -1228,8 +1213,6 @@ void tl_py_live_release_all(tl_py_handle_ctx_t* ctx)
              * option is to drop the entries here and let the payloads leak
              * until interpreter teardown. The ctx is being destroyed
              * anyway; the alternative is deadlock or UAF via __del__. */
-            atomic_store_explicit(&ctx->live_tracking_failed, 1,
-                                  memory_order_release);
             for (size_t i = 0; i < tab->cap; i++) {
                 tl_py_live_entry_t* e = &tab->e[i];
                 atomic_store_explicit(&e->state, TL_PY_LIVE_EMPTY,
@@ -1369,10 +1352,8 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
      * This loses nothing for GC correctness: an object enters the retired
      * stack via on_drop_handle but is removed from the live table only later,
      * during drain (tl_py_live_note_drop). So every retired-but-not-drained
-     * object that was successfully live-tracked is still reported by the
-     * Phase-1 live-table walk above. Objects that were never tracked (insert
-     * OOM) are already best-effort and may leak — acceptable, and not a
-     * UAF.
+     * object is still reported by the live-table walk above: a write
+     * registers its payloads before its engine insert (F-092, F-158).
      */
     return 0;
 }
