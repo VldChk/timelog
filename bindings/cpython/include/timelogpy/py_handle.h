@@ -457,7 +457,8 @@ void tl_py_test_fail_next_live_growth(void);
  * it to tl_py_live_note_n(): a pin with stamp <= the sample finished its own
  * core_lock section (pin entry + snapshot acquisition) before the insert and
  * provably cannot see the record. tl_py_prenote_and_lock samples it inside
- * that section; sampling earlier would be conservative.
+ * that section for a write of at most TL_PY_NOTE_CHUNK payloads, and before
+ * it for a larger one (F-211): earlier is conservative.
  */
 static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
     return ctx != NULL

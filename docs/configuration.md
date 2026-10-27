@@ -28,7 +28,9 @@ Sources of truth:
 - `sealed_max_runs`
 - `sealed_wait_ms` — how long a write waits for the worker to free a sealed
   slot; it waits only while the worker runs (manual mode or after
-  `stop_maintenance()`: busy at once; a stop ends a wait in progress)
+  `stop_maintenance()`: busy at once). In C, `tl_maint_stop()` ends a wait in
+  progress; in Python, a stop from another thread waits for it to end (see
+  `docs/python-api.md`, Threads)
 - `max_delta_segments` — the tiering↔leveling dial (see the dedicated section below)
 - `window_size`, `window_origin`
 - `delete_debt_threshold`
