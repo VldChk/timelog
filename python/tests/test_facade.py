@@ -110,6 +110,16 @@ class TestTyping:
         assert checked == 2, f"trigger not reached: {tool} checked {checked} files\n{out[-4000:]}"
         assert rc == 0, out[-4000:]
 
+    def test_f012_the_allowlist_hides_only_appends_positional_only_parameters(self, tmp_path):
+        """stubtest-allowlist.txt hides every stubtest error on Timelog.append: here, without it, only the positional-
+        only check is off, so append's stub must match the runtime in names, defaults and kinds (CP3-C-8). The first
+        1.5 drafts named the stub's parameters obj and ts: 5 errors."""
+        pytest.importorskip("mypy", reason="mypy is not installed here; the typing job and the py-313 leg run this test")
+        proc = subprocess.run([sys.executable, "-m", "mypy.stubtest", "timelog._timelog", "--ignore-disjoint-bases",
+                               "--ignore-positional-only"], capture_output=True, text=True, cwd=tmp_path,
+                              env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
 
 class TestIntrospection:
 
