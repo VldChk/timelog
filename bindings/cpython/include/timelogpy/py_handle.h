@@ -107,8 +107,8 @@ typedef struct tl_py_drop_node {
     PyObject*               obj;    /**< Object to DECREF */
     uint64_t                stamp;  /**< pin_epoch when on_drop pushed the node */
 } tl_py_drop_node_t;
-_Static_assert(sizeof(tl_py_drop_node_t) == 3 * sizeof(void*),
-               "F-170: the retired node is 24 bytes, 32 bytes per retained record");
+_Static_assert(sizeof(tl_py_drop_node_t) == 2 * sizeof(void*) + sizeof(uint64_t),
+               "F-170: the retired node is two pointers and a stamp: 24 bytes on 64-bit, 32 per retained record");
 
 /**
  * One live snapshot pin. Heap node, created by tl_py_pins_enter() and
