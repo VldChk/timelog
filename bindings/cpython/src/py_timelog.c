@@ -888,33 +888,59 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
  * F-011: an option carries whether the caller passed it; no value stands for
  * "omitted" (1.4.0 used the minimum int and -1.0, which swallowed those values
  * when they were passed). Each converter runs the getargs conversion ("n",
- * "L", "d"), so conversion errors are the usual ones. The same converters read
- * the values of the adaptive={...} / compaction={...} dicts.
+ * "L", "d", "s"); its error names no keyword parameter ("argument 1 must be
+ * str", "Python int too large to convert to C ssize_t"), so the option's name
+ * goes in front (F-125). The same converters read the values of the
+ * adaptive={...} / compaction={...} dicts, whose options carry their dict
+ * spelling.
  *===========================================================================*/
 
-typedef struct { Py_ssize_t v; int set; } tl_py_opt_ssize_t;
-typedef struct { long long v; int set; } tl_py_opt_ll_t;
-typedef struct { double v; int set; } tl_py_opt_double_t;
+typedef struct { Py_ssize_t v; int set; const char* name; } tl_py_opt_ssize_t;
+typedef struct { long long v; int set; const char* name; } tl_py_opt_ll_t;
+typedef struct { double v; int set; const char* name; } tl_py_opt_double_t;
+typedef struct { const char* v; const char* name; } tl_py_opt_str_t;
+
+/* A conversion failed: getargs' TypeError, ValueError or OverflowError again,
+ * with the option's name; any other exception (from the caller's own __index__
+ * or __float__) as it is. Returns 0, the converter's failure. */
+static int tl_py_opt_failed(const char* name)
+{
+    PyObject* exc = PyErr_GetRaisedException();
+    PyObject* type = (PyObject*)Py_TYPE(exc);
+    if (type == PyExc_TypeError || type == PyExc_ValueError || type == PyExc_OverflowError) {
+        PyErr_Format(type, "Timelog() %s: %S", name, exc);
+        Py_DECREF(exc);
+    } else {
+        PyErr_SetRaisedException(exc);
+    }
+    return 0;
+}
 
 static int tl_py_opt_ssize(PyObject* o, void* out)
 {
     tl_py_opt_ssize_t* p = out;
     p->set = PyArg_Parse(o, "n", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
 }
 
 static int tl_py_opt_ll(PyObject* o, void* out)
 {
     tl_py_opt_ll_t* p = out;
     p->set = PyArg_Parse(o, "L", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
 }
 
 static int tl_py_opt_double(PyObject* o, void* out)
 {
     tl_py_opt_double_t* p = out;
     p->set = PyArg_Parse(o, "d", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
+}
+
+static int tl_py_opt_str(PyObject* o, void* out)
+{
+    tl_py_opt_str_t* p = out;
+    return PyArg_Parse(o, "s", &p->v) || tl_py_opt_failed(p->name);
 }
 
 /**
@@ -1147,27 +1173,37 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         NULL
     };
 
-    const char* time_unit_str = NULL;
-    const char* maint_str = NULL;
-    const char* busy_policy_str = NULL;
-    tl_py_opt_ssize_t memtable_max_bytes = {0}, target_page_bytes = {0}, sealed_max_runs = {0},
-        drain_batch_limit = {0}, ooo_budget_bytes = {0}, sealed_wait_ms = {0},
-        maintenance_wakeup_ms = {0}, max_delta_segments = {0}, compaction_target_bytes = {0},
-        max_compaction_inputs = {0}, max_compaction_windows = {0}, adaptive_target_records = {0},
-        adaptive_hysteresis_pct = {0}, adaptive_warmup_flushes = {0}, adaptive_stale_flushes = {0},
-        adaptive_failure_backoff_threshold = {0}, adaptive_failure_backoff_pct = {0};
-    tl_py_opt_ll_t window_size = {0}, window_origin = {0}, adaptive_min_window = {0},
-        adaptive_max_window = {0}, adaptive_window_quantum = {0};
-    tl_py_opt_double_t delete_debt_threshold = {0}, adaptive_alpha = {0};
+#define OPT(n) {.name = n}
+    tl_py_opt_str_t time_unit_str = OPT("time_unit"), maint_str = OPT("maintenance"),
+        busy_policy_str = OPT("busy_policy");
+    tl_py_opt_ssize_t memtable_max_bytes = OPT("memtable_max_bytes"),
+        target_page_bytes = OPT("target_page_bytes"), sealed_max_runs = OPT("sealed_max_runs"),
+        drain_batch_limit = OPT("drain_batch_limit"), ooo_budget_bytes = OPT("ooo_budget_bytes"),
+        sealed_wait_ms = OPT("sealed_wait_ms"), maintenance_wakeup_ms = OPT("maintenance_wakeup_ms"),
+        max_delta_segments = OPT("max_delta_segments"),
+        compaction_target_bytes = OPT("compaction['target_bytes']"),
+        max_compaction_inputs = OPT("compaction['max_inputs']"),
+        max_compaction_windows = OPT("compaction['max_windows']"),
+        adaptive_target_records = OPT("adaptive['target_records']"),
+        adaptive_hysteresis_pct = OPT("adaptive['hysteresis_pct']"),
+        adaptive_warmup_flushes = OPT("adaptive['warmup_flushes']"),
+        adaptive_stale_flushes = OPT("adaptive['stale_flushes']"),
+        adaptive_failure_backoff_threshold = OPT("adaptive['failure_backoff_threshold']"),
+        adaptive_failure_backoff_pct = OPT("adaptive['failure_backoff_pct']");
+    tl_py_opt_ll_t window_size = OPT("window_size"), window_origin = OPT("window_origin"),
+        adaptive_min_window = OPT("adaptive['min_window']"), adaptive_max_window = OPT("adaptive['max_window']"),
+        adaptive_window_quantum = OPT("adaptive['window_quantum']");
+    tl_py_opt_double_t delete_debt_threshold = OPT("delete_debt_threshold"), adaptive_alpha = OPT("adaptive['alpha']");
+#undef OPT
     PyObject* adaptive_dict = NULL;
     PyObject* compaction_dict = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
-            &time_unit_str, &maint_str,
+            "|$O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
+            tl_py_opt_str, &time_unit_str, tl_py_opt_str, &maint_str,
             tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
             tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
-            &busy_policy_str,
+            tl_py_opt_str, &busy_policy_str,
             tl_py_opt_ssize, &ooo_budget_bytes, tl_py_opt_ssize, &sealed_wait_ms,
             tl_py_opt_ssize, &maintenance_wakeup_ms, tl_py_opt_ssize, &max_delta_segments,
             tl_py_opt_ll, &window_size, tl_py_opt_ll, &window_origin,
@@ -1316,18 +1352,18 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Parse and apply time_unit */
     int time_unit_set;
-    if (parse_time_unit(time_unit_str, &cfg.time_unit, &time_unit_set) < 0) {
+    if (parse_time_unit(time_unit_str.v, &cfg.time_unit, &time_unit_set) < 0) {
         return -1;
     }
 
     /* Parse and apply maintenance mode */
-    if (parse_maint_mode(maint_str, &cfg.maintenance_mode) < 0) {
+    if (parse_maint_mode(maint_str.v, &cfg.maintenance_mode) < 0) {
         return -1;
     }
 
     /* Parse busy_policy (published with the engine below) */
     tl_py_busy_policy_t busy_policy;
-    if (parse_busy_policy(busy_policy_str, &busy_policy) < 0) {
+    if (parse_busy_policy(busy_policy_str.v, &busy_policy) < 0) {
         return -1;
     }
 

@@ -903,10 +903,10 @@ mut("F-162", "py", "killed", (PYC, "    return PyDict_GetItemStringRef(dict, key
                               "    int r = PyDict_GetItemStringRef(dict, key, out);   /* MUTANT: 3.12's PyDict_GetItemString */\n"
                               "    if (r < 0) { PyErr_Clear(); r = 0; }\n    return r;"),
     why="a config-dict lookup that fails reads as 'key absent': the passed value is dropped under MemoryError")
-mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set;",
+mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set || tl_py_opt_failed(p->name);",
                               "    int ok = PyArg_Parse(o, \"L\", &p->v);\n"
                               "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
-                              "    return ok;"),
+                              "    return ok || tl_py_opt_failed(p->name);"),
     why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
 mut("F-004", "py-ft-hooks", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
                                  "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
@@ -1452,8 +1452,8 @@ mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._op
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
-mut("F-125-name", "py", "killed", (PYT, "\"|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog\", kwlist,",
-                                   "\"|ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO\", kwlist,   /* MUTANT */"),
+_UNITS = "O&" * 27 + "OO"
+mut("F-125-name", "py", "killed", (PYT, f"\"|${_UNITS}:Timelog\", kwlist,", f"\"|{_UNITS}\", kwlist,   /* MUTANT */"),
     why="constructor errors say 'this function', and the raw type takes positional arguments")
 mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hysteresis_pct']\",",
                                    "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
@@ -1647,6 +1647,11 @@ mut("F-108", "core", "killed",
 
 # ---- cp3-fix-a (CP3 fix-up a): the binding's small defects and the seam-test machinery (CP3-A-1..9, CP3-B-1, CP3-B-4,
 # CP3-C-1..13); the F-001 rows are killed by bind/U8's wait-seam test alone since the parked-reader cases are gone -----
+mut("F-125-type", "py", "killed",
+    (PYT, "    if (type == PyExc_TypeError || type == PyExc_ValueError || type == PyExc_OverflowError) {",
+     "    if (0) {   /* MUTANT: getargs' text, no parameter named */"),
+    why="time_unit=None reads 'Timelog() argument 1 must be str', memtable_max_bytes=2**70 'Python int too large to "
+        "convert to C ssize_t' (test_f125_type_and_overflow_errors_name_the_parameter)")
 mut("F-098-enter", "py", "killed",
     (PYT, "    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */",
      "    if (atomic_load_explicit(&self->closed, memory_order_acquire)) {   /* MUTANT: 1.4.0 */\n"
