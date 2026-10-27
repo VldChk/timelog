@@ -412,6 +412,9 @@ static void memtable_run_push(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle,
     mt->last_inorder_ts = ts;
 }
 
+/* ponytail: a delete followed by a read copies all T pending tombstones once
+ * more, as every capture did before F-043; give tl_intervals_t copy-on-write
+ * storage if alternating deletes and reads over a large T ever matter. */
 tl_status_t tl_memtable_share_tombs(tl_memtable_t* mt, tl_rcbuf_t** out) {
     TL_ASSERT(mt != NULL);
     TL_ASSERT(out != NULL);

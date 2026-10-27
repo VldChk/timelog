@@ -164,8 +164,8 @@ popped memrun alive (F-161). Two caveats:
   copies: a growth moves the run to a new buffer, a seal that drops records
   copies the survivors, and a seal that drops none hands the buffer to the
   memrun without fitting it to the run (F-108 part a). Seals during a
-  compaction take this path: the compaction holds its snapshot for the whole
-  merge.
+  compaction or a background flush take this path: each holds a snapshot for
+  its whole merge or segment build.
 
 ### 7. Sealed Queue Ring Buffer (H-07)
 
