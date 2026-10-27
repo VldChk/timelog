@@ -1238,3 +1238,60 @@ class TestReopenConfig:
             log.close()
             log.reopen()
         log.close()
+
+
+# =============================================================================
+# Category 14: pickling, copying and truthiness (F-133, F-020)
+# =============================================================================
+
+
+class TestProtocols:
+    """A log and its readers refuse pickling and copying at dump time; bool(log) means open and non-empty."""
+
+    @pytest.mark.parametrize("name", ["Timelog", "TimelogIter", "PageSpanIter", "PageSpan", "PageSpanObjectsView"])
+    def test_f133_pickle_and_copy_refuse_at_dump_time(self, name):
+        """Every protocol, copy.copy and copy.deepcopy raise one TypeError naming the type. 1.4.0: the readers'
+        protocols 0-1 wrote a payload that failed only at pickle.loads, possibly in another process, and the log's
+        said "argument 1 must be str"."""
+        import copy
+        import pickle
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.append(0, "a")
+        log.flush()
+        it, spans = log.all(), log.views()
+        span = next(spans)
+        obj = {type(o).__name__: o for o in (log, it, spans, span, span.objects())}[name]
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            with pytest.raises(TypeError, match=rf"^cannot pickle '{name}' object$"):
+                pickle.dumps(obj, protocol)
+        for clone in (copy.copy, copy.deepcopy):
+            with pytest.raises(TypeError, match=rf"^cannot pickle '{name}' object$"):
+                clone(obj)
+        for reader in (it, spans, span):
+            reader.close()
+        log.close()
+
+    def test_f020_bool_is_open_and_non_empty(self):
+        """1.4.0: bool() of a closed log raised TimelogError, so `if log: log.close()` raised after a close."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        assert not log                          # empty: container truthiness, as for list and dict
+        log.append(0, "a")
+        assert log
+        log.close()
+        assert not log
+        if log:
+            log.close()
+
+    def test_f133_views_is_the_facade_name_only(self):
+        """1.4.0: _timelog.Timelog.views was a second name of page_spans, and a views() error named page_spans."""
+        from timelog import Timelog
+        from timelog._timelog import Timelog as RawTimelog
+
+        assert not hasattr(RawTimelog, "views")
+        with Timelog() as log:
+            with pytest.raises(ValueError, match=r"^kind must be 'segment', got 'other'$"):
+                log.views(kind="other")

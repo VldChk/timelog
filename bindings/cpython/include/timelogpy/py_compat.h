@@ -292,4 +292,22 @@ static inline PyObject* tl_py_enter_self(PyObject* self, PyObject* noargs)
     return Py_NewRef(self);
 }
 
+/*
+ * Shared __reduce__ of the reader types (TimelogIter, PageSpanIter, PageSpan,
+ * PageSpanObjectsView): a reader views a live snapshot, so pickle.dumps (every
+ * protocol), copy.copy and copy.deepcopy raise TypeError (F-133). Without it,
+ * copyreg pickled protocols 0-1 through object, and the payload failed only at
+ * pickle.loads.
+ */
+static inline PyObject* tl_py_reduce_refuse(PyObject* self, PyObject* noargs)
+{
+    (void)noargs;
+    PyObject* name = PyType_GetName(Py_TYPE(self));
+    if (name != NULL) {
+        PyErr_Format(PyExc_TypeError, "cannot pickle '%U' object", name);
+        Py_DECREF(name);
+    }
+    return NULL;
+}
+
 #endif /* TIMELOGPY_PY_COMPAT_H */

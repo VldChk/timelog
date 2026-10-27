@@ -1361,6 +1361,31 @@ mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hy
                                    "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
     why="adaptive={'hysteresis_pct': -1} is named by the deprecated flat keyword")
 
+# ---- facade/protocol-pickle-bool (CP3): pickling refuses at dump time (F-133 items 1, 11), the raw views alias
+# (item 10), bool() of a closed log (F-020); killers in python/tests/test_facade.py::TestProtocols --------------------
+mut("F-133", "py", "killed", (PYF, "    def __reduce__(self) -> NoReturn:\n",
+                              "    def _reduce_mutant(self) -> NoReturn:   # MUTANT: no __reduce__, as in 1.4.0\n"),
+    why="pickle.dumps(log, 0 or 1) raises copyreg's 'Timelog() takes no positional arguments' "
+        "(test_f133_pickle_and_copy_refuse_at_dump_time[Timelog])")
+mut("F-133-readers", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "    {\"__reduce__\", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,\n"
+     "     \"Raises TypeError: a reader cannot be pickled or copied.\"},\n", ""),
+    why="pickle.dumps(iterator, 0 or 1) writes a payload that fails only at pickle.loads "
+        "(test_f133_pickle_and_copy_refuse_at_dump_time[TimelogIter])")
+mut("F-133-views", "py", "killed",
+    (PYT, "    {\"__enter__\", (PyCFunction)PyTimelog_enter, METH_NOARGS,\n",
+     "    {\"views\", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS, NULL},   /* MUTANT */\n"
+     "    {\"__enter__\", (PyCFunction)PyTimelog_enter, METH_NOARGS,\n"),
+    why="_timelog.Timelog.views is a second name of page_spans again (test_f133_views_is_the_facade_name_only)")
+mut("F-133-views-msg", "py", "killed",
+    ("bindings/cpython/src/py_span_iter.c", "            \"kind must be 'segment', got '%s'\", kind ? kind : \"(null)\");",
+     "            \"page_spans: kind must be 'segment', got '%s'\", kind ? kind : \"(null)\");   /* MUTANT */"),
+    why="views(kind='other') names page_spans in its error (test_f133_views_is_the_facade_name_only)")
+mut("F-020", "py", "killed", (PYF, "    def __bool__(self) -> bool:\n",
+                              "    def _bool_mutant(self) -> bool:   # MUTANT: truthiness through __len__, as in 1.4.0\n"),
+    why="bool() of a closed log raises TimelogError, so `if log: log.close()` raises after a close "
+        "(test_f020_bool_is_open_and_non_empty)")
+
 # ---- cp4-fix-a (CP4 fix-up a): the batch registration (F-208, F-211), the backpressure outcome (F-209), the op
 # token's order (F-002-reattach), the probe count (F-212); suite py-hooks: the seam tests on a GIL build (CP4-A-2).
 mut("F-208", "py-ft-hooks", "killed",

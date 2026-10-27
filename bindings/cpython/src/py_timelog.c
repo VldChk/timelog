@@ -3751,10 +3751,6 @@ static PyMethodDef PyTimelog_methods[] = {
      "Returns:\n"
      "  PageSpanIter yielding PageSpan objects"},
 
-    {"views", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
-     "views(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
-     "Alias for page_spans()."},
-
     {"__enter__", (PyCFunction)PyTimelog_enter, METH_NOARGS,
      "Context manager entry."},
 

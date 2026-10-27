@@ -60,6 +60,15 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.
 - `close()` can raise while active iterators, `PageSpan` objects, memoryview exports, or other snapshot pins are still alive. Release those readers first, then close again.
+  There is no forced close: a reader you cannot reach (one held by a suspended generator or an uncollected reference
+  cycle) keeps `close()` raising until the reader is closed or collected.
+- After `close()` the log's methods raise `TimelogError`, `bool(log)` is `False` and `repr(log)` reads
+  `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
+  a closed `PageSpan` raises `ValueError` from its attributes, its timestamps and its objects view, while `len(span)`
+  is 0.
+- A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
+  or copied: `pickle.dumps()` at every protocol, `copy.copy()` and `copy.deepcopy()` raise
+  `TypeError: cannot pickle '<type>' object`. Export the records instead (`to_dict()`, `to_numpy()`, `list(log)`).
 - `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the previous engine are alive. Only a log that its finalizer closed while readers were alive can be in that state, because `close()` refuses while readers are open. Close or drop those readers first.
 - Lifecycle calls (`close()`, `reopen()`, `configure()`) are not synchronization barriers. Serialize them externally against append/query users of the same instance.
 - Non-context-manager usage (`log = Timelog()`) is supported. If explicit `close()` is omitted, the finalizer auto-closes on collection as a best-effort cleanup path.
@@ -125,7 +134,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `at(ts)` -> alias for exact timestamp lookup
 - `ts in log` -> True if any record exists at exactly `ts` (O(log n) point check)
 - `__iter__()` -> full iterator
-- `__len__()` -> tombstone-aware estimated visible count from `stats()`
+- `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(components): the memtable's runs
+  and every L0 and L1 segment)
+- `bool(log)` -> `False` when the log is closed or empty, so `if log:` means open and holding records and is safe
+  after `close()`; as with any container, `log or default` replaces an empty log
 
 Named query methods (equivalent to the slice forms, useful when passing
 callables around): `range(t1, t2)`, `since(t1)`, `until(t2)`, `all()`,
@@ -148,7 +160,14 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   raises `ValueError` on reversed bounds instead.
 - `reversed(log)` raises `TypeError` (the LSM read path is forward-only);
   iterate a bounded window and reverse the materialized list, or walk
-  backwards with `prev_ts()`.
+  backwards with `prev_ts()`. `isinstance(log, collections.abc.Reversible)`
+  is still `True`: it is the `__reversed__` that raises with this guidance.
+- `log[ts]` returns a list of the objects at `ts` and pins nothing;
+  `log[t1:t2]` returns a single-use iterator of `(ts, obj)` pairs that pins
+  its snapshot, so `close()` raises until it is exhausted or closed.
+- `ts in log` takes a timestamp, as every timestamp argument does: `None`, a
+  `str`, a tuple, a `float` or a `bool` raises `TypeError` (a value outside
+  int64 `OverflowError`) instead of answering `False`.
 - `log[ts] = obj` APPENDS — it never replaces (multimap semantics). For
   upsert behavior, `del log[ts]` first; each such delete is a tombstone, and
   once 4,096 of them are flushed a compaction runs that rewrites each window
@@ -277,9 +296,23 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   and in `view()` of `all()`, `since(t)`, `log[t:]` and `point(TL_TS_MAX)`.
   Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)
   are half-open, so no bounded `t2` includes it.
+- `PageSpan.end_ts` (alias `last_ts`) is the span's last timestamp, inclusive, unlike the half-open ranges
+  everywhere else: a one-record span has `start_ts == end_ts`.
 
 `Implementation note`
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.
 - Views only see FLUSHED segments: on a freshly-written log, call `flush()`
   first or `views()` yields nothing while `len(log)` is non-zero.
 - `PageSpan.objects()` returns a lazy view tied to the parent span. Once the parent `PageSpan` is closed, indexing, iteration, `len()`, and `copy()` on the view raise `ValueError`.
+
+## Deprecation Candidates
+
+These names and parameters work unchanged in 1.5. They are candidates for the next deprecation round, which will
+warn with `DeprecationWarning` first, as the flat constructor keywords do now:
+- the aliases `point`/`equal`, `views`/`page_spans`, `reopen`/`configure`, `at(ts)`/`log[ts]`,
+  `cutoff`/`delete_before`, `delete`/`delete_range`/`del log[...]` and `PageSpan.end_ts`/`last_ts`;
+- `mostly_ordered` and `mostly_ordered_default`, accepted and ignored;
+- `kind=` of `views()` and `page_spans()`, whose only value is `"segment"`;
+- `append()`'s legacy keyword names `obj_or_ts` and `obj_or_none`;
+- the two `min_ts` keys of `stats()`: `config.min_ts` is the `min_ts` floor, `storage.min_ts` the smallest stored
+  timestamp.

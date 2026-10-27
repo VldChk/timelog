@@ -479,6 +479,8 @@ static PyMethodDef PyTimelogIter_methods[] = {
      "Context manager entry."},
     {"__exit__", (PyCFunction)PyTimelogIter_exit, METH_VARARGS,
      "Context manager exit (closes iterator)."},
+    {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
+     "Raises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 
