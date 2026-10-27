@@ -184,7 +184,7 @@ struct tl_timelog {
 
     /* Shared cached memview reused across snapshot acquisitions when the
      * memtable epoch has not changed; saves a capture (allocations, the OOO
-     * head copy and its sort). Dropped before every memtable change
+     * head copy and its sort). Dropped before every memtable change and pop
      * (tl__drop_memview_cache), under writer_mu. */
     tl_memview_shared_t* memview_cache;
     uint64_t             memview_cache_epoch;

@@ -1288,6 +1288,73 @@ TEST_DECLARE(f043_snapshots_keep_their_run_across_growth_and_seal) {
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
+/* F-161: the memview cache pinned the memrun a flush had just published, as
+ * L0 pages and as the dead memrun, until the next snapshot: 32.8 bytes per
+ * record after a 1M-record batch and a flush (42.9 at 5M in the review). */
+TEST_DECLARE(f161_flush_frees_the_cached_memrun) {
+    enum { N = 1000000 };
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t* r = (tl_record_t*)malloc(N * sizeof(*r));   /* the caller's: not counted */
+    TEST_ASSERT_NOT_NULL(r);
+    for (size_t i = 0; i < N; i++) {
+        r[i].ts = (tl_ts_t)i;
+        r[i].handle = i + 1;
+    }
+    size_t base = f157_live;
+    tl_status_t st = tl_append_batch(tl, r, N, 0);
+    free(r);
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+
+    /* One snapshot, released: the cached memview it leaves pins the memrun. */
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool trigger = tl_memview_sealed_len(mv) == 1 &&
+                   tl_memrun_run_len(tl_memview_sealed_get(mv, 0)) == N;
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(trigger, "trigger not reached: the batch is not one sealed memrun");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    double after = (double)(f157_live - base) / N;   /* no snapshot since the flush */
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-161: %.1f bytes per record after the flush (want <= 17): the cached memview "
+             "pins the flushed memrun", after);
+    TEST_ASSERT_MSG(after <= 17.0, msg);
+
+    /* The other pop: a memrun that a newer delete empties is discarded, not
+     * published. The flush's own snapshot is the cached memview here. */
+    size_t flushed = f157_live;
+    tl_record_t* r2 = (tl_record_t*)malloc(N * sizeof(*r2));
+    TEST_ASSERT_NOT_NULL(r2);
+    for (size_t i = 0; i < N; i++) {
+        r2[i].ts = (tl_ts_t)(N + i);
+        r2[i].handle = i + 1;
+    }
+    st = tl_append_batch(tl, r2, N, 0);
+    free(r2);
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, N, 2 * N));   /* stays active */
+    tl_stats_t s0;
+    memset(&s0, 0, sizeof(s0));
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s0));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));   /* flushes the memrun, seals nothing */
+    double discarded = (double)(f157_live - flushed) / N;
+    tl_stats_t s1 = func_stats(tl);   /* after the measurement: it would drop the cache */
+    TEST_ASSERT_MSG(s0.memtable_sealed_runs == 1 && s1.memtable_sealed_runs == 0 &&
+                    s1.segments_l0 == s0.segments_l0 && s1.records_estimate == N,
+                    "trigger not reached: the second memrun was not discarded");
+    snprintf(msg, sizeof(msg),
+             "F-161: %.1f bytes per record after a discarded memrun (want <= 1): the cached "
+             "memview pins it", discarded);
+    TEST_ASSERT_MSG(discarded <= 1.0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
 static uint64_t f089_rows(tl_iter_t* it) {
     uint64_t n = 0;
     tl_record_t rec;
@@ -3690,6 +3757,7 @@ void run_functional_tests(void) {
     RUN_TEST(f157_unsorted_batch_memory);
     RUN_TEST(f043_capture_after_append_shares_the_run);
     RUN_TEST(f043_snapshots_keep_their_run_across_growth_and_seal);
+    RUN_TEST(f161_flush_frees_the_cached_memrun);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 

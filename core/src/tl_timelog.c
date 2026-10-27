@@ -444,11 +444,12 @@ void tl_close(tl_timelog_t* tl) {
 static void tl__maint_request_flush(tl_timelog_t* tl);
 static void tl__maint_request_compact(tl_timelog_t* tl);
 
-/* Drop the cached memview before the memtable changes. The change makes it
- * stale anyway (the epoch moves on), but while it lives it shares the active
- * buffers, so the writer would copy them to grow or seal (F-043). Under
- * writer_mu: a reference drop, the memview's destruction when it was the
- * last one. */
+/* Drop the cached memview before the memtable or its sealed queue changes.
+ * The change makes it stale anyway (the epoch moves on), but while it lives
+ * it shares the active buffers, so the writer would copy them to grow or
+ * seal (F-043), and it pins a popped memrun until the next snapshot (F-161).
+ * Under writer_mu: a reference drop, the memview's destruction when it was
+ * the last one. */
 static void tl__drop_memview_cache(tl_timelog_t* tl) {
     if (tl->memview_cache != NULL) {
         tl_memview_shared_release(tl->memview_cache);
@@ -889,6 +890,7 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
      * counting a record twice (once in the new segment and once in the
      * still-queued memrun) or zero times (segment not yet visible, memrun
      * already popped). Both transitions are observed atomically. */
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
@@ -911,6 +913,7 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
 
     TL_LOCK_WRITER(tl);
     tl_seqlock_write_begin(&tl->view_seq);
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);

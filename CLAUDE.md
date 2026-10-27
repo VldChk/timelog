@@ -153,8 +153,9 @@ copy of the active tombstones (refcounted `tl_rcbuf_t`; the tombstone copy is
 made once per tombstone insert, at the next capture). The writer only appends
 past the length it handed out, and grows or filters a buffer in place only
 while no memview shares it; otherwise it copies. It drops the memview cache
-before every memtable change (`tl__drop_memview_cache`), so the cache never
-keeps a buffer shared. Two caveats:
+before every memtable change and before every pop (`tl__drop_memview_cache`),
+so the cache never keeps a buffer shared or a popped memrun alive (F-161).
+Two caveats:
 - The OOO head copy is bounded by one chunk (`ooo_chunk_records`) only while
   the opportunistic head flush runs. At the run limit (32 runs) that flush is
   refused; if the seal then fails on a full sealed queue, the head grows up to

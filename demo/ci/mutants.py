@@ -1530,6 +1530,14 @@ mut("F-043-tombs", "core", "killed",
     (MT, "        tl_rcbuf_release(mt->tombs_snap);   /* the next capture copies the new set */\n        mt->tombs_snap = NULL;\n",
      "        /* MUTANT: the old tombstone copy stays shared */\n"),
     why="a capture after a delete shares the tombstone copy made before it (f043_captures_share_the_tombstones_until_a_delete)")
+_POPDROP = "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
+mut("F-161", "core", "killed", (TL, "observed atomically. */\n" + _POPDROP, "observed atomically. */\n"),
+    why="a published flush leaves the cached memview pinning its memrun until the next snapshot: 32.8 B/record "
+        "(f161_flush_frees_the_cached_memrun)")
+mut("F-161-discard", "core", "killed",
+    (TL, "    tl_seqlock_write_begin(&tl->view_seq);\n" + _POPDROP, "    tl_seqlock_write_begin(&tl->view_seq);\n"),
+    why="a discarded memrun (every record deleted) stays pinned by the flush's cached memview "
+        "(f161_flush_frees_the_cached_memrun)")
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
