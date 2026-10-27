@@ -295,6 +295,15 @@ def test_f011_extreme_config_values_are_honoured_or_rejected():
             Timelog(maintenance="disabled", **kwargs)
 
 
+def test_f098_with_on_a_never_initialised_log_raises():
+    # CP3-A-7: __enter__ checked only `closed`, which __new__ leaves 0, so `with Timelog.__new__(Timelog):` entered a
+    # log that reports itself closed (F-101 item 4).
+    log = Timelog.__new__(Timelog)
+    with pytest.raises(_timelog.TimelogError, match="^Timelog is closed$"):
+        with log:
+            pass
+
+
 # A config value whose __index__ calls reopen() while the outer reopen() parses its arguments.
 _F005_REENTRANT = textwrap.dedent("""
     import json, os, threading, time

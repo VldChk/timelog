@@ -431,6 +431,9 @@ Focus: correctness fixes from the October 2026 review.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
+- `with` on a log that was never initialized (`Timelog.__new__(Timelog)`)
+  raises `TimelogError("Timelog is closed")`, as its methods do; 1.4.0 entered
+  it.
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

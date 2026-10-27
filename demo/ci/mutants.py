@@ -1169,12 +1169,12 @@ mut("F-166-qsort", "ci", "killed",
         "(test_f166_core_src_calls_no_qsort, the static leg's rule)")
 
 # ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
-mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
+mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1, 0);\n    tl_py_timelog_drop_handle_ctx(self);",
                               "    if (!self->closed && self->tl != NULL) {   /* MUTANT: 1.4.0 leaves an open log alone */\n"
                               "        return 0;\n    }\n    tl_py_timelog_drop_handle_ctx(self);"),
     why="tp_clear leaves an open log alone: a garbage cycle through a subclass with __del__ and a tuple payload leaks "
         "the log and its worker thread")
-mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1);\n",
+mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1, 1);\n",
                               "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
     why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
 
@@ -1643,6 +1643,16 @@ mut("F-108", "core", "killed",
      "        (void)0;   /* MUTANT: the memrun keeps the doubled capacity */\n"),
     why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
         "(f108_seal_fits_the_run)")
+
+
+# ---- cp3-fix-a (CP3 fix-up a): the binding's small defects and the seam-test machinery (CP3-A-1..9, CP3-B-1, CP3-B-4,
+# CP3-C-1..13); the F-001 rows are killed by bind/U8's wait-seam test alone since the parked-reader cases are gone -----
+mut("F-098-enter", "py", "killed",
+    (PYT, "    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */",
+     "    if (atomic_load_explicit(&self->closed, memory_order_acquire)) {   /* MUTANT: 1.4.0 */\n"
+     "        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, \"Timelog is closed\");\n    }"),
+    why="with Timelog.__new__(Timelog): enters a log that reports closed (test_f098_with_on_a_never_initialised_log_"
+        "raises)")
 
 
 def killer(out: str, rc: int) -> str:

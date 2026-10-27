@@ -74,7 +74,7 @@ static tl_status_t tl_py_core_call_best_effort(PyTimelog* self,
                                                 tl_py_core_call_fn fn);
 
 /* Internal non-throwing close helper */
-static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer);
+static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach);
 static void tl_py_timelog_drop_handle_ctx(PyTimelog* self);
 static void tl_py_timelog_drop_engine_ctx(PyTimelog* self);
 
@@ -1530,9 +1530,12 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 /**
  * Non-throwing close helper (close(), __exit__, tp_finalize, tp_clear).
  * Skips Python handle drain during interpreter finalization.
+ * from_finalizer: open readers defer the engine close to the last of them
+ * instead of refusing; detach: the engine close (a worker join) runs detached,
+ * as a user call does (close(), __exit__), never a finalizer.
  */
 static uint64_t
-pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
+pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach)
 {
     if (self == NULL) {
         return 0;
@@ -1549,7 +1552,7 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
         return 0;
     }
     int finalizing = TL_PY_IS_FINALIZING();
-    int allow_threads = (!finalizing && !from_finalizer);
+    int allow_threads = (!finalizing && detach);
     uint64_t pins = 0;
     int defer_engine_close = 0;
     tl_py_engine_ctx_t* engine_ctx = NULL;
@@ -1687,7 +1690,7 @@ PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
     /* Reject close with active pins to avoid inconsistent state. The helper
      * performs this check under core_lock so the handle context cannot be
      * detached between loading it and counting pins. */
-    uint64_t pins = pytimelog_close_no_raise(self, 0);
+    uint64_t pins = pytimelog_close_no_raise(self, 0, 1);
     if (pins != 0) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "Cannot close: %llu active reader(s) still pinned "
@@ -1709,7 +1712,7 @@ PyTimelog_finalize(PyObject* self_obj)
 {
     PyTimelog* self = (PyTimelog*)self_obj;
     TL_PY_PRESERVE_EXC_BEGIN;
-    pytimelog_close_no_raise(self, 1);
+    pytimelog_close_no_raise(self, 1, 0);
     if (PyErr_Occurred()) {
         PyErr_WriteUnraisable(self_obj);
     }
@@ -1796,7 +1799,7 @@ PyTimelog_clear(PyTimelog* self)
      * tp_clear runs only on unreachable objects, so no method is in flight;
      * the worker join is the one tp_finalize already does in a collection.
      */
-    (void)pytimelog_close_no_raise(self, 1);
+    (void)pytimelog_close_no_raise(self, 1, 0);
     tl_py_timelog_drop_handle_ctx(self);
     return 0;
 }
@@ -3081,9 +3084,7 @@ PyTimelog_stop_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 static PyObject*
 PyTimelog_enter(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
-    if (self->closed) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
-    }
+    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */
 
     /* Idempotent: re-starts maintenance if previously stopped. Unlike
      * start_maintenance(), a non-background mode is silently skipped. */
@@ -3120,9 +3121,10 @@ PyTimelog_exit(PyTimelog* self, PyObject* args)
         /* Keep the body's exception, and close anyway (F-098): the
          * finalizer's close marks the log closed and leaves the engine to the
          * open readers, which keep their snapshots; the engine closes when
-         * the last one ends. */
+         * the last one ends. Detached: if the reader ended since, the engine
+         * closes here, joining the worker (CP3-A-4). */
         PyErr_Clear();
-        (void)pytimelog_close_no_raise(self, 1);
+        (void)pytimelog_close_no_raise(self, 1, 1);
         Py_RETURN_FALSE;
     }
 
