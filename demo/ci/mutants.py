@@ -1208,9 +1208,9 @@ mut("F-101-new-closed", "py", "killed",
 
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",
-    ("pyproject.toml", 'filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]\n', ""),
+    ("pyproject.toml", '    "error::pytest.PytestUnhandledThreadExceptionWarning",\n', ""),
     why="an exception in a thread only warns, so a failed assert in a reader thread passes its test; killed by "
-        "test_f066_thread_exception_fails_the_run")
+        "test_f066_thread_and_unraisable_exceptions_fail_the_run")
 # The review's two read mutants (R/verify-codex-ci/ft/mut_plugin.py, MUT=empty and MUT=wrong), confined to threads other
 # than the main one: only the threaded read stress can see them, which v1.4.0's version did not.
 _OFF_MAIN = '__import__("threading").current_thread() is not __import__("threading").main_thread()'
@@ -1670,6 +1670,14 @@ mut("F-174-new", "py", "killed",
      "    }\n"),
     why="CP3-A-5: core_lock is NULL until the first __init__, so a close() racing it can lock nothing and unlock the "
         "new lock (binding ctest f174_new_allocates_core_lock_and_op_lock)")
+mut("F-066-unraisable", "py", "killed",
+    ("pyproject.toml", '    "error::pytest.PytestUnraisableExceptionWarning",\n', ""),
+    why="an exception Python ignores in a __del__ only warns, so the F-143 payloads' errors pass "
+        "(test_f066_thread_and_unraisable_exceptions_fail_the_run)")
+mut("F-066-child", "py", "killed",
+    ("python/tests/conftest.py", '"-c", THREADS_FAIL + code,', '"-c", code,'),
+    why="CP3-C-4: a run_isolated child whose thread raised exits 0 and its test passes "
+        "(test_f066_a_thread_exception_in_a_child_fails_its_test)")
 mut("F-225", "ci", "killed",
     ("demo/ci/validate_matrix.py", '        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):',
      "        if stray := []:   # MUTANT"),

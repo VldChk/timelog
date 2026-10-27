@@ -216,9 +216,15 @@ def test_f030_fork_child_close_does_not_hang():
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
 
 
+# F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL).
+_THREADS_FAIL = ("import os, sys, threading\n"
+                 "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+                 "sys.stderr.flush(), os._exit(70))\n")
+
+
 def _child(script: str, *args: str) -> dict:
     """Run script in a fresh interpreter; return the JSON of its last stdout line."""
-    proc = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True,
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + script, *args], capture_output=True, text=True,
                           timeout=120, check=False)
     assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
