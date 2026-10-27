@@ -3772,6 +3772,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
 static PyType_Slot PyTimelog_slots[] = {
     {Py_tp_doc, PyDoc_STR(
+        "Timelog(**kwargs)\n--\n\n"  /* keywords only; inspect and stubtest read it (F-012) */
         "Timelog engine wrapper.\n\n"
         "A time-indexed multimap for (timestamp, object) records.\n\n"
         "Thread Safety:\n"

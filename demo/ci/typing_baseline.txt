@@ -24,11 +24,6 @@ ruff timelog/__init__.py UP037 Remove quotes from type annotation
 ruff timelog/__init__.py UP037 Remove quotes from type annotation
 ruff timelog/__init__.py UP037 Remove quotes from type annotation
 ruff timelog/_api.py SIM102 Use a single `if` statement instead of nested `if` statements
-ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `PageSpanIter` usually return `self` at runtime
-ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `PageSpan` usually return `self` at runtime
-ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `TimelogIter` usually return `self` at runtime
-ruff timelog/_timelog.pyi PYI034 `__enter__` methods in classes like `Timelog` usually return `self` at runtime
-ruff timelog/_timelog.pyi UP035 Import from `collections.abc` instead: `Iterator`
 mypy timelog/__init__.py no-untyped-call Call to untyped function "__init__" in typed context
 mypy timelog/__init__.py no-untyped-call Call to untyped function "_valid_pairs" in typed context
 mypy timelog/__init__.py no-untyped-call Call to untyped function "reopen" in typed context
@@ -59,4 +54,3 @@ mypy timelog/__init__.py var-annotated Need type annotation for "d" (hint: "d: d
 pyright timelog/__init__.py reportArgumentType Argument of type "str | int" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
 pyright timelog/__init__.py reportArgumentType Argument of type "str | int" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
 pyright timelog/__init__.py reportArgumentType Argument of type "str" cannot be assigned to parameter "mostly_ordered_default" of type "bool" in function "__init__"
-pyright timelog/__init__.py reportIncompatibleMethodOverride Method "extend" overrides class "Timelog" in an incompatible manner
