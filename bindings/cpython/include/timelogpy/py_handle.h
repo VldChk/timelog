@@ -48,10 +48,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct tl_py_live_entry tl_py_live_entry_t;
 
 /*===========================================================================
@@ -531,9 +527,5 @@ uint64_t tl_py_retired_queue_len(const tl_py_handle_ctx_t* ctx);
  * @return Allocation failure count
  */
 uint64_t tl_py_alloc_failures(const tl_py_handle_ctx_t* ctx);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_HANDLE_H */

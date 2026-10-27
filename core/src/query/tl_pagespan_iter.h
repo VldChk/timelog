@@ -25,10 +25,6 @@
 #include "timelog/timelog.h"
 #include <string.h>  /* For memset in view_release inline */
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /*===========================================================================
  * Opaque Types
  *===========================================================================*/
@@ -246,9 +242,5 @@ static inline void tl_pagespan_view_release(tl_pagespan_view_t* v) {
         memset(v, 0, sizeof(*v));
     }
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PAGESPAN_ITER_H */

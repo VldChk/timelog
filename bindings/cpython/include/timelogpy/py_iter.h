@@ -29,10 +29,6 @@
 #include "timelogpy/py_handle.h"
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct tl_py_engine_ctx tl_py_engine_ctx_t;
 
 /*===========================================================================
@@ -116,9 +112,5 @@ typedef struct {
 
 PyObject* TlPy_CreateTimelogIterType(PyObject* module);
 int TlPyTimelogIter_Check(PyObject* op, const tl_py_module_state_t* st);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_ITER_H */

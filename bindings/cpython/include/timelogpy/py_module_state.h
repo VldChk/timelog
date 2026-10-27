@@ -9,10 +9,6 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct {
     int initialized;
     PyObject* exc_timelog_error;
@@ -75,10 +71,6 @@ int TlPy_Test_ExecModule(PyObject* module);
 void TlPy_Test_SetExecFailpoint(tl_py_module_failpoint_t failpoint);
 int TlPy_Test_ModuleDeclaresPerInterpreterGil(void);
 Py_ssize_t TlPy_Test_ModuleStateSize(void);
-#endif
-
-#ifdef __cplusplus
-}
 #endif
 
 #endif /* TL_PY_MODULE_STATE_H */
