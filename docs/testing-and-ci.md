@@ -10,7 +10,8 @@
 
 ## CI Workflows
 
-- PR cross-platform test workflow: `.github/workflows/tests-pr.yml`
+- PR cross-platform test workflow: `.github/workflows/tests-pr.yml`, with its
+  `typing` job (ruff, mypy `--strict`, pyright and stubtest on the package)
 - PR packaging workflow: `.github/workflows/packaging-pr.yml`
 - Sanitizer workflow (ASan and UBSan, and the three ThreadSanitizer jobs):
   `.github/workflows/sanitizers.yml`
@@ -29,6 +30,7 @@ Packaging and publishing runbook is in `docs/pypi-release.md`.
 Current release support gates:
 
 - regular CPython 3.12 and 3.13 on Linux/Windows in `tests-pr.yml`;
+- the package's types in `tests-pr.yml`'s `typing` job (CPython 3.13);
 - CPython 3.14 subinterpreter compatibility;
 - CPython 3.14t free-threaded compatibility with `PYTHON_GIL=0`;
 - ThreadSanitizer: the C core groups, the subinterpreter tests and the

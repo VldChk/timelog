@@ -170,7 +170,8 @@ Core Python facade surface:
   `for_low_latency(...)`.
 - Writes:
   - `append(obj)`, `append(obj, ts=...)`, `append(ts, obj)`.
-  - `extend([(ts, obj), ...], mostly_ordered=..., insert_on_error=...)`.
+  - `extend([(ts, obj), ...])` and `extend(timestamps, objects)`: an invalid
+    timestamp raises as in `append()` (`insert_on_error=` is deprecated).
   - `bulk_append(timestamps, objects)` for contiguous native-endian int64 buffers
     plus a same-length list/tuple of payloads.
   - `log[ts] = obj`, `delete(t1, t2)`, `delete(ts)`, `cutoff(ts)`.
@@ -180,7 +181,8 @@ Core Python facade surface:
   - named iterators: `range`, `since`, `until`, `all`, `point` / `equal`.
   - iterator helpers: `len(it)`, `next_batch(n)`, and `it.view()`.
 - Introspection and views:
-  - `stats()`, `busy_events`, `extend_skipped`, `retired_queue_len`.
+  - `stats()`, `busy_events`, `retired_queue_len` (`extend_skipped` is
+    deprecated with `insert_on_error`).
   - `views(...)` / `page_spans(...)` for zero-copy timestamp spans.
   - `PageSpan.timestamps` is a read-only memoryview; `PageSpan.objects()` lazily
     exposes the corresponding Python payloads.
