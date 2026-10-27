@@ -403,6 +403,7 @@ static tl_status_t memtable_run_reserve(tl_memtable_t* mt, size_t min_cap) {
 /* Append to the run; its room is reserved. */
 static void memtable_run_push(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle,
                               tl_seq_t seq) {
+    TL_ASSERT(mt->run_len < mt->run->cap && mt->run_len < mt->run_seqs->cap);
     TL_RCBUF_DATA(mt->run, tl_record_t)[mt->run_len] =
         (tl_record_t){ .ts = ts, .handle = handle };
     TL_RCBUF_DATA(mt->run_seqs, tl_seq_t)[mt->run_len] = seq;

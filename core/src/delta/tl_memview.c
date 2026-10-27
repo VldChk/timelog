@@ -258,6 +258,7 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
      * instead of copying them (F-043): the slots it was given never change
      * while it holds them. */
     if (mt->run_len > 0) {
+        TL_ASSERT(mt->run_len <= mt->run->cap && mt->run_len <= mt->run_seqs->cap);
         mv->run_buf = tl_rcbuf_acquire(mt->run);
         mv->run_seq_buf = tl_rcbuf_acquire(mt->run_seqs);
         mv->active_run = TL_RCBUF_DATA(mv->run_buf, const tl_record_t);
@@ -286,6 +287,7 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
     mv->active_ooo_total_len = tl_memtable_ooo_total_len(mt);
 
     if (mt->tombs_len > 0) {
+        TL_ASSERT(mt->tombs_len <= mt->tombs->cap);
         mv->tombs_buf = tl_rcbuf_acquire(mt->tombs);
         mv->active_tombs = TL_RCBUF_DATA(mv->tombs_buf, const tl_interval_t);
         mv->active_tombs_len = mt->tombs_len;
