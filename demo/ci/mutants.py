@@ -550,7 +550,8 @@ mut("F-003-wait-uncounted", "core", "killed", (TL, _BP_COUNT, "        /* MUTANT
     why="tl_wait_backpressure counts no wait")
 mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
-mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
+mut("F-003-relief-seal", "core", "killed",   # re-anchored after cp4-fix-b's insert_busy (F-209)
+    (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
 mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            \"memtable_max_bytes\": 16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
@@ -1528,6 +1529,22 @@ mut("F-012", "py", "killed",
      "    def range(self, t1: SupportsIndex, t2: SupportsIndex) -> TimelogIter: ...   # MUTANT: no '/', as in 1.4.0\n"),
     why="the stub takes range(t1=1, t2=2), a TypeError at runtime, so client_bad.py's ignore is unused "
         "(test_f012_stub_rejects_what_the_runtime_rejects)")
+
+# ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
+# backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls
+# its registered chunks back (F-211; the seam test, both hooks suites). --------------------------------------------------
+mut("F-209-relieved", "py", "killed",
+    (TL, "    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);",
+     "    return tl__finish_write(tl, TL_OK);   /* MUTANT: the insert's busy is lost after the seal */"),
+    why="an out-of-order write whose head flush the run limit refuses, with the sealed queue full, reports success once "
+        "its backpressure wait seals (f209_an_insert_side_ebusy_stays_busy_after_a_relieved_wait, CP4-V-1)")
+for _s in ("py-hooks", "py-ft-hooks"):
+    mut("F-211-rollback", _s, "killed",
+        (PYT, "        tl_py_live_unnote_n(hctx, objs, done);",
+         "        tl_py_live_unnote_n(hctx, objs, 0);   /* MUTANT: the registered chunks stay registered */"),
+        why="a large write whose later chunk fails leaves the chunks before it in the live table: gc sees 4096 payloads "
+            "and close() releases each one twice (test_f211_a_later_chunk_that_fails_rolls_back_the_registered_chunks, "
+            "CP4-V-2)")
 
 
 def killer(out: str, rc: int) -> str:

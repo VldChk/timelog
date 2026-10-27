@@ -14,9 +14,9 @@ Each probe's tag says what a recorded red run shows it catches (F-212); "smoke" 
 its finding's revert, so it proves nothing alone: F-001's acceptance is the seam test
 test_f001_stop_the_world_while_a_thread_waits_for_core_lock, F-167's test_f167_teardown_hook_after_a_daemon_waited_for_
 pin_lock (python/tests/test_ft_deadlocks.py). Red runs, 3 of 3 each (CP4 review c; cp4-fix-a on 3.13 and 3.14t hooks
-builds): exit_longcall hangs on the op token given back after re-attaching (opend); hold_gate 95-218x on an unchunked
-gate; hold_exit 44-123x on CP1's exit; hold_readers 4,096,000 pin steps per hold (chunk x readers) on CP1's walk;
-stall 0.95-0.98x on F-002 or F-001 reverted.
+builds; cp4-fix-b for the counts of hold_gate and hold_exit): exit_longcall hangs on the op token given back after
+re-attaching (opend); hold_gate 1 pin_lock hold for 1M nodes on an unchunked gate; hold_exit 1M pushes on CP1's exit;
+hold_readers 4,096,000 pin steps per hold (chunk x readers) on CP1's walk; stall 0.95-0.98x on F-002 or F-001 reverted.
 starve and convoy are gone: no core_lock holder detaches since F-002, so they passed on every base they were written
 for, and F-002's seam tests carry "no core_lock holder detaches".
 """
@@ -37,12 +37,13 @@ from concurrent.futures import ThreadPoolExecutor
 from timelog import Timelog, TimelogError, _timelog
 
 STALL = 0.5          # stall: an unrelated thread's longest gap <= 0.5x the engine call another thread waits for
-HOLD = 10            # hold_gate, hold_exit: pin_lock's longest hold (holder CPU time) grows < 10x for 100x the nodes,
-                     # the shortest of 3 runs per size: other processes' memory traffic now and then stretches one
-                     # 4096-node hold of a 1M run past 10x; CP1's exit, one O(nodes) hold, measures 44-123x this way
-# hold_readers: a count, not a time (F-212): the most pin-list steps in one drain-gate hold is at most readers + 1 (the
-# cursor only steps back, once per 4096-node chunk); CP1's walk takes chunk x readers. The time ratio is printed only:
-# memory traffic from other processes moves the 1,000-reader hold 3-5x (CP4 review c).
+CHUNK = 4096         # the hold probes judge by counts, not times (F-212): a drain gates at most CHUNK nodes per
+                     # pin_lock hold, so n nodes take at least n / CHUNK holds (CP1's unchunked gate: one); a reader
+                     # exit hands its blocked nodes back in one push, whatever their number (CP1's exit: one per
+                     # node); the most pin-list steps in one gate hold is at most readers + 1 (the cursor only steps
+                     # back, once per chunk; CP1's walk: chunk x readers). Each prints its hold-time ratio only: memory
+                     # traffic from other processes moves a hold 3-10x (CP4 review c; hold_gate reached 7.59x of 10x,
+                     # CP4-V-5).
 
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 HOOKS = bool(getattr(_timelog, "_TEST_HOOKS", False))
@@ -394,27 +395,37 @@ def hold_blocked(n):                            # scratchpad rv-cp1-b r6_pin_exi
     log.delete_range(0, n)
     log._lock_stats(True)
     log.flush()                                 # drops the n records; the drain gates n nodes, all blocked
-    gate, pending = log._lock_stats(True)["pin_lock"][1], log.retired_queue_len
+    gate, pending = log._lock_stats(True), log.retired_queue_len
     reader.close()                              # the pin exit hands the n blocked nodes over
-    leave, left = log._lock_stats(True)["pin_lock"][1], log.retired_queue_len
+    leave, left = log._lock_stats(True), log.retired_queue_len
     log.close()
     if pending != n or left != 0:
         raise SystemExit(f"trigger not reached: {pending} of {n} nodes blocked, {left} left after the exit")
     return gate, leave
 
 
+def hold_runs(i):
+    """3 runs of hold_blocked per size, 10k and 1M nodes: the drain's stats (i=0) or the reader exit's (i=1)."""
+    runs = {n: [hold_blocked(n)[i] for _ in range(3)] for n in (10_000, 1_000_000)}
+    small, big = (min(s["pin_lock"][1] for s in runs[n]) for n in runs)   # the shortest longest hold, printed only
+    return runs, f"{big / small:.2f}x the 10k one ({big / 1e3:.0f} us CPU)"
+
+
 @probe("F-171", needs="hooks")
 def hold_gate(run):
-    small, big = (min(hold_blocked(n)[0] for _ in range(3)) for n in (10_000, 1_000_000))
-    emit(big < HOLD * small, f"a drain gating 1M nodes holds pin_lock {big / small:.2f}x as long as one gating "
-                             f"10k ({big / 1e3:.0f} us CPU)")
+    runs, ratio = hold_runs(0)
+    holds = {n: min(s["pin_lock"][0] for s in rs) for n, rs in runs.items()}
+    emit(all(h >= -(-n // CHUNK) for n, h in holds.items()),
+         f"a drain's pin_lock holds: {holds[1_000_000]} gating 1M nodes, {holds[10_000]} gating 10k (at least one "
+         f"per {CHUNK} nodes); its longest hold {ratio}")
 
 
 @probe("F-171", needs="hooks")
 def hold_exit(run):
-    small, big = (min(hold_blocked(n)[1] for _ in range(3)) for n in (10_000, 1_000_000))
-    emit(big < HOLD * small, f"a reader exit with 1M blocked nodes holds pin_lock {big / small:.2f}x as long as one "
-                             f"with 10k ({big / 1e3:.0f} us CPU)")
+    runs, ratio = hold_runs(1)
+    pushes = {n: max(s["pushes"] for s in rs) for n, rs in runs.items()}
+    emit(set(pushes.values()) == {1}, f"a reader exit's retired-stack pushes: {pushes[1_000_000]} for 1M blocked "
+                                      f"nodes, {pushes[10_000]} for 10k (limit 1); its longest pin_lock hold {ratio}")
 
 
 def hold_young(readers, n=100_000):             # scratchpad rv-cp1-b r15b_gate_walk.py

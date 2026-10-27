@@ -1343,6 +1343,116 @@ TEST(f028_failing_flush_reaches_python)
     ASSERT(failures >= 1);
 }
 
+/* F-209 (CP4-V-1): the stage, with the worker stopped so that no write waits:
+ * one sealed run fills the queue (sealed_max_runs=1), then `limit` out-of-order
+ * runs and a head of one chunk whose flush the run limit refuses. */
+static const char k_f209_setup[] =
+    "import array\n"
+    "log.stop_maintenance()\n"
+    "ts = 0\n"
+    "while log.stats()['memtable']['sealed_runs'] == 0:\n"
+    "    log.append(ts, None)\n"
+    "    ts += 1\n"
+    "top = 10**12\n"
+    "log.append(top, None)                        # the active run's last record: what follows is out of order\n"
+    "for _ in range(limit + 1):\n"
+    "    try:\n"
+    "        log.bulk_append(array.array('q', range(top - chunk, top)), [None] * chunk)\n"
+    "    except Busy:                             # stored: the queue is full and no worker runs\n"
+    "        pass\n"
+    "    top -= chunk\n";
+
+static const char k_f209_write[] =
+    "op = log.stats()['operational']\n"
+    "w0, s0, b0 = op['backpressure_waits'], op['seals_total'], log.busy_events\n"
+    "log.start_maintenance()                      # its flushes fail until the write below has begun its wait\n"
+    "try:\n"
+    "    log.append(top - 1, None)                # out of order: head flush refused, and the queue is full\n"
+    "    raised = False\n"
+    "except Busy:\n"
+    "    raised = True\n"
+    "op = log.stats()['operational']\n"
+    "waits, seals, busy = op['backpressure_waits'] - w0, op['seals_total'] - s0, log.busy_events - b0\n"
+    "stored = len(log.point(top - 1)) == 1\n"
+    "assert waits == 1 and seals == 1, f'trigger not reached: the write did not wait and seal ({waits}, {seals})'\n"
+    "assert raised and busy == 1 and stored, (f'an insert-side TL_EBUSY became success after a relieved wait '\n"
+    "    f'(F-209): raised={raised}, busy_events +{busy}, stored={stored}')\n";
+
+typedef struct {
+    tl_timelog_t* engine;
+    uint64_t      base;
+    tl_atomic_u32 done;
+} f209_release_t;
+
+/* Lets the worker's flushes land once the write has begun its wait (counted),
+ * or when the test gives up. Pure C: no Python on this thread. */
+static void* f209_release(void* arg)
+{
+    f209_release_t* r = (f209_release_t*)arg;
+    while (tl_atomic_load_relaxed_u64(&r->engine->backpressure_waits) == r->base &&
+           tl_atomic_load_acquire_u32(&r->done) == 0) {
+        tl_sleep_ms(1);
+    }
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_OK);
+    return NULL;
+}
+
+/* F-209 (CP4-V-1): an out-of-order write whose head flush the run limit refuses
+ * (the insert's own TL_EBUSY) while the sealed queue is full waits for the
+ * worker (sealed_wait_ms), which frees a slot, and seals; it still raises
+ * TimelogBusyError and counts one busy event, as in 1.4.0. cp4-fix-a's
+ * tl_wait_backpressure returned TL_OK after that seal. The worker's flushes
+ * fail (the core failpoint) until the wait has begun: no timing. */
+TEST(f209_an_insert_side_ebusy_stays_busy_after_a_relieved_wait)
+{
+    PyTimelog* tl = f137_open("{'busy_policy': 'raise', 'sealed_max_runs': 1, 'sealed_wait_ms': 30000, "
+                              "'memtable_max_bytes': 512}");
+    ASSERT_NOT_NULL(tl);
+    tl_timelog_t* engine = tl->tl;
+    const tl_memtable_t* mt = &engine->memtable;
+    PyObject* g = PyDict_New();
+    PyObject* r = NULL;
+    if (g != NULL && PyDict_SetItemString(g, "__builtins__", PyEval_GetBuiltins()) == 0 &&
+        PyDict_SetItemString(g, "log", (PyObject*)tl) == 0 &&
+        PyDict_SetItemString(g, "Busy", test_timelog_busy_error) == 0) {
+        PyObject* limit = PyLong_FromSize_t(mt->ooo_run_limit);
+        PyObject* chunk = PyLong_FromSize_t(mt->ooo_chunk_records);
+        if (limit != NULL && chunk != NULL && PyDict_SetItemString(g, "limit", limit) == 0 &&
+            PyDict_SetItemString(g, "chunk", chunk) == 0) {
+            r = PyRun_String(k_f209_setup, Py_file_input, g, g);
+        }
+        Py_XDECREF(limit);
+        Py_XDECREF(chunk);
+    }
+    /* The worker is stopped: the stage is stable to read. */
+    bool staged = r != NULL && mt->sealed_len >= mt->sealed_max_runs &&
+                  tl_ooorunset_count(mt->ooo_runs) >= mt->ooo_run_limit &&
+                  tl_recvec_len(&mt->ooo_head) >= mt->ooo_chunk_records;
+    tl_thread_t th;
+    bool started = false;
+    f209_release_t rel = { .engine = engine,
+                           .base = tl_atomic_load_relaxed_u64(&engine->backpressure_waits) };
+    tl_atomic_init_u32(&rel.done, 0);
+    if (staged) {
+        Py_DECREF(r);
+        tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_EBUSY);
+        started = tl_thread_create(&th, f209_release, &rel) == TL_OK;
+        r = started ? PyRun_String(k_f209_write, Py_file_input, g, g) : NULL;
+    }
+    tl_atomic_store_release_u32(&rel.done, 1);
+    if (started) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_OK);
+    Py_XDECREF(r);
+    PyObject* failed = PyErr_GetRaisedException();   /* a failed assert, kept across the cleanup */
+    Py_XDECREF(g);
+    close_and_dealloc(tl);
+    PyErr_SetRaisedException(failed);
+    ASSERT(staged || failed != NULL);   /* trigger not reached: no full queue at the run limit */
+    ASSERT(started || failed != NULL);
+}
+
 TEST(min_max_ts_empty)
 {
     PyTimelog* tl = create_timelog_default();
@@ -1829,6 +1939,7 @@ int main(int argc, char* argv[])
     run_stop_maintenance_idempotent();
     run_maint_step_disabled_empty();
     run_f028_failing_flush_reaches_python();
+    run_f209_an_insert_side_ebusy_stays_busy_after_a_relieved_wait();
 
     /* Backpressure tests */
     printf("\n[Backpressure]\n");

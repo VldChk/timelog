@@ -54,3 +54,8 @@ cb7981a none  # type annotations on _fold_deprecated only (lifecycle-config, F-1
 7439319e4 none  # F-044 (cp5-fix-d): TL_EBUSY comments in timelog.h and py_timelog.h, the busy_policy docstring; docs
 91fbe551c none  # F-207 (cp5-fix-d): two comments in tl_compaction.c and tl_compaction.h only
 feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
+02d72e9 none  # F-211 (cp4-fix-b): the test seam TL_PY_TEST_NOTE_FAIL_CHUNK, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+5af07b3 none  # F-167 (cp4-fix-b): py_handle.h's insert-epoch comment only; docs and CLAUDE.md
+2636222 none  # F-170 (cp4-fix-b): the node-size assert's expression only: 32-bit targets compile again; 64-bit builds and behaviour unchanged, so no test can see it
+5430d01 none  # F-212 (cp4-fix-b): a retired-push counter for Timelog._lock_stats(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+40566ae none  # F-044 (cp4-fix-b): flush()'s docstring, and its unreachable TL_EBUSY branch folded into the generic status raise (still TimelogBusyError): tl_flush returns no TL_EBUSY since dfae708

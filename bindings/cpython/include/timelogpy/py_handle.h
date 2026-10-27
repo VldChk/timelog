@@ -107,8 +107,8 @@ typedef struct tl_py_drop_node {
     PyObject*               obj;    /**< Object to DECREF */
     uint64_t                stamp;  /**< pin_epoch when on_drop pushed the node */
 } tl_py_drop_node_t;
-_Static_assert(sizeof(tl_py_drop_node_t) == 3 * sizeof(void*),
-               "F-170: the retired node is 24 bytes, 32 bytes per retained record");
+_Static_assert(sizeof(tl_py_drop_node_t) == 2 * sizeof(void*) + sizeof(uint64_t),
+               "F-170: the retired node is two pointers and a stamp: 24 bytes on 64-bit, 32 per retained record");
 
 /**
  * One live snapshot pin. Heap node, created by tl_py_pins_enter() and
@@ -273,6 +273,7 @@ typedef struct tl_py_handle_ctx {
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     uint32_t test_drain_hold_us;  /**< TL_PY_TEST_DRAIN_HOLD_US: pin_lock hold in the drain gate (F-001 seam) */
+    _Atomic(uint64_t) test_pushes;  /**< retired-stack pushes, for Timelog._lock_stats() (F-212) */
 #endif
 } tl_py_handle_ctx_t;
 
@@ -457,7 +458,8 @@ void tl_py_test_fail_next_live_growth(void);
  * it to tl_py_live_note_n(): a pin with stamp <= the sample finished its own
  * core_lock section (pin entry + snapshot acquisition) before the insert and
  * provably cannot see the record. tl_py_prenote_and_lock samples it inside
- * that section; sampling earlier would be conservative.
+ * that section for a write of at most TL_PY_NOTE_CHUNK payloads, and before
+ * it for a larger one (F-211): earlier is conservative.
  */
 static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
     return ctx != NULL

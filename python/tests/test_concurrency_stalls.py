@@ -190,6 +190,48 @@ def test_f211_a_large_batch_registers_its_payloads_outside_core_lock_a_chunk_per
     assert (one["core_lock"][0], one["core_lock"][2], one["live_lock"][0]) == (1, 1, 1), one
 
 
+_ROLLBACK = dedent(
+    """
+    import gc, json, sys
+    from array import array
+    from timelog import Timelog
+
+    n = 10_000                                      # three chunks of 4096: the seam fails the second
+    objs = [object() for _ in range(n)]
+    keep = list(objs)                               # a second reference each: a double release frees none
+    base = [sys.getrefcount(o) for o in objs]
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    exc = None
+    try:
+        log.bulk_append(array("q", range(n)), objs)
+    except MemoryError:
+        exc = "MemoryError"
+    ids = {id(o) for o in objs}
+    held = [sys.getrefcount(o) for o in objs]      # counted as base was: no zip tuple holds o meanwhile
+    out = {"exc": exc, "stored": len(log), "referents": sum(id(r) in ids for r in gc.get_referents(log)),
+           "held": sum(h != b for h, b in zip(held, base))}
+    log.close()
+    after = [sys.getrefcount(o) for o in objs]
+    after = [a - b for a, b in zip(after, base)]
+    out["after"] = [min(after), max(after)]
+    print(json.dumps(out))
+    """
+)
+
+
+def test_f211_a_later_chunk_that_fails_rolls_back_the_registered_chunks(compat_package_root):
+    """F-211 (CP4-V-2): a write of more than 4096 payloads registers them a chunk at a time before its insert. When a
+    later chunk fails (the seam TL_PY_TEST_NOTE_FAIL_CHUNK=2, a table that cannot grow), the chunks already registered
+    are rolled back: MemoryError, nothing stored, no payload reported to gc, every refcount at its baseline after the
+    write and after close(). Without the rollback the first chunk's 4096 payloads stay in the live table: gc sees them
+    and close() releases each one a second time."""
+    _require_hooks()
+    out = _run_child(_ROLLBACK, compat_package_root, {"TL_PY_TEST_NOTE_FAIL_CHUNK": "2"})
+    assert out["exc"] == "MemoryError" and out["stored"] == 0, f"trigger not reached: no failed chunk {out}"
+    assert out["referents"] == 0, f"a failed write left {out['referents']} payloads reported to gc (F-211) {out}"
+    assert out["held"] == 0 and out["after"] == [0, 0], f"refcounts left their baseline (F-211) {out}"
+
+
 _BACKPRESSURE = dedent(
     """
     import gc, json, os, threading, time

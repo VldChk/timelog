@@ -363,7 +363,6 @@ Protects (mutation):
   freed only at ctx teardown)
 - `live_len`
 - `live_tombstones`
-- `live_tracking_failed`
 - live-table scans used by cleanup paths (`release_all`)
 
 NOT held by `tp_traverse`, which must never park or allocate: during a
@@ -379,13 +378,18 @@ registered.
 Implementation:
 - `tl_py_mutex_t` (py_compat.h): a yield spinlock whose waiter stays attached
   and never detaches (F-167). Holders run pure C and take no other lock.
-- A write takes it inside its `core_lock` hold to register its payloads before
-  the engine insert (`tl_py_live_note_n`; edge `core_lock -> live_lock`,
-  F-173): one `core_lock` acquisition per write. A write whose payloads do not
-  fit grows the table (`tl_py_live_reserve`, a rehash, O(live), under
-  `live_lock`) after releasing `core_lock`, then takes it again: a reader does
-  not wait for the rehash on `core_lock`, but on free-threaded builds a drain
-  on another thread waits for `live_lock` until the rehash ends.
+- A write of up to 4,096 payloads takes it inside its `core_lock` hold to
+  register them before the engine insert (`tl_py_live_note_n`; edge
+  `core_lock -> live_lock`, F-173): one `core_lock` acquisition per write. A
+  write whose payloads do not fit grows the table (`tl_py_live_reserve`, a
+  rehash, O(live), under `live_lock`) after releasing `core_lock`, then takes
+  it again: a reader does not wait for the rehash on `core_lock`, but on
+  free-threaded builds a drain on another thread waits for `live_lock` until
+  the rehash ends. A larger batch registers before its insert, 4,096 payloads
+  per `live_lock` hold with no `core_lock` held, growing the table in those
+  holds as needed (F-211). It takes `core_lock` twice, briefly to own the
+  handle context and then for the insert, and rolls the registration back
+  when a chunk fails or the log was closed or reopened meanwhile.
 
 #### L2b. `handle_ctx.pin_lock` (interval gate, F-152)
 

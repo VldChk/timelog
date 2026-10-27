@@ -632,6 +632,15 @@ tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
         tl_status_t st = TL_OK;
         while (st == TL_OK && done < n) {
             size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            /* Test seam (F-211): TL_PY_TEST_NOTE_FAIL_CHUNK=c fails the c-th
+             * chunk as a table that cannot grow does. Read on every chunk. */
+            const char* fail = getenv("TL_PY_TEST_NOTE_FAIL_CHUNK");
+            if (fail != NULL && strtoull(fail, NULL, 10) == done / TL_PY_NOTE_CHUNK + 1) {
+                st = TL_ENOMEM;
+                break;
+            }
+#endif
             st = tl_py_live_note_n(hctx, objs + done, k, ins, 1);   /* no core_lock: it may grow */
             done += st == TL_OK ? k : 0;
         }
@@ -772,8 +781,8 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
  * It may call on_drop_handle on this thread (the seal it completes).
  * Returns TL_OK when the wait relieved the queue, else st (TL_EBUSY: the
  * write stands and the busy policy applies). An EBUSY of the insert itself
- * leaves no seal pending: tl_wait_backpressure returns TL_EBUSY at once and
- * counts no wait (F-209).
+ * stays TL_EBUSY (F-209): at once, counting no wait, when it left no seal
+ * pending, and after the seal when its seal found the queue full too.
  */
 static tl_status_t
 tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
@@ -2707,10 +2716,6 @@ PyTimelog_flush(PyTimelog* self, PyObject* Py_UNUSED(args))
         return NULL;
     }
 
-    if (st == TL_EBUSY) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY,
-            "Flush publish retry exhausted (safe to retry)");
-    }
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
@@ -3518,8 +3523,9 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
  * hold), "live_lock": (acquisitions, longest hold, most payloads one write
  * registered in one hold)} of the current handle context, "core_lock":
  * (acquisitions, 0, most payloads registered in one hold) of this object
- * (holds are not timed), and "live_cap", the live table's capacity; reset
- * zeroes the counters after the read. */
+ * (holds are not timed), "live_cap", the live table's capacity, and
+ * "pushes", the retired-stack pushes (a reader exit hands its blocked nodes
+ * back in one); reset zeroes the counters after the read. */
 static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
 {
     int reset = 0;
@@ -3543,6 +3549,9 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
         }
     }
     unsigned long long cap = tl_py_test_live_cap(hctx);
+    unsigned long long pushes = reset
+        ? atomic_exchange_explicit(&hctx->test_pushes, 0, memory_order_relaxed)
+        : atomic_load_explicit(&hctx->test_pushes, memory_order_relaxed);
     tl_py_handle_ctx_decref(hctx);
     unsigned long long core = (reset   /* minus this call's own acquisition */
         ? atomic_exchange_explicit(&self->test_core_lock_ops, 0, memory_order_relaxed)
@@ -3550,8 +3559,9 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
     unsigned long long noted = reset
         ? atomic_exchange_explicit(&self->test_core_lock_noted, 0, memory_order_relaxed)
         : atomic_load_explicit(&self->test_core_lock_noted, memory_order_relaxed);
-    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K}", "pin_lock", v[0], v[1], v[2],
-                         "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap);
+    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K,s:K}", "pin_lock", v[0], v[1], v[2],
+                         "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap,
+                         "pushes", pushes);
 }
 #endif
 
@@ -3643,7 +3653,8 @@ static PyMethodDef PyTimelog_methods[] = {
     {"flush", (PyCFunction)PyTimelog_flush, METH_NOARGS,
      "flush($self, /)\n--\n\n"
      "Synchronously flush memtable to L0 segments.\n"
-     "Raises TimelogBusyError if publish retry is exhausted (safe to retry)."},
+     "Since 1.5 it does not raise TimelogBusyError: flushes and compactions\n"
+     "publish in turn (F-044)."},
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
      "compact($self, /)\n--\n\n"
@@ -3762,7 +3773,7 @@ static PyMethodDef PyTimelog_methods[] = {
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
      "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
-     "holder's CPU time, most work in one hold), and live_cap."},
+     "holder's CPU time, most work in one hold), live_cap and pushes."},
 #endif
 
     {NULL, NULL, 0, NULL}

@@ -475,8 +475,9 @@ drain_retired:   exchange head (ACQ_REL) → gate per 4096-node chunk (pins; blo
 **Pins and the interval gate (F-152)**: `pins_enter()` stamps a pin from `pin_epoch` in the
 same `core_lock` hold as `tl_snapshot_acquire`; `pins_exit_and_maybe_drain()` after releasing.
 A retired node is `{next, obj, stamp}`, 24 bytes: its removal stamp. The drain looks up its
-payload's first live insert epoch (`ins`, sampled inside the write's `core_lock` hold, kept in the
-live table) per 4096-node chunk and releases the node unless an open pin P has
+payload's first live insert epoch (`ins`, sampled inside the write's `core_lock` hold, or before
+it for a batch of more than 4,096 payloads, which is conservative; kept in the live table) per
+4096-node chunk and releases the node unless an open pin P has
 `ins < P.stamp <= stamp`; immortal payloads go at once (F-170). A closing pin hands its blocked
 list back to the retired stack in O(1), and the drain gates it again (F-171).
 The pin list and the blocked lists live under `pin_lock`; the atomic `pins` count only gates
