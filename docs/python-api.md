@@ -306,6 +306,18 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   first or `views()` yields nothing while `len(log)` is non-zero.
 - `PageSpan.objects()` returns a lazy view tied to the parent span. Once the parent `PageSpan` is closed, indexing, iteration, `len()`, and `copy()` on the view raise `ValueError`.
 
+## Typing
+
+The package ships its types (`py.typed`); mypy `--strict` and pyright accept the README and getting-started code.
+- `Timelog()`, `reopen()`, `configure()` and the presets take `**kwargs: Unpack[TimelogOptions]`: a type checker
+  flags an unknown keyword or a wrong value, such as `Timelog(time_unit=5, bogus=True)`. `TimelogOptions`,
+  `AdaptiveConfig` and `CompactionConfig` type options built ahead of time:
+  `opts: TimelogOptions = {"time_unit": "ns"}; Timelog(**opts)`.
+- A preset returns the class it is called on: `MyLog.for_streaming()` is a `MyLog`.
+- `log[ts]` is a `list[object]` and `log[t1:t2]` a `TimelogIter` of `tuple[int, object]`, so
+  `for ts, obj in log[t1:t2]` gives `ts` the type `int`. Timestamp arguments take any `SupportsIndex`.
+- `to_dict()` returns `dict[int, object]`, `to_numpy()` a pair of numpy arrays, the first of `int64`.
+
 ## Deprecation Candidates
 
 These names and parameters work unchanged in 1.5. They are candidates for the next deprecation round, which will

@@ -17,8 +17,13 @@ Example::
 
 from __future__ import annotations
 
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
-from typing import TYPE_CHECKING, Any, Iterator, NoReturn, SupportsIndex
+from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import DTypeLike, NDArray
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
@@ -30,23 +35,31 @@ from typing import TYPE_CHECKING, Any, Iterator, NoReturn, SupportsIndex
 _EXPORT_CHUNK = 65536
 
 try:
-    from timelog._timelog import (  # noqa: E402
-        __version__,  # the version the extension was built from (F-014)
-        TimelogError,
-        TimelogBusyError,
-        TimelogIter,
+    from timelog._timelog import (
         PageSpan,
         PageSpanIter,
         PageSpanObjectsView,
+        TimelogBusyError,
+        TimelogError,
+        TimelogIter,
+        __version__,  # the version the extension was built from (F-014)
     )
-    from timelog._timelog import Timelog as _CTimelog  # noqa: E402
+    from timelog._timelog import Timelog as _CTimelog
 except ImportError as e:
     raise ImportError(
         "timelog extension module not found. "
         "Ensure the package is properly installed."
     ) from e
 
-from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402
+from timelog._api import (
+    TL_TS_MAX,
+    TL_TS_MIN,
+    AdaptiveConfig,
+    CompactionConfig,
+    TimelogOptions,
+    _coerce_ts,
+    _slice_to_iter,
+)
 
 Record = tuple[int, object]
 RecordIter = Iterator[Record]
@@ -61,7 +74,7 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
 
 
-def _fold_deprecated(options: dict[str, Any]) -> dict[str, Any]:
+def _fold_deprecated(options: Mapping[str, Any]) -> Mapping[str, Any]:
     """options with each deprecated flat keyword moved into its group dict (F-124).
 
     One DeprecationWarning per call, at the caller's line (through presets and
@@ -240,23 +253,25 @@ class Timelog(_CTimelog):
         PageSpan: Zero-copy timestamp view.
     """
 
-    __slots__ = ("_mostly_ordered_default", "_extend_skipped", "_options")
+    __slots__ = ("_extend_skipped", "_mostly_ordered_default", "_options")
 
-    def __init__(self, *, min_ts=None, mostly_ordered_default=True, **kwargs):
+    def __init__(self, **kwargs: Unpack[TimelogOptions]) -> None:
+        mostly_ordered_default = kwargs.pop("mostly_ordered_default", True)
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
+        min_ts = kwargs.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        kwargs = _fold_deprecated(kwargs)
-        super().__init__(**kwargs)
+        options = _fold_deprecated(kwargs)
+        super().__init__(**options)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
         # What reopen() starts from (F-121): the options of this open, the
         # group dicts copied so a caller reusing its dict does not change them.
-        self._options = {k: dict(v) if isinstance(v, dict) else v for k, v in kwargs.items()}
+        self._options: dict[str, Any] = {k: dict(v) if isinstance(v, dict) else v for k, v in options.items()}
         self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
 
-    def reopen(self, **changes):
+    def reopen(self, **changes: Unpack[TimelogOptions]) -> None:
         """Reopen a closed Timelog, empty, with its previous options updated by changes.
 
         An option not passed keeps its value, min_ts and mostly_ordered_default
@@ -268,43 +283,43 @@ class Timelog(_CTimelog):
             raise TimelogError("Timelog must be closed to reopen")
         Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})
 
-    def configure(self, **changes):
+    def configure(self, **changes: Unpack[TimelogOptions]) -> None:
         """Alias for reopen(); requires a closed log."""
-        return self.reopen(**changes)
+        self.reopen(**changes)
 
     @classmethod
-    def for_streaming(cls, **overrides) -> "Timelog":
+    def for_streaming(cls, **overrides: Unpack[TimelogOptions]) -> Self:
         """Create a Timelog for streaming writes (background maintenance, default sizing)."""
-        defaults = dict(
-            maintenance="background",
-            busy_policy="flush",
-        )
+        defaults: TimelogOptions = {
+            "maintenance": "background",
+            "busy_policy": "flush",
+        }
         defaults.update(overrides)
         return cls(**defaults)
 
     @classmethod
-    def for_bulk_ingest(cls, **overrides) -> "Timelog":
+    def for_bulk_ingest(cls, **overrides: Unpack[TimelogOptions]) -> Self:
         """Create a Timelog for bulk ingestion (no background maintenance, large memtable).
 
         Call ``flush()`` after loading to materialize pending writes.
         """
-        defaults = dict(
-            maintenance="disabled",
-            busy_policy="flush",
-            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB
-        )
+        defaults: TimelogOptions = {
+            "maintenance": "disabled",
+            "busy_policy": "flush",
+            "memtable_max_bytes": 16 * 1024 * 1024,  # 16 MiB
+        }
         defaults.update(overrides)
         return cls(**defaults)
 
     @classmethod
-    def for_low_latency(cls, **overrides) -> "Timelog":
+    def for_low_latency(cls, **overrides: Unpack[TimelogOptions]) -> Self:
         """Create a Timelog for low-latency reads (small memtable, immediate backpressure)."""
-        defaults = dict(
-            maintenance="background",
-            busy_policy="raise",
-            memtable_max_bytes=256 * 1024,  # 256 KiB
-            sealed_wait_ms=0,
-        )
+        defaults: TimelogOptions = {
+            "maintenance": "background",
+            "busy_policy": "raise",
+            "memtable_max_bytes": 256 * 1024,  # 256 KiB
+            "sealed_wait_ms": 0,
+        }
         defaults.update(overrides)
         return cls(**defaults)
 
@@ -315,7 +330,7 @@ class Timelog(_CTimelog):
     # Not a subclass extension point: extend() calls Timelog._valid_pairs
     # explicitly, and every write path checks the C-owned min_ts floor.
 
-    def _valid_pairs(self, rows, insert_on_error):
+    def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None) -> Generator[tuple[int, object]]:
         """Yield the validated (ts, obj) pairs of rows, for extend().
 
         A non-pair or a timestamp below the min_ts floor raises ValueError. An
@@ -388,8 +403,16 @@ class Timelog(_CTimelog):
     # 3 signatures + wall-clock auto-timestamp + _coerce_ts parity (bool reject)
     # + the min_ts floor guard (self._min_ts_floor in C). No Python override.
 
-    def extend(self, rows, objects=None, /, *,
-               mostly_ordered=None, insert_on_error=None):
+    @overload
+    def extend(self, rows: Iterable[tuple[SupportsIndex, object]], /, *,
+               mostly_ordered: bool | None = None, insert_on_error: bool | None = None) -> None: ...
+
+    @overload
+    def extend(self, timestamps: Iterable[SupportsIndex], objects: Iterable[object], /, *,
+               mostly_ordered: bool | None = None, insert_on_error: bool | None = None) -> None: ...
+
+    def extend(self, rows: Any, objects: Any = None, /, *,
+               mostly_ordered: bool | None = None, insert_on_error: bool | None = None) -> None:
         """Append many (ts, obj) records.
 
         Signatures::
@@ -459,12 +482,12 @@ class Timelog(_CTimelog):
     # Size
     # ------------------------------------------------------------------
 
-    def __len__(self):
+    def __len__(self) -> int:
         """Return tombstone-aware record count (takes a fresh snapshot each call)."""
         s = self.stats()
         return int(s["storage"]["records_estimate"])
 
-    def __contains__(self, ts) -> bool:
+    def __contains__(self, ts: object) -> bool:
         """Return True if any record exists at exactly ``ts`` (O(log n)).
 
         Without this, Python's fallback would full-scan ``(ts, obj)`` tuples
@@ -476,7 +499,7 @@ class Timelog(_CTimelog):
         finally:
             it.close()
 
-    def __reversed__(self):
+    def __reversed__(self) -> NoReturn:
         """Descending iteration is not supported by the LSM read path."""
         raise TypeError(
             "Timelog does not support reversed(); iterate forward over a "
@@ -494,7 +517,7 @@ class Timelog(_CTimelog):
             span = f" [{lo}..{hi}]" if (lo is not None and hi is not None) else ""
             return (f"<{type(self).__name__} len~{n} "
                     f"time_unit={self.time_unit!r}{span}>")
-        except Exception:
+        except Exception:  # noqa: BLE001 - repr() must not raise
             return object.__repr__(self)
 
     @property
@@ -509,7 +532,7 @@ class Timelog(_CTimelog):
         return self._extend_skipped
 
     @property
-    def min_ts_floor(self):
+    def min_ts_floor(self) -> int | None:
         """The configured ``min_ts`` retention floor, or None.
 
         Distinct from ``min_ts()`` (the smallest timestamp currently in the
@@ -517,7 +540,7 @@ class Timelog(_CTimelog):
         """
         return _CTimelog._min_ts_floor(self)
 
-    def stats(self):
+    def stats(self) -> dict[str, Any]:
         """Return engine statistics with facade enrichments.
 
         On top of the C engine's counters: ``storage.min_ts``/``max_ts``
@@ -562,7 +585,13 @@ class Timelog(_CTimelog):
         """Return an iterator over all records (equivalent to ``all()``)."""
         return self.all()
 
-    def __getitem__(self, key):
+    @overload
+    def __getitem__(self, key: slice, /) -> TimelogIter: ...
+
+    @overload
+    def __getitem__(self, key: SupportsIndex, /) -> list[object]: ...
+
+    def __getitem__(self, key: slice | SupportsIndex, /) -> TimelogIter | list[object]:
         """Query by timestamp or time range.
 
         ::
@@ -585,7 +614,7 @@ class Timelog(_CTimelog):
         ts = _coerce_ts(key)
         return [obj for _, obj in self.point(ts)]
 
-    def at(self, ts: int):
+    def at(self, ts: SupportsIndex) -> list[object]:
         """Return list of objects at exact timestamp ts (alias for ``log[ts]``)."""
         return self[_coerce_ts(ts)]
 
@@ -601,11 +630,11 @@ class Timelog(_CTimelog):
             )
         super().delete_range(ts, ts + 1)
 
-    def cutoff(self, ts):
+    def cutoff(self, ts: SupportsIndex) -> None:
         """Delete all records before ts (tombstone over ``[TL_TS_MIN, ts)``)."""
         super().delete_before(_coerce_ts(ts))
 
-    def delete(self, t1, t2=None):
+    def delete(self, t1: SupportsIndex, t2: SupportsIndex | None = None) -> None:
         """Delete records at a point (``delete(ts)``) or range (``delete(t1, t2)``).
 
         Raises:
@@ -617,16 +646,15 @@ class Timelog(_CTimelog):
         else:
             super().delete_range(t1, _coerce_ts(t2))
 
-    def __delitem__(self, key):
+    def __delitem__(self, key: slice | SupportsIndex, /) -> None:
         """Delete records: ``del log[ts]`` or ``del log[t1:t2]``.
 
         Raises:
             ValueError: If slice step is not None or 1, or point delete at TL_TS_MAX.
         """
         if isinstance(key, slice):
-            if key.step is not None:
-                if isinstance(key.step, bool) or not isinstance(key.step, int) or key.step != 1:
-                    raise ValueError(f"slice step must be None or 1, not {key.step!r}")
+            if key.step is not None and (isinstance(key.step, bool) or not isinstance(key.step, int) or key.step != 1):
+                raise ValueError(f"slice step must be None or 1, not {key.step!r}")
             t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)
             t2 = TL_TS_MAX if key.stop is None else _coerce_ts(key.stop)
             super().delete_range(t1, t2)
@@ -638,7 +666,8 @@ class Timelog(_CTimelog):
     # Views (PageSpan)
     # ------------------------------------------------------------------
 
-    def views(self, t1=None, t2=None, *, kind="segment"):
+    def views(self, t1: SupportsIndex | None = None, t2: SupportsIndex | None = None, *,
+              kind: str = "segment") -> PageSpanIter:
         """Return a PageSpanIter for zero-copy timestamp access.
 
         Call with no args for all records (``TL_TS_MAX`` included), or
@@ -659,7 +688,7 @@ class Timelog(_CTimelog):
     # Export
     # ------------------------------------------------------------------
 
-    def to_dict(self, t1=None, t2=None):
+    def to_dict(self, t1: SupportsIndex | None = None, t2: SupportsIndex | None = None) -> dict[int, object]:
         """Export records as ``{timestamp: object}``.
 
         Bounds behave exactly like ``log[t1:t2]`` slicing: ``None`` = open
@@ -678,14 +707,15 @@ class Timelog(_CTimelog):
             raise ValueError("_EXPORT_CHUNK must be >= 1")
         it = _slice_to_iter(self, slice(t1, t2))
         try:
-            d = {}
+            d: dict[int, object] = {}
             while len(it):
                 d.update(_islice(it, _EXPORT_CHUNK))
             return d
         finally:
             it.close()
 
-    def to_numpy(self, t1=None, t2=None, *, dtype=None):
+    def to_numpy(self, t1: SupportsIndex | None = None, t2: SupportsIndex | None = None, *,
+                 dtype: DTypeLike | None = None) -> tuple[NDArray[np.int64], NDArray[Any]]:
         """Export records as a ``(timestamps, values)`` pair of numpy arrays.
 
         Returns two fresh, contiguous 1-D arrays: ``timestamps`` is int64;
@@ -748,24 +778,20 @@ class Timelog(_CTimelog):
 
 
 __all__ = [
-    # Primary class
-    "Timelog",
-    # Exceptions
-    "TimelogError",
-    "TimelogBusyError",
-    # Iterator types
-    "TimelogIter",
-    # PageSpan types
+    "TL_TS_MAX",
+    "TL_TS_MIN",
+    "AdaptiveConfig",
+    "CompactionConfig",
     "PageSpan",
     "PageSpanIter",
     "PageSpanObjectsView",
-    # Type aliases
     "Record",
-    "RecordIter",
     "RecordBatch",
-    # Timestamp bounds (F-126)
-    "TL_TS_MAX",
-    "TL_TS_MIN",
-    # Version
+    "RecordIter",
+    "Timelog",
+    "TimelogBusyError",
+    "TimelogError",
+    "TimelogIter",
+    "TimelogOptions",
     "__version__",
 ]

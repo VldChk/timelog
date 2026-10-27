@@ -499,14 +499,14 @@ mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule
 
 # ---- facade/version-constant (CP3): __version__ is the extension's (F-014), no version lookup at import (F-122) ------
 mut("F-014", "py", "killed", ("python/timelog/__init__.py",
-                              "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n",
+                              "from timelog._api import (\n",
                               ("try:   # MUTANT: 1.4.0's lookup of the pyproject.toml two levels above the package\n"
                                "    import pathlib, tomllib\n"
                                "    __version__ = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "
                                "\"pyproject.toml\").read_text(encoding=\"utf-8\"))[\"project\"][\"version\"]\n"
                                "except OSError:\n"
                                "    pass\n"
-                               "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n")),
+                               "from timelog._api import (\n")),
     why="__version__ comes from the pyproject.toml above a --target install: the app's version, or a failed import")
 mut("F-122", "py", "killed", ("python/timelog/__init__.py", "from itertools import islice as _islice\n",
                               ("from itertools import islice as _islice\n"
@@ -552,7 +552,7 @@ mut("F-003-no-wait", "core", "killed", (TL, "                                   
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
-mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
+mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            \"memtable_max_bytes\": 16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
 # The kwarg rows: f137_every_kwarg_reaches_the_engine (binding ctest py_timelog_tests) reads the engine's config.
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
@@ -1389,6 +1389,14 @@ mut("F-020", "py", "killed", (PYF, "    def __bool__(self) -> bool:\n",
 # ---- facade/typing-gates (CP3): the facade's types (F-120), its exports (F-126), the C methods' text signatures and
 # the exceptions' names (F-132); killers in python/tests/test_facade.py (TestTyping needs mypy and pyright, which the
 # py suite's TL_PY_313 has) ---------------------------------------------------------------------------------------------
+mut("F-120", "py", "killed", (PYF, "    def __init__(self, **kwargs: Unpack[TimelogOptions]) -> None:\n",
+                              "    def __init__(self, **kwargs: Any) -> None:   # MUTANT: keywords unchecked, as in 1.4.0\n"),
+    why="Timelog(time_unit=5) and Timelog(bogus=True) type-check: client_bad.py's ignores go unused "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad)")
+mut("F-120-loop", "py", "killed", (PYF, "    def __getitem__(self, key: slice, /) -> TimelogIter: ...\n",
+                                   "    def __getitem__(self, key: slice, /) -> TimelogIter | list[object]: ...   # MUTANT\n"),
+    why="for ts, obj in log[0:10], the loop of the README and the docstrings: object is not iterable "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad)")
 mut("F-126", "py", "killed", (PYF, "    \"TL_TS_MAX\",\n    \"TL_TS_MIN\",\n", ""),
     why="from timelog import * leaves out TL_TS_MIN and TL_TS_MAX (test_f126_star_import_exports_the_documented_names)")
 mut("F-132", "py", "killed", ("bindings/cpython/src/py_errors.c", "    error = PyErr_NewExceptionWithDoc(\"timelog.TimelogError\",\n",

@@ -2,7 +2,9 @@
 
 from pathlib import Path
 import gc
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,12 +62,49 @@ class TestReexports:
         ns: dict = {}
         exec("from timelog import *", ns)
         assert (ns.get("TL_TS_MIN"), ns.get("TL_TS_MAX")) == (-2**63, 2**63 - 1)
-        assert "__version__" in ns
+        assert {"TimelogOptions", "AdaptiveConfig", "CompactionConfig", "__version__"} <= ns.keys()
 
 
 # =============================================================================
-# Category 1b: Introspection (F-132)
+# Category 1b: Typing (F-120) and introspection (F-132)
 # =============================================================================
+
+TYPING = Path(__file__).parent / "typing"
+
+
+def _check_clients(tool):
+    """mypy --strict or pyright (as installed for this interpreter) on the two typing clients, run as a user's project:
+    the source package comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a typed
+    library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
+    pytest.importorskip(tool, reason=f"{tool} is not installed here; the typing job and the py-313 leg run this test")
+    # pyright: this interpreter's search paths, not those of the first python on PATH
+    args = ["--strict", "--cache-dir", os.devnull] if tool == "mypy" else ["--outputjson", "--pythonpath", sys.executable]
+    proc = subprocess.run([sys.executable, "-m", tool, *args, "client_ok.py", "client_bad.py"], capture_output=True,
+                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": str(TYPING.parents[1])},
+                          timeout=600)
+    if tool == "mypy":
+        m = re.search(r"(\d+) source files?\)?$", proc.stdout.strip())
+        return proc.returncode, int(m.group(1)) if m else 0, proc.stdout + proc.stderr
+    try:
+        report = json.loads(proc.stdout)
+    except ValueError:
+        return proc.returncode, 0, proc.stdout + proc.stderr
+    diags = [f"{d['file']}:{d['range']['start']['line'] + 1}: {d['message']}" for d in report["generalDiagnostics"]]
+    return proc.returncode, report["summary"]["filesAnalyzed"], "\n".join(diags)
+
+
+class TestTyping:
+
+    @pytest.mark.parametrize("tool", ["mypy", "pyright"])
+    def test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad(self, tool):
+        """client_ok.py (the README and getting-started code, assert_type on each facade type) gets no error, and each
+        line of client_bad.py the error its targeted ignore names: an ignore that a loosened type leaves unused is an
+        error. On 1.4.0 the facade was untyped: mypy --strict rejected the constructor and nine methods, pyright the
+        README loop, and both accepted Timelog(time_unit=5, bogus=True)."""
+        rc, checked, out = _check_clients(tool)
+        assert checked == 2, f"trigger not reached: {tool} checked {checked} files\n{out[-4000:]}"
+        assert rc == 0, out[-4000:]
+
 
 class TestIntrospection:
 
