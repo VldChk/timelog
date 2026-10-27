@@ -441,6 +441,18 @@ Focus: correctness fixes from the October 2026 review.
   (1.4.0: `False`, while every method raised "Timelog is closed"). A
   `PageSpan` buffer requested with `PyBUF_ND` but without `PyBUF_STRIDES` no
   longer carries strides.
+- Type checkers keep the facade type through `with`: in `with Timelog() as
+  log:` the name `log` is a `timelog.Timelog` (or the subclass used), so mypy
+  and pyright accept `log[ts] = obj`, `extend(timestamps, objects)`,
+  `to_dict()` and a `return` inside the block; 1.4.0's stub typed it as the C
+  base class.
+- The type stub `timelog/_timelog.pyi` matches the runtime (stubtest checks
+  it): type checkers reject the keyword timestamps that raise `TypeError`
+  (`range(t1=1, t2=2)`, `delete_before(cutoff=5)`), the legacy `append()`
+  keywords `obj_or_ts` and `obj_or_none` (they still run) and
+  `PageSpan.objects().closed`, which does not exist. A timestamp may be any
+  integer type with `__index__`, such as `numpy.int64`, `page_spans()` takes
+  `t2=None`, and `memoryview(span)` type-checks.
 
 ### For contributors
 

@@ -1495,6 +1495,19 @@ mut("F-158", "py", "killed",
      "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
     why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
         "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn)")
+# ---- facade/stub-corrections (CP3): the stub of timelog._timelog (F-119, F-012); the killers in python/tests/test_stub.py
+# run mypy, pyright and stubtest, installed in TL_PY_313 ---------------------------------------------------------------
+_PYI = "python/timelog/_timelog.pyi"
+mut("F-119", "py", "killed",
+    (_PYI, "    def maint_step(self) -> bool: ...\n    def __enter__(self) -> Self: ...\n",
+     "    def maint_step(self) -> bool: ...\n    def __enter__(self) -> Timelog: ...   # MUTANT: the C class, as in 1.4.0\n"),
+    why="`with Timelog() as log` types log as the C base class, so mypy and pyright reject extend(ts, objs), "
+        "log[5] = x and to_dict() in the block (test_f119_with_keeps_the_facade_type)")
+mut("F-012", "py", "killed",
+    (_PYI, "    def range(self, t1: SupportsIndex, t2: SupportsIndex, /) -> TimelogIter: ...\n",
+     "    def range(self, t1: SupportsIndex, t2: SupportsIndex) -> TimelogIter: ...   # MUTANT: no '/', as in 1.4.0\n"),
+    why="the stub takes range(t1=1, t2=2), a TypeError at runtime, so client_bad.py's ignore is unused "
+        "(test_f012_stub_rejects_what_the_runtime_rejects)")
 
 
 def killer(out: str, rc: int) -> str:
