@@ -325,6 +325,9 @@ tl_py_retired_push(tl_py_handle_ctx_t* ctx,
     if (head == NULL) {
         return;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    atomic_fetch_add_explicit(&ctx->test_pushes, 1, memory_order_relaxed);   /* a reader exit pushes once */
+#endif
 
     tl_py_drop_node_t* current_head;
     do {
@@ -425,6 +428,7 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
         const char* hold = getenv("TL_PY_TEST_DRAIN_HOLD_US");
         ctx->test_drain_hold_us = hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0;
     }
+    atomic_init(&ctx->test_pushes, 0);
 #endif
 
     tl_py_mutex_init(&ctx->pin_lock);

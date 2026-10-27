@@ -273,6 +273,7 @@ typedef struct tl_py_handle_ctx {
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     uint32_t test_drain_hold_us;  /**< TL_PY_TEST_DRAIN_HOLD_US: pin_lock hold in the drain gate (F-001 seam) */
+    _Atomic(uint64_t) test_pushes;  /**< retired-stack pushes, for Timelog._lock_stats() (F-212) */
 #endif
 } tl_py_handle_ctx_t;
 
