@@ -3026,7 +3026,7 @@ def demo_j3_no_quadratic(runner: DemoRunner) -> dict:
 @feature("K1", "Append latency distribution (background)", "K")
 def demo_k1_append_latency_background(runner: DemoRunner) -> dict:
     """Measure append latency distribution under background maintenance."""
-    count = 50_000 if runner.limit else 200_000  # quick: 18 flushes and 2 compactions in the window (5,000: 1 flush)
+    count = 50_000 if runner.limit else 200_000  # quick: the worker flushes and compacts in the window (5,000: 1 flush)
     lat = LatencyStats()
     spike_threshold_ns = 1_000_000  # 1ms
     spikes = 0

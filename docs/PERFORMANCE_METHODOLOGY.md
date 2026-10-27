@@ -183,9 +183,10 @@ Use independent gates:
 
 3. Throughput (reported, not gated in CI)
 - The harness reports each scenario's median and samples; CI gates no throughput number. On shared runners a 10 %
-  threshold is noise (B4's samples spread 38 % within one run), and a stored baseline matches only an identical
-  contract (section 2). Judge a regression with an interleaved A/B on one machine: `benchmarks/ab.py` runs both
-  builds alternately on pinned cores and gates only rows whose spread is below 10 %.
+  threshold is noise (B4's samples spread 38 % within one run), and a stored baseline is comparable only when every
+  dimension of section 2 matches, which shared runners do not guarantee. Judge a regression with an interleaved A/B
+  on one machine: `benchmarks/ab.py` runs both builds alternately on pinned cores and gates only rows whose spread
+  is below 10 %.
 
 ## 11. Output Schema Requirements
 
