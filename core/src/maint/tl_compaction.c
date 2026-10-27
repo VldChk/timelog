@@ -33,6 +33,11 @@ volatile int tl_test_force_ebusy_count = 0;
  * compare under writer_mu, the window a concurrent flush can land in (F-044,
  * CP5-A-1). Set and cleared while no other thread publishes. */
 void (*tl_test_publish_hook)(tl_timelog_t* tl) = NULL;
+
+/* When nonzero, compaction shares no page of an L1 input with its output and
+ * rewrites each window whole, as 1.4.0 did: a test compares the two (F-103).
+ * Set and cleared while no compaction runs. */
+volatile int tl_test_no_page_sharing = 0;
 #endif
 
 /*===========================================================================
