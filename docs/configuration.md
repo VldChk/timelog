@@ -103,11 +103,20 @@ What widens:
   when every record, two at least, sits alone in its hour: a live hourly
   series flushed early (eight `flush()` calls start a background log's first
   compaction) gets 24-hour windows, not one segment per record.
+- Data near one page per hour can take two hours: a partly filled first and
+  last hour count as hours touched (4,200 records per hour for ten hours from
+  mid-hour touch 11 hours and fill 10 pages).
+- Known issue: far records count one window at every size, so a first
+  compaction of a page or more takes 24 hours when they are at least as many
+  as its full pages, dense data or not: one `append(0, ...)` before 8,000
+  dense records flushed in eight `flush()` calls does it.
 
 What does not widen:
-- Data with more than a page of records per hour keeps one hour, also with a
-  few records far from the rest (an epoch-0 sentinel, an old backfilled row):
-  each adds one window, not the time up to it.
+- Dense data keeps one hour while the hours its records touch, records far
+  from the rest included (an epoch-0 sentinel, an old backfilled row), are no
+  more than its full pages: each far record adds one window, not the time up
+  to it. An hour of records at 100 per second keeps the one-hour window with
+  one far record or ten.
 - A first compaction with less than a page of records in which two records
   share an hour keeps one hour, for good.
 - Daily and slower series: the window stops at 24 hours, so one record per

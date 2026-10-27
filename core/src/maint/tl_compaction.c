@@ -1436,7 +1436,7 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
      * sparse data) under maint_mu, but do NOT commit it yet. Committing
      * before publish would change the live window even if publish later
      * fails or returns EBUSY. The commit happens only after a successful
-     * publish; failure path records the miss for backoff. */
+     * publish; a failed publish leaves the window uncommitted. */
     tl_ts_t original_window;
     tl_ts_t candidate_window;
 

@@ -99,7 +99,7 @@ def test_snapshot_and_pagespan_lifecycle_harness(compat_runtime):
 # sealed slots are full. Since F-045 a cutoff no longer makes a compaction rewrite the retained history, so few
 # compactions outlast two memtables; a second application thread therefore flushes every millisecond, inside the
 # compactions, each of which merges a backlog of max_delta_segments L0 segments. Prints [L0 segments, compactions,
-# rebases] every 250k appends.
+# rebases, maintenance failures] every 250k appends.
 _STREAMING_RETENTION = dedent(
     """
     import faulthandler, json, sys, threading
@@ -120,8 +120,8 @@ _STREAMING_RETENTION = dedent(
     th = threading.Thread(target=flusher)
     th.start()
     t, samples = 1_700_000_000_000, []
-    for i in range(4 * n):       # F-218: rounds of n until a flush lands inside a merge, at most four
-        if i % n == 0 and samples and samples[-1][2] > 0:
+    for i in range(4 * n):       # F-218: rounds of n until a flush lands inside a merge or a step fails, at most four
+        if i % n == 0 and samples and (samples[-1][2] > 0 or samples[-1][3] > 0):
             break
         t += 100
         try:
@@ -136,7 +136,7 @@ _STREAMING_RETENTION = dedent(
         if i % 250_000 == 249_999:
             op = log.stats()["operational"]
             samples.append([log.stats()["storage"]["segments_l0"], op["compactions_total"],
-                            op["compaction_publish_ebusy"]])
+                            op["compaction_publish_ebusy"], op["maintenance_failures"]])
     stop.set()
     th.join()
     log.close()
@@ -162,7 +162,10 @@ def test_f044_streaming_compaction_keeps_up(compat_runtime, compat_package_root)
         pytest.fail("the child outlived its own faulthandler bound")
     assert p.returncode == 0, f"child failed (rc={p.returncode}):\n{p.stderr[-4000:]}"
     samples = json.loads(p.stdout.strip().splitlines()[-1])
-    assert samples[-1][2] > 0, f"trigger not reached in 4 rounds: no application flush raced a compaction: {samples}"
+    # The symptoms first, the reach last (CP5-V-7): a merge thrown away fails a step, as the F-044 revert does.
+    cols = "(L0, compactions, rebases, maintenance failures)"
+    assert samples[-1][3] == 0, f"maintenance steps failed (a merge thrown away fails one) {cols}: {samples}"
+    assert max(s[0] for s in samples) <= 64, f"L0 grew without bound {cols}: {samples}"
     mid = samples[len(samples) // 2]
-    assert samples[-1][1] > mid[1], f"compactions stopped landing (L0, compactions, rebases): {samples}"
-    assert max(s[0] for s in samples) <= 64, f"L0 grew without bound (L0, compactions, rebases): {samples}"
+    assert samples[-1][1] > mid[1], f"compactions stopped landing {cols}: {samples}"
+    assert samples[-1][2] > 0, f"trigger not reached in 4 rounds: no application flush raced a compaction: {samples}"

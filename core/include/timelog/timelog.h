@@ -133,9 +133,9 @@ typedef struct tl_record {
  *                   tl_wait_backpressure()).
  *                 - tl_wait_backpressure(): timeout, or no worker runs. The
  *                   write already stands; nothing to undo.
- *                 - Maintenance/flush APIs (tl_flush, tl_maint_step):
- *                   Publish retry exhausted due to concurrent manifest change.
- *                   NO data loss; safe to retry after a short delay.
+ *                 - Maintenance/flush APIs (tl_flush, tl_maint_step): not
+ *                   returned since 1.5, where flushes and compactions publish
+ *                   in turn and no publish is lost (F-044).
  *                 - tl_maint_start(): Stop in progress - retry later.
  * - TL_ENOMEM:    Memory allocation failed. For write APIs (tl_append*),
  *                 this means NO data was inserted - caller can rollback
@@ -149,7 +149,8 @@ typedef struct tl_record {
  * Retryability guide:
  * - TL_EBUSY for writes and tl_wait_backpressure: NOT retryable as a write
  *   (data is already in log)
- * - TL_EBUSY for maintenance/flush: Retryable (publish conflict)
+ * - TL_EBUSY for tl_flush/tl_maint_step: not returned since 1.5 (no publish
+ *   conflict, F-044)
  * - TL_EBUSY for tl_maint_start: Retryable after short delay
  * - TL_ENOMEM/TL_EOVERFLOW for writes: Retryable (no data was inserted)
  * - TL_EINVAL, TL_ESTATE: Not retryable without caller fix
@@ -500,8 +501,8 @@ TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
  *
  * Returns:
  * - TL_OK: All flushable data published
- * - TL_EBUSY: Publish retries exhausted due to concurrent manifest change
- *             (no data loss; safe to retry)
+ * - TL_EBUSY: not returned since 1.5, where no compaction publishes while a
+ *             flush publishes (F-044)
  * - TL_ENOMEM/TL_EOVERFLOW: Build failed (inputs preserved; retry later)
  * - TL_EINVAL: tl is NULL
  */

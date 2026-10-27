@@ -1095,6 +1095,15 @@ mut("F-047-insertion", "core", "killed",
      "            tl__sort_swap(a + (j - 1) * size, a + j * size, size);\n        }\n    }\n"
      "    n = 0;\n    size_t start = n / 2;"),
     why="the builder's in-tree sort is quadratic; the results are the same (f166_in_tree_sorts_make_n_log_n_comparisons)")
+# The oracle reaches both builder paths: every flush and compaction publishes through them (CP5-V-5).
+mut("F-047-merge-oracle", "oracle", "killed",
+    (MS, "            while (j < mb->add_l1_len && mb->add_l1[j]->window_start < seg->window_start) {",
+     "            while (0 && j < mb->add_l1_len && mb->add_l1[j]->window_start < seg->window_start) {   /* MUTANT */"),
+    why="the L1 additions land after the base: the release-mode overlap check refuses the publish")
+mut("F-047-heap-oracle", "oracle", "killed",
+    ("core/src/internal/tl_sort.h", "cmp(a + child * size, a + (child + 1) * size) < 0",
+     "cmp(a + child * size, a + (child + 1) * size) > 0   /* MUTANT */"),
+    why="the heap sort leaves lists unsorted: the builder's bsearch and L1 merge fail")
 mut("F-166-insertion", "core", "killed",
     (RV, "    for (size_t width = 1; width < n; width *= 2) {",
      "    for (size_t a = 1; a < n; a++) {   /* MUTANT: an insertion sort, O(n^2) */\n"

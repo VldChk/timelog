@@ -345,7 +345,11 @@ Focus: correctness fixes from the October 2026 review.
   records now make 834 L1 segments instead of 20,000, also when early
   `flush()` calls start the first compaction with less than a page of
   records, as long as every record sits alone in its hour. Dense data keeps
-  one hour, a record far from the rest included. Daily and slower series
+  one hour, a few records far from the rest included, while the hours its
+  records touch are no more than its full pages; near one page per hour it
+  can take two hours. Known issue: a first compaction of a page or more with
+  at least as many far records as full pages takes 24 hours: one record at
+  ts 0 before about a page of dense data does. Daily and slower series
   still get one L1 segment per record: pass `window_size` (a week or a
   month). Cost: dense data written after a sparse backfill shares those
   24-hour windows, so every compaction of an in-order stream rewrites its

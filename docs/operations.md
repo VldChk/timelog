@@ -60,11 +60,15 @@
   wake-up (default 100 ms): new L0 segments — including ones you publish
   with explicit `flush()` — and the `delete_debt_threshold` knob both fire
   without further writes once the tombstones have reached L0 segments.
-- Point deletes (`del log[ts]`, small `delete_range()` calls): once 4,096 of
-  them are flushed, compaction runs on its own, idle or not, and rewrites
-  every window they touch (cost: `docs/configuration.md`, "Pending deletes
-  trigger compaction"). `delete_debt_threshold` hardly sees them: it measures
-  the share of a window's time span that deletes cover.
+- Point deletes (`del log[ts]`, small `delete_range()` calls): once the
+  flushed ones hold 4,096 tombstone intervals (about one per delete),
+  compaction runs on its own, idle or not, and rewrites every window they
+  touch (cost: `docs/configuration.md`, "Pending deletes trigger
+  compaction"). `delete_debt_threshold` hardly sees them: it measures
+  the share of a window's time span that deletes cover. A default window
+  widened at the first compaction dilutes it further: a bounded
+  `delete_range()` over one hour counts 1/24 of a 24-hour window, while
+  `cutoff()` and `delete_before()` count in full.
 - The standard retention pattern (background mode):
   `Timelog(delete_debt_threshold=0.2)`; on each retention tick call
   `cutoff(horizon)` then `flush()`. The flush lands the tombstone in L0;

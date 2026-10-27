@@ -83,8 +83,8 @@ typedef struct tl_py_engine_ctx {
  * WAS successfully inserted, but backpressure occurred. This is NOT a
  * failure - the data is in the engine.
  *
- * Note: TL_EBUSY can also be returned by flush/maintenance publish retries
- * (safe to retry). Busy policy only applies to write operations.
+ * Note: tl_flush and tl_maint_step no longer return TL_EBUSY for a publish
+ * conflict (F-044). Busy policy only applies to write operations.
  *
  * Policy options:
  * - RAISE:  Raise TimelogBusyError (record IS inserted)

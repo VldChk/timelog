@@ -51,3 +51,6 @@ df90c2b none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; do
 a735765 none  # packaging only: the sdist leaves out lab/ and the coverage files; the pkg leg checks the sdist list (CP9b)
 dc1e7bc none  # F-158: the test seam tl_py_test_fail_next_live_growth, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
 cb7981a none  # type annotations on _fold_deprecated only (lifecycle-config, F-124 and F-121): no behaviour change
+7439319e4 none  # F-044 (cp5-fix-d): TL_EBUSY comments in timelog.h and py_timelog.h, the busy_policy docstring; docs
+91fbe551c none  # F-207 (cp5-fix-d): two comments in tl_compaction.c and tl_compaction.h only
+feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs

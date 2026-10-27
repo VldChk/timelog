@@ -149,9 +149,9 @@ class Timelog(_CTimelog):
             "raise": Raise TimelogBusyError (record still inserted).
             "silent": Silently continue (record inserted).
             "flush": Auto-flush then continue (record inserted).
-            Note: TL_EBUSY can also occur for flush/maintenance publish
-            retries; those are safe to retry and are not controlled by
-            busy_policy.
+            Note: since 1.5 flush() and maint_step() no longer raise
+            TimelogBusyError for a publish conflict (F-044); busy_policy
+            covers writes only.
         memtable_max_bytes: Maximum bytes before memtable seals (0 = engine
             default; else at least 256).
         target_page_bytes: Target size for storage pages (0 = engine default).
@@ -178,7 +178,9 @@ class Timelog(_CTimelog):
             docs/configuration.md for the measured trade-off curve and
             guidance.
         window_size: L1 window size (0 = one hour in time_unit, widened once
-            at the first compaction for sparse data, up to 24 hours; see
+            at the first compaction, up to 24 hours, when its records touch
+            more windows than they fill pages, or, below a page, when each
+            record, two at least, sits alone in its hour; see
             docs/configuration.md, "The default window").
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
