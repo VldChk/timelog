@@ -51,19 +51,23 @@ def bootstrap_ci95(values: list[float], seed: int, samples: int = 500) -> tuple[
     return (lo, hi)
 
 
+TAIL_MIN_SAMPLES = 10  # fewer samples give no p95, p99 or confidence interval (docs/PERFORMANCE_METHODOLOGY.md 9)
+
+
 def compute_scenario_stats(rates: list[float], latencies_ns: list[float], seed: int) -> ScenarioStats:
-    ci_lo, ci_hi = bootstrap_ci95(rates, seed=seed)
+    tail = len(rates) >= TAIL_MIN_SAMPLES
+    ci_lo, ci_hi = bootstrap_ci95(rates, seed=seed) if tail else (None, None)
     return ScenarioStats(
         samples=len(rates),
         median_rate=statistics.median(rates) if rates else 0.0,
-        p95_rate=percentile(rates, 0.95),
-        p99_rate=percentile(rates, 0.99),
+        p95_rate=percentile(rates, 0.95) if tail else None,
+        p99_rate=percentile(rates, 0.99) if tail else None,
         mad_rate=mad(rates),
         ci95_low_rate=ci_lo,
         ci95_high_rate=ci_hi,
         median_latency_ns=statistics.median(latencies_ns) if latencies_ns else 0.0,
-        p95_latency_ns=percentile(latencies_ns, 0.95),
-        p99_latency_ns=percentile(latencies_ns, 0.99),
+        p95_latency_ns=percentile(latencies_ns, 0.95) if tail else None,
+        p99_latency_ns=percentile(latencies_ns, 0.99) if tail else None,
     )
 
 

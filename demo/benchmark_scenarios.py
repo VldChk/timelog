@@ -68,6 +68,41 @@ def _default_teardown(ctx: BenchmarkCaseContext, state: ScenarioState) -> None:
         state.log.close()
 
 
+def _default_verify(ctx: BenchmarkCaseContext, state: ScenarioState) -> tuple[bool, str]:
+    """After a run on a loaded log: iteration yields len(log) rows, and that is the number of rows the scenario fed it,
+    counted as they were fed, not by the engine. One check for every read scenario."""
+    _ = ctx
+    assert state.log is not None
+    got, size, fed = sum(1 for _ in state.log), len(state.log), state.runner.rows_fed
+    return got == size == fed, f"iteration yields {got} rows, len(log) is {size}, {fed} were fed"
+
+
+def _bulk_setup(ctx: BenchmarkCaseContext, limit: int = 50_000) -> ScenarioState:
+    """Untimed: the scenario's rows (at most limit) in a manual-maintenance log, counted in runner.rows_fed. E2 flushes
+    after every 10,000 rows, as demo_e2 does: one L0 segment each, for the compaction to merge."""
+    assert ctx.feature_code is not None
+    runner = _runner_from_ctx(ctx)
+    records = list(td.load_orders(ctx.data_path, limit=min(runner.limit, limit) if runner.limit else limit))
+    log = td.Timelog.for_bulk_ingest(time_unit="ns")
+    step = 10_000 if ctx.feature_code == "E2" else max(1, len(records))
+    for i in range(0, len(records), step):
+        log.extend(records[i : i + step])
+        if ctx.feature_code == "E2":
+            log.flush()
+    runner.rows_fed = len(records)
+    return ScenarioState(runner=runner, feature=td.FEATURES[ctx.feature_code], log=log, records=records, extra={})
+
+
+def _maintenance_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, Any]:
+    """E1, timed: one flush. E2, timed: one compaction request and the manual-maintenance steps that carry it out."""
+    assert state.log is not None and state.records is not None
+    if ctx.feature_code == "E1":
+        state.log.flush()
+        return {"records": len(state.records), "ops": 1}
+    state.log.compact()
+    return {"records": len(state.records), "ops": 1, "maint_steps": td._drain_manual_maintenance(state.log)}
+
+
 # -------------------------
 # Corrected boundary cases
 # -------------------------
@@ -157,74 +192,59 @@ def _a6_teardown(ctx: BenchmarkCaseContext, state: ScenarioState) -> None:
     _ = (ctx, state)
 
 
-def _d3_setup(ctx: BenchmarkCaseContext) -> ScenarioState:
-    runner = _runner_from_ctx(ctx)
-    limit = min(runner.limit, 10_000) if runner.limit else 10_000
-    records = list(td.load_orders(ctx.data_path, limit=limit))
-    log = td.Timelog.for_bulk_ingest(time_unit="ns")
-    log.extend(records)
-    target_ts = records[100][0] if len(records) > 100 else records[0][0]
-    return ScenarioState(
-        runner=runner,
-        feature=td.FEATURES["D3"],
-        log=log,
-        records=records,
-        extra={"target_ts": target_ts},
-    )
+def _delete_setup(ctx: BenchmarkCaseContext) -> ScenarioState:
+    """D1-D3, untimed: the log, the range the measure deletes and its rows, counted in the input. The range follows
+    the data's own time span (fixed offsets from the first record left D2's cutoff past the quick profile's whole data
+    set): D1 deletes its middle third, D2 cuts off before its middle, D3 one record's timestamp."""
+    state = _bulk_setup(ctx, 10_000 if ctx.feature_code == "D3" else 50_000)
+    assert state.records is not None and state.extra is not None
+    ts = sorted(t for t, _ in state.records)
+    third = (ts[-1] - ts[0]) // 3
+    if ctx.feature_code == "D1":
+        t1, t2 = ts[0] + third, ts[0] + 2 * third
+    elif ctx.feature_code == "D2":
+        t1, t2 = None, ts[0] + (ts[-1] - ts[0]) // 2
+    else:
+        t1 = state.records[min(100, len(state.records) - 1)][0]
+        t2 = t1 + 1
+    state.extra.update(t1=t1, t2=t2, deleted=sum(1 for t in ts if (t1 is None or t >= t1) and t < t2))
+    return state
 
 
-def _d3_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, Any]:
+def _delete_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, Any]:
+    """D1-D3, timed: the delete (D2: the cutoff) alone."""
     _ = ctx
-    assert state.log is not None
-    assert state.records is not None
-    assert state.extra is not None
-    target_ts = state.extra["target_ts"]
-    before = list(state.log.at(target_ts))
-    state.log.delete(target_ts, target_ts + 1)
-    after = list(state.log.at(target_ts))
-    return {
-        "records": len(state.records),
-        "ops": 1,
-        "target_ts": target_ts,
-        "before_count": len(before),
-        "after_count": len(after),
-    }
+    assert state.log is not None and state.records is not None and state.extra is not None
+    t1, t2 = state.extra["t1"], state.extra["t2"]
+    if t1 is None:
+        state.log.cutoff(t2)
+    else:
+        state.log.delete(t1, t2)
+    return {"records": len(state.records), "ops": 1, "deleted_rows": state.extra["deleted"]}
 
 
-def _d3_assert(result: dict[str, Any]) -> tuple[bool, str]:
-    ok = result.get("before_count", 0) >= 1 and result.get("after_count", 1) == 0
-    return ok, "before>=1 and after==0"
-
-
-def _d3_teardown(ctx: BenchmarkCaseContext, state: ScenarioState) -> None:
+def _delete_verify(ctx: BenchmarkCaseContext, state: ScenarioState) -> tuple[bool, str]:
+    """D1-D3, untimed: the range held rows and holds none now, and every other row survives."""
     _ = ctx
-    if state.log is not None:
-        state.log.close()
+    assert state.log is not None and state.records is not None and state.extra is not None
+    t1, t2, deleted = state.extra["t1"], state.extra["t2"], state.extra["deleted"]
+    after = sum(1 for _ in state.log[t1:t2])
+    left, size, want = sum(1 for _ in state.log), len(state.log), len(state.records) - deleted
+    ok = deleted > 0 and after == 0 and left == size == want
+    return ok, f"the range held {deleted} rows and holds {after}; {left} iterated, len(log) is {size}, want {want}"
 
 
 def _d4_setup(ctx: BenchmarkCaseContext) -> ScenarioState:
-    runner = _runner_from_ctx(ctx)
-    limit = min(runner.limit, 50_000) if runner.limit else 50_000
-    records = list(td.load_orders(ctx.data_path, limit=limit))
-    log = td.Timelog.for_bulk_ingest(time_unit="ns")
-    log.extend(records)
-    first = next(iter(log))[0]
-    query_start = first
-    query_end = first + 60_000_000_000
-    del_start = first + 20_000_000_000
-    del_end = first + 40_000_000_000
-    return ScenarioState(
-        runner=runner,
-        feature=td.FEATURES["D4"],
-        log=log,
-        records=records,
-        extra={
-            "query_start": query_start,
-            "query_end": query_end,
-            "del_start": del_start,
-            "del_end": del_end,
-        },
-    )
+    """D4, untimed: the log, a query over the whole loaded range, a delete of its middle third, and the rows the query
+    must return, counted in the input (fixed offsets put the 20-40 s delete past the quick profile's data)."""
+    state = _bulk_setup(ctx, 50_000)
+    assert state.records is not None and state.extra is not None
+    ts = sorted(t for t, _ in state.records)
+    third = (ts[-1] - ts[0]) // 3
+    del_start, del_end = ts[0] + third, ts[0] + 2 * third
+    state.extra.update(query_start=ts[0], query_end=ts[-1] + 1, del_start=del_start, del_end=del_end,
+                       expected_out=sum(1 for t in ts if not del_start <= t < del_end))
+    return state
 
 
 def _d4_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, Any]:
@@ -241,12 +261,14 @@ def _d4_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, An
         "records_out": len(results),
         "ops": 2,
         "in_deleted_range": in_deleted,
+        "expected_out": state.extra["expected_out"],
     }
 
 
 def _d4_assert(result: dict[str, Any]) -> tuple[bool, str]:
-    ok = result.get("in_deleted_range", 1) == 0
-    return ok, "in_deleted_range==0"
+    ok = result.get("in_deleted_range", 1) == 0 and result.get("records_out") == result.get("expected_out")
+    return ok, (f"in_deleted_range={result.get('in_deleted_range')} (want 0), "
+                f"records_out={result.get('records_out')} (want {result.get('expected_out')})")
 
 
 def _d4_teardown(ctx: BenchmarkCaseContext, state: ScenarioState) -> None:
@@ -312,43 +334,34 @@ def _e4_teardown(ctx: BenchmarkCaseContext, state: ScenarioState) -> None:
 
 
 def _f4_setup(ctx: BenchmarkCaseContext) -> ScenarioState:
-    runner = _runner_from_ctx(ctx)
-    log = td.Timelog.for_streaming(time_unit="ns")
-    runner.log = log
-    runner.ensure_data_loaded()
-    runner.log.flush()
-    first = next(iter(runner.log))[0]
-    window = 10_000_000_000
-    return ScenarioState(
-        runner=runner,
-        feature=td.FEATURES["F4"],
-        log=log,
-        extra={"first": first, "window": window},
-    )
+    state = _default_setup(ctx)
+    assert state.log is not None
+    state.log.flush()
+    return state
 
 
 def _f4_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, Any]:
+    """Timed: every span of the loaded range as a NumPy array (one span alone was 0.14 ms of work)."""
     _ = ctx
     if td.np is None:
         return {"records": 0, "error": "numpy not installed"}
     assert state.log is not None
-    assert state.extra is not None
     total_timestamps = 0
+    n_spans = 0
     avg_gap = 0.0
-    first = state.extra["first"]
-    window = state.extra["window"]
-    with state.log.views(first, first + window) as spans:
+    with state.log.views() as spans:
         for span in spans:
             with span as live_span:
                 arr = td.np.asarray(live_span.timestamps)
                 total_timestamps += len(arr)
+                n_spans += 1
                 if len(arr) > 1:
                     avg_gap = float(td.np.mean(td.np.diff(arr)))
                 del arr
-            break
     return {
         "records": total_timestamps,
         "timestamps": total_timestamps,
+        "spans": n_spans,
         "dtype": "int64",
         "avg_gap_ns": avg_gap,
     }
@@ -391,9 +404,9 @@ _PRIMARY_UNIT_OVERRIDES = {
     "B6": "queries_per_sec",
     "B7": "ops_per_sec",
     "B8": "ops_per_sec",
-    "D1": "ops_per_sec",
-    "D2": "ops_per_sec",
-    "D3": "ops_per_sec",
+    "D1": "ms_per_op",
+    "D2": "ms_per_op",
+    "D3": "ms_per_op",
     "D4": "records_out_per_sec",
     "E1": "ms_per_op",
     "E2": "ms_per_op",
@@ -460,7 +473,10 @@ _EXPECTED_MODEL_BY_CATEGORY = {
 def _default_correctness_assert(result: dict[str, Any]) -> tuple[bool, str]:
     if "error" in result:
         return False, str(result["error"])
-    return True, "ok"
+    # The scenarios' own checks: J1's row count per window, B7's len() calls, B8's remaining-length contract.
+    bad = [f"{k}={result[k]!r}" for k, want in (("all_correct", True), ("mismatch_calls", 0), ("contract_failures", 0))
+           if k in result and result[k] != want]
+    return (False, ", ".join(bad)) if bad else (True, "ok")
 
 
 def _numpy_optional_correctness_assert(result: dict[str, Any]) -> tuple[bool, str]:
@@ -479,7 +495,8 @@ def _default_complexity_assert(result: dict[str, Any]) -> tuple[bool, str]:
 
 def _spec_from_code(code: str, feature: dict[str, Any]) -> BenchmarkScenarioSpec:
     category = feature["category"]
-    measurement_type = _MEASUREMENT_TYPE_BY_CATEGORY[category]
+    # A2B loads its CSV in setup: its timed window is extend() alone
+    measurement_type = "engine_only" if code == "A2B" else _MEASUREMENT_TYPE_BY_CATEGORY[category]
     primary_unit = _PRIMARY_UNIT_OVERRIDES.get(code, _DEFAULT_PRIMARY_BY_CATEGORY[category])
     timing_boundary = _TIMING_BOUNDARY_BY_MEASUREMENT[measurement_type]
     state_profile = _STATE_BY_CATEGORY[category]
@@ -491,6 +508,7 @@ def _spec_from_code(code: str, feature: dict[str, Any]) -> BenchmarkScenarioSpec
     teardown_fn = _default_teardown
     correctness_assert_fn = _default_correctness_assert
     complexity_assert_fn = _default_complexity_assert if code.startswith("J") else None
+    verify_fn = _default_verify if category in td.SHARED_LOG_CATEGORIES else None
 
     if code == "A2B":
         setup_fn = _a2b_setup
@@ -502,12 +520,16 @@ def _spec_from_code(code: str, feature: dict[str, Any]) -> BenchmarkScenarioSpec
         warmup_fn = _a6_warmup
         measure_fn = _a6_measure
         teardown_fn = _a6_teardown
-    elif code == "D3":
-        setup_fn = _d3_setup
-        warmup_fn = _default_warmup
-        measure_fn = _d3_measure
-        teardown_fn = _d3_teardown
-        correctness_assert_fn = _d3_assert
+    elif code in ("D1", "D2", "D3"):
+        setup_fn = _delete_setup
+        warmup_fn = _delete_measure
+        measure_fn = _delete_measure
+        verify_fn = _delete_verify
+    elif code in ("E1", "E2"):
+        setup_fn = _bulk_setup
+        warmup_fn = _maintenance_measure
+        measure_fn = _maintenance_measure
+        verify_fn = _default_verify  # a flush or a compaction keeps every row
     elif code == "D4":
         setup_fn = _d4_setup
         warmup_fn = _default_warmup
@@ -548,6 +570,7 @@ def _spec_from_code(code: str, feature: dict[str, Any]) -> BenchmarkScenarioSpec
         teardown_fn=teardown_fn,
         correctness_assert_fn=correctness_assert_fn,
         complexity_assert_fn=complexity_assert_fn,
+        verify_fn=verify_fn,
     )
 
 

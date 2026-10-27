@@ -28,12 +28,19 @@ class BenchmarkModelsTests(unittest.TestCase):
         self.assertGreater(mad(vals), 0.0)
 
     def test_compute_stats(self) -> None:
-        rates = [100.0, 101.0, 99.0, 102.0, 98.0]
-        lat = [10.0, 9.5, 10.5, 9.8, 10.2]
+        rates = [100.0, 101.0, 99.0, 102.0, 98.0] * 2
+        lat = [10.0, 9.5, 10.5, 9.8, 10.2] * 2
         stats = compute_scenario_stats(rates, lat, seed=123)
-        self.assertEqual(stats.samples, 5)
+        self.assertEqual(stats.samples, 10)
         self.assertGreater(stats.median_rate, 0.0)
         self.assertGreaterEqual(stats.p99_rate, stats.p95_rate)
+
+    def test_f077_no_tail_statistics_from_fewer_than_10_samples(self) -> None:
+        # the pr profile's "p95 / p99 / ci95" were order statistics of 3 samples
+        few = compute_scenario_stats([100.0, 90.0, 110.0], [1.0, 2.0, 3.0], seed=1)
+        self.assertEqual(few.median_rate, 100.0)
+        self.assertEqual((few.p95_rate, few.p99_rate, few.ci95_low_rate, few.ci95_high_rate, few.p95_latency_ns,
+                          few.p99_latency_ns), (None,) * 6)
 
     def test_loglog_fit(self) -> None:
         xs = [1, 2, 4, 8, 16]

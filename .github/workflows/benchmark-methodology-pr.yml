@@ -53,6 +53,7 @@ jobs:
           python demo/timelog_benchmark.py \
             --profile pr \
             --data demo/generated_5pct.csv \
+            --no-tracemalloc \
             --export-json demo/benchmark_runs/methodology_pr_${{ runner.os }}.json \
             --export-md demo/benchmark_runs/methodology_pr_${{ runner.os }}.md \
             2>&1 | tee demo/benchmark_runs/methodology_pr_${{ runner.os }}.log

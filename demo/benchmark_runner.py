@@ -117,6 +117,19 @@ def run_scenario(
         result = spec.measure_fn(ctx, state)
         m1 = time.perf_counter()
 
+        # Every measured run is judged, untimed: its result, the engine's state before teardown, its complexity.
+        checks = [spec.correctness_assert_fn(result)] if spec.correctness_assert_fn is not None else []
+        if spec.verify_fn is not None:
+            checks.append(spec.verify_fn(ctx, state))
+        correctness_failures += [f"run {i}: {msg}" for ok, msg in checks if not ok]
+        if spec.complexity_assert_fn is not None:
+            cok, cmsg = spec.complexity_assert_fn(result)
+            if not cok:
+                complexity_failures.append(f"run {i}: {cmsg}")
+        complexity_eval = evaluate_complexity_from_result(spec.scenario_id, result)
+        if complexity_eval.gate == "fail":
+            complexity_failures.append(f"run {i}: {complexity_eval.summary}")
+
         td0 = time.perf_counter()
         spec.teardown_fn(ctx, state)
         td1 = time.perf_counter()
@@ -144,25 +157,11 @@ def run_scenario(
             )
         )
 
-        ok, msg = (True, "ok")
-        if spec.correctness_assert_fn is not None:
-            ok, msg = spec.correctness_assert_fn(result)
-        if not ok:
-            correctness_failures.append(msg)
-
         last_result = result
 
     rates = [s.primary_rate for s in samples]
     latencies = [s.primary_latency_ns for s in samples]
     stats = compute_scenario_stats(rates, latencies, seed=ctx.seed)
-
-    complexity_eval = evaluate_complexity_from_result(spec.scenario_id, last_result)
-    if spec.complexity_assert_fn is not None:
-        cok, cmsg = spec.complexity_assert_fn(last_result)
-        if not cok:
-            complexity_failures.append(cmsg)
-    if complexity_eval.gate == "fail":
-        complexity_failures.append(complexity_eval.summary)
 
     correctness_gate = "fail" if correctness_failures else "pass"
     if spec.scenario_id.startswith("J"):

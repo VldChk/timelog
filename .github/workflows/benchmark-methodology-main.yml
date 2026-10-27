@@ -63,6 +63,7 @@ jobs:
           python demo/timelog_benchmark.py \
             --profile full \
             --data demo/generated_5pct.csv \
+            --no-tracemalloc \
             --update-baseline \
             --export-json demo/benchmark_runs/methodology_full_${{ runner.os }}.json \
             --export-md demo/benchmark_runs/methodology_full_${{ runner.os }}.md \

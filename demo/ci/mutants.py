@@ -504,6 +504,33 @@ mut("F-139-depth", "e2e", "killed",
     (CK, "if self.op_index % 200 == 0:  # by operations", "if now - started >= 600:  # by operations"),
     why="v1.4.0's probe cadence: boundary every 500 operations, side probes after 600 s that no CI leg reaches")
 
+# ---- Methodology benchmark harness, demo/timelog_benchmark.py (suite py: demo/tests/test_benchmark_*.py) ------------
+BR, BS, BM = "demo/benchmark_runner.py", "demo/benchmark_scenarios.py", "demo/benchmark_models.py"
+mut("F-076-verify", "py", "killed",
+    (BR, "        if spec.verify_fn is not None:\n            checks.append(spec.verify_fn(ctx, state))\n", ""),
+    why="no check of the log after a run: B4 passes on an engine that drops every second row (v1.4.0)")
+mut("F-076-every-run", "py", "killed",
+    (BR, '        if complexity_eval.gate == "fail":\n',
+     '        if complexity_eval.gate == "fail" and i == measured_runs - 1:   # MUTANT\n'),
+    why="complexity judged on the last measured run only (v1.4.0)")
+mut("F-076-j1", "py", "killed",
+    ("demo/timelog_demo.py", '"correct": result_count == expected_count,', '"correct": result_count == result_count,'),
+    why="J1 compares its row count with itself: half of every window reads as O(M) (v1.4.0)")
+mut("F-076-d4", "py", "killed",
+    (BS, ' and result.get("records_out") == result.get("expected_out")', ""),
+    why="D4 checks only that no row of the deleted range came back: a delete that wipes the log passes (v1.4.0)")
+mut("F-077-boundary", "py", "killed",
+    (BS, 'elif code in ("D1", "D2", "D3"):', 'elif code in ("D3",):   # MUTANT'),
+    (BS, 'elif code in ("E1", "E2"):', "elif False:   # MUTANT"),
+    why="D1, D2, E1 and E2 time their CSV load with the operation, through the demo functions (v1.4.0)")
+mut("F-077-tail", "py", "killed", (BM, "    tail = len(rates) >= TAIL_MIN_SAMPLES\n", "    tail = True   # MUTANT\n"),
+    why="p95, p99 and a confidence interval from 3 samples (v1.4.0)")
+mut("F-077-f4", "py", "killed",
+    (BS, "                del arr\n    return {", "                del arr\n            break   # MUTANT\n    return {"),
+    why="F4 reads the first span only (v1.4.0)")
+mut("F-077-a2b", "py", "killed", (BS, '"engine_only" if code == "A2B" else', '"e2e" if code == "A2B" else'),
+    why="A2B, whose CSV load runs in setup, is labelled end-to-end (v1.4.0)")
+
 # ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
 mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
     why="binding warnings are non-fatal again (directory-wide -Wno-error)")

@@ -49,15 +49,13 @@ def build_markdown_report(payload: dict[str, Any]) -> str:
     )
     lines.append("|---|---|---|---|---:|---:|---:|---|---|---|")
 
+    num = lambda v: "-" if v is None else f"{v:,.3f}"  # noqa: E731  (p95 and p99 need 10 samples)
     for s in scenarios:
         stats = s.get("stats", {})
         gates = s.get("gates", {})
-        median = stats.get("median_rate", 0.0)
-        p95 = stats.get("p95_rate", 0.0)
-        p99 = stats.get("p99_rate", 0.0)
         lines.append(
             f"| {s.get('scenario_id')} | {s.get('name')} | {s.get('measurement_type')} | {s.get('primary_unit')} "
-            f"| {median:,.3f} | {p95:,.3f} | {p99:,.3f} "
+            f"| {num(stats.get('median_rate', 0.0))} | {num(stats.get('p95_rate'))} | {num(stats.get('p99_rate'))} "
             f"| {_fmt_gate(gates.get('correctness', 'na'))} "
             f"| {_fmt_gate(gates.get('complexity', 'na'))} "
             f"| {_fmt_gate(gates.get('throughput', 'na'))} |"

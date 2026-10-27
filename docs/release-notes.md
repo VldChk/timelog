@@ -551,6 +551,21 @@ Focus: correctness fixes from the October 2026 review.
 - CI: the main-branch compatibility workflow runs the C stress group at full
   depth (`TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 test_timelog`); `ctest`
   and the PR jobs run its short mode. No CI job ran the full depth before.
+- Methodology benchmarks (`demo/timelog_benchmark.py`, the
+  benchmark-methodology workflows): a run exits 2 when the engine returns
+  wrong rows, judged after every measured run. The read scenarios check that
+  iterating the log yields `len(log)` rows, as many as were fed; D1-D3 that
+  the deleted range is empty and every other row survives; D4 and J1 their
+  exact row counts. Complexity is judged on every run too. In 1.4.0 an engine
+  that dropped every second row, or whose delete wiped the log, passed, and
+  complexity was judged on the last run only.
+- Methodology benchmarks: D1-D3, E1 and E2 load their rows in setup and report
+  `ms_per_op` for the one delete, cutoff, flush or compaction they time (1.4.0
+  timed D1's load with its delete and reported it in ops/s); A2B is labelled
+  `engine_only`; F4 reads every span; K1's quick run makes 50,000 appends, so
+  the background worker runs inside it. p95, p99 and the confidence interval
+  need 10 samples (`null` below, as in the `pr` profile's 3 runs), and both
+  workflows run with `--no-tracemalloc`.
 
 ## 1.4.0
 

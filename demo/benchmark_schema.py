@@ -39,6 +39,8 @@ class BenchmarkScenarioSpec:
     teardown_fn: Callable[["BenchmarkCaseContext", Any], None]
     correctness_assert_fn: Callable[[dict[str, Any]], tuple[bool, str]] | None = None
     complexity_assert_fn: Callable[[dict[str, Any]], tuple[bool, str]] | None = None
+    # verify_fn checks the engine's state after each measured run, untimed, before teardown.
+    verify_fn: Callable[["BenchmarkCaseContext", Any], tuple[bool, str]] | None = None
 
 
 @dataclass
@@ -82,14 +84,14 @@ class RunSample:
 class ScenarioStats:
     samples: int
     median_rate: float
-    p95_rate: float
-    p99_rate: float
+    p95_rate: float | None  # the tail and the interval: None below 10 samples
+    p99_rate: float | None
     mad_rate: float
-    ci95_low_rate: float
-    ci95_high_rate: float
+    ci95_low_rate: float | None
+    ci95_high_rate: float | None
     median_latency_ns: float
-    p95_latency_ns: float
-    p99_latency_ns: float
+    p95_latency_ns: float | None
+    p99_latency_ns: float | None
 
 
 @dataclass
