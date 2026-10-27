@@ -589,7 +589,8 @@ def leg_typing(L: Leg) -> None:
     for tool, cwd in (("ruff", SRC / "python"), ("mypy", pkg), ("pyright", pkg)):
         m = re.search(rf"^{tool} (\S+)", run([py, "-m", tool, "--version"], L.log, timeout=300)[1], re.M)
         versions[tool] = m.group(1) if m else "unknown"
-        rc, out = run([py, "-m", tool, *TYPING[tool], cwd / "timelog"], L.log, cwd=cwd, timeout=1800)
+        pin = ["--pythonpath", py] if tool == "pyright" else []  # else pyright analyses for the first python on PATH
+        rc, out = run([py, "-m", tool, *TYPING[tool], *pin, cwd / "timelog"], L.log, cwd=cwd, timeout=1800)
         try:
             got += typing_errors(tool, out, cwd, rc)
         except (ValueError, KeyError) as e:
