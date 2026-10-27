@@ -285,7 +285,10 @@ mut("F-001-traverse", "py-ft-hooks", "killed",
         "it (the wait-seam test since bind/U8)", threaded=True)
 mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
-mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
+_RAISE_POLICY = "            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {"
+mut("F-091", "py", "killed",
+    (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n" + _RAISE_POLICY,
+     "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n" + _RAISE_POLICY),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_n(hctx, &{}, 1, tl_py_pin_epoch_now(hctx), 1);"   # one payload per hold, as 1.4.0
 mut("F-092", "py-ft", "killed",

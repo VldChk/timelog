@@ -453,13 +453,14 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
      * operators can alert on chronic backpressure even under 'silent'
      * or 'flush' (v1.3 usability lab: stats offered no trace). */
     atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+    tl_py_busy_policy_t policy = atomic_load_explicit(&self->busy_policy, memory_order_relaxed);
 
-    if (self->busy_policy == TL_PY_BUSY_RAISE) {
+    if (policy == TL_PY_BUSY_RAISE) {
         TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s", msg);
         return -1;
     }
 
-    if (self->busy_policy == TL_PY_BUSY_FLUSH) {
+    if (policy == TL_PY_BUSY_FLUSH) {
         tl_status_t flush_st = tl_py_core_call_best_effort(self, tl_flush);
 
         if (flush_st != TL_OK && flush_st != TL_EOF) {
@@ -1492,9 +1493,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
-    self->busy_policy = busy_policy;
+    atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);
     self->bp_wait_ms = bp_wait_ms;
-    self->maint_mode = cfg.maintenance_mode;
+    atomic_store_explicit(&self->maint_mode, cfg.maintenance_mode, memory_order_relaxed);
     atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
     atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
                           memory_order_release);
@@ -2008,7 +2009,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         /* The payloads were registered before the engine call
          * (tl_py_prenote_and_lock); nothing to note here. */
         if (st == TL_EBUSY && deferred_busy != NULL &&
-            self->busy_policy == TL_PY_BUSY_RAISE) {
+            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {
             atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
             *deferred_busy = 1;
         } else if (st == TL_EBUSY) {
@@ -3045,7 +3046,7 @@ PyTimelog_start_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
 
-    if (self->maint_mode != TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_BACKGROUND) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "start_maintenance requires maintenance='background'");
     }
@@ -3086,7 +3087,7 @@ PyTimelog_enter(PyTimelog* self, PyObject* Py_UNUSED(args))
 
     /* Idempotent: re-starts maintenance if previously stopped. Unlike
      * start_maintenance(), a non-background mode is silently skipped. */
-    if (self->maint_mode == TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) == TL_MAINT_BACKGROUND) {
         PyObject* r = tl_py_maint_start_locked(self);
         if (r == NULL) {
             return NULL;
@@ -3477,7 +3478,7 @@ static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closur
 static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* mode_str;
-    switch (self->maint_mode) {
+    switch (atomic_load_explicit(&self->maint_mode, memory_order_relaxed)) {
         case TL_MAINT_DISABLED:   mode_str = "disabled";   break;
         case TL_MAINT_BACKGROUND: mode_str = "background"; break;
         default:                  mode_str = "unknown";    break;
@@ -3488,7 +3489,7 @@ static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED
 static PyObject* PyTimelog_get_busy_policy(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* policy_str;
-    switch (self->busy_policy) {
+    switch (atomic_load_explicit(&self->busy_policy, memory_order_relaxed)) {
         case TL_PY_BUSY_RAISE:  policy_str = "raise";  break;
         case TL_PY_BUSY_SILENT: policy_str = "silent"; break;
         case TL_PY_BUSY_FLUSH:  policy_str = "flush";  break;

@@ -184,11 +184,13 @@ typedef struct {
      * Config introspection (stored for Python access).
      * Set during init. `time_unit` is read on the append auto-timestamp hot
      * path (tl_py_now_ts) without core_lock, so it is atomic: written with
-     * release at (re)open, read with acquire. `maint_mode` is touched only by
-     * its getter, so it stays a plain field.
+     * release at (re)open, read with acquire. `maint_mode` and `busy_policy`
+     * are read without core_lock too (getters, __enter__, the busy path), so
+     * they are relaxed atomics: a reopen racing them is misuse, but no torn
+     * read (CP3-A-8).
      */
     _Atomic(tl_time_unit_t) time_unit;
-    tl_maint_mode_t maint_mode;
+    _Atomic(tl_maint_mode_t) maint_mode;
 
     /*
      * min_ts floor guard (single source of truth for the facade's min_ts).
@@ -216,7 +218,7 @@ typedef struct {
      * Backpressure policy.
      * Controls behavior when TL_EBUSY is returned.
      */
-    tl_py_busy_policy_t busy_policy;
+    _Atomic(tl_py_busy_policy_t) busy_policy;
 
     /**
      * The configured sealed_wait_ms (F-003). The engine is opened with
