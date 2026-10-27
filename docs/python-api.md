@@ -7,6 +7,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `Timelog`
 - Exceptions: `TimelogError`, `TimelogBusyError`
 - Iterator/span types: `TimelogIter`, `PageSpan`, `PageSpanIter`, `PageSpanObjectsView`
+- Constants: `TL_TS_MIN` and `TL_TS_MAX`, the int64 timestamp bounds
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
   `datetime` timestamp argument raises `TypeError` (the last two with a hint), one outside int64 `OverflowError`;
   only `extend()` can skip such rows instead (see Write API).

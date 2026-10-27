@@ -763,6 +763,9 @@ __all__ = [
     "Record",
     "RecordIter",
     "RecordBatch",
+    # Timestamp bounds (F-126)
+    "TL_TS_MAX",
+    "TL_TS_MIN",
     # Version
     "__version__",
 ]

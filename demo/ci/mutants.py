@@ -1389,6 +1389,8 @@ mut("F-020", "py", "killed", (PYF, "    def __bool__(self) -> bool:\n",
 # ---- facade/typing-gates (CP3): the facade's types (F-120), its exports (F-126), the C methods' text signatures and
 # the exceptions' names (F-132); killers in python/tests/test_facade.py (TestTyping needs mypy and pyright, which the
 # py suite's TL_PY_313 has) ---------------------------------------------------------------------------------------------
+mut("F-126", "py", "killed", (PYF, "    \"TL_TS_MAX\",\n    \"TL_TS_MIN\",\n", ""),
+    why="from timelog import * leaves out TL_TS_MIN and TL_TS_MAX (test_f126_star_import_exports_the_documented_names)")
 mut("F-132", "py", "killed", ("bindings/cpython/src/py_errors.c", "    error = PyErr_NewExceptionWithDoc(\"timelog.TimelogError\",\n",
                               "    error = PyErr_NewExceptionWithDoc(\"timelog._timelog.TimelogError\",   /* MUTANT */\n"),
     why="tracebacks print timelog._timelog.TimelogError again (test_f132_exceptions_are_documented_and_named_timelog)")

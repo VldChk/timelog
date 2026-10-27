@@ -55,6 +55,13 @@ class TestReexports:
         for name in timelog.__all__:
             assert hasattr(timelog, name), f"{name} in __all__ but not in module"
 
+    def test_f126_star_import_exports_the_documented_names(self):
+        """from timelog import * brings TL_TS_MIN and TL_TS_MAX, which the docs use; 1.4.0 left them out of __all__."""
+        ns: dict = {}
+        exec("from timelog import *", ns)
+        assert (ns.get("TL_TS_MIN"), ns.get("TL_TS_MAX")) == (-2**63, 2**63 - 1)
+        assert "__version__" in ns
+
 
 # =============================================================================
 # Category 1b: Introspection (F-132)

@@ -429,6 +429,9 @@ Focus: correctness fixes from the October 2026 review.
   `TimelogError` and `TimelogBusyError` carry their contract as docstrings and
   belong to the module `timelog`: tracebacks print `timelog.TimelogError`
   (1.4.0: `timelog._timelog.TimelogError`).
+- `from timelog import *` brings `TL_TS_MIN` and `TL_TS_MAX`, and type
+  checkers accept `from timelog import TL_TS_MAX`; 1.4.0 left both out of
+  `__all__`.
 
 ### For contributors
 
