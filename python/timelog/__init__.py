@@ -76,11 +76,13 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
 
 
-def _fold_deprecated(options: Mapping[str, Any]) -> Mapping[str, Any]:
+def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
     """options with each deprecated flat keyword moved into its group dict (F-124).
 
-    One DeprecationWarning per call, at the caller's line (through presets and
-    reopen() too). The C keywords stay for direct _timelog users until 2.0.
+    The group is the dict passed in options, else reopen()'s stored one (a flat
+    key changes one entry of it), else a new dict. One DeprecationWarning per
+    call, at the caller's line (through presets and reopen() too). The C
+    keywords stay for direct _timelog users until 2.0.
     """
     flat = [name for name in options if name in _FLAT]
     if not flat:
@@ -94,12 +96,12 @@ def _fold_deprecated(options: Mapping[str, Any]) -> Mapping[str, Any]:
     out = {k: v for k, v in options.items() if k not in _FLAT}
     for name in flat:
         group, key = _FLAT[name]
-        d = out.get(group)
+        d = out[group] if group in out else (stored or {}).get(group)
         if d is None:
             d = {}
         elif not isinstance(d, dict):
             raise TypeError(f"{group} must be a dict or None")
-        if key in d:
+        if key in (options.get(group) or {}):
             raise ValueError(f"Cannot specify both {name} and {group}={{'{key}': ...}}")
         out[group] = {**d, key: options[name]}
     return out
@@ -280,12 +282,15 @@ class Timelog(_CTimelog):
 
         An option not passed keeps its value, min_ts and mostly_ordered_default
         included (min_ts=None clears the floor). adaptive and compaction are
-        replaced as a whole: pass the full dict. For the default configuration,
-        create a new Timelog().
+        replaced as a whole: pass the full dict (a deprecated flat keyword, such
+        as adaptive_alpha, changes only its key). For the default
+        configuration, create a new Timelog().
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
-        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})
+        if not hasattr(self, "_options"):   # never opened: Timelog.__new__ only (F-101)
+            raise TimelogError("Timelog is closed")
+        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})
 
     def configure(self, **changes: Unpack[TimelogOptions]) -> None:
         """Alias for reopen(); requires a closed log."""

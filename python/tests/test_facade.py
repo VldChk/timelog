@@ -1149,6 +1149,13 @@ class TestNonContextManagerLifecycle:
         opened.close()
         assert opened.time_unit == "us"
 
+    def test_f101_never_opened_facade_reopen_raises_closed(self):
+        """The first 1.5 drafts raised AttributeError on the unset _options slot (CP3-B-10)."""
+        import timelog
+
+        with pytest.raises(timelog.TimelogError, match="^Timelog is closed$"):
+            timelog.Timelog.__new__(timelog.Timelog).reopen()
+
 
 # =============================================================================
 # Category 11: Error Messages
@@ -1387,6 +1394,22 @@ class TestReopenConfig:
         log.flush()
         assert log.stats()["adaptive"]["flush_count"] == 0
         log.close()
+
+    def test_f121_a_flat_key_changes_one_key_of_the_stored_group(self):
+        """reopen(adaptive_alpha=...) keeps the rest of the stored adaptive dict; the first 1.5 drafts replaced the
+        group with {'alpha': ...}, which turned adaptive sizing off (CP3-A-6, CP3-B-6)."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
+        log.close()
+        with pytest.warns(DeprecationWarning):
+            log.reopen(adaptive_alpha=0.3)
+        log.append(0, None)
+        log.flush()
+        assert log.stats()["adaptive"]["flush_count"] > 0, "adaptive sizing is off: target_records was lost"
+        log.close()
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
+            log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error
 
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""

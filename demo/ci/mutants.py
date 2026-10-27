@@ -1442,7 +1442,7 @@ mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated ke
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
                               "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
     why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
-mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})",
+mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})",
                               "        Timelog.__init__(self, **{\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
                               "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
                               "            **_fold_deprecated(changes)})"),
@@ -1598,6 +1598,20 @@ mut("F-133-views-kind", "py", "killed",
     (PYF, "        if not isinstance(kind, str):   # else the C parser's error names page_spans()\n"
           "            raise TypeError(f\"views() kind must be str, not {type(kind).__name__}\")\n", ""),
     why="views(kind=1) raises 'page_spans() argument 3 must be str' (test_f133_views_is_the_facade_name_only)")
+mut("F-121-flat", "py", "killed",
+    (PYF, "        d = out[group] if group in out else (stored or {}).get(group)\n",
+     "        d = out.get(group)   # MUTANT: a flat key replaces the stored group\n"),
+    why="reopen(adaptive_alpha=0.3) drops the stored adaptive dict's target_records: adaptive sizing off "
+        "(test_f121_a_flat_key_changes_one_key_of_the_stored_group)")
+mut("F-121-flat-both", "py", "killed",
+    (PYF, "        if key in (options.get(group) or {}):\n", "        if key in d:   # MUTANT: the stored dict conflicts too\n"),
+    why="reopen(adaptive_alpha=0.3) of a log opened with adaptive={'alpha': ...} raises 'Cannot specify both' "
+        "(test_f121_a_flat_key_changes_one_key_of_the_stored_group)")
+mut("F-101-reopen", "py", "killed",
+    (PYF, "        if not hasattr(self, \"_options\"):   # never opened: Timelog.__new__ only (F-101)\n"
+          "            raise TimelogError(\"Timelog is closed\")\n", ""),
+    why="reopen() on a Timelog.__new__ object raises AttributeError on the unset _options slot "
+        "(test_f101_never_opened_facade_reopen_raises_closed)")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls
