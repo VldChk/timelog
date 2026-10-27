@@ -626,9 +626,10 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
  * deferred order (unlock -> flush request -> drop callbacks) is contract.
  *
  * @param insert_st TL_OK or TL_EBUSY from the insert (EBUSY means the
- *        write IS committed — never retried, never rolled back). Since
- *        handle_seal_with_backpressure returns only TL_OK/TL_EBUSY, the
- *        combine below reduces to `return seal_st` when insert_st is
+ *        write IS committed — never retried, never rolled back), kept in
+ *        tl->insert_busy for tl_wait_backpressure, which passes it back.
+ *        Since handle_seal_with_backpressure returns only TL_OK/TL_EBUSY,
+ *        the combine below reduces to `return seal_st` when insert_st is
  *        TL_OK, matching the delete entrypoints exactly.
  *
  * Kept small and static so it inlines; the append hot path is
@@ -641,6 +642,7 @@ static tl_status_t tl__finish_write(tl_timelog_t* tl, tl_status_t insert_st) {
 
     tl_status_t seal_st = handle_seal_with_backpressure(tl, &need_signal,
                                                         &dropped, &dropped_len);
+    tl->insert_busy = insert_st == TL_EBUSY;
 
     TL_UNLOCK_WRITER(tl);
 
@@ -786,9 +788,11 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
         return TL_EBUSY;
     }
 
-    /* Perform the seal the write could not; same epilogue as a write. */
+    /* Perform the seal the write could not; same epilogue as a write. A write
+     * whose insert was busy too stays busy, as its in-write wait left it in
+     * 1.4.0 (F-209). */
     TL_LOCK_WRITER(tl);
-    return tl__finish_write(tl, TL_OK);
+    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);
 }
 
 /*===========================================================================

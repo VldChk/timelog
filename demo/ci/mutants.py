@@ -550,7 +550,8 @@ mut("F-003-wait-uncounted", "core", "killed", (TL, _BP_COUNT, "        /* MUTANT
     why="tl_wait_backpressure counts no wait")
 mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
     why="tl_wait_backpressure returns without waiting for the worker")
-mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
+mut("F-003-relief-seal", "core", "killed",   # re-anchored after cp4-fix-b's insert_busy (F-209)
+    (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
 mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
@@ -1475,6 +1476,14 @@ mut("F-158", "py", "killed",
      "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
     why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
         "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn)")
+# ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
+# backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls
+# its registered chunks back (F-211; the seam test, both hooks suites). --------------------------------------------------
+mut("F-209-relieved", "py", "killed",
+    (TL, "    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);",
+     "    return tl__finish_write(tl, TL_OK);   /* MUTANT: the insert's busy is lost after the seal */"),
+    why="an out-of-order write whose head flush the run limit refuses, with the sealed queue full, reports success once "
+        "its backpressure wait seals (f209_an_insert_side_ebusy_stays_busy_after_a_relieved_wait, CP4-V-1)")
 
 
 def killer(out: str, rc: int) -> str:

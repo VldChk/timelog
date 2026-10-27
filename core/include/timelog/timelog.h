@@ -131,8 +131,9 @@ typedef struct tl_record {
  *                   after tl_maint_stop() call flush(); while the background
  *                   worker runs it handles it (or wait in
  *                   tl_wait_backpressure()).
- *                 - tl_wait_backpressure(): timeout, or no worker runs. The
- *                   write already stands; nothing to undo.
+ *                 - tl_wait_backpressure(): timeout, no worker runs, or the
+ *                   write's own insert was busy (c). The write already
+ *                   stands; nothing to undo.
  *                 - Maintenance/flush APIs (tl_flush, tl_maint_step):
  *                   Publish retry exhausted due to concurrent manifest change.
  *                   NO data loss; safe to retry after a short delay.
@@ -474,11 +475,12 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  * in-write wait leaves it, the run sealed and queued for the worker. The seal
  * may call on_drop_handle for records it drops, like a write. A write whose
  * TL_EBUSY came from its insert (an out-of-order head flush that failed:
- * cause (c) above) leaves no seal pending: then nothing is waited for and the
- * TL_EBUSY stands.
+ * cause (c) above) stays busy, as after an in-write wait: TL_EBUSY at once
+ * when it left no seal pending, else after the seal it left pending.
  *
  * @return TL_OK     Room in the queue, and the pending seal is done
  *         TL_EBUSY  Timeout, or the seal failed (the records stay stored); or
+ *                   after the seal, when the write's insert was busy (c); or
  *                   at once, with no wait, when no worker runs (manual mode,
  *                   or after tl_maint_stop()): nothing can free a slot; or at
  *                   once when no seal is pending

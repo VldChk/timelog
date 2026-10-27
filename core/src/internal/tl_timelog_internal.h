@@ -179,6 +179,11 @@ struct tl_timelog {
      * sequence numbers stamped onto records and tombstones. */
     tl_seq_t        op_seq;
 
+    /* The last write's insert returned TL_EBUSY (an OOO head flush that
+     * failed), so tl_wait_backpressure keeps that write busy after the seal
+     * it completes (F-209). Written and read under writer_mu. */
+    bool            insert_busy;
+
     /* Shared cached memview reused across snapshot acquisitions when the
      * memtable epoch has not changed; saves a deep copy on the hot path. */
     tl_memview_shared_t* memview_cache;

@@ -384,9 +384,10 @@ Focus: correctness fixes from the October 2026 review.
   collection no longer waits for it. 1.4.0 waited inside the engine call
   holding the GIL and the log's lock. The wait, its bound and the busy outcome
   on timeout are unchanged. A write that is busy for another reason (an
-  out-of-order flush refused at the run limit or by an allocation) stays busy
-  without waiting, as in 1.4.0, and `backpressure_waits` counts only waits
-  that started.
+  out-of-order flush refused at the run limit or by an allocation) stays busy,
+  as in 1.4.0, also when its seal waited for the worker; it waits only when
+  the sealed queue is full, and `backpressure_waits` counts only waits that
+  started.
 - `Timelog(min_ts=X)` and its `reopen()` no longer delete `[TL_TS_MIN, X)` from
   the new, empty engine, which only left a tombstone: a new log reports
   `stats()["storage"]["tombstone_count"]` 0. The floor works as before.
