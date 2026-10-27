@@ -1,6 +1,9 @@
 # Accepted slowdowns (PLAN D29), read by benchmarks/ab.py and judged in the isolated perf runs. A listed benchmark that
-# is slower reads "accepted" only while the owner has signed its line (a sign-off other than "pending"), the
-# checkpoint that removes the slowdown is not yet in B's history (its tag, CP4 -> cp-4), and B/A minus the spread stays
-# at or below the ceiling; otherwise it is a REGRESSION. After signing, `ab.py --judge DIR/ab.json` judges a run again.
-# <benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <owner sign-off>
-py_append F-173 CP4 1.40 pending
+# is slower reads "accepted" only when the line that applies to B carries the owner's sign-off, owner-YYYY-MM-DD (any
+# other word, "pending" included, signs nothing), and B/A minus the spread stays at or below its ceiling; otherwise it
+# is a REGRESSION. A benchmark may have several lines, in checkpoint order: the line that applies is the first whose
+# checkpoint (CP4 -> tag cp-4) is not yet in B's history, else the line with checkpoint "-", which never lapses.
+# After signing, `ab.py --judge DIR/ab.json` judges a run again.
+# <benchmark> <F-id> <checkpoint that removes it, or -> <ceiling B/A> <owner sign-off>
+py_append F-173 CP4 1.40 pending           # the tags before cp-4 (F-092 and F-152's cost), for CP11's tag-by-tag chain
+py_append F-173 - 1.10 owner-2026-10-26    # from cp-4 on, against v1.4.0 (D29 with CP4-C-8)

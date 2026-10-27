@@ -13,12 +13,11 @@ from typing import Any
 
 import timelog_demo as td
 
-from benchmark_baseline import SCHEMA_VERSION, build_baseline_from_results, default_baseline_path, save_baseline
 from benchmark_profiles import BenchmarkProfile, default_profile, load_custom_profile, profile_to_dict
 from benchmark_report import write_markdown_report
 from benchmark_runner import run_benchmark_suite, summarize_gate_counts
 from benchmark_scenarios import build_scenario_registry
-from benchmark_schema import BenchmarkCaseContext
+from benchmark_schema import SCHEMA_VERSION, BenchmarkCaseContext
 
 DEFAULT_SEED = 12345
 
@@ -120,7 +119,6 @@ def run_methodology(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     selected_codes = _resolve_scenarios(registry, profile, args.scenarios)
     selected_specs = [registry[code] for code in selected_codes]
 
-    baseline_path = Path(args.baseline) if args.baseline else default_baseline_path(platform.platform())
     scenarios: list[dict[str, Any]] = []
     data_paths = profile.data_paths if profile.data_paths else [args.data]
     for data_path in data_paths:
@@ -142,7 +140,6 @@ def run_methodology(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 base_ctx,
                 warmup_runs=profile.warmup_runs,
                 measured_runs=profile.measured_runs,
-                baseline_path=baseline_path,
             )
         )
 
@@ -159,7 +156,6 @@ def run_methodology(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "config": {
             "data_path": args.data,
             "data_paths": data_paths,
-            "baseline_path": str(baseline_path),
             "seed": args.seed,
             "quick": profile.quick,
             "preload_csv": args.preload_csv,
@@ -183,27 +179,15 @@ def run_methodology(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         write_markdown_report(payload, out_md)
         print(f"Methodology Markdown exported: {out_md}")
 
-    if args.update_baseline:
-        baseline_payload = build_baseline_from_results(
-            schema_version=SCHEMA_VERSION,
-            platform_name=payload["platform"],
-            timestamp=payload["timestamp"],
-            scenarios=scenarios,
-        )
-        save_baseline(baseline_path, baseline_payload)
-        print(f"Baseline updated: {baseline_path}")
-
     gate_counts = summary.get("gate_counts", {})
     correctness_fail = gate_counts.get("correctness", {}).get("fail", 0)
     complexity_fail = gate_counts.get("complexity", {}).get("fail", 0)
-    throughput_warn = gate_counts.get("throughput", {}).get("warn", 0)
 
     print(
         "Methodology summary | "
         f"scenarios={summary.get('scenario_count', 0)} "
         f"correctness_fail={correctness_fail} "
-        f"complexity_fail={complexity_fail} "
-        f"throughput_warn={throughput_warn}"
+        f"complexity_fail={complexity_fail}"
     )
 
     if correctness_fail > 0:
@@ -219,11 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=str, help="Path to custom profile JSON config")
     parser.add_argument("--scenarios", type=str, help="Comma-separated scenario ids override")
     parser.add_argument("--data", type=str, default="demo/generated_5pct.csv")
-    parser.add_argument("--baseline", type=str, default=None)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--export-json", type=str, default="demo/benchmark_runs/methodology_v1.json")
     parser.add_argument("--export-md", type=str, default="demo/benchmark_runs/methodology_v1.md")
-    parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--generate-data", action="store_true",
                         help="Generate CSV test data before benchmark if file missing")
     parser.add_argument("--ooo-rate", type=float, default=0.05,
@@ -247,11 +229,9 @@ def run_from_demo_namespace(ns: argparse.Namespace) -> int:
     args.profile = ns.methodology_profile
     args.config = ns.methodology_config
     args.data = ns.data
-    args.baseline = ns.methodology_baseline
     args.seed = ns.methodology_seed
     args.export_json = ns.methodology_export_json
     args.export_md = ns.methodology_export_md
-    args.update_baseline = False
 
     args.trust_csv = ns.trust_csv
     args.preload_csv = ns.preload_csv

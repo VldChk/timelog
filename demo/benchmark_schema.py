@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Literal
 
+SCHEMA_VERSION = "methodology_v1"
 MeasurementType = Literal["e2e", "engine_only", "api_overhead", "mixed_workload"]
 PrimaryUnit = Literal[
     "records_in_per_sec",
@@ -19,7 +20,7 @@ PrimaryUnit = Literal[
 ]
 TimingBoundary = Literal["full_stack", "python_api", "engine_core", "mixed"]
 StateProfile = Literal["hot", "warm", "cold", "mixed", "na"]
-GateOutcome = Literal["pass", "fail", "warn", "na"]
+GateOutcome = Literal["pass", "fail", "na"]
 
 
 @dataclass
@@ -39,6 +40,8 @@ class BenchmarkScenarioSpec:
     teardown_fn: Callable[["BenchmarkCaseContext", Any], None]
     correctness_assert_fn: Callable[[dict[str, Any]], tuple[bool, str]] | None = None
     complexity_assert_fn: Callable[[dict[str, Any]], tuple[bool, str]] | None = None
+    # verify_fn checks the engine's state after each measured run, untimed, before teardown.
+    verify_fn: Callable[["BenchmarkCaseContext", Any], tuple[bool, str]] | None = None
 
 
 @dataclass
@@ -82,14 +85,14 @@ class RunSample:
 class ScenarioStats:
     samples: int
     median_rate: float
-    p95_rate: float
-    p99_rate: float
+    p95_rate: float | None  # the tail and the interval: None below 10 samples
+    p99_rate: float | None
     mad_rate: float
-    ci95_low_rate: float
-    ci95_high_rate: float
+    ci95_low_rate: float | None
+    ci95_high_rate: float | None
     median_latency_ns: float
-    p95_latency_ns: float
-    p99_latency_ns: float
+    p95_latency_ns: float | None
+    p99_latency_ns: float | None
 
 
 @dataclass
@@ -103,7 +106,6 @@ class ComplexityFitResult:
 class GateStatus:
     correctness: GateOutcome
     complexity: GateOutcome
-    throughput: GateOutcome
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -118,13 +120,6 @@ class MethodologyResultV1:
     config: dict[str, Any]
     scenarios: list[dict[str, Any]]
     summary: dict[str, Any]
-
-
-@dataclass
-class BaselineScenario:
-    scenario_id: str
-    apples_contract: dict[str, Any]
-    median_rate: float
 
 
 def to_dict(obj: Any) -> Any:

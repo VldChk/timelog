@@ -442,6 +442,17 @@ def _ab(test: unittest.TestCase):
     return ab
 
 
+def _verdict(ab, text: str, ratio: float, passed=lambda checkpoint, commit: False, commit: str = "b") -> str:
+    """ab.judge on a py_append row `ratio` times slower in every rep (no spread: no slack), under an accepted.txt that
+    holds text; passed(checkpoint, commit) says whether a checkpoint's tag is in B's history (default: none is)."""
+    with tempfile.TemporaryDirectory() as td:
+        acc = Path(td) / "accepted.txt"
+        acc.write_text(text)
+        row = {"name": "py_append", "a": [100.0] * 3, "b": [100.0 * ratio] * 3, "skip_a": "", "skip_b": ""}
+        with mock.patch.object(ab, "passed", passed):
+            return ab.judge(row, ab.accepted(acc), commit)
+
+
 @unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")
 class MatrixMachineryTests(unittest.TestCase):
     """demo/ci/validate_matrix.py, mutants.py, revert_check.py and benchmarks/ab.py on planted inputs."""
@@ -925,6 +936,38 @@ class MatrixMachineryTests(unittest.TestCase):
             acc.write_text("py_append F-173 CP4 1.40 pending\npy_append F-173 CP4 9.0 owner-2026-10-11\n")
             with self.assertRaises(SystemExit):
                 ab.accepted(acc)
+
+    def test_f184_only_owner_and_a_date_sign_an_accepted_line(self) -> None:
+        ab = _ab(self)
+        # cp0-v-3, the owner's format (26 Oct): any word but "pending" signed a line, even TODO
+        for sign in ("TODO", "owner", "owner 2026-10-26", "Owner-2026-10-26", "owner-26-10-2026", "pending"):
+            self.assertIn("is pending", _verdict(ab, f"py_append F-173 CP4 1.40 {sign}\n", 1.30), sign)
+        self.assertTrue(_verdict(ab, "py_append F-173 CP4 1.40 owner-2026-10-26\n", 1.30).startswith("accepted"))
+
+    def test_f184_the_line_for_b_is_the_first_whose_checkpoint_b_lacks(self) -> None:
+        ab = _ab(self)
+        # D29: py_append keeps a 1.40 line until cp-4 and a 1.10 line that never lapses (checkpoint -) after it
+        text = "py_append F-173 CP4 1.40 owner-2026-10-26\npy_append F-173 - 1.10 owner-2026-10-26\n"
+        after_cp4 = lambda checkpoint, commit: checkpoint == "CP4"  # noqa: E731
+        self.assertTrue(_verdict(ab, text, 1.30).startswith("accepted"))  # before cp-4: the 1.40 line
+        self.assertIn("above the accepted ceiling 1.1 ", _verdict(ab, text, 1.30, after_cp4))
+        self.assertTrue(_verdict(ab, text, 1.05, after_cp4).startswith("accepted"))
+
+    def test_f184_a_line_with_checkpoint_dash_never_lapses(self) -> None:
+        ab = _ab(self)
+        text = "py_append F-173 - 1.10 owner-2026-10-26\n"
+        every_tag = lambda checkpoint, commit: True  # noqa: E731
+        self.assertTrue(_verdict(ab, text, 1.05, every_tag).startswith("accepted"))
+        self.assertTrue(_verdict(ab, text, 1.05, ab.passed, commit="").startswith("accepted"))  # B's commit unknown
+        self.assertIn("REGRESSION", _verdict(ab, "py_append F-173 CP4 1.40 owner-2026-10-26\n", 1.05, every_tag))
+
+    def test_f173_py_append_is_held_to_the_owners_110_ceiling_after_cp4(self) -> None:
+        ab = _ab(self)
+        # D29 with CP4-C-8 (owner, 26 Oct): a signed 1.10 ceiling against v1.4.0 once cp-4 is in B's history
+        text = (REPO_ROOT / "benchmarks" / "accepted.txt").read_text()
+        after_cp4 = lambda checkpoint, commit: checkpoint == "CP4"  # noqa: E731
+        self.assertTrue(_verdict(ab, text, 1.05, after_cp4).startswith("accepted"))
+        self.assertIn("above the accepted ceiling 1.1 ", _verdict(ab, text, 1.15, after_cp4))
 
 
 if __name__ == "__main__":

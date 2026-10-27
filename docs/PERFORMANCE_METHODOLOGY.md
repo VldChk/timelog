@@ -56,7 +56,7 @@ Each scenario must declare exactly one primary unit.
 | Ingestion (append/extend) | `records_in_per_sec` | `ns_per_record_in` |
 | Range scan | `records_out_per_sec` | `scan_ns_per_record_out` |
 | Point lookup | `queries_per_sec` | `p50/p95/p99 query latency` |
-| Delete / cutoff insertion | `ops_per_sec` | `p50/p95/p99 op latency` |
+| Delete / cutoff insertion | `ms_per_op` (one operation per run) | `p50/p95/p99 op latency` |
 | Flush / compact | `ms_per_op` | bytes processed/op |
 | Buffer/NumPy access | `timestamps_per_sec` or `bytes_per_sec` | latency distribution |
 
@@ -157,19 +157,36 @@ For each scenario point:
 
 Regression acceptance uses medians, not single best run.
 
+The harness (`demo/timelog_benchmark.py`) reports p95, p99 and the bootstrap confidence interval only from 10
+samples up; with fewer they are `null` in the JSON and `-` in the report. The `full` profile follows this protocol
+(3 warm-ups, 10 runs). The `pr` profile is a smoke run (1 warm-up, 3 runs): it checks the correctness and complexity
+gates and reports medians, with no statistical claims.
+
 ## 10. Regression Gates
 
 Use independent gates:
 
-1. Correctness gate (hard fail)
-- Any semantic mismatch = fail regardless of throughput.
+1. Correctness gate (hard fail: the harness exits 2)
+- Any semantic mismatch = fail regardless of throughput. The harness judges every measured run, outside the timed
+  window:
+  - every scenario: no `error` in its result;
+  - the read scenarios on the shared, loaded log (categories B, C, F, G, H, I) and E1/E2: iterating the log yields
+    `len(log)` rows, and that is the number of rows the scenario fed it, counted as fed, not by the engine;
+  - D1-D3: the deleted range held rows (counted in the input) and holds none after the delete or cutoff, and every
+    other row survives;
+  - D4: the query after the delete returns exactly the rows the input holds outside the deleted range;
+  - J1: each window returns exactly the number of rows it holds;
+  - B7, B8: every `len()` call matches the row count, and the remaining-length contract holds.
 
-2. Complexity gate (hard fail for release claims)
-- Exponent/slope violates hypothesis tolerance.
+2. Complexity gate (hard fail for release claims: the harness exits 3)
+- Exponent/slope violates hypothesis tolerance: J1-J3, judged on every measured run.
 
-3. Throughput gate (soft or hard by tier)
-- Compare against same apples contract only.
-- Default threshold: fail only if median regresses by >10% vs baseline with same contract.
+3. Throughput (reported, not gated in CI)
+- The harness reports each scenario's median and samples; CI gates no throughput number. On shared runners a 10 %
+  threshold is noise (B4's samples spread 38 % within one run), and a stored baseline is comparable only when every
+  dimension of section 2 matches, which shared runners do not guarantee. Judge a regression with an interleaved A/B
+  on one machine: `benchmarks/ab.py` runs both builds alternately on pinned cores and gates only rows whose spread
+  is below 10 %.
 
 ## 11. Output Schema Requirements
 
@@ -188,14 +205,13 @@ Each benchmark result row must include:
 
 Without this metadata, result is informational only.
 
-## 12. How To Interpret Current `timelog_demo.py` Results
+## 12. How To Interpret `timelog_demo.py` Results
 
-Current demo output is useful, but some scenarios mix units and setup costs. Specifically:
-- `D3`/`D4`: include load/setup in timed region while compared against high ops/scan throughput targets.
-- `E3`/`E4`: include lifecycle/background overhead in short windows, not pure maintenance microbenchmarks.
-- `F4`: very small sample window can produce noisy rates.
-
-Action: keep demo for broad smoke/perf signal, but introduce separate methodology-compliant microbenches for release claims.
+The legacy demo mode (`timelog_demo.py` without `--methodology`) times each feature function whole: D1-D4, E1 and
+E2 include loading their rows. Use the methodology harness for numbers: it loads in setup and times the named
+operation alone (D1-D3, E1 and E2 in `ms_per_op`). Two scenarios stay mixed there too:
+- `D4` times the delete and the query after it together;
+- `E3`/`E4` time appends under background maintenance and lifecycle calls, not a maintenance microbenchmark.
 
 ## 13. Recommended Next Implementation Steps
 
@@ -213,8 +229,5 @@ Action: keep demo for broad smoke/perf signal, but introduce separate methodolog
 - runs N/K/T sweeps
 - fits scaling models
 - emits complexity verdicts with confidence intervals
-
-4. Maintain baselines per environment class:
-- Linux/Windows, CPU family, Python version, build flags
 
 This enables precise claims in README without over- or under-stating complexity.

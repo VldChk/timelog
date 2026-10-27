@@ -13,8 +13,9 @@ median of each side, the ratio B/A and the spread (the larger interquartile rang
 median; unknown with one rep). The gate (PLAN 4a and CP11):
 - spread >= 0.10: NOISY, not gated: re-measure the row (--only);
 - B/A > 1 + 0.10 + spread is slower, where a row with zero spread (a count) gets no 0.10 of slack; a slower row is a
-  REGRESSION unless benchmarks/accepted.txt lists it with the owner's sign-off (D29), a checkpoint whose tag cp-N is
-  not yet in B's history, and a ceiling of at least B/A - spread;
+  REGRESSION unless the line of benchmarks/accepted.txt that applies to B (D29: the first of the benchmark's lines
+  whose checkpoint tag cp-N is not yet in B's history, else its line with checkpoint "-", which never lapses) carries
+  the owner's sign-off owner-YYYY-MM-DD and a ceiling of at least B/A - spread;
 - a number on one side and SKIP on the other is an error, except "SKIP absent" on A: the benchmark of an API that A
   lacks (micro.c, micro.py), reported as new.
 Writes DIR/ab.json (both resolved commits, every number) and DIR/ab.md; exits 2 on an error, else 1 on a regression,
@@ -37,6 +38,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GATE = NOISY = 0.10  # slack for timings; PLAN CP11 gates only rows whose spread is below 0.10
+SIGNED = re.compile(r"owner-\d{4}-\d\d-\d\d")  # the owner's sign-off (D29, cp0-v-3); any other word is pending
 
 
 def run(cmd: list, **kw) -> subprocess.CompletedProcess:
@@ -65,20 +67,31 @@ def source(arg: str, out: Path) -> tuple[Path, str]:
     return src, rev
 
 
-def accepted(path: Path = HERE / "accepted.txt") -> dict[str, tuple[str, str, float, str]]:
-    """benchmarks/accepted.txt (D29): '<benchmark> <F-id> <checkpoint that removes it> <ceiling B/A> <sign-off>' per
-    line, one line per benchmark (a second line would replace the first unseen, cp0-v-4), # comments."""
-    acc = {}
+Line = tuple[str, str, float, str]  # F-id, checkpoint ("-": never lapses), ceiling B/A, sign-off
+
+
+def accepted(path: Path = HERE / "accepted.txt") -> dict[str, list[Line]]:
+    """benchmarks/accepted.txt (D29): '<benchmark> <F-id> <checkpoint that removes it, or -> <ceiling B/A> <sign-off>'
+    per line, # comments; a benchmark's lines in checkpoint order. A second line for one benchmark and checkpoint would
+    never apply: an error (cp0-v-4)."""
+    acc: dict[str, list[Line]] = {}
     for line in path.read_text().splitlines():
         w = line.split("#")[0].split()
         if not w:
             continue
         if len(w) < 5 or not re.fullmatch(r"\d+(\.\d+)?", w[3]):
-            sys.exit(f"{path}: {line!r}: want <benchmark> <F-id> <checkpoint> <ceiling B/A> <sign-off>")
-        if w[0] in acc:
-            sys.exit(f"{path}: {line!r}: a second line for {w[0]}")
-        acc[w[0]] = (w[1], w[2], float(w[3]), " ".join(w[4:]))
+            sys.exit(f"{path}: {line!r}: want <benchmark> <F-id> <checkpoint or -> <ceiling B/A> <sign-off>")
+        if w[2] in [x[1] for x in acc.get(w[0], [])]:
+            sys.exit(f"{path}: {line!r}: a second line for {w[0]} at {w[2]}")
+        acc.setdefault(w[0], []).append((w[1], w[2], float(w[3]), " ".join(w[4:])))
     return acc
+
+
+def line_for(lines: list[Line], commit: str) -> Line | None:
+    """The line that applies to B (D29): the first whose checkpoint is not yet in B's history, else the one with
+    checkpoint "-", which never lapses; None when every line has lapsed."""
+    return next((x for x in lines if x[1] != "-" and not passed(x[1], commit)),
+                next((x for x in lines if x[1] == "-"), None))
 
 
 def passed(checkpoint: str, commit: str) -> bool:
@@ -177,14 +190,16 @@ def judge(r: dict, acc: dict, commit_b: str) -> str:
         return "same"
     if r["name"] not in acc:
         return "REGRESSION"
-    fid, cp, ceiling, sign = acc[r["name"]]
-    if sign == "pending":
-        return f"REGRESSION (accepted.txt: the owner's sign-off for {fid} is pending)"
-    if passed(cp, commit_b):
-        return f"REGRESSION (accepted.txt: {cp} is in B's history, or B's commit is unknown)"
+    line = line_for(acc[r["name"]], commit_b)
+    if line is None:
+        cps = ", ".join(x[1] for x in acc[r["name"]])
+        return f"REGRESSION (accepted.txt: {cps} in B's history, or B's commit is unknown)"
+    fid, cp, ceiling, sign = line
+    if not SIGNED.fullmatch(sign):
+        return f"REGRESSION (accepted.txt: the owner's sign-off for {fid} is pending: {sign!r})"
     if ratio > ceiling + sp:
         return f"REGRESSION (above the accepted ceiling {ceiling} for {fid})"
-    return f"accepted (slower; {fid} until {cp}, ceiling {ceiling}, signed {sign})"
+    return f"accepted (slower; {fid} {'for good' if cp == '-' else 'until ' + cp}, ceiling {ceiling}, signed {sign})"
 
 
 def report(res: dict, out: Path) -> int:
@@ -202,7 +217,7 @@ def report(res: dict, out: Path) -> int:
     (out / "ab.json").write_text(json.dumps(res, indent=1))
     fmt = lambda x: "-" if x is None else f"{x:.4g}"  # noqa: E731
     c = res["commits"]
-    lines = ", ".join(f"{k} ({' '.join(map(str, v))})" for k, v in sorted(acc.items())) or "none"
+    lines = ", ".join(f"{k} ({' '.join(map(str, x))})" for k, v in sorted(acc.items()) for x in v) or "none"
     md = [f"# A/B: {res['a']} (A, {c['a'] or 'prebuilt'}) vs {res['b']} (B, {c['b'] or 'prebuilt'})", "",
           res["summary"], "",
           (f"Cores {res['cores']}; Python {res['py']}; accepted slowdowns: {lines}. Gate: spread >= {NOISY} is not "

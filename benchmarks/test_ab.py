@@ -37,17 +37,17 @@ class GateTests(unittest.TestCase):
             return ab.judge(r, acc or {}, "b-commit")
 
     def test_f184_a_pending_sign_off_excuses_nothing(self):
-        acc = {"x": ("F-173", "CP4", 9.0, "pending")}
+        acc = {"x": [("F-173", "CP4", 9.0, "pending")]}
         self.assertIn("sign-off for F-173 is pending", self.verdict(row(b=(200, 200, 200)), acc))
 
     def test_f184_a_signed_line_holds_up_to_its_ceiling(self):
-        acc = {"x": ("F-173", "CP4", 1.40, "owner 2026-10-11")}
+        acc = {"x": [("F-173", "CP4", 1.40, "owner-2026-10-11")]}
         self.assertTrue(self.verdict(row(b=(130, 130, 130)), acc).startswith("accepted"))
         self.assertIn("above the accepted ceiling", self.verdict(row(b=(150, 150, 150)), acc))
 
     def test_f184_a_line_whose_checkpoint_is_in_b_is_void(self):
-        acc = {"x": ("F-173", "CP1", 1.40, "owner")}
-        self.assertIn("CP1 is in B's history", self.verdict(row(b=(130, 130, 130)), acc))
+        acc = {"x": [("F-173", "CP1", 1.40, "owner-2026-10-11")]}
+        self.assertIn("CP1 in B's history", self.verdict(row(b=(130, 130, 130)), acc))
 
     def test_f184_a_row_without_noise_gets_no_slack(self):
         self.assertEqual(self.verdict(row(b=(105, 105, 105))), "REGRESSION")  # a count 5 % up
