@@ -1139,6 +1139,16 @@ class TestNonContextManagerLifecycle:
         log = timelog.Timelog.__new__(timelog.Timelog)
         assert log.closed is True and repr(log) == "<Timelog closed>"
 
+    def test_f101_never_opened_facade_has_no_unit(self):
+        """A never-opened object read time_unit 's', the zero enum (1.4.0 too; CP3-B-10); an opened log keeps its
+        unit after close()."""
+        import timelog
+
+        assert timelog.Timelog.__new__(timelog.Timelog).time_unit is None
+        opened = timelog.Timelog(time_unit="us", maintenance="disabled")
+        opened.close()
+        assert opened.time_unit == "us"
+
 
 # =============================================================================
 # Category 11: Error Messages
@@ -1450,3 +1460,5 @@ class TestProtocols:
         with Timelog() as log:
             with pytest.raises(ValueError, match=r"^kind must be 'segment', got 'other'$"):
                 log.views(kind="other")
+            with pytest.raises(TypeError, match=r"^views\(\) kind must be str, not int$"):   # was page_spans()'s
+                log.views(kind=1)

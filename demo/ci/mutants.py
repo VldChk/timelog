@@ -1589,6 +1589,15 @@ mut("F-224", "py", "killed",
     (PYF, "        warnings.warn(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n",
      "        (lambda *a, **k: None)(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n"),
     why="reading extend_skipped warns nothing, though 2.0 removes it (test_f224_reading_extend_skipped_warns)")
+mut("F-101-unit", "py", "killed",
+    (PYF, "            return super().time_unit if hasattr(self, \"_options\") else None\n",
+     "            return super().time_unit   # MUTANT: the zero enum, 's'\n"),
+    why="a Timelog.__new__ object never opened reads time_unit 's' "
+        "(test_f101_never_opened_facade_has_no_unit)")
+mut("F-133-views-kind", "py", "killed",
+    (PYF, "        if not isinstance(kind, str):   # else the C parser's error names page_spans()\n"
+          "            raise TypeError(f\"views() kind must be str, not {type(kind).__name__}\")\n", ""),
+    why="views(kind=1) raises 'page_spans() argument 3 must be str' (test_f133_views_is_the_facade_name_only)")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls

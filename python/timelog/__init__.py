@@ -484,7 +484,7 @@ class Timelog(_CTimelog):
     # ------------------------------------------------------------------
 
     def __len__(self) -> int:
-        """Return tombstone-aware record count (takes a fresh snapshot each call)."""
+        """Return the exact visible record count, deletes applied (one snapshot per call)."""
         s = self.stats()
         return int(s["storage"]["records_estimate"])
 
@@ -516,7 +516,7 @@ class Timelog(_CTimelog):
             n = int(s["records_estimate"])
             lo, hi = s["min_ts"], s["max_ts"]
             span = f" [{lo}..{hi}]" if (lo is not None and hi is not None) else ""
-            return (f"<{type(self).__name__} len~{n} "
+            return (f"<{type(self).__name__} len={n} "
                     f"time_unit={self.time_unit!r}{span}>")
         except Exception:  # noqa: BLE001 - repr() must not raise
             return object.__repr__(self)
@@ -545,6 +545,12 @@ class Timelog(_CTimelog):
         data). Writes below the floor raise ValueError.
         """
         return _CTimelog._min_ts_floor(self)
+
+    if not TYPE_CHECKING:   # type checkers keep the stub's str: only a log never opened has no unit
+        @property
+        def time_unit(self):
+            """The timestamp unit, "s", "ms", "us" or "ns"; None for a Timelog.__new__ object never opened (F-101)."""
+            return super().time_unit if hasattr(self, "_options") else None
 
     def stats(self) -> dict[str, Any]:
         """Return engine statistics with facade enrichments.
@@ -684,6 +690,8 @@ class Timelog(_CTimelog):
         Raises:
             ValueError: If only one of t1/t2 is provided.
         """
+        if not isinstance(kind, str):   # else the C parser's error names page_spans()
+            raise TypeError(f"views() kind must be str, not {type(kind).__name__}")
         if t1 is None and t2 is None:
             return self.page_spans(TL_TS_MIN, None, kind=kind)
         if t1 is None or t2 is None:

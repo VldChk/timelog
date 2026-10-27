@@ -186,7 +186,7 @@ class TestContainerProtocol:
         log = Timelog(maintenance="disabled")
         log[10] = "a"
         r = repr(log)
-        assert "Timelog" in r and "len~1" in r and "'ms'" in r
+        assert "Timelog" in r and "len=1" in r and "'ms'" in r   # len() is exact: 1.4.0 printed len~1
         log.close()
         assert "closed" in repr(log)
 
