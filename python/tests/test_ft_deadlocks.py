@@ -61,86 +61,6 @@ def test_f001_test_hooks_only_where_asked():
     assert hooks is asked, f"seams compiled in: {hooks}, asked for (TL_REQUIRE_TEST_HOOKS=1): {asked}"
 
 
-_PARKED_READER = dedent(
-    """
-    import faulthandler, gc, json, os, sys, threading, time
-
-    WAITER, HOLD, D = sys.argv[1], 1.5, 0.25
-    faulthandler.dump_traceback_later(30, exit=True)        # a deadlock ends the child with every thread's stack
-    os.environ["TL_PY_TEST_DRAIN_HOLD_US"] = str(int(HOLD * 1e6))   # read by Timelog(): its drains hold pin_lock
-    from timelog import Timelog
-
-    gc.disable()                                    # the only stop-the-world is the one below
-    log = Timelog(maintenance="disabled")
-    payload = [1, 2, 3]                             # referenced only by the log
-    log.append(0, payload)
-    log.extend((ts, object()) for ts in range(1, 65))
-    log.delete_range(1, 65)                         # the flush drops these 64, so its drain takes pin_lock
-    t, seen = {}, []
-    flushing, r_in, x_in = threading.Event(), threading.Event(), threading.Event()
-
-    def reader():                                   # takes core_lock, then parks on pin_lock under it
-        flushing.wait()
-        time.sleep(D)
-        t["r0"] = time.monotonic()
-        r_in.set()
-        log.min_ts()
-        t["r1"] = time.monotonic()
-
-    def waiter():                                   # waits for core_lock: attached in v1.4.0
-        r_in.wait()
-        time.sleep(D)
-        t["x0"] = time.monotonic()
-        x_in.set()
-        _ = log.retired_queue_len if WAITER == "getter" else log.min_ts()
-        t["x1"] = time.monotonic()
-
-    def stopper():                                  # stops the world while the reader holds core_lock
-        x_in.wait()
-        time.sleep(D)
-        t["g0"] = time.monotonic()
-        seen.append(any(r is payload for r in gc.get_referents(log)))
-        t["g1"] = time.monotonic()
-
-    threads = [threading.Thread(target=f) for f in (reader, waiter, stopper)]
-    for th in threads:
-        th.start()
-    flushing.set()
-    t["w0"] = time.monotonic()
-    log.flush()                                     # its drain holds pin_lock for HOLD s
-    t["w1"] = time.monotonic()
-    for th in threads:
-        th.join()
-    log.close()
-    faulthandler.cancel_dump_traceback_later()
-    print(json.dumps({"t": t, "seen": seen[0], "hold": HOLD}))
-    """
-)
-
-
-@pytest.mark.freethreading
-@pytest.mark.parametrize("waiter", ["getter", "reader"])
-def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime, compat_package_root, waiter):
-    """F-001, forced: a flush's drain holds pin_lock (the seam); a reader takes core_lock and waits for pin_lock under
-    it; a second thread waits for core_lock (a retired_queue_len getter: FORMAL-TLA-1's one-reader trace; or a second
-    reader: BIND-1); then gc.get_referents(log) stops the world.
-
-    v1.4.0 hung: the reader parked detached on pin_lock (a PyMutex) and could not re-attach during the stop, while the
-    waiter waited for core_lock attached. Each fix alone breaks the cycle: the reader waits for pin_lock attached
-    (F-167), the waiter waits detached (13A); test_f001_stop_the_world_while_a_thread_waits_for_core_lock reaches
-    13A on its own.
-    """
-    _require_hooks(compat_runtime)
-    out = _run_child(_PARKED_READER, compat_package_root, waiter)
-    t, hold = out["t"], out["hold"]
-    # Trigger state: the drain held pin_lock; the reader and the waiter were inside their calls when the world was
-    # stopped, before the hold ended (with GC off nothing else stops the world, so the waiter was blocked on core_lock).
-    assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the drain did not hold pin_lock {out}"
-    assert t["r0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: steps out of order {out}"
-    assert t["r1"] > t["g0"] and t["x1"] > t["g0"], f"trigger not reached: nobody waited on core_lock {out}"
-    assert out["seen"], f"tp_traverse missed the payload while a reader held core_lock {out}"
-
-
 _CORE_LOCK_WAIT = dedent(
     """
     import faulthandler, gc, json, os, threading, time
@@ -202,6 +122,9 @@ def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, 
     reads the live table without the lock. Waiting attached, the stop lasts as long as the reader's hold; a try-lock
     tp_traverse skips the payloads while the detached reader holds core_lock. Until the op token (F-002) a flush held
     core_lock across its whole detached engine call; now no binding path holds it across a detach but this wait.
+
+    F-001's proof, rows F-001 and F-001-traverse: since F-167 a reader no longer parks detached on pin_lock under
+    core_lock, so bind/U2's parked-reader test caught a revert of 13A only together with one of F-167 (CP3-A-1).
     """
     _require_hooks(compat_runtime)
     out = _run_child(_CORE_LOCK_WAIT, compat_package_root)
