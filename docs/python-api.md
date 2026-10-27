@@ -55,8 +55,20 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 `Contract`
 - `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
   not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
-  `adaptive` and `compaction` are each replaced as a whole, so pass the full dict. For a fresh default
-  configuration, create a new `Timelog()`.
+  `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
+  as `adaptive_alpha` changes only its key of the stored dict. For a fresh default configuration, create a new
+  `Timelog()`.
+- A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
+  `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
+  progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its
+  `__index__` calls `reopen()`, that inner call opens the log, and the outer one raises
+  `TypeError("Timelog already initialized")`.
+- `with log:` closes the log at exit. If the body succeeded, an error of that `close()`, such as a reader still
+  open, propagates and the log stays open. If the body raised while a reader is open (an iterator, a `PageSpan`,
+  an exported memoryview), the body's exception propagates and the log closes the way its finalizer does: it reads
+  as closed at once, the open readers keep reading their snapshots, and the engine and its maintenance thread close
+  when the last one ends. The payloads then stay alive until a second `close()`, a `reopen()` or the collection of
+  the log.
 - `close()` discards all data; Timelog is in-memory and nothing survives close.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.
@@ -98,9 +110,13 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
-  inserted`. A sized input is held as validated rows for the call: one reference per row, plus a new `(ts, obj)`
-  pair for each row whose timestamp is not a plain `int` (such as `numpy.int64`). For one all-or-nothing engine
-  batch, use `bulk_append()`.
+  inserted`. For one all-or-nothing engine batch, use `bulk_append()`.
+- Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
+  `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row whose timestamp is not a plain
+  `int` (such as `numpy.int64`), about 97 bytes in all; `extend(timestamps, objects)` only the checked timestamps,
+  about 8 bytes, or 40 for a converted one (with the deprecated `insert_on_error=True` a pair per row, about 65).
+  The free-threaded 3.14t build holds up to twice as much. An iterator holds no row beyond the chunk being
+  stored.
 - `insert_on_error` is deprecated: passing it warns with `DeprecationWarning`, and timelog 2.0 removes it with
   `extend_skipped`. Until then `insert_on_error=True` keeps the 1.4 default: a row with an invalid timestamp is
   skipped, counted in `extend_skipped` and reported by one `RuntimeWarning` per call at the caller's line (a
@@ -243,7 +259,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records with invalid timestamps that `extend(..., insert_on_error=True)`
   skipped, including skips before an error that stopped the call. Deprecated
-  with `insert_on_error`; timelog 2.0 removes both. The skip warning
+  with `insert_on_error`: reading the property warns with `DeprecationWarning`,
+  and timelog 2.0 removes it, the `stats()` key and the keyword. The skip warning
   (`RuntimeWarning`) is deduplicated per call site by Python's warning
   machinery; this counter is the monitorable signal for recurring drops.
 - `alloc_failures` (property) -> allocation failures in the drop callback
@@ -304,7 +321,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.
 - Views only see FLUSHED segments: on a freshly-written log, call `flush()`
   first or `views()` yields nothing while `len(log)` is non-zero.
-- `PageSpan.objects()` returns a lazy view tied to the parent span. Once the parent `PageSpan` is closed, indexing, iteration, `len()`, and `copy()` on the view raise `ValueError`.
+- `PageSpan.objects()` returns a lazy view tied to the parent span. Once the parent `PageSpan` is closed,
+  indexing, `len()` and `copy()` on the view raise `ValueError`, and so does `next()` on an iterator over it
+  (`iter(view)` itself does not raise); an iterator that was already exhausted keeps raising `StopIteration`.
 
 ## Typing
 
