@@ -13,8 +13,11 @@
  * Memview: Immutable Snapshot of Memtable State
  *
  * A memview captures the complete delta state at a point in time:
- * - Active buffers (deep copied, since memtable is mutable)
- * - Sealed memruns (pinned via acquire, released on destroy)
+ * - Active run and tombstones (shared with the memtable: their buffers are
+ *   pinned, F-043)
+ * - OOO head (copied: the memtable rewrites it; at most one chunk while the
+ *   opportunistic head flush runs)
+ * - OOO runs and sealed memruns (pinned via acquire, released on destroy)
  *
  * Used by the read path to provide snapshot isolation. After capture,
  * the memview is completely immutable and can be used for queries
@@ -30,11 +33,13 @@
 
 struct tl_memview {
     /*-----------------------------------------------------------------------
-     * Active Buffers (copied from memtable - immutable after capture)
+     * Active Buffers (immutable after capture)
      *-----------------------------------------------------------------------*/
-    tl_record_t*    active_run;      /* Copy of active_run data (sorted) */
+    const tl_record_t* active_run;   /* The run's first active_run_len records */
     size_t          active_run_len;
-    tl_seq_t*       active_run_seqs; /* Copy of active_run seqs */
+    const tl_seq_t* active_run_seqs; /* Their seqs */
+    tl_rcbuf_t*     run_buf;         /* Pins active_run (shared with the memtable) */
+    tl_rcbuf_t*     run_seq_buf;     /* Pins active_run_seqs */
 
     tl_record_t*    active_ooo_head; /* Copy of OOO head data (sorted after capture) */
     size_t          active_ooo_head_len;
@@ -44,8 +49,9 @@ struct tl_memview {
     tl_ooorunset_t* active_ooo_runs; /* Pinned OOO runset */
     size_t          active_ooo_total_len;
 
-    tl_interval_t*  active_tombs;    /* Copy of active_tombs data */
+    const tl_interval_t* active_tombs; /* The memtable's tombstones */
     size_t          active_tombs_len;
+    tl_rcbuf_t*     tombs_buf;       /* Pins active_tombs (shared) */
 
     /*-----------------------------------------------------------------------
      * Sealed Memruns (pinned via acquire, released on destroy)
@@ -70,8 +76,10 @@ struct tl_memview {
  * Shared Memview (Snapshot Cache)
  *
  * Shared, refcounted wrapper used to reuse memviews across snapshots when the
- * memtable epoch has not changed. This avoids repeated deep copies on frequent
- * snapshot acquisition under read-heavy workloads.
+ * memtable epoch has not changed. This avoids repeated captures (allocations,
+ * the OOO head copy and its sort) under read-heavy workloads. The writer drops
+ * it before every change (tl__drop_memview_cache), so it never keeps a buffer
+ * shared that the writer is about to grow or seal.
  *===========================================================================*/
 
 typedef struct tl_memview_shared {
@@ -93,13 +101,15 @@ typedef struct tl_memview_shared {
  *
  * Lock ordering: writer_mu -> memtable_mu
  *
- * Copies active buffers (run, OOO head, tombs) and pins sealed memruns via
- * tl_memrun_acquire. The OOO head may be sorted later via tl_memview_sort_head
- * (off-lock). The memview is then immutable and can be used for queries
- * without holding any locks.
+ * Shares the active run and tombstones (F-043: a reference to the memtable's
+ * buffers; the tombstones are copied once after each tombstone insert),
+ * copies the OOO head, and pins the OOO runs and sealed memruns. Under
+ * writer_mu that is O(1) + O(OOO head) + O(sealed queue). The OOO head may
+ * be sorted later via tl_memview_sort_head (off-lock). The memview is then
+ * immutable and can be used for queries without holding any locks.
  *
  * @param mv          Output memview (caller-allocated, zero-initialized)
- * @param mt          Memtable to capture from
+ * @param mt          Memtable to capture from (keeps its tombstone copy)
  * @param memtable_mu Mutex protecting sealed queue (from tl_timelog)
  * @param alloc       Allocator for copies
  * @return TL_OK on success, TL_ENOMEM/TL_EOVERFLOW/TL_EINVAL on failure
@@ -107,7 +117,7 @@ typedef struct tl_memview_shared {
  * On failure, memview is left in a valid but empty state (safe to destroy).
  */
 tl_status_t tl_memview_capture(tl_memview_t* mv,
-                                const tl_memtable_t* mt,
+                                tl_memtable_t* mt,
                                 tl_mutex_t* memtable_mu,
                                 tl_alloc_ctx_t* alloc);
 
@@ -120,7 +130,8 @@ tl_status_t tl_memview_sort_head(tl_memview_t* mv);
 /**
  * Destroy memview and release all resources.
  *
- * Frees copied active buffers and releases all pinned memruns.
+ * Releases the shared run and tombstone buffers, the pinned OOO runs and
+ * sealed memruns, and frees the copied OOO head.
  * Safe to call on zero-initialized or partially initialized memview.
  * Idempotent: safe to call multiple times.
  *
@@ -143,7 +154,7 @@ void tl_memview_destroy(tl_memview_t* mv);
  * @return TL_OK on success, TL_ENOMEM/TL_EOVERFLOW/TL_EINVAL on failure
  */
 tl_status_t tl_memview_shared_capture(tl_memview_shared_t** out,
-                                       const tl_memtable_t* mt,
+                                       tl_memtable_t* mt,
                                        tl_mutex_t* memtable_mu,
                                        tl_alloc_ctx_t* alloc,
                                        uint64_t epoch);

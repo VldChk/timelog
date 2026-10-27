@@ -59,3 +59,5 @@ feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
 2636222 none  # F-170 (cp4-fix-b): the node-size assert's expression only: 32-bit targets compile again; 64-bit builds and behaviour unchanged, so no test can see it
 5430d01 none  # F-212 (cp4-fix-b): a retired-push counter for Timelog._lock_stats(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
 40566ae none  # F-044 (cp4-fix-b): flush()'s docstring, and its unreachable TL_EBUSY branch folded into the generic status raise (still TimelogBusyError): tl_flush returns no TL_EBUSY since dfae708
+66242e1af none  # F-043, F-108 (run-sharing): a comment in tl_memtable.c only; CLAUDE.md, release notes
+2fc3bfcd6 none  # F-043 (run-sharing): the tl_memview_destroy comment in tl_memview.h only

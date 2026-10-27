@@ -19,7 +19,7 @@ Timelog fills this gap: a lightweight, embedded, C‑native timestamp index with
 Timelog stores **(timestamp → one or more values)** (multimap semantics; duplicate timestamps are valid).  
 All time ranges are **half‑open**: **`[t1, t2)`**.  
 Reads are **snapshot‑consistent**: a query operates over a stable view even while writes and maintenance continue.  
-Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit; readers do not block).
+Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit; readers hold the writer lock only for an O(1) + O(out-of-order chunk) capture).
 
 Deletes are **logical time‑range deletes** (tombstones). The engine is built to preserve correct “insert → delete → insert” semantics by sequencing deletes relative to inserts.
 

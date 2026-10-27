@@ -1003,8 +1003,8 @@ mut("F-046-oracle", "oracle", "killed",
 mut("F-157", "core", "killed", (MT, "    if (mt->ooo_head.cap > 2 * mt->ooo_chunk_records) {", "    if (0) {   /* MUTANT */"),
     why="an emptied OOO head keeps the capacity a batch gave it: 41 B/record after flush and compaction "
         "(f157_unsorted_batch_memory)")
-mut("F-157-reserve", "core", "killed", (MT, "st = tl_recvec_reserve(&mt->active_run, run_len + n_run);",
-                                        "st = tl_recvec_reserve(&mt->active_run, run_len + n);   /* MUTANT */"),
+mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_len + n_run);",   # re-anchored by run-sharing
+                                        "st = memtable_run_reserve(mt, run_len + n);   /* MUTANT */"),
     why="an unsorted batch reserves itself in the active run as well as in the OOO head: peak 90 B/record, 33 after "
         "the batch (f157_unsorted_batch_memory)")
 
@@ -1545,6 +1545,55 @@ for _s in ("py-hooks", "py-ft-hooks"):
         why="a large write whose later chunk fails leaves the chunks before it in the live table: gc sees 4096 payloads "
             "and close() releases each one twice (test_f211_a_later_chunk_that_fails_rolls_back_the_registered_chunks, "
             "CP4-V-2)")
+
+
+# ---- perf/run-sharing (CP6a): a capture shares the active run and tombstones instead of copying them under writer_mu
+# (F-043); the cached memview is dropped before every memtable change and at both pops (F-161); the seal fits the run
+# to its length (F-108 part a) -------------------------------------------------------------------------------------
+MV = "core/src/delta/tl_memview.c"
+mut("F-043", "core", "killed",
+    (MV, "        mv->run_buf = tl_rcbuf_acquire(mt->run);\n        mv->run_seq_buf = tl_rcbuf_acquire(mt->run_seqs);\n",
+     "        mv->run_buf = tl_rcbuf_create(alloc, mt->run_len, sizeof(tl_record_t));   /* MUTANT: copy the run */\n"
+     "        mv->run_seq_buf = tl_rcbuf_create(alloc, mt->run_len, sizeof(tl_seq_t));\n"
+     "        if (mv->run_buf == NULL || mv->run_seq_buf == NULL) {\n            status = TL_ENOMEM;\n            goto fail;\n"
+     "        }\n        memcpy(mv->run_buf->data, mt->run->data, mt->run_len * sizeof(tl_record_t));\n"
+     "        memcpy(mv->run_seq_buf->data, mt->run_seqs->data, mt->run_len * sizeof(tl_seq_t));\n"),
+    why="every capture after a write copies the active run under writer_mu: 12 MB at 500,000 records "
+        "(f043_capture_after_append_shares_the_run)")
+mut("F-043-cache", "core", "killed",
+    (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);",
+     "    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);   /* MUTANT: cache kept */"),
+    why="an append keeps the stale cached memview, which shares the run: its growth copies the run and both stay live "
+        "(f043_capture_after_append_shares_the_run)")
+mut("F-043-grow", "core", "killed",
+    ("core/src/internal/tl_rcbuf.h", "    if (b != NULL && !tl_rcbuf_shared(b)) {\n",
+     "    if (b != NULL) {   /* MUTANT: grow in place under readers */\n"),
+    why="the run grows in place while a memview shares it: the memview's buffer moves or is freed under it "
+        "(f043_seal_keeps_what_a_memview_shares)")
+_SEAL = "    bool shared = run_len > 0 && tl_rcbuf_shared(mt->run);\n"
+mut("F-043-seal", "core", "killed", (MT, _SEAL, "    bool shared = false;   /* MUTANT: the seal ignores readers */\n"),
+    why="a seal filters and fits a run in place while a memview still reads it (f043_seal_keeps_what_a_memview_shares)")
+mut("F-043-seal-oracle", "oracle", "killed", (MT, _SEAL, "    bool shared = false;   /* MUTANT: the seal ignores readers */\n"),
+    why="a seal filters a run in place while a held snapshot reads it: the snapshot sees survivors shifted over its "
+        "records")
+mut("F-043-tombs", "core", "killed",
+    (MT, "        tl_rcbuf_release(mt->tombs_snap);   /* the next capture copies the new set */\n        mt->tombs_snap = NULL;\n",
+     "        /* MUTANT: the old tombstone copy stays shared */\n"),
+    why="a capture after a delete shares the tombstone copy made before it (f043_captures_share_the_tombstones_until_a_delete)")
+_POPDROP = "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
+mut("F-161", "core", "killed", (TL, "observed atomically. */\n" + _POPDROP, "observed atomically. */\n"),
+    why="a published flush leaves the cached memview pinning its memrun until the next snapshot: 32.8 B/record "
+        "(f161_flush_frees_the_cached_memrun)")
+mut("F-161-discard", "core", "killed",
+    (TL, "    tl_seqlock_write_begin(&tl->view_seq);\n" + _POPDROP, "    tl_seqlock_write_begin(&tl->view_seq);\n"),
+    why="a discarded memrun (every record deleted) stays pinned by the flush's cached memview "
+        "(f161_flush_frees_the_cached_memrun)")
+mut("F-108", "core", "killed",
+    (MT, "        tl_rcbuf_t* fit = tl_rcbuf_resize(run, run_len, sizeof(tl_record_t));\n        if (fit != NULL) {\n"
+         "            run = fit;\n        }\n",
+     "        (void)0;   /* MUTANT: the memrun keeps the doubled capacity */\n"),
+    why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
+        "(f108_seal_fits_the_run)")
 
 
 def killer(out: str, rc: int) -> str:

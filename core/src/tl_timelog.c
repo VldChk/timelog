@@ -444,6 +444,19 @@ void tl_close(tl_timelog_t* tl) {
 static void tl__maint_request_flush(tl_timelog_t* tl);
 static void tl__maint_request_compact(tl_timelog_t* tl);
 
+/* Drop the cached memview before the memtable or its sealed queue changes.
+ * The change makes it stale anyway (the epoch moves on), but while it lives
+ * it shares the active buffers, so the writer would copy them to grow or
+ * seal (F-043), and it pins a popped memrun until the next snapshot (F-161).
+ * Under writer_mu: a reference drop, the memview's destruction when it was
+ * the last one. */
+static void tl__drop_memview_cache(tl_timelog_t* tl) {
+    if (tl->memview_cache != NULL) {
+        tl_memview_shared_release(tl->memview_cache);
+        tl->memview_cache = NULL;
+    }
+}
+
 static void tl__emit_drop_callbacks(tl_timelog_t* tl,
                                     tl_record_t* dropped,
                                     size_t dropped_len) {
@@ -502,6 +515,7 @@ static tl_status_t try_seal_once(tl_timelog_t* tl,
                                  size_t* out_dropped_len) {
     tl_record_t* dropped = NULL;
     size_t dropped_len = 0;
+    tl__drop_memview_cache(tl);   /* a reader may have filled it while we waited */
     tl_status_t seal_st = tl_memtable_seal_ex(&tl->memtable,
                                                &tl->memtable_mu,
                                                NULL,
@@ -669,6 +683,7 @@ tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);
     if (insert_st != TL_OK && insert_st != TL_EBUSY) {
         TL_UNLOCK_WRITER(tl);
@@ -696,6 +711,7 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t insert_st = tl_memtable_insert_batch(&tl->memtable, records, n,
                                                       flags, seq);
     if (insert_st != TL_OK && insert_st != TL_EBUSY) {
@@ -726,6 +742,7 @@ tl_status_t tl_delete_range(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);
     if (st != TL_OK) {
         TL_UNLOCK_WRITER(tl);
@@ -750,6 +767,7 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);
     if (st != TL_OK) {
         TL_UNLOCK_WRITER(tl);
@@ -876,6 +894,7 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
      * counting a record twice (once in the new segment and once in the
      * still-queued memrun) or zero times (segment not yet visible, memrun
      * already popped). Both transitions are observed atomically. */
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
@@ -898,6 +917,7 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
 
     TL_LOCK_WRITER(tl);
     tl_seqlock_write_begin(&tl->view_seq);
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
@@ -1113,6 +1133,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
              * natural retention order cutoff() -> flush() (records that
              * never reached a segment have no other drop path). v1.2 bug,
              * found by the v1.3 usability lab's TTL-cache persona. */
+            tl__drop_memview_cache(tl);
             st = tl_memtable_seal_ex(&tl->memtable,
                                      &tl->memtable_mu,
                                      NULL,

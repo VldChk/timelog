@@ -24,6 +24,7 @@
 
 /* Internal headers required for test threading scaffolding. */
 #include "internal/tl_sync.h"
+#include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
 #include "query/tl_snapshot.h"
 
 #include <stdbool.h>
@@ -1163,6 +1164,220 @@ TEST_DECLARE(f157_unsorted_batch_memory) {
              "after flush and compaction %.1f (want <= 17)", peak, after_batch, after);
     TEST_ASSERT_MSG(peak <= 80.0 && after_batch <= 17.0 && after <= 17.0, msg);
 
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* A manual-mode log on the F-157 counting allocator. */
+static tl_timelog_t* f043_open(size_t memtable_max_bytes, size_t sealed_max_runs) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = memtable_max_bytes;
+    cfg.sealed_max_runs = sealed_max_runs;
+    cfg.allocator.malloc_fn = f157_malloc;
+    cfg.allocator.calloc_fn = f157_calloc;
+    cfg.allocator.realloc_fn = f157_realloc;
+    cfg.allocator.free_fn = f157_free;
+    f157_live = 0;
+    f157_peak = 0;
+    tl_timelog_t* tl = NULL;
+    return tl_open(&cfg, &tl) == TL_OK ? tl : NULL;
+}
+
+/* F-043: the first snapshot after a write copied the active run, its records
+ * and their seqs, under writer_mu: about 12 MB for 500,000 records, and every
+ * writer waited for it. It now shares the run's buffers: the bytes it
+ * allocates do not grow with the run. */
+TEST_DECLARE(f043_capture_after_append_shares_the_run) {
+    enum { N = 500000 };
+    tl_timelog_t* tl = f043_open((size_t)64 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (size_t i = 0; i < N; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, N, N + 1));
+
+    size_t before = f157_live;
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    size_t bytes = f157_live - before;
+    tl_stats_t s;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(s.memtable_active_records == N + 1 && s.memtable_sealed_runs == 0,
+                    "trigger not reached: the records are not all in the active run");
+
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-043: the snapshot after one append allocated %zu bytes over %d active records "
+             "(want < 1 MiB): it copies the active run", bytes, N + 1);
+    TEST_ASSERT_MSG(bytes < ((size_t)1 << 20), msg);
+
+    /* The released snapshot's memview stays cached until the next write, which
+     * drops it: the run then grows in place. Kept, the cache would share the
+     * old buffers, so the growth would copy them and both would stay live. */
+    size_t grow_from = f157_live;
+    for (size_t i = N + 1; i <= ((size_t)1 << 19); i++) {   /* the 2^19 slots plus one */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    size_t grown = f157_live - grow_from;   /* 2^19 records and seqs more: 12 MiB */
+    snprintf(msg, sizeof(msg),
+             "F-043: the growth after a released snapshot added %zu bytes (want <= 13 MiB): "
+             "the cached memview kept the old run alive", grown);
+    TEST_ASSERT_MSG(grown <= ((size_t)13 << 20), msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* F-043: snapshots share the active run's buffers with the writer, and still
+ * see exactly their own state. S1 holds the run while it grows (the writer
+ * moves to a new buffer), S2 holds it while a delete covers active records
+ * and the flush seals them (the seal copies the survivors). Each snapshot
+ * reads its oracle, the log the post-delete one, and nothing leaks. */
+TEST_DECLARE(f043_snapshots_keep_their_run_across_growth_and_seal) {
+    test_model_t m1 = { (tl_record_t*)malloc(310 * sizeof(tl_record_t)), 0 };
+    test_model_t m2 = { (tl_record_t*)malloc(310 * sizeof(tl_record_t)), 0 };
+    test_model_t m3 = { (tl_record_t*)malloc(310 * sizeof(tl_record_t)), 0 };
+    TEST_ASSERT(m1.recs != NULL && m2.recs != NULL && m3.recs != NULL);
+    tl_timelog_t* tl = f043_open((size_t)64 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    const tl_memtable_t* mt = &tl->memtable;
+    tl_snapshot_t* s1 = NULL;
+    tl_snapshot_t* s2 = NULL;
+
+    for (size_t i = 0; i < 310; i++) {
+        if (i == 100) {
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &s1));
+        }
+        if (i == 300) {
+            /* Trigger states: S1's run grew into a new buffer; S2 shares
+             * the current one, and the delete covers its records. */
+            TEST_ASSERT_MSG(tl_snapshot_memview(s1)->run_buf != mt->run,
+                            "trigger not reached: the run did not grow past S1's buffer");
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &s2));
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 50, 250));
+            test_model_delete(&m3, 50, 250);
+        }
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+        tl_record_t r = { .ts = (tl_ts_t)i, .handle = i + 1 };
+        if (i < 100) {
+            m1.recs[m1.len++] = r;
+        }
+        if (i < 300) {
+            m2.recs[m2.len++] = r;
+        }
+        m3.recs[m3.len++] = r;
+    }
+    TEST_ASSERT_MSG(tl_snapshot_memview(s2)->run_buf == mt->run && tl_rcbuf_shared(mt->run),
+                    "trigger not reached: S2 does not share the run that the flush seals");
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    TEST_ASSERT_MSG(test_model_matches(&m1, s1), "S1 differs from the log it was taken of");
+    TEST_ASSERT_MSG(test_model_matches(&m2, s2), "S2 differs from the log it was taken of");
+    tl_snapshot_t* now = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &now));
+    TEST_ASSERT_MSG(test_model_matches(&m3, now), "the log differs from the post-delete model");
+    tl_snapshot_release(now);
+    tl_snapshot_release(s1);
+    tl_snapshot_release(s2);
+    free(m1.recs);
+    free(m2.recs);
+    free(m3.recs);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* F-161: the memview cache pinned the memrun a flush had just published, as
+ * L0 pages and as the dead memrun, until the next snapshot: 32.8 bytes per
+ * record after a 1M-record batch and a flush (42.9 at 5M in the review). */
+TEST_DECLARE(f161_flush_frees_the_cached_memrun) {
+    enum { N = 1000000 };
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t* r = (tl_record_t*)malloc(N * sizeof(*r));   /* the caller's: not counted */
+    TEST_ASSERT_NOT_NULL(r);
+    for (size_t i = 0; i < N; i++) {
+        r[i].ts = (tl_ts_t)i;
+        r[i].handle = i + 1;
+    }
+    size_t base = f157_live;
+    tl_status_t st = tl_append_batch(tl, r, N, 0);
+    free(r);
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+
+    /* One snapshot, released: the cached memview it leaves pins the memrun. */
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool trigger = tl_memview_sealed_len(mv) == 1 &&
+                   tl_memrun_run_len(tl_memview_sealed_get(mv, 0)) == N;
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(trigger, "trigger not reached: the batch is not one sealed memrun");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    double after = (double)(f157_live - base) / N;   /* no snapshot since the flush */
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-161: %.1f bytes per record after the flush (want <= 17): the cached memview "
+             "pins the flushed memrun", after);
+    TEST_ASSERT_MSG(after <= 17.0, msg);
+
+    /* The other pop: a memrun that a newer delete empties is discarded, not
+     * published. The flush's own snapshot is the cached memview here. */
+    size_t flushed = f157_live;
+    tl_record_t* r2 = (tl_record_t*)malloc(N * sizeof(*r2));
+    TEST_ASSERT_NOT_NULL(r2);
+    for (size_t i = 0; i < N; i++) {
+        r2[i].ts = (tl_ts_t)(N + i);
+        r2[i].handle = i + 1;
+    }
+    st = tl_append_batch(tl, r2, N, 0);
+    free(r2);
+    TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, N, 2 * N));   /* stays active */
+    tl_stats_t s0;
+    memset(&s0, 0, sizeof(s0));
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s0));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));   /* flushes the memrun, seals nothing */
+    double discarded = (double)(f157_live - flushed) / N;
+    tl_stats_t s1 = func_stats(tl);   /* after the measurement: it would drop the cache */
+    TEST_ASSERT_MSG(s0.memtable_sealed_runs == 1 && s1.memtable_sealed_runs == 0 &&
+                    s1.segments_l0 == s0.segments_l0 && s1.records_estimate == N,
+                    "trigger not reached: the second memrun was not discarded");
+    snprintf(msg, sizeof(msg),
+             "F-161: %.1f bytes per record after a discarded memrun (want <= 1): the cached "
+             "memview pins it", discarded);
+    TEST_ASSERT_MSG(discarded <= 1.0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* F-108 part a: the seal handed the run to its memrun with the capacity that
+ * doubling left, 65,536 slots for 43,691 records of a 1 MiB memtable: 24 bytes
+ * per sealed record. 22 memtables of single appends end on a seal, so nothing
+ * is active and the bytes are the sealed runs' alone. */
+TEST_DECLARE(f108_seal_fits_the_run) {
+    const size_t per_seal = (TL_DEFAULT_MEMTABLE_MAX_BYTES + 23) / 24;   /* 24 B per active record */
+    const size_t n = 22 * per_seal;
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 64);
+    TEST_ASSERT_NOT_NULL(tl);
+    size_t base = f157_live;
+    for (size_t i = 0; i < n; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    double per = (double)(f157_live - base) / (double)n;
+
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.memtable_sealed_runs == 22 && s.memtable_active_records == 0,
+                    "trigger not reached: the appends did not end on the 22nd seal");
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-108: %.2f bytes per record in 22 sealed memruns (want <= 17): the seal keeps "
+             "the run's doubled capacity", per);
+    TEST_ASSERT_MSG(per <= 17.0, msg);
     tl_close(tl);
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
@@ -3567,6 +3782,10 @@ void run_functional_tests(void) {
     RUN_TEST(f068_count_ooo_runs_with_tombstones);
     RUN_TEST(f021_count_sealed_memrun_per_run_watermark);
     RUN_TEST(f157_unsorted_batch_memory);
+    RUN_TEST(f043_capture_after_append_shares_the_run);
+    RUN_TEST(f043_snapshots_keep_their_run_across_growth_and_seal);
+    RUN_TEST(f161_flush_frees_the_cached_memrun);
+    RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 

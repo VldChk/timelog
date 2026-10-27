@@ -127,7 +127,9 @@ void tl_memrun_release(tl_memrun_t* mr) {
     }
 
     TL_REFCOUNT_RELEASE(&mr->refcnt, {
-        if (mr->run != NULL) {
+        if (mr->run_owner != NULL) {
+            tl_rcbuf_release(mr->run_owner);
+        } else if (mr->run != NULL) {
             tl__free(mr->alloc, mr->run);
         }
         if (mr->ooo_runs != NULL) {

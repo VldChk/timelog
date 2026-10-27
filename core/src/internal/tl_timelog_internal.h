@@ -98,8 +98,11 @@ struct tl_timelog {
      *-----------------------------------------------------------------------*/
 
     /* Serialises manifest publication and snapshot capture. The critical
-     * section is intentionally short — all expensive work happens
-     * off-lock and only the final pointer swap is performed here. */
+     * section is intentionally short: publishers build off-lock and only
+     * swap pointers here, and a capture shares the active buffers, copying
+     * only the OOO head (F-043): one chunk while the opportunistic head
+     * flush runs, up to the OOO budget when it cannot (the run limit and a
+     * full sealed queue). */
     tl_mutex_t      writer_mu;
 
     /* Serialises the manifest publishers: a flush's build and publish (one
@@ -185,7 +188,9 @@ struct tl_timelog {
     bool            insert_busy;
 
     /* Shared cached memview reused across snapshot acquisitions when the
-     * memtable epoch has not changed; saves a deep copy on the hot path. */
+     * memtable epoch has not changed; saves a capture (allocations, the OOO
+     * head copy and its sort). Dropped before every memtable change and pop
+     * (tl__drop_memview_cache), under writer_mu. */
     tl_memview_shared_t* memview_cache;
     uint64_t             memview_cache_epoch;
 

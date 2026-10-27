@@ -239,7 +239,7 @@ static tl_status_t copy_sealed_memruns(tl_memview_t* mv,
  *===========================================================================*/
 
 tl_status_t tl_memview_capture(tl_memview_t* mv,
-                                const tl_memtable_t* mt,
+                                tl_memtable_t* mt,
                                 tl_mutex_t* memtable_mu,
                                 tl_alloc_ctx_t* alloc) {
     TL_ASSERT(mv != NULL);
@@ -253,18 +253,15 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
 
     tl_status_t status;
 
-    /* Caller holds writer_mu, so the active buffers cannot mutate while we
-     * deep-copy them into the memview. */
-    size_t run_len = tl_memtable_run_len(mt);
-    status = tl_records_copy(alloc, tl_memtable_run_data(mt), run_len, &mv->active_run);
-    if (status != TL_OK) {
-        goto fail;
-    }
-    mv->active_run_len = run_len;
-    mv->active_run_seqs = dup_array(alloc, tl_memtable_run_seqs(mt), run_len,
-                                    sizeof(tl_seq_t), &status);
-    if (status != TL_OK) {
-        goto fail;
+    /* Caller holds writer_mu. The writer only appends past run_len, so the
+     * view shares the run's buffers instead of copying them (F-043): its
+     * first run_len slots never change while the view holds them. */
+    if (mt->run_len > 0) {
+        mv->run_buf = tl_rcbuf_acquire(mt->run);
+        mv->run_seq_buf = tl_rcbuf_acquire(mt->run_seqs);
+        mv->active_run = TL_RCBUF_DATA(mv->run_buf, const tl_record_t);
+        mv->active_run_seqs = TL_RCBUF_DATA(mv->run_seq_buf, const tl_seq_t);
+        mv->active_run_len = mt->run_len;
     }
 
     size_t ooo_head_len = tl_memtable_ooo_head_len(mt);
@@ -287,13 +284,14 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
     /* Saturating helper guards the head_len + runs_len addition. */
     mv->active_ooo_total_len = tl_memtable_ooo_total_len(mt);
 
-    tl_intervals_imm_t tombs_imm = tl_memtable_tombs_imm(mt);
-    mv->active_tombs = dup_array(alloc, tombs_imm.data, tombs_imm.len,
-                                 sizeof(tl_interval_t), &status);
+    status = tl_memtable_share_tombs(mt, &mv->tombs_buf);
     if (status != TL_OK) {
         goto fail;
     }
-    mv->active_tombs_len = tombs_imm.len;
+    if (mv->tombs_buf != NULL) {
+        mv->active_tombs = TL_RCBUF_DATA(mv->tombs_buf, const tl_interval_t);
+        mv->active_tombs_len = tl_intervals_len(&mt->active_tombs);
+    }
 
     /* Sealed memruns live behind memtable_mu; the helper acquires it as part
      * of its epoch-validated capture protocol. */
@@ -360,11 +358,11 @@ void tl_memview_destroy(tl_memview_t* mv) {
         return;
     }
 
-    tl__free(mv->alloc, mv->active_run);
-    tl__free(mv->alloc, mv->active_run_seqs);
+    tl_rcbuf_release(mv->run_buf);
+    tl_rcbuf_release(mv->run_seq_buf);
     tl__free(mv->alloc, mv->active_ooo_head);
     tl__free(mv->alloc, mv->active_ooo_head_seqs);
-    tl__free(mv->alloc, mv->active_tombs);
+    tl_rcbuf_release(mv->tombs_buf);
 
     if (mv->active_ooo_runs != NULL) {
         tl_ooorunset_release(mv->active_ooo_runs);
@@ -387,7 +385,7 @@ void tl_memview_destroy(tl_memview_t* mv) {
  *===========================================================================*/
 
 tl_status_t tl_memview_shared_capture(tl_memview_shared_t** out,
-                                       const tl_memtable_t* mt,
+                                       tl_memtable_t* mt,
                                        tl_mutex_t* memtable_mu,
                                        tl_alloc_ctx_t* alloc,
                                        uint64_t epoch) {

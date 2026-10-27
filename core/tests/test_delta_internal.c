@@ -888,7 +888,7 @@ TEST_DECLARE(f157_batch_reserves_each_share_all_or_nothing) {
             TEST_ASSERT_EQ(21, tl_memtable_run_len(&mt));
             TEST_ASSERT_EQ(21, tl_memtable_ooo_head_len(&mt));
             /* 21 records each: 32 slots. Reserving all 40 in both gave 64. */
-            TEST_ASSERT_EQ(32, mt.active_run.cap);
+            TEST_ASSERT_EQ(32, mt.run->cap);
             TEST_ASSERT_EQ(32, mt.ooo_head.cap);
         } else {
             TEST_ASSERT_STATUS(TL_ENOMEM, st);
@@ -1550,6 +1550,9 @@ TEST_DECLARE(delta_memview_capture_alloc_failure) {
     tl_memtable_t mt;
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 4096, 256, 4));
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 10, 1));
+    /* The run is shared, not copied (F-043): the OOO head's copy is the
+     * capture's first allocation. */
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 5, 2));
 
     tl_mutex_t mu;
     tl_mutex_init(&mu);
@@ -1574,6 +1577,7 @@ TEST_DECLARE(delta_memview_capture_alloc_failure) {
     TEST_ASSERT_EQ(0, mv.active_run_len);
     TEST_ASSERT_EQ(0, mv.sealed_len);
     TEST_ASSERT(!mv.has_data);
+    TEST_ASSERT(!tl_rcbuf_shared(mt.run));   /* the failed capture let go of the run */
 
     fail_ctx.fail_after_n = 0;
     tl__alloc_destroy(&fail_alloc);
@@ -1693,6 +1697,156 @@ TEST_DECLARE(delta_memtable_seal_basic) {
         TEST_ASSERT_EQ(2, tl_memrun_run_len(mr));
     }
 
+    tl_memtable_destroy(&mt);
+    tl_mutex_destroy(&mu);
+    tl__alloc_destroy(&alloc);
+}
+
+/* records[i] for i in [0, n) with every index in [skip_lo, skip_hi) left out
+ * holds ts 10 * index and handle index + 1. */
+static bool f043_run_is(const tl_record_t* r, size_t len, size_t n,
+                        size_t skip_lo, size_t skip_hi) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i >= skip_lo && i < skip_hi) {
+            continue;
+        }
+        if (k >= len || r[k].ts != (tl_ts_t)(10 * i) || r[k].handle != i + 1) {
+            return false;
+        }
+        k++;
+    }
+    return k == len;
+}
+
+/* F-043: a memview shares the run's buffers instead of copying them. The
+ * writer grows, filters and shrinks a buffer in place only while no memview
+ * holds it: a shared run grows into a new buffer, a seal that drops records
+ * copies the survivors, and one that drops none hands the shared buffer to
+ * the memrun as it is. Unshared, the seal filters in place and fits the
+ * buffer to the run (F-108 part a). The memview's records never change. */
+TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_mutex_t mu;
+    tl_mutex_init(&mu);
+    tl_memtable_t mt;
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1 << 20, 1 << 20, 8));
+
+    /* bit 0: a memview holds the run at the seal; bit 1: a tombstone drops
+     * ts [50, 100), records 5..9; 4: it drops every record. */
+    for (int c = 0; c < 5; c++) {
+        bool shared = (c & 1) || c == 4;
+        size_t lo = (c & 2) ? 5 : 0;
+        size_t hi = (c & 2) ? 10 : (c == 4) ? 20 : 0;
+        for (size_t i = 0; i < 20; i++) {   /* 32 slots */
+            TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, (tl_ts_t)(10 * i), i + 1));
+        }
+        tl_memview_t mv;
+        memset(&mv, 0, sizeof(mv));
+        if (shared) {
+            TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
+            TEST_ASSERT(mv.run_buf == mt.run);
+        }
+        if (hi > lo) {
+            TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, (tl_ts_t)(10 * lo),
+                                                                   (tl_ts_t)(10 * hi)));
+        }
+        const tl_rcbuf_t* before = mt.run;
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_seal(&mt, &mu, NULL));
+
+        tl_memrun_t* mr = tl_memtable_sealed_at(&mt, 0);
+        TEST_ASSERT(f043_run_is(mr->run, mr->run_len, 20, lo, hi));
+        if (mr->run_len == 0) {
+            TEST_ASSERT_NULL(mr->run_owner);
+        } else if (!shared) {
+            TEST_ASSERT_EQ_SIZE(mr->run_len, mr->run_owner->cap);   /* fitted (F-108) */
+        } else if (hi == lo) {
+            TEST_ASSERT(mr->run_owner == before);                  /* shared on, as it is */
+            TEST_ASSERT_EQ_SIZE(32, mr->run_owner->cap);
+        } else {
+            TEST_ASSERT(mr->run_owner != before);                  /* the survivors' copy */
+            TEST_ASSERT_EQ_SIZE(mr->run_len, mr->run_owner->cap);
+        }
+        if (shared) {
+            TEST_ASSERT(f043_run_is(mv.active_run, mv.active_run_len, 20, 0, 0));
+            tl_memview_destroy(&mv);
+        }
+        tl_memtable_pop_oldest(&mt, NULL);
+    }
+
+    /* A run that grows while a memview holds it moves to a buffer of its own. */
+    for (size_t i = 0; i < 16; i++) {   /* 16 slots, full */
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, (tl_ts_t)(10 * i), i + 1));
+    }
+    tl_memview_t mv;
+    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 160, 17));
+    TEST_ASSERT(mt.run != mv.run_buf && mt.run_seqs != mv.run_seq_buf);
+    TEST_ASSERT(!tl_rcbuf_shared(mt.run) && !tl_rcbuf_shared(mt.run_seqs));
+    TEST_ASSERT(f043_run_is(TL_RCBUF_DATA(mt.run, tl_record_t), mt.run_len, 17, 0, 0));
+    TEST_ASSERT(f043_run_is(mv.active_run, mv.active_run_len, 16, 0, 0));
+    tl_memview_destroy(&mv);
+    /* Alone again: the next growth is in place, at any address. */
+    for (size_t i = 17; i < 40; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, (tl_ts_t)(10 * i), i + 1));
+    }
+    TEST_ASSERT(f043_run_is(TL_RCBUF_DATA(mt.run, tl_record_t), mt.run_len, 40, 0, 0));
+
+    tl_memtable_destroy(&mt);
+    tl_mutex_destroy(&mu);
+    tl__alloc_destroy(&alloc);
+}
+
+/* F-043: captures share one immutable copy of the active tombstones, made at
+ * the first capture after a tombstone insert; earlier memviews keep theirs. */
+TEST_DECLARE(f043_captures_share_the_tombstones_until_a_delete) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_mutex_t mu;
+    tl_mutex_init(&mu);
+    tl_memtable_t mt;
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1 << 20, 1 << 20, 4));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 5, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 10, 20));
+
+    tl_memview_t a, b, c;
+    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&a, &mt, &mu, &alloc));
+    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&b, &mt, &mu, &alloc));
+    TEST_ASSERT(a.tombs_buf != NULL && b.tombs_buf == a.tombs_buf);   /* one copy */
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 30, 40));
+    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&c, &mt, &mu, &alloc));
+    TEST_ASSERT(c.tombs_buf != a.tombs_buf);
+    TEST_ASSERT_EQ_SIZE(2, c.active_tombs_len);
+    TEST_ASSERT(c.active_tombs[0].start == 10 && c.active_tombs[0].end == 20 &&
+                c.active_tombs[1].start == 30 && c.active_tombs[1].end == 40);
+    TEST_ASSERT_EQ_SIZE(1, a.active_tombs_len);
+    TEST_ASSERT(a.active_tombs[0].start == 10 && a.active_tombs[0].end == 20);
+    tl_memview_destroy(&a);
+    tl_memview_destroy(&b);
+    tl_memview_destroy(&c);
+
+    tl_memtable_destroy(&mt);
+    tl_mutex_destroy(&mu);
+    tl__alloc_destroy(&alloc);
+}
+
+/* A pop changes what a capture sees, so it moves the epoch: a memview captured
+ * before it is then never installed as the snapshot cache. The writer's drop
+ * of the cache at the pop (F-161) does not cover a capture still on its way
+ * to the cache. */
+TEST_DECLARE(delta_memtable_pop_updates_epoch) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_mutex_t mu;
+    tl_mutex_init(&mu);
+    tl_memtable_t mt;
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1024, 256, 4));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 10, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_seal(&mt, &mu, NULL));
+    uint64_t epoch = tl_memtable_epoch(&mt);
+    tl_memtable_pop_oldest(&mt, NULL);
+    TEST_ASSERT(tl_memtable_epoch(&mt) > epoch);
     tl_memtable_destroy(&mt);
     tl_mutex_destroy(&mu);
     tl__alloc_destroy(&alloc);
@@ -3630,6 +3784,9 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memtable_insert_tombstone_updates_epoch);
     RUN_TEST(delta_memtable_seal_empty_noop);
     RUN_TEST(delta_memtable_seal_basic);
+    RUN_TEST(f043_seal_keeps_what_a_memview_shares);
+    RUN_TEST(f043_captures_share_the_tombstones_until_a_delete);
+    RUN_TEST(delta_memtable_pop_updates_epoch);
     RUN_TEST(delta_memtable_seal_ex_collects_tomb_drops);
     RUN_TEST(delta_memtable_seal_drop_reserve_failure_preserves_active_state);
     RUN_TEST(delta_memtable_seal_transfers_multiple_runs);
