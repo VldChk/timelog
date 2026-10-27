@@ -17,7 +17,7 @@ The handle is a `uint64_t` that encodes a `PyObject*` in the CPython bindings.
 Think of it as a specialized in-memory index optimized for:
 - Append-heavy workloads (writes are cheap)
 - Range scans (queries like "all events between t1 and t2")
-- Snapshot isolation (readers never block writers)
+- Snapshot isolation (readers hold `writer_mu` only for an O(1) + O(OOO chunk) capture; invariant 6)
 - Background maintenance (compaction happens asynchronously)
 
 ### LSM Architecture (All In-Memory)
@@ -58,7 +58,7 @@ merge across ALL levels simultaneously. This is the essence of LSM.
 | **Memtable** | Mutable | Sorted run + OOO head + sealed queue | Ingest buffer |
 | **OOORunset** | Immutable | Refcounted array of sorted OOO runs | OOO run collection |
 | **Memrun** | Immutable | Sealed memtable snapshot | Flush queue (ring buffer) |
-| **Memview** | Immutable | Deep copy of active + pinned sealed | Snapshot delta state |
+| **Memview** | Immutable | Shared active run + tombstones, copied OOO head, pinned OOO runs + sealed | Snapshot delta state |
 | **Page** | Immutable | `ts[]` + `h[]` arrays | ~64 KiB memory unit (`target_page_bytes`, ≈4K records) |
 | **Segment** | Immutable | Page array + fence pointers | In-memory container |
 | **Manifest** | Immutable | L0 + L1 segment catalogs (tombstones live on L0 segments) | Current state |
@@ -146,6 +146,24 @@ Publication still wraps manifest swaps and sealed-queue pops in a short
 `view_seq` seqlock window, but current snapshot acquisition does not run a
 standalone seqlock retry loop because `writer_mu` already prevents torn
 manifest/memview captures.
+
+The capture under `writer_mu` is O(1) + O(OOO head) + O(sealed queue) (F-043):
+the memview shares the active run's record and seq buffers and an immutable
+copy of the active tombstones (refcounted `tl_rcbuf_t`; the tombstone copy is
+made once per tombstone insert, at the next capture). The writer only appends
+past the length it handed out, and grows or filters a buffer in place only
+while no memview shares it; otherwise it copies. It drops the memview cache
+before every memtable change (`tl__drop_memview_cache`), so the cache never
+keeps a buffer shared. Two caveats:
+- The OOO head copy is bounded by one chunk (`ooo_chunk_records`) only while
+  the opportunistic head flush runs. At the run limit (32 runs) that flush is
+  refused; if the seal then fails on a full sealed queue, the head grows up to
+  the OOO budget and a capture copies all of it.
+- A snapshot held across a growth or a seal shares the buffer, so the writer
+  copies: a growth moves the run to a new buffer, a seal that drops records
+  copies the survivors, and a seal that drops none hands the buffer to the
+  memrun as it is. Seals during a compaction take this path: the compaction
+  holds its snapshot for the whole merge.
 
 ### 7. Sealed Queue Ring Buffer (H-07)
 

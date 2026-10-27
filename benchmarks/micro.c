@@ -200,6 +200,13 @@ static double snapshot_after_write(void) {   /* F-043: snapshot acquire right af
     for (int i = 0; i < 200; i++) { CHECK(tl_append(tl, t, (tl_handle_t)(t + 1))); t++; tl_snapshot_t* sn; CHECK(tl_snapshot_acquire(tl, &sn)); tl_snapshot_release(sn); }
     return (now() - t0) / 200 * 1e6;
 }
+static double snapshot_after_write_tombs(void) {   /* F-043: the same over 20000 pending point deletes, shared too */
+    tl_config_t cfg = manual(); cfg.memtable_max_bytes = (size_t)64 << 20; tl_timelog_t* tl = open_log(&cfg);
+    for (int k = 0; k < 20000; k++) CHECK(tl_delete_range(tl, 10 * k, 10 * k + 1));
+    tl_ts_t t = 1000000; double t0 = now();
+    for (int i = 0; i < 200; i++) { CHECK(tl_append(tl, t, (tl_handle_t)(t + 1))); t++; tl_snapshot_t* sn; CHECK(tl_snapshot_acquire(tl, &sn)); tl_snapshot_release(sn); }
+    return (now() - t0) / 200 * 1e6;
+}
 static atomic_int g_stop;
 static atomic_llong g_last;
 static void* reader_main(void* arg) {
@@ -352,6 +359,7 @@ static const bench_t BENCH[] = {
     {"ooo_head_rescan", "F-046", "ns/append", ooo_head_rescan},
     {"ooo_sort", "F-166", "ns/append", ooo_sort},
     {"snapshot_after_write", "F-043", "us/op", snapshot_after_write},
+    {"snapshot_after_write_tombs", "F-043", "us/op", snapshot_after_write_tombs},
     {"rw_append_p99", "F-043", "ns", rw_append_p99},
     {"memfoot_unflushed", "F-108", "B/record", memfoot_unflushed},
     {"memfoot_compact_peak", "F-108", "B/record", memfoot_compact_peak},

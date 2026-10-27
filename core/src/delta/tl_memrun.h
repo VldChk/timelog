@@ -5,6 +5,7 @@
 #include "../internal/tl_alloc.h"
 #include "../internal/tl_atomic.h"
 #include "../internal/tl_intervals.h"
+#include "../internal/tl_rcbuf.h"
 #include "tl_ooorun.h"
 
 /*===========================================================================
@@ -42,6 +43,10 @@ struct tl_memrun {
      *-----------------------------------------------------------------------*/
     tl_record_t*    run;         /* Sorted in-order records */
     size_t          run_len;     /* Count of in-order records */
+    tl_rcbuf_t*     run_owner;   /* NULL, or the buffer run points into: the
+                                  * seal's, which memviews of the active
+                                  * memtable may share (F-043); released
+                                  * instead of freeing run */
 
     tl_ooorunset_t* ooo_runs;    /* Immutable OOO runs (pinned) */
     size_t          ooo_total_len; /* Total OOO records across runs */

@@ -20,6 +20,8 @@
 #include "internal/tl_sync.h"
 #include "internal/tl_atomic.h"
 #include "internal/tl_platform.h"  /* TL_THREAD_LOCAL */
+#include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
+#include "query/tl_snapshot.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -587,6 +589,143 @@ TEST_DECLARE(conc_writer_reader_interleave) {
     tl_close(tl);
 }
 
+/*---------------------------------------------------------------------------
+ * Test: f043_readers_share_the_run_across_growth_and_seal
+ *
+ * F-043: snapshots share the active run's buffers with the writer. Four
+ * readers acquire, scan and count in a loop while one writer appends, deletes
+ * active records and flushes. Per round the writer also holds two snapshots
+ * of its own: G across a growth of the run, H across the flush's seal, which
+ * drops records H still shows. The readers check that every record pairs its
+ * handle with its timestamp, in order, and that the count matches the scan;
+ * G and H must equal the writer's model at their capture. Under TSan every
+ * access to the shared buffers is checked.
+ *---------------------------------------------------------------------------*/
+#define F043_READERS 4
+#define F043_ROUNDS  20
+#define F043_PER     600
+
+typedef struct {
+    tl_timelog_t* tl;
+    tl_atomic_u32 stop;
+    tl_atomic_u32 errors;
+    tl_atomic_u32 reads;
+} f043_ctx_t;
+
+static void* f043_reader(void* arg) {
+    f043_ctx_t* c = (f043_ctx_t*)arg;
+    do {  /* at least one read, even when the writer is done first */
+        tl_snapshot_t* snap = NULL;
+        tl_iter_t* it = NULL;
+        bool ok = tl_snapshot_acquire(c->tl, &snap) == TL_OK &&
+                  tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+        uint64_t n = 0;
+        if (ok) {
+            tl_record_t rec;
+            tl_ts_t prev = TL_TS_MIN;
+            tl_status_t st;
+            while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+                ok = ok && rec.ts >= prev && rec.handle == (tl_handle_t)rec.ts + 1;
+                prev = rec.ts;
+                n++;
+            }
+            uint64_t count = UINT64_MAX;
+            ok = ok && st == TL_EOF &&
+                 tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &count) == TL_OK && count == n;
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);
+        if (!ok) {
+            tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
+        }
+        tl_atomic_fetch_add_u32(&c->reads, 1, TL_MO_RELAXED);
+    } while (tl_atomic_load_acquire_u32(&c->stop) == 0);
+    return NULL;
+}
+
+TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;   /* seals happen at the writer's flushes */
+
+    f043_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    tl_atomic_init_u32(&c.stop, 0);
+    tl_atomic_init_u32(&c.errors, 0);
+    tl_atomic_init_u32(&c.reads, 0);
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &c.tl));
+    size_t cap = F043_ROUNDS * F043_PER;
+    test_model_t m = { (tl_record_t*)malloc(cap * sizeof(tl_record_t)), 0 };
+    test_model_t mg = { (tl_record_t*)malloc(cap * sizeof(tl_record_t)), 0 };
+    test_model_t mh = { (tl_record_t*)malloc(cap * sizeof(tl_record_t)), 0 };
+    TEST_ASSERT(m.recs != NULL && mg.recs != NULL && mh.recs != NULL);
+
+    tl_thread_t readers[F043_READERS];
+    int started = 0;
+    while (started < F043_READERS &&
+           tl_thread_create(&readers[started], f043_reader, &c) == TL_OK) {
+        started++;
+    }
+
+    bool grew = true;
+    bool shared_seal = true;
+    bool isolated = true;
+    uint32_t errors = 0;
+    for (int r = 0; r < F043_ROUNDS; r++) {
+        tl_ts_t base = (tl_ts_t)r * 1000;
+        tl_snapshot_t* g = NULL;
+        tl_snapshot_t* h = NULL;
+        for (int i = 0; i < F043_PER; i++) {
+            if (i == F043_PER / 2) {   /* 300 records in 512 slots: G spans the growth */
+                errors += tl_snapshot_acquire(c.tl, &g) != TL_OK;
+                memcpy(mg.recs, m.recs, m.len * sizeof(tl_record_t));
+                mg.len = m.len;
+            }
+            tl_ts_t ts = base + i;
+            errors += tl_append(c.tl, ts, (tl_handle_t)ts + 1) != TL_OK;
+            m.recs[m.len++] = (tl_record_t){ .ts = ts, .handle = (tl_handle_t)ts + 1 };
+        }
+        grew = grew && g != NULL && tl_snapshot_memview(g)->run_buf != c.tl->memtable.run;
+        errors += tl_snapshot_acquire(c.tl, &h) != TL_OK;
+        memcpy(mh.recs, m.recs, m.len * sizeof(tl_record_t));
+        mh.len = m.len;
+        shared_seal = shared_seal && h != NULL &&
+                      tl_snapshot_memview(h)->run_buf == c.tl->memtable.run;
+        errors += tl_delete_range(c.tl, base + 100, base + 200) != TL_OK;
+        test_model_delete(&m, base + 100, base + 200);
+        errors += tl_delete_range(c.tl, base + 400, base + 450) != TL_OK;
+        test_model_delete(&m, base + 400, base + 450);
+        errors += tl_flush(c.tl) != TL_OK;   /* seals the run H shares */
+        isolated = isolated && g != NULL && h != NULL &&
+                   test_model_matches(&mg, g) && test_model_matches(&mh, h);
+        tl_snapshot_release(g);
+        tl_snapshot_release(h);
+    }
+
+    tl_atomic_store_release_u32(&c.stop, 1);
+    for (int i = 0; i < started; i++) {
+        tl_thread_join(&readers[i], NULL);
+    }
+    tl_snapshot_t* snap = NULL;
+    bool matches = false;
+    if (tl_snapshot_acquire(c.tl, &snap) == TL_OK) {
+        matches = test_model_matches(&m, snap);
+        tl_snapshot_release(snap);
+    }
+    tl_close(c.tl);
+    free(m.recs);
+    free(mg.recs);
+    free(mh.recs);
+
+    TEST_ASSERT_EQ(F043_READERS, started);
+    TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_MSG(grew, "trigger not reached: the run did not grow past a snapshot's buffer");
+    TEST_ASSERT_MSG(shared_seal, "trigger not reached: the flush sealed a run no snapshot shared");
+    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
+    TEST_ASSERT_MSG(isolated, "a snapshot held across a growth or a seal differs from its model");
+    TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
+}
+
 /*===========================================================================
  * Backpressure Wait (F-003)
  *
@@ -948,6 +1087,7 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(conc_snapshot_acquire_during_publication);
     RUN_TEST_OR_EXIT(f116_oracle_readers_during_maintenance);
     RUN_TEST_OR_EXIT(conc_writer_reader_interleave);
+    RUN_TEST_OR_EXIT(f043_readers_share_the_run_across_growth_and_seal);
     RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
 
     /* Backpressure wait (F-003) */
