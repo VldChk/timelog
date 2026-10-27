@@ -329,6 +329,29 @@ static double write_amp(void) {   /* F-103: in-order ingest into one window, com
     }
     return maint / 1500000 * 1e9;
 }
+static double backfill_dense(void) {   /* F-206, F-103: 5000 hourly records, then 26 h in order at 20/s into the widened window */
+    tl_config_t cfg = manual(); tl_timelog_t* tl = open_log(&cfg); double maint = 0;
+    for (int i = 0; i < 5000; i++) append(tl, (tl_ts_t)i * 3600000, (tl_handle_t)(i + 1));
+    compact_all(tl);
+    tl_ts_t t = (tl_ts_t)5000 * 3600000;
+    for (int i = 0; i < 26 * 3600 * 20; i++, t += 50) {
+        append(tl, t, (tl_handle_t)(i + 5001));
+        if (i % 20000 == 19999) { double a = now(); drain(tl); maint += now() - a; }
+    }
+    return maint / (26 * 3600 * 20) * 1e9;
+}
+static double late_rewrite(void) {   /* F-103: one late record per compaction lands anywhere in a 1M-record window */
+    tl_config_t cfg = manual(); cfg.window_size = (tl_ts_t)1 << 40; cfg.memtable_max_bytes = (size_t)16 << 20;
+    tl_timelog_t* tl = open_log(&cfg); tl_ts_t t = 0;
+    for (; t < 1000000; t++) append(tl, t, (tl_handle_t)(t + 1));
+    compact_all(tl); double maint = 0;
+    for (int r = 0; r < 20; r++) {
+        for (int i = 0; i < 50000; i++, t++) append(tl, t, (tl_handle_t)(t + 1));
+        append(tl, (tl_ts_t)(xs() % (uint64_t)t), 1);
+        double a = now(); compact_all(tl); maint += now() - a;
+    }
+    return maint / (20 * 50001) * 1e9;
+}
 
 typedef struct { const char* name; const char* tags; const char* unit; double (*fn)(void); } bench_t;
 static const bench_t BENCH[] = {
@@ -364,6 +387,8 @@ static const bench_t BENCH[] = {
     {"tomb_folded_count", "F-102", "us/op", tomb_folded_count},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
     {"write_amp", "F-103", "ns/record", write_amp},
+    {"backfill_dense", "F-206,F-103", "ns/record", backfill_dense},
+    {"late_rewrite", "F-103", "ns/record", late_rewrite},
 };
 
 int main(int argc, char** argv) {
