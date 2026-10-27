@@ -435,8 +435,8 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
  * tl_py_live_reserve() and tries again with grow == 1. Must be called on the
  * owning interpreter with an attached Python thread state.
  *
- * @return TL_OK, TL_EBUSY (grow == 0 only), or TL_ENOMEM / TL_EOVERFLOW when
- *         the table cannot grow. On failure nothing is registered.
+ * @return TL_OK, TL_EBUSY (grow == 0 only), or TL_ENOMEM when the table
+ *         cannot grow. On failure nothing is registered.
  */
 tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n,
                               uint64_t ins_epoch, int grow);
