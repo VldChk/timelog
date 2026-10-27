@@ -1585,6 +1585,10 @@ mut("F-223", "py", "killed", (PYF, "            if sized and not insert_on_error
 mut("F-007-dual", "py", "killed", (PYF, "ts = list(map(_itemgetter(0), ", "ts = iter(map(_itemgetter(0), "),
     why="the timestamps of extend(timestamps, objects) are checked while the C stream stores them: a bad one keeps "
         "4,096 rows (test_f007_dual_form_with_a_floor_violation_inserts_nothing)")
+mut("F-224", "py", "killed",
+    (PYF, "        warnings.warn(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n",
+     "        (lambda *a, **k: None)(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n"),
+    why="reading extend_skipped warns nothing, though 2.0 removes it (test_f224_reading_extend_skipped_warns)")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls

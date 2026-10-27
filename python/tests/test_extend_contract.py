@@ -87,6 +87,11 @@ def dict_row(i):
     return {"ts": i, "value": i}           # unpacks to its two keys
 
 
+def skipped(log):
+    """extend_skipped without the property's DeprecationWarning (F-224)."""
+    return log.stats()["operational"]["extend_skipped"]
+
+
 def outcome(call):
     """None when call() returns, else the type of the exception it raised."""
     try:
@@ -145,7 +150,7 @@ class TestLikeAppend:
                     log.extend([ts for ts, _ in batch], [obj for _, obj in batch])
         assert caught == []                # no skip warning
         assert len(log) == 0
-        assert log.extend_skipped == 0
+        assert skipped(log) == 0
         log.close()
 
     @pytest.mark.parametrize("kwargs", [{}, {"insert_on_error": False}], ids=["default", "insert_on_error=False"])
@@ -175,7 +180,15 @@ class TestLikeAppend:
         assert "2.0 removes it" in str(caught[0].message)
         assert "skipped 1 record(s)" in str(caught[1].message)
         assert list(log.all()) == [(1, "a"), (2, "c")]
-        assert log.extend_skipped == 1
+        assert skipped(log) == 1
+        log.close()
+
+    def test_f224_reading_extend_skipped_warns(self):
+        # 2.0 removes the counter with insert_on_error; 1.4.0 and the first 1.5 drafts read it silently (CP3-B-3).
+        log = Timelog(maintenance="disabled")
+        with pytest.warns(DeprecationWarning, match="extend_skipped is deprecated") as caught:
+            assert log.extend_skipped == 0
+        assert [w.filename for w in caught] == [__file__]
         log.close()
 
     def test_f019_insert_on_error_false_warns_and_raises_like_the_default(self):
@@ -201,7 +214,7 @@ class TestInvalidTimestamps:
         with pytest.raises(TypeError, match=match):
             log.extend(batch if shape == "list" else iter(batch))
         assert len(log) == 0
-        assert log.extend_skipped == 0
+        assert skipped(log) == 0
         log.close()
 
 
@@ -225,7 +238,7 @@ class TestSkipsBeforeAnAbort:
             warnings.simplefilter("always")
             with pytest.raises(ValueError, match="min_ts"):
                 log.extend(batch if shape == "list" else (r for r in batch), insert_on_error=True)
-        assert log.extend_skipped == 2     # 1.4.0: 0
+        assert skipped(log) == 2     # 1.4.0: 0
         assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
         assert len(log) == 0
         log.close()

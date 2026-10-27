@@ -525,13 +525,16 @@ class Timelog(_CTimelog):
     def extend_skipped(self) -> int:
         """Total records with invalid timestamps that extend() skipped.
 
-        Only the deprecated ``insert_on_error=True`` skips; timelog 2.0
-        removes it, with this counter. Python's warning machinery deduplicates
-        the skip warning per call site, so a long-running ingest loop sees it
-        once; this counter (also in
-        ``stats()['operational']['extend_skipped']``) makes recurring drops
-        monitorable.
+        Deprecated: reading it warns with DeprecationWarning. Only the
+        deprecated ``insert_on_error=True`` skips; timelog 2.0 removes it, with
+        this counter and ``stats()['operational']['extend_skipped']``.
+        Python's warning machinery deduplicates the skip warning per call
+        site, so a long-running ingest loop sees it once; this counter makes
+        recurring drops monitorable.
         """
+        import warnings
+        warnings.warn("extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error",
+                      DeprecationWarning, stacklevel=2)
         return self._extend_skipped
 
     @property
