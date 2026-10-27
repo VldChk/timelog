@@ -130,7 +130,8 @@ tl_status_t tl_memview_sort_head(tl_memview_t* mv);
 /**
  * Destroy memview and release all resources.
  *
- * Frees copied active buffers and releases all pinned memruns.
+ * Releases the shared run and tombstone buffers, the pinned OOO runs and
+ * sealed memruns, and frees the copied OOO head.
  * Safe to call on zero-initialized or partially initialized memview.
  * Idempotent: safe to call multiple times.
  *
