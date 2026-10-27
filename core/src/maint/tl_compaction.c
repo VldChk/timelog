@@ -4,7 +4,6 @@
 #include "../internal/tl_locks.h"
 #include "../internal/tl_seqlock.h"
 #include "../internal/tl_heap.h"
-#include "../internal/tl_recvec.h"
 #include "../internal/tl_tombstone_utils.h"
 #include "../query/tl_segment_iter.h"
 #include "../query/tl_snapshot.h"
@@ -33,6 +32,11 @@ volatile int tl_test_force_ebusy_count = 0;
  * compare under writer_mu, the window a concurrent flush can land in (F-044,
  * CP5-A-1). Set and cleared while no other thread publishes. */
 void (*tl_test_publish_hook)(tl_timelog_t* tl) = NULL;
+
+/* When nonzero, compaction shares no page of an L1 input with its output and
+ * rewrites each window whole, as 1.4.0 did: a test compares the two (F-103).
+ * Set and cleared while no compaction runs. */
+volatile int tl_test_no_page_sharing = 0;
 #endif
 
 /*===========================================================================
@@ -787,61 +791,154 @@ static tl_status_t tl__push_dropped_record(tl_compact_ctx_t* ctx,
 }
 
 /**
- * Build an L1 segment from the accumulated records for one window and
- * clear the accumulator for the next.
- *
- * @param ctx           Compaction context
- * @param records       Record accumulator to flush
- * @param window_start  Window start bound (inclusive)
- * @param window_end    Window end bound (exclusive), or TL_TS_MAX if unbounded
- * @param end_unbounded True if this is the final, unbounded window
+ * The pages of each L1 input that its window's output keeps as they are
+ * (F-103; D7: a prefix). keep[i] counts the pages of input_l1[i] before the
+ * first one whose last record is at or after lo, the window's smallest input
+ * record: every kept record is below lo, so none ties with an input record,
+ * and the output is the record stream of a full rewrite. 0 when a tombstone
+ * of the merge's filter set newer than the segment overlaps its records (a
+ * delete rewrites the window, D19), or when the window has no input record.
+ * A short page is never kept: only a segment's last page is short, so the
+ * output keeps the page layout of a full rewrite (plan-b-7).
+ */
+static void tl__keep_pages(const tl_compact_ctx_t* ctx, size_t* keep) {
+#ifdef TL_TEST_HOOKS
+    if (tl_test_no_page_sharing) {
+        return;
+    }
+#endif
+    const size_t cap = tl_page_builder_compute_capacity(ctx->target_page_bytes);
+    const tl_intervals_t* tombs = &ctx->tombs_clipped;
+    size_t t = 0;   /* the inputs ascend by window, so the tombstones scan once */
+    for (size_t i = 0; i < ctx->input_l1_len; i++) {
+        const tl_segment_t* s = ctx->input_l1[i];
+        while (t < tl_intervals_len(tombs) && !tl_intervals_get(tombs, t)->end_unbounded &&
+               tl_intervals_get(tombs, t)->end <= s->min_ts) {
+            t++;
+        }
+        bool deleted = false;
+        for (size_t j = t; j < tl_intervals_len(tombs) && !deleted &&
+                           tl_intervals_get(tombs, j)->start <= s->max_ts; j++) {
+            deleted = tl_intervals_get(tombs, j)->max_seq > s->applied_seq;
+        }
+        bool found = false;
+        tl_ts_t lo = TL_TS_MAX;
+        for (size_t k = 0; k < ctx->input_l0_len && !deleted; k++) {
+            tl_segment_iter_t it;
+            tl_record_t rec;
+            tl_segment_iter_init(&it, ctx->input_l0[k], s->window_start, s->window_end,
+                                 s->window_end_unbounded);
+            if (tl_segment_iter_next(&it, &rec) == TL_OK && (!found || rec.ts < lo)) {
+                lo = rec.ts;
+                found = true;
+            }
+        }
+        if (found) {
+            size_t p = tl_page_catalog_find_first_ge(&s->catalog, lo);
+            while (p > 0 && s->catalog.pages[p - 1].count < cap) {
+                p--;
+            }
+            keep[i] = p;
+        }
+    }
+}
+
+/**
+ * The merge's output for its current window (F-108): the records are cut into
+ * pages as they come, so the merge holds at most one page of them, not the
+ * window. pages[0, n_pages) are the window's new pages, one reference each.
+ */
+typedef struct {
+    tl_record_t* buf;        /* records of the next page */
+    size_t       buf_len;
+    size_t       cap;        /* records per page */
+    tl_page_t**  pages;
+    size_t       n_pages;
+    size_t       pages_cap;
+} tl__out_t;
+
+/* Make room for n page pointers. */
+static tl_status_t tl__out_reserve(tl_compact_ctx_t* ctx, tl__out_t* out, size_t n) {
+    return tl__grow_array(ctx->alloc, (void**)&out->pages, &out->pages_cap, n,
+                          sizeof(tl_page_t*), 16, false);
+}
+
+/* Build a page from the buffered records. */
+static tl_status_t tl__out_page(tl_compact_ctx_t* ctx, tl__out_t* out) {
+    tl_status_t st = tl__out_reserve(ctx, out, out->n_pages + 1);
+    if (st == TL_OK) {
+        st = tl_page_build(ctx->alloc, out->buf, out->buf_len, &out->pages[out->n_pages]);
+    }
+    if (st == TL_OK) {
+        out->n_pages++;
+        out->buf_len = 0;
+    }
+    return st;
+}
+
+/**
+ * Emit the L1 segment of one window that got records: the pages kept from the
+ * window's L1 input, if any (*l1 walks the inputs, which ascend by window),
+ * then the window's new pages; that input's keep becomes 0. A window that got
+ * no record emits nothing, and its input, if it keeps pages, keeps its count.
  *
  * When end_unbounded is true, tl_window_bounds() sets window_end to
  * TL_TS_MAX. That value is passed through to segment build unchanged:
  * every record with ts < TL_TS_MAX belongs to the window, and
  * TL_TS_MAX itself is the maximum representable timestamp.
  */
-static tl_status_t tl__flush_window_records(tl_compact_ctx_t* ctx,
-                                             tl_recvec_t* records,
-                                             tl_ts_t window_start,
-                                             tl_ts_t window_end,
-                                             bool end_unbounded) {
-    if (tl_recvec_len(records) == 0) {
-        return TL_OK;  /* Empty window - no segment */
+static tl_status_t tl__flush_window(tl_compact_ctx_t* ctx, tl__out_t* out,
+                                     size_t* keep, size_t* l1,
+                                     tl_ts_t window_start,
+                                     tl_ts_t window_end,
+                                     bool end_unbounded) {
+    tl_status_t st = TL_OK;
+    if (out->buf_len > 0) {
+        st = tl__out_page(ctx, out);   /* the window's last page, short */
+    }
+    size_t n_new = out->n_pages;
+    if (st != TL_OK || n_new == 0) {
+        return st;
     }
 
-    /* Ensure we have space in output array */
-    tl_status_t st = tl__ensure_output_capacity(ctx);
+    while (*l1 < ctx->input_l1_len && ctx->input_l1[*l1]->window_start < window_start) {
+        (*l1)++;
+    }
+    const tl_segment_t* old = NULL;
+    size_t n_kept = 0;
+    if (*l1 < ctx->input_l1_len && ctx->input_l1[*l1]->window_start == window_start) {
+        old = ctx->input_l1[*l1];
+        n_kept = keep[*l1];
+        keep[*l1] = 0;
+    }
+
+    st = tl__ensure_output_capacity(ctx);
+    if (st == TL_OK) {
+        st = tl__out_reserve(ctx, out, n_kept + n_new);
+    }
     if (st != TL_OK) {
         return st;
     }
 
-    /* Build L1 segment with explicit unbounded flag.
-     * When end_unbounded=true, window_end is TL_TS_MAX (per tl_window_bounds). */
+    /* The kept pages go first; the segment takes its own references. */
+    memmove(out->pages + n_kept, out->pages, n_new * sizeof(*out->pages));
+    for (size_t i = 0; i < n_kept; i++) {
+        out->pages[i] = old->catalog.pages[i].page;
+    }
     tl_segment_t* seg = NULL;
-    st = tl_segment_build_l1(
-        ctx->alloc,
-        tl_recvec_data(records),
-        tl_recvec_len(records),
-        ctx->target_page_bytes,
-        window_start,
-        window_end,
-        end_unbounded,
-        ctx->generation,
-        ctx->applied_seq,
-        &seg
-    );
-
+    st = tl_segment_build_l1_pages(ctx->alloc, out->pages, n_kept + n_new,
+                                   window_start, window_end, end_unbounded,
+                                   ctx->generation, ctx->applied_seq, &seg);
+    for (size_t i = n_kept; i < n_kept + n_new; i++) {
+        tl_page_release(out->pages[i], ctx->alloc);
+    }
+    out->n_pages = 0;
     if (st != TL_OK) {
         return st;
     }
 
-    /* Add to output array */
     TL_ASSERT(ctx->output_l1_len < ctx->output_l1_cap);
     ctx->output_l1[ctx->output_l1_len++] = seg;
-
-    /* Clear for next window */
-    tl_recvec_clear(records);
     return TL_OK;
 }
 
@@ -1037,13 +1134,32 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         return TL_EOVERFLOW;
     }
 
+    /* The window's output pages (F-108) and the pages each L1 input keeps
+     * (F-103). The page buffer holds no more records than the inputs do. */
+    tl__out_t out = {0};
+    out.cap = tl_page_builder_compute_capacity(ctx->target_page_bytes);
+    uint64_t n_in = 1;
+    for (size_t i = 0; i < ctx->input_l0_len; i++) {
+        n_in += ctx->input_l0[i]->record_count;
+    }
+    for (size_t i = 0; i < ctx->input_l1_len; i++) {
+        n_in += ctx->input_l1[i]->record_count;
+    }
+    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)TL_MIN((uint64_t)out.cap, n_in),
+                                            sizeof(tl_record_t));
+    size_t* keep = (size_t*)tl__calloc(ctx->alloc, ctx->input_l1_len + 1, sizeof(size_t));
+    size_t l1 = 0;   /* the L1 input of the next window flushed */
+    tl_heap_t heap;
+    tl_heap_init(&heap, ctx->alloc);
     tl_segment_iter_t* iters = tl__calloc(ctx->alloc, total_inputs,
                                            sizeof(tl_segment_iter_t));
-    if (iters == NULL) {
-        return TL_ENOMEM;
+    if (iters == NULL || keep == NULL || out.buf == NULL) {
+        st = TL_ENOMEM;
+        goto cleanup;
     }
+    tl__keep_pages(ctx, keep);
 
-    /* Iterate the full timestamp range of each input. */
+    /* Iterate every record of each input but the pages an L1 input keeps. */
     size_t iter_idx = 0;
     for (size_t i = 0; i < ctx->input_l0_len; i++) {
         tl_segment_iter_init(&iters[iter_idx], ctx->input_l0[i],
@@ -1051,18 +1167,14 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         iter_idx++;
     }
     for (size_t i = 0; i < ctx->input_l1_len; i++) {
-        tl_segment_iter_init(&iters[iter_idx], ctx->input_l1[i],
-                              TL_TS_MIN, 0, true);
+        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i]);
         iter_idx++;
     }
 
     /* Build heap for K-way merge */
-    tl_heap_t heap;
-    tl_heap_init(&heap, ctx->alloc);
     st = tl_heap_reserve(&heap, total_inputs);
     if (st != TL_OK) {
-        tl__free(ctx->alloc, iters);
-        return st;
+        goto cleanup;
     }
 
     /* Prime heap with first record from each iterator. The per-source
@@ -1080,9 +1192,7 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
             };
             st = tl_heap_push(&heap, &entry);
             if (st != TL_OK) {
-                tl_heap_destroy(&heap);
-                tl__free(ctx->alloc, iters);
-                return st;
+                goto cleanup;
             }
         }
     }
@@ -1099,12 +1209,6 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
     tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,
                       &current_window_start, &current_window_end,
                       &current_end_unbounded);
-
-    /* Grow the per-window accumulator on demand. Pre-allocating by
-     * window count would be infeasible: a TL_TS_MAX record at a 1-hour
-     * default window size spans trillions of windows. */
-    tl_recvec_t window_records;
-    tl_recvec_init(&window_records, ctx->alloc);
 
     /* Process merged stream */
     while (!tl_heap_is_empty(&heap)) {
@@ -1154,10 +1258,11 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         }
 
         /* Window advance: jump directly to the window containing this
-         * record, flushing the current accumulator first. Skipping over
-         * empty intermediate windows keeps work O(records) instead of
-         * O(window span). Window-id recomputation is only needed when
-         * ts crosses out of the current window's end bound. */
+         * record, emitting the current window's segment first. Skipping
+         * over empty intermediate windows keeps work O(records) instead of
+         * O(window span): a TL_TS_MAX record at a 1-hour default window
+         * size spans trillions of windows. Window-id recomputation is only
+         * needed when ts crosses out of the current window's end bound. */
         if (!current_end_unbounded && min_entry.ts >= current_window_end) {
             int64_t rec_wid;
             st = tl_window_id_for_ts(min_entry.ts, ctx->window_size,
@@ -1167,9 +1272,9 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
             }
 
             if (current_wid < rec_wid) {
-                st = tl__flush_window_records(ctx, &window_records,
-                                               current_window_start, current_window_end,
-                                               current_end_unbounded);
+                st = tl__flush_window(ctx, &out, keep, &l1,
+                                      current_window_start, current_window_end,
+                                      current_end_unbounded);
                 if (st != TL_OK) {
                     goto cleanup;
                 }
@@ -1181,19 +1286,38 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
             }
         }
 
-        st = tl_recvec_push(&window_records, min_entry.ts, min_entry.handle);
-        if (st != TL_OK) {
-            goto cleanup;
+        out.buf[out.buf_len].ts = min_entry.ts;
+        out.buf[out.buf_len].handle = min_entry.handle;
+        if (++out.buf_len == out.cap) {
+            st = tl__out_page(ctx, &out);
+            if (st != TL_OK) {
+                goto cleanup;
+            }
         }
     }
 
-    /* Flush trailing accumulator. */
-    st = tl__flush_window_records(ctx, &window_records,
-                                   current_window_start, current_window_end,
-                                   current_end_unbounded);
+    /* The trailing window. */
+    st = tl__flush_window(ctx, &out, keep, &l1,
+                          current_window_start, current_window_end,
+                          current_end_unbounded);
     if (st != TL_OK) {
         goto cleanup;
     }
+
+    /* An L1 input that kept every page and whose window got no record (they
+     * were deleted) had no segment emitted: it stays in the manifest as it
+     * is. Any other input's records were merged into its window, which was
+     * then emitted (C-10: its window is a window of this grid). */
+    size_t n_l1 = 0;
+    for (size_t i = 0; i < ctx->input_l1_len; i++) {
+        if (keep[i] == 0) {
+            ctx->input_l1[n_l1++] = ctx->input_l1[i];
+        } else {
+            TL_ASSERT(keep[i] == ctx->input_l1[i]->page_count);
+            tl_segment_release(ctx->input_l1[i]);
+        }
+    }
+    ctx->input_l1_len = n_l1;
 
     /* Tombstones that extend beyond the merged window range survive as
      * a residual L0 segment. */
@@ -1205,7 +1329,12 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
     st = TL_OK;
 
 cleanup:
-    tl_recvec_destroy(&window_records);
+    for (size_t i = 0; i < out.n_pages; i++) {
+        tl_page_release(out.pages[i], ctx->alloc);
+    }
+    tl__free(ctx->alloc, (void*)out.pages);
+    tl__free(ctx->alloc, out.buf);
+    tl__free(ctx->alloc, keep);
     tl_heap_destroy(&heap);
     tl__free(ctx->alloc, iters);
     return st;

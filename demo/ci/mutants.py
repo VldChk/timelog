@@ -1642,6 +1642,57 @@ mut("F-108", "core", "killed",
         "(f108_seal_fits_the_run)")
 
 
+# ---- perf/shared-pages (CP6b): compaction keeps the full pages its merge cannot change (F-103, D7: a prefix) and builds
+# the rest a page at a time (F-108 b); an in-order stream after a sparse backfill follows (F-206). diff_model's sharing
+# phase reaches every path; the -oracle rows are its kills -------------------------------------------------------------
+SEG = "core/src/storage/tl_segment.c"
+_KEEP = (CMP, "            keep[i] = p;\n", "            keep[i] = 0;   /* MUTANT: 1.4.0 rewrites the window */\n")
+mut("F-103", "core", "killed", _KEEP,
+    why="every compaction rewrites each window it touches whole: 6 compactions of 2M in-order records in one window "
+        "copy 5M records (f103_in_order_compactions_keep_the_window_pages)")
+mut("F-206", "core", "killed", _KEEP,
+    why="after a sparse backfill widens the window to 24 hours, an in-order stream rewrites that window at every "
+        "compaction: 14 times the records and the rise of an explicit hour "
+        "(f206_backfill_then_dense_rewrites_new_records_only)")
+mut("F-103-short", "core", "killed",
+    (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
+     "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */"),
+    why="the short last page is kept too: one more page per compaction, 1,000 pages for 100,000 in-order records "
+        "compacted 100 at a time (f103_kept_pages_stay_full)")
+_TOMB = (CMP, "            deleted = tl_intervals_get(tombs, j)->max_seq > s->applied_seq;",
+         "            deleted = false;   /* MUTANT */")
+mut("F-103-tomb", "core", "killed", _TOMB,
+    why="pages are kept in a window whose records a newer delete covers: the deleted records come back "
+        "(f103_shared_pages_match_a_full_rewrite)")
+mut("F-103-tomb-oracle", "oracle", "killed", _TOMB, why="the same against the model")
+_STAY = (CMP, "        if (keep[i] == 0) {\n            ctx->input_l1[n_l1++] = ctx->input_l1[i];",
+         "        if (1) {   /* MUTANT */\n            ctx->input_l1[n_l1++] = ctx->input_l1[i];")
+mut("F-103-stay", "core", "killed", _STAY,
+    why="a segment that keeps every page while its window gets no record leaves the manifest, and its records "
+        "with it (f103_window_without_new_records_keeps_its_segment)")
+mut("F-103-stay-oracle", "oracle", "killed", _STAY, why="the same, reached by diff_model's sharing phase")
+mut("F-103-iter-oracle", "oracle", "killed",
+    (CMP, "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i]);",
+     "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], 0);   /* MUTANT */"),
+    why="the merge also reads the pages it keeps: their records come twice, out of order at the page edge, and the "
+        "segment build refuses them")
+mut("F-103-edge", "core", "killed",
+    (SEG, "        if (cat->pages[i - 1].max_ts > cat->pages[i].min_ts) {", "        if (0) {   /* MUTANT */"),
+    why="an L1 segment from a page list takes pages out of order across an edge (f103_segment_from_pages)")
+mut("F-103-acquire", "core", "killed",
+    (SEG, "        if (st == TL_OK) {\n            tl_page_acquire(pages[i]);\n        }\n", ""),
+    why="an L1 segment from a page list takes no reference: the merge's release frees its new pages "
+        "(f103_segment_from_pages; the release check aborts on the underflow)")
+mut("F-103-release", "core-san", "killed",
+    (SEG, "        tl_page_release(seg->catalog.pages[i].page, alloc);\n", ""),
+    why="a destroyed segment keeps its references: every page leaks (LSan)")
+mut("F-108-b", "core", "killed",
+    (CMP, "    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)TL_MIN((uint64_t)out.cap, n_in),",
+     "    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)n_in,   /* MUTANT: room for the whole input */"),
+    why="the merge reserves room for its whole input, as 1.4.0's window vector grew to: one dense window of 1M "
+        "random-order records peaks at 48 bytes per record (f108_compaction_holds_one_page_of_its_window)")
+
+
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
     runner's "Failed tests:" recap, a ctest failure, the test frame of a crash or timeout dump; else the test the C

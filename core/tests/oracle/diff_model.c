@@ -11,7 +11,7 @@
  * min / max. A third of the logs size their windows adaptively with a quantum (the snap of F-026 and F-032 runs at
  * every compaction until the first L1 segment freezes the grid). Then the log is flushed and compacted to the end:
  * every maintenance call must succeed, compaction must converge (no L0 segment, no tombstone left) and the result
- * must still match the model.
+ * must still match the model. Before that, a phase drives the page-sharing paths of compaction (F-103).
  * Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too); exit 1 on
  * any mismatch. `diff_model <seed> 1` replays one log.
  * ponytail: the model is a flat array sorted on demand; fine for the <= ~10k records of one log. */
@@ -368,6 +368,63 @@ static void sparse_first(const tl_config_t* cfg, uint64_t seed) {
     del(o, o + 3 * w);
 }
 
+/* F-103: the page-sharing paths of compaction, in logs whose pages hold at most 253 records (4,093-record pages rarely
+ * fill one of these logs' windows). After the main loop is folded and one record past the stored ones (else before
+ * them, else at base) has frozen the grid, in that record's window W, records spread over W: a segment of two and a
+ * half pages, built by as many compactions as the caps make (each keeps the full pages before its records), then
+ * (1) records past it in order (its full pages kept, the short one rewritten), (2) a late twin of a record of its
+ * second page (the first page kept; the twin ties), (3) its live records topped up to full pages, then records past
+ * them flushed and deleted before their compaction (every page kept: the segment stays as it is), (4) a delete of its
+ * first record, then a record past it (a newer delete: nothing kept). Each step compacts and is checked. A window
+ * narrower than the records repeats timestamps, so the paths shift (ties at page edges). Draws nothing from the log's
+ * generator. */
+static void fold(void) { flush_all(); compact_all(); }
+static void shared_pages(const tl_config_t* cfg) {
+    size_t cap = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
+                                                                         : TL_DEFAULT_TARGET_PAGE_BYTES);
+    if (cap > 256 || g_bad) return;
+    tl_ts_t gap = (tl_ts_t)1 << 42, ws, we; /* gap: wider than any window here */
+    tl_ts_t anchor = m_hi == TL_TS_MIN ? base : m_hi < TL_TS_MAX - 2 * gap ? m_hi + gap
+                   : m_lo > TL_TS_MIN + 2 * gap ? m_lo - gap : base;
+    tl_handle_t h = (tl_handle_t)1 << 30;
+    quiesce();
+    append(anchor, h++);
+    fold();
+    int64_t wid;
+    bool unb;
+    tl_ts_t w = stats().adaptive_window;
+    if (g_bad || tl_window_id_for_ts(anchor, w, cfg->window_origin, &wid) != TL_OK) return;
+    tl_window_bounds(wid, w, cfg->window_origin, &ws, &we, &unb);
+    uint64_t len = (uint64_t)(unb ? TL_TS_MAX - ws : we - ws), total = 5 * cap;
+    if (len > (uint64_t)1 << 40) len = (uint64_t)1 << 40;
+#define AT(k) (ws + (tl_ts_t)((uint64_t)(k) * len / total)) /* record k of the phase, k < total: inside W */
+    size_t i = 0;
+    for (; i < 2 * cap + cap / 2; i++) append(AT(i), h++);
+    fold();
+    check(4);
+    for (size_t k = 0; k < cap / 2; k++, i++) append(AT(i), h++);   /* (1) */
+    fold();
+    check(4);
+    append(AT(cap + cap / 2), h++);                                    /* (2) */
+    fold();
+    check(4);
+    size_t n = 0;                                                      /* (3) */
+    for (size_t k = 0; k < mn; k++) n += M[k].ts >= ws && (unb || M[k].ts < we);
+    for (size_t pad = (cap - n % cap) % cap; pad > 0; pad--, i++) append(AT(i), h++);
+    fold();
+    tl_ts_t a = AT(i);
+    for (int k = 0; k < 3; k++, i++) append(AT(i), h++);
+    flush_all();
+    del(a, sat(AT(i - 1), 1));
+    fold();
+    check(4);
+    del(AT(0), sat(AT(0), 1));                                         /* (4) */
+    append(AT(i), h++);
+    fold();
+    check(4);
+#undef AT
+}
+
 static void one_log(uint64_t seed) {
     static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
@@ -477,6 +534,7 @@ static void one_log(uint64_t seed) {
         }
     }
     check(48);
+    shared_pages(&cfg);
     delete_burst(seed);
     quiesce();
     check(24);

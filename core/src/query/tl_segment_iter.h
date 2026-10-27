@@ -68,6 +68,15 @@ void tl_segment_iter_init(tl_segment_iter_t* it,
                            tl_ts_t t1, tl_ts_t t2,
                            bool t2_unbounded);
 
+/**
+ * Initialise the iterator over every record of pages [first_page, n) of seg:
+ * the pages of an L1 input that a compaction does not keep (F-103). The
+ * range is [TL_TS_MIN, +inf); first_page >= n starts exhausted.
+ */
+void tl_segment_iter_init_pages(tl_segment_iter_t* it,
+                                 const tl_segment_t* seg,
+                                 size_t first_page);
+
 /*===========================================================================
  * Iteration
  *===========================================================================*/

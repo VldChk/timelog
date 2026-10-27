@@ -852,6 +852,50 @@ TEST_DECLARE(storage_segment_refcnt_acquire_release) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-103: an L1 segment from a page list holds its own reference to each page,
+ * so it keeps the pages it shares with an older segment after that one is
+ * released; it refuses pages out of order across an edge or outside its
+ * window, and a refused build leaves every reference as it was. */
+TEST_DECLARE(f103_segment_from_pages) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t records[48];
+    for (int i = 0; i < 48; i++) {
+        records[i] = (tl_record_t){100 + i, (tl_handle_t)(i + 1)};
+    }
+    tl_segment_t* old = NULL;   /* 3 pages of 16: 100..147 */
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, records, 48, 256, 0, 1000, false, 1, &old));
+    TEST_ASSERT_EQ(3, old->page_count);
+    tl_page_t* tail = NULL;     /* 140..144: the new records after page 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&alloc, &records[40], 5, &tail));
+
+    tl_page_t* list[3] = {old->catalog.pages[0].page, old->catalog.pages[1].page, tail};
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1_pages(&alloc, list, 3, 0, 1000, false, 2, 2, &seg));
+    TEST_ASSERT_EQ_U64(37, seg->record_count);
+    TEST_ASSERT_EQ(100, seg->min_ts);
+    TEST_ASSERT_EQ(144, seg->max_ts);
+    TEST_ASSERT(tl_segment_validate(seg));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&tail->refcnt));
+
+    tl_page_t* unsorted[2] = {tail, list[0]};
+    tl_segment_t* bad = NULL;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, unsorted, 2, 0, 1000, false, 3, 3, &bad));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, list, 3, 0, 144, false, 3, 3, &bad));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, list, 0, 0, 1000, false, 3, 3, &bad));
+    TEST_ASSERT_NULL(bad);
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&tail->refcnt));
+
+    tl_segment_release(old);
+    tl_page_release(tail, &alloc);
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT(tl_segment_validate(seg));   /* reads the shared pages (ASan) */
+    tl_segment_release(seg);
+    tl__alloc_destroy(&alloc);
+}
+
 TEST_DECLARE(storage_segment_tombstones_imm) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -2399,6 +2443,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_segment_build_l1_unbounded_mismatch_invalid);
     RUN_TEST(storage_segment_build_l1_unbounded_valid);
     RUN_TEST(storage_segment_refcnt_acquire_release);
+    RUN_TEST(f103_segment_from_pages);
     RUN_TEST(storage_segment_tombstones_imm);
     RUN_TEST(storage_segment_l0_bounds_include_tombstones);
     RUN_TEST(storage_segment_l0_bounds_tombstones_extend_max);

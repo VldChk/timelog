@@ -127,14 +127,13 @@ What does not widen:
   in `time_unit`.
 
 Cost: the wide window stays for good.
-- Dense data written after a sparse backfill shares the 24-hour windows.
-  Every compaction rewrites each window that gets new records, so an in-order
-  stream rewrites its current window at every compaction, and a delete, a
-  retention cutoff or a late record rewrites its window whole: up to 24 times
-  the records of a one-hour window each time (11 to 13 times the copy work
-  of an explicit one-hour window for a stream at 20 to 100 records per
-  second).
-  This stays until compaction can keep the pages it does not change.
+- Dense data written after a sparse backfill shares the 24-hour windows. A
+  compaction keeps the full pages a window's new records cannot reach (see
+  "In-memory cost note" below), so an in-order stream copies about what it
+  copies with an explicit one-hour window: its new records and the window's
+  last page. A delete or a retention cutoff in the window rewrites it whole,
+  and a late record rewrites it from the record's page on: up to 24 times the
+  records of a one-hour window each time.
 - `delete_debt_threshold` measures the deleted share of a window, so a
   bounded `delete_range()` over one hour counts 1/24 in a 24-hour window
   (1.4.0: the whole one-hour window), and debt starts compaction later.
@@ -206,6 +205,10 @@ Knob matrix — *steady workload, N=400k, 3 paired-seed medians* (internal compa
 | 8 (default) | 18.7 | 24.9 ms | ~690 ns |
 | 32 | 2.68 | 5.6 ms | ~750 ns |
 
+Measured with 1.4.0, which rewrote every window a compaction touched; a compaction now keeps the full pages its
+new records cannot reach, so for in-order data the write-amp column overstates what is copied (see "In-memory cost
+note" below).
+
 The knob swings **write-amp ~28×** and **compaction CPU ~10×**, while **point-read latency stays nearly
 flat** (~650–760 ns across steady / out-of-order / delete workloads). Reads stay flat because in-order and
 mildly-out-of-order segments hold *disjoint* time ranges that fence-pointer pruning skips; in-order read
@@ -267,7 +270,8 @@ segments arrived, for good on an idle log. A tombstone counts once it is flushed
 Repeated `cutoff()` / `delete_before()` calls coalesce into one interval and never trigger it.
 
 Cost: each compaction it starts rewrites every window whose record span a flushed delete newer than its segment
-overlaps, all of that window's live records, and, as every compaction does, the windows that get new records.
+overlaps, all of that window's live records, and, as every compaction does, the part of each window its new
+records reach (see "In-memory cost note" below).
 Counted in `f102_trigger_write_amplification` (core tests), 100,000 records in 10
 windows and 4 rounds of 5,000 point deletes, each round flushed:
 
@@ -289,10 +293,21 @@ deletes, not `max_delta_segments`.
 
 Because Timelog is in-memory, compaction write-amplification is CPU + transient RAM (memcpy) — not disk I/O,
 fsync, or flash wear — which is *cheaper* than a disk LSM and why the default is comparatively relaxed. It is
-**not free**, though: each compaction transiently holds the old and new segments together (a RAM spike that
-the `compaction.max_windows` cap only partly bounds), re-traverses every surviving record (in the CPython
-binding that is per-`PyObject` handle work), and adds cache pressure. A very low trigger (2) therefore
-*thrashes* — the 75.0 write-amp / 57.9 ms above.
+**not free**, though. What one compaction copies, per window that gets new records:
+- the new records, plus the window's records from the first page a new record can land in to the window's end. The
+  full pages before it are kept as they are, shared by the old and the new segment (1.4.0 copied the whole window
+  every time: 30 copies per record for 20M in-order records in one window). An in-order stream copies its new
+  records and the window's last page; a late record copies from its page to the window's end; random-order data
+  over a dense window copies the window.
+- the whole window when a delete or a retention cutoff newer than its segment overlaps the segment's records
+  (see "Pending deletes trigger compaction" above).
+
+While it merges, a compaction holds its inputs, the pages it has written and at most one page of records more:
+about twice the data it rewrites (one dense window of 1M random-order records peaks at 32 bytes per record). The
+pages it does not keep are freed after the publish, once no snapshot holds them. A flush holds about three times the
+memtable run it flushes (its sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch,
+not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
+most often — the 75.0 write-amp / 57.9 ms above.
 
 See also: [Compaction and Maintenance internals](internals/components/compaction-and-maintenance.md) ·
 [Performance methodology](PERFORMANCE_METHODOLOGY.md).
