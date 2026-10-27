@@ -54,3 +54,4 @@ cb7981a none  # type annotations on _fold_deprecated only (lifecycle-config, F-1
 7439319e4 none  # F-044 (cp5-fix-d): TL_EBUSY comments in timelog.h and py_timelog.h, the busy_policy docstring; docs
 91fbe551c none  # F-207 (cp5-fix-d): two comments in tl_compaction.c and tl_compaction.h only
 feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
+5d0e809 none  # F-103 (shared-pages): the TL_TEST_HOOKS switch tl_test_no_page_sharing, a no-op until the fix; its tests

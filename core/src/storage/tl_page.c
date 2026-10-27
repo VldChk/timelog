@@ -1,4 +1,5 @@
 #include "tl_page.h"
+#include "../internal/tl_refcount.h"
 #include "../internal/tl_search.h"
 #include <string.h>  /* memcpy */
 
@@ -104,6 +105,7 @@ tl_status_t tl_page_build(tl_alloc_ctx_t* alloc,
     page->count = (uint32_t)count;
     page->min_ts = records[0].ts;
     page->max_ts = records[count - 1].ts;
+    tl_atomic_init_u32(&page->refcnt, 1);
 
     *out = page;
     return TL_OK;
@@ -118,6 +120,26 @@ void tl_page_destroy(tl_page_t* page, tl_alloc_ctx_t* alloc) {
     if (page->backing != NULL) {
         tl__free(alloc, page->backing);
     }
+}
+
+tl_page_t* tl_page_acquire(tl_page_t* page) {
+    /* The caller holds a reference, so the count cannot reach zero meanwhile:
+     * relaxed is enough (as for segments). */
+    TL_REFCOUNT_ACQUIRE(&page->refcnt,
+                        "page acquire after final release",
+                        "page refcount overflow");
+    return page;
+}
+
+void tl_page_release(tl_page_t* page, tl_alloc_ctx_t* alloc) {
+    if (page == NULL) {
+        return;
+    }
+    /* acq_rel: the last release sees every other holder's reads done before
+     * it frees the page (see tl_refcount.h). */
+    TL_REFCOUNT_RELEASE(&page->refcnt,
+                        tl_page_destroy(page, alloc),
+                        "page double-release: refcnt was 0 before decrement");
 }
 
 /*===========================================================================

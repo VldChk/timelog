@@ -101,7 +101,7 @@ typedef struct tl_compact_ctx {
     /* Input segments (pinned during compaction) */
     tl_segment_t**      input_l0;        /* Selected L0 segments */
     size_t              input_l0_len;
-    tl_segment_t**      input_l1;        /* Selected L1 segments */
+    tl_segment_t**      input_l1;        /* Selected L1 segments; the merge drops those it keeps */
     size_t              input_l1_len;
     bool                capped;          /* A cap left L0 segments unselected */
 
@@ -236,6 +236,13 @@ tl_status_t tl_compact_select(tl_compact_ctx_t* ctx);
  * along window boundaries to form L1 segments, and builds a residual
  * tombstone-only L0 segment for any tombstone portions that extend
  * outside the output range.
+ *
+ * It cuts each window's records into pages as it emits them (F-108), and
+ * merges no page an L1 input keeps (F-103): the full pages before the one its
+ * window's smallest input record could land in, unless a filter tombstone
+ * newer than the input overlaps its records. The window's new segment shares
+ * them. An input that keeps every page and whose window got no record (all
+ * deleted) stays in the manifest: the merge drops it from input_l1.
  *
  * Dropped records are queued onto ctx->dropped_records for the
  * callback that fires later, AFTER publish succeeds (see the

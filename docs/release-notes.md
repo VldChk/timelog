@@ -352,9 +352,10 @@ Focus: correctness fixes from the October 2026 review.
   ts 0 before about a page of dense data does. Daily and slower series
   still get one L1 segment per record: pass `window_size` (a week or a
   month). Cost: dense data written after a sparse backfill shares those
-  24-hour windows, so every compaction of an in-order stream rewrites its
-  current window, and a delete, cutoff or late record rewrites its window
-  whole: up to 24 times the records of a one-hour window each time. A bounded
+  24-hour windows: a delete or cutoff rewrites its window whole and a late
+  record its window from the record's page on, up to 24 times the records of
+  a one-hour window each time (an in-order stream copies about what it does
+  in a one-hour window: compaction keeps pages, below). A bounded
   `delete_range()` also counts a smaller share of delete debt in a wider
   window. An explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
 - `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
@@ -367,6 +368,16 @@ Focus: correctness fixes from the October 2026 review.
   such compaction rewrites every window a pending delete touches; with deletes
   spread over the whole log that is every live record, once per flushed
   memtable of deletes (counted in `docs/configuration.md`).
+- Compaction keeps the full pages of a window that its new records cannot
+  reach instead of rewriting the window: at each compaction an in-order
+  stream now copies its new records and the window's last page, whatever the
+  window's size. 1.4.0 rewrote the whole window every time (30 copies per
+  record for 20M in-order records in one window). A late record copies its
+  window from its page on; a delete, a cutoff and random-order data still
+  rewrite the window. A compaction also builds its pages as it merges
+  instead of collecting each window first: one dense window of 1M
+  random-order records peaks at 32 bytes per record instead of 49. Results
+  are unchanged.
 - Free-threaded 3.14t: interpreter exit no longer hangs when a module-teardown
   `__del__` reads the log (`len()`, `stats()`, a range) or drops an open reader
   while daemon threads were reading it. 1.4.0 let such a thread be frozen at

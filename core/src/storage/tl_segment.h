@@ -197,6 +197,24 @@ tl_status_t tl_segment_build_l1(tl_alloc_ctx_t* alloc,
                                  tl_seq_t applied_seq,
                                  tl_segment_t** out);
 
+/**
+ * Build an L1 segment from a page list (F-103): the pages a compaction keeps
+ * from the window's old segment, then the pages its merge built. The segment
+ * takes its own reference to each page; the caller keeps its references.
+ *
+ * Checked in release builds: the records are sorted across every page edge
+ * (each page is sorted inside) and lie inside the window; TL_EINVAL
+ * otherwise. Same window and watermark rules and return codes as
+ * tl_segment_build_l1, with TL_EINVAL for an empty list.
+ */
+tl_status_t tl_segment_build_l1_pages(tl_alloc_ctx_t* alloc,
+                                       tl_page_t* const* pages, size_t n_pages,
+                                       tl_ts_t window_start, tl_ts_t window_end,
+                                       bool window_end_unbounded,
+                                       uint32_t generation,
+                                       tl_seq_t applied_seq,
+                                       tl_segment_t** out);
+
 /*===========================================================================
  * Reference Counting
  *

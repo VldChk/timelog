@@ -3,6 +3,7 @@
 
 #include "../internal/tl_defs.h"
 #include "../internal/tl_alloc.h"
+#include "../internal/tl_atomic.h"
 
 /*===========================================================================
  * Page Structure
@@ -26,6 +27,11 @@
  * Invariants:
  * - ts[] is non-decreasing (sorted by timestamp)
  * - count > 0 => min_ts == ts[0] && max_ts == ts[count-1]
+ *
+ * Shared (F-103): an L1 segment a compaction builds can hold the pages of the
+ * segment it replaces that its merge does not change, so a page may belong to
+ * several segments (an old one a snapshot pins, and its successor). Each
+ * segment holds one reference per catalog entry; the last release frees it.
  *===========================================================================*/
 
 /* NOTE: The speculative V2 row-level delete surface (page delete flags,
@@ -37,6 +43,7 @@ typedef struct tl_page {
     tl_ts_t   min_ts;           /* ts[0] when count > 0 */
     tl_ts_t   max_ts;           /* ts[count-1] when count > 0 */
     uint32_t  count;            /* Number of records */
+    tl_atomic_u32 refcnt;       /* Segments holding the page (F-103) */
 
     /* Data arrays (SoA layout) */
     tl_ts_t*     ts;            /* Timestamp array, length == count */
@@ -79,7 +86,7 @@ size_t tl_page_builder_compute_capacity(size_t target_page_bytes);
  * @param alloc   Allocator context
  * @param records Sorted record array
  * @param count   Number of records (must be > 0, must be <= UINT32_MAX)
- * @param out     Output page pointer
+ * @param out     Output page pointer: one reference, the caller's
  * @return TL_OK on success,
  *         TL_ENOMEM on allocation failure,
  *         TL_EINVAL if count == 0 or count > UINT32_MAX,
@@ -97,13 +104,25 @@ tl_status_t tl_page_build(tl_alloc_ctx_t* alloc,
  *---------------------------------------------------------------------------*/
 
 /**
- * Destroy a page and free its memory.
- * Idempotent: safe to call on NULL.
+ * Destroy a page and free its memory, whatever its reference count: for a
+ * page with one reference, its builder's. Idempotent: safe to call on NULL.
  *
  * @param page  Page to destroy (may be NULL)
  * @param alloc Allocator context
  */
 void tl_page_destroy(tl_page_t* page, tl_alloc_ctx_t* alloc);
+
+/**
+ * Take one more reference to a page the caller already holds one to (through
+ * a segment it pins). Returns the page.
+ */
+tl_page_t* tl_page_acquire(tl_page_t* page);
+
+/**
+ * Drop one reference; the last one destroys the page with alloc, the
+ * allocator of every segment of the log that holds it.
+ */
+void tl_page_release(tl_page_t* page, tl_alloc_ctx_t* alloc);
 
 /*===========================================================================
  * Within-Page Binary Search
@@ -182,7 +201,8 @@ typedef struct tl_page_meta {
  * might contain records >= t1).
  *
  * Ownership:
- * - Catalog does NOT own pages; segment owns both catalog and pages.
+ * - Catalog does NOT own pages; the segment holds one reference to each
+ *   catalog page and releases it at destroy.
  * - tl_page_catalog_destroy() only frees the metadata array.
  *===========================================================================*/
 
