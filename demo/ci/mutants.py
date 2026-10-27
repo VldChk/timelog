@@ -1670,6 +1670,11 @@ mut("F-174-new", "py", "killed",
      "    }\n"),
     why="CP3-A-5: core_lock is NULL until the first __init__, so a close() racing it can lock nothing and unlock the "
         "new lock (binding ctest f174_new_allocates_core_lock_and_op_lock)")
+mut("F-225", "ci", "killed",
+    ("demo/ci/validate_matrix.py", '        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):',
+     "        if stray := []:   # MUTANT"),
+    why="a leg runs with a module a dev build staged in the checkout's python/timelog "
+        "(test_f225_a_leg_fails_on_a_module_staged_in_its_checkout)")
 
 
 def killer(out: str, rc: int) -> str:

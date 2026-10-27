@@ -701,6 +701,17 @@ class MatrixMachineryTests(unittest.TestCase):
                     self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
                     self.assertIn(want, p.stdout + p.stderr)
 
+    def test_f225_a_leg_fails_on_a_module_staged_in_its_checkout(self) -> None:
+        # F-225: a dev build stages _timelog*.so in python/timelog (gitignored), and code that puts the checkout's
+        # python/ on sys.path tested it instead of the leg's build: a false green, or a false red
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td)
+            (src / "python" / "timelog").mkdir(parents=True)
+            (src / "python" / "timelog" / "_timelog.cpython-313-x86_64-linux-gnu.so").write_text("")
+            leg = vm.Leg("py-313", argparse.Namespace(root=src / "root"))
+            with mock.patch.object(vm, "SRC", src), self.assertRaisesRegex(vm.Fail, "is not the leg's build"):
+                leg.stage("313", src / "build")
+
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:
             return [{"leg": n, "status": s} for n, s in zip(pairs[::2], pairs[1::2])]

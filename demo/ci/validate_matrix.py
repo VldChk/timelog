@@ -291,7 +291,11 @@ class Leg:
         return bd
 
     def stage(self, key: str, bd: Path) -> Path:
-        """Package dir = the facade sources of SRC plus the extension just built; returns the PYTHONPATH entry."""
+        """Package dir = the facade sources of SRC plus the extension just built; returns the PYTHONPATH entry. Fails
+        the leg if SRC/python/timelog holds a built extension (a dev build stages one there, gitignored): code that
+        puts SRC/python on sys.path would test it instead of the leg's build (F-225)."""
+        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):
+            raise Fail(f"{stray[0]} is not the leg's build: delete it")
         pkg = self.a.root / "pkg" / key
         shutil.rmtree(pkg, ignore_errors=True)
         dst = pkg / "timelog"

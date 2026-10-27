@@ -39,19 +39,35 @@ def _require_hooks(compat_runtime, free_threaded: bool = True) -> None:
     pytest.skip("needs _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks)")
 
 
+# Every child first reports whether the _timelog it imported has the seams, and the parent checks it (F-225: a child
+# could import a module staged in the source tree); a thread that raises ends the child with rc 70 (F-066).
+_PRELUDE = ("import json, os, sys, threading\n"
+            "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+            "sys.stderr.flush(), os._exit(70))\n"
+            "from timelog import _timelog\n"
+            "print(json.dumps({'hooks': getattr(_timelog, '_TEST_HOOKS', False)}), flush=True)\n")
+
+
+def _json_lines(p: subprocess.CompletedProcess) -> list:
+    """The child's JSON lines after the prelude's report, which must name a build with the seams."""
+    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    assert lines[:1] in ([], [{"hooks": True}]), f"the child imported a _timelog without the test seams: {lines[0]}"
+    return lines[1:]
+
+
 def _run_child(script: str, package_root: str, *args: str) -> dict:
     env = os.environ.copy()
-    if package_root:
-        env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if FT_BUILD:
         env["PYTHON_GIL"] = "0"
     try:
-        p = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, env=env, text=True,
+        p = subprocess.run([sys.executable, "-c", _PRELUDE + script, *args], capture_output=True, env=env, text=True,
                            timeout=60, check=False)
     except subprocess.TimeoutExpired:
         pytest.fail("the child outlived its own faulthandler bound")
+    lines = _json_lines(p)
     assert p.returncode == 0, f"deadlock or crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    return json.loads(p.stdout.strip().splitlines()[-1])
+    return lines[-1]
 
 
 def test_f001_test_hooks_only_where_asked():
@@ -280,7 +296,7 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
     """
     _require_hooks(compat_runtime)
     (tmp_path / "store.py").write_text(_EXIT_STORE)
-    (tmp_path / "main.py").write_text(_EXIT_MAIN)
+    (tmp_path / "main.py").write_text(_PRELUDE + _EXIT_MAIN)
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
     env["PYTHON_GIL"] = "0"
@@ -290,7 +306,7 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
     except subprocess.TimeoutExpired:
         pytest.fail(f"exit hung: the teardown hook ({hook}) waited for a lock a frozen daemon kept (F-167)")
     assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    lines = _json_lines(p)
     assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
     (out, done), t = lines, lines[0]["t"]
     # Trigger state: the reader was waiting and the exit began while the drain held pin_lock; the hook ran after the
@@ -385,7 +401,7 @@ def test_f002_teardown_close_after_a_daemon_held_the_op_token(compat_runtime, co
     """
     _require_hooks(compat_runtime, free_threaded=False)
     (tmp_path / "store.py").write_text(_TOKEN_STORE)
-    (tmp_path / "main.py").write_text(_TOKEN_MAIN)
+    (tmp_path / "main.py").write_text(_PRELUDE + _TOKEN_MAIN)
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
     if FT_BUILD:
@@ -396,7 +412,7 @@ def test_f002_teardown_close_after_a_daemon_held_the_op_token(compat_runtime, co
     except subprocess.TimeoutExpired:
         pytest.fail(f"exit hung: the teardown close() waited for an op token a frozen daemon kept ({case}, F-002)")
     assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    lines = _json_lines(p)
     assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
     (out, done), t = lines, lines[0]["t"]
     if case == "maint_step":                        # the exit came inside the call, the close after it

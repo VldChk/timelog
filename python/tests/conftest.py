@@ -20,26 +20,6 @@ def _env_flag(name: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _source_package_root_if_staged() -> str:
-    """Return the source package root only when its extension is staged.
-
-    Wheel tests run the repository's pytest files against an installed wheel.
-    In that mode, adding ``{project}/python`` to sys.path shadows the installed
-    wheel with source files that do not contain the built extension module.
-    """
-    if _env_flag("CIBUILDWHEEL"):
-        return ""
-
-    ext_suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    if ext_suffix is None:
-        return ""
-
-    package_root = Path(__file__).resolve().parents[1]
-    if (package_root / "timelog" / f"_timelog{ext_suffix}").is_file():
-        return str(package_root)
-    return ""
-
-
 @dataclass(frozen=True)
 class CompatRuntime:
     """Runtime capability probes shared by compatibility tests."""
@@ -97,7 +77,11 @@ def compat_runtime() -> CompatRuntime:
 
 @pytest.fixture(scope="session")
 def compat_package_root() -> str:
-    return _source_package_root_if_staged()
+    """The directory of the timelog package this run imported: child processes and subinterpreters put it first on
+    sys.path, so they test the build the parent tests, never a module a dev build staged in the source tree (F-225)."""
+    import timelog
+
+    return str(Path(timelog.__file__).resolve().parents[1])
 
 
 @pytest.fixture(scope="session")
@@ -117,8 +101,7 @@ def run_isolated(compat_package_root):
     def run(code: str, *args: object, timeout: float = 120) -> Any:
         timeout *= slow
         env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
-        if compat_package_root:
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, env.get("PYTHONPATH")]))
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, env.get("PYTHONPATH")]))
         try:
             p = subprocess.run([sys.executable, "-W", "error::RuntimeWarning", "-c", code, *map(str, args)],
                                capture_output=True, env=env, text=True, timeout=timeout, check=False)
@@ -135,17 +118,3 @@ def run_isolated(compat_package_root):
 def compat_repo_root() -> str:
     return str(Path(__file__).resolve().parents[2])
 
-
-@pytest.fixture(scope="session")
-def compat_env() -> dict[str, Any]:
-    runtime = _COMPAT_RUNTIME
-    return {
-        "package_root": _source_package_root_if_staged(),
-        "repo_root": str(Path(__file__).resolve().parents[2]),
-        "python_version": runtime.python_version,
-        "free_threaded_build": runtime.free_threaded_build,
-        "has_gil_probe": runtime.has_gil_probe,
-        "stress_enabled": runtime.stress_enabled,
-        "short_stress": runtime.short_stress,
-        "has_subinterpreters": runtime.concurrent_interpreters is not None,
-    }
