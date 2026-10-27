@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import sys
 import tempfile
@@ -184,6 +185,7 @@ class BenchmarkGateTests(unittest.TestCase):
         # gone, medians stay in the JSON
         import timelog_benchmark as tb
 
+        self.assertIsNone(importlib.util.find_spec("benchmark_baseline"))  # nothing left to import
         with tempfile.TemporaryDirectory() as d:
             args = tb.build_parser().parse_args(["--profile", "pr", "--scenarios", "B4", "--data", self.data,
                                                  "--export-json", f"{d}/m.json", "--export-md", f"{d}/m.md"])
