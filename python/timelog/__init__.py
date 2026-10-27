@@ -318,13 +318,12 @@ class Timelog(_CTimelog):
     def _valid_pairs(self, rows, insert_on_error):
         """Yield the validated (ts, obj) pairs of rows, for extend().
 
-        A non-pair or a timestamp below the min_ts floor raises ValueError. An
-        invalid timestamp (whatever _coerce_ts rejects) raises under
-        insert_on_error=False and is skipped otherwise; under None (not chosen)
-        an input with no valid timestamp at all raises its first error instead,
-        because nothing could be stored (F-019). Skips are counted and warned
-        once in the finally, so a call that aborts later still reports them
-        (F-128).
+        A row is checked as append() checks its arguments (F-019): a non-pair
+        or a timestamp below the min_ts floor raises ValueError, and an invalid
+        timestamp (whatever _coerce_ts rejects) raises its TypeError or
+        OverflowError, unless the deprecated insert_on_error=True skips it.
+        Skips are counted and warned once in the finally, so a call that
+        aborts later still reports them (F-128).
 
         The floor is read once per call: it lives in C and changes only at
         init/reopen. An exact int in range passes the caller's own tuple
@@ -333,8 +332,6 @@ class Timelog(_CTimelog):
         floor = _CTimelog._min_ts_floor(self)
         lo = TL_TS_MIN if floor is None else floor
         skipped = 0
-        first = None
-        valid = False
         try:
             for row in rows:
                 try:
@@ -344,12 +341,10 @@ class Timelog(_CTimelog):
                 if type(ts) is not int or not lo <= ts <= TL_TS_MAX:
                     try:
                         ts = _coerce_ts(ts)
-                    except (TypeError, OverflowError) as exc:
-                        if insert_on_error is False:
+                    except (TypeError, OverflowError):
+                        if not insert_on_error:
                             raise
                         skipped += 1
-                        if first is None:
-                            first = exc
                         continue
                     if ts < lo:
                         raise ValueError(
@@ -358,26 +353,15 @@ class Timelog(_CTimelog):
                     row = (ts, obj)
                 elif type(row) is not tuple:
                     row = (ts, obj)
-                valid = True
                 yield row
-            if first is not None and not valid and insert_on_error is None:
-                skipped = 0         # the exception is the signal
-                raise first
         finally:
             if skipped:
                 self._extend_skipped += skipped
-                msg = f"extend() skipped {skipped} record(s) with invalid timestamps"
-                if insert_on_error:
-                    msg += (" (insert_on_error=True); pass insert_on_error=False "
-                            "to validate the whole batch instead")
-                else:
-                    msg += (f" (first: {type(first).__name__}: {first}); timelog "
-                            "2.0 will raise instead. Pass insert_on_error=True to "
-                            "keep skipping, False to raise now")
                 import os
                 import warnings
-                # The caller's line, through any facade frame (F-019).
-                warnings.warn(msg, RuntimeWarning if insert_on_error else FutureWarning,
+                # The caller's line, through any facade frame.
+                warnings.warn(f"extend() skipped {skipped} record(s) with invalid timestamps "
+                              "(insert_on_error=True)", RuntimeWarning,
                               skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
 
     # ------------------------------------------------------------------
@@ -397,23 +381,24 @@ class Timelog(_CTimelog):
             extend([(ts, obj), ...])       # pairs: a list, tuple or any iterable
             extend(timestamps, objects)    # two parallel containers
 
-        A sized input (anything with len(), such as a list; both containers
-        in the two-argument form) and any input under insert_on_error=False
-        is validated whole before the first record is stored, so a bad row
-        stores nothing. Any other iterator is validated and stored chunk by
-        chunk. The engine commits in chunks of 1,024 records either way, so a
-        MemoryError during the insert, or a bad row of an iterator, leaves the
-        chunks before it stored; the exception then carries a note with their
-        count. For one all-or-nothing engine batch use bulk_append().
+        Each row is checked as append() checks its arguments (F-019): a bool,
+        float, str, None or datetime timestamp raises TypeError, one outside
+        int64 OverflowError, a non-pair or a timestamp below min_ts
+        ValueError. A sized input (anything with len(), such as a list; both
+        containers in the two-argument form) is checked whole before the first
+        record is stored, so a bad row stores nothing. Any other iterator is
+        checked and stored chunk by chunk. The engine commits in chunks of
+        1,024 records either way, so a MemoryError during the insert, or a bad
+        row of an iterator, leaves the chunks before it stored; the exception
+        then carries a note with their count. For one all-or-nothing engine
+        batch use bulk_append().
 
         Args:
-            insert_on_error: What an invalid timestamp (bool, float, datetime,
-                str, None, outside int64) does. None (default): skipped,
-                counted in extend_skipped, one FutureWarning per call; if no
-                row is valid, the first error is raised instead (timelog 2.0
-                will raise by default). True: skipped with a RuntimeWarning
-                (the 1.4 behaviour). False: raises. A non-pair or a timestamp
-                below min_ts always raises ValueError.
+            insert_on_error: Deprecated, warns with DeprecationWarning;
+                timelog 2.0 removes it. True skips an invalid timestamp
+                instead of raising, counts it in extend_skipped and warns with
+                a RuntimeWarning (the 1.4 default). False does what omitting
+                it does.
 
         Note:
             TimelogBusyError means the records WERE committed; do not retry.
@@ -423,7 +408,11 @@ class Timelog(_CTimelog):
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
         if insert_on_error is not None:
-            insert_on_error = bool(insert_on_error)
+            import os
+            import warnings
+            warnings.warn("extend(): insert_on_error is deprecated and timelog 2.0 removes it; "
+                          "without it an invalid timestamp raises, as in append()", DeprecationWarning,
+                          skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
         sized = hasattr(rows, "__len__")
         if objects is not None:
             if isinstance(objects, (str, bytes, bytearray)):
@@ -434,7 +423,7 @@ class Timelog(_CTimelog):
                 raise ValueError("timestamps and objects must have same length")
             rows = zip(rows, objects, strict=True)
         pairs = Timelog._valid_pairs(self, rows, insert_on_error)
-        if sized or insert_on_error is False:
+        if sized:
             # Validate everything first: a bad row stores nothing (F-007). The
             # C stream then commits in bounded chunks (memtable bound,
             # per-chunk backpressure), not as one engine batch.
@@ -501,10 +490,12 @@ class Timelog(_CTimelog):
     def extend_skipped(self) -> int:
         """Total records with invalid timestamps that extend() skipped.
 
-        Python's warning machinery deduplicates the skip warning per call
-        site, so a long-running ingest loop sees it once; this counter (also
-        in ``stats()['operational']['extend_skipped']``) makes recurring
-        drops monitorable.
+        Only the deprecated ``insert_on_error=True`` skips; timelog 2.0
+        removes it, with this counter. Python's warning machinery deduplicates
+        the skip warning per call site, so a long-running ingest loop sees it
+        once; this counter (also in
+        ``stats()['operational']['extend_skipped']``) makes recurring drops
+        monitorable.
         """
         return self._extend_skipped
 

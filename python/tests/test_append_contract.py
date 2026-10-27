@@ -221,7 +221,7 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError):
             tl.append(50, "a")
         with pytest.raises(ValueError):
-            tl.extend([(50, "b")], insert_on_error=False)
+            tl.extend([(50, "b")])
         tl.close()
 
     def test_reopen_clears_guard(self):
@@ -295,7 +295,7 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError, match="min_ts"):
             tl.append(50, "append")
         with pytest.raises(ValueError, match="min_ts"):
-            tl.extend([(50, "extend")], insert_on_error=False)
+            tl.extend([(50, "extend")])
         with pytest.raises(ValueError, match="min_ts"):
             tl[50] = "setitem"
         assert list(tl.point(50)) == []

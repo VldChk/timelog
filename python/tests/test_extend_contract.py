@@ -9,6 +9,11 @@ import pytest
 
 from timelog import Timelog, TimelogBusyError
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 NOTE = ("extend(): {} record(s) from this iterable were committed before this error; "
         "later records were not inserted")
 
@@ -80,6 +85,109 @@ def dict_row(i):
     return {"ts": i, "value": i}           # unpacks to its two keys
 
 
+def outcome(call):
+    """None when call() returns, else the type of the exception it raised."""
+    try:
+        call()
+    except Exception as exc:
+        return type(exc)
+    return None
+
+
+# Each kind of timestamp with what append() does with it under min_ts=100: None stores it, else the exception type.
+# TL_TS_MAX is checked for parity only: append() stores it until core/U6 lands D5, then raises.
+KINDS = [
+    pytest.param(500, None, id="int"),
+    pytest.param(np.int64(500) if np else None, None, id="numpy-int64",
+                 marks=pytest.mark.skipif(np is None, reason="numpy is not installed: no numpy.int64 to pass")),
+    pytest.param(True, TypeError, id="bool"),
+    pytest.param(1.5, TypeError, id="float"),
+    pytest.param("500", TypeError, id="str"),
+    pytest.param(None, TypeError, id="None"),
+    pytest.param(datetime.datetime(2026, 1, 1), TypeError, id="datetime"),
+    pytest.param(2**63, OverflowError, id="above-int64"),
+    pytest.param(-(2**63) - 1, OverflowError, id="below-int64"),
+    pytest.param(50, ValueError, id="below-min_ts"),
+    pytest.param(2**63 - 1, "parity", id="TL_TS_MAX"),
+]
+
+
+class TestLikeAppend:
+    @pytest.mark.parametrize("shape", ["list", "iterator", "two-argument"])
+    @pytest.mark.parametrize("value,expected", KINDS)
+    def test_f019_extend_raises_what_append_raises(self, value, expected, shape):
+        # The owner's D2: extend() accepts or rejects a timestamp exactly as append() does. A valid row comes first,
+        # so the value is the only thing that can make extend() raise.
+        a = Timelog(min_ts=100, maintenance="disabled")
+        b = Timelog(min_ts=100, maintenance="disabled")
+        got = outcome(lambda: a.append(value, "x"))
+        if expected != "parity":
+            assert got is expected, "trigger not reached: append() did not do what this kind expects"
+        args = {"list": ([(200, "ok"), (value, "x")],), "iterator": (iter([(200, "ok"), (value, "x")]),),
+                "two-argument": ([200, value], ["ok", "x"])}[shape]
+        assert outcome(lambda: b.extend(*args)) is got
+        assert len(b) == (0 if got else 2)
+        a.close()
+        b.close()
+
+    @pytest.mark.parametrize("shape", ["list", "two-argument"])
+    def test_f019_one_bad_row_in_a_list_stores_nothing(self, shape):
+        log = Timelog(maintenance="disabled")
+        batch = rows(5000) + [(1.5, "bad")] + rows(5000, start=10_000)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match="not float"):
+                if shape == "list":
+                    log.extend(batch)
+                else:
+                    log.extend([ts for ts, _ in batch], [obj for _, obj in batch])
+        assert caught == []                # no skip warning
+        assert len(log) == 0
+        assert log.extend_skipped == 0
+        log.close()
+
+    @pytest.mark.parametrize("kwargs", [{}, {"insert_on_error": False}], ids=["default", "insert_on_error=False"])
+    def test_f007_an_iterator_streams_up_to_its_invalid_timestamp(self, kwargs):
+        # The owner's D3: an iterator is checked and stored chunk by chunk, never read whole first.
+        log = Timelog(maintenance="disabled")
+
+        def gen():
+            yield from rows(3000)
+            yield (1.5, "bad")
+            yield from rows(10, start=5000)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with pytest.raises(TypeError, match="not float") as ei:
+                log.extend(gen(), **kwargs)
+        assert len(log) == 2048, "no chunk was committed before the bad row: the iterator was read whole"
+        assert ei.value.__notes__ == [NOTE.format(2048)]
+        log.close()
+
+    def test_f019_insert_on_error_true_skips_with_a_deprecation_warning(self):
+        log = Timelog(maintenance="disabled")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            log.extend([(1, "a"), (1.5, "b"), (2, "c")], insert_on_error=True)
+        assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
+        assert [w.filename for w in caught] == [__file__, __file__]
+        assert "2.0 removes it" in str(caught[0].message)
+        assert "skipped 1 record(s)" in str(caught[1].message)
+        assert list(log.all()) == [(1, "a"), (2, "c")]
+        assert log.extend_skipped == 1
+        log.close()
+
+    def test_f019_insert_on_error_false_warns_and_raises_like_the_default(self):
+        log = Timelog(maintenance="disabled")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match="not float"):
+                log.extend([(1, "a"), (1.5, "b"), (2, "c")], insert_on_error=False)
+        assert [w.category for w in caught] == [DeprecationWarning]
+        assert caught[0].filename == __file__
+        assert len(log) == 0
+        log.close()
+
+
 class TestInvalidTimestamps:
     @pytest.mark.parametrize("make,match", [(float_row, "not float"), (datetime_row, "for a datetime"),
                                             (dict_row, "cannot be interpreted as an integer")],
@@ -91,46 +199,7 @@ class TestInvalidTimestamps:
         with pytest.raises(TypeError, match=match):
             log.extend(batch if shape == "list" else iter(batch))
         assert len(log) == 0
-        assert log.extend_skipped == 0     # the exception is the signal
-        log.close()
-
-    def test_f019_partial_skip_gives_one_future_warning_at_the_caller(self):
-        log = Timelog(maintenance="disabled")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            log.extend([(1, "a"), (1.5, "b")])
-        assert [w.category for w in caught] == [FutureWarning]
-        assert caught[0].filename == __file__
-        msg = str(caught[0].message)
-        assert "skipped 1 record(s)" in msg and "not float" in msg and "2.0 will raise" in msg
-        assert len(log) == 1
-        assert log.extend_skipped == 1
-        log.close()
-
-    def test_f019_insert_on_error_true_keeps_skipping(self):
-        log = Timelog(maintenance="disabled")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            log.extend([float_row(i) for i in range(1000)], insert_on_error=True)
-        assert [w.category for w in caught] == [RuntimeWarning]
-        assert caught[0].filename == __file__
-        assert len(log) == 0
-        assert log.extend_skipped == 1000
-        log.close()
-
-    def test_f019_insert_on_error_false_raises_at_the_first_bad_row(self):
-        log = Timelog(maintenance="disabled")
-
-        def gen():
-            yield from rows(3000)
-            yield (1.5, "bad")
-            yield from rows(10, start=5000)
-        with pytest.raises(TypeError, match="not float"):
-            log.extend(gen(), insert_on_error=False)
-        assert len(log) == 0
         assert log.extend_skipped == 0
-        log.extend(iter(rows(3000)), insert_on_error=False)   # an iterator is validated whole, then stored
-        assert len(log) == 3000
         log.close()
 
 
@@ -155,6 +224,6 @@ class TestSkipsBeforeAnAbort:
             with pytest.raises(ValueError, match="min_ts"):
                 log.extend(batch if shape == "list" else (r for r in batch), insert_on_error=True)
         assert log.extend_skipped == 2     # 1.4.0: 0
-        assert [w.category for w in caught] == [RuntimeWarning]
+        assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
         assert len(log) == 0
         log.close()
