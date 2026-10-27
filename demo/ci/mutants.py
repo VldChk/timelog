@@ -510,6 +510,8 @@ mut("F-076-verify", "py", "killed",
     (BR, "        if spec.verify_fn is not None:\n            checks.append(spec.verify_fn(ctx, state))\n", ""),
     why="no check of the log after a run: B4 passes on an engine that drops every second row (v1.4.0)")
 mut("F-076-every-run", "py", "killed",
+    (BR, "        if spec.complexity_assert_fn is not None:\n",
+     "        if spec.complexity_assert_fn is not None and i == measured_runs - 1:   # MUTANT\n"),
     (BR, '        if complexity_eval.gate == "fail":\n',
      '        if complexity_eval.gate == "fail" and i == measured_runs - 1:   # MUTANT\n'),
     why="complexity judged on the last measured run only (v1.4.0)")
