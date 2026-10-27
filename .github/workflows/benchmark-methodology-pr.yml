@@ -58,7 +58,7 @@ jobs:
             --export-md demo/benchmark_runs/methodology_pr_${{ runner.os }}.md \
             2>&1 | tee demo/benchmark_runs/methodology_pr_${{ runner.os }}.log
           exit_code=${PIPESTATUS[0]}
-          exit $exit_code
+          exit "$exit_code"
 
       - name: Upload benchmark artifacts
         if: always()
@@ -92,11 +92,9 @@ jobs:
                       out.write(f"- summary JSON parse error: {exc}\n")
                   else:
                       counts = d.get("summary", {}).get("gate_counts", {})
-                      throughput = counts.get("throughput", {})
                       correctness = counts.get("correctness", {})
                       complexity = counts.get("complexity", {})
                       out.write(f"- platform: {d.get('platform')}\n")
                       out.write(f"- correctness fail: {correctness.get('fail', 0)}\n")
                       out.write(f"- complexity fail: {complexity.get('fail', 0)}\n")
-                      out.write(f"- throughput warn (advisory): {throughput.get('warn', 0)}\n")
           PY

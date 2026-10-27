@@ -111,7 +111,7 @@ class BenchmarkGateTests(unittest.TestCase):
     def run_code(self, code: str, engine: type | None = None, runs: int = 2) -> dict:
         spec = build_scenario_registry()[code]
         with mock.patch.object(td, "Timelog", engine or td.Timelog):
-            return br.run_scenario(spec, _ctx(self.data, code), 0, runs, None)
+            return br.run_scenario(spec, _ctx(self.data, code), 0, runs)
 
     def test_f076_the_pristine_engine_passes_every_correctness_gate(self) -> None:
         for code in ("B4", "I3", "F4", "J1", "D1", "D2", "D3", "D4", "E1", "E2"):
@@ -138,7 +138,7 @@ class BenchmarkGateTests(unittest.TestCase):
 
         spec = replace(build_scenario_registry()["J3"], setup_fn=lambda ctx: None, warmup_fn=lambda ctx, s: None,
                        measure_fn=measure, teardown_fn=lambda ctx, s: None)
-        out = br.run_scenario(spec, _ctx(self.data, "J3"), 0, 3, None)
+        out = br.run_scenario(spec, _ctx(self.data, "J3"), 0, 3)
         self.assertEqual(len(calls), 3, "trigger not reached: three measured runs")
         self.assertEqual(out["gates"]["complexity"], "fail")
 
@@ -160,7 +160,7 @@ class BenchmarkGateTests(unittest.TestCase):
                     measuring[0] = False
 
             with mock.patch.object(td, "load_orders", counted):
-                out = br.run_scenario(replace(spec, measure_fn=measure), _ctx(self.data, code), 0, 1, None)
+                out = br.run_scenario(replace(spec, measure_fn=measure), _ctx(self.data, code), 0, 1)
             self.assertEqual(out["primary_unit"], "ms_per_op", code)
             self.assertEqual(out["last_result"]["ops"], 1, code)
             self.assertEqual(loads, [False], f"{code}: its rows must load once, in the untimed setup")
@@ -178,6 +178,28 @@ class BenchmarkGateTests(unittest.TestCase):
         out = self.run_code("F4", _SmallPages, runs=1)
         self.assertEqual(out["last_result"]["timestamps"], 3_000)
         self.assertGreater(out["last_result"]["spans"], 1, "trigger not reached: the data fits one span")
+
+    def test_f078_no_throughput_gate_and_the_exit_codes_hold(self) -> None:
+        # the baseline was never committed nor matched (throughput "na" for 59 of 59 rows on main): the comparison is
+        # gone, medians stay in the JSON
+        import timelog_benchmark as tb
+
+        with tempfile.TemporaryDirectory() as d:
+            args = tb.build_parser().parse_args(["--profile", "pr", "--scenarios", "B4", "--data", self.data,
+                                                 "--export-json", f"{d}/m.json", "--export-md", f"{d}/m.md"])
+            rc, payload = tb.run_methodology(args)
+            self.assertEqual(rc, 0)
+            self.assertNotIn("throughput", payload["summary"]["gate_counts"])
+            self.assertNotIn("baseline_path", payload["config"])
+            (scenario,) = payload["scenarios"]
+            self.assertNotIn("throughput", scenario["gates"])
+            self.assertNotIn("apples_contract", scenario)
+            self.assertGreater(scenario["median"], 0)
+            for gates, want in (({"correctness": "fail", "complexity": "pass"}, 2),
+                                ({"correctness": "pass", "complexity": "fail"}, 3),
+                                ({"correctness": "pass", "complexity": "na"}, 0)):
+                with mock.patch.object(tb, "run_benchmark_suite", return_value=[{"gates": gates}]):
+                    self.assertEqual(tb.run_methodology(args)[0], want, gates)
 
 
 if __name__ == "__main__":

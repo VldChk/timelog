@@ -530,6 +530,10 @@ mut("F-077-f4", "py", "killed",
     why="F4 reads the first span only (v1.4.0)")
 mut("F-077-a2b", "py", "killed", (BS, '"engine_only" if code == "A2B" else', '"e2e" if code == "A2B" else'),
     why="A2B, whose CSV load runs in setup, is labelled end-to-end (v1.4.0)")
+mut("F-078", "py", "killed",
+    (BR, '        "complexity": {"pass": 0, "fail": 0, "na": 0},\n',
+     '        "complexity": {"pass": 0, "fail": 0, "na": 0},\n        "throughput": {"na": 1},   # MUTANT\n'),
+    why="a throughput gate that never had a baseline to compare with, read na on every row (v1.4.0)")
 
 # ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
 mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),

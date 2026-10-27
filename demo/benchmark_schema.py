@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Literal
 
+SCHEMA_VERSION = "methodology_v1"
 MeasurementType = Literal["e2e", "engine_only", "api_overhead", "mixed_workload"]
 PrimaryUnit = Literal[
     "records_in_per_sec",
@@ -19,7 +20,7 @@ PrimaryUnit = Literal[
 ]
 TimingBoundary = Literal["full_stack", "python_api", "engine_core", "mixed"]
 StateProfile = Literal["hot", "warm", "cold", "mixed", "na"]
-GateOutcome = Literal["pass", "fail", "warn", "na"]
+GateOutcome = Literal["pass", "fail", "na"]
 
 
 @dataclass
@@ -105,7 +106,6 @@ class ComplexityFitResult:
 class GateStatus:
     correctness: GateOutcome
     complexity: GateOutcome
-    throughput: GateOutcome
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -120,13 +120,6 @@ class MethodologyResultV1:
     config: dict[str, Any]
     scenarios: list[dict[str, Any]]
     summary: dict[str, Any]
-
-
-@dataclass
-class BaselineScenario:
-    scenario_id: str
-    apples_contract: dict[str, Any]
-    median_rate: float
 
 
 def to_dict(obj: Any) -> Any:

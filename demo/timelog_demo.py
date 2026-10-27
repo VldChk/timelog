@@ -3488,12 +3488,6 @@ def main():
         help="Methodology markdown export path",
     )
     parser.add_argument(
-        "--methodology-baseline",
-        type=str,
-        default=None,
-        help="Optional methodology baseline path override",
-    )
-    parser.add_argument(
         "--methodology-seed",
         type=int,
         default=12345,

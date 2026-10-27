@@ -9,15 +9,13 @@ on:
       - 'python/**'
       - 'demo/**'
       - 'docs/PERFORMANCE_METHODOLOGY.md'
-      - 'benchmarks/**'
       - '.github/workflows/benchmark-methodology-main.yml'
   schedule:
     - cron: '0 3 * * 0'
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   methodology-main:
@@ -56,7 +54,7 @@ jobs:
             --ooo-rate 0.20 \
             --seed 67890
 
-      - name: Run methodology full profile and refresh baseline
+      - name: Run methodology full profile
         shell: bash
         run: |
           set +e
@@ -64,12 +62,11 @@ jobs:
             --profile full \
             --data demo/generated_5pct.csv \
             --no-tracemalloc \
-            --update-baseline \
             --export-json demo/benchmark_runs/methodology_full_${{ runner.os }}.json \
             --export-md demo/benchmark_runs/methodology_full_${{ runner.os }}.md \
             2>&1 | tee demo/benchmark_runs/methodology_full_${{ runner.os }}.log
           exit_code=${PIPESTATUS[0]}
-          exit $exit_code
+          exit "$exit_code"
 
       - name: Upload benchmark artifacts
         if: always()
@@ -80,7 +77,6 @@ jobs:
             demo/benchmark_runs/methodology_full_${{ runner.os }}.json
             demo/benchmark_runs/methodology_full_${{ runner.os }}.md
             demo/benchmark_runs/methodology_full_${{ runner.os }}.log
-            benchmarks/baselines/**/methodology_v1.json
 
       - name: Append summary
         if: always()
@@ -106,22 +102,4 @@ jobs:
                       out.write(f"- platform: {d.get('platform')}\n")
                       out.write(f"- correctness fail: {counts.get('correctness', {}).get('fail', 0)}\n")
                       out.write(f"- complexity fail: {counts.get('complexity', {}).get('fail', 0)}\n")
-                      out.write(f"- throughput warn: {counts.get('throughput', {}).get('warn', 0)}\n")
           PY
-
-      - name: Create baseline update PR
-        uses: peter-evans/create-pull-request@v6
-        with:
-          commit-message: "benchmark: refresh methodology baseline (${{ runner.os }})"
-          title: "benchmark: refresh methodology baseline (${{ runner.os }})"
-          body: |
-            Automated methodology baseline refresh for ${{ runner.os }}.
-
-            - Profile: full
-            - Advisory throughput gate enabled
-            - Correctness/complexity gate still hard-fail
-          branch: auto/benchmark-baseline-${{ runner.os }}
-          delete-branch: true
-          labels: |
-            benchmarks
-            automated

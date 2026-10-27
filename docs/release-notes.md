@@ -566,6 +566,12 @@ Focus: correctness fixes from the October 2026 review.
   the background worker runs inside it. p95, p99 and the confidence interval
   need 10 samples (`null` below, as in the `pr` profile's 3 runs), and both
   workflows run with `--no-tracemalloc`.
+- Methodology benchmarks: the throughput comparison against a stored baseline
+  is gone, with `--baseline`, `--update-baseline` and `timelog_demo.py
+  --methodology-baseline`; the baseline was never committed, so the gate read
+  `na` on every run. Medians are reported, not gated, and
+  benchmark-methodology-main no longer has write permissions or opens
+  baseline pull requests.
 
 ## 1.4.0
 

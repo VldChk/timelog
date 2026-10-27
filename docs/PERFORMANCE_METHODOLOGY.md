@@ -181,9 +181,11 @@ Use independent gates:
 2. Complexity gate (hard fail for release claims: the harness exits 3)
 - Exponent/slope violates hypothesis tolerance: J1-J3, judged on every measured run.
 
-3. Throughput gate (soft or hard by tier)
-- Compare against same apples contract only.
-- Default threshold: fail only if median regresses by >10% vs baseline with same contract.
+3. Throughput (reported, not gated in CI)
+- The harness reports each scenario's median and samples; CI gates no throughput number. On shared runners a 10 %
+  threshold is noise (B4's samples spread 38 % within one run), and a stored baseline matches only an identical
+  contract (section 2). Judge a regression with an interleaved A/B on one machine: `benchmarks/ab.py` runs both
+  builds alternately on pinned cores and gates only rows whose spread is below 10 %.
 
 ## 11. Output Schema Requirements
 
@@ -226,8 +228,5 @@ operation alone (D1-D3, E1 and E2 in `ms_per_op`). Two scenarios stay mixed ther
 - runs N/K/T sweeps
 - fits scaling models
 - emits complexity verdicts with confidence intervals
-
-4. Maintain baselines per environment class:
-- Linux/Windows, CPU family, Python version, build flags
 
 This enables precise claims in README without over- or under-stating complexity.
