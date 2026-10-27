@@ -9,7 +9,7 @@ import warnings
 
 import pytest
 
-from timelog import Timelog, TimelogBusyError
+from timelog import Timelog, TimelogBusyError, TimelogError
 
 try:
     import numpy as np
@@ -85,6 +85,10 @@ def datetime_row(i):
 
 def dict_row(i):
     return {"ts": i, "value": i}           # unpacks to its two keys
+
+
+class MyDatetime(datetime.datetime):
+    pass
 
 
 def skipped(log):
@@ -189,6 +193,34 @@ class TestLikeAppend:
         with pytest.warns(DeprecationWarning, match="extend_skipped is deprecated") as caught:
             assert log.extend_skipped == 0
         assert [w.filename for w in caught] == [__file__]
+        log.close()
+
+    def test_f019_a_closed_log_raises_before_checking_a_row(self):
+        # 1.4.0 raised 'closed' at once; the first 1.5 drafts skipped and counted the bad row first, then raised.
+        log = Timelog(maintenance="disabled")
+        log.close()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(TimelogError, match="closed"):
+                log.extend([(1, "a"), ("bad", "b")], insert_on_error=True)
+        assert caught == [], [str(w.message) for w in caught]
+        with pytest.warns(DeprecationWarning):
+            assert log.extend_skipped == 0
+
+    @pytest.mark.parametrize("shape", ["list", "iterator", "two-argument"])
+    @pytest.mark.parametrize("value", [1.5, datetime.date(2026, 1, 1), datetime.datetime(2026, 1, 1),
+                                       MyDatetime(2026, 1, 1), "5", None], ids=lambda v: type(v).__name__)
+    def test_f019_append_and_extend_give_one_hint(self, value, shape):
+        # One text for one value (CP3-B-13): the first 1.5 drafts gave a date the datetime hint from append() and the
+        # bare index error from extend(), a datetime subclass the reverse, and a float two different hints.
+        log = Timelog(maintenance="disabled")
+        with pytest.raises(TypeError) as by_append:
+            log.append(value, "x")
+        args = {"list": ([(value, "x")],), "iterator": (iter([(value, "x")]),),
+                "two-argument": ([value], ["x"])}[shape]
+        with pytest.raises(TypeError) as by_extend:
+            log.extend(*args)
+        assert str(by_extend.value) == str(by_append.value)
         log.close()
 
     def test_f019_insert_on_error_false_warns_and_raises_like_the_default(self):

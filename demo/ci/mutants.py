@@ -1612,6 +1612,14 @@ mut("F-101-reopen", "py", "killed",
           "            raise TimelogError(\"Timelog is closed\")\n", ""),
     why="reopen() on a Timelog.__new__ object raises AttributeError on the unset _options slot "
         "(test_f101_never_opened_facade_reopen_raises_closed)")
+mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+                                          "            raise TimelogError(\"Timelog is closed\")\n", ""),
+    why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
+        "(test_f019_a_closed_log_raises_before_checking_a_row)")
+mut("F-019-hint", "py", "killed", ("python/timelog/_api.py", "        if type(x) in (_datetime.datetime, _datetime.date):\n",
+                                   "        if isinstance(x, _datetime.datetime):   # MUTANT: the 1.4.0 test\n"),
+    why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
+        "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls

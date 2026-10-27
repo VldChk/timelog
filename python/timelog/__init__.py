@@ -437,6 +437,8 @@ class Timelog(_CTimelog):
             Under busy_policy="raise" it comes once, after the whole input
             is stored.
         """
+        if self.closed:   # before a row is checked, skipped or counted
+            raise TimelogError("Timelog is closed")
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
         if insert_on_error is not None:
