@@ -1720,11 +1720,11 @@ static bool f043_run_is(const tl_record_t* r, size_t len, size_t n,
 }
 
 /* F-043: a memview shares the run's buffers instead of copying them. The
- * writer grows and filters a buffer in place only while no memview holds it:
- * a shared run grows into a new buffer, a seal that drops records copies the
- * survivors, and one that drops none hands the shared buffer to the memrun as
- * it is. Unshared, the seal filters in place. The memview's records never
- * change. */
+ * writer grows, filters and shrinks a buffer in place only while no memview
+ * holds it: a shared run grows into a new buffer, a seal that drops records
+ * copies the survivors, and one that drops none hands the shared buffer to
+ * the memrun as it is. Unshared, the seal filters in place and fits the
+ * buffer to the run (F-108 part a). The memview's records never change. */
 TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -1760,7 +1760,7 @@ TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
         if (mr->run_len == 0) {
             TEST_ASSERT_NULL(mr->run_owner);
         } else if (!shared) {
-            TEST_ASSERT(mr->run_owner == before);                  /* filtered in place */
+            TEST_ASSERT_EQ_SIZE(mr->run_len, mr->run_owner->cap);   /* fitted (F-108) */
         } else if (hi == lo) {
             TEST_ASSERT(mr->run_owner == before);                  /* shared on, as it is */
             TEST_ASSERT_EQ_SIZE(32, mr->run_owner->cap);

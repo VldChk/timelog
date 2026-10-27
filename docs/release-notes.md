@@ -56,6 +56,8 @@ Focus: correctness fixes from the October 2026 review.
 - After a flush the flushed memtable is freed at once; 1.4.0 kept the last
   one alive until the next read: 43 instead of 16 bytes per row on an idle
   log after a bulk load.
+- A sealed memtable waiting for its flush keeps 16 bytes per row; 1.4.0 kept
+  the doubled buffer of single appends, up to 24.
 - Compaction works with records or deletes at the edges of the timestamp
   range (`NaT`, `TL_TS_MIN`, `TL_TS_MAX`) and with a non-zero
   `window_origin`; 1.4.0 raised from `maint_step()` and stopped compacting.

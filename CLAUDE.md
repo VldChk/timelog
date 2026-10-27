@@ -151,11 +151,11 @@ The capture under `writer_mu` is O(1) + O(OOO head) + O(sealed queue) (F-043):
 the memview shares the active run's record and seq buffers and an immutable
 copy of the active tombstones (refcounted `tl_rcbuf_t`; the tombstone copy is
 made once per tombstone insert, at the next capture). The writer only appends
-past the length it handed out, and grows or filters a buffer in place only
-while no memview shares it; otherwise it copies. It drops the memview cache
-before every memtable change and before every pop (`tl__drop_memview_cache`),
-so the cache never keeps a buffer shared or a popped memrun alive (F-161).
-Two caveats:
+past the length it handed out, and grows, filters or shrinks a buffer in place
+only while no memview shares it; otherwise it copies. It drops the memview
+cache before every memtable change and before every pop
+(`tl__drop_memview_cache`), so the cache never keeps a buffer shared or a
+popped memrun alive (F-161). Two caveats:
 - The OOO head copy is bounded by one chunk (`ooo_chunk_records`) only while
   the opportunistic head flush runs. At the run limit (32 runs) that flush is
   refused; if the seal then fails on a full sealed queue, the head grows up to
@@ -163,8 +163,9 @@ Two caveats:
 - A snapshot held across a growth or a seal shares the buffer, so the writer
   copies: a growth moves the run to a new buffer, a seal that drops records
   copies the survivors, and a seal that drops none hands the buffer to the
-  memrun as it is. Seals during a compaction take this path: the compaction
-  holds its snapshot for the whole merge.
+  memrun without fitting it to the run (F-108 part a). Seals during a
+  compaction take this path: the compaction holds its snapshot for the whole
+  merge.
 
 ### 7. Sealed Queue Ring Buffer (H-07)
 

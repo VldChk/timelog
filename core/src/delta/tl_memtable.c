@@ -735,7 +735,8 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     }
 
     /* A memview that captured the run reads it until it lets go: then the
-     * drops are filtered into a copy; otherwise in place (F-043). */
+     * drops are filtered into a copy and the buffer keeps its size; otherwise
+     * both happen in place (F-043, F-108 part a). */
     size_t run_len = mt->run_len;
     bool shared = run_len > 0 && tl_rcbuf_shared(mt->run);
 
@@ -840,6 +841,14 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     if (run_len == 0) {
         tl_rcbuf_release(run);
         run = NULL;
+    } else if (!shared && run_len < run->cap) {
+        /* The doubled capacity would stay with the memrun until its flush:
+         * 24 instead of 16 bytes per record (F-108 part a). A refusal keeps
+         * the buffer as it is. */
+        tl_rcbuf_t* fit = tl_rcbuf_resize(run, run_len, sizeof(tl_record_t));
+        if (fit != NULL) {
+            run = fit;
+        }
     }
 
     st = tl_memrun_init(mr, mt->alloc,

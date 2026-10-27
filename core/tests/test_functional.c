@@ -1355,6 +1355,33 @@ TEST_DECLARE(f161_flush_frees_the_cached_memrun) {
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
+/* F-108 part a: the seal handed the run to its memrun with the capacity that
+ * doubling left, 65,536 slots for 43,691 records of a 1 MiB memtable: 24 bytes
+ * per sealed record. 22 memtables of single appends end on a seal, so nothing
+ * is active and the bytes are the sealed runs' alone. */
+TEST_DECLARE(f108_seal_fits_the_run) {
+    const size_t per_seal = (TL_DEFAULT_MEMTABLE_MAX_BYTES + 23) / 24;   /* 24 B per active record */
+    const size_t n = 22 * per_seal;
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 64);
+    TEST_ASSERT_NOT_NULL(tl);
+    size_t base = f157_live;
+    for (size_t i = 0; i < n; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    double per = (double)(f157_live - base) / (double)n;
+
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.memtable_sealed_runs == 22 && s.memtable_active_records == 0,
+                    "trigger not reached: the appends did not end on the 22nd seal");
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-108: %.2f bytes per record in 22 sealed memruns (want <= 17): the seal keeps "
+             "the run's doubled capacity", per);
+    TEST_ASSERT_MSG(per <= 17.0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
 static uint64_t f089_rows(tl_iter_t* it) {
     uint64_t n = 0;
     tl_record_t rec;
@@ -3758,6 +3785,7 @@ void run_functional_tests(void) {
     RUN_TEST(f043_capture_after_append_shares_the_run);
     RUN_TEST(f043_snapshots_keep_their_run_across_growth_and_seal);
     RUN_TEST(f161_flush_frees_the_cached_memrun);
+    RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
 

@@ -1538,6 +1538,13 @@ mut("F-161-discard", "core", "killed",
     (TL, "    tl_seqlock_write_begin(&tl->view_seq);\n" + _POPDROP, "    tl_seqlock_write_begin(&tl->view_seq);\n"),
     why="a discarded memrun (every record deleted) stays pinned by the flush's cached memview "
         "(f161_flush_frees_the_cached_memrun)")
+mut("F-108", "core", "killed",
+    (MT, "        tl_rcbuf_t* fit = tl_rcbuf_resize(run, run_len, sizeof(tl_record_t));\n        if (fit != NULL) {\n"
+         "            run = fit;\n        }\n",
+     "        (void)0;   /* MUTANT: the memrun keeps the doubled capacity */\n"),
+    why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
+        "(f108_seal_fits_the_run)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
