@@ -666,6 +666,10 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
            tl_thread_create(&readers[started], f043_reader, &c) == TL_OK) {
         started++;
     }
+    for (int i = 0; i < 1000 && tl_atomic_load_relaxed_u32(&c.reads) < F043_READERS; i++) {
+        tl_sleep_ms(10);   /* liveness poll: the readers are reading (up to 10 s) */
+    }
+    uint32_t reads_before = tl_atomic_load_relaxed_u32(&c.reads);
 
     bool grew = true;
     bool shared_seal = true;
@@ -701,6 +705,7 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
         tl_snapshot_release(g);
         tl_snapshot_release(h);
     }
+    uint32_t reads_during = tl_atomic_load_relaxed_u32(&c.reads) - reads_before;
 
     tl_atomic_store_release_u32(&c.stop, 1);
     for (int i = 0; i < started; i++) {
@@ -719,6 +724,8 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
 
     TEST_ASSERT_EQ(F043_READERS, started);
     TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_MSG(reads_during >= F043_READERS,
+                    "trigger not reached: the readers did not read while the writer wrote");
     TEST_ASSERT_MSG(grew, "trigger not reached: the run did not grow past a snapshot's buffer");
     TEST_ASSERT_MSG(shared_seal, "trigger not reached: the flush sealed a run no snapshot shared");
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
