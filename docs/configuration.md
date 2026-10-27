@@ -268,7 +268,8 @@ segments arrived, for good on an idle log. A tombstone counts once it is flushed
 Repeated `cutoff()` / `delete_before()` calls coalesce into one interval and never trigger it.
 
 Cost: each compaction it starts rewrites every window whose record span a flushed delete newer than its segment
-overlaps, all of that window's live records, and, as every compaction does, the windows that get new records.
+overlaps, all of that window's live records, and, as every compaction does, the part of each window its new
+records reach (see "In-memory cost note" below).
 Counted in `f102_trigger_write_amplification` (core tests), 100,000 records in 10
 windows and 4 rounds of 5,000 point deletes, each round flushed:
 
