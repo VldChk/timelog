@@ -9,8 +9,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Iterator/span types: `TimelogIter`, `PageSpan`, `PageSpanIter`, `PageSpanObjectsView`
 - Constants: `TL_TS_MIN` and `TL_TS_MAX`, the int64 timestamp bounds
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
-  `datetime` timestamp argument raises `TypeError` (the last two with a hint), one outside int64 `OverflowError`;
-  `extend()` raises the same for a row (see Write API).
+  `datetime` timestamp argument raises `TypeError` (a `float`, `datetime.datetime` or `datetime.date` with a hint;
+  a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
+  the same text, and `extend()` raises the same for a row (see Write API).
 
 ## Runtime Support
 
