@@ -55,3 +55,4 @@ cb7981a none  # type annotations on _fold_deprecated only (lifecycle-config, F-1
 91fbe551c none  # F-207 (cp5-fix-d): two comments in tl_compaction.c and tl_compaction.h only
 feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
 66242e1af none  # F-043, F-108 (run-sharing): a comment in tl_memtable.c only; CLAUDE.md, release notes
+2fc3bfcd6 none  # F-043 (run-sharing): the tl_memview_destroy comment in tl_memview.h only
