@@ -47,10 +47,10 @@ int TlPy_InitErrors(PyObject* module, tl_py_module_state_t* st)
     }
 
     busy = PyErr_NewExceptionWithDoc("timelog.TimelogBusyError",
-        "Backpressure.\n\n"
-        "On a write (append, extend, bulk_append, a delete) the data WAS committed:\n"
-        "do not retry. On flush(), compact() or maint_step() the publish retries\n"
-        "were exhausted: safe to retry.",
+        "Backpressure on a write.\n\n"
+        "A write (append, extend, bulk_append, log[ts] = obj or a delete) met\n"
+        "backpressure under busy_policy='raise'. The data WAS committed: do not\n"
+        "retry.",
         error, NULL);
     if (busy == NULL) {
         Py_DECREF(error);

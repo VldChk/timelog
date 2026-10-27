@@ -3666,8 +3666,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "maint_step($self, /)\n--\n\n"
      "Perform one unit of maintenance work in manual mode.\n"
      "Returns True if work was done, False if no work was due. Raises when\n"
-     "the step fails (its data stays in place); TimelogBusyError and\n"
-     "MemoryError are transient: call it again."},
+     "the step fails (its data stays in place); MemoryError is transient:\n"
+     "call it again."},
 
     {"stats", (PyCFunction)PyTimelog_stats, METH_NOARGS,
      "stats($self, /)\n--\n\n"
