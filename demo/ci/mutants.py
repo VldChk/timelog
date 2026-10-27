@@ -499,14 +499,14 @@ mut("F-130", "py", "killed", ("bindings/cpython/src/module.c", "    if (PyModule
 
 # ---- facade/version-constant (CP3): __version__ is the extension's (F-014), no version lookup at import (F-122) ------
 mut("F-014", "py", "killed", ("python/timelog/__init__.py",
-                              "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n",
+                              "from timelog._api import (\n",
                               ("try:   # MUTANT: 1.4.0's lookup of the pyproject.toml two levels above the package\n"
                                "    import pathlib, tomllib\n"
                                "    __version__ = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "
                                "\"pyproject.toml\").read_text(encoding=\"utf-8\"))[\"project\"][\"version\"]\n"
                                "except OSError:\n"
                                "    pass\n"
-                               "from timelog._api import _coerce_ts, _slice_to_iter, TL_TS_MIN, TL_TS_MAX  # noqa: E402\n")),
+                               "from timelog._api import (\n")),
     why="__version__ comes from the pyproject.toml above a --target install: the app's version, or a failed import")
 mut("F-122", "py", "killed", ("python/timelog/__init__.py", "from itertools import islice as _islice\n",
                               ("from itertools import islice as _islice\n"
@@ -552,7 +552,7 @@ mut("F-003-no-wait", "core", "killed", (TL, "                                   
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed", (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, TL_OK);", "    return TL_OK;   /* MUTANT */"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
-mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            memtable_max_bytes=16 * 1024 * 1024,  # 16 MiB\n", ""),
+mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            \"memtable_max_bytes\": 16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
 # The kwarg rows: f137_every_kwarg_reaches_the_engine (binding ctest py_timelog_tests) reads the engine's config.
 for n, old, new in [("kw-max-delta-segments", "&cfg.max_delta_segments) < 0 ||", "&(size_t){0}) < 0 ||"),
@@ -1417,7 +1417,7 @@ mut("F-133", "py", "killed", (PYF, "    def __reduce__(self) -> NoReturn:\n",
         "(test_f133_pickle_and_copy_refuse_at_dump_time[Timelog])")
 mut("F-133-readers", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    {\"__reduce__\", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,\n"
-     "     \"Raises TypeError: a reader cannot be pickled or copied.\"},\n", ""),
+     "     \"__reduce__($self, /)\\n--\\n\\nRaises TypeError: a reader cannot be pickled or copied.\"},\n", ""),
     why="pickle.dumps(iterator, 0 or 1) writes a payload that fails only at pickle.loads "
         "(test_f133_pickle_and_copy_refuse_at_dump_time[TimelogIter])")
 mut("F-133-views", "py", "killed",
@@ -1433,6 +1433,26 @@ mut("F-020", "py", "killed", (PYF, "    def __bool__(self) -> bool:\n",
                               "    def _bool_mutant(self) -> bool:   # MUTANT: truthiness through __len__, as in 1.4.0\n"),
     why="bool() of a closed log raises TimelogError, so `if log: log.close()` raises after a close "
         "(test_f020_bool_is_open_and_non_empty)")
+
+# ---- facade/typing-gates (CP3): the facade's types (F-120), its exports (F-126), the C methods' text signatures and
+# the exceptions' names (F-132); killers in python/tests/test_facade.py (TestTyping needs mypy and pyright, which the
+# py suite's TL_PY_313 has) ---------------------------------------------------------------------------------------------
+mut("F-120", "py", "killed", (PYF, "    def __init__(self, **kwargs: Unpack[TimelogOptions]) -> None:\n",
+                              "    def __init__(self, **kwargs: Any) -> None:   # MUTANT: keywords unchecked, as in 1.4.0\n"),
+    why="Timelog(time_unit=5) and Timelog(bogus=True) type-check: client_bad.py's ignores go unused "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad)")
+mut("F-120-loop", "py", "killed", (PYF, "    def __getitem__(self, key: slice, /) -> TimelogIter: ...\n",
+                                   "    def __getitem__(self, key: slice, /) -> TimelogIter | list[object]: ...   # MUTANT\n"),
+    why="for ts, obj in log[0:10], the loop of the README and the docstrings: object is not iterable "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad)")
+mut("F-126", "py", "killed", (PYF, "    \"TL_TS_MAX\",\n    \"TL_TS_MIN\",\n", ""),
+    why="from timelog import * leaves out TL_TS_MIN and TL_TS_MAX (test_f126_star_import_exports_the_documented_names)")
+mut("F-132", "py", "killed", ("bindings/cpython/src/py_errors.c", "    error = PyErr_NewExceptionWithDoc(\"timelog.TimelogError\",\n",
+                              "    error = PyErr_NewExceptionWithDoc(\"timelog._timelog.TimelogError\",   /* MUTANT */\n"),
+    why="tracebacks print timelog._timelog.TimelogError again (test_f132_exceptions_are_documented_and_named_timelog)")
+mut("F-132-sig", "py", "killed", (PYT, "     \"range($self, t1, t2, /)\\n--\\n\\n\"\n",
+                                  "     \"range(t1, t2) -> TimelogIter\\n\\n\"   /* MUTANT: 1.4.0's docstring */\n"),
+    why="inspect.signature(Timelog.range) raises ValueError (test_f132_every_c_method_has_a_signature)")
 
 # ---- cp4-fix-a (CP4 fix-up a): the batch registration (F-208, F-211), the backpressure outcome (F-209), the op
 # token's order (F-002-reattach), the probe count (F-212); suite py-hooks: the seam tests on a GIL build (CP4-A-2).

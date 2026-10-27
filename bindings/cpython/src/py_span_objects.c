@@ -304,10 +304,10 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
 
 static PyMethodDef PyPageSpanObjectsView_methods[] = {
     {"copy", (PyCFunction)PyPageSpanObjectsView_copy, METH_NOARGS,
-     "copy() -> list[object]\n\n"
+     "copy($self, /)\n--\n\n"
      "Return a copy of all objects as a Python list."},
     {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
-     "Raises TypeError: a reader cannot be pickled or copied."},
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 

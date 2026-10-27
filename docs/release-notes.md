@@ -453,9 +453,32 @@ Focus: correctness fixes from the October 2026 review.
   `PageSpan.objects().closed`, which does not exist. A timestamp may be any
   integer type with `__index__`, such as `numpy.int64`, `page_spans()` takes
   `t2=None`, and `memoryview(span)` type-checks.
+- `inspect.signature()` and `help()` show the parameters of every method, those
+  written in C included; 1.4.0 raised `ValueError` for `range`, `since`,
+  `extend`, `__exit__` and a dozen more, and on Python 3.12 for most methods.
+  `TimelogError` and `TimelogBusyError` carry their contract as docstrings and
+  belong to the module `timelog`: tracebacks print `timelog.TimelogError`
+  (1.4.0: `timelog._timelog.TimelogError`).
+- `from timelog import *` brings `TL_TS_MIN` and `TL_TS_MAX`, and type
+  checkers accept `from timelog import TL_TS_MAX`; 1.4.0 left both out of
+  `__all__`.
+- The package is typed for mypy `--strict` and pyright: the keywords of
+  `Timelog()`, `reopen()`, `configure()` and the presets are typed, so a
+  checker flags `Timelog(time_unit=5, bogus=True)`; the presets return the
+  class they are called on, and `log[t1:t2]` is a `TimelogIter` of
+  `(int, object)` pairs, `log[ts]` a `list[object]`, so the README's
+  `for ts, obj in log[t1:t2]` type-checks. The option types `TimelogOptions`,
+  `AdaptiveConfig` and `CompactionConfig` are exported. 1.4.0's facade was
+  untyped: mypy `--strict` rejected the constructor and nine methods, and
+  pyright the README loop.
 
 ### For contributors
 
+- CI: a `typing` job in `tests-pr.yml` runs ruff, mypy `--strict` and pyright
+  (pinned) on `python/timelog`, type-checks the clients in
+  `python/tests/typing` (`client_ok.py` must pass; every line of
+  `client_bad.py` must fail, with a targeted ignore that turns into an error
+  if a type loosens) and runs stubtest.
 - Build: the version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on

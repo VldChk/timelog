@@ -482,18 +482,18 @@ static PyObject* PyTimelogIter_view(PyTimelogIter* self, PyObject* Py_UNUSED(noa
 
 static PyMethodDef PyTimelogIter_methods[] = {
     {"close", (PyCFunction)PyTimelogIter_close, METH_NOARGS,
-     "close() -> None\n\nRelease iterator resources. Idempotent."},
+     "close($self, /)\n--\n\nRelease iterator resources. Idempotent."},
     {"next_batch", (PyCFunction)PyTimelogIter_next_batch, METH_O,
-     "next_batch(n) -> list[tuple[int, object]]\n\n"
-     "Return up to n records. Empty list on exhaustion."},
+     "next_batch($self, n, /)\n--\n\n"
+     "Return up to n (ts, obj) records. Empty list on exhaustion."},
     {"view", (PyCFunction)PyTimelogIter_view, METH_NOARGS,
-     "view() -> PageSpanIter\n\nReturn a PageSpanIter for the same time range."},
+     "view($self, /)\n--\n\nReturn a PageSpanIter for the same time range."},
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyTimelogIter_exit, METH_VARARGS,
-     "Context manager exit (closes iterator)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes iterator)."},
     {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
-     "Raises TypeError: a reader cannot be pickled or copied."},
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 

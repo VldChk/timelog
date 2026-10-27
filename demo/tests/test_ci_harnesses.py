@@ -297,6 +297,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
                       steps.get("C stress group at full depth", ""))
 
+    def test_f120_the_typing_job_runs_every_check_at_the_baseline_versions(self) -> None:
+        job = _jobs("tests-pr.yml").get("typing", "")
+        self.assertTrue(job, "tests-pr.yml has no typing job: no CI run type-checks the package")
+        pins = re.findall(r"^version (\S+) (\S+)$", (CI / "typing_baseline.txt").read_text(encoding="utf-8"), re.M)
+        self.assertEqual(len(pins), 3, "trigger not reached: the typing baseline names no tool version")
+        for tool, version in pins:  # the typing leg fails on another version: CI must check with the same ones
+            with self.subTest(tool=tool):
+                self.assertIn(f"{tool}=={version}", job)
+        for part in ("ruff check python/timelog", "mypy --strict timelog", "pyright timelog",
+                     "pytest python/tests/test_facade.py -k f120", "mypy.stubtest timelog._timelog"):
+            with self.subTest(part=part):
+                self.assertIn(part, job)
+
     def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
         # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes
         for workflow, job, out in (("packaging-pr.yml", "packaging-pr", "dist"),

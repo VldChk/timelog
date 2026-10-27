@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as _datetime
 import operator
-from typing import TYPE_CHECKING, SupportsIndex, cast
+from typing import TYPE_CHECKING, Literal, SupportsIndex, TypedDict, cast
 
 if TYPE_CHECKING:
     from timelog import Timelog, TimelogIter
@@ -12,6 +12,71 @@ if TYPE_CHECKING:
 # Sentinel timestamps matching C TL_TS_MIN / TL_TS_MAX
 TL_TS_MIN = -(2**63)      # INT64_MIN
 TL_TS_MAX = 2**63 - 1     # INT64_MAX
+
+
+class AdaptiveConfig(TypedDict, total=False):
+    """The ``adaptive`` dict of ``Timelog()``; see the Timelog docstring."""
+
+    target_records: SupportsIndex
+    min_window: SupportsIndex
+    max_window: SupportsIndex
+    hysteresis_pct: SupportsIndex
+    window_quantum: SupportsIndex
+    alpha: float
+    warmup_flushes: SupportsIndex
+    stale_flushes: SupportsIndex
+    failure_backoff_threshold: SupportsIndex
+    failure_backoff_pct: SupportsIndex
+
+
+class CompactionConfig(TypedDict, total=False):
+    """The ``compaction`` dict of ``Timelog()``; see the Timelog docstring."""
+
+    target_bytes: SupportsIndex
+    max_inputs: SupportsIndex
+    max_windows: SupportsIndex
+
+
+class TimelogOptions(TypedDict, total=False):
+    """Every keyword of ``Timelog()``, ``reopen()``, ``configure()`` and the presets.
+
+    A type checker flags an unknown keyword or a wrong value type; see the
+    Timelog docstring for what each option does.
+    """
+
+    time_unit: Literal["s", "ms", "us", "ns"]
+    maintenance: Literal["disabled", "background"]
+    busy_policy: Literal["raise", "silent", "flush"]
+    min_ts: SupportsIndex | None
+    mostly_ordered_default: bool
+    memtable_max_bytes: SupportsIndex
+    target_page_bytes: SupportsIndex
+    sealed_max_runs: SupportsIndex
+    drain_batch_limit: SupportsIndex
+    ooo_budget_bytes: SupportsIndex
+    sealed_wait_ms: SupportsIndex
+    maintenance_wakeup_ms: SupportsIndex
+    max_delta_segments: SupportsIndex
+    window_size: SupportsIndex
+    window_origin: SupportsIndex
+    delete_debt_threshold: float
+    adaptive: AdaptiveConfig | None
+    compaction: CompactionConfig | None
+    # Deprecated (F-124): each warns with DeprecationWarning; timelog 2.0 removes them.
+    compaction_target_bytes: SupportsIndex
+    max_compaction_inputs: SupportsIndex
+    max_compaction_windows: SupportsIndex
+    adaptive_target_records: SupportsIndex
+    adaptive_min_window: SupportsIndex
+    adaptive_max_window: SupportsIndex
+    adaptive_hysteresis_pct: SupportsIndex
+    adaptive_window_quantum: SupportsIndex
+    adaptive_alpha: float
+    adaptive_warmup_flushes: SupportsIndex
+    adaptive_stale_flushes: SupportsIndex
+    adaptive_failure_backoff_threshold: SupportsIndex
+    adaptive_failure_backoff_pct: SupportsIndex
+
 
 # Note: auto-timestamping now lives in C (tl_py_now_ts); the former Python
 # _now_ts/_UNIT_DIVISORS helpers were removed when append folded into C.
@@ -64,9 +129,8 @@ def _slice_to_iter(log: Timelog, s: slice) -> TimelogIter:
         )
 
     # Reject non-int steps; bool/float are rejected even if == 1.
-    if s.step is not None:
-        if isinstance(s.step, bool) or not isinstance(s.step, int) or s.step != 1:
-            raise ValueError(f"Timelog slice step must be None or 1, not {s.step!r}")
+    if s.step is not None and (isinstance(s.step, bool) or not isinstance(s.step, int) or s.step != 1):
+        raise ValueError(f"Timelog slice step must be None or 1, not {s.step!r}")
 
     start = s.start
     stop = s.stop

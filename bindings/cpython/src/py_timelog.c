@@ -3607,7 +3607,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
     {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
-     "extend(iterable, /, *, mostly_ordered=False) -> None\n\n"
+     "extend($self, iterable, /, *, mostly_ordered=False)\n--\n\n"
      "Append multiple (ts, obj) records from an iterable.\n"
      "For a list or tuple, uses a single batch append (all-or-nothing).\n"
      "Any other iterable is read in chunks of 1024 records; the chunks\n"
@@ -3620,7 +3620,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"bulk_append", (PyCFunction)(void(*)(void))PyTimelog_bulk_append,
      METH_VARARGS | METH_KEYWORDS,
-     "bulk_append(timestamps, objects, *, mostly_ordered=None) -> None\n\n"
+     "bulk_append($self, timestamps, objects, *, mostly_ordered=None)\n--\n\n"
      "Fast-path bulk append from a contiguous 1-D native-endian int64\n"
      "timestamp buffer (numpy int64 array, array.array('q'), memoryview)\n"
      "and a parallel concrete sequence of payload objects.\n\n"
@@ -3631,48 +3631,48 @@ static PyMethodDef PyTimelog_methods[] = {
      "Note: TimelogBusyError means the records WERE committed; do not retry."},
 
     {"delete_range", (PyCFunction)(void(*)(void))PyTimelog_delete_range, METH_FASTCALL,
-     "delete_range(t1, t2) -> None\n\n"
+     "delete_range($self, t1, t2, /)\n--\n\n"
      "Mark records in [t1, t2) for deletion (tombstone).\n\n"
      "Note: TimelogBusyError means the tombstone WAS committed; do not retry."},
 
     {"delete_before", (PyCFunction)(void(*)(void))PyTimelog_delete_before, METH_FASTCALL,
-     "delete_before(cutoff) -> None\n\n"
+     "delete_before($self, cutoff, /)\n--\n\n"
      "Mark records in [MIN, cutoff) for deletion.\n\n"
      "Note: TimelogBusyError means the tombstone WAS committed; do not retry."},
 
     {"flush", (PyCFunction)PyTimelog_flush, METH_NOARGS,
-     "flush() -> None\n\n"
+     "flush($self, /)\n--\n\n"
      "Synchronously flush memtable to L0 segments.\n"
      "Raises TimelogBusyError if publish retry is exhausted (safe to retry)."},
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
-     "compact() -> None\n\n"
+     "compact($self, /)\n--\n\n"
      "Request compaction of all L0 work. In maintenance='disabled', call\n"
      "maint_step() until it returns False to perform it (with compaction\n"
      "caps it takes several steps)."},
 
     {"maint_step", (PyCFunction)PyTimelog_maint_step, METH_NOARGS,
-     "maint_step() -> bool\n\n"
+     "maint_step($self, /)\n--\n\n"
      "Perform one unit of maintenance work in manual mode.\n"
      "Returns True if work was done, False if no work was due. Raises when\n"
      "the step fails (its data stays in place); TimelogBusyError and\n"
      "MemoryError are transient: call it again."},
 
     {"stats", (PyCFunction)PyTimelog_stats, METH_NOARGS,
-     "stats() -> dict\n\n"
+     "stats($self, /)\n--\n\n"
      "Return nested statistics dict by category (storage, memtable,\n"
      "operational, compaction_selection, adaptive)."},
 
     {"start_maintenance", (PyCFunction)PyTimelog_start_maint, METH_NOARGS,
-     "start_maintenance() -> None\n\n"
+     "start_maintenance($self, /)\n--\n\n"
      "Start background maintenance worker (background mode only)."},
 
     {"stop_maintenance", (PyCFunction)PyTimelog_stop_maint, METH_NOARGS,
-     "stop_maintenance() -> None\n\n"
+     "stop_maintenance($self, /)\n--\n\n"
      "Stop background maintenance worker and wait for it to exit."},
 
     {"close", (PyCFunction)PyTimelog_close, METH_NOARGS,
-     "close() -> None\n\n"
+     "close($self, /)\n--\n\n"
      "Close the timelog. Idempotent. Releases all resources.\n\n"
      "WARNING: Timelog is in-memory; close() discards all records. flush()\n"
      "only materializes pending writes for readers while the log is open.\n"
@@ -3681,64 +3681,64 @@ static PyMethodDef PyTimelog_methods[] = {
 
     /* Iterator factory methods */
     {"range", (PyCFunction)(void(*)(void))PyTimelog_range, METH_FASTCALL,
-     "range(t1, t2) -> TimelogIter\n\n"
+     "range($self, t1, t2, /)\n--\n\n"
      "Return an iterator over records in [t1, t2).\n"
      "If t1 > t2, raises ValueError; t1 == t2 yields an empty iterator."},
 
     {"since", (PyCFunction)(void(*)(void))PyTimelog_since, METH_FASTCALL,
-     "since(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts >= t."},
+     "since($self, ts, /)\n--\n\n"
+     "Return an iterator over the records at or after ts."},
 
     {"until", (PyCFunction)(void(*)(void))PyTimelog_until, METH_FASTCALL,
-     "until(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts < t."},
+     "until($self, ts, /)\n--\n\n"
+     "Return an iterator over the records before ts."},
 
     {"all", (PyCFunction)PyTimelog_all, METH_NOARGS,
-     "all() -> TimelogIter\n\n"
+     "all($self, /)\n--\n\n"
      "Return an iterator over all records."},
 
     {"equal", (PyCFunction)(void(*)(void))PyTimelog_equal, METH_FASTCALL,
-     "equal(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts == t."},
+     "equal($self, ts, /)\n--\n\n"
+     "Return an iterator over the records at ts."},
 
     {"point", (PyCFunction)(void(*)(void))PyTimelog_point, METH_FASTCALL,
-     "point(t) -> TimelogIter\n\n"
-     "Return an iterator for the exact timestamp t.\n"
+     "point($self, ts, /)\n--\n\n"
+     "Return an iterator for the exact timestamp ts.\n"
      "Alias for equal() for point query semantics."},
 
     {"min_ts", (PyCFunction)PyTimelog_min_ts, METH_NOARGS,
-     "min_ts() -> int | None\n\n"
+     "min_ts($self, /)\n--\n\n"
      "Return minimum timestamp in snapshot, or None if empty."},
 
     {"_set_min_ts_floor", (PyCFunction)PyTimelog__set_min_ts_floor, METH_O,
-     "_set_min_ts_floor(value) -> None\n\n"
+     "_set_min_ts_floor($self, min_ts, /)\n--\n\n"
      "Internal: set (int) or clear (None) the min_ts rejection floor."},
 
     {"_min_ts_floor", (PyCFunction)PyTimelog__min_ts_floor, METH_NOARGS,
-     "_min_ts_floor() -> int | None\n\n"
+     "_min_ts_floor($self, /)\n--\n\n"
      "Internal: the min_ts rejection floor (None if unset)."},
 
     {"max_ts", (PyCFunction)PyTimelog_max_ts, METH_NOARGS,
-     "max_ts() -> int | None\n\n"
+     "max_ts($self, /)\n--\n\n"
      "Return maximum timestamp in snapshot, or None if empty.\n"
      "WARNING: O(N) complexity."},
 
     {"next_ts", (PyCFunction)(void(*)(void))PyTimelog_next_ts, METH_FASTCALL,
-     "next_ts(ts) -> int | None\n\n"
+     "next_ts($self, ts, /)\n--\n\n"
      "Return next timestamp strictly greater than ts, or None."},
 
     {"prev_ts", (PyCFunction)(void(*)(void))PyTimelog_prev_ts, METH_FASTCALL,
-     "prev_ts(ts) -> int | None\n\n"
+     "prev_ts($self, ts, /)\n--\n\n"
      "Return previous timestamp strictly less than ts, or None.\n"
      "WARNING: O(N) complexity."},
 
     {"validate", (PyCFunction)PyTimelog_validate, METH_NOARGS,
-     "validate() -> None\n\n"
+     "validate($self, /)\n--\n\n"
      "Walk the snapshot (O(N)); raises TimelogError on an invariant violation."},
 
     /* PageSpan factory methods */
     {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
-     "page_spans(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
+     "page_spans($self, t1, t2, kind='segment')\n--\n\n"
      "Return an iterator yielding PageSpan objects for [t1, t2), or for\n"
      "[t1, +inf) when t2 is None (the only way to reach TL_TS_MAX).\n"
      "Each PageSpan exposes a contiguous slice of page timestamps\n"
@@ -3754,14 +3754,14 @@ static PyMethodDef PyTimelog_methods[] = {
      "  PageSpanIter yielding PageSpan objects"},
 
     {"__enter__", (PyCFunction)PyTimelog_enter, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
 
     {"__exit__", (PyCFunction)PyTimelog_exit, METH_VARARGS,
-     "Context manager exit (closes the timelog)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes the timelog)."},
 
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
-     "_lock_stats(reset=False) -> dict (test builds only): per lock (acquisitions, longest hold in ns of the "
+     "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
      "holder's CPU time, most work in one hold), and live_cap."},
 #endif
 
