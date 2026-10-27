@@ -423,6 +423,20 @@ Focus: correctness fixes from the October 2026 review.
 - The raw `_timelog.Timelog.views`, a second name of `page_spans`, is removed;
   `timelog.Timelog.views()` is unchanged. A `kind=` error from `views()` no
   longer names `page_spans`.
+- `PageSpan.objects()`: an index below `-len(view)` raises `IndexError`; 1.4.0
+  added the length a second time and returned a payload (`view[-4]` of three
+  was `view[-1]`).
+- An exhausted iterator over `PageSpan.objects()` keeps raising
+  `StopIteration` after its span is closed; 1.4.0 raised
+  `ValueError: PageSpan is closed`.
+- `next_batch(n)` allocates for the rows it returns, not for `n`:
+  `next_batch(sys.maxsize)` returns the remaining rows (1.4.0 raised
+  `MemoryError`), and `next_batch(10**7)` on three rows no longer allocates
+  160 MB.
+- `Timelog.__new__(Timelog)`, never initialised, reports `closed` as `True`
+  (1.4.0: `False`, while every method raised "Timelog is closed"). A
+  `PageSpan` buffer requested with `PyBUF_ND` but without `PyBUF_STRIDES` no
+  longer carries strides.
 
 ### For contributors
 

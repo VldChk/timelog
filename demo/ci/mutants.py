@@ -1108,6 +1108,34 @@ mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytime
                               "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
     why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
 
+# ---- bind/U4 (CP3): small binding fixes (F-009, F-013, F-096, F-101 items 2 and 4) -----------------------------------
+_PSO = "bindings/cpython/src/py_span_objects.c"
+mut("F-009", "py", "killed",
+    (_PSO, "    } else if (index < 0 || index >= (Py_ssize_t)span->len) {",
+     "    } else if ((index < 0 && (index += (Py_ssize_t)span->len) < 0) || index >= (Py_ssize_t)span->len) {   "
+     "/* MUTANT: len() added again */"),
+    why="the objects view adds len() to a negative index CPython already adjusted: view[-4] of 3 is view[-1] "
+        "(test_f009_objects_view_negative_index_out_of_range_raises)")
+mut("F-013", "py", "killed", (_PSO, "    if (self->view == NULL || self->exhausted) {",
+                              "    if (self->view == NULL) {   /* MUTANT: exhaustion not latched */"),
+    why="an exhausted objects-view iterator raises ValueError once its span closes "
+        "(test_f013_exhausted_objects_iterator_stays_exhausted_after_close)")
+mut("F-096", "py", "killed", ("bindings/cpython/src/py_iter.c", "    Py_ssize_t cap = n < 4096 ? n : 4096;",
+                              "    Py_ssize_t cap = n;   /* MUTANT: 1.4.0 preallocates n slots */"),
+    why="next_batch(n) preallocates n slots: 160 MB for next_batch(10**7) on 3 rows, MemoryError for sys.maxsize "
+        "(test_f096_next_batch_allocates_for_the_rows_it_returns)")
+mut("F-101-nd-strides", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "        if ((flags & PyBUF_STRIDES) == PyBUF_STRIDES) {",
+     "        if (flags & PyBUF_STRIDES) {   /* MUTANT: PyBUF_ND alone gets strides */"),
+    why="a PyBUF_ND buffer request gets strides it did not ask for (C f101_nd_buffer_has_no_strides)")
+mut("F-101-new-closed", "py", "killed",
+    (PYT, "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||\n"
+          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);",
+     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire));   "
+     "/* MUTANT: no engine reads as open */"),
+    why="Timelog.__new__(Timelog), which has no engine, reports closed=False "
+        "(test_f101_uninitialised_instance_reports_closed)")
+
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",
     ("pyproject.toml", 'filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]\n', ""),

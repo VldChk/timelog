@@ -430,6 +430,26 @@ class TestIteration:
             result = list(log)
             assert result == []
 
+    def test_f096_next_batch_allocates_for_the_rows_it_returns(self):
+        """1.4.0 preallocated n slots: next_batch(10**7) on 3 rows peaked at 160 MB (the list, then the trim's copy of
+        its empty slots), next_batch(sys.maxsize) raised MemoryError."""
+        import tracemalloc
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(i, i) for i in range(3)])
+        rows = [(0, 0), (1, 1), (2, 2)]
+        it = log[:]
+        tracemalloc.start()
+        try:
+            assert it.next_batch(10**7) == rows
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 1 << 20, f"next_batch(10**7) on 3 rows peaked at {peak:,} bytes"
+        assert log[:].next_batch(sys.maxsize) == rows
+        log.close()
+
 
 # =============================================================================
 # Category 6: at() Method
@@ -683,6 +703,42 @@ class TestPageSpanBuffers:
                 span.close()
             if span_iter is not None:
                 span_iter.close()
+            log.close()
+
+    def test_f009_objects_view_negative_index_out_of_range_raises(self):
+        """CPython adds len() to a negative index before the view sees it; 1.4.0 added it again: view[-4] was 'c'."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            view = span.objects()
+            assert len(view) == 3, "trigger not reached: the 3 records are not in one span"
+            assert (view[-1], view[-3], view[2]) == ("c", "a", "c")
+            for i in (-4, -6, 3):
+                with pytest.raises(IndexError):
+                    view[i]
+        finally:
+            span.close()
+            log.close()
+
+    def test_f013_exhausted_objects_iterator_stays_exhausted_after_close(self):
+        """StopIteration is final; 1.4.0 raised ValueError('PageSpan is closed') once the span closed."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            it = iter(span.objects())
+            assert list(it) == ["a", "b", "c"]
+            span.close()
+            assert next(it, "STOP") == "STOP"
+        finally:
+            span.close()
             log.close()
 
 
@@ -983,6 +1039,16 @@ class TestNonContextManagerLifecycle:
         assert log_ref() is None
         assert box_ref() is None
         assert not gc.garbage
+
+    def test_f101_uninitialised_instance_reports_closed(self):
+        """__new__ without __init__ has no engine and every method raises 'Timelog is closed'; 1.4.0's closed read
+        False."""
+        import timelog
+        from timelog import _timelog
+
+        assert _timelog.Timelog.__new__(_timelog.Timelog).closed is True
+        log = timelog.Timelog.__new__(timelog.Timelog)
+        assert log.closed is True and repr(log) == "<Timelog closed>"
 
 
 # =============================================================================

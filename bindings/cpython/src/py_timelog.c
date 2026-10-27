@@ -3449,9 +3449,11 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
 static PyObject* PyTimelog_get_closed(PyTimelog* self, void* Py_UNUSED(closure))
 {
     /* Unlocked read; must be atomic so concurrent Python threads (e.g.,
-     * one reading .closed while another runs .close()) cannot race. */
-    uint8_t c = atomic_load_explicit(&self->closed, memory_order_acquire);
-    return PyBool_FromLong((long)c);
+     * one reading .closed while another runs .close()) cannot race. Closed
+     * as CHECK_CLOSED sees it: a __new__-only instance has no engine (F-101). */
+    return PyBool_FromLong(
+        atomic_load_explicit(&self->closed, memory_order_acquire) ||
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);
 }
 
 static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closure))
