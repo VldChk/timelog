@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import datetime
+import gc
 import time
+import tracemalloc
 import warnings
 
 import pytest
@@ -226,4 +228,25 @@ class TestSkipsBeforeAnAbort:
         assert log.extend_skipped == 2     # 1.4.0: 0
         assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
         assert len(log) == 0
+        log.close()
+
+
+class TestMemory:
+    def test_f223_two_argument_extend_holds_only_the_timestamps(self):
+        # Checking a sized input whole holds it for the call (D3). extend(timestamps, objects) holds the checked
+        # timestamps, the caller's ints: tracemalloc's transient peak (the engine's buffers are outside it) was 8 B per
+        # row on 3.13 and 15 on 3.14t; the first 1.5 drafts held a new pair per row, 65 and 80 (CP3-B-2).
+        n = 100_000
+        timestamps, objects = list(range(n)), [object() for _ in range(n)]
+        log = Timelog(maintenance="disabled", memtable_max_bytes=1 << 30)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            log.extend(timestamps, objects)
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+        assert len(log) == n, "trigger not reached: the rows were not stored"
+        assert peak / n < 24, f"{peak / n:.1f} B per row held during extend(timestamps, objects)"
         log.close()

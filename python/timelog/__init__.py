@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
+from itertools import repeat as _repeat
+from operator import itemgetter as _itemgetter
 from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
 
 if TYPE_CHECKING:
@@ -446,6 +448,13 @@ class Timelog(_CTimelog):
             sized = sized and hasattr(objects, "__len__")
             if sized and len(rows) != len(objects):
                 raise ValueError("timestamps and objects must have same length")
+            if sized and not insert_on_error:
+                # Check the timestamps whole and hold only them (F-223): the
+                # caller's int objects, 8 B/row, a converted timestamp about
+                # 40; the C stream builds each pair from zip as it reads it.
+                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None)))
+                super().extend(zip(ts, objects, strict=True), mostly_ordered=mostly_ordered)
+                return
             rows = zip(rows, objects, strict=True)
         pairs = Timelog._valid_pairs(self, rows, insert_on_error)
         if sized:
@@ -453,7 +462,8 @@ class Timelog(_CTimelog):
             # C stream then commits in bounded chunks (memtable bound,
             # per-chunk backpressure), not as one engine batch.
             # ponytail: the tuple holds every row for the call (8 B/row, about
-            # 90 B/row when a timestamp is converted, e.g. numpy.int64); a
+            # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
+            # 65 B/row for two-argument rows under insert_on_error=True); a
             # second validating pass over a list avoids it if that matters.
             super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)
             return

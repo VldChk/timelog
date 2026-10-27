@@ -1576,6 +1576,16 @@ mut("F-012", "py", "killed",
     why="the stub takes range(t1=1, t2=2), a TypeError at runtime, so client_bad.py's ignore is unused "
         "(test_f012_stub_rejects_what_the_runtime_rejects)")
 
+# ---- cp3-fix-b (CP3 fix-up b): the facade's extend memory (F-223) and contract slips (F-019, F-101, F-121, F-133),
+# extend_skipped's warning (F-224), the stub's append and its allowlist (F-012, CP3-C-8) ------------------------------
+mut("F-223", "py", "killed", (PYF, "            if sized and not insert_on_error:\n",
+                              "            if False:   # MUTANT: a new pair per row is held again\n"),
+    why="extend(timestamps, objects) holds a zip pair per row while it checks them, 65 B/row on 3.13 "
+        "(test_f223_two_argument_extend_holds_only_the_timestamps)")
+mut("F-007-dual", "py", "killed", (PYF, "ts = list(map(_itemgetter(0), ", "ts = iter(map(_itemgetter(0), "),
+    why="the timestamps of extend(timestamps, objects) are checked while the C stream stores them: a bad one keeps "
+        "4,096 rows (test_f007_dual_form_with_a_floor_violation_inserts_nothing)")
+
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls
 # its registered chunks back (F-211; the seam test, both hooks suites). --------------------------------------------------
