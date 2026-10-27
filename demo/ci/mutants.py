@@ -1678,6 +1678,11 @@ mut("F-066-child", "py", "killed",
     ("python/tests/conftest.py", '"-c", THREADS_FAIL + code,', '"-c", code,'),
     why="CP3-C-4: a run_isolated child whose thread raised exits 0 and its test passes "
         "(test_f066_a_thread_exception_in_a_child_fails_its_test)")
+mut("F-005", "py-ft-hooks", "killed",
+    (PYT, "    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {",
+     "    if (0 && !atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {  /* MUTANT */"),
+    why="CP2B-C-9: a reopen() inside another's config walk builds a second engine (test_f005_a_reopen_inside_another_"
+        "is_refused: the overlap forced by the walk seam)", threaded=True)
 mut("F-225", "ci", "killed",
     ("demo/ci/validate_matrix.py", '        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):',
      "        if stray := []:   # MUTANT"),

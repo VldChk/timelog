@@ -3609,6 +3609,13 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
                          "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap,
                          "pushes", pushes);
 }
+
+/* Test builds: Timelog._test_holds() -> the seam holds begun so far in this
+ * process; a test waits for the hold it needs instead of sleeping. */
+static PyObject* PyTimelog__test_holds(PyObject* Py_UNUSED(cls), PyObject* Py_UNUSED(args))
+{
+    return PyLong_FromUnsignedLongLong(tl_py_test_holds_begun());
+}
 #endif
 
 static PyObject* PyTimelog_get_busy_events(PyTimelog* self, void* Py_UNUSED(closure))
@@ -3820,6 +3827,8 @@ static PyMethodDef PyTimelog_methods[] = {
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
      "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
      "holder's CPU time, most work in one hold), live_cap and pushes."},
+    {"_test_holds", (PyCFunction)PyTimelog__test_holds, METH_NOARGS | METH_STATIC,
+     "_test_holds()\n--\n\nTest builds only: the seam holds begun so far in this process."},
 #endif
 
     {NULL, NULL, 0, NULL}

@@ -6,6 +6,7 @@ the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-
 TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() (detached, under the
 op token); TL_PY_TEST_WAIT_HOLD_US makes a waiter that just took core_lock or the op token keep it that long, detached.
 TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key.
+Timelog._test_holds() counts the holds begun, so a test waits for the hold it needs instead of sleeping.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
 
@@ -579,7 +580,7 @@ _KEPT_CONTEXT = dedent(
     """
     import faulthandler, gc, json, os, sys, threading, time
 
-    ACTION, HOLD, GAP = sys.argv[1], 1.0, 0.25
+    ACTION, HOLD = sys.argv[1], 1.0
     faulthandler.dump_traceback_later(30, exit=True)
     from timelog import Timelog
 
@@ -601,10 +602,8 @@ _KEPT_CONTEXT = dedent(
     list(keep[0].it)                                # the reader ends: the closed log alone keeps handle_ctx
     keep.clear()
     t = {}
-    ready = threading.Event()
 
     def getter():                                   # loads handle_ctx under core_lock, then waits before its incref
-        ready.set()
         t["g0"] = time.monotonic()
         _ = log.retired_queue_len
         t["g1"] = time.monotonic()
@@ -612,8 +611,8 @@ _KEPT_CONTEXT = dedent(
     os.environ["TL_PY_TEST_INCREF_HOLD_US"] = str(int(HOLD * 1e6))
     th = threading.Thread(target=getter)
     th.start()
-    ready.wait()
-    time.sleep(GAP)
+    while Timelog._test_holds() < 1:                # until the getter waits, holding core_lock
+        time.sleep(0.001)
     t["a0"] = time.monotonic()
     log.close() if ACTION == "close" else log.reopen()   # drops the kept handle_ctx
     t["a1"] = time.monotonic()
@@ -621,7 +620,8 @@ _KEPT_CONTEXT = dedent(
     del os.environ["TL_PY_TEST_INCREF_HOLD_US"]
     log.close()
     faulthandler.cancel_dump_traceback_later()
-    print(json.dumps({"t": t, "hold": HOLD}))
+    print(json.dumps({"t": t, "hold": HOLD}), flush=True)
+    os._exit(0)                                     # a context freed under the getter can hang the exit
     """
 )
 
@@ -636,7 +636,8 @@ def test_f174_dropping_a_kept_handle_ctx_waits_for_core_lock(compat_runtime, com
     _require_hooks(compat_runtime)
     out = _run_child(_KEPT_CONTEXT, compat_package_root, action)
     t, hold = out["t"], out["hold"]
-    assert t["g0"] < t["a0"] < t["g1"], f"trigger not reached: {action}() did not start inside the getter {out}"
+    # Trigger state: the getter's seam held, and the drop began inside it (the child waited for the hold to begin).
+    assert t["g1"] - t["g0"] >= hold and t["a0"] < t["g0"] + hold, f"trigger not reached: {out}"
     assert t["a1"] >= t["g0"] + hold, f"{action}() dropped handle_ctx while the getter held core_lock {out}"
 
 
@@ -647,7 +648,7 @@ _CONFIG_WALK = dedent(
 
     faulthandler.dump_traceback_later(50, exit=True)
     gc.disable()                                    # no stop-the-world waits on the walker's hold
-    HOLD, GAP = 1.0, 0.3
+    HOLD = 1.0
     d = {"target_records": 1000}
     d["".join(["zz_", "victim"])] = 1               # an unknown key that only d references
     t, out = {}, {}
@@ -664,7 +665,8 @@ _CONFIG_WALK = dedent(
     os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"] = str(int(HOLD * 1e6))
     th = threading.Thread(target=builder)
     th.start()
-    time.sleep(GAP)
+    while Timelog._test_holds() < 1:                # until the walk is in its first hold
+        time.sleep(0.001)
     t["c0"] = time.monotonic()
     d.clear()                                       # inside the walk's first hold
     t["c1"] = time.monotonic()
@@ -685,5 +687,62 @@ def test_f004_config_walk_reads_its_own_copy(compat_runtime, compat_package_root
     _require_hooks(compat_runtime)
     out = _run_child(_CONFIG_WALK, compat_package_root)
     t, hold = out["t"], out["hold"]
-    assert t["b0"] < t["c0"] and t["c1"] < t["b0"] + hold, f"trigger not reached: the clear missed the first hold {out}"
+    # Trigger state: the walk's seam held, and the clear came inside its first hold (the child waited for it).
+    assert t["b1"] - t["b0"] >= hold and t["c1"] < t["b0"] + hold, f"trigger not reached: {out}"
     assert out["result"] == "Unknown key 'zz_victim' in adaptive dict", out
+
+
+_REOPEN_OVERLAP = dedent(
+    """
+    import faulthandler, gc, json, os, threading, time
+    from timelog import Timelog, TimelogError
+
+    faulthandler.dump_traceback_later(50, exit=True)
+    gc.disable()                                    # no stop-the-world waits on the walker's hold
+    HOLD = 1.0
+    log = Timelog(maintenance="disabled")
+    log.close()
+    t, won = {}, {}
+
+    def first():                                    # its config walk waits after each key (the seam)
+        t["a0"] = time.monotonic()
+        log.reopen(adaptive={"target_records": 1000})
+        won["first"] = "ok"
+        t["a1"] = time.monotonic()
+
+    os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"] = str(int(HOLD * 1e6))
+    th = threading.Thread(target=first)
+    th.start()
+    while Timelog._test_holds() < 1:                # until the first reopen() is in its walk
+        time.sleep(0.001)
+    t["b0"] = time.monotonic()
+    try:
+        log.reopen()
+        won["second"] = "ok"
+    except TimelogError as e:
+        won["second"] = str(e)
+    t["b1"] = time.monotonic()
+    th.join()
+    del os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"]
+    log.append(1, "x")
+    rows = len(list(log))
+    log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "hold": HOLD, "won": won, "rows": rows}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f005_a_reopen_inside_another_is_refused(compat_runtime, compat_package_root):
+    """F-005 (CP2B-C-9), forced: a thread's reopen() waits in its config walk (the seam) while the main thread calls
+    reopen(). One reopen() may win: v1.4.0 let both build an engine, and the late one overwrote the early one's
+    (its engine and worker thread leaked). The racing version is test_free_threading.py's
+    test_f005_concurrent_reopen_opens_one_engine."""
+    _require_hooks(compat_runtime)
+    out = _run_child(_REOPEN_OVERLAP, compat_package_root)
+    t, hold = out["t"], out["hold"]
+    # Trigger state: the first reopen()'s seam held, and the second ran inside its first hold.
+    assert t["a1"] - t["a0"] >= hold and t["b1"] < t["a0"] + hold, f"trigger not reached: {out}"
+    assert out["won"] == {"first": "ok", "second": "Timelog initialization already in progress"}, out
+    assert out["rows"] == 1, out

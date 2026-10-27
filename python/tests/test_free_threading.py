@@ -167,7 +167,7 @@ def test_f001_smoke_traverse_during_flush(compat_runtime, run_isolated):
         in_flush = misses = 0
         n = 1_000_000                       # a flush of 5-60 ms
         ts = array.array("q", ((i * 7919) % n + 1 for i in range(n)))
-        for rounds in range(1, 11):
+        for rounds in range(1, 51):             # F-220: rounds until a sample lands inside a flush, at most 50
             log = Timelog(maintenance="disabled", memtable_max_bytes=256 << 20)
             log.append(0, payload)
             log.bulk_append(ts, [None] * n)
@@ -193,7 +193,7 @@ def test_f001_smoke_traverse_during_flush(compat_runtime, run_isolated):
     )
 
     out = run_isolated(script, timeout=120)
-    assert out["in_flush_samples"] >= 1, f"trigger not reached: no sample inside the flush {out}"
+    assert out["in_flush_samples"] >= 1, f"trigger not reached in 50 rounds: no sample inside a flush {out}"
     assert out["misses"] == 0, out
 
 
@@ -268,7 +268,9 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
 
     Concurrent lifecycle calls are misuse, but exactly one reopen() may win: v1.4.0 let both build an engine, so
     the loser's engine and worker thread leaked (274 of 300 rounds), and the late thread reset the log under the
-    early one's method calls (segfault in min_ts and iteration).
+    early one's method calls (segfault in min_ts and iteration). A race: whether the two calls overlap depends on
+    the load (CP2B-C-9); the forced version, which always overlaps them, is test_ft_deadlocks.py's
+    test_f005_a_reopen_inside_another_is_refused.
     """
     compat_runtime.require_free_threaded_build()  # with a GIL two reopen() calls never overlap
 
@@ -341,8 +343,6 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
     )
 
     out = run_isolated(script, op, rounds, timeout=60 if rounds <= 300 else 300)
-    # Trigger state: in some round both threads were inside reopen() at once.
-    assert out["raced"] > 0, f"trigger not reached: the two reopen() calls never overlapped {out}"
     assert out["both_won"] == 0, out
     base, now = out["threads"]
     assert base is None or now == base, f"leaked worker threads: {out}"
