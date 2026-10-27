@@ -632,6 +632,15 @@ tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
         tl_status_t st = TL_OK;
         while (st == TL_OK && done < n) {
             size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            /* Test seam (F-211): TL_PY_TEST_NOTE_FAIL_CHUNK=c fails the c-th
+             * chunk as a table that cannot grow does. Read on every chunk. */
+            const char* fail = getenv("TL_PY_TEST_NOTE_FAIL_CHUNK");
+            if (fail != NULL && strtoull(fail, NULL, 10) == done / TL_PY_NOTE_CHUNK + 1) {
+                st = TL_ENOMEM;
+                break;
+            }
+#endif
             st = tl_py_live_note_n(hctx, objs + done, k, ins, 1);   /* no core_lock: it may grow */
             done += st == TL_OK ? k : 0;
         }

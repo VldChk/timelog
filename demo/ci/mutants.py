@@ -1484,6 +1484,13 @@ mut("F-209-relieved", "py", "killed",
      "    return tl__finish_write(tl, TL_OK);   /* MUTANT: the insert's busy is lost after the seal */"),
     why="an out-of-order write whose head flush the run limit refuses, with the sealed queue full, reports success once "
         "its backpressure wait seals (f209_an_insert_side_ebusy_stays_busy_after_a_relieved_wait, CP4-V-1)")
+for _s in ("py-hooks", "py-ft-hooks"):
+    mut("F-211-rollback", _s, "killed",
+        (PYT, "        tl_py_live_unnote_n(hctx, objs, done);",
+         "        tl_py_live_unnote_n(hctx, objs, 0);   /* MUTANT: the registered chunks stay registered */"),
+        why="a large write whose later chunk fails leaves the chunks before it in the live table: gc sees 4096 payloads "
+            "and close() releases each one twice (test_f211_a_later_chunk_that_fails_rolls_back_the_registered_chunks, "
+            "CP4-V-2)")
 
 
 def killer(out: str, rc: int) -> str:
