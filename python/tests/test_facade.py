@@ -72,16 +72,21 @@ class TestReexports:
 TYPING = Path(__file__).parent / "typing"
 
 
+def _package_dir():
+    """The directory that holds the package under test (the staged or installed one, not the source tree)."""
+    import timelog
+    return str(Path(timelog.__file__).resolve().parents[1])
+
+
 def _check_clients(tool):
     """mypy --strict or pyright (as installed for this interpreter) on the two typing clients, run as a user's project:
-    the source package comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a typed
-    library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
+    the package under test comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a
+    typed library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
     pytest.importorskip(tool, reason=f"{tool} is not installed here; the typing job and the py-313 leg run this test")
     # pyright: this interpreter's search paths, not those of the first python on PATH
     args = ["--strict", "--cache-dir", os.devnull] if tool == "mypy" else ["--outputjson", "--pythonpath", sys.executable]
     proc = subprocess.run([sys.executable, "-m", tool, *args, "client_ok.py", "client_bad.py"], capture_output=True,
-                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": str(TYPING.parents[1])},
-                          timeout=600)
+                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
     if tool == "mypy":
         m = re.search(r"(\d+) source files?\)?$", proc.stdout.strip())
         return proc.returncode, int(m.group(1)) if m else 0, proc.stdout + proc.stderr
