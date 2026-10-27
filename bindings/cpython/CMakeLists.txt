@@ -278,6 +278,7 @@ if(TIMELOG_BUILD_PY_TESTS)
     timelog_add_py_test(NAME test_py_handle
         SOURCES tests/test_py_handle.c src/py_handle.c
         OMIT_CORE_INCLUDES
+        EXTRA_DEFS TL_PY_MODULE_TEST_HOOKS
     )
     timelog_add_py_test(NAME test_py_timelog
         SOURCES tests/test_py_timelog.c ${_timelog_py_test_sources}

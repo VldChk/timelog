@@ -465,6 +465,257 @@ TEST(f170_shared_payload_removed_before_and_after_a_reader)
     tl_py_handle_ctx_destroy(&ctx);
 }
 
+/*===========================================================================
+ * The live table: compact and in first-insert order (F-095, F-105), its
+ * teardown (F-008)
+ *===========================================================================*/
+
+/* F-095: payloads at ever new addresses (references to a large pool of long-lived objects) through a constant window
+ * of live records. 1.4.0's table counted dropped slots toward its load and doubled, so its size followed every address
+ * ever stored, and it kept each replaced table until the context died. A rebuild sized from the live count compacts
+ * instead: 10,000 live payloads stay within 64k index slots, and a replaced table is freed at once (no walker here).
+ * The addresses are never dereferenced: the table only hashes and compares them, and all are dropped before teardown. */
+TEST(f095_address_churn_keeps_the_live_table_compact)
+{
+    enum { WINDOW = 10000, TOTAL = 1000000 };
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    size_t worst = 0;
+    for (size_t i = 0; i < TOTAL; i++) {
+        PyObject* p = (PyObject*)(uintptr_t)(0x100000 + 64 * i);
+        ASSERT_EQ(tl_py_live_note_n(&ctx, &p, 1, 0, 1), TL_OK);
+        if (i >= WINDOW) {
+            tl_py_live_note_drop(&ctx, (PyObject*)(uintptr_t)(0x100000 + 64 * (i - WINDOW)));
+        }
+        size_t cap = tl_py_test_live_cap(&ctx);
+        worst = cap > worst ? cap : worst;
+        if (ctx.retired_tables != NULL || cap > 65536) {
+            printf("\n    after %zu distinct payloads (%zu live): %zu index slots, a replaced table %s",
+                   i + 1, ctx.live_len, cap, ctx.retired_tables != NULL ? "kept" : "freed");
+        }
+        ASSERT(ctx.retired_tables == NULL);
+        ASSERT(cap <= 65536);
+    }
+    ASSERT_EQ(ctx.live_len, WINDOW);
+    for (size_t i = TOTAL - WINDOW; i < TOTAL; i++) {
+        tl_py_live_note_drop(&ctx, (PyObject*)(uintptr_t)(0x100000 + 64 * i));
+    }
+    ASSERT_EQ(ctx.live_len, 0);
+    printf("(largest table %zu slots) ", worst);
+    tl_py_handle_ctx_destroy(&ctx);
+}
+
+/* What one tp_traverse visits, in order. */
+typedef struct {
+    PyObject** seen;
+    size_t n;
+    size_t cap;
+} visit_log_t;
+
+static int record_visit(PyObject* obj, void* arg)
+{
+    visit_log_t* v = (visit_log_t*)arg;
+    if (v->n < v->cap) {
+        v->seen[v->n] = obj;
+    }
+    v->n++;
+    return 0;
+}
+
+enum { F105_POOL = 400, F105_VISITS = 1 << 16 };
+
+/* The multiset a live table must hold: distinct payloads in first-insert order, each with its record count. A payload
+ * whose count falls to 0 leaves; inserted again, it goes to the end. */
+typedef struct {
+    PyObject* obj[F105_POOL];
+    uint64_t count[F105_POOL];
+    size_t n;
+} f105_model_t;
+
+static uint64_t f105_rng = 88172645463325252ULL;
+
+static uint64_t f105_next(void)
+{
+    f105_rng ^= f105_rng << 13;
+    f105_rng ^= f105_rng >> 7;
+    f105_rng ^= f105_rng << 17;
+    return f105_rng;
+}
+
+static tl_status_t f105_insert(tl_py_handle_ctx_t* ctx, f105_model_t* m, PyObject* o)
+{
+    tl_status_t st = tl_py_live_note_n(ctx, &o, 1, 0, 1);
+    size_t i = 0;
+    while (i < m->n && m->obj[i] != o) {
+        i++;
+    }
+    if (i == m->n) {
+        m->obj[m->n] = o;
+        m->count[m->n++] = 0;
+    }
+    m->count[i]++;
+    return st;
+}
+
+static void f105_drop(tl_py_handle_ctx_t* ctx, f105_model_t* m, size_t i)
+{
+    tl_py_live_note_drop(ctx, m->obj[i]);
+    if (--m->count[i] == 0) {
+        for (size_t j = i + 1; j < m->n; j++) {
+            m->obj[j - 1] = m->obj[j];
+            m->count[j - 1] = m->count[j];
+        }
+        m->n--;
+    }
+}
+
+/* 0 when one traverse visits each live payload once per record, in first-insert order; else prints the difference. */
+static int f105_check(tl_py_handle_ctx_t* ctx, const f105_model_t* m, PyObject** buf, const char* phase)
+{
+    visit_log_t v = {buf, 0, F105_VISITS};
+    (void)tl_py_handle_ctx_traverse(ctx, record_visit, &v);
+    size_t k = 0;
+    for (size_t i = 0; i < m->n; i++) {
+        for (uint64_t c = 0; c < m->count[i]; c++, k++) {
+            if (k >= v.n || k >= F105_VISITS || buf[k] != m->obj[i]) {
+                printf("\n    %s: visit %zu of %zu is not live payload %zu of %zu in first-insert order",
+                       phase, k, v.n, i, m->n);
+                return -1;
+            }
+        }
+    }
+    if (v.n != k || ctx->live_len != m->n) {
+        printf("\n    %s: %zu visits and %zu entries, expected %zu and %zu", phase, v.n, ctx->live_len, k, m->n);
+        return -1;
+    }
+    return 0;
+}
+
+/* F-105: tp_traverse visited the payloads in pointer-hash order and walked every slot of the hash table, empty ones
+ * included; CPython 3.14 pays heavily for visiting old objects out of allocation order (1M bulk-loaded dicts: a
+ * collection took 11x an ordered list). The table keeps its entries in first-insert order, so one traverse visits each
+ * live payload once per record in that order, across growth, compaction and shrink rebuilds, with shared payloads,
+ * drops and re-inserts interleaved; and it examines no slot beyond the entries (test-build counter test_walked). */
+TEST(f105_traverse_visits_live_payloads_in_first_insert_order)
+{
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    PyObject* pool[F105_POOL];
+    for (int i = 0; i < F105_POOL; i++) {
+        pool[i] = PyDict_New();
+        ASSERT(pool[i] != NULL);
+    }
+    f105_model_t* m = (f105_model_t*)calloc(1, sizeof(*m));
+    PyObject** buf = (PyObject**)malloc(F105_VISITS * sizeof(*buf));
+    ASSERT(m != NULL && buf != NULL);
+
+    for (int i = 0; i < 300; i++) {   /* growth rebuilds */
+        ASSERT_EQ(f105_insert(&ctx, m, pool[i]), TL_OK);
+    }
+    int bad = f105_check(&ctx, m, buf, "after 300 inserts");
+    ASSERT_EQ(bad, 0);
+    size_t grown = tl_py_test_live_cap(&ctx);
+
+    for (int k = 0; k < 6000; k++) {   /* shared payloads, drops, re-inserts: holes, compactions */
+        uint64_t r = f105_next();
+        if (r % 5 < 3 || m->n == 0) {
+            ASSERT_EQ(f105_insert(&ctx, m, pool[(r >> 8) % F105_POOL]), TL_OK);
+        } else {
+            f105_drop(&ctx, m, (size_t)((r >> 8) % m->n));
+        }
+        if (k % 500 == 499) {
+            bad = f105_check(&ctx, m, buf, "churn");
+            ASSERT_EQ(bad, 0);
+        }
+    }
+
+    while (m->n > 5) {   /* shrink rebuilds */
+        f105_drop(&ctx, m, (size_t)(f105_next() % m->n));
+    }
+    bad = f105_check(&ctx, m, buf, "after the drops");
+    ASSERT_EQ(bad, 0);
+    size_t shrunk = tl_py_test_live_cap(&ctx);
+    if (!(shrunk < grown)) {
+        printf("\n    trigger not reached: %zu index slots after the drops, %zu before", shrunk, grown);
+    }
+    ASSERT(shrunk < grown);
+
+    for (int i = 0; i < F105_POOL && m->n < 205; i++) {   /* fresh payloads: rebuilds drop the holes */
+        size_t j = 0;
+        while (j < m->n && m->obj[j] != pool[i]) {
+            j++;
+        }
+        if (j == m->n) {
+            ASSERT_EQ(f105_insert(&ctx, m, pool[i]), TL_OK);
+        }
+    }
+    bad = f105_check(&ctx, m, buf, "after the fresh inserts");
+    ASSERT_EQ(bad, 0);
+    atomic_store(&ctx.test_walked, 0);
+    visit_log_t v = {buf, 0, F105_VISITS};
+    (void)tl_py_handle_ctx_traverse(&ctx, record_visit, &v);
+    uint64_t walked = atomic_load(&ctx.test_walked);
+    if (walked != m->n) {
+        printf("\n    one traverse examined %llu slots for %zu live payloads", (unsigned long long)walked, m->n);
+    }
+    ASSERT_EQ(walked, m->n);
+    printf("(index %zu -> %zu -> %zu slots) ", grown, shrunk, tl_py_test_live_cap(&ctx));
+
+    while (m->n > 0) {
+        f105_drop(&ctx, m, 0);
+    }
+    tl_py_handle_ctx_destroy(&ctx);
+    for (int i = 0; i < F105_POOL; i++) {
+        Py_DECREF(pool[i]);
+    }
+    free(buf);
+    free(m);
+}
+
+/* F-008: the context's teardown released the live table's payloads from a scratch array of one slot per stored
+ * record; when that malloc failed it emptied the table without a single Py_DECREF and every payload leaked, silently
+ * in release builds. The table is detached and walked in place: with every allocation of py_handle.c failing, 1,000
+ * distinct payloads and one payload stored 1,000 times all come back to their base reference counts. */
+TEST(f008_live_release_all_exact_refcounts_under_alloc_failure)
+{
+    enum { N = 1000 };
+    tl_py_handle_ctx_t* ctx = tl_py_handle_ctx_new(0);
+    ASSERT(ctx != NULL);
+    PyObject* shared = PyDict_New();
+    ASSERT(shared != NULL);
+    Py_ssize_t shared_base = Py_REFCNT(shared);
+    PyObject* objs[N];
+    Py_ssize_t base[N];
+    for (int i = 0; i < N; i++) {
+        objs[i] = PyDict_New();
+        ASSERT(objs[i] != NULL);
+        base[i] = Py_REFCNT(objs[i]);
+        Py_INCREF(objs[i]);   /* the log's references */
+        Py_INCREF(shared);
+        ASSERT_EQ(tl_py_live_note_n(ctx, &objs[i], 1, 0, 1), TL_OK);
+        ASSERT_EQ(tl_py_live_note_n(ctx, &shared, 1, 0, 1), TL_OK);
+    }
+
+    tl_py_test_fail_allocations(1);
+    tl_py_handle_ctx_decref(ctx);   /* the last reference: the live table goes */
+    tl_py_test_fail_allocations(0);
+
+    int kept = 0;
+    for (int i = 0; i < N; i++) {
+        kept += Py_REFCNT(objs[i]) != base[i];
+    }
+    if (kept != 0 || Py_REFCNT(shared) != shared_base) {
+        printf("\n    %d of %d payloads kept a reference; the shared one %lld",
+               kept, N, (long long)(Py_REFCNT(shared) - shared_base));
+    }
+    ASSERT_EQ(kept, 0);
+    ASSERT_EQ(Py_REFCNT(shared), shared_base);
+    for (int i = 0; i < N; i++) {
+        Py_DECREF(objs[i]);
+    }
+    Py_DECREF(shared);
+}
+
 /**
  * Run all py_handle tests. Returns number of failures.
  * Python must already be initialized before calling this.
@@ -491,6 +742,9 @@ int run_py_handle_tests(void)
     run_multiple_on_drop_concurrent_simulation();
     run_f171_cursor_restarts_on_rising_stamps();
     run_f170_shared_payload_removed_before_and_after_a_reader();
+    run_f095_address_churn_keeps_the_live_table_compact();
+    run_f105_traverse_visits_live_payloads_in_first_insert_order();
+    run_f008_live_release_all_exact_refcounts_under_alloc_failure();
 
     return tests_failed;
 }
