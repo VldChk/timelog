@@ -1288,6 +1288,75 @@ TEST_DECLARE(f043_snapshots_keep_their_run_across_growth_and_seal) {
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
+/* F-043, the deletes (CP6A-A-1): the first snapshot after a delete copied all
+ * pending tombstones under writer_mu, 32 bytes each: 33,040 bytes at 1,024
+ * point deletes, up to memtable_max_bytes. A capture now shares them as it
+ * shares the run, and a delete later than every pending one appends past what
+ * a reader was given. Each measured delete runs while a snapshot holds the
+ * pending deletes and is adjacent to the last one (its own seq, so the two do
+ * not merge): it allocates nothing, and the capture after it a constant few
+ * bytes, at 1,000, 10,000 and the most a 1 MiB memtable holds next to 1,000
+ * records (24 B per record, 32 per interval). */
+TEST_DECLARE(f043_capture_after_a_delete_shares_the_tombstones) {
+    const size_t n_rec = 1000;
+    const size_t most = (TL_DEFAULT_MEMTABLE_MAX_BYTES - 24 * n_rec - 1) / 32;
+    const size_t marks[3] = { 1000, 10000, most };
+    long long del_bytes[3] = { 0, 0, 0 };
+    size_t cap_bytes[3] = { 0, 0, 0 };
+    bool isolated = true;
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (size_t i = 0; i < n_rec; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)(2 * i), i + 1));
+    }
+    size_t mi = 0;
+    for (size_t t = 1; t <= most; t++) {
+        tl_ts_t ts = (tl_ts_t)(1000000 + t);
+        if (mi == 3 || t != marks[mi]) {
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, ts, ts + 1));
+            continue;
+        }
+        tl_snapshot_t* held = NULL;
+        tl_snapshot_t* after = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &held));
+        size_t before = f157_live;
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, ts, ts + 1));
+        del_bytes[mi] = (long long)f157_live - (long long)before;
+        before = f157_live;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &after));
+        cap_bytes[mi] = f157_live - before;
+        tl_stats_t sh;
+        tl_stats_t sa;
+        TEST_ASSERT_STATUS(TL_OK, tl_stats(held, &sh));
+        TEST_ASSERT_STATUS(TL_OK, tl_stats(after, &sa));
+        isolated = isolated && sh.tombstone_count == t - 1 && sa.tombstone_count == t;
+        tl_snapshot_release(after);
+        tl_snapshot_release(held);
+        mi++;
+    }
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000000 + (tl_ts_t)most + 1,
+                                              1000000 + (tl_ts_t)most + 2));
+    tl_stats_t sealed = func_stats(tl);
+    TEST_ASSERT_MSG(s.memtable_sealed_runs == 0 && s.tombstone_count == most &&
+                    sealed.memtable_sealed_runs == 1,
+                    "trigger not reached: the last mark is not the most deletes the memtable holds");
+    TEST_ASSERT_MSG(isolated, "a snapshot held across a delete sees it, or the next one misses it");
+
+    char msg[360];
+    snprintf(msg, sizeof(msg),
+             "F-043: at %zu, %zu and %zu pending deletes the snapshot after a delete allocated %zu, %zu "
+             "and %zu bytes (want the same few bytes at each) and the delete under a held snapshot "
+             "%lld, %lld and %lld (want none): the tombstones are copied, not shared",
+             marks[0], marks[1], marks[2], cap_bytes[0], cap_bytes[1], cap_bytes[2],
+             del_bytes[0], del_bytes[1], del_bytes[2]);
+    TEST_ASSERT_MSG(cap_bytes[0] < 1024 && cap_bytes[1] == cap_bytes[0] &&
+                    cap_bytes[2] == cap_bytes[0] &&
+                    del_bytes[0] <= 0 && del_bytes[1] <= 0 && del_bytes[2] <= 0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
 /* F-161: the memview cache pinned the memrun a flush had just published, as
  * L0 pages and as the dead memrun, until the next snapshot: 32.8 bytes per
  * record after a 1M-record batch and a flush (42.9 at 5M in the review). */
@@ -1353,6 +1422,44 @@ TEST_DECLARE(f161_flush_frees_the_cached_memrun) {
     TEST_ASSERT_MSG(discarded <= 1.0, msg);
     tl_close(tl);
     TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* F-043 (CP6A-C-5): both deletes drop the cached memview first. Kept, it would
+ * share the pending deletes, so a delete that rewrites them, inside the set or
+ * over its start, would copy all of them instead of splicing in place:
+ * 32 bytes per pending delete. */
+TEST_DECLARE(f043_deletes_drop_the_cached_memview) {
+    tl_timelog_t* tl = f043_open(TL_DEFAULT_MEMTABLE_MAX_BYTES, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t i = 0; i < 1000; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 4 * i, 4 * i + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));   /* caches a memview */
+    tl_snapshot_release(snap);
+    size_t before = f157_live;
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 2002, 2003));   /* between two pending */
+    long long inside = (long long)f157_live - (long long)before;
+
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_snapshot_release(snap);
+    before = f157_live;
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, 2000));        /* over the first 500 */
+    long long over = (long long)f157_live - (long long)before;
+    tl_stats_t s = func_stats(tl);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+
+    TEST_ASSERT_MSG(s.tombstone_count == 502, "trigger not reached: the deletes did not land as planned");
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-043: tl_delete_range inside the pending deletes allocated %lld bytes after a released "
+             "snapshot (want none): the cached memview kept them shared", inside);
+    TEST_ASSERT_MSG(inside <= 0, msg);
+    snprintf(msg, sizeof(msg),
+             "F-043: tl_delete_before over the pending deletes allocated %lld bytes after a released "
+             "snapshot (want none): the cached memview kept them shared", over);
+    TEST_ASSERT_MSG(over <= 0, msg);
 }
 
 /* F-108 part a: the seal handed the run to its memrun with the capacity that
@@ -3784,6 +3891,8 @@ void run_functional_tests(void) {
     RUN_TEST(f157_unsorted_batch_memory);
     RUN_TEST(f043_capture_after_append_shares_the_run);
     RUN_TEST(f043_snapshots_keep_their_run_across_growth_and_seal);
+    RUN_TEST(f043_capture_after_a_delete_shares_the_tombstones);
+    RUN_TEST(f043_deletes_drop_the_cached_memview);
     RUN_TEST(f161_flush_frees_the_cached_memrun);
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);

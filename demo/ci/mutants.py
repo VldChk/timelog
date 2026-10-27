@@ -244,9 +244,9 @@ mut("F-021", "core", "killed", (A, "tl_ooorun_len(run),\n                       
     why="stack 01: count uses the memrun watermark for its OOO runs")
 # Re-anchored by F-048 (CP5): its splice replaced stack 02's 2 * len + 1 reserve.
 IV = "core/src/internal/tl_intervals.c"
-mut("F-022", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = intervals_reserve(iv, iv->len - k + n);\n    }",
+mut("F-022", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = (rc != NULL) ? intervals_reserve_shared(",   # re-anchored by cp6a-fix-a
                                 "    if (st == TL_OK) {\n        memcpy(&iv->data[lo], pieces.data, TL_MIN(n, k) * sizeof(tl_interval_t));   /* MUTANT */\n"
-                                "        st = intervals_reserve(iv, iv->len - k + n);\n    }"),
+                                "        st = (rc != NULL) ? intervals_reserve_shared("),
     why="the splice writes its pieces before the reserve, so a failed growth leaves a half-applied delete "
         "(f022_splice_enomem_changes_nothing)")
 mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;", "    int64_t diff_;\n    if (tl_sub_overflow_i64(ts, window_origin, &diff_)) {\n        return TL_EOVERFLOW;   /* MUTANT */\n    }\n    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;"),
@@ -1622,10 +1622,11 @@ mut("F-043-seal", "core", "killed", (MT, _SEAL, "    bool shared = false;   /* M
 mut("F-043-seal-oracle", "oracle", "killed", (MT, _SEAL, "    bool shared = false;   /* MUTANT: the seal ignores readers */\n"),
     why="a seal filters a run in place while a held snapshot reads it: the snapshot sees survivors shifted over its "
         "records")
-mut("F-043-tombs", "core", "killed",
-    (MT, "        tl_rcbuf_release(mt->tombs_snap);   /* the next capture copies the new set */\n        mt->tombs_snap = NULL;\n",
-     "        /* MUTANT: the old tombstone copy stays shared */\n"),
-    why="a capture after a delete shares the tombstone copy made before it (f043_captures_share_the_tombstones_until_a_delete)")
+_IVS = (IV, "    if (first < iv->len && tl_rcbuf_shared(*rc)) {\n",   # re-anchored by cp6a-fix-a: the copy is gone
+        "    if (0) {   /* MUTANT: a rewrite under readers writes in place */\n")
+mut("F-043-tombs", "core", "killed", _IVS,
+    why="a delete that rewrites an interval a memview holds splices in place under it, so the memview's tombstones "
+        "change (f043_shared_splice_matches_cell_model: 'a reader's prefix changed'; f043_memviews_share_the_tombstones)")
 _POPDROP = "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
 mut("F-161", "core", "killed", (TL, "observed atomically. */\n" + _POPDROP, "observed atomically. */\n"),
     why="a published flush leaves the cached memview pinning its memrun until the next snapshot: 32.8 B/record "
@@ -1640,6 +1641,28 @@ mut("F-108", "core", "killed",
      "        (void)0;   /* MUTANT: the memrun keeps the doubled capacity */\n"),
     why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
         "(f108_seal_fits_the_run)")
+
+# ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
+# deletes' cache drops (CP6A-C-5) -----------------------------------------------------------------------------------
+mut("F-043-tombs-trim", "core", "killed",
+    (IV, "    while (st == TL_OK && same < k && same < n &&\n", "    while (0 && st == TL_OK && same < k && same < n &&   /* MUTANT */\n"),
+    why="a delete adjacent to the last one counts as a rewrite, so under a reader it copies every pending delete "
+        "(f043_capture_after_a_delete_shares_the_tombstones: the deletes allocated 32,024, 320,024 and 1,024,568 B)")
+mut("F-043-tombs-pin", "core", "killed",
+    (MV, "        mv->tombs_buf = tl_rcbuf_acquire(mt->tombs);\n        mv->active_tombs = TL_RCBUF_DATA(mv->tombs_buf, const tl_interval_t);\n",
+     "        mv->tombs_buf = NULL;   /* MUTANT: the tombstones are not pinned */\n"
+     "        mv->active_tombs = TL_RCBUF_DATA(mt->tombs, const tl_interval_t);\n"),
+    why="a capture reads the tombstones without a reference: a copy on write frees them under it "
+        "(f043_memviews_share_the_tombstones)")
+mut("F-043-cache-delete", "core", "killed",
+    (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);\n",
+     "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);   /* MUTANT: cache kept */\n"),
+    why="tl_delete_range keeps the cached memview, which shares the pending deletes: one inside them copies all of "
+        "them, 32,056 B at 1,001 (f043_deletes_drop_the_cached_memview)")
+mut("F-043-cache-before", "core", "killed",
+    (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);\n",
+     "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);   /* MUTANT: cache kept */\n"),
+    why="the same for tl_delete_before over the pending deletes (f043_deletes_drop_the_cached_memview)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -114,6 +114,40 @@ static tl_status_t intervals_union_impl(tl_intervals_t* out,
                                         const tl_interval_t* a, size_t a_len,
                                         const tl_interval_t* b, size_t b_len);
 
+static bool interval_eq(const tl_interval_t* a, const tl_interval_t* b) {
+    return a->start == b->start && a->end_unbounded == b->end_unbounded &&
+           (a->end_unbounded || a->end == b->end) && a->max_seq == b->max_seq;
+}
+
+/* Room for min_cap intervals in the set iv, whose array is the refcounted
+ * buffer *rc, before a splice that writes from index first on (F-043). A
+ * reader holds the first iv->len intervals or fewer, so writing past them is
+ * safe even while it shares the buffer; rewriting one of them moves the set to
+ * a buffer of its own first (copy on write), and growth while shared copies too
+ * (tl_rcbuf_reserve). On error iv and *rc are unchanged. */
+static tl_status_t intervals_reserve_shared(tl_intervals_t* iv, tl_rcbuf_t** rc,
+                                            size_t first, size_t min_cap) {
+    if (first < iv->len && tl_rcbuf_shared(*rc)) {
+        tl_rcbuf_t* b = tl_rcbuf_create(iv->alloc, TL_MAX(min_cap, iv->len),
+                                        sizeof(tl_interval_t));
+        if (b == NULL) {
+            return TL_ENOMEM;
+        }
+        memcpy(b->data, iv->data, iv->len * sizeof(tl_interval_t));
+        tl_rcbuf_release(*rc);   /* its readers keep it */
+        *rc = b;
+    } else {
+        tl_status_t st = tl_rcbuf_reserve(iv->alloc, rc, iv->len, min_cap,
+                                          sizeof(tl_interval_t));
+        if (st != TL_OK) {
+            return st;
+        }
+    }
+    iv->data = TL_RCBUF_DATA(*rc, tl_interval_t);
+    iv->cap = (*rc)->cap;
+    return TL_OK;
+}
+
 /* Insert [t1, t2), or [t1, +inf) when t2_unbounded, at seq (F-048): the
  * intervals [lo, hi) that touch it are replaced by their union with it. lo is
  * the first interval ending at or after t1 and hi the first starting after
@@ -121,8 +155,10 @@ static tl_status_t intervals_union_impl(tl_intervals_t* out,
  * outside [lo, hi) stays apart from the new pieces. Cost: two binary
  * searches, the union of the k = hi - lo touched intervals, one memmove of
  * the tail. Every allocation comes before the first write to iv, so
- * TL_ENOMEM leaves the set unchanged (F-022). */
-static tl_status_t intervals_splice(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2,
+ * TL_ENOMEM leaves the set unchanged (F-022). rc: NULL, or the shared buffer
+ * that holds iv's array (tl_intervals_insert_shared). */
+static tl_status_t intervals_splice(tl_intervals_t* iv, tl_rcbuf_t** rc,
+                                    tl_ts_t t1, tl_ts_t t2,
                                     bool t2_unbounded, tl_seq_t seq) {
     size_t lo = 0;
     size_t hi = iv->len;
@@ -163,12 +199,21 @@ static tl_status_t intervals_splice(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2,
     tl_status_t st = intervals_union_impl(&pieces, k > 0 ? &iv->data[lo] : NULL, k,
                                           &add, 1);
     size_t n = pieces.len;
+    /* Leading pieces equal to the intervals they replace are not written
+     * again: a delete after the last one, even one adjacent to it (another
+     * seq, so they do not merge), then only appends (F-043). */
+    size_t same = 0;
+    while (st == TL_OK && same < k && same < n &&
+           interval_eq(&pieces.data[same], &iv->data[lo + same])) {
+        same++;
+    }
     if (st == TL_OK) {
-        st = intervals_reserve(iv, iv->len - k + n);
+        st = (rc != NULL) ? intervals_reserve_shared(iv, rc, lo + same, iv->len - k + n)
+                          : intervals_reserve(iv, iv->len - k + n);
     }
     if (st == TL_OK) {
         memmove(&iv->data[lo + n], &iv->data[hi], (iv->len - hi) * sizeof(tl_interval_t));
-        memcpy(&iv->data[lo], pieces.data, n * sizeof(tl_interval_t));
+        memcpy(&iv->data[lo + same], &pieces.data[same], (n - same) * sizeof(tl_interval_t));
         iv->len = iv->len - k + n;
     }
     if (pieces.data != local) {
@@ -186,7 +231,7 @@ tl_status_t tl_intervals_insert(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2, tl_s
     if (t1 > t2 || seq == 0) {
         return TL_EINVAL;
     }
-    return intervals_splice(iv, t1, t2, false, seq);
+    return intervals_splice(iv, NULL, t1, t2, false, seq);
 }
 
 tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv, tl_ts_t t1, tl_seq_t seq) {
@@ -194,7 +239,29 @@ tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv, tl_ts_t t1, tl_seq
     if (seq == 0) {
         return TL_EINVAL;
     }
-    return intervals_splice(iv, t1, 0, true, seq);
+    return intervals_splice(iv, NULL, t1, 0, true, seq);
+}
+
+tl_status_t tl_intervals_insert_shared(tl_rcbuf_t** rc, size_t* len, tl_alloc_ctx_t* alloc,
+                                       tl_ts_t t1, tl_ts_t t2, tl_seq_t seq) {
+    TL_ASSERT(rc != NULL && len != NULL && alloc != NULL);
+    TL_ASSERT(*rc != NULL || *len == 0);
+
+    if (t1 == t2) {
+        return TL_OK;
+    }
+    if (t1 > t2 || seq == 0) {
+        return TL_EINVAL;
+    }
+    tl_intervals_t iv = {
+        .data = (*rc != NULL) ? TL_RCBUF_DATA(*rc, tl_interval_t) : NULL,
+        .len = *len,
+        .cap = (*rc != NULL) ? (*rc)->cap : 0,
+        .alloc = alloc
+    };
+    tl_status_t st = intervals_splice(&iv, rc, t1, t2, false, seq);
+    *len = iv.len;
+    return st;
 }
 
 /*===========================================================================*/

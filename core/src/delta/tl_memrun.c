@@ -135,7 +135,9 @@ void tl_memrun_release(tl_memrun_t* mr) {
         if (mr->ooo_runs != NULL) {
             tl_ooorunset_release(mr->ooo_runs);
         }
-        if (mr->tombs != NULL) {
+        if (mr->tombs_owner != NULL) {
+            tl_rcbuf_release(mr->tombs_owner);
+        } else if (mr->tombs != NULL) {
             tl__free(mr->alloc, mr->tombs);
         }
         tl__free(mr->alloc, mr);

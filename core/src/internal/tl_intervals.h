@@ -3,6 +3,7 @@
 
 #include "tl_defs.h"
 #include "tl_alloc.h"
+#include "tl_rcbuf.h"
 
 /*===========================================================================
  * Interval Set
@@ -106,6 +107,20 @@ tl_status_t tl_intervals_insert(tl_intervals_t* iv,
 tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv,
                                            tl_ts_t t1,
                                            tl_seq_t seq);
+
+/**
+ * tl_intervals_insert on a set that readers share (F-043): its array is the
+ * first *len intervals of the refcounted buffer *rc (NULL while empty), and a
+ * reader holds a reference and some prefix of them. The insert writes in place
+ * while no reader shares *rc, or when it leaves the first *len intervals as
+ * they are and only appends after them: every insert later than the last
+ * interval, adjacent or not. Any other insert under a reader moves the set to
+ * a new buffer (copy on write) and leaves the old one to its readers; growth
+ * under a reader copies too. TL_ENOMEM leaves *rc and *len unchanged.
+ */
+tl_status_t tl_intervals_insert_shared(tl_rcbuf_t** rc, size_t* len,
+                                       tl_alloc_ctx_t* alloc,
+                                       tl_ts_t t1, tl_ts_t t2, tl_seq_t seq);
 
 /*---------------------------------------------------------------------------
  * Point Containment
