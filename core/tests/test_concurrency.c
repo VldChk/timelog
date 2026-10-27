@@ -597,9 +597,10 @@ TEST_DECLARE(conc_writer_reader_interleave) {
  * active records and flushes. Per round the writer also holds two snapshots
  * of its own: G across a growth of the run, H across the flush's seal, which
  * drops records H still shows. The readers check that every record pairs its
- * handle with its timestamp, in order, and that the count matches the scan;
- * G and H must equal the writer's model at their capture. Under TSan every
- * access to the shared buffers is checked.
+ * handle with its timestamp, in strictly increasing order (every timestamp is
+ * unique, so a record seen twice fails too), and that the count matches the
+ * scan; G and H must equal the writer's model at their capture. Under TSan
+ * every access to the shared buffers is checked.
  *---------------------------------------------------------------------------*/
 #define F043_READERS 4
 #define F043_ROUNDS  20
@@ -625,7 +626,7 @@ static void* f043_reader(void* arg) {
             tl_ts_t prev = TL_TS_MIN;
             tl_status_t st;
             while ((st = tl_iter_next(it, &rec)) == TL_OK) {
-                ok = ok && rec.ts >= prev && rec.handle == (tl_handle_t)rec.ts + 1;
+                ok = ok && (n == 0 || rec.ts > prev) && rec.handle == (tl_handle_t)rec.ts + 1;
                 prev = rec.ts;
                 n++;
             }
@@ -722,15 +723,115 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
     free(mg.recs);
     free(mh.recs);
 
+    /* The defects first, then the triggers (CP6A-C-7): a broken seal must
+     * not report a liveness trigger instead. */
     TEST_ASSERT_EQ(F043_READERS, started);
     TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
+    TEST_ASSERT_MSG(isolated, "a snapshot held across a growth or a seal differs from its model");
+    TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
     TEST_ASSERT_MSG(reads_during >= F043_READERS,
                     "trigger not reached: the readers did not read while the writer wrote");
     TEST_ASSERT_MSG(grew, "trigger not reached: the run did not grow past a snapshot's buffer");
     TEST_ASSERT_MSG(shared_seal, "trigger not reached: the flush sealed a run no snapshot shared");
-    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
-    TEST_ASSERT_MSG(isolated, "a snapshot held across a growth or a seal differs from its model");
-    TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
+}
+
+/*---------------------------------------------------------------------------
+ * Test: f043_tsan_handoff_of_shared_buffers
+ *
+ * F-043 (CP6A-C-3): the orders D25's sharing rests on, made deterministic for
+ * TSan; the readers above reach them only by timing. Every signal between the
+ * threads is a relaxed flag, so it adds no happens-before edge.
+ * 1. The reader reads the run its snapshot shares and releases it; then the
+ *    writer grows the run in place. The only edge from those reads to the
+ *    realloc is the refcount: the reader's acq_rel release, the writer's
+ *    acquire load in tl_rcbuf_shared.
+ * 2. The reader holds the pending deletes while the writer adds one adjacent
+ *    to the last (another seq, so the two stay apart), and reads them only
+ *    then: the writer must append past what the reader was given and leave
+ *    the unchanged last interval alone.
+ * Without TSan the test checks only what the reader saw.
+ *---------------------------------------------------------------------------*/
+typedef struct {
+    tl_timelog_t* tl;
+    tl_atomic_u32 phase;
+    uint64_t seen_run;      /* records the reader scanned in step 1 */
+    uint64_t seen_tombs;    /* tombstones its snapshot of step 2 counts */
+} f043_ho_t;
+
+static void f043_ho_wait(f043_ho_t* h, uint32_t phase) {
+    while (tl_atomic_load_relaxed_u32(&h->phase) != phase) {
+        tl_sleep_ms(1);
+    }
+}
+
+static uint64_t f043_ho_scan(tl_snapshot_t* snap) {
+    uint64_t n = 0;
+    tl_iter_t* it = NULL;
+    if (tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK) {
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            n++;
+        }
+    }
+    tl_iter_destroy(it);
+    return n;
+}
+
+static void* f043_ho_reader(void* arg) {
+    f043_ho_t* h = (f043_ho_t*)arg;
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {   /* shares 15 records in 16 slots */
+        tl_atomic_store_relaxed_u32(&h->phase, 1);
+        f043_ho_wait(h, 2);                             /* the writer appended a 16th */
+        h->seen_run = f043_ho_scan(snap);
+        tl_snapshot_release(snap);                      /* the last reference to the run */
+    }
+    tl_atomic_store_relaxed_u32(&h->phase, 3);
+    f043_ho_wait(h, 4);                                 /* one delete pending */
+    snap = NULL;
+    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {
+        tl_atomic_store_relaxed_u32(&h->phase, 5);
+        f043_ho_wait(h, 6);                             /* the writer appended a second */
+        tl_stats_t s;
+        h->seen_tombs = tl_stats(snap, &s) == TL_OK ? s.tombstone_count : 0;
+        (void)f043_ho_scan(snap);
+        tl_snapshot_release(snap);
+    }
+    tl_atomic_store_relaxed_u32(&h->phase, 7);
+    return NULL;
+}
+
+TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    f043_ho_t h;
+    memset(&h, 0, sizeof(h));
+    tl_atomic_init_u32(&h.phase, 0);
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &h.tl));
+    for (tl_ts_t ts = 0; ts < 15; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(h.tl, ts, (tl_handle_t)ts + 1));
+    }
+    tl_thread_t th;
+    TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th, f043_ho_reader, &h));
+    f043_ho_wait(&h, 1);
+    tl_status_t st1 = tl_append(h.tl, 15, 16);          /* fits: the reader still shares */
+    tl_atomic_store_relaxed_u32(&h.phase, 2);
+    f043_ho_wait(&h, 3);
+    tl_status_t st2 = tl_append(h.tl, 16, 17);          /* 17 > 16 slots: grows in place */
+    tl_status_t st3 = tl_delete_range(h.tl, 100, 101);
+    tl_atomic_store_relaxed_u32(&h.phase, 4);
+    f043_ho_wait(&h, 5);
+    tl_status_t st4 = tl_delete_range(h.tl, 101, 102);  /* appends past the reader's one */
+    tl_atomic_store_relaxed_u32(&h.phase, 6);
+    f043_ho_wait(&h, 7);
+    tl_thread_join(&th, NULL);
+    tl_close(h.tl);
+
+    TEST_ASSERT(st1 == TL_OK && st2 == TL_OK && st3 == TL_OK && st4 == TL_OK);
+    TEST_ASSERT_EQ_U64(15, h.seen_run);
+    TEST_ASSERT_EQ_U64(1, h.seen_tombs);
 }
 
 /*===========================================================================
@@ -999,6 +1100,44 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
     TEST_ASSERT_EQ_U64(0, manual_waits);
 }
 
+/* F-043, F-108 (CP6A-C-5): the seal tl_wait_backpressure performs runs
+ * through try_seal_once, which drops the cached memview first: a reader may
+ * have filled it since the write that returned TL_EBUSY. Kept, the cache
+ * shares the run, so the seal hands the run on at its doubled capacity
+ * (F-108 part a). The worker flushes the full queue, the test's last stats
+ * snapshot is cached, the worker is parked again, and the wait seals; the
+ * worker's flush of that memrun waits at the gate, so the test can look. */
+TEST_DECLARE(f043_wait_backpressure_seal_drops_the_cached_memview) {
+    tl_timelog_t* tl = NULL;
+    tl_ts_t n = bp_fill_parked(&tl);
+    TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
+    tl_atomic_store_release_u32(&g_bp_gate, 0);
+    tl_stats_t s = conc_stats(tl);
+    for (int i = 0; i < 1000 && s.memtable_sealed_runs > 0; i++) {
+        tl_sleep_ms(10);   /* liveness poll: the worker flushes the queue (up to 10 s) */
+        s = conc_stats(tl);
+    }
+    tl_atomic_store_release_u32(&g_bp_gate, 1);
+    bool cached = s.memtable_sealed_runs == 0 && tl->memview_cache != NULL &&
+                  tl_rcbuf_shared(tl->memtable.run);
+    tl_status_t st = tl_wait_backpressure(tl, 30000);
+    const tl_memtable_t* mt = &tl->memtable;
+    const tl_memrun_t* mr = (mt->sealed_len == 1) ? tl_memtable_sealed_at(mt, 0) : NULL;
+    bool fitted = mr != NULL && mr->run_owner != NULL && mr->run_owner->cap == mr->run_len;
+    size_t slots = (mr != NULL && mr->run_owner != NULL) ? mr->run_owner->cap : 0;
+    size_t len = (mr != NULL) ? mr->run_len : 0;
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_MSG(cached, "trigger not reached: no cached memview shared the run before the wait");
+    TEST_ASSERT_STATUS(TL_OK, st);
+    char msg[200];
+    snprintf(msg, sizeof(msg),
+             "F-043: the seal of tl_wait_backpressure kept %zu slots for %zu records: the cached "
+             "memview shared the run", slots, len);
+    TEST_ASSERT_MSG(fitted, msg);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
 /*---------------------------------------------------------------------------
  * CP5-A-1 (F-044): an application thread that appends one record and flushes,
  * as fast as it can, next to the background worker (the review's starve.c,
@@ -1095,6 +1234,7 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f116_oracle_readers_during_maintenance);
     RUN_TEST_OR_EXIT(conc_writer_reader_interleave);
     RUN_TEST_OR_EXIT(f043_readers_share_the_run_across_growth_and_seal);
+    RUN_TEST_OR_EXIT(f043_tsan_handoff_of_shared_buffers);
     RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
 
     /* Backpressure wait (F-003) */
@@ -1104,4 +1244,5 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f003_wait_backpressure_timeout);
     RUN_TEST_OR_EXIT(f003_stop_ends_backpressure_wait);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_no_worker);
+    RUN_TEST_OR_EXIT(f043_wait_backpressure_seal_drops_the_cached_memview);
 }

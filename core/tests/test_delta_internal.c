@@ -1746,7 +1746,7 @@ TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
         memset(&mv, 0, sizeof(mv));
         if (shared) {
             TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
-            TEST_ASSERT(mv.run_buf == mt.run);
+            TEST_ASSERT(mv.run_buf == mt.run && mv.run_seq_buf == mt.run_seqs);
         }
         if (hi > lo) {
             TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, (tl_ts_t)(10 * lo),

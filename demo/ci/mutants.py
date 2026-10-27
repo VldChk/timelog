@@ -215,8 +215,8 @@ ALGO_M = [
     ("M08a", "core/src/query/tl_segment_range.h", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_start_ge(cat, t2);", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_first_ge(cat, t2);", "range end page located with the max_ts fence", "killed"),
     ("M08b", CMP, "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n            }", "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n                continue; /* MUTANT */\n            }", "compaction drops the first record of each window", "killed"),
     ("M08c", "core/src/storage/tl_manifest.c", "        if (m->l1[mid]->max_ts < t1) {", "        if (m->l1[mid]->max_ts <= t1) {", "L1 search skips a segment whose max_ts == t1", "killed"),
-    ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview", "killed"),
-    ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview", "killed"),
+    ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview: a capture a flush overtook is cached and counts the memrun twice (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 87,420 records for 43,729; first in run order: delta_memtable_pop_updates_epoch)", "killed"),
+    ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview: a capture a delete overtook is cached and the deleted records come back (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 43,729 records for 43,629)", "killed"),
     ("M10a", CMP, "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "drop callback fired twice per compaction drop", "killed"),
     ("M10b", TL, "            if (st == TL_OK) {\n                tl__emit_drop_callbacks(tl, dropped, dropped_len);\n            } else if (dropped != NULL) {", "            if (st == TL_OK) {\n                if (dropped != NULL) tl__free(&tl->alloc, dropped);\n            } else if (dropped != NULL) {", "drop callback never fired by a flush", "killed"),
     ("M10c", TL, "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);", "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    if (dropped != NULL) tl__free(&tl->alloc, dropped);", "drop callback never fired by a sealing write", "killed"),
@@ -1643,17 +1643,55 @@ mut("F-108", "core", "killed",
         "(f108_seal_fits_the_run)")
 
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
-# deletes' cache drops (CP6A-C-5) -----------------------------------------------------------------------------------
+# cache drops (CP6A-A-3, C-5), the oracle and seq-pin rows (C-4), the TSan handoff (C-3) -----------------------------
+mut("F-043-tombs-oracle", "oracle", "killed", _IVS,
+    why="the same under the oracle: a held snapshot sees a later delete inside the pending ones")
 mut("F-043-tombs-trim", "core", "killed",
     (IV, "    while (st == TL_OK && same < k && same < n &&\n", "    while (0 && st == TL_OK && same < k && same < n &&   /* MUTANT */\n"),
     why="a delete adjacent to the last one counts as a rewrite, so under a reader it copies every pending delete "
         "(f043_capture_after_a_delete_shares_the_tombstones: the deletes allocated 32,024, 320,024 and 1,024,568 B)")
+mut("F-043-tombs-pred", "core-tsan", "killed",
+    (IV, "        memcpy(&iv->data[lo + same], &pieces.data[same], (n - same) * sizeof(tl_interval_t));\n",
+     "        memcpy(&iv->data[lo], pieces.data, n * sizeof(tl_interval_t));   /* MUTANT: rewrites the unchanged pieces */\n"),
+    why="a delete adjacent to the last one writes the unchanged last interval again while a reader reads it: a data "
+        "race on the same bytes (f043_tsan_handoff_of_shared_buffers, step 2)")
 mut("F-043-tombs-pin", "core", "killed",
     (MV, "        mv->tombs_buf = tl_rcbuf_acquire(mt->tombs);\n        mv->active_tombs = TL_RCBUF_DATA(mv->tombs_buf, const tl_interval_t);\n",
      "        mv->tombs_buf = NULL;   /* MUTANT: the tombstones are not pinned */\n"
      "        mv->active_tombs = TL_RCBUF_DATA(mt->tombs, const tl_interval_t);\n"),
     why="a capture reads the tombstones without a reference: a copy on write frees them under it "
         "(f043_memviews_share_the_tombstones)")
+_CAPSEQ = (MV, "        mv->run_seq_buf = tl_rcbuf_acquire(mt->run_seqs);\n        mv->active_run = TL_RCBUF_DATA(mv->run_buf, const tl_record_t);\n"
+               "        mv->active_run_seqs = TL_RCBUF_DATA(mv->run_seq_buf, const tl_seq_t);\n",
+           "        mv->run_seq_buf = NULL;   /* MUTANT: the seqs are not pinned */\n"
+           "        mv->active_run = TL_RCBUF_DATA(mv->run_buf, const tl_record_t);\n"
+           "        mv->active_run_seqs = TL_RCBUF_DATA(mt->run_seqs, const tl_seq_t);\n")
+mut("F-043-seqs", "core", "killed", _CAPSEQ,
+    why="a capture reads the run's seqs without a reference: a growth or seal frees them under it "
+        "(f043_seal_keeps_what_a_memview_shares: mv.run_seq_buf == mt.run_seqs)")
+mut("F-043-seqs-oracle", "oracle", "killed", _CAPSEQ,
+    why="the same under the oracle's held snapshots (CP6A-C-4: fuzz_ops cfg 1, #429 verify held snapshot)")
+mut("F-043-grow-oracle", "oracle", "killed",
+    ("core/src/internal/tl_rcbuf.h", "    if (b != NULL && !tl_rcbuf_shared(b)) {\n",
+     "    if (b != NULL) {   /* MUTANT: grow in place under readers */\n"),
+    why="a buffer grows in place while a held snapshot reads it (CP6A-C-4: fuzz_ops cfg 1, #429 verify held snapshot)")
+_RCB = "core/src/internal/tl_rcbuf.h"
+mut("F-043-tsan-shared", "core-tsan", "killed",
+    (_RCB, "    return tl_atomic_load_u32(&b->refcnt, TL_MO_ACQUIRE) > 1;\n",
+     "    return tl_atomic_load_u32(&b->refcnt, TL_MO_RELAXED) > 1;   /* MUTANT */\n"),
+    why="the writer's sharing check is relaxed: a reader's reads no longer happen before the in-place growth that "
+        "follows its release (f043_tsan_handoff_of_shared_buffers, step 1)")
+mut("F-043-tsan-release", "core-tsan", "killed",
+    (_RCB, "        TL_REFCOUNT_RELEASE(&b->refcnt, tl__free(b->alloc, b),\n"
+           "                            \"rcbuf double-release: refcnt was 0 before decrement\");\n",
+     "        if (tl_atomic_fetch_sub_u32(&b->refcnt, 1, TL_MO_RELAXED) == 1) { tl__free(b->alloc, b); }   /* MUTANT */\n"),
+    why="a reader's release of a shared buffer is relaxed: the same edge is lost (f043_tsan_handoff_of_shared_buffers, "
+        "step 1)")
+mut("F-043-cache-batch", "core", "killed",
+    (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t insert_st = tl_memtable_insert_batch(",
+     "    tl_status_t insert_st = tl_memtable_insert_batch(   /* MUTANT: cache kept */"),
+    why="a batch keeps the stale cached memview, which shares the run: crossing a doubling copies it and both stay "
+        "live, 25,165,872 B instead of 12,582,736 (f043_capture_after_append_shares_the_run, the batch phase)")
 mut("F-043-cache-delete", "core", "killed",
     (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);\n",
      "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);   /* MUTANT: cache kept */\n"),
@@ -1663,6 +1701,16 @@ mut("F-043-cache-before", "core", "killed",
     (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);\n",
      "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);   /* MUTANT: cache kept */\n"),
     why="the same for tl_delete_before over the pending deletes (f043_deletes_drop_the_cached_memview)")
+mut("F-043-cache-flush", "core", "killed",
+    (TL, "            tl__drop_memview_cache(tl);\n            st = tl_memtable_seal_ex(",
+     "            st = tl_memtable_seal_ex(   /* MUTANT: cache kept */"),
+    why="the tl_flush seal keeps a cached memview that shares the run, so the run is sealed unfitted: 32,768 slots "
+        "for 21,845 records (f108_seal_fits_the_run, the tl_flush phase)")
+mut("F-043-cache-tryseal", "core", "killed",
+    (TL, "    tl__drop_memview_cache(tl);   /* a reader may have filled it while we waited */\n",
+     "    /* MUTANT: the seal keeps the cache */\n"),
+    why="the seal of tl_wait_backpressure keeps a cached memview a reader filled after the busy write, so the run "
+        "is sealed unfitted: 32 slots for 22 records (f043_wait_backpressure_seal_drops_the_cached_memview)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -1228,6 +1228,27 @@ TEST_DECLARE(f043_capture_after_append_shares_the_run) {
     TEST_ASSERT_MSG(grown <= ((size_t)13 << 20), msg);
     tl_close(tl);
     TEST_ASSERT_EQ_SIZE(0, f157_live);
+
+    /* The same for a batch (CP6A-C-5): a run filling its 2^19 slots, a
+     * released snapshot, then a one-record batch that crosses the doubling.
+     * Kept, the cache would add 25,165,872 bytes instead of 12,582,736. */
+    tl = f043_open((size_t)64 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (size_t i = 0; i < ((size_t)1 << 19); i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_snapshot_release(snap);
+    grow_from = f157_live;
+    tl_record_t one = { .ts = (tl_ts_t)1 << 19, .handle = 1 };
+    TEST_ASSERT_STATUS(TL_OK, tl_append_batch(tl, &one, 1, 0));
+    grown = f157_live - grow_from;
+    snprintf(msg, sizeof(msg),
+             "F-043: the batch growth after a released snapshot added %zu bytes (want <= 13 MiB): "
+             "the cached memview kept the old run alive", grown);
+    TEST_ASSERT_MSG(grown <= ((size_t)13 << 20), msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
 /* F-043: snapshots share the active run's buffers with the writer, and still
@@ -1462,6 +1483,92 @@ TEST_DECLARE(f043_deletes_drop_the_cached_memview) {
     TEST_ASSERT_MSG(over <= 0, msg);
 }
 
+/* M09a, M09b (CP6A-C-2): every write and both pops drop the cached memview
+ * first, so only the epoch keeps a capture that a flush's pop or a delete
+ * overtook, between the capture and the cache install, out of the cache. An
+ * allocator hook runs tl_maint_step (a flush: build, publish, pop) or a delete
+ * inside the off-lock sort of the OOO head, which is exactly there. Cached
+ * anyway, the memview would count the flushed memrun twice, in its L0 segment
+ * and as the memrun it still holds, or bring the deleted records back. */
+static tl_timelog_t* g_m09_tl;
+static int g_m09_armed;       /* 1: the next allocation of g_m09_size runs the action */
+static size_t g_m09_size;
+static bool g_m09_delete;
+static tl_status_t g_m09_st;
+
+static void* m09_malloc(void* ctx, size_t n) {
+    (void)ctx;
+    if (g_m09_armed && n == g_m09_size) {
+        g_m09_armed = 0;
+        g_m09_st = g_m09_delete ? tl_delete_range(g_m09_tl, 1000, 1100) : tl_maint_step(g_m09_tl);
+    }
+    return malloc(n);
+}
+static void* m09_calloc(void* ctx, size_t k, size_t n) { (void)ctx; return calloc(k, n); }
+static void* m09_realloc(void* ctx, void* p, size_t n) { (void)ctx; return realloc(p, n); }
+static void m09_free(void* ctx, void* p) { (void)ctx; free(p); }
+
+TEST_DECLARE(f161_capture_overtaken_by_a_pop_or_delete_is_not_cached) {
+    enum { HEAD = 37 };
+    for (int mode = 0; mode < 2; mode++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.allocator.malloc_fn = m09_malloc;
+        cfg.allocator.calloc_fn = m09_calloc;
+        cfg.allocator.realloc_fn = m09_realloc;
+        cfg.allocator.free_fn = m09_free;
+        g_m09_delete = mode == 1;
+        g_m09_armed = 0;
+        g_m09_st = TL_EINTERNAL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &g_m09_tl));
+
+        /* One sealed memrun (24 B per active record), one in-order record and
+         * an unsorted OOO head, whose sort allocates HEAD x 24 bytes. */
+        const size_t per_seal = (cfg.memtable_max_bytes + 23) / 24;
+        for (size_t i = 0; i < per_seal; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(g_m09_tl, (tl_ts_t)(1000 + i), i + 1));
+        }
+        TEST_ASSERT_STATUS(TL_OK, tl_append(g_m09_tl, 10000000, 1));
+        for (int i = 0; i < HEAD; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(g_m09_tl, (tl_ts_t)(HEAD - i), 2));
+        }
+        uint64_t want = per_seal + 1 + HEAD - (g_m09_delete ? 100 : 0);
+
+        g_m09_size = HEAD * (sizeof(tl_record_t) + sizeof(tl_seq_t));
+        g_m09_armed = 1;
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(g_m09_tl, &snap));   /* the hook fires here */
+        tl_snapshot_release(snap);
+        bool fired = g_m09_armed == 0;
+
+        uint64_t got = 0;
+        tl_iter_t* it = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(g_m09_tl, &snap));   /* the cache, if installed */
+        TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+        tl_record_t rec;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            got++;
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);
+        tl_close(g_m09_tl);
+
+        TEST_ASSERT_MSG(fired && g_m09_st == TL_OK,
+                        "trigger not reached: no flush or delete ran inside the head sort");
+        char msg[200];
+        snprintf(msg, sizeof(msg),
+                 "M09%c: %llu records after a %s overtook the capture, want %llu: the stale memview "
+                 "was cached", g_m09_delete ? 'b' : 'a', (unsigned long long)got,
+                 g_m09_delete ? "delete" : "flush", (unsigned long long)want);
+        TEST_ASSERT_MSG(got == want, msg);
+    }
+}
+
+#ifdef TL_TEST_HOOKS
+extern tl_atomic_u32 tl_test_flush_fail_status;   /* tl_timelog.c */
+#endif
+
 /* F-108 part a: the seal handed the run to its memrun with the capacity that
  * doubling left, 65,536 slots for 43,691 records of a 1 MiB memtable: 24 bytes
  * per sealed record. 22 memtables of single appends end on a seal, so nothing
@@ -1485,6 +1592,30 @@ TEST_DECLARE(f108_seal_fits_the_run) {
              "F-108: %.2f bytes per record in 22 sealed memruns (want <= 17): the seal keeps "
              "the run's doubled capacity", per);
     TEST_ASSERT_MSG(per <= 17.0, msg);
+
+#ifdef TL_TEST_HOOKS
+    /* The tl_flush seal (CP6A-C-5): a snapshot taken and released before it
+     * leaves a cached memview that shares the run, and tl_flush drops it
+     * before it seals, so the seal fits the run too. The flush then fails
+     * (the test hook), which keeps the memrun in the queue to look at. */
+    for (size_t i = n; i < n + per_seal / 2; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, i + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_snapshot_release(snap);
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, (uint32_t)TL_ENOMEM);
+    tl_status_t st = tl_flush(tl);
+    tl_atomic_store_relaxed_u32(&tl_test_flush_fail_status, 0);
+    const tl_memtable_t* mt = &tl->memtable;
+    TEST_ASSERT_MSG(st == TL_ENOMEM && mt->sealed_len == 23,
+                    "trigger not reached: tl_flush did not seal and stop at the failing flush");
+    const tl_memrun_t* mr = tl_memtable_sealed_at(mt, 22);
+    snprintf(msg, sizeof(msg),
+             "F-108: the tl_flush seal after a released snapshot kept %zu slots for %zu records: "
+             "the cached memview shared the run", mr->run_owner->cap, mr->run_len);
+    TEST_ASSERT_MSG(mr->run_len == per_seal / 2 && mr->run_owner->cap == mr->run_len, msg);
+#endif
     tl_close(tl);
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
@@ -3894,6 +4025,7 @@ void run_functional_tests(void) {
     RUN_TEST(f043_capture_after_a_delete_shares_the_tombstones);
     RUN_TEST(f043_deletes_drop_the_cached_memview);
     RUN_TEST(f161_flush_frees_the_cached_memrun);
+    RUN_TEST(f161_capture_overtaken_by_a_pop_or_delete_is_not_cached);
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(func_stats_active_memtable_filtered);
