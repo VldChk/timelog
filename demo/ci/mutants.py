@@ -1658,6 +1658,18 @@ mut("F-098-enter", "py", "killed",
      "        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, \"Timelog is closed\");\n    }"),
     why="with Timelog.__new__(Timelog): enters a log that reports closed (test_f098_with_on_a_never_initialised_log_"
         "raises)")
+mut("F-174-new", "py", "killed",
+    (PYT, "    self->core_lock = PyThread_allocate_lock();\n    self->op_lock = PyThread_allocate_lock();\n"
+          "    if (self->core_lock == NULL || self->op_lock == NULL) {",
+     "    if (0) {   /* MUTANT: the first __init__ allocates the locks */"),
+    (PYT, "    if (TlPy_StateFromObject((PyObject*)self) == NULL) {\n        return -1;\n    }\n",
+     "    if (TlPy_StateFromObject((PyObject*)self) == NULL) {\n        return -1;\n    }\n"
+     "    if (self->core_lock == NULL) {\n        self->core_lock = PyThread_allocate_lock();\n    }\n"
+     "    if (self->op_lock == NULL) {\n        self->op_lock = PyThread_allocate_lock();\n    }\n"
+     "    if (self->core_lock == NULL || self->op_lock == NULL) {\n        PyErr_NoMemory();\n        return -1;\n"
+     "    }\n"),
+    why="CP3-A-5: core_lock is NULL until the first __init__, so a close() racing it can lock nothing and unlock the "
+        "new lock (binding ctest f174_new_allocates_core_lock_and_op_lock)")
 
 
 def killer(out: str, rc: int) -> str:

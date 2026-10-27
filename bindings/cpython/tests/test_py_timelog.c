@@ -428,6 +428,23 @@ TEST(reopen_reuses_core_lock)
     close_and_dealloc(tl);
 }
 
+TEST(f174_new_allocates_core_lock_and_op_lock)
+{
+    /* CP3-A-5 (F-174): both locks exist from __new__ on. Allocated by the
+     * first __init__, a close() on an object leaked from __new__ that raced it
+     * could read core_lock NULL to lock and set to unlock: it released a lock
+     * nobody held. */
+    PyTypeObject* type = (PyTypeObject*)test_timelog_type;
+    PyObject* args = PyTuple_New(0);
+    ASSERT_NOT_NULL(args);
+    PyTimelog* tl = (PyTimelog*)type->tp_new(type, args, NULL);
+    Py_DECREF(args);
+    ASSERT_NOT_NULL(tl);
+    ASSERT_NOT_NULL(tl->core_lock);
+    ASSERT_NOT_NULL(tl->op_lock);
+    Py_DECREF(tl);
+}
+
 TEST(close_sets_state)
 {
     /* Close sets tl=NULL and closed=1 */
@@ -1894,6 +1911,7 @@ int main(int argc, char* argv[])
     run_init_ignores_shadowed_sys_modules_entry();
     run_close_idempotent();
     run_reopen_reuses_core_lock();
+    run_f174_new_allocates_core_lock_and_op_lock();
     run_close_releases_tracked_objects();
     run_f158_failed_table_growth_stores_nothing_and_close_does_not_warn();
     run_close_sets_state();

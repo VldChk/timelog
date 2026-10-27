@@ -1109,19 +1109,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* core_lock and op_lock are per object, not per engine, and close() keeps
-     * them, so a reopen reuses them; fresh tp_alloc memory starts with NULL. */
-    if (self->core_lock == NULL) {
-        self->core_lock = PyThread_allocate_lock();
-    }
-    if (self->op_lock == NULL) {
-        self->op_lock = PyThread_allocate_lock();
-    }
-    if (self->core_lock == NULL || self->op_lock == NULL) {
-        PyErr_NoMemory();
-        return -1;
-    }
-
     /* A log its finalizer closed while readers pinned it (then resurrected)
      * still owns its handle_ctx: refuse while those readers live, since they
      * pin payloads that only this object reports to the GC. Read under
@@ -1540,6 +1527,26 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     TL_PY_UNLOCK(self);
     tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
+}
+
+/* core_lock and op_lock are per object, not per engine: allocated here, kept
+ * by close() and reopen(), freed in tp_dealloc. Allocated by the first
+ * __init__ instead, a close() racing it on an object leaked from __new__ could
+ * read core_lock NULL to lock and set to unlock (CP3-A-5). */
+static PyObject*
+PyTimelog_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
+{
+    PyTimelog* self = (PyTimelog*)PyType_GenericNew(type, args, kwds);
+    if (self == NULL) {
+        return NULL;
+    }
+    self->core_lock = PyThread_allocate_lock();
+    self->op_lock = PyThread_allocate_lock();
+    if (self->core_lock == NULL || self->op_lock == NULL) {
+        Py_DECREF(self);   /* tp_dealloc frees the one that was allocated */
+        return PyErr_NoMemory();
+    }
+    return (PyObject*)self;
 }
 
 static int
@@ -3832,7 +3839,7 @@ static PyType_Slot PyTimelog_slots[] = {
         "    concurrent writes or lifecycle operations. Snapshot-based iterators\n"
         "    are safe for concurrent reads.\n"
     )},
-    {Py_tp_new, PyType_GenericNew},
+    {Py_tp_new, (void*)PyTimelog_new},
     {Py_tp_init, (void*)PyTimelog_init},
     {Py_tp_dealloc, (void*)PyTimelog_dealloc},
     {Py_tp_finalize, (void*)PyTimelog_finalize},
