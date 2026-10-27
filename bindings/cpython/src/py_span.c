@@ -458,20 +458,20 @@ TL_PY_DEFINE_CLOSED_GETTER(PyPageSpan_get_closed, PyPageSpan)
 
 static PyMethodDef PyPageSpan_methods[] = {
     {"close", (PyCFunction)PyPageSpan_close, METH_NOARGS,
-     "close() -> None\n\n"
+     "close($self, /)\n--\n\n"
      "Release span resources. Raises BufferError if buffers are exported."},
     {"objects", (PyCFunction)PyPageSpan_objects, METH_NOARGS,
-     "objects() -> PageSpanObjectsView\n\n"
+     "objects($self, /)\n--\n\n"
      "Return a lazy sequence view over decoded Python objects."},
     {"copy_timestamps", (PyCFunction)PyPageSpan_copy_timestamps, METH_NOARGS,
-     "copy_timestamps() -> list[int]\n\n"
+     "copy_timestamps($self, /)\n--\n\n"
      "Return a copy of timestamps as a Python list."},
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyPageSpan_exit, METH_VARARGS,
-     "Context manager exit (closes span if no buffers exported)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes span if no buffers exported)."},
     {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
-     "Raises TypeError: a reader cannot be pickled or copied."},
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 

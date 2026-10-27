@@ -423,6 +423,12 @@ Focus: correctness fixes from the October 2026 review.
 - The raw `_timelog.Timelog.views`, a second name of `page_spans`, is removed;
   `timelog.Timelog.views()` is unchanged. A `kind=` error from `views()` no
   longer names `page_spans`.
+- `inspect.signature()` and `help()` show the parameters of every method, those
+  written in C included; 1.4.0 raised `ValueError` for `range`, `since`,
+  `extend`, `__exit__` and a dozen more, and on Python 3.12 for most methods.
+  `TimelogError` and `TimelogBusyError` carry their contract as docstrings and
+  belong to the module `timelog`: tracebacks print `timelog.TimelogError`
+  (1.4.0: `timelog._timelog.TimelogError`).
 
 ### For contributors
 

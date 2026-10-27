@@ -57,6 +57,49 @@ class TestReexports:
 
 
 # =============================================================================
+# Category 1b: Introspection (F-132)
+# =============================================================================
+
+class TestIntrospection:
+
+    def test_f132_every_c_method_has_a_signature(self):
+        """inspect.signature works on every method of the C types: each C docstring starts with its text signature.
+        1.4.0 raised ValueError for the 16 listed here on 3.13 and 3.14, and for 46 methods on 3.12."""
+        import inspect
+        import types
+        from timelog import _timelog
+
+        listed = {"Timelog." + m for m in ("range", "since", "until", "point", "equal", "next_ts", "prev_ts",
+                                           "delete_range", "delete_before", "bulk_append", "page_spans", "extend")}
+        listed |= {t + ".__exit__" for t in ("Timelog", "TimelogIter", "PageSpanIter", "PageSpan")}
+        seen, missing = set(), []
+        for t in (_timelog.Timelog, _timelog.TimelogIter, _timelog.PageSpan, _timelog.PageSpanIter,
+                  _timelog.PageSpanObjectsView):
+            for name, attr in vars(t).items():
+                if isinstance(attr, types.MethodDescriptorType):
+                    seen.add(f"{t.__name__}.{name}")
+                    try:
+                        inspect.signature(attr)
+                    except ValueError:
+                        missing.append(f"{t.__name__}.{name}")
+        assert listed <= seen, f"trigger not reached: no C method {sorted(listed - seen)}"
+        assert missing == []
+
+    def test_f132_exceptions_are_documented_and_named_timelog(self):
+        """The exceptions carry their contract and live in timelog: tracebacks print timelog.TimelogError and pickle
+        finds the class through the facade. 1.4.0: no docstring, module timelog._timelog."""
+        import pickle
+        import traceback
+        from timelog import TimelogBusyError, TimelogError
+
+        assert (TimelogError.__module__, TimelogBusyError.__module__) == ("timelog", "timelog")
+        assert TimelogError.__doc__ and "WAS committed" in TimelogBusyError.__doc__
+        assert traceback.format_exception_only(TimelogError("boom")) == ["timelog.TimelogError: boom\n"]
+        err = pickle.loads(pickle.dumps(TimelogBusyError("x")))
+        assert type(err) is TimelogBusyError and err.args == ("x",)
+
+
+# =============================================================================
 # Category 2: Version and Metadata
 # =============================================================================
 

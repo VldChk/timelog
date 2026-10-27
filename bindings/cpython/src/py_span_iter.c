@@ -375,13 +375,13 @@ TL_PY_DEFINE_CLOSED_GETTER(PyPageSpanIter_get_closed, PyPageSpanIter)
 
 static PyMethodDef PyPageSpanIter_methods[] = {
     {"close", (PyCFunction)PyPageSpanIter_close, METH_NOARGS,
-     "close() -> None\n\nRelease iterator resources. Idempotent."},
+     "close($self, /)\n--\n\nRelease iterator resources. Idempotent."},
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyPageSpanIter_exit, METH_VARARGS,
-     "Context manager exit (closes iterator)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes iterator)."},
     {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
-     "Raises TypeError: a reader cannot be pickled or copied."},
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 
