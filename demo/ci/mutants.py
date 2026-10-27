@@ -1639,8 +1639,8 @@ mut("F-108", "core", "killed",
     why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
         "(f108_seal_fits_the_run)")
 
-# ---- bind/U9 (CP6c): the compact live table in first-insert order (F-095, F-105, F-194) and its teardown (F-008).
-# Killers: test_py_handle's f0xx tests in the py suite's binding ctests, and
+# ---- bind/U9 (CP6c): the compact live table in first-insert order (F-095, F-105, F-194), its teardown (F-008), the
+# context in the RAW domain (F-117 item 4). Killers: test_py_handle's f0xx tests in the py suite's binding ctests, and
 # python/tests/test_retention.py. F-158 and F-170-carry above are re-expressed on the new table. ----------------------
 mut("F-095", "py", "killed",
     (PYH, "    uint64_t cap = TL_PY_LIVE_MIN_CAP;\n",
@@ -1674,6 +1674,11 @@ mut("F-008", "py", "killed",
      "    /* No lock held: a __del__ may run Python freely. */\n"),
     why="close() needs a scratch array of one slot per record and leaks every payload when its malloc fails "
         "(f008_live_release_all_exact_refcounts_under_alloc_failure)")
+mut("F-117", "py", "killed",
+    (PYH, "    if (heap_allocated) {\n        PyMem_RawFree(ctx);\n    }\n",
+     "    if (heap_allocated) {\n        PyMem_Free(ctx);   /* MUTANT: the MEM domain, which needs a thread state */\n    }\n"),
+    why="the last decref with no thread state attached frees the context through the MEM domain, as 1.4.0 did; "
+        "pymalloc crashes there (f117_detached_last_decref_calls_no_python_allocator)")
 
 
 def killer(out: str, rc: int) -> str:

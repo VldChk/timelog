@@ -469,14 +469,16 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
 
 tl_py_handle_ctx_t* tl_py_handle_ctx_new(uint32_t drain_batch_limit)
 {
-    tl_py_handle_ctx_t* ctx = PyMem_Malloc(sizeof(*ctx));
+    /* The RAW domain: the last decref may run with no thread state attached
+     * (F-117), where PyMem_Free crashes in pymalloc. */
+    tl_py_handle_ctx_t* ctx = PyMem_RawMalloc(sizeof(*ctx));
     if (ctx == NULL) {
         PyErr_NoMemory();
         return NULL;
     }
 
     if (tl_py_handle_ctx_init(ctx, drain_batch_limit) != TL_OK) {
-        PyMem_Free(ctx);
+        PyMem_RawFree(ctx);
         PyErr_NoMemory();
         return NULL;
     }
@@ -538,7 +540,7 @@ void tl_py_handle_ctx_decref(tl_py_handle_ctx_t* ctx)
     int heap_allocated = ctx->heap_allocated;
     tl_py_handle_ctx_destroy(ctx);
     if (heap_allocated) {
-        PyMem_Free(ctx);
+        PyMem_RawFree(ctx);
     }
 }
 

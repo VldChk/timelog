@@ -467,7 +467,7 @@ TEST(f170_shared_payload_removed_before_and_after_a_reader)
 
 /*===========================================================================
  * The live table: compact and in first-insert order (F-095, F-105), its
- * teardown (F-008)
+ * teardown (F-008), the context's own allocation (F-117 item 4)
  *===========================================================================*/
 
 /* F-095: payloads at ever new addresses (references to a large pool of long-lived objects) through a constant window
@@ -716,6 +716,46 @@ TEST(f008_live_release_all_exact_refcounts_under_alloc_failure)
     Py_DECREF(shared);
 }
 
+/* F-117 (item 4): the last decref without an attached thread state takes the branch documented as calling no Python
+ * C-API, yet it freed the context with PyMem_Free, whose MEM domain needs an attached thread state. The context lives
+ * in the RAW domain now: a hook on the MEM domain sees no free while the thread state is detached. */
+static PyMemAllocatorEx f117_mem;
+static int f117_detached_frees;
+
+static void* f117_malloc(void* c, size_t n) { (void)c; return f117_mem.malloc(f117_mem.ctx, n); }
+static void* f117_calloc(void* c, size_t n, size_t s) { (void)c; return f117_mem.calloc(f117_mem.ctx, n, s); }
+static void* f117_realloc(void* c, void* p, size_t n) { (void)c; return f117_mem.realloc(f117_mem.ctx, p, n); }
+
+static void f117_free(void* c, void* p)
+{
+    (void)c;
+#if PY_VERSION_HEX >= 0x030D0000
+    int detached = PyThreadState_GetUnchecked() == NULL;
+#else
+    int detached = _PyThreadState_UncheckedGet() == NULL;
+#endif
+    if (detached) {
+        f117_detached_frees++;   /* and leaked: pymalloc's free crashes without a thread state */
+        return;
+    }
+    f117_mem.free(f117_mem.ctx, p);
+}
+
+TEST(f117_detached_last_decref_calls_no_python_allocator)
+{
+    tl_py_handle_ctx_t* ctx = tl_py_handle_ctx_new(0);
+    ASSERT(ctx != NULL);
+    PyMemAllocatorEx hook = {NULL, f117_malloc, f117_calloc, f117_realloc, f117_free};
+    PyMem_GetAllocator(PYMEM_DOMAIN_MEM, &f117_mem);
+    PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &hook);
+    f117_detached_frees = 0;
+    Py_BEGIN_ALLOW_THREADS
+    tl_py_handle_ctx_decref(ctx);   /* no attached thread state: the unsafe-destroy branch */
+    Py_END_ALLOW_THREADS
+    PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &f117_mem);
+    ASSERT_EQ(f117_detached_frees, 0);
+}
+
 /**
  * Run all py_handle tests. Returns number of failures.
  * Python must already be initialized before calling this.
@@ -745,6 +785,7 @@ int run_py_handle_tests(void)
     run_f095_address_churn_keeps_the_live_table_compact();
     run_f105_traverse_visits_live_payloads_in_first_insert_order();
     run_f008_live_release_all_exact_refcounts_under_alloc_failure();
+    run_f117_detached_last_decref_calls_no_python_allocator();
 
     return tests_failed;
 }
