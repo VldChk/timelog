@@ -2716,10 +2716,6 @@ PyTimelog_flush(PyTimelog* self, PyObject* Py_UNUSED(args))
         return NULL;
     }
 
-    if (st == TL_EBUSY) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY,
-            "Flush publish retry exhausted (safe to retry)");
-    }
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
@@ -3657,7 +3653,8 @@ static PyMethodDef PyTimelog_methods[] = {
     {"flush", (PyCFunction)PyTimelog_flush, METH_NOARGS,
      "flush() -> None\n\n"
      "Synchronously flush memtable to L0 segments.\n"
-     "Raises TimelogBusyError if publish retry is exhausted (safe to retry)."},
+     "Since 1.5 it does not raise TimelogBusyError: flushes and compactions\n"
+     "publish in turn (F-044)."},
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
      "compact() -> None\n\n"
