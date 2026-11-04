@@ -3186,6 +3186,136 @@ TEST_DECLARE(f069_compaction_enomem_sweep) {
     TEST_ASSERT_MSG(failures > 0, "trigger not reached: no allocation failure reached the caller");
 }
 
+/* True if the log reads the timestamps want[0, n) in order and every page of
+ * its L1 segments has one holder: with no snapshot held, a reference that a
+ * failed build kept shows as a count above 1. */
+static bool f069_reads_held_once(tl_timelog_t* tl, const tl_ts_t* want, size_t n) {
+    const tl_manifest_t* m = tl->manifest;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < tl_manifest_l1_count(m); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(m, i);
+        for (uint32_t p = 0; ok && p < seg->page_count; p++) {
+            ok = tl_atomic_load_relaxed_u32(&seg->catalog.pages[p].page->refcnt) == 1;
+        }
+    }
+    tl_snapshot_t* snap = NULL;
+    tl_iter_t* it = NULL;
+    ok = ok && tl_snapshot_acquire(tl, &snap) == TL_OK;
+    ok = ok && tl_validate(snap) == TL_OK && tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+    size_t i = 0;
+    tl_record_t rec;
+    while (ok && tl_iter_next(it, &rec) == TL_OK) {
+        ok = i < n && rec.ts == want[i];
+        i++;
+    }
+    if (it != NULL) {
+        tl_iter_destroy(it);
+    }
+    if (snap != NULL) {
+        tl_snapshot_release(snap);
+    }
+    return ok && i == n;
+}
+
+/* One scenario of f069_sharing_compaction_enomem_sweep, unarmed: a window's L1
+ * segment of 16-record pages, then L0 records that a pending compaction merges
+ * while it keeps pages. 'A': 40 records (a short last page), 30 past them: the
+ * two full pages kept. 'B': 32 records, 30 past them: every page kept, new
+ * pages added. 'C': 32, then 10 past them flushed and deleted: the segment
+ * stays as it is. 'D': 32, a late record in page 1 and 5 past them: page 0
+ * kept. want[0, *n) gets the timestamps the log must read. */
+static tl_status_t f069_sharing_setup(tl_timelog_t* tl, char sc, tl_ts_t* want, size_t* n) {
+    tl_status_t st = TL_OK;
+    *n = 0;
+    for (tl_ts_t ts = 100; ts < (sc == 'A' ? 140 : 132) && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        want[(*n)++] = ts;
+    }
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    st = (st == TL_OK) ? func_compact_to_quiescence(tl) : st;
+    st = (st == TL_EOF) ? TL_OK : st;
+    tl_ts_t from = (sc == 'D') ? 300 : 200;
+    tl_ts_t past = (sc == 'A' || sc == 'B') ? 30 : (sc == 'C') ? 10 : 5;
+    for (tl_ts_t ts = from; ts < from + past && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        want[*n] = ts;
+        *n += (sc != 'C');
+    }
+    if (sc == 'C') {
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        st = (st == TL_OK) ? tl_delete_range(tl, from, from + past) : st;
+    }
+    if (sc == 'D' && st == TL_OK) {
+        st = tl_append(tl, 120, 1120);   /* a twin of record 120, in page 1 */
+        memmove(want + 21, want + 20, (*n - 20) * sizeof(*want));
+        want[20] = 120;
+        (*n)++;
+    }
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    return (st == TL_OK) ? tl_compact(tl) : st;
+}
+
+/* F-069 over the page-sharing paths of compaction (F-103, cp6b-c-5): an
+ * allocation failure anywhere in a step that keeps pages (the merge, the page
+ * list build after it took its kept pages, the release of a segment that
+ * stays, the publish) changes no record, leaks no page reference and keeps the
+ * request armed. For each scenario every allocation of the step fails in
+ * turn, on a fresh log; the retried step then shares the old page 0. LSan
+ * (Debug builds) sees a leaked page at exit. */
+TEST_DECLARE(f069_sharing_compaction_enomem_sweep) {
+    for (const char* sc = "ABCD"; *sc != '\0'; sc++) {
+        size_t failures = 0;
+        size_t shared = 0;
+        size_t k = 1;
+        bool swept = false;
+        for (; k < 1000 && !swept; k++) {
+            func_targeted_fail_ctx_t fail_ctx = {0};
+            tl_config_t cfg;
+            tl_config_init_defaults(&cfg);
+            cfg.maintenance_mode = TL_MAINT_DISABLED;
+            cfg.window_size = 1000;
+            cfg.target_page_bytes = 256;   /* 16 records per page */
+            cfg.allocator.ctx = &fail_ctx;
+            cfg.allocator.malloc_fn = func_targeted_fail_malloc;
+            cfg.allocator.calloc_fn = func_targeted_fail_calloc;
+            cfg.allocator.realloc_fn = func_targeted_fail_realloc;
+            cfg.allocator.free_fn = func_targeted_fail_free;
+
+            tl_timelog_t* tl = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+            tl_ts_t want[80];
+            size_t n = 0;
+            TEST_ASSERT_STATUS(TL_OK, f069_sharing_setup(tl, *sc, want, &n));
+            TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 && tl_manifest_l0_count(tl->manifest) > 0,
+                            "trigger not reached: no L1 segment and L0 records to compact");
+            uintptr_t p0 = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page;
+
+            fail_ctx.alloc_count = 0;
+            fail_ctx.fail_after_n = k;
+            tl_status_t st = tl_maint_step(tl);
+            fail_ctx.fail_after_n = 0;
+            swept = !fail_ctx.failed;   /* k is past the step's last allocation */
+            failures += (st == TL_ENOMEM);
+            bool kept = f069_reads_held_once(tl, want, n);
+            tl_status_t end = func_drain(tl);
+            bool after = f069_reads_held_once(tl, want, n);
+            uint32_t l0 = tl_manifest_l0_count(tl->manifest);
+            shared += tl_manifest_l1_count(tl->manifest) == 1 &&
+                      (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page == p0;
+            tl_close(tl);
+
+            TEST_ASSERT(st == TL_OK || st == TL_ENOMEM);
+            TEST_ASSERT_MSG(kept, "a failed sharing compaction changed the records or kept a page reference");
+            TEST_ASSERT_STATUS(TL_EOF, end);
+            TEST_ASSERT_EQ(0, (long long)l0);   /* the request survived the failure */
+            TEST_ASSERT_MSG(after, "the retried sharing compaction changed the records or kept a page reference");
+        }
+        TEST_ASSERT_MSG(swept, "trigger not reached: the sweep never passed the step's allocations");
+        TEST_ASSERT_MSG(failures > 0, "trigger not reached: no allocation failure reached the caller");
+        TEST_ASSERT_MSG(shared == k - 1, "F-103: a retried compaction did not keep the old segment's first page");
+    }
+}
+
 /*---------------------------------------------------------------------------
  * Stress Smoke Test (always-on, small scale)
  *---------------------------------------------------------------------------*/
@@ -3852,6 +3982,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_flush_build_survives_enomem);
     RUN_TEST(f022_failed_delete_changes_nothing);
     RUN_TEST(f069_compaction_enomem_sweep);
+    RUN_TEST(f069_sharing_compaction_enomem_sweep);
 
     /* Stress smoke test (small scale, always-on) */
     RUN_TEST(func_smoke_high_volume_append_iterate);

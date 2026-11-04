@@ -1802,6 +1802,14 @@ mut("F-103-acquire", "core", "killed",
 mut("F-103-release", "core-san", "killed",
     (SEG, "        tl_page_release(seg->catalog.pages[i].page, alloc);\n", ""),
     why="a destroyed segment keeps its references: every page leaks (LSan)")
+mut("F-103-build-leak", "core", "killed",
+    (SEG, "    if (st != TL_OK) {\n        segment_destroy(seg);\n        return st;\n    }\n"
+          "    seg->record_count = seg->page_prefix_counts[seg->page_count];",
+     "    if (st != TL_OK) {\n        return st;   /* MUTANT: the failed segment keeps its page references */\n    }\n"
+     "    seg->record_count = seg->page_prefix_counts[seg->page_count];"),
+    why="an L1 build that fails after it took its pages leaks the segment, so the pages it shares with the old "
+        "segment keep a second reference (f069_sharing_compaction_enomem_sweep; without LSan no other test sees it, "
+        "cp6b-c-5)")
 mut("F-103-page-order", "core-tsan", "killed",
     ("core/src/storage/tl_page.c", '    TL_REFCOUNT_RELEASE(&page->refcnt,\n                        tl_page_destroy(page, alloc),\n'
      '                        "page double-release: refcnt was 0 before decrement");',
