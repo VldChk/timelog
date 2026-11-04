@@ -1792,6 +1792,22 @@ mut("F-095-count", "py-ft-hooks", "killed",
     threaded=True,
     why="close() releases a payload stored 8 times once if a rebuild ran meanwhile: 7 references leak, and gc sees one "
         "(test_f095_rebuilds_shrinks_and_frees_race_gc_and_close: payloads alive after close())")
+mut("F-194-entry", "py", "killed",
+    (PYH, "    uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */\n};\n",
+     "    uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */\n"
+     "    uint64_t          pad_;    /* MUTANT: 1.4.1's 32-byte slot */\n};\n"),
+    build_kills="static assertion failed: F-194: an entry is a payload",
+    why="the entry grows to 1.4.1's 32-byte slot, F-194's own cause: 8 B more per distinct payload, which an RSS bound "
+        "cannot tell from noise on 3.14t (CP6C-C-9; the _Static_assert next to the struct)")
+mut("F-105-walk", "py", "killed",
+    (PYH, "        for (size_t i = 0; i < used && rc == 0; i++) {\n"
+          "            PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n",
+     "        for (size_t s_ = 0; s_ < tab->cap + used && rc == 0; s_++) {   /* MUTANT: every index slot too */\n"
+     "            size_t i = s_ < tab->cap ? 0 : s_ - tab->cap;\n"
+     "            PyObject* obj = s_ < tab->cap ? NULL : atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n"),
+    why="the walk examines every index slot before the entries, as 1.4.0 walked its whole table; the visit order "
+        "holds (CP6C-A-4, C-6: f105_traverse_visits_live_payloads_in_first_insert_order's count of the slots one "
+        "traverse examines)")
 mut("F-008-teardown", "py", "killed",
     (PYH, "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n    } else {\n",
      "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n"

@@ -185,6 +185,9 @@ struct tl_py_live_entry {
     _Atomic(uint64_t) count;   /* records that hold obj */
     uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */
 };
+_Static_assert(sizeof(struct tl_py_live_entry) <= 24,
+               "F-194: an entry is a payload, its count and its F-152 epoch, 24 bytes on 64-bit (1.4.1 kept the "
+               "epoch in a 32-byte slot of every table: 25 to 45 B more per distinct payload)");
 
 struct tl_py_live_table {
     struct tl_py_live_table* next_retired;
