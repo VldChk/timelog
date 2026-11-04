@@ -195,6 +195,7 @@ static void normalize_config(tl_timelog_t* tl) {
     /* Derived defaults (depend on base config resolved above). */
     tl->effective_window_size = (cfg->window_size == 0)
         ? tl_window_default_size(cfg->time_unit) : cfg->window_size;
+    tl_grid_init(&tl->grid, tl->effective_window_size, cfg->window_origin);
     tl->effective_ooo_budget = (cfg->ooo_budget_bytes == 0)
         ? cfg->memtable_max_bytes / 10 : cfg->ooo_budget_bytes;
 

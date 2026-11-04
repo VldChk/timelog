@@ -223,7 +223,7 @@ ALGO_M = [
     ("M06b", "core/src/query/tl_submerge.c", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts > target) {\n            break;\n        }", "delta merge seek pops entries equal to the target", "killed"),
     ("M07", "core/src/storage/tl_page.c", "    page->max_ts = records[count - 1].ts;", "    page->max_ts = records[count > 1 ? count - 2 : 0].ts;", "page max_ts fence from the second-to-last row", "killed"),
     ("M08a", "core/src/query/tl_segment_range.h", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_start_ge(cat, t2);", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_first_ge(cat, t2);", "range end page located with the max_ts fence", "killed"),
-    ("M08b", CMP, "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n            }", "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n                continue; /* MUTANT */\n            }", "compaction drops the first record of each window", "killed"),
+    ("M08b", CMP, "            tl_grid_window(&ctx->grid, min_entry.ts,\n                           &current_window_start, &current_window_end, &current_end_unbounded);\n        }", "            tl_grid_window(&ctx->grid, min_entry.ts,\n                           &current_window_start, &current_window_end, &current_end_unbounded);\n            continue; /* MUTANT */\n        }", "compaction drops the first record of each window", "killed"),  # re-anchored by CP6d: the grid
     ("M08c", "core/src/storage/tl_manifest.c", "        if (m->l1[mid]->max_ts < t1) {", "        if (m->l1[mid]->max_ts <= t1) {", "L1 search skips a segment whose max_ts == t1", "killed"),
     ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview: a capture a flush overtook is cached and counts the memrun twice (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 87,420 records for 43,729; first in run order: delta_memtable_pop_updates_epoch)", "killed"),
     ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview: a capture a delete overtook is cached and the deleted records come back (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 43,729 records for 43,629)", "killed"),
@@ -265,8 +265,11 @@ mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t sta
     why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
 mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
-mut("F-110", "core", "killed", (CMP, "                span_diff = INT64_MAX;", "                return TL_EOVERFLOW;   /* MUTANT */"),
-    why="stack 03: a window span over 2^63 fails selection; killed by stack 03's test")
+mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left
+    ("core/src/storage/tl_window.c", "            (uint64_t)d >= UINT64_MAX - n) {\n            return UINT64_MAX;",
+     "            (uint64_t)d >= UINT64_MAX - n) {\n            return 0;   /* MUTANT */"),
+    why="stack 03: a window span past 2^64 windows no longer saturates (F-110's own test sees no failure: the cap "
+        "then lets more inputs in); killed by the grid unit test's saturation case (f104_the_grid_maps_and_splits)")
 mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (!t2_unbounded && seg->min_ts >= t2) {", "        if (!t2_unbounded && seg->max_ts >= t2) {"),
@@ -1260,9 +1263,9 @@ mut("F-045-tombs-oracle", "oracle", "killed",
 # The default window widened once at the first compaction, at most 24x (F-104, D6). Re-anchored for its commit, which
 # now also commits the widened window: adaptive-never-commits (the window commit is one line for both).
 mut("F-104", "core", "killed",
-    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n    }",
+    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n",
      "    if (sparse_check && 0) {   /* MUTANT: v1.4.0 keeps the one-hour default */\n"
-     "        candidate_window = tl__sparse_window(tl, original_window);\n    }"),
+     "        candidate_window = tl__sparse_window(tl, original_window);\n"),  # re-anchored by CP6d: the grid
     why="the default window is never widened: sparse data makes one L1 segment per record "
         "(f104_sparse_default_window_widens_once)")
 mut("F-104-cap", "core", "killed",
@@ -2038,6 +2041,11 @@ mut("watermark-check", "core", "killed",
     only("f104_validate_checks_the_watermark_across_levels"),
     why="tl_validate checks no L0 delete against the L1 segments it overlaps: a cut that took a newer watermark "
         "would hide a pending delete unseen (f104_validate_checks_the_watermark_across_levels)")
+mut("grid-no-trim", "core", "killed",
+    ("core/src/storage/tl_window.c", "    if (i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {",
+     "    if (0 && i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {   /* MUTANT */"),
+    why="a window over an epoch's end reaches past the next epoch's start: two L1 windows would overlap "
+        "(f104_the_grid_maps_and_splits)")
 
 
 def killer(out: str, rc: int) -> str:

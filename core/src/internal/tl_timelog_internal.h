@@ -18,6 +18,7 @@
 #include "../delta/tl_memtable.h"
 #include "../storage/tl_manifest.h"
 #include "../maint/tl_adaptive.h"
+#include "../storage/tl_window.h"
 
 /* Forward declaration to avoid heavy include dependencies. */
 struct tl_memview_shared;
@@ -177,8 +178,12 @@ struct tl_timelog {
      * predecessors. This flag latches that condition: set true either at
      * open (if the manifest already contains L1 segments) or the first
      * time compaction promotes a segment to L1. Once true it remains true.
+     *
+     * grid: the windows compaction builds L1 in, under maint_mu: one epoch
+     * of effective_window_size, set at open and committed with the window.
      *-----------------------------------------------------------------------*/
     bool window_grid_frozen;
+    tl_grid_t grid;
 
     /*-----------------------------------------------------------------------
      * Delta Layer

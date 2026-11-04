@@ -122,4 +122,48 @@ tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
 void tl_window_bounds(int64_t window_id, tl_ts_t window_size, tl_ts_t window_origin,
                       tl_ts_t* out_start, tl_ts_t* out_end, bool* end_unbounded);
 
+/*---------------------------------------------------------------------------
+ * The Window Grid
+ *
+ * The windows of L1, in epochs. Epoch i covers [e[i].start, e[i+1].start)
+ * with windows of e[i].size. Epoch 0 starts at TL_TS_MIN and aligns its
+ * windows at the grid's origin; every other epoch aligns at its own start. A
+ * window that would reach past the next epoch's start ends there. One epoch
+ * is the plain grid of the functions above. Adaptive sizing adds epochs
+ * during its warm-up (tl_compact_one); then the grid freezes (C-10).
+ *---------------------------------------------------------------------------*/
+
+#define TL_GRID_MAX 48   /* 1 + 2 x 22: at most 22 estimates of 2 epochs each at the default target */
+
+typedef struct {
+    tl_ts_t start;   /* TL_TS_MIN for epoch 0 */
+    tl_ts_t size;    /* > 0 */
+} tl_epoch_t;
+
+typedef struct {
+    uint32_t   n;                /* epochs, 1 to TL_GRID_MAX, ascending by start */
+    tl_ts_t    origin;           /* the alignment of epoch 0 */
+    tl_epoch_t e[TL_GRID_MAX];
+} tl_grid_t;
+
+/* One epoch of windows of size (> 0) from TL_TS_MIN, aligned at origin. */
+void tl_grid_init(tl_grid_t* g, tl_ts_t size, tl_ts_t origin);
+
+/* The last epoch that starts at or below ts. */
+uint32_t tl_grid_epoch(const tl_grid_t* g, tl_ts_t ts);
+
+/* The window that holds ts: [*start, *end), or [*start, +inf) when
+ * *unbounded (then *end is TL_TS_MAX), as tl_window_bounds reports it. */
+void tl_grid_window(const tl_grid_t* g, tl_ts_t ts, tl_ts_t* start, tl_ts_t* end, bool* unbounded);
+
+/* The windows from a's to b's, both counted, a <= b; UINT64_MAX if more. */
+uint64_t tl_grid_span(const tl_grid_t* g, tl_ts_t a, tl_ts_t b);
+
+/* g with an epoch of windows of w (> 0) over [b, c), into out (not g). The
+ * epochs that start below b stay; with resume, g's grid starts again at c (the
+ * epoch that held c, restarted there, then the epochs past c), else the new
+ * epoch runs on. b == TL_TS_MIN makes the new epoch epoch 0, aligned at c.
+ * Returns false, out unwritten, when out would pass TL_GRID_MAX epochs. */
+bool tl_grid_split(const tl_grid_t* g, tl_ts_t b, tl_ts_t c, bool resume, tl_ts_t w, tl_grid_t* out);
+
 #endif /* TL_WINDOW_H */

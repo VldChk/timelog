@@ -415,8 +415,8 @@ static void residual_case(tl_interval_t tomb, tl_interval_t want) {
     TEST_ASSERT_NOT_NULL(ctx.input_l0);
     ctx.input_l0[0] = seg;
     ctx.input_l0_len = 1;
-    ctx.output_min_wid = 0;
-    ctx.output_max_wid = 0;
+    ctx.output_min_ts = 0;   /* the output: window [0, 100) */
+    ctx.output_max_ts = 0;
     ctx.generation = 1;
 
     TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
@@ -504,8 +504,6 @@ TEST_DECLARE(cint_compaction_respects_input_watermarks) {
     ctx.input_l0_len = 2;
     ctx.input_l1_len = 0;
 
-    ctx.output_min_wid = 0;
-    ctx.output_max_wid = 0;
     ctx.output_min_ts = 0;
     ctx.output_max_ts = 999;
     ctx.generation = 1;

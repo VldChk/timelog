@@ -288,6 +288,77 @@ TEST_DECLARE(storage_window_bounds_negative_size_degenerate) {
     TEST_ASSERT(!unbounded);
 }
 
+/* True if ts's window on g is [start, end), or [start, +inf) when unbounded. */
+static bool grid_window_is(const tl_grid_t* g, tl_ts_t ts, tl_ts_t start, tl_ts_t end, bool unbounded) {
+    tl_ts_t s = 0, e = 0;
+    bool u = !unbounded;
+    tl_grid_window(g, ts, &s, &e, &u);
+    return s == start && e == end && u == unbounded;
+}
+
+/* F-104 (CP6d): the window grid. One epoch is the plain grid, the window of
+ * TL_TS_MIN clipped there and the window of TL_TS_MAX unbounded. A split adds
+ * an epoch of another size over [b, c), aligned at b, and resumes the old
+ * grid at c; a window over an epoch's end ends at the next epoch's start,
+ * even an unbounded one. A split at TL_TS_MIN makes a new epoch 0, aligned at
+ * c. Spans add up across epochs and saturate. The grid holds TL_GRID_MAX
+ * epochs; a split past them leaves its output unwritten. */
+TEST_DECLARE(f104_the_grid_maps_and_splits) {
+    tl_grid_t g, s, t;
+    tl_grid_init(&g, 100, 0);
+    TEST_ASSERT_EQ(1, (long long)g.n);
+    TEST_ASSERT(grid_window_is(&g, 250, 200, 300, false));
+    TEST_ASSERT(grid_window_is(&g, TL_TS_MIN, TL_TS_MIN, TL_TS_MIN + 8, false));
+    TEST_ASSERT(grid_window_is(&g, TL_TS_MAX, TL_TS_MAX - 7, TL_TS_MAX, true));
+
+    TEST_ASSERT(tl_grid_split(&g, 250, 1000, true, 10, &s));
+    TEST_ASSERT_EQ(3, (long long)s.n);
+    TEST_ASSERT_EQ(0, s.origin);
+    TEST_ASSERT(grid_window_is(&s, 240, 200, 250, false));   /* ends at the next epoch's start */
+    TEST_ASSERT(grid_window_is(&s, 250, 250, 260, false));
+    TEST_ASSERT(grid_window_is(&s, 999, 990, 1000, false));
+    TEST_ASSERT(grid_window_is(&s, 1000, 1000, 1100, false)); /* the old grid again */
+    TEST_ASSERT(grid_window_is(&s, TL_TS_MAX, TL_TS_MAX - 7, TL_TS_MAX, true));
+    TEST_ASSERT_EQ_U64(77, tl_grid_span(&s, 200, 1099));        /* 1 + 75 + 1 */
+    TEST_ASSERT_EQ_U64(1, tl_grid_span(&s, 260, 265));
+    TEST_ASSERT_EQ(1, (long long)tl_grid_epoch(&s, 999));
+
+    TEST_ASSERT(tl_grid_split(&g, TL_TS_MAX - 5, TL_TS_MAX, false, 2, &t));
+    TEST_ASSERT(grid_window_is(&t, TL_TS_MAX - 6, TL_TS_MAX - 7, TL_TS_MAX - 5, false));
+    TEST_ASSERT(grid_window_is(&t, TL_TS_MAX, TL_TS_MAX - 1, TL_TS_MAX, true));
+
+    TEST_ASSERT(tl_grid_split(&g, TL_TS_MIN, 1000, true, 7, &t));   /* a new epoch 0, aligned at c */
+    TEST_ASSERT_EQ(2, (long long)t.n);
+    TEST_ASSERT_EQ(1000, t.origin);
+    TEST_ASSERT(grid_window_is(&t, 999, 993, 1000, false));
+    TEST_ASSERT(grid_window_is(&t, 990, 986, 993, false));
+    TEST_ASSERT(grid_window_is(&t, 1000, 1000, 1100, false));
+
+    tl_grid_t one;
+    tl_grid_init(&one, 1, 0);
+    TEST_ASSERT_MSG(tl_grid_span(&one, TL_TS_MIN, TL_TS_MAX) == UINT64_MAX,
+                    "F-110: a span of 2^64 windows does not saturate");
+    TEST_ASSERT(tl_grid_split(&one, 0, TL_TS_MAX, false, 1, &t));
+    TEST_ASSERT_EQ_U64((uint64_t)1 << 63, tl_grid_span(&t, TL_TS_MIN, -1));
+    TEST_ASSERT_MSG(tl_grid_span(&t, TL_TS_MIN, TL_TS_MAX) == UINT64_MAX,
+                    "a span across epochs does not saturate");
+
+    tl_grid_t out[2];   /* room past out[0], so a split past the cap fails on its result alone */
+    s = g;
+    for (tl_ts_t k = 1; k <= 23; k++) {
+        TEST_ASSERT(tl_grid_split(&s, 1000 * k + 100, 1000 * k + 200, true, 10, &out[0]));
+        s = out[0];
+    }
+    TEST_ASSERT_EQ(47, (long long)s.n);
+    memset(out, 0xA5, sizeof out);
+    memcpy(&t, &out[0], sizeof t);
+    TEST_ASSERT_MSG(!tl_grid_split(&s, 100000, 100100, true, 10, &out[0]),
+                    "a split past TL_GRID_MAX epochs succeeded");
+    TEST_ASSERT(memcmp(&t, &out[0], sizeof t) == 0);
+    TEST_ASSERT(tl_grid_split(&s, 100000, TL_TS_MAX, false, 10, &out[0]));
+    TEST_ASSERT_EQ(TL_GRID_MAX, (long long)out[0].n);
+}
+
 TEST_DECLARE(storage_floor_div_zero_divisor_safe) {
     /* Division by zero should return 0 as safe fallback */
     TEST_ASSERT_EQ(0, tl_floor_div_i64(100, 0));
@@ -2407,6 +2478,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_id_negative_size_invalid);
     RUN_TEST(storage_window_bounds_zero_size_degenerate);
     RUN_TEST(storage_window_bounds_negative_size_degenerate);
+    RUN_TEST(f104_the_grid_maps_and_splits);
     RUN_TEST(storage_floor_div_zero_divisor_safe);
     RUN_TEST(storage_floor_div_negative_divisor_safe);
 
