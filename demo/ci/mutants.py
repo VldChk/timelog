@@ -80,6 +80,12 @@ PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x th
 ROWS: list[dict] = []
 
 
+def unquote(s: str) -> str:
+    """A compiler quotes a name by version and locale: GCC 13 writes "x", GCC 15 \u2018x\u2019 in a UTF-8 locale and 'x'
+    in C. build_kills compares the message with every quote mark removed."""
+    return s.translate(str.maketrans("", "", "'\"\u2018\u2019"))
+
+
 def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", threaded: bool = False,
         build_kills: str = "") -> None:
     """One row: edits = (file, anchor, replacement), each anchor exactly once in the pristine tree; build_kills: the
@@ -1994,9 +2000,9 @@ class Suite:
                     p = self.tree / rel
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
-                if self.build(log):  # GCC quotes 'x' as \u2018x\u2019 in a UTF-8 locale
-                    text = log.read_text(errors="replace").replace("\u2018", "'").replace("\u2019", "'")
-                    expected = r["build_kills"] and r["build_kills"] in text
+                if self.build(log):
+                    text = unquote(log.read_text(errors="replace"))
+                    expected = r["build_kills"] and unquote(r["build_kills"]) in text
                     r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:
                     n = max(self.a.repeat, 3 if r["threaded"] and r["expect"] == "killed" else 1)

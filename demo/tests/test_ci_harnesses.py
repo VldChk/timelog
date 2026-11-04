@@ -790,7 +790,8 @@ class MatrixMachineryTests(unittest.TestCase):
                 with self.subTest(expect=r["expect"], threaded=r["threaded"], kills=kills):
                     Fake(a, kills).run([r], [])
                     self.assertEqual((r["result"], r.get("runs")), want)
-            for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: unknown type name\n", "ERROR")):
+            for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: \u2018X\u2019 redefined [-Werror]\n", "KILLED"),
+                          ("error: unknown type name\n", "ERROR")):  # GCC 13's quotes, then GCC 15's (4 Nov)
                 with self.subTest(build=out):  # cp0-a-13: a build_kills row needs its own compiler message
                     r = row("killed", build_kills='"X" redefined')
                     Fake(a, [False], build_out=out).run([r], [])
