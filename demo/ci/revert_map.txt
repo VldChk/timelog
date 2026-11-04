@@ -66,3 +66,8 @@ bf1aa22 none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstri
 6a6293c none  # F-005 (cp3-fix-a, CP3-A-8): busy_policy and maint_mode as relaxed atomics, the same loads and stores on every target; only a race of reopen() with their readers (misuse) differs, and only TSan sees it
 5585327 none  # F-005, F-174, F-004 (cp3-fix-a): the seam-hold counter and Timelog._test_holds(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel), and their tests
 4d8ffb8 none  # F-214 (publish-first): the TL_TEST_HOOKS seam tl_test_publish_flushes0, one counter load per compaction publish
+81726f7 none  # F-095 (bind-u9): py_handle.h's comment on tl_py_live_note_n's return values only
+4eae8ae none  # F-117 item 6 (bind-u9): deletes extern "C" guards of private headers that no C build compiles, so no test can see them
+29edcf7 none  # F-095, F-008, F-105 (cp6c-fix-a): test-build counters (mallocs, rebuilds, the walk's slots) and _lock_stats()["rebuilds"], compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+36314d0 none  # F-194 (cp6c-fix-a): a _Static_assert on the live entry's size; no behaviour, the build is its test (row F-194-entry)
+0e06639 none  # F-095, F-194 (cp6c-fix-a): comments in py_handle.c, py_handle.h, py_compat.h and py_timelog.c only; docs
