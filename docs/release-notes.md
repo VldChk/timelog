@@ -239,7 +239,9 @@ Focus: correctness fixes from the October 2026 review.
   wrap of the 32-bit segment generation counter (after 2^32 flushes and
   compaction steps), which 1.4.0's Debug-build check reported as corruption.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
-  for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
+  for a flush (record order, tombstones, bounds), and that every page of an
+  L1 segment but its last is full, the layout compaction's page sharing keeps;
+  1.4.0 skipped them.
 - C API, maintenance: `tl_maint_step()` returns the status of a failed flush
   instead of `TL_EOF`, so call it while it returns `TL_OK` (a loop that waits
   for `TL_EOF` spins on a persistent failure); a failed step consumes an
@@ -388,7 +390,7 @@ Focus: correctness fixes from the October 2026 review.
   again: it merges in the segments a compaction adds, and a flush, which adds
   none, sorts nothing (1.4.0: 64,608 comparisons per flush over 10,000 L1
   segments).
-- Compaction rewrites only the L1 segments it changes: those whose window
+- Compaction replaces only the L1 segments it changes: those whose window
   gets new records, and those whose record span (first to last record) a
   flushed delete newer than the segment overlaps.
   1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
@@ -396,7 +398,11 @@ Focus: correctness fixes from the October 2026 review.
   next to fresh appends rewrote the whole retained history at every
   compaction, and so did one late record.
   `stats()["compaction_selection"]["select_l1_inputs"]` (C:
-  `compaction_select_l1_inputs`) now counts only the segments rewritten.
+  `compaction_select_l1_inputs`) now counts only these segments, the ones a
+  compaction selects: each is replaced by a segment that keeps the full pages
+  its window's new records cannot reach (none under a newer delete of its
+  records), or kept as it is when it keeps every page and none of those
+  records survives.
   The space of records whose delete is not flushed yet comes back when that
   delete is compacted, or earlier if their segment is rewritten anyway.
 - With the default `window_size` and no adaptive sizing, the first
@@ -413,10 +419,10 @@ Focus: correctness fixes from the October 2026 review.
   ts 0 before about a page of dense data does. Daily and slower series
   still get one L1 segment per record: pass `window_size` (a week or a
   month). Cost: dense data written after a sparse backfill shares those
-  24-hour windows: a delete or cutoff rewrites its window whole and a late
-  record its window from the record's page on, up to 24 times the records of
-  a one-hour window each time (an in-order stream copies about what it does
-  in a one-hour window: compaction keeps pages, below). A bounded
+  24-hour windows: a delete or cutoff over a window's records rewrites it
+  whole and a late record its window from the record's page on, up to 24
+  times the records of a one-hour window each time (an in-order stream copies
+  about what it does in a one-hour window: compaction keeps pages, below). A bounded
   `delete_range()` also counts a smaller share of delete debt in a wider
   window. An explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
 - `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
@@ -434,8 +440,12 @@ Focus: correctness fixes from the October 2026 review.
   stream now copies its new records and the window's last page, whatever the
   window's size. 1.4.0 rewrote the whole window every time (30 copies per
   record for 20M in-order records in one window). A late record copies its
-  window from its page on; a delete, a cutoff and random-order data still
-  rewrite the window. A compaction also builds its pages as it merges
+  window from its page on: a compaction copies from the page of the window's
+  earliest new record, so late records spread over a window keep 1.4.0's
+  cost (with 1 % of 10M records in one window arriving late, at random over
+  the history, and maintenance every 20,000 records: 15.2 copies per record,
+  as in 1.4.0), and so does random-order data. A delete or a cutoff over a window's records
+  still rewrites the window. A compaction also builds its pages as it merges
   instead of collecting each window first: one dense window of 1M
   random-order records peaks at 32 bytes per record instead of 49. Results
   are unchanged.

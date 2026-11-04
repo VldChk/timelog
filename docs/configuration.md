@@ -131,9 +131,9 @@ Cost: the wide window stays for good.
   compaction keeps the full pages a window's new records cannot reach (see
   "In-memory cost note" below), so an in-order stream copies about what it
   copies with an explicit one-hour window: its new records and the window's
-  last page. A delete or a retention cutoff in the window rewrites it whole,
-  and a late record rewrites it from the record's page on: up to 24 times the
-  records of a one-hour window each time.
+  last page. A delete or a retention cutoff over the window's records
+  rewrites it whole, and a late record rewrites it from the record's page on:
+  up to 24 times the records of a one-hour window each time.
 - `delete_debt_threshold` measures the deleted share of a window, so a
   bounded `delete_range()` over one hour counts 1/24 in a 24-hour window
   (1.4.0: the whole one-hour window), and debt starts compaction later.
@@ -221,6 +221,12 @@ This is the case the default protects against.
 
 ### Guidance
 
+The write-amp and compaction-CPU figures below were measured with 1.4.0. Since compaction keeps pages, in-order
+data copies about the same at any trigger: 400,000 records at one per ms into a one-hour window rewrite 0.015, 0.004
+and 0 L1 records per record at triggers 2, 8 and 32 (2.185, 0.874 and 0 without page sharing). With 1 % of them
+late at random over the history they still rewrite 2.185, 0.874 and 0: the trade-off below now concerns out-of-order
+and late data.
+
 - **Default (8)** — balanced and safe for unknown / mixed workloads. Under adversarial out-of-order overlap
   it already delivers the compacted ~600 ns reads (a lower trigger gains nothing there), and it rewrites far
   less than an eager trigger = 2 (steady-workload write-amp 18.7 vs 75.0, above). It is a safe default under
@@ -231,9 +237,9 @@ This is the case the default protects against.
   the cost: trigger = 2 measured a **write-amp of 75.0 and 57.9 ms compaction CPU** — ~4× the write-amp and
   ~2.3× the CPU of the default (table above). Usually unnecessary — the default already delivers ~600 ns
   out-of-order reads.
-- **Higher (16–32)** — for **write-heavy, in-order / mildly-out-of-order** workloads whose segments
+- **Higher (16–32)** — for **write-heavy, mildly-out-of-order** workloads whose segments
   fence-prune: cuts compaction CPU up to ~4.4× and write-amp up to ~7× **versus the default (8)** at little
-  read cost. Caveats:
+  read cost (in-order data gains little since compaction keeps pages, above). Caveats:
   - The savings assume the **default unbounded `compaction.max_inputs` / `max_windows`**. If you cap those,
     each compaction drains only that many L0 segments, so a high trigger yields *more frequent, smaller*
     compactions and the savings shrink.
@@ -298,15 +304,20 @@ fsync, or flash wear — which is *cheaper* than a disk LSM and why the default 
   full pages before it are kept as they are, shared by the old and the new segment (1.4.0 copied the whole window
   every time: 30 copies per record for 20M in-order records in one window). An in-order stream copies its new
   records and the window's last page; a late record copies from its page to the window's end; random-order data
-  over a dense window copies the window.
+  over a dense window copies the window. A compaction copies from the page of the window's earliest new record, so
+  late records spread over a window keep 1.4.0's cost: with 1 % of 10M records in one window arriving late, at
+  random over the history, and maintenance every 20,000 records, compaction copies 15.2 records per record, as in
+  1.4.0 (in order: 1.006).
 - the whole window when a delete or a retention cutoff newer than its segment overlaps the segment's records
   (see "Pending deletes trigger compaction" above).
 
-While it merges, a compaction holds its inputs, the pages it has written and at most one page of records more:
-about twice the data it rewrites (one dense window of 1M random-order records peaks at 32 bytes per record). The
-pages it does not keep are freed after the publish, once no snapshot holds them. A flush holds about three times the
-memtable run it flushes (its sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch,
-not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
+While it merges, a compaction's memory rises above the live data by the pages it writes, about the records it
+copies, and at most one page of records more; its inputs, kept pages included, are live data already. 400,000
+in-order records compacted into a window of 4M rise by 6.6 MB (16.5 bytes per new record; 204.7 MB without page
+sharing), with one late record in the middle of the window by 38.6 MB, and a full rewrite of one dense window of 1M
+random-order records peaks at 32 bytes per record, 16 of them live (1.4.0: 49). The pages it does not keep are freed
+after the publish, once no snapshot holds them. A flush holds about three times the memtable run it flushes (its
+sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch, not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
 most often — the 75.0 write-amp / 57.9 ms above.
 
 See also: [Compaction and Maintenance internals](internals/components/compaction-and-maintenance.md) ·

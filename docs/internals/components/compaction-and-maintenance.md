@@ -33,11 +33,28 @@ collapse only* — the L0→L1 merge and L1 non-overlap discipline are invariant
 - The per-compaction drain is bounded independently by `max_compaction_inputs` / `max_compaction_windows`
   (`tl__compact_select_greedy`), so a high trigger with a low `max_inputs` produces more frequent, smaller
   compactions than the trigger count alone suggests.
-- In-memory write-amp is CPU + a transient old+new RAM spike (only partly bounded by
+- In-memory write-amp is CPU + a transient RAM rise of the pages a compaction writes (only partly bounded by
   `max_compaction_windows`) + per-handle re-traversal in the CPython binding — cheaper than disk, not free.
 
 See [Configuration → Tuning `max_delta_segments`](../../configuration.md) for the measured trade-off curve
 and tuning guidance.
+
+## Page Sharing (F-103, D7)
+
+`Implementation note`
+- Pages are immutable and refcounted, so the L1 segment a compaction builds for a window can hold pages of the
+  segment it replaces: `tl_segment_build_l1_pages()` takes one reference per page of its list. Each L1 input keeps
+  its full pages before the first page whose last record is at or after the window's smallest L0 input record
+  (`tl__keep_pages()`); the merge reads the input from its first page not kept (`tl_segment_iter_init_pages()`),
+  and the window's segment is the kept pages followed by the pages the merge built (`tl__flush_window()`).
+- An input keeps no page when a tombstone of the merge's filter set newer than it overlaps its records (D19): its
+  window is rewritten, so the delete applies to every record.
+- An input that keeps every page while its window gets no surviving record (its new records were deleted) stays
+  in the manifest as it is: the merge drops it from its inputs.
+- The merge cuts its output into pages as records arrive and buffers at most one page (F-108 b), so the memory a
+  compaction adds is the pages it writes.
+- Sharing matches an L1 input to its window's output by `window_start`, so it relies on the frozen grid (C-10): a
+  merge on another grid must not share.
 
 ## Publish and Rebase
 
@@ -78,4 +95,5 @@ and tuning guidance.
 ## Grid Freeze
 
 `Implementation note`
-- After L1 creation, window grid is frozen (`window_grid_frozen`) to preserve partition invariants.
+- After L1 creation, window grid is frozen (`window_grid_frozen`) to preserve partition invariants; page sharing
+  relies on it too (see Page Sharing).

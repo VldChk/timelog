@@ -41,10 +41,10 @@ Adaptive segmentation tunes effective window size to keep segment density near a
 - The candidate commits only with the grid freeze, after a successful publish that built L1 segments; a compaction
   that built none leaves the default for the next one to decide. `tl_stats()` reports the effective window
   (`adaptive_window`) in every mode.
-- Cost (D6, D31): the window stays wide for good. Dense data after a sparse backfill shares windows up to 24x wider;
-  each compaction of an in-order stream rewrites its current window (F-206; 11x to 13x the copy work of a one-hour
-  window, counted at 20 and 100 records per second), and a delete or late record in a window rewrites it whole,
-  until CP6b's page sharing (D7) covers that shape. Daily and slower series keep one segment per record under the
+- Cost (D6, D31): the window stays wide for good. Dense data after a sparse backfill shares windows up to 24x wider:
+  an in-order stream copies about what it copies with a one-hour window (compaction keeps pages, F-103, F-206), a
+  late record rewrites its window from its page on and a delete over the window's records rewrites it whole, up to
+  24 times a one-hour window. Daily and slower series keep one segment per record under the
   cap (CP5-B-13); they need an explicit `window_size`. Delete debt is a window's deleted share, so a bounded
   `delete_range` counts less in a wider window (CP5-B-11). An explicit `window_size` or adaptive sizing skips all
   of this.

@@ -221,7 +221,7 @@ void tl_page_catalog_init(tl_page_catalog_t* cat, tl_alloc_ctx_t* alloc);
 
 /**
  * Destroy catalog and free metadata array.
- * Does NOT destroy pages (segment owns pages).
+ * Does NOT release pages (the segment releases its references).
  */
 void tl_page_catalog_destroy(tl_page_catalog_t* cat);
 

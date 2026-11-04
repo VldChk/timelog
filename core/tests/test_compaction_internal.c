@@ -2055,16 +2055,42 @@ static uint64_t f103_records_not_in(const tl_manifest_t* a, const tl_manifest_t*
     return records;
 }
 
+/* The L1 segments of `before` that `after` still holds although the L0
+ * segments of `before` have records in their window: across a compaction of
+ * all of L0, the segments it kept as they are (every page kept, every new
+ * record of the window deleted). */
+static uint64_t f103_stays(const tl_manifest_t* before, const tl_manifest_t* after) {
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < tl_manifest_l1_count(before); i++) {
+        const tl_segment_t* s = tl_manifest_l1_get(before, i);
+        bool still = false;
+        bool got = false;
+        for (uint32_t j = 0; j < tl_manifest_l1_count(after) && !still; j++) {
+            still = tl_manifest_l1_get(after, j) == s;
+        }
+        for (uint32_t k = 0; k < tl_manifest_l0_count(before) && still && !got; k++) {
+            tl_segment_iter_t it;
+            tl_record_t rec;
+            tl_segment_iter_init(&it, tl_manifest_l0_get(before, k), s->window_start, s->window_end,
+                                 s->window_end_unbounded);
+            got = tl_segment_iter_next(&it, &rec) == TL_OK;
+        }
+        n += got;
+    }
+    return n;
+}
+
 /* Flush, then compact all of L0, counted: the L1 records the compaction
- * rewrote and the records it wrote. */
+ * rewrote, the records it wrote, and the segments it kept as they are. */
 typedef struct {
     tl_status_t st;
     uint64_t    rewritten;
     uint64_t    written;
+    uint64_t    stays;
 } f103_step_t;
 
 static f103_step_t f103_compact(tl_timelog_t* tl) {
-    f103_step_t s = {tl_flush(tl), 0, 0};
+    f103_step_t s = {tl_flush(tl), 0, 0, 0};
     tl_manifest_t* before = tl_manifest_acquire(tl->manifest);
     if (s.st == TL_OK) {
         s.st = tl_compact(tl);
@@ -2075,6 +2101,7 @@ static f103_step_t f103_compact(tl_timelog_t* tl) {
     s.st = (s.st == TL_EOF) ? TL_OK : s.st;
     s.rewritten = f103_records_not_in(before, tl->manifest);
     s.written = f103_records_not_in(tl->manifest, before);
+    s.stays = f103_stays(before, tl->manifest);
     tl_manifest_release(before);
     return s;
 }
@@ -2250,6 +2277,86 @@ TEST_DECLARE(f103_window_without_new_records_keeps_its_segment) {
     TEST_ASSERT_EQ(0, (long long)l0);
 }
 
+/* F-103, D19 at a segment's first record (cp6b-a-3, cp6b-c-3): a delete newer
+ * than the segment that covers exactly its first record overlaps its records,
+ * so the next compaction keeps none of its pages and the record stays deleted.
+ * 32 records in 2 full pages, a delete of [100, 101), a record past them. */
+TEST_DECLARE(f103_delete_of_the_first_record_keeps_no_page) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 100; ts < 132; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, f103_compact(tl).st);
+    TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 &&
+                    tl_manifest_l1_get(tl->manifest, 0)->page_count == 2,
+                    "trigger not reached: 32 records did not make one segment of 2 pages");
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 101));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 201));
+    f103_step_t s = f103_compact(tl);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    uint64_t count = 0;
+    tl_ts_t first = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MIN, 0, true, &count));
+    TEST_ASSERT_STATUS(TL_OK, tl_min_ts(snap, &first));
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, s.st);
+    char msg[220];
+    snprintf(msg, sizeof msg, "F-103: after a delete of the segment's first record the log reads %llu records "
+             "from %lld (want 32 from 101) and the compaction rewrote %llu L1 records (want 32: no page kept)",
+             (unsigned long long)count, (long long)first, (unsigned long long)s.rewritten);
+    TEST_ASSERT_MSG(count == 32 && first == 101 && s.rewritten == 32, msg);
+}
+
+/* F-103 (cp6b-c-4): tl_validate checks the layout page sharing rests on: every
+ * page of an L1 segment but its last holds the log's page capacity, so the
+ * pages a compaction keeps are full. A segment whose first page is short fails
+ * it, swapped into a snapshot of a log with 16 records per page. */
+TEST_DECLARE(f103_validate_checks_that_l1_pages_are_full) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t r[32];
+    for (int i = 0; i < 32; i++) {
+        r[i].ts = 100 + i;
+        r[i].handle = (tl_handle_t)(i + 1);
+    }
+    tl_page_t* pages[2] = {NULL, NULL};
+    tl_segment_t* seg = NULL;
+    tl_manifest_t* bad = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&tl->alloc, r, 15, &pages[0]));   /* short, then 17 */
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&tl->alloc, r + 15, 17, &pages[1]));
+    tl_status_t st = tl_segment_build_l1_pages(&tl->alloc, pages, 2, 0, 1000, false, 1, 1, &seg);
+    tl_page_release(pages[0], &tl->alloc);
+    tl_page_release(pages[1], &tl->alloc);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    tl_manifest_builder_t b;
+    tl_manifest_builder_init(&b, &tl->alloc, NULL);
+    st = tl_manifest_builder_add_l1(&b, seg);
+    st = (st == TL_OK) ? tl_manifest_builder_build(&b, &bad) : st;
+    tl_manifest_builder_destroy(&b);
+    tl_segment_release(seg);
+    TEST_ASSERT_STATUS(TL_OK, st);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t good = tl_validate(snap);
+    tl_manifest_t* real = snap->manifest;
+    snap->manifest = bad;
+    tl_status_t got = tl_validate(snap);
+    snap->manifest = real;
+    tl_snapshot_release(snap);
+    tl_manifest_release(bad);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, good);
+    TEST_ASSERT_MSG(got == TL_EINTERNAL, "F-103: tl_validate passed an L1 segment whose first page is short");
+}
+
 /* F-103: pages an old segment shares with its successor live as long as either
  * does. A snapshot taken before two shared publishes still reads its old
  * segment whole; once it is released, the newest segment still reads the
@@ -2288,11 +2395,13 @@ TEST_DECLARE(f103_old_snapshot_reads_its_shared_pages) {
 }
 
 /* A reader of f103_readers_share_pages_with_compactions: each snapshot must
- * read ts = 0, 1, 2, ... with handle ts + 1, never fewer than the one before. */
+ * read ts = 0, 1, 2, ... with handle ts + 1, never fewer than the one before.
+ * overlaps counts the reads during which a compaction published (cp6b-c-2). */
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32* stop;
     uint64_t reads;
+    uint64_t overlaps;
     uint64_t bad;
 } f103_reader_t;
 
@@ -2305,6 +2414,7 @@ static void* f103_reader(void* arg) {
             r->bad++;
             continue;
         }
+        uint64_t done = tl_atomic_load_relaxed_u64(&r->tl->compactions_total);
         tl_iter_t* it = NULL;
         tl_record_t rec;
         tl_ts_t n = 0;
@@ -2317,6 +2427,7 @@ static void* f103_reader(void* arg) {
         } else {
             r->bad++;
         }
+        r->overlaps += tl_atomic_load_relaxed_u64(&r->tl->compactions_total) != done;
         tl_snapshot_release(snap);
         r->bad += n < last;
         last = n;
@@ -2327,13 +2438,13 @@ static void* f103_reader(void* arg) {
 
 /* F-103 (TSan, ASan): readers iterate their snapshots while compactions
  * publish segments that share pages with the segments those snapshots hold,
- * and release them in any order. */
+ * and release them in any order. At least one read must span a publish. */
 TEST_DECLARE(f103_readers_share_pages_with_compactions) {
     tl_timelog_t* tl = f103_open(1 << 20, 256);
     TEST_ASSERT_NOT_NULL(tl);
     tl_atomic_u32 stop;
     tl_atomic_init_u32(&stop, 0);
-    f103_reader_t readers[2] = {{tl, &stop, 0, 0}, {tl, &stop, 0, 0}};
+    f103_reader_t readers[2] = {{tl, &stop, 0, 0, 0}, {tl, &stop, 0, 0, 0}};
     tl_thread_t threads[2];
     int started = 0;
     while (started < 2 && tl_thread_create(&threads[started], f103_reader, &readers[started]) == TL_OK) {
@@ -2359,7 +2470,103 @@ TEST_DECLARE(f103_readers_share_pages_with_compactions) {
     TEST_ASSERT_STATUS(TL_OK, st);
     TEST_ASSERT_MSG(readers[0].reads > 0 && readers[1].reads > 0, "trigger not reached: a reader read nothing");
     TEST_ASSERT_MSG(shared > 100, "trigger not reached: the compactions shared no pages");
+    TEST_ASSERT_MSG(readers[0].overlaps + readers[1].overlaps > 0,
+                    "trigger not reached: no read spanned a compaction's publish");
     TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);
+}
+
+/* The reader of f103_page_release_orders_reads_before_the_free. It signals
+ * through relaxed flags only: no order between the threads but the page
+ * refcounts'. */
+typedef struct {
+    tl_timelog_t* tl;
+    tl_atomic_u32 pinned;
+    tl_atomic_u32 shared;
+    tl_atomic_u32 released;
+    tl_ts_t sum;
+    bool ok;
+} f103_order_t;
+
+static void f103_wait(tl_atomic_u32* flag) {
+    while (tl_atomic_load_relaxed_u32(flag) == 0) {
+        tl_thread_yield();
+    }
+}
+
+static void* f103_order_reader(void* arg) {
+    f103_order_t* o = (f103_order_t*)arg;
+    tl_snapshot_t* snap = NULL;
+    o->ok = tl_snapshot_acquire(o->tl, &snap) == TL_OK;   /* pins S1 */
+    tl_atomic_store_relaxed_u32(&o->pinned, 1);
+    if (o->ok) {
+        f103_wait(&o->shared);                               /* S2 holds S1's pages too */
+        tl_iter_t* it = NULL;
+        tl_record_t rec;
+        o->ok = tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+        while (o->ok && tl_iter_next(it, &rec) == TL_OK) {
+            o->sum += rec.ts;                                /* reads page P0 through S1 */
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);                           /* S1's last holder: P0 2 -> 1 */
+    }
+    tl_atomic_store_relaxed_u32(&o->released, 1);
+    return NULL;
+}
+
+/* F-103 (TSan, cp6b-c-2): the release that frees a shared page orders every
+ * other holder's reads of it before the free. A reader pins segment S1 (pages
+ * P0-P2, full), the next compaction builds S2 on the same pages, and the reader
+ * reads S1 and drops it. Then a delete over P0 makes the main thread's next
+ * compaction rewrite the window (D19), and its release of S2 frees P0. The
+ * threads hand off through relaxed flags, so the acq_rel decrements of P0's
+ * refcount are the only order from the reader's reads to the free: with a
+ * relaxed page release TSan reports the race. Elsewhere the test checks that
+ * both steps happened. */
+TEST_DECLARE(f103_page_release_orders_reads_before_the_free) {
+    tl_timelog_t* tl = f103_open(1000, 256);   /* 16 records per page */
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 0; ts < 48; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, f103_compact(tl).st);
+    TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 &&
+                    tl_manifest_l1_get(tl->manifest, 0)->page_count == 3,
+                    "trigger not reached: 48 records did not make one segment of 3 pages");
+    uintptr_t p0 = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page;
+
+    f103_order_t o = {.tl = tl};
+    tl_atomic_init_u32(&o.pinned, 0);
+    tl_atomic_init_u32(&o.shared, 0);
+    tl_atomic_init_u32(&o.released, 0);
+    tl_thread_t th;
+    bool started = tl_thread_create(&th, f103_order_reader, &o) == TL_OK;
+    if (started) {
+        f103_wait(&o.pinned);
+    }
+    tl_status_t st = TL_OK;
+    for (tl_ts_t ts = 48; ts < 64 && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    st = (st == TL_OK) ? f103_compact(tl).st : st;           /* S2 keeps P0-P2 */
+    bool kept = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page == p0;
+    tl_atomic_store_relaxed_u32(&o.shared, 1);
+    if (started) {
+        f103_wait(&o.released);
+    }
+    st = (st == TL_OK) ? tl_delete_range(tl, 0, 16) : st;   /* newer than S2, over P0 */
+    st = (st == TL_OK) ? tl_append(tl, 64, 65) : st;
+    st = (st == TL_OK) ? f103_compact(tl).st : st;           /* rewrites the window; S2's release frees P0 */
+    bool dropped = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page != p0;
+    if (started) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_close(tl);
+
+    TEST_ASSERT(started);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(o.ok && o.sum == 47 * 48 / 2, "the reader did not read its snapshot whole");
+    TEST_ASSERT_MSG(kept, "trigger not reached: the second compaction did not keep S1's pages");
+    TEST_ASSERT_MSG(dropped, "trigger not reached: the delete did not make the compaction drop P0");
 }
 
 /* A size-tagged counting allocator: live and peak bytes through the log's
@@ -2628,19 +2835,23 @@ static tl_status_t f103_twin_append(tl_timelog_t* tl[2], tl_ts_t ts, tl_handle_t
  * duplicate timestamps (ties at page edges), late records into the current and
  * older windows, in-order appends below TL_TS_MAX and records at TL_TS_MAX (the
  * unbounded window), deletes of old records (no sharing in their window) and of
- * the newest ones (all of a window's pages kept). After every compaction both
- * read the same records in the same order and hold the same pages per window;
- * the log with sharing never writes more, and writes less in most
- * compactions. */
+ * the newest ones. Before a compaction, when the newest window's segment ends
+ * on a full page, a delete of the records past it, all of them since the last
+ * compaction, makes the compaction keep that segment as it is (every page
+ * kept, nothing emitted: cp6b-c-1). After every compaction both read the same
+ * records in the same order and hold the same pages per window; the log with
+ * sharing never writes more, and writes less in most compactions. */
 TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
     tl_timelog_t* tl[2] = {f103_open(1000, 256), f103_open(1000, 256)};
     TEST_ASSERT_NOT_NULL(tl[0]);
     TEST_ASSERT_NOT_NULL(tl[1]);
+    const uint32_t cap = (uint32_t)tl_page_builder_compute_capacity(tl[0]->config.target_page_bytes);
     uint64_t r = 88172645463325252ull;
     tl_ts_t cur = 0;
     tl_ts_t top = TL_TS_MAX - 1000;   /* a bounded window, then the unbounded one */
     int compactions = 0;
     int fewer = 0;
+    uint64_t stays = 0;
     bool same = true;
     bool more = false;
     tl_status_t st = TL_OK;
@@ -2669,13 +2880,22 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
                 st = tl_flush(tl[i]);
             }
         } else {
+            const tl_manifest_t* m = tl[0]->manifest;
+            size_t w = tl_manifest_l1_find_window(m, cur);
+            const tl_segment_t* s = (w < tl_manifest_l1_count(m)) ? tl_manifest_l1_get(m, w) : NULL;
+            if (s != NULL && s->catalog.pages[s->page_count - 1].count == cap && s->max_ts < cur) {
+                for (int i = 0; i < 2 && st == TL_OK; i++) {
+                    st = tl_delete_range(tl[i], s->max_ts + 1, cur + 1);
+                }
+            }
             f103_step_t with = f103_compact(tl[0]);
             tl_test_no_page_sharing = 1;
             f103_step_t without = f103_compact(tl[1]);
             tl_test_no_page_sharing = 0;
-            st = (with.st != TL_OK) ? with.st : without.st;
+            st = (st != TL_OK) ? st : (with.st != TL_OK) ? with.st : without.st;
             compactions++;
             fewer += with.written < without.written;
+            stays += with.stays;
             more = with.written > without.written;
             same = f103_same(tl[0], tl[1]);
         }
@@ -2688,6 +2908,7 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
     TEST_ASSERT_MSG(!more, "F-103: a compaction with shared pages wrote more records than a full rewrite");
     TEST_ASSERT_MSG(compactions > 1000 && fewer > compactions / 2,
                     "trigger not reached: most compactions shared no page");
+    TEST_ASSERT_MSG(stays > 0, "trigger not reached: no compaction kept a segment as it is");
 }
 #endif /* TL_TEST_HOOKS */
 
@@ -2750,8 +2971,11 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f103_kept_pages_stay_full);
     RUN_TEST(f103_late_record_keeps_the_pages_before_it);
     RUN_TEST(f103_window_without_new_records_keeps_its_segment);
+    RUN_TEST(f103_delete_of_the_first_record_keeps_no_page);
+    RUN_TEST(f103_validate_checks_that_l1_pages_are_full);
     RUN_TEST(f103_old_snapshot_reads_its_shared_pages);
     RUN_TEST(f103_readers_share_pages_with_compactions);
+    RUN_TEST(f103_page_release_orders_reads_before_the_free);
     RUN_TEST(f108_compaction_holds_one_page_of_its_window);
     RUN_TEST(f206_backfill_then_dense_rewrites_new_records_only);
 #ifdef TL_TEST_HOOKS

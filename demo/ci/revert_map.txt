@@ -68,3 +68,5 @@ bf1aa22 none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstri
 4d8ffb8 none  # F-214 (publish-first): the TL_TEST_HOOKS seam tl_test_publish_flushes0, one counter load per compaction publish
 35e7fc0 none  # F-043 (cp6a-fix-a): three TL_ASSERTs (a length fits its buffer) on paths every caller reserves for first; TL_ASSUME in Release, so no test can fail without them
 4089fbc none  # F-043, F-108, F-161 (cp6a-fix-a): comments in tl_memtable.h, tl_memview.h, tl_timelog_internal.h and timelog.h only; docs, CLAUDE.md, ONE_PAGER
+b1883023f none  # F-103 (cp6b-fix-a): comments in tl_segment.h and tl_page.h only
+dfef446de none  # F-103 (cp6b-fix-a): comment only: tl_compact_publish's swap comment (no reader retries on view_seq)

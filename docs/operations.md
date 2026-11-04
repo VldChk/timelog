@@ -64,6 +64,13 @@
   copies what it shares instead of changing it: a growth copies the buffer,
   and a delete that starts before the last pending delete ends copies the
   pending deletes, 32 bytes each. Close readers you no longer need.
+- An open reader (a snapshot, an iterator, a `views()` span) also keeps the
+  storage of its snapshot: the pages that later compactions replaced. The
+  pages a compaction kept are shared with the live log, so they cost nothing
+  extra: a snapshot taken after the first of ten compactions of 400,000
+  in-order records into one window keeps 16.04 bytes per stored record at the
+  end, against 16.02 once it is released (17.62 without page sharing). Close
+  long-lived readers to free the replaced pages.
 
 ## Space Reclaim After Deletes (Retention Runbook)
 

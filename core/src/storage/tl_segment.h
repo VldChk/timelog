@@ -165,7 +165,8 @@ tl_status_t tl_segment_build_l0(tl_alloc_ctx_t* alloc,
 /**
  * Build an L1 segment from sorted records within a window.
  *
- * Used by compaction builder.
+ * Used by tests only: compaction builds L1 segments from page lists
+ * (tl_segment_build_l1_pages).
  *
  * @param alloc               Allocator context
  * @param records             Sorted record array (must not be NULL, count > 0)

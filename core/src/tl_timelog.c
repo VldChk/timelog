@@ -2234,6 +2234,19 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
         return TL_EINTERNAL;
     }
 
+    /* Every page of an L1 segment but its last holds the log's page capacity:
+     * compaction cuts pages at capacity and keeps only full ones, so the pages
+     * it keeps are those of a full rewrite (F-103). */
+    const size_t cap = tl_page_builder_compute_capacity(snap->parent->config.target_page_bytes);
+    for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
+        for (uint32_t p = 0; p + 1 < seg->page_count; p++) {
+            if (seg->catalog.pages[p].count != cap) {
+                return TL_EINTERNAL;
+            }
+        }
+    }
+
     if (!tl_memview_validate(memview)) {
         return TL_EINTERNAL;
     }
