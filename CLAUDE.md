@@ -351,22 +351,32 @@ void tl__free(void* ptr);
 ```
 Always use these. They respect custom allocators and enable tracking.
 
-### Arena Pattern for Builds
+### Page Builds
 
-When building a segment:
-1. Allocate arena for all pages
-2. Fill pages during build
-3. On success: publish segment (arena ownership transfers)
-4. On failure: free entire arena
+`tl_page_build()` allocates each page with one reference, its builder's. A
+segment takes one reference per catalog page and drops them when it is
+destroyed (`tl_segment_build_l1_pages()` calls `tl_page_acquire()` per page;
+`segment_destroy()` calls `tl_page_release()`), so a failed build releases what
+it took. Compaction builds each window's L1 segment from a page list: the full
+pages it keeps from the window's old segment, then the pages its merge built,
+whose builder references it drops after the build (`tl__flush_window()`).
 
 ### Reference Counting
 
-Manifests and segments use reference counting:
+Manifests, segments and pages use reference counting:
 ```c
 tl_manifest_acquire(m);  // refcnt++
 tl_manifest_release(m);  // refcnt--; if (0) destroy
+tl_page_acquire(p);      // a holder that already holds p takes one more
+tl_page_release(p, a);   // the last release frees the page
 ```
-Snapshots "pin" the manifest they reference. While pinned, those structures cannot be freed.
+Snapshots "pin" the manifest they reference, its segments and their pages. While
+pinned, those structures cannot be freed. An L1 segment can share its leading
+full pages with the segment it replaced (F-103), so one page can belong to an
+old segment that a snapshot pins and to its successor; it is freed with the
+last segment that holds it. Never `tl_page_destroy()` a page a segment holds:
+it frees the page whatever its count; drop the reference with
+`tl_page_release()`.
 
 ### Manifest Builder Validation (H-10, H-11)
 
