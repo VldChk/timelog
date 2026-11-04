@@ -62,7 +62,7 @@ struct tl_memtable {
     tl_handle_t     ooo_head_last_handle; /* Last handle appended to head */
     uint64_t        ooo_next_gen;     /* Monotonic run generation */
 
-    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to active_run */
+    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to the run */
     size_t          active_bytes_est; /* Estimated bytes (run + ooo + tombs) */
 
     /*-----------------------------------------------------------------------
@@ -149,7 +149,7 @@ void tl_memtable_destroy(tl_memtable_t* mt);
  * Insert a single record.
  *
  * Algorithm:
- * - If ts >= last_inorder_ts: append to active_run (fast path)
+ * - If ts >= last_inorder_ts: append to the run (fast path)
  * - Else: append to ooo_head (unsorted, sorted on flush/seal)
  *
  * OOO head append is O(1). Sorting is deferred to head flush or seal,
@@ -171,7 +171,7 @@ tl_status_t tl_memtable_insert(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle
  *   This is NOT a guarantee. Implementation MUST verify sortedness
  *   before using fast path.
  *
- * Fast path (bulk append to active_run):
+ * Fast path (bulk append to the run):
  * - Enabled if batch is verified sorted AND records[0].ts >= last_inorder_ts
  * - Verification: FULL check of records[i].ts <= records[i+1].ts for ALL i.
  *   NO SAMPLING.

@@ -523,7 +523,13 @@ TL_API tl_status_t tl_compact(tl_timelog_t* tl);
  * Snapshot API (read isolation)
  *===========================================================================*/
 
-/** Acquire a consistent read snapshot. Thread-safe (multiple concurrent readers). */
+/**
+ * Acquire a consistent read snapshot. Thread-safe (multiple concurrent readers).
+ * Until released, a snapshot keeps alive what it can read, the active
+ * memtable's in-order buffer at its capacity included (up to 1.5x
+ * memtable_max_bytes at power-of-two sizes while seals succeed), and the
+ * snapshots acquired between two growths of that buffer share it.
+ */
 TL_API tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out);
 
 /**

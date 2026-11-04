@@ -17,7 +17,7 @@ The handle is a `uint64_t` that encodes a `PyObject*` in the CPython bindings.
 Think of it as a specialized in-memory index optimized for:
 - Append-heavy workloads (writes are cheap)
 - Range scans (queries like "all events between t1 and t2")
-- Snapshot isolation (readers hold `writer_mu` only for an O(1) + O(OOO chunk) capture; invariant 6)
+- Snapshot isolation (readers hold `writer_mu` only for an O(1) + O(OOO head) + O(sealed queue) capture; invariant 6)
 - Background maintenance (compaction happens asynchronously)
 
 ### LSM Architecture (All In-Memory)
@@ -108,6 +108,10 @@ append(ts, handle)
 
 Once any structure is visible to snapshots, it MUST NOT be modified.
 This enables lock-free reads. Violation = data corruption or crashes.
+One exception: the active run's and the active tombstones' buffers
+(`tl_rcbuf_t`, F-043), which memviews share; the writer only appends past
+every length it handed out, and rewrites or resizes a buffer in place only
+while no memview holds it (invariant 6).
 
 ### 2. L1 Non-Overlap
 
@@ -148,24 +152,29 @@ standalone seqlock retry loop because `writer_mu` already prevents torn
 manifest/memview captures.
 
 The capture under `writer_mu` is O(1) + O(OOO head) + O(sealed queue) (F-043):
-the memview shares the active run's record and seq buffers and an immutable
-copy of the active tombstones (refcounted `tl_rcbuf_t`; the tombstone copy is
-made once per tombstone insert, at the next capture). The writer only appends
-past the length it handed out, and grows, filters or shrinks a buffer in place
-only while no memview shares it; otherwise it copies. It drops the memview
-cache before every memtable change and before every pop
-(`tl__drop_memview_cache`), so the cache never keeps a buffer shared or a
-popped memrun alive (F-161). Two caveats:
-- The OOO head copy is bounded by one chunk (`ooo_chunk_records`) only while
-  the opportunistic head flush runs. At the run limit (32 runs) that flush is
-  refused; if the seal then fails on a full sealed queue, the head grows up to
-  the OOO budget and a capture copies all of it.
+the memview shares the active run's record and seq buffers and the active
+tombstones' buffer (refcounted `tl_rcbuf_t`), copies the OOO head, and pins
+the OOO runs and the sealed memruns. The writer only appends past the length
+it handed out, and grows, rewrites, filters or shrinks a buffer in place only
+while no memview shares it; otherwise it copies. It drops the memview cache
+before every memtable change and before every pop (`tl__drop_memview_cache`),
+so the cache never keeps a buffer shared or a popped memrun alive (F-161).
+Three caveats:
+- The OOO head copy is one chunk (`ooo_chunk_records`) only while the
+  opportunistic head flush runs. At the run limit (32 runs) that flush is
+  refused; if the seal then fails on a full sealed queue, nothing bounds the
+  head until a seal succeeds: every OOO write is stored and returns TL_EBUSY,
+  and a capture copies the whole head.
 - A snapshot held across a growth or a seal shares the buffer, so the writer
-  copies: a growth moves the run to a new buffer, a seal that drops records
-  copies the survivors, and a seal that drops none hands the buffer to the
-  memrun without fitting it to the run (F-108 part a). Seals during a
-  compaction or a background flush take this path: each holds a snapshot for
-  its whole merge or segment build.
+  copies: a growth moves the run or the tombstones to a new buffer, a seal
+  that drops records copies the survivors, and a seal that drops none hands
+  the buffer to the memrun without fitting it to the run (F-108 part a).
+  Seals during a compaction or a background flush take this path: each holds
+  a snapshot for its whole merge or segment build.
+- A tombstone insert under a snapshot is in place only when it starts at or
+  after the end of the last pending interval. Any other, `tl_delete_before`
+  included, first copies the pending intervals, 32 B each, under `writer_mu`
+  (`intervals_reserve_shared`).
 
 ### 7. Sealed Queue Ring Buffer (H-07)
 
