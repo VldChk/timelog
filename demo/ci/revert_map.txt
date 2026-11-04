@@ -68,3 +68,4 @@ bf1aa22 none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstri
 4d8ffb8 none  # F-214 (publish-first): the TL_TEST_HOOKS seam tl_test_publish_flushes0, one counter load per compaction publish
 35e7fc0 none  # F-043 (cp6a-fix-a): three TL_ASSERTs (a length fits its buffer) on paths every caller reserves for first; TL_ASSUME in Release, so no test can fail without them
 4089fbc none  # F-043, F-108, F-161 (cp6a-fix-a): comments in tl_memtable.h, tl_memview.h, tl_timelog_internal.h and timelog.h only; docs, CLAUDE.md, ONE_PAGER
+e8e0cff81 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,h} only, which no build here compiles, so no test here can see it; FIXED-PENDING-CI on the core-debug-windows job. F-036's cross-platform test (5d82f4a) and row F-036 guard the shared contract
