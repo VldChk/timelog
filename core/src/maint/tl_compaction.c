@@ -1395,6 +1395,14 @@ static tl_status_t tl__build_compaction_manifest(tl_compact_ctx_t* ctx,
  * Publication
  *===========================================================================*/
 
+/* The publish's end: give flush_mu back and wake the flushes that let it go
+ * first (F-214, flush_let_publish_first). */
+static void publish_unlock_flush(tl_timelog_t* tl) {
+    tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
+    tl_cond_broadcast(&tl->publish_done);
+    TL_UNLOCK_FLUSH(tl);
+}
+
 tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
     tl_timelog_t* tl = ctx->tl;
     tl_status_t st;
@@ -1410,7 +1418,11 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
      * waits for this publish instead of landing between its build and its
      * compare (CP5-A-1). One that published during the merge moved the
      * manifest: rebase and build again, which no flush can overtake now, so
-     * the loop runs at most twice and the merge is never thrown away. */
+     * the loop runs at most twice and the merge is never thrown away. A
+     * flush holding flush_mu sees this publish waiting, finishes the memrun
+     * it publishes and lets the publish go first (F-214): at most one flush
+     * publishes between this request and the swap. */
+    tl_atomic_fetch_add_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
 #ifdef TL_TEST_HOOKS
     tl_test_publish_flushes0 = tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST);
 #endif
@@ -1420,7 +1432,7 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
         /* Build off writer_mu. */
         st = tl__build_compaction_manifest(ctx, ctx->base_manifest, &new_manifest);
         if (st != TL_OK) {
-            TL_UNLOCK_FLUSH(tl);
+            publish_unlock_flush(tl);
             return st;
         }
 #ifdef TL_TEST_HOOKS
@@ -1465,7 +1477,7 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
 #endif
 
     TL_UNLOCK_WRITER(tl);
-    TL_UNLOCK_FLUSH(tl);
+    publish_unlock_flush(tl);
 
     tl_manifest_release(old_manifest);
 

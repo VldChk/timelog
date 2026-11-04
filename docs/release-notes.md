@@ -355,11 +355,10 @@ Focus: correctness fixes from the October 2026 review.
   writes went on, while L0 segments and deleted payloads piled up. The price:
   a `flush()` that arrives while a compaction publishes waits for that
   publish, one or two manifest builds (each copies the segment lists) and the
-  swap, and a compaction publish waits for the `flush()` in progress. The lock
-  is not fair: next to a thread that calls `flush()` in a tight loop, a
-  publish can still wait for a run of its flushes (thousands in a row on a
-  loaded machine, while L0 grows by one segment per flush) before it lands
-  with its merge.
+  swap, and a compaction publish waits only for the segment that the
+  `flush()` in progress is writing: a `flush()` that finds a compaction
+  publish waiting lets it go first, so even a thread that calls `flush()` in
+  a tight loop holds a publish off for one flush at most.
   `compaction_publish_ebusy` and `compaction_retries` now both count these
   rebases, one manifest build each; their difference, the compaction steps
   that gave up after 3 lost publishes in 1.4.0, stays 0.

@@ -1011,10 +1011,12 @@ TEST_DECLARE(f003_wait_backpressure_no_worker) {
  * times as many flushes, while L0 stays under F044_FLUSHES segments ("trigger
  * not reached" otherwise; it needs two CPUs: on one, the worker mostly
  * compacts between two flushes). L0 must drain once the loop stops; its peak
- * is only reported: flush_mu is not fair, and on a loaded machine the loop
- * can hold a publish off for thousands of flushes (1 Release run in 300, at a
- * load of 8 on 8 CPUs, landed no compaction in its second half, peak L0
- * 2,551). Counts only: the loop length is a number of flushes.
+ * is only reported: it grows during each merge, which no flush waits for. A
+ * publish waits for one flush at most (F-214); before that hand-off flush_mu's
+ * unfairness let the loop hold a publish off for thousands of flushes (1
+ * Release run in 300, at a load of 8 on 8 CPUs, landed no compaction in its
+ * second half, peak L0 2,551). Counts only: the loop length is a number of
+ * flushes.
  *---------------------------------------------------------------------------*/
 #define F044_FLUSHES 4000
 
@@ -1083,6 +1085,68 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
     TEST_ASSERT_MSG(s2.segments_l0 <= 8, "L0 did not drain back to max_delta_segments");
 }
 
+#ifdef TL_TEST_HOOKS
+extern void (*tl_test_publish_hook)(tl_timelog_t* tl);   /* tl_compaction.c */
+extern uint64_t tl_test_publish_flushes0;                 /* tl_compaction.c */
+
+static tl_atomic_u64 g_f214_most;     /* most flushes published ahead of one compaction publish */
+static tl_atomic_u64 g_f214_behind;   /* manifest builds that had a flush published ahead */
+
+/* tl_test_publish_hook, on the worker under flush_mu after each build: the
+ * flushes published since the publish asked for flush_mu. */
+static void f214_count_flushes_ahead(tl_timelog_t* tl) {
+    uint64_t n = tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST) - tl_test_publish_flushes0;
+    if (n > tl_atomic_load_relaxed_u64(&g_f214_most)) {
+        tl_atomic_store_relaxed_u64(&g_f214_most, n);
+    }
+    if (n > 0) {
+        tl_atomic_inc_u64(&g_f214_behind);
+    }
+}
+
+/*---------------------------------------------------------------------------
+ * F-214: next to a thread that appends one record and flushes, as fast as it
+ * can, a compaction publish lets at most one flush publish ahead of it: the
+ * one in progress when it asked for flush_mu. flush_mu is not fair, and the
+ * flusher took it again before the woken publish ran, so 1f2708a let the
+ * publish wait for a run of flushes (thousands on a loaded machine) while L0
+ * grew by one segment each. The loop runs until 20 builds had a flush ahead
+ * (on one CPU that takes preemptions inside a flush), up to 400,000 flushes.
+ * Counts only.
+ *---------------------------------------------------------------------------*/
+TEST_DECLARE(f214_a_waiting_publish_goes_before_the_next_flush) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.window_size = 1000;
+
+    tl_atomic_init_u64(&g_f214_most, 0);
+    tl_atomic_init_u64(&g_f214_behind, 0);
+    tl_test_publish_hook = f214_count_flushes_ahead;   /* before the worker starts */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    uint32_t errors = 0;
+    int flushes = 0;
+    for (; flushes < 400000 && tl_atomic_load_relaxed_u64(&g_f214_behind) < 20; flushes++) {
+        tl_status_t ast = tl_append(tl, (tl_ts_t)flushes, (tl_handle_t)1);
+        tl_status_t fst = tl_flush(tl);
+        errors += (ast != TL_OK && ast != TL_EBUSY) || fst != TL_OK;
+    }
+    tl_stats_t s = conc_stats(tl);
+    tl_close(tl);   /* joins the worker */
+    tl_test_publish_hook = NULL;
+
+    uint64_t most = tl_atomic_load_relaxed_u64(&g_f214_most);
+    uint64_t behind = tl_atomic_load_relaxed_u64(&g_f214_behind);
+    char msg[200];
+    snprintf(msg, sizeof msg, "a compaction publish waited for %llu flushes (%llu builds had one ahead; %d flushes, "
+             "%llu compactions)", (unsigned long long)most, (unsigned long long)behind, flushes,
+             (unsigned long long)s.compactions_total);
+    TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_MSG(behind >= 20, "trigger not reached: fewer than 20 publishes found a flush in progress");
+    TEST_ASSERT_MSG(most <= 1, msg);
+}
+#endif /* TL_TEST_HOOKS */
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1096,6 +1160,9 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(conc_writer_reader_interleave);
     RUN_TEST_OR_EXIT(f043_readers_share_the_run_across_growth_and_seal);
     RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST_OR_EXIT(f214_a_waiting_publish_goes_before_the_next_flush);
+#endif
 
     /* Backpressure wait (F-003) */
     RUN_TEST_OR_EXIT(f003_zero_wait_write_counts_no_wait);

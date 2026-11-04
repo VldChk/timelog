@@ -120,6 +120,11 @@ void tl_cond_signal(tl_cond_t* cv) {
     WakeConditionVariable(&cv->cond);
 }
 
+void tl_cond_broadcast(tl_cond_t* cv) {
+    TL_ASSERT(cv != NULL);
+    WakeAllConditionVariable(&cv->cond);
+}
+
 /*---------------------------------------------------------------------------
  * Thread
  *
@@ -435,6 +440,11 @@ bool tl_cond_timedwait(tl_cond_t* cv, tl_mutex_t* mu, uint32_t timeout_ms) {
 void tl_cond_signal(tl_cond_t* cv) {
     TL_ASSERT(cv != NULL);
     pthread_cond_signal(&cv->cond);
+}
+
+void tl_cond_broadcast(tl_cond_t* cv) {
+    TL_ASSERT(cv != NULL);
+    pthread_cond_broadcast(&cv->cond);
 }
 
 /*---------------------------------------------------------------------------

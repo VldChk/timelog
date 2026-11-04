@@ -327,6 +327,22 @@ static double compaction_starvation(void) {   /* F-044: worst L0 while an app th
     tl_close(tl);
     return (double)worst;
 }
+static double flush_loop_l0_peak(void) {   /* F-214: worst L0 while an app thread appends and flushes, unpaced (background) */
+    tl_config_t cfg; CHECK(tl_config_init_defaults(&cfg)); cfg.log_level = TL_LOG_NONE; cfg.window_size = 1000;
+    tl_timelog_t* tl = open_log(&cfg); tl_record_t pre[200];
+    for (int i = 0; i < 200; i++) { pre[i].ts = (tl_ts_t)i * 1000; pre[i].handle = 1; }   /* the review's starve.c */
+    CHECK(tl_append_batch(tl, pre, 200, 0)); flush_all(tl); CHECK(tl_compact(tl)); tl_stats_t s; stats(tl, &s);
+    for (int i = 0; i < 1000 && (s.segments_l0 != 0 || s.segments_l1 != 200); i++) {
+        struct timespec d = {0, 10000000}; nanosleep(&d, NULL); stats(tl, &s);
+    }
+    uint64_t worst = 0;
+    for (int i = 0; i < 20000; i++) {
+        CHECK(tl_append(tl, 200000 + i, 1)); (void)tl_flush(tl);
+        if (i % 64 == 0) { stats(tl, &s); if (s.segments_l0 > worst) worst = s.segments_l0; }
+    }
+    tl_close(tl);
+    return (double)worst;
+}
 static double write_amp(void) {   /* F-103: in-order ingest into one window, compacting every 250k records */
     tl_config_t cfg = manual(); cfg.window_size = (tl_ts_t)1 << 40; cfg.memtable_max_bytes = (size_t)16 << 20;
     tl_timelog_t* tl = open_log(&cfg); double maint = 0;
@@ -394,6 +410,7 @@ static const bench_t BENCH[] = {
     {"sparse_ingest", "F-104", "ns/record", sparse_ingest},
     {"tomb_folded_count", "F-102", "us/op", tomb_folded_count},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
+    {"flush_loop_l0_peak", "F-214", "L0_segments", flush_loop_l0_peak},
     {"write_amp", "F-103", "ns/record", write_amp},
     {"backfill_dense", "F-206,F-103", "ns/record", backfill_dense},
     {"late_rewrite", "F-103", "ns/record", late_rewrite},
