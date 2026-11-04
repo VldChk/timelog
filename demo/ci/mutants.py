@@ -1794,6 +1794,13 @@ mut("F-103-acquire", "core", "killed",
 mut("F-103-release", "core-san", "killed",
     (SEG, "        tl_page_release(seg->catalog.pages[i].page, alloc);\n", ""),
     why="a destroyed segment keeps its references: every page leaks (LSan)")
+mut("F-103-page-order", "core-tsan", "killed",
+    ("core/src/storage/tl_page.c", '    TL_REFCOUNT_RELEASE(&page->refcnt,\n                        tl_page_destroy(page, alloc),\n'
+     '                        "page double-release: refcnt was 0 before decrement");',
+     "    if (tl_atomic_fetch_sub_u32(&page->refcnt, 1, TL_MO_RELAXED) == 1) {   /* MUTANT: a relaxed release */\n"
+     "        tl_page_destroy(page, alloc);\n    }"),
+    why="a shared page's last release is relaxed, so its free is not ordered after the other holder's reads: TSan "
+        "reports f103_page_release_orders_reads_before_the_free (the reader test passes it, cp6b-c-2)")
 mut("F-108-b", "core", "killed",
     (CMP, "    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)TL_MIN((uint64_t)out.cap, n_in),",
      "    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)n_in,   /* MUTANT: room for the whole input */"),

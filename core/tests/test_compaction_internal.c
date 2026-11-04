@@ -2315,11 +2315,13 @@ TEST_DECLARE(f103_old_snapshot_reads_its_shared_pages) {
 }
 
 /* A reader of f103_readers_share_pages_with_compactions: each snapshot must
- * read ts = 0, 1, 2, ... with handle ts + 1, never fewer than the one before. */
+ * read ts = 0, 1, 2, ... with handle ts + 1, never fewer than the one before.
+ * overlaps counts the reads during which a compaction published (cp6b-c-2). */
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32* stop;
     uint64_t reads;
+    uint64_t overlaps;
     uint64_t bad;
 } f103_reader_t;
 
@@ -2332,6 +2334,7 @@ static void* f103_reader(void* arg) {
             r->bad++;
             continue;
         }
+        uint64_t done = tl_atomic_load_relaxed_u64(&r->tl->compactions_total);
         tl_iter_t* it = NULL;
         tl_record_t rec;
         tl_ts_t n = 0;
@@ -2344,6 +2347,7 @@ static void* f103_reader(void* arg) {
         } else {
             r->bad++;
         }
+        r->overlaps += tl_atomic_load_relaxed_u64(&r->tl->compactions_total) != done;
         tl_snapshot_release(snap);
         r->bad += n < last;
         last = n;
@@ -2354,13 +2358,13 @@ static void* f103_reader(void* arg) {
 
 /* F-103 (TSan, ASan): readers iterate their snapshots while compactions
  * publish segments that share pages with the segments those snapshots hold,
- * and release them in any order. */
+ * and release them in any order. At least one read must span a publish. */
 TEST_DECLARE(f103_readers_share_pages_with_compactions) {
     tl_timelog_t* tl = f103_open(1 << 20, 256);
     TEST_ASSERT_NOT_NULL(tl);
     tl_atomic_u32 stop;
     tl_atomic_init_u32(&stop, 0);
-    f103_reader_t readers[2] = {{tl, &stop, 0, 0}, {tl, &stop, 0, 0}};
+    f103_reader_t readers[2] = {{tl, &stop, 0, 0, 0}, {tl, &stop, 0, 0, 0}};
     tl_thread_t threads[2];
     int started = 0;
     while (started < 2 && tl_thread_create(&threads[started], f103_reader, &readers[started]) == TL_OK) {
@@ -2386,7 +2390,103 @@ TEST_DECLARE(f103_readers_share_pages_with_compactions) {
     TEST_ASSERT_STATUS(TL_OK, st);
     TEST_ASSERT_MSG(readers[0].reads > 0 && readers[1].reads > 0, "trigger not reached: a reader read nothing");
     TEST_ASSERT_MSG(shared > 100, "trigger not reached: the compactions shared no pages");
+    TEST_ASSERT_MSG(readers[0].overlaps + readers[1].overlaps > 0,
+                    "trigger not reached: no read spanned a compaction's publish");
     TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);
+}
+
+/* The reader of f103_page_release_orders_reads_before_the_free. It signals
+ * through relaxed flags only: no order between the threads but the page
+ * refcounts'. */
+typedef struct {
+    tl_timelog_t* tl;
+    tl_atomic_u32 pinned;
+    tl_atomic_u32 shared;
+    tl_atomic_u32 released;
+    tl_ts_t sum;
+    bool ok;
+} f103_order_t;
+
+static void f103_wait(tl_atomic_u32* flag) {
+    while (tl_atomic_load_relaxed_u32(flag) == 0) {
+        tl_thread_yield();
+    }
+}
+
+static void* f103_order_reader(void* arg) {
+    f103_order_t* o = (f103_order_t*)arg;
+    tl_snapshot_t* snap = NULL;
+    o->ok = tl_snapshot_acquire(o->tl, &snap) == TL_OK;   /* pins S1 */
+    tl_atomic_store_relaxed_u32(&o->pinned, 1);
+    if (o->ok) {
+        f103_wait(&o->shared);                               /* S2 holds S1's pages too */
+        tl_iter_t* it = NULL;
+        tl_record_t rec;
+        o->ok = tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+        while (o->ok && tl_iter_next(it, &rec) == TL_OK) {
+            o->sum += rec.ts;                                /* reads page P0 through S1 */
+        }
+        tl_iter_destroy(it);
+        tl_snapshot_release(snap);                           /* S1's last holder: P0 2 -> 1 */
+    }
+    tl_atomic_store_relaxed_u32(&o->released, 1);
+    return NULL;
+}
+
+/* F-103 (TSan, cp6b-c-2): the release that frees a shared page orders every
+ * other holder's reads of it before the free. A reader pins segment S1 (pages
+ * P0-P2, full), the next compaction builds S2 on the same pages, and the reader
+ * reads S1 and drops it. Then a delete over P0 makes the main thread's next
+ * compaction rewrite the window (D19), and its release of S2 frees P0. The
+ * threads hand off through relaxed flags, so the acq_rel decrements of P0's
+ * refcount are the only order from the reader's reads to the free: with a
+ * relaxed page release TSan reports the race. Elsewhere the test checks that
+ * both steps happened. */
+TEST_DECLARE(f103_page_release_orders_reads_before_the_free) {
+    tl_timelog_t* tl = f103_open(1000, 256);   /* 16 records per page */
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 0; ts < 48; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, f103_compact(tl).st);
+    TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 &&
+                    tl_manifest_l1_get(tl->manifest, 0)->page_count == 3,
+                    "trigger not reached: 48 records did not make one segment of 3 pages");
+    uintptr_t p0 = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page;
+
+    f103_order_t o = {.tl = tl};
+    tl_atomic_init_u32(&o.pinned, 0);
+    tl_atomic_init_u32(&o.shared, 0);
+    tl_atomic_init_u32(&o.released, 0);
+    tl_thread_t th;
+    bool started = tl_thread_create(&th, f103_order_reader, &o) == TL_OK;
+    if (started) {
+        f103_wait(&o.pinned);
+    }
+    tl_status_t st = TL_OK;
+    for (tl_ts_t ts = 48; ts < 64 && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    st = (st == TL_OK) ? f103_compact(tl).st : st;           /* S2 keeps P0-P2 */
+    bool kept = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page == p0;
+    tl_atomic_store_relaxed_u32(&o.shared, 1);
+    if (started) {
+        f103_wait(&o.released);
+    }
+    st = (st == TL_OK) ? tl_delete_range(tl, 0, 16) : st;   /* newer than S2, over P0 */
+    st = (st == TL_OK) ? tl_append(tl, 64, 65) : st;
+    st = (st == TL_OK) ? f103_compact(tl).st : st;           /* rewrites the window; S2's release frees P0 */
+    bool dropped = (uintptr_t)tl_manifest_l1_get(tl->manifest, 0)->catalog.pages[0].page != p0;
+    if (started) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_close(tl);
+
+    TEST_ASSERT(started);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(o.ok && o.sum == 47 * 48 / 2, "the reader did not read its snapshot whole");
+    TEST_ASSERT_MSG(kept, "trigger not reached: the second compaction did not keep S1's pages");
+    TEST_ASSERT_MSG(dropped, "trigger not reached: the delete did not make the compaction drop P0");
 }
 
 /* A size-tagged counting allocator: live and peak bytes through the log's
@@ -2793,6 +2893,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f103_window_without_new_records_keeps_its_segment);
     RUN_TEST(f103_old_snapshot_reads_its_shared_pages);
     RUN_TEST(f103_readers_share_pages_with_compactions);
+    RUN_TEST(f103_page_release_orders_reads_before_the_free);
     RUN_TEST(f108_compaction_holds_one_page_of_its_window);
     RUN_TEST(f206_backfill_then_dense_rewrites_new_records_only);
 #ifdef TL_TEST_HOOKS
