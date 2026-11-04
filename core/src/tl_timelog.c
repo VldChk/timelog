@@ -14,6 +14,7 @@
 #include "storage/tl_manifest.h"
 #include "storage/tl_window.h"
 #include "query/tl_snapshot.h"
+#include "query/tl_segment_iter.h"
 #include "query/tl_plan.h"
 #include "query/tl_merge_iter.h"
 #include "query/tl_filter.h"
@@ -2243,6 +2244,34 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
         for (uint32_t p = 0; p + 1 < seg->page_count; p++) {
             if (seg->catalog.pages[p].count != cap) {
                 return TL_EINTERNAL;
+            }
+        }
+    }
+
+    /* An L0 delete at or below an L1 segment's watermark was applied when the
+     * segment was built (tl_segment.h), so it covers none of its records; one
+     * above it is pending. A cut keeps its segment's watermark (CP6d): a newer
+     * one would hide a pending delete from the segment's records. One binary
+     * search per delete, one seek per segment it overlaps. */
+    for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
+        tl_intervals_imm_t tombs = tl_segment_tombstones_imm(tl_manifest_l0_get(manifest, i));
+        for (size_t t = 0; t < tombs.len; t++) {
+            const tl_interval_t* iv = &tombs.data[t];
+            for (size_t k = tl_manifest_l1_find_first_overlap(manifest, iv->start);
+                 k < tl_manifest_l1_count(manifest); k++) {
+                const tl_segment_t* seg = tl_manifest_l1_get(manifest, k);
+                if (!iv->end_unbounded && seg->min_ts >= iv->end) {
+                    break;
+                }
+                if (iv->max_seq > tl_segment_applied_seq(seg)) {
+                    continue;
+                }
+                tl_segment_iter_t it;
+                tl_record_t rec;
+                tl_segment_iter_init(&it, seg, iv->start, iv->end, iv->end_unbounded);
+                if (tl_segment_iter_next(&it, &rec) == TL_OK) {
+                    return TL_EINTERNAL;   /* an applied delete over a live record */
+                }
             }
         }
     }

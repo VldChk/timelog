@@ -2028,6 +2028,17 @@ mut("F-036", "core", "killed",
     why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
         "(f036_sync_cond_timedwait_max_timeout_signalled)")
 
+# ---- adaptive-review (CP6d): the window from the data, in epochs through the warm-up (F-104, F-205, F-216, F-221,
+# F-222, F-213); the validator's watermark check across L0 and L1 -----------------------------------------------------
+mut("watermark-check", "core", "killed",
+    (TL, "                if (tl_segment_iter_next(&it, &rec) == TL_OK) {\n"
+         "                    return TL_EINTERNAL;   /* an applied delete over a live record */",
+     "                if (0 && tl_segment_iter_next(&it, &rec) == TL_OK) {   /* MUTANT */\n"
+     "                    return TL_EINTERNAL;   /* an applied delete over a live record */"),
+    only("f104_validate_checks_the_watermark_across_levels"),
+    why="tl_validate checks no L0 delete against the L1 segments it overlaps: a cut that took a newer watermark "
+        "would hide a pending delete unseen (f104_validate_checks_the_watermark_across_levels)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

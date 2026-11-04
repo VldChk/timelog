@@ -2913,6 +2913,70 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
+ * The Watermark Across L0 and L1 (CP6d)
+ *===========================================================================*/
+
+/* A hand-built manifest: an L1 segment of 32 records from ts 100 at watermark
+ * 5, and an L0 delete of its first record at seq tomb_seq. */
+static tl_manifest_t* f104_watermark_manifest(tl_timelog_t* tl, tl_seq_t tomb_seq) {
+    tl_record_t r[32];
+    for (int i = 0; i < 32; i++) {
+        r[i] = (tl_record_t){100 + i, (tl_handle_t)(i + 1)};
+    }
+    tl_interval_t tomb = {100, 101, false, tomb_seq};
+    tl_segment_t* l1 = NULL;
+    tl_segment_t* l0 = NULL;
+    tl_manifest_t* m = NULL;
+    tl_status_t st = tl_segment_build_l1(&tl->alloc, r, 32, tl->config.target_page_bytes, 0, 1000, false, 1, 5,
+                                         &l1);
+    if (st == TL_OK) {
+        st = test_segment_build_l0_with_seq(&tl->alloc, NULL, 0, &tomb, 1, tl->config.target_page_bytes, 2,
+                                            tomb_seq, &l0);
+    }
+    if (st == TL_OK) {
+        tl_manifest_builder_t b;
+        tl_manifest_builder_init(&b, &tl->alloc, NULL);
+        st = tl_manifest_builder_add_l1(&b, l1);
+        st = (st == TL_OK) ? tl_manifest_builder_add_l0(&b, l0) : st;
+        st = (st == TL_OK) ? tl_manifest_builder_build(&b, &m) : st;
+        tl_manifest_builder_destroy(&b);
+    }
+    tl_segment_release(l1);
+    tl_segment_release(l0);
+    return st == TL_OK ? m : NULL;
+}
+
+/* F-104 (CP6d, the cut's rule): tl_validate checks every L0 delete against
+ * the L1 segments it overlaps. A delete at or below a segment's watermark was
+ * applied when the segment was built, so it covers none of its records; one
+ * above it is pending, and may. A cut that took a newer watermark would hide
+ * such a delete from the segment's records. */
+TEST_DECLARE(f104_validate_checks_the_watermark_across_levels) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_manifest_t* pending = f104_watermark_manifest(tl, 6);
+    tl_manifest_t* applied = f104_watermark_manifest(tl, 5);
+    tl_status_t got[2] = {TL_EINTERNAL, TL_OK};
+    tl_snapshot_t* snap = NULL;
+    if (pending != NULL && applied != NULL && tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        tl_manifest_t* real = snap->manifest;
+        snap->manifest = pending;
+        got[0] = tl_validate(snap);
+        snap->manifest = applied;
+        got[1] = tl_validate(snap);
+        snap->manifest = real;
+        tl_snapshot_release(snap);
+    }
+    tl_manifest_release(pending);
+    tl_manifest_release(applied);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, got[0]);
+    TEST_ASSERT_MSG(got[1] == TL_EINTERNAL,
+                    "F-104: tl_validate passed an L0 delete at an L1 segment's watermark over one of its records");
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -2981,6 +3045,9 @@ void run_compaction_internal_tests(void) {
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f103_shared_pages_match_a_full_rewrite);
 #endif
+
+    /* The watermark across L0 and L1 (CP6d) */
+    RUN_TEST(f104_validate_checks_the_watermark_across_levels);
 
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);
