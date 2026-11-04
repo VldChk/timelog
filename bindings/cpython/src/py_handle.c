@@ -156,7 +156,9 @@ void tl_py_mutex_note_unlock(tl_py_mutex_t* m)
  * whose count falls to 0 leaves a hole (obj NULL) and a dummy index slot
  * until the next rebuild, which copies the live entries in order and is sized
  * from the live count: holes vanish, and the table follows the live payloads,
- * not every address ever stored. One allocation: header, entries, index.
+ * not every address ever stored. Only a write rebuilds: one that finds no
+ * room, or the first write after deletes left the table under 1/16 live
+ * (tl_py_live_ensure); a drop is O(1). One allocation: header, entries, index.
  *
  * Writers hold live_lock. The lock-free walker (tl_py_handle_ctx_traverse)
  * reads e[0..used) and nothing else:
@@ -420,17 +422,28 @@ tl_py_end_drain(tl_py_handle_ctx_t* ctx)
     atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_release);
 }
 
-/* Room for `needed` more entries. grow == 0: TL_EBUSY instead of the rebuild
- * (O(live)), so a writer holding core_lock rebuilds after releasing it
- * (F-173). Caller holds live_lock. */
+/* Room for `needed` more entries, in a table not too sparse: one whose live
+ * payloads, these included, would fill under 1/16 of the index counts as a
+ * table without room (F-095), so the write after a mass delete shrinks it and
+ * no drop does: a drain, a reader's exit and close() never rebuild under
+ * live_lock (CP6C-A-2). A rebuild sizes the index to at least twice the live
+ * entries it is made for, so it is never too sparse for that write. grow ==
+ * 0: TL_EBUSY instead of the rebuild (O(live)), so a writer holding core_lock
+ * rebuilds after releasing it (F-173). Caller holds live_lock. */
 static tl_status_t tl_py_live_ensure(tl_py_handle_ctx_t* ctx, size_t needed, int grow)
 {
     tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
-    if (tab != NULL &&
-        needed <= tl_py_live_usable(tab->cap) - atomic_load_explicit(&tab->used, memory_order_relaxed)) {
+    int room = tab != NULL &&
+               needed <= tl_py_live_usable(tab->cap) - atomic_load_explicit(&tab->used, memory_order_relaxed);
+    int sparse = room && tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len + needed < tab->cap / 16;
+    if (room && !sparse) {
         return TL_OK;
     }
-    return grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;
+    if (!grow) {
+        return TL_EBUSY;
+    }
+    tl_status_t st = tl_py_live_rebuild(ctx, needed);
+    return sparse ? TL_OK : st;   /* a shrink out of memory keeps the table, which has room */
 }
 /*===========================================================================
  * Compile-Time Validation
@@ -1103,13 +1116,7 @@ static void tl_py_live_drop_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
      * after live_lock is released, and after the walkers (traverse_readers). */
     atomic_store_explicit(&e->obj, NULL, memory_order_seq_cst);
     index[pos] = TL_PY_LIVE_DUMMY;
-    ctx->live_len--;
-    /* Shrink once the live payloads fill under 1/16 of the index (F-095):
-     * the table follows deletes too, not only later inserts. Out of memory
-     * keeps the table as it is. */
-    if (tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len < tab->cap / 16) {
-        (void)tl_py_live_rebuild(ctx, 0);
-    }
+    ctx->live_len--;   /* O(1): the next write shrinks a table this leaves too sparse (tl_py_live_ensure) */
 }
 
 /* Room for every entry objs[0..n) can add (F-208): n when that fits as it is,

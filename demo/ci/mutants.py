@@ -1569,13 +1569,13 @@ for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
     mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
 # ---- bind/U6 (CP3): live-table hygiene (F-158); the test runs in the py suite's binding ctests --------------------------
 mut("F-158", "py", "killed",
-    (PYH, "    return grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n",
-     "    tl_status_t st = grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n"
-     "    if (grow && st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
-     "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
+    (PYH, "    tl_status_t st = tl_py_live_rebuild(ctx, needed);\n",
+     "    tl_status_t st = tl_py_live_rebuild(ctx, needed);\n"
+     "    if (st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
+     "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n"),
     why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
         "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn; re-anchored "
-        "by bind/U9 on the rebuild)")
+        "by bind/U9 on the rebuild, by cp6c-fix-a on the rebuild in tl_py_live_ensure)")
 # ---- facade/stub-corrections (CP3): the stub of timelog._timelog (F-119, F-012); the killers in python/tests/test_stub.py
 # run mypy, pyright and stubtest, installed in TL_PY_313 ---------------------------------------------------------------
 _PYI = "python/timelog/_timelog.pyi"
@@ -1751,6 +1751,32 @@ mut("F-117", "py", "killed",
      "    if (heap_allocated) {\n        PyMem_Free(ctx);   /* MUTANT: the MEM domain, which needs a thread state */\n    }\n"),
     why="the last decref with no thread state attached frees the context through the MEM domain, as 1.4.0 did; "
         "pymalloc crashes there (f117_detached_last_decref_calls_no_python_allocator)")
+
+# ---- cp6c-fix-a (CP6c fix-up): the shrink moves from the drop to the next write (CP6C-A-2, C-3), the shrink's own row
+# (C-7). Killers: test_py_handle's f095 and f008 tests in the py suite, test_ft_deadlocks.py in py-ft-hooks -------------
+mut("F-095-shrink", "py", "killed",
+    (PYH, "    int sparse = room && tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len + needed < tab->cap / 16;\n",
+     "    int sparse = 0;   /* MUTANT: deletes never shrink the table */\n"),
+    why="a mass delete leaves the table at its largest until new payloads fill it: 16,384 index slots for 5 payloads "
+        "(f095_a_write_after_a_mass_delete_shrinks_the_table: 'found room: the table never shrinks')")
+_DROP_SHRINK = (PYH, "    ctx->live_len--;   /* O(1): the next write shrinks a table this leaves too sparse (tl_py_live_ensure) */\n",
+                "    ctx->live_len--;\n"
+                "    if (tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len < tab->cap / 16) {   /* MUTANT: bind-u9's shrink */\n"
+                "        (void)tl_py_live_rebuild(ctx, 0);\n    }\n")
+mut("F-095-drain", "py", "killed", _DROP_SHRINK,
+    why="the drop that leaves the table under 1/16 live rebuilds it, an O(table) live_lock hold in a drain, a reader's "
+        "exit or close() (f095_a_write_after_a_mass_delete_shrinks_the_table: 'a drop rebuilt the table under live_lock')")
+mut("F-095-drain-ft", "py-ft-hooks", "killed", _DROP_SHRINK,
+    why="the same seen from Python: 'a drain rebuilt the payload table under live_lock', then their longest hold "
+        "grows 8.6x to 15x from 100k to 1M payloads (test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_"
+        "larger_table)")
+mut("F-008-teardown", "py", "killed",
+    (PYH, "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n    } else {\n",
+     "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n"
+     "        TL_PY_MUTEX_LOCK(&ctx->live_lock);   /* MUTANT: the forced drain rebuilds the table release_all frees */\n"
+     "        (void)tl_py_live_rebuild(ctx, 0);\n        TL_PY_MUTEX_UNLOCK(&ctx->live_lock);\n    } else {\n"),
+    why="close() allocates a table it frees at once, as bind-u9's forced drain did when its drops shrank the table "
+        "(f008_teardown_with_removed_payloads_allocates_nothing: 1 malloc)")
 
 
 # ---- perf/shared-pages (CP6b): compaction keeps the full pages its merge cannot change (F-103, D7: a prefix) and builds

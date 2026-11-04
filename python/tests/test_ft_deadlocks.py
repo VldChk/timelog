@@ -524,6 +524,42 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
 
 
 @pytest.mark.freethreading
+def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table(compat_runtime):
+    """F-095 (CP6C-A-2): the drains that release a mass delete leave the payload table as it is (a drop is O(1)), and
+    the next write shrinks it. bind-u9 shrank it inside the drop, under live_lock: one drain hold walked every entry of
+    the old table, so the longest live_lock hold of those drains grew 8.6x to 18.4x from 100k to 1M payloads (1.5x
+    before bind-u9), on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
+    Timelog._lock_stats(): the table's size across the drains, and their longest hold in CPU time at 10x the payloads,
+    as lock_probes.py compares holds."""
+    _require_hooks(compat_runtime, free_threaded=False)
+    import array
+
+    from timelog import Timelog
+
+    def drain_hold(n):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+        cap = log._lock_stats(True)["live_cap"]
+        log.cutoff(n - n // 100)                    # keep 1 %
+        log.flush()                                 # each call drains what it removed, with no lock held
+        log.compact()
+        while log.maint_step():
+            pass
+        st, left = log._lock_stats(True), log.retired_queue_len
+        log.append(n, object())                     # the write after the deletes
+        after = log._lock_stats()["live_cap"]
+        log.close()
+        assert left == 0 and st["live_lock"][0] >= n - n // 100, f"trigger not reached: {left} undrained, {st}"
+        assert st["live_cap"] == cap, f"a drain rebuilt the payload table under live_lock: {cap} -> {st['live_cap']}"
+        assert after < cap // 16, f"the write after deleting 99 % of {n} payloads left the table at {after} of {cap}"
+        return st["live_lock"][1]
+
+    small, big = (min(drain_hold(n) for _ in range(2)) for n in (100_000, 1_000_000))
+    assert big < 4 * small, (f"draining 990k removed payloads holds live_lock {big / small:.1f}x as long as 99k "
+                             f"({big / 1e3:.0f} us of CPU)")
+
+
+@pytest.mark.freethreading
 def test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold(compat_runtime):
     """F-171 (a), F-212: payloads removed by the worker, then 100 readers opened (younger than every removal), then one
     drain: each pin_lock hold of its gate steps over at most readers + 1 pins (the cursor only steps back), counted by

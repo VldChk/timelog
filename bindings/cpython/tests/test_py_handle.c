@@ -505,6 +505,54 @@ TEST(f095_address_churn_keeps_the_live_table_compact)
     tl_py_handle_ctx_destroy(&ctx);
 }
 
+/* F-095 (CP6C-A-2): deletes shrink the table, at the next write. A drop only leaves a hole, O(1); the write that then
+ * finds fewer live payloads than 1/16 of the index rebuilds the table smaller, and a writer holding core_lock (grow ==
+ * 0) gets TL_EBUSY first, so it shrinks the table in tl_py_live_reserve with core_lock released (F-173). bind-u9
+ * rebuilt it inside the drop, under live_lock: an O(table) hold in whatever drain made the last hole, a reader's exit
+ * or close() included. The addresses are never dereferenced. */
+TEST(f095_a_write_after_a_mass_delete_shrinks_the_table)
+{
+    enum { N = 10000, KEEP = 5 };
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    for (size_t i = 0; i < N; i++) {
+        PyObject* p = (PyObject*)(uintptr_t)(0x100000 + 64 * i);
+        ASSERT_EQ(tl_py_live_note_n(&ctx, &p, 1, 0, 1), TL_OK);
+    }
+    size_t full = tl_py_test_live_cap(&ctx);
+    for (size_t i = KEEP; i < N; i++) {
+        tl_py_live_note_drop(&ctx, (PyObject*)(uintptr_t)(0x100000 + 64 * i));
+    }
+    size_t dropped = tl_py_test_live_cap(&ctx);
+    if (dropped != full) {
+        printf("\n    a drop rebuilt the table under live_lock: %zu -> %zu index slots", full, dropped);
+    }
+    ASSERT_EQ(dropped, full);
+
+    PyObject* p = (PyObject*)(uintptr_t)(0x100000 + 64 * N);
+    tl_status_t st = tl_py_live_note_n(&ctx, &p, 1, 0, 0);   /* a writer holding core_lock */
+    if (st != TL_EBUSY) {
+        size_t cap = tl_py_test_live_cap(&ctx);
+        printf("\n    after deleting all but %d of %d payloads, a write under core_lock %s (%zu index slots)", KEEP, N,
+               cap < full ? "rebuilt the table there (F-173)" : "found room: the table never shrinks", cap);
+    }
+    ASSERT_EQ(st, TL_EBUSY);
+    ASSERT_EQ(ctx.live_len, KEEP);   /* nothing registered */
+    ASSERT_EQ(tl_py_live_reserve(&ctx, &p, 1), TL_OK);   /* the writer, core_lock released */
+    size_t shrunk = tl_py_test_live_cap(&ctx);
+    ASSERT(shrunk <= 64);
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &p, 1, 0, 0), TL_OK);
+    ASSERT_EQ(ctx.live_len, KEEP + 1);
+    printf("(index %zu -> %zu slots at the write) ", full, shrunk);
+
+    for (size_t i = 0; i < KEEP; i++) {
+        tl_py_live_note_drop(&ctx, (PyObject*)(uintptr_t)(0x100000 + 64 * i));
+    }
+    tl_py_live_note_drop(&ctx, p);
+    ASSERT_EQ(ctx.live_len, 0);
+    tl_py_handle_ctx_destroy(&ctx);
+}
+
 /* What one tp_traverse visits, in order. */
 typedef struct {
     PyObject** seen;
@@ -629,17 +677,13 @@ TEST(f105_traverse_visits_live_payloads_in_first_insert_order)
         }
     }
 
-    while (m->n > 5) {   /* shrink rebuilds */
+    while (m->n > 5) {   /* holes: the next write shrinks the table */
         f105_drop(&ctx, m, (size_t)(f105_next() % m->n));
     }
     bad = f105_check(&ctx, m, buf, "after the drops");
     ASSERT_EQ(bad, 0);
-    size_t shrunk = tl_py_test_live_cap(&ctx);
-    if (!(shrunk < grown)) {
-        printf("\n    trigger not reached: %zu index slots after the drops, %zu before", shrunk, grown);
-    }
-    ASSERT(shrunk < grown);
 
+    size_t shrunk = 0;
     for (int i = 0; i < F105_POOL && m->n < 205; i++) {   /* fresh payloads: rebuilds drop the holes */
         size_t j = 0;
         while (j < m->n && m->obj[j] != pool[i]) {
@@ -647,15 +691,24 @@ TEST(f105_traverse_visits_live_payloads_in_first_insert_order)
         }
         if (j == m->n) {
             ASSERT_EQ(f105_insert(&ctx, m, pool[i]), TL_OK);
+            if (shrunk == 0) {   /* the first write after the drops: a shrink rebuild */
+                shrunk = tl_py_test_live_cap(&ctx);
+                bad = f105_check(&ctx, m, buf, "after the shrink");
+                ASSERT_EQ(bad, 0);
+            }
         }
     }
+    if (!(shrunk < grown)) {
+        printf("\n    the write after the drops did not shrink the table: %zu index slots, %zu before", shrunk, grown);
+    }
+    ASSERT(shrunk < grown);
     bad = f105_check(&ctx, m, buf, "after the fresh inserts");
     ASSERT_EQ(bad, 0);
     atomic_store(&ctx.test_walked, 0);
     visit_log_t v = {buf, 0, F105_VISITS};
     (void)tl_py_handle_ctx_traverse(&ctx, record_visit, &v);
     uint64_t walked = atomic_load(&ctx.test_walked);
-    if (walked != m->n) {
+    if (walked != m->n) {   /* the rebuilds left no hole: every slot the walk examines holds a live payload */
         printf("\n    one traverse examined %llu slots for %zu live payloads", (unsigned long long)walked, m->n);
     }
     ASSERT_EQ(walked, m->n);
@@ -714,6 +767,44 @@ TEST(f008_live_release_all_exact_refcounts_under_alloc_failure)
         Py_DECREF(objs[i]);
     }
     Py_DECREF(shared);
+}
+
+/* F-008 (CP6C-C-3): close() releases the payloads without allocating, also when the engine removed most of them and
+ * no drain ran yet: the last decref's forced drain drops them from the table, then release_all frees it. bind-u9's
+ * drops shrank the table under 1/16 live, so that drain built smaller tables for release_all to free right after (2 to
+ * 5 mallocs, 5.9 MB, with 1M payloads). Counted: py_handle.c's mallocs in the last decref (test builds). */
+TEST(f008_teardown_with_removed_payloads_allocates_nothing)
+{
+    enum { N = 20000, KEEP = 100 };
+    tl_py_handle_ctx_t* ctx = tl_py_handle_ctx_new(0);
+    ASSERT(ctx != NULL);
+    PyObject** objs = (PyObject**)malloc(N * sizeof(*objs));
+    ASSERT(objs != NULL);
+    for (int i = 0; i < N; i++) {
+        objs[i] = PyDict_New();
+        ASSERT(objs[i] != NULL);
+        Py_INCREF(objs[i]);   /* the log's reference */
+        ASSERT_EQ(tl_py_live_note_n(ctx, &objs[i], 1, 0, 1), TL_OK);
+    }
+    for (int i = 0; i < N - KEEP; i++) {   /* removed by the engine; nobody drained them */
+        tl_py_on_drop_handle(ctx, (tl_ts_t)i, tl_py_handle_encode(objs[i]));
+    }
+    ASSERT_EQ(tl_py_retired_queue_len(ctx), (uint64_t)(N - KEEP));
+    uint64_t before = tl_py_test_malloc_calls();
+    tl_py_handle_ctx_decref(ctx);   /* the last reference, as close() drops it */
+    uint64_t mallocs = tl_py_test_malloc_calls() - before;
+    int kept = 0;
+    for (int i = 0; i < N; i++) {
+        kept += Py_REFCNT(objs[i]) != 1;
+        Py_DECREF(objs[i]);
+    }
+    free(objs);
+    if (mallocs != 0 || kept != 0) {
+        printf("\n    the teardown of %d payloads, %d removed and undrained: %llu mallocs, %d references kept",
+               N, N - KEEP, (unsigned long long)mallocs, kept);
+    }
+    ASSERT_EQ(kept, 0);
+    ASSERT_EQ(mallocs, 0);
 }
 
 /* F-117 (item 4): the last decref without an attached thread state takes the branch documented as calling no Python
@@ -783,8 +874,10 @@ int run_py_handle_tests(void)
     run_f171_cursor_restarts_on_rising_stamps();
     run_f170_shared_payload_removed_before_and_after_a_reader();
     run_f095_address_churn_keeps_the_live_table_compact();
+    run_f095_a_write_after_a_mass_delete_shrinks_the_table();
     run_f105_traverse_visits_live_payloads_in_first_insert_order();
     run_f008_live_release_all_exact_refcounts_under_alloc_failure();
+    run_f008_teardown_with_removed_payloads_allocates_nothing();
     run_f117_detached_last_decref_calls_no_python_allocator();
 
     return tests_failed;

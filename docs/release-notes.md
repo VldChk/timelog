@@ -34,7 +34,8 @@ Focus: correctness fixes from the October 2026 review.
   payload table it had outgrown until `close()`. The table follows the
   payloads the log still holds: a retention window whose payloads are ever
   new objects (references into a large pool, say) no longer grows it, and
-  deleting most records shrinks it. It holds about 2^31 distinct live
+  once deletes have taken about seven in eight of its distinct payloads
+  away, the next write shrinks it (`close()` frees it). It holds about 2^31 distinct live
   payloads at most; a write beyond that raises `MemoryError` and stores
   nothing.
 - Garbage collection visits a log's payloads in the order they were first
