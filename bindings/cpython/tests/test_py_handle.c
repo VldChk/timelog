@@ -900,17 +900,23 @@ TEST(f095_lock_free_walkers_race_rebuilds_and_release_all)
 
     f095_walk_t w = {.ctx = &ctx};
     atomic_init(&w.stop, 0);
-    atomic_init(&w.running, 2);
+    atomic_init(&w.running, 0);
     atomic_init(&w.inside[0], 0);
     atomic_init(&w.inside[1], 0);
     atomic_init(&w.walks, 0);
     f095_walker_arg_t args[2] = {{&w, 0}, {&w, 1}};
-    for (int t = 0; t < 2; t++) {
-        ASSERT(PyThread_start_new_thread(f095_walker, &args[t]) != PYTHREAD_INVALID_THREAD_ID);
+    int started = 0;
+    for (int t = 0; t < 2; t++) {   /* no ASSERT until the walkers are gone: they read this frame */
+        atomic_fetch_add(&w.running, 1);
+        if (PyThread_start_new_thread(f095_walker, &args[t]) == PYTHREAD_INVALID_THREAD_ID) {
+            atomic_fetch_sub(&w.running, 1);
+        } else {
+            started++;
+        }
     }
 
     uint64_t rng = 0x9e3779b97f4a7c15ULL;
-    size_t rounds = 0, kept = 0, released = 0, failed = 0;
+    size_t rounds = 0, kept = 0, released = 0, failed = started == 2 ? 0 : 1;
     for (double end = f095_now() + 1.0; f095_now() < end && failed == 0; rounds++) {
         for (int op = 0; op < 40; op++) {   /* the writer's churn: batches with repeats, drops, rollbacks */
             uint64_t r = f095_rng(&rng);
@@ -975,6 +981,7 @@ TEST(f095_lock_free_walkers_race_rebuilds_and_release_all)
     free(pool);
     printf("(%zu rounds, %llu walks, %zu rebuilds and %zu releases with a walker inside) ", rounds,
            (unsigned long long)walks, kept, released);
+    ASSERT_EQ(started, 2);
     ASSERT_EQ(failed, 0);
     ASSERT_EQ(moved, 0);
     if (kept == 0 || released == 0) {
