@@ -284,10 +284,10 @@ static void* sync_late_signaller(void* arg) {
 
 /* F-036: the largest timeout, UINT32_MAX ms, waits like any other and ends at
  * the signal. On Windows 0xFFFFFFFF is SleepConditionVariableSRW's INFINITE,
- * so tl_cond_timedwait clamps it to 49.7 days, as POSIX waits; a clamp that
- * made it a zero timeout returns false before the signal, 10 ms later. The
- * helper takes mu only once the wait has released it, so the signal cannot
- * come before the wait. */
+ * so tl_cond_timedwait must clamp it to a finite wait, 49.7 days as on POSIX;
+ * a clamp that made it a zero timeout returns false before the signal, 10 ms
+ * later. The helper takes mu only once the wait has released it, so the
+ * signal cannot come before the wait. */
 TEST_DECLARE(f036_sync_cond_timedwait_max_timeout_signalled) {
     tl_mutex_t mu;
     tl_cond_t cv;
