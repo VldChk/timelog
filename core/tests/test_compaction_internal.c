@@ -2313,6 +2313,50 @@ TEST_DECLARE(f103_delete_of_the_first_record_keeps_no_page) {
     TEST_ASSERT_MSG(count == 32 && first == 101 && s.rewritten == 32, msg);
 }
 
+/* F-103 (cp6b-c-4): tl_validate checks the layout page sharing rests on: every
+ * page of an L1 segment but its last holds the log's page capacity, so the
+ * pages a compaction keeps are full. A segment whose first page is short fails
+ * it, swapped into a snapshot of a log with 16 records per page. */
+TEST_DECLARE(f103_validate_checks_that_l1_pages_are_full) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t r[32];
+    for (int i = 0; i < 32; i++) {
+        r[i].ts = 100 + i;
+        r[i].handle = (tl_handle_t)(i + 1);
+    }
+    tl_page_t* pages[2] = {NULL, NULL};
+    tl_segment_t* seg = NULL;
+    tl_manifest_t* bad = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&tl->alloc, r, 15, &pages[0]));   /* short, then 17 */
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&tl->alloc, r + 15, 17, &pages[1]));
+    tl_status_t st = tl_segment_build_l1_pages(&tl->alloc, pages, 2, 0, 1000, false, 1, 1, &seg);
+    tl_page_release(pages[0], &tl->alloc);
+    tl_page_release(pages[1], &tl->alloc);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    tl_manifest_builder_t b;
+    tl_manifest_builder_init(&b, &tl->alloc, NULL);
+    st = tl_manifest_builder_add_l1(&b, seg);
+    st = (st == TL_OK) ? tl_manifest_builder_build(&b, &bad) : st;
+    tl_manifest_builder_destroy(&b);
+    tl_segment_release(seg);
+    TEST_ASSERT_STATUS(TL_OK, st);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t good = tl_validate(snap);
+    tl_manifest_t* real = snap->manifest;
+    snap->manifest = bad;
+    tl_status_t got = tl_validate(snap);
+    snap->manifest = real;
+    tl_snapshot_release(snap);
+    tl_manifest_release(bad);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, good);
+    TEST_ASSERT_MSG(got == TL_EINTERNAL, "F-103: tl_validate passed an L1 segment whose first page is short");
+}
+
 /* F-103: pages an old segment shares with its successor live as long as either
  * does. A snapshot taken before two shared publishes still reads its old
  * segment whole; once it is released, the newest segment still reads the
@@ -2928,6 +2972,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f103_late_record_keeps_the_pages_before_it);
     RUN_TEST(f103_window_without_new_records_keeps_its_segment);
     RUN_TEST(f103_delete_of_the_first_record_keeps_no_page);
+    RUN_TEST(f103_validate_checks_that_l1_pages_are_full);
     RUN_TEST(f103_old_snapshot_reads_its_shared_pages);
     RUN_TEST(f103_readers_share_pages_with_compactions);
     RUN_TEST(f103_page_release_orders_reads_before_the_free);

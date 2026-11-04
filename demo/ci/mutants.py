@@ -1759,11 +1759,14 @@ mut("F-206", "core", "killed", _KEEP, only("f206_backfill_then_dense_rewrites_ne
         "compaction: 14 times the records and the rise of an explicit hour "
         "(f206_backfill_then_dense_rewrites_new_records_only, alone: the F-103 tests kill the same mutant first, "
         "cp6b-c-7)")
-mut("F-103-short", "core", "killed",
-    (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
-     "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */"),
+_SHORT = (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
+          "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */")
+mut("F-103-short", "core", "killed", _SHORT,
     why="the short last page is kept too: one more page per compaction, 1,000 pages for 100,000 in-order records "
         "compacted 100 at a time (f103_kept_pages_stay_full)")
+mut("F-103-short-oracle", "oracle", "killed", _SHORT,
+    why="the same against the model: tl_validate finds a short page before an L1 segment's last (26 of 40 "
+        "diff_model logs; the oracle passed it before that check, cp6b-c-4)")
 _TOMB = (CMP, "            deleted = tl_intervals_get(tombs, j)->max_seq > s->applied_seq;",
          "            deleted = false;   /* MUTANT */")
 mut("F-103-tomb", "core", "killed", _TOMB,

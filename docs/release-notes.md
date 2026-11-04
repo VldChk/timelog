@@ -225,7 +225,9 @@ Focus: correctness fixes from the October 2026 review.
   wrap of the 32-bit segment generation counter (after 2^32 flushes and
   compaction steps), which 1.4.0's Debug-build check reported as corruption.
 - `validate()` and `tl_validate()` also check the sealed memtables that wait
-  for a flush (record order, tombstones, bounds); 1.4.0 skipped them.
+  for a flush (record order, tombstones, bounds), and that every page of an
+  L1 segment but its last is full, the layout compaction's page sharing keeps;
+  1.4.0 skipped them.
 - C API, maintenance: `tl_maint_step()` returns the status of a failed flush
   instead of `TL_EOF`, so call it while it returns `TL_OK` (a loop that waits
   for `TL_EOF` spins on a persistent failure); a failed step consumes an
