@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
+from itertools import repeat as _repeat
+from operator import itemgetter as _itemgetter
 from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
 
 if TYPE_CHECKING:
@@ -74,11 +76,13 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
 
 
-def _fold_deprecated(options: Mapping[str, Any]) -> Mapping[str, Any]:
+def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
     """options with each deprecated flat keyword moved into its group dict (F-124).
 
-    One DeprecationWarning per call, at the caller's line (through presets and
-    reopen() too). The C keywords stay for direct _timelog users until 2.0.
+    The group is the dict passed in options, else reopen()'s stored one (a flat
+    key changes one entry of it), else a new dict. One DeprecationWarning per
+    call, at the caller's line (through presets and reopen() too). The C
+    keywords stay for direct _timelog users until 2.0.
     """
     flat = [name for name in options if name in _FLAT]
     if not flat:
@@ -92,12 +96,12 @@ def _fold_deprecated(options: Mapping[str, Any]) -> Mapping[str, Any]:
     out = {k: v for k, v in options.items() if k not in _FLAT}
     for name in flat:
         group, key = _FLAT[name]
-        d = out.get(group)
+        d = out[group] if group in out else (stored or {}).get(group)
         if d is None:
             d = {}
         elif not isinstance(d, dict):
             raise TypeError(f"{group} must be a dict or None")
-        if key in d:
+        if key in (options.get(group) or {}):
             raise ValueError(f"Cannot specify both {name} and {group}={{'{key}': ...}}")
         out[group] = {**d, key: options[name]}
     return out
@@ -278,12 +282,15 @@ class Timelog(_CTimelog):
 
         An option not passed keeps its value, min_ts and mostly_ordered_default
         included (min_ts=None clears the floor). adaptive and compaction are
-        replaced as a whole: pass the full dict. For the default configuration,
-        create a new Timelog().
+        replaced as a whole: pass the full dict (a deprecated flat keyword, such
+        as adaptive_alpha, changes only its key). For the default
+        configuration, create a new Timelog().
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
-        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})
+        if not hasattr(self, "_options"):   # never opened: Timelog.__new__ only (F-101)
+            raise TimelogError("Timelog is closed")
+        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})
 
     def configure(self, **changes: Unpack[TimelogOptions]) -> None:
         """Alias for reopen(); requires a closed log."""
@@ -430,6 +437,8 @@ class Timelog(_CTimelog):
             Under busy_policy="raise" it comes once, after the whole input
             is stored.
         """
+        if self.closed:   # before a row is checked, skipped or counted
+            raise TimelogError("Timelog is closed")
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
         if insert_on_error is not None:
@@ -446,6 +455,13 @@ class Timelog(_CTimelog):
             sized = sized and hasattr(objects, "__len__")
             if sized and len(rows) != len(objects):
                 raise ValueError("timestamps and objects must have same length")
+            if sized and not insert_on_error:
+                # Check the timestamps whole and hold only them (F-223): the
+                # caller's int objects, 8 B/row, a converted timestamp about
+                # 40; the C stream builds each pair from zip as it reads it.
+                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None)))
+                super().extend(zip(ts, objects, strict=True), mostly_ordered=mostly_ordered)
+                return
             rows = zip(rows, objects, strict=True)
         pairs = Timelog._valid_pairs(self, rows, insert_on_error)
         if sized:
@@ -453,7 +469,8 @@ class Timelog(_CTimelog):
             # C stream then commits in bounded chunks (memtable bound,
             # per-chunk backpressure), not as one engine batch.
             # ponytail: the tuple holds every row for the call (8 B/row, about
-            # 90 B/row when a timestamp is converted, e.g. numpy.int64); a
+            # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
+            # 65 B/row for two-argument rows under insert_on_error=True); a
             # second validating pass over a list avoids it if that matters.
             super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)
             return
@@ -474,7 +491,7 @@ class Timelog(_CTimelog):
     # ------------------------------------------------------------------
 
     def __len__(self) -> int:
-        """Return tombstone-aware record count (takes a fresh snapshot each call)."""
+        """Return the exact visible record count, deletes applied (one snapshot per call)."""
         s = self.stats()
         return int(s["storage"]["records_estimate"])
 
@@ -506,7 +523,7 @@ class Timelog(_CTimelog):
             n = int(s["records_estimate"])
             lo, hi = s["min_ts"], s["max_ts"]
             span = f" [{lo}..{hi}]" if (lo is not None and hi is not None) else ""
-            return (f"<{type(self).__name__} len~{n} "
+            return (f"<{type(self).__name__} len={n} "
                     f"time_unit={self.time_unit!r}{span}>")
         except Exception:  # noqa: BLE001 - repr() must not raise
             return object.__repr__(self)
@@ -515,13 +532,16 @@ class Timelog(_CTimelog):
     def extend_skipped(self) -> int:
         """Total records with invalid timestamps that extend() skipped.
 
-        Only the deprecated ``insert_on_error=True`` skips; timelog 2.0
-        removes it, with this counter. Python's warning machinery deduplicates
-        the skip warning per call site, so a long-running ingest loop sees it
-        once; this counter (also in
-        ``stats()['operational']['extend_skipped']``) makes recurring drops
-        monitorable.
+        Deprecated: reading it warns with DeprecationWarning. Only the
+        deprecated ``insert_on_error=True`` skips; timelog 2.0 removes it, with
+        this counter and ``stats()['operational']['extend_skipped']``.
+        Python's warning machinery deduplicates the skip warning per call
+        site, so a long-running ingest loop sees it once; this counter makes
+        recurring drops monitorable.
         """
+        import warnings
+        warnings.warn("extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error",
+                      DeprecationWarning, stacklevel=2)
         return self._extend_skipped
 
     @property
@@ -532,6 +552,12 @@ class Timelog(_CTimelog):
         data). Writes below the floor raise ValueError.
         """
         return _CTimelog._min_ts_floor(self)
+
+    if not TYPE_CHECKING:   # type checkers keep the stub's str: only a log never opened has no unit
+        @property
+        def time_unit(self):
+            """The timestamp unit, "s", "ms", "us" or "ns"; None for a Timelog.__new__ object never opened (F-101)."""
+            return super().time_unit if hasattr(self, "_options") else None
 
     def stats(self) -> dict[str, Any]:
         """Return engine statistics with facade enrichments.
@@ -671,6 +697,8 @@ class Timelog(_CTimelog):
         Raises:
             ValueError: If only one of t1/t2 is provided.
         """
+        if not isinstance(kind, str):   # else the C parser's error names page_spans()
+            raise TypeError(f"views() kind must be str, not {type(kind).__name__}")
         if t1 is None and t2 is None:
             return self.page_spans(TL_TS_MIN, None, kind=kind)
         if t1 is None or t2 is None:

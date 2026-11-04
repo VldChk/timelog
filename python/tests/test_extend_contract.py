@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import datetime
+import gc
 import time
+import tracemalloc
 import warnings
 
 import pytest
 
-from timelog import Timelog, TimelogBusyError
+from timelog import Timelog, TimelogBusyError, TimelogError
 
 try:
     import numpy as np
@@ -85,6 +87,15 @@ def dict_row(i):
     return {"ts": i, "value": i}           # unpacks to its two keys
 
 
+class MyDatetime(datetime.datetime):
+    pass
+
+
+def skipped(log):
+    """extend_skipped without the property's DeprecationWarning (F-224)."""
+    return log.stats()["operational"]["extend_skipped"]
+
+
 def outcome(call):
     """None when call() returns, else the type of the exception it raised."""
     try:
@@ -143,7 +154,7 @@ class TestLikeAppend:
                     log.extend([ts for ts, _ in batch], [obj for _, obj in batch])
         assert caught == []                # no skip warning
         assert len(log) == 0
-        assert log.extend_skipped == 0
+        assert skipped(log) == 0
         log.close()
 
     @pytest.mark.parametrize("kwargs", [{}, {"insert_on_error": False}], ids=["default", "insert_on_error=False"])
@@ -173,7 +184,43 @@ class TestLikeAppend:
         assert "2.0 removes it" in str(caught[0].message)
         assert "skipped 1 record(s)" in str(caught[1].message)
         assert list(log.all()) == [(1, "a"), (2, "c")]
-        assert log.extend_skipped == 1
+        assert skipped(log) == 1
+        log.close()
+
+    def test_f224_reading_extend_skipped_warns(self):
+        # 2.0 removes the counter with insert_on_error; 1.4.0 and the first 1.5 drafts read it silently (CP3-B-3).
+        log = Timelog(maintenance="disabled")
+        with pytest.warns(DeprecationWarning, match="extend_skipped is deprecated") as caught:
+            assert log.extend_skipped == 0
+        assert [w.filename for w in caught] == [__file__]
+        log.close()
+
+    def test_f019_a_closed_log_raises_before_checking_a_row(self):
+        # 1.4.0 raised 'closed' at once; the first 1.5 drafts skipped and counted the bad row first, then raised.
+        log = Timelog(maintenance="disabled")
+        log.close()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(TimelogError, match="closed"):
+                log.extend([(1, "a"), ("bad", "b")], insert_on_error=True)
+        assert caught == [], [str(w.message) for w in caught]
+        with pytest.warns(DeprecationWarning):
+            assert log.extend_skipped == 0
+
+    @pytest.mark.parametrize("shape", ["list", "iterator", "two-argument"])
+    @pytest.mark.parametrize("value", [1.5, datetime.date(2026, 1, 1), datetime.datetime(2026, 1, 1),
+                                       MyDatetime(2026, 1, 1), "5", None], ids=lambda v: type(v).__name__)
+    def test_f019_append_and_extend_give_one_hint(self, value, shape):
+        # One text for one value (CP3-B-13): the first 1.5 drafts gave a date the datetime hint from append() and the
+        # bare index error from extend(), a datetime subclass the reverse, and a float two different hints.
+        log = Timelog(maintenance="disabled")
+        with pytest.raises(TypeError) as by_append:
+            log.append(value, "x")
+        args = {"list": ([(value, "x")],), "iterator": (iter([(value, "x")]),),
+                "two-argument": ([value], ["x"])}[shape]
+        with pytest.raises(TypeError) as by_extend:
+            log.extend(*args)
+        assert str(by_extend.value) == str(by_append.value)
         log.close()
 
     def test_f019_insert_on_error_false_warns_and_raises_like_the_default(self):
@@ -199,7 +246,7 @@ class TestInvalidTimestamps:
         with pytest.raises(TypeError, match=match):
             log.extend(batch if shape == "list" else iter(batch))
         assert len(log) == 0
-        assert log.extend_skipped == 0
+        assert skipped(log) == 0
         log.close()
 
 
@@ -223,7 +270,28 @@ class TestSkipsBeforeAnAbort:
             warnings.simplefilter("always")
             with pytest.raises(ValueError, match="min_ts"):
                 log.extend(batch if shape == "list" else (r for r in batch), insert_on_error=True)
-        assert log.extend_skipped == 2     # 1.4.0: 0
+        assert skipped(log) == 2     # 1.4.0: 0
         assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
         assert len(log) == 0
+        log.close()
+
+
+class TestMemory:
+    def test_f223_two_argument_extend_holds_only_the_timestamps(self):
+        # Checking a sized input whole holds it for the call (D3). extend(timestamps, objects) holds the checked
+        # timestamps, the caller's ints: tracemalloc's transient peak (the engine's buffers are outside it) was 8 B per
+        # row on 3.13 and 15 on 3.14t; the first 1.5 drafts held a new pair per row, 65 and 80 (CP3-B-2).
+        n = 100_000
+        timestamps, objects = list(range(n)), [object() for _ in range(n)]
+        log = Timelog(maintenance="disabled", memtable_max_bytes=1 << 30)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            log.extend(timestamps, objects)
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+        assert len(log) == n, "trigger not reached: the rows were not stored"
+        assert peak / n < 24, f"{peak / n:.1f} B per row held during extend(timestamps, objects)"
         log.close()

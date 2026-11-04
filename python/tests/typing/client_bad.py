@@ -21,6 +21,11 @@ def objects_view_closed(span: PageSpan) -> None:
     _ = span.objects().closed  # type: ignore[attr-defined]  # F-012: AttributeError at runtime
 
 
+def append_forms(log: Timelog) -> None:
+    log.append(1, "a", "b")  # type: ignore[call-overload]  # F-012: TypeError at runtime
+    log.append(obj_or_ts="a")  # type: ignore[call-overload]  # F-012: legacy keyword, runs; the stub leaves it out
+
+
 # F-120: the facade's types
 log = Timelog(time_unit=5)  # type: ignore[arg-type]
 Timelog(bogus=True)  # type: ignore[call-arg]

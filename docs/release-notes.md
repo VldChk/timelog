@@ -129,10 +129,13 @@ Focus: correctness fixes from the October 2026 review.
 - Free-threaded 3.14t: `close()` called just as another thread closes the last
   reader no longer frees the engine while that reader still reads it.
 - A second `reopen()` (or `__init__`) while one is running, from another
-  thread or from an argument's `__index__` / `__float__`, raises
-  `TimelogError("Timelog initialization already in progress")`; 1.4.0 opened a
-  second engine over the first and leaked it with its maintenance thread, and
-  on 3.14t could crash a call racing the reopen.
+  thread or from an argument's `__index__` / `__float__` that the binding
+  converts, raises `TimelogError("Timelog initialization already in
+  progress")`; 1.4.0 opened a second engine over the first and leaked it with
+  its maintenance thread, and on 3.14t could crash a call racing the reopen.
+  `min_ts` is converted by the facade first: a `reopen()` from its `__index__`
+  opens the log, and the outer call raises `TypeError: Timelog already
+  initialized`. Nothing leaks either way.
 - Free-threaded 3.14t: `close()` or `reopen()` on a log its finalizer closed
   while a reader was open no longer frees the payload bookkeeping under a
   call running in another thread.
@@ -292,13 +295,19 @@ Focus: correctness fixes from the October 2026 review.
   a commit now carries a note with the number of records committed.
   `extend()` takes its rows, or its timestamps and objects, positionally only,
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
-  keyword.
+  keyword. Checking a sized input whole holds it for the call, where 1.4.0
+  held no row (Python heap per row, 64-bit CPython 3.13; up to twice as much
+  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, and about 97 when
+  each timestamp needs converting (`numpy.int64`), which takes a new pair per
+  row; `extend(timestamps, objects)` about 8 bytes, the checked timestamps
+  only, or 40 for converted ones.
 - `extend()` now raises on an invalid timestamp, like `append()`: a `bool`,
   `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one
   outside int64 `OverflowError`. 1.4.0 skipped such rows with a
   `RuntimeWarning`, so float epoch seconds or datetimes stored nothing without
   an error. `insert_on_error` is deprecated (`DeprecationWarning` at the
-  caller's line) and timelog 2.0 removes it with `extend_skipped`; until then
+  caller's line) and timelog 2.0 removes it with `extend_skipped`, whose read
+  warns the same way; until then
   `insert_on_error=True` keeps skipping with the `RuntimeWarning`, and
   `insert_on_error=False`, now the default behaviour, also accepts an iterator
   (1.4.0 raised `TypeError`).
@@ -306,7 +315,14 @@ Focus: correctness fixes from the October 2026 review.
   `insert_on_error=True` skipped before an error that stops `extend()`; 1.4.0
   lost them.
 - `log[ts] = obj` is the C `append(ts, obj)`, without a Python layer; its
-  errors read like `append()`'s.
+  errors read like `append()`'s. `extend()` of a list still checks each row in
+  Python before the engine stores it; an exact `(int, obj)` tuple passes as it
+  is, with no conversion and no new tuple.
+- A float or datetime timestamp gets one `TypeError` text from every method:
+  `log[ts]`, `at()`, `in`, the deletes, `views()` and `extend()` give
+  `append()`'s, which a `datetime.date` gets too. A subclass of `datetime`,
+  such as `pandas.Timestamp`, gets the plain `TypeError` there, as from
+  `append()`; 1.4.0 gave those facade methods the hint for it.
 - Raw `_timelog.Timelog.extend`: an item whose timestamp conversion raises
   propagates that error, and `__index__` runs once per item; 1.4.0 cleared the
   first error and converted again.
@@ -430,9 +446,13 @@ Focus: correctness fixes from the October 2026 review.
 - `reopen()` and `configure()` keep every option you do not pass:
   `log.configure(memtable_max_bytes=...)` keeps the log's `time_unit`,
   `maintenance`, `busy_policy` and sizes; `adaptive` and `compaction` are each
-  replaced as a whole when passed. 1.4.0 reset everything but `min_ts` and
-  `mostly_ordered_default` to the defaults: `time_unit` `"ms"`, a background
-  worker, `busy_policy` `"raise"`. For the defaults, create a new `Timelog()`.
+  replaced as a whole when passed, and a deprecated flat keyword such as
+  `adaptive_alpha` changes only its key of the stored dict. 1.4.0 reset
+  everything but `min_ts` and `mostly_ordered_default` to the defaults:
+  `time_unit` `"ms"`, a background worker, `busy_policy` `"raise"`. For the
+  defaults, create a new `Timelog()`.
+- The private `Timelog._min_ts` property, which 1.4.0 kept for older readers,
+  is gone: read the public `min_ts_floor`.
 - Constructor errors name `Timelog()` and the parameter: `Timelog(foo=1)` reads
   "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
   ..."). A configuration only the engine rejects (a page, memtable or OOO
@@ -459,6 +479,7 @@ Focus: correctness fixes from the October 2026 review.
 - `bool(log)` of a closed log is `False`; 1.4.0 raised `TimelogError`, so
   `if log: log.close()` raised after a close. An open log keeps container
   truthiness: an empty one is falsy.
+- `repr(log)` reads `len=N`: `len()` is exact (1.4.0 printed `len~N`).
 - The raw `_timelog.Timelog.views`, a second name of `page_spans`, is removed;
   `timelog.Timelog.views()` is unchanged. A `kind=` error from `views()` no
   longer names `page_spans`.
@@ -473,7 +494,9 @@ Focus: correctness fixes from the October 2026 review.
   `MemoryError`), and `next_batch(10**7)` on three rows no longer allocates
   160 MB.
 - `Timelog.__new__(Timelog)`, never initialised, reports `closed` as `True`
-  (1.4.0: `False`, while every method raised "Timelog is closed"). A
+  (1.4.0: `False`, while every method raised "Timelog is closed"); its
+  `reopen()` raises that `TimelogError` too, and its `time_unit` reads `None`
+  (1.4.0: "must be closed to reopen" and `'s'`). A
   `PageSpan` buffer requested with `PyBUF_ND` but without `PyBUF_STRIDES` no
   longer carries strides.
 - Type checkers keep the facade type through `with`: in `with Timelog() as
@@ -505,7 +528,14 @@ Focus: correctness fixes from the October 2026 review.
   `for ts, obj in log[t1:t2]` type-checks. The option types `TimelogOptions`,
   `AdaptiveConfig` and `CompactionConfig` are exported. 1.4.0's facade was
   untyped: mypy `--strict` rejected the constructor and nine methods, and
-  pyright the README loop.
+  pyright the README loop. Typed code that passes a `str` variable as
+  `time_unit`, `maintenance` or `busy_policy` now fails mypy and pyright, and
+  `Timelog(**cfg)` with an inferred dict fails mypy: annotate the value as
+  `TimelogOptions` or the `Literal`, or `cast` it.
+  `inspect.signature(Timelog)` and `help()` show
+  `(**kwargs: Unpack[TimelogOptions])`, where 1.4.0 named
+  `(*, min_ts=None, mostly_ordered_default=True, **kwargs)`; the keywords are
+  the keys of `TimelogOptions` and are listed in the class docstring.
 
 ### For contributors
 
@@ -513,7 +543,10 @@ Focus: correctness fixes from the October 2026 review.
   (pinned) on `python/timelog`, type-checks the clients in
   `python/tests/typing` (`client_ok.py` must pass; every line of
   `client_bad.py` must fail, with a targeted ignore that turns into an error
-  if a type loosens) and runs stubtest.
+  if a type loosens) and runs stubtest twice: with
+  `python/tests/typing/stubtest-allowlist.txt`, then without it and with
+  `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
+  hides only the positional-only parameters the stub keeps on purpose.
 - Build: the version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on

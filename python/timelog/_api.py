@@ -94,18 +94,19 @@ def _coerce_ts(x: object) -> int:
     try:
         ts = operator.index(cast(SupportsIndex, x))
     except TypeError:
-        # The two mistakes every user makes once: teach, don't scold.
-        if isinstance(x, _datetime.datetime):
-            raise TypeError(
-                "timestamps are integers in the log's time_unit; for a "
-                "datetime use e.g. int(dt.timestamp() * 1000) with "
-                "time_unit='ms' (UTC-aware datetimes recommended)"
-            ) from None
+        # The two mistakes every user makes once: teach, don't scold. The
+        # tests and texts of the C tl_py_coerce_ts, so append() and extend()
+        # give one hint (CP3-B-13).
         if isinstance(x, float):
             raise TypeError(
                 f"timestamps are integers in the log's time_unit, not float "
-                f"({x!r}); use int(x), or a finer time_unit ('us'/'ns') if "
-                "you need sub-unit precision"
+                f"({x!r}); use int(x), or a finer time_unit"
+            ) from None
+        if type(x) in (_datetime.datetime, _datetime.date):
+            raise TypeError(
+                "timestamps are integers in the log's time_unit; for a "
+                "datetime use int(dt.timestamp() * 1000) with "
+                "time_unit='ms' (UTC-aware recommended)"
             ) from None
         raise
     if ts < TL_TS_MIN or ts > TL_TS_MAX:

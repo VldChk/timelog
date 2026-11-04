@@ -243,6 +243,8 @@ jobs:
         if: success() || failure()
         env:
           PYTHONPATH: python
-        run: >
-          python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases
-          --allowlist python/tests/typing/stubtest-allowlist.txt
+        # The allowlist's one entry hides every error on Timelog.append; the second run, without it and without the
+        # positional-only check, holds append to the runtime's names, defaults and kinds.
+        run: |
+          python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases --allowlist python/tests/typing/stubtest-allowlist.txt
+          python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases --ignore-positional-only

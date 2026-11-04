@@ -72,16 +72,21 @@ class TestReexports:
 TYPING = Path(__file__).parent / "typing"
 
 
+def _package_dir():
+    """The directory that holds the package under test (the staged or installed one, not the source tree)."""
+    import timelog
+    return str(Path(timelog.__file__).resolve().parents[1])
+
+
 def _check_clients(tool):
     """mypy --strict or pyright (as installed for this interpreter) on the two typing clients, run as a user's project:
-    the source package comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a typed
-    library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
+    the package under test comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a
+    typed library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
     pytest.importorskip(tool, reason=f"{tool} is not installed here; the typing job and the py-313 leg run this test")
     # pyright: this interpreter's search paths, not those of the first python on PATH
     args = ["--strict", "--cache-dir", os.devnull] if tool == "mypy" else ["--outputjson", "--pythonpath", sys.executable]
     proc = subprocess.run([sys.executable, "-m", tool, *args, "client_ok.py", "client_bad.py"], capture_output=True,
-                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": str(TYPING.parents[1])},
-                          timeout=600)
+                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
     if tool == "mypy":
         m = re.search(r"(\d+) source files?\)?$", proc.stdout.strip())
         return proc.returncode, int(m.group(1)) if m else 0, proc.stdout + proc.stderr
@@ -104,6 +109,16 @@ class TestTyping:
         rc, checked, out = _check_clients(tool)
         assert checked == 2, f"trigger not reached: {tool} checked {checked} files\n{out[-4000:]}"
         assert rc == 0, out[-4000:]
+
+    def test_f012_the_allowlist_hides_only_appends_positional_only_parameters(self, tmp_path):
+        """stubtest-allowlist.txt hides every stubtest error on Timelog.append: here, without it, only the positional-
+        only check is off, so append's stub must match the runtime in names, defaults and kinds (CP3-C-8). The first
+        1.5 drafts named the stub's parameters obj and ts: 5 errors."""
+        pytest.importorskip("mypy", reason="mypy is not installed here; the typing job and the py-313 leg run this test")
+        proc = subprocess.run([sys.executable, "-m", "mypy.stubtest", "timelog._timelog", "--ignore-disjoint-bases",
+                               "--ignore-positional-only"], capture_output=True, text=True, cwd=tmp_path,
+                              env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 class TestIntrospection:
@@ -1139,6 +1154,23 @@ class TestNonContextManagerLifecycle:
         log = timelog.Timelog.__new__(timelog.Timelog)
         assert log.closed is True and repr(log) == "<Timelog closed>"
 
+    def test_f101_never_opened_facade_has_no_unit(self):
+        """A never-opened object read time_unit 's', the zero enum (1.4.0 too; CP3-B-10); an opened log keeps its
+        unit after close()."""
+        import timelog
+
+        assert timelog.Timelog.__new__(timelog.Timelog).time_unit is None
+        opened = timelog.Timelog(time_unit="us", maintenance="disabled")
+        opened.close()
+        assert opened.time_unit == "us"
+
+    def test_f101_never_opened_facade_reopen_raises_closed(self):
+        """The first 1.5 drafts raised AttributeError on the unset _options slot (CP3-B-10)."""
+        import timelog
+
+        with pytest.raises(timelog.TimelogError, match="^Timelog is closed$"):
+            timelog.Timelog.__new__(timelog.Timelog).reopen()
+
 
 # =============================================================================
 # Category 11: Error Messages
@@ -1378,6 +1410,22 @@ class TestReopenConfig:
         assert log.stats()["adaptive"]["flush_count"] == 0
         log.close()
 
+    def test_f121_a_flat_key_changes_one_key_of_the_stored_group(self):
+        """reopen(adaptive_alpha=...) keeps the rest of the stored adaptive dict; the first 1.5 drafts replaced the
+        group with {'alpha': ...}, which turned adaptive sizing off (CP3-A-6, CP3-B-6)."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
+        log.close()
+        with pytest.warns(DeprecationWarning):
+            log.reopen(adaptive_alpha=0.3)
+        log.append(0, None)
+        log.flush()
+        assert log.stats()["adaptive"]["flush_count"] > 0, "adaptive sizing is off: target_records was lost"
+        log.close()
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
+            log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog
@@ -1450,3 +1498,5 @@ class TestProtocols:
         with Timelog() as log:
             with pytest.raises(ValueError, match=r"^kind must be 'segment', got 'other'$"):
                 log.views(kind="other")
+            with pytest.raises(TypeError, match=r"^views\(\) kind must be str, not int$"):   # was page_spans()'s
+                log.views(kind=1)

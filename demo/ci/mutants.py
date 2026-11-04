@@ -1445,7 +1445,7 @@ mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated ke
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
                               "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
     why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
-mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes)})",
+mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})",
                               "        Timelog.__init__(self, **{\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
                               "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
                               "            **_fold_deprecated(changes)})"),
@@ -1578,6 +1578,62 @@ mut("F-012", "py", "killed",
      "    def range(self, t1: SupportsIndex, t2: SupportsIndex) -> TimelogIter: ...   # MUTANT: no '/', as in 1.4.0\n"),
     why="the stub takes range(t1=1, t2=2), a TypeError at runtime, so client_bad.py's ignore is unused "
         "(test_f012_stub_rejects_what_the_runtime_rejects)")
+
+# ---- cp3-fix-b (CP3 fix-up b): the facade's extend memory (F-223) and contract slips (F-019, F-101, F-121, F-133),
+# extend_skipped's warning (F-224), the stub's append and its allowlist (F-012, CP3-C-8) ------------------------------
+mut("F-223", "py", "killed", (PYF, "            if sized and not insert_on_error:\n",
+                              "            if False:   # MUTANT: a new pair per row is held again\n"),
+    why="extend(timestamps, objects) holds a zip pair per row while it checks them, 65 B/row on 3.13 "
+        "(test_f223_two_argument_extend_holds_only_the_timestamps)")
+mut("F-007-dual", "py", "killed", (PYF, "ts = list(map(_itemgetter(0), ", "ts = iter(map(_itemgetter(0), "),
+    why="the timestamps of extend(timestamps, objects) are checked while the C stream stores them: a bad one keeps "
+        "4,096 rows (test_f007_dual_form_with_a_floor_violation_inserts_nothing)")
+mut("F-224", "py", "killed",
+    (PYF, "        warnings.warn(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n",
+     "        (lambda *a, **k: None)(\"extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error\",\n"),
+    why="reading extend_skipped warns nothing, though 2.0 removes it (test_f224_reading_extend_skipped_warns)")
+mut("F-101-unit", "py", "killed",
+    (PYF, "            return super().time_unit if hasattr(self, \"_options\") else None\n",
+     "            return super().time_unit   # MUTANT: the zero enum, 's'\n"),
+    why="a Timelog.__new__ object never opened reads time_unit 's' "
+        "(test_f101_never_opened_facade_has_no_unit)")
+mut("F-133-views-kind", "py", "killed",
+    (PYF, "        if not isinstance(kind, str):   # else the C parser's error names page_spans()\n"
+          "            raise TypeError(f\"views() kind must be str, not {type(kind).__name__}\")\n", ""),
+    why="views(kind=1) raises 'page_spans() argument 3 must be str' (test_f133_views_is_the_facade_name_only)")
+mut("F-121-flat", "py", "killed",
+    (PYF, "        d = out[group] if group in out else (stored or {}).get(group)\n",
+     "        d = out.get(group)   # MUTANT: a flat key replaces the stored group\n"),
+    why="reopen(adaptive_alpha=0.3) drops the stored adaptive dict's target_records: adaptive sizing off "
+        "(test_f121_a_flat_key_changes_one_key_of_the_stored_group)")
+mut("F-121-flat-both", "py", "killed",
+    (PYF, "        if key in (options.get(group) or {}):\n", "        if key in d:   # MUTANT: the stored dict conflicts too\n"),
+    why="reopen(adaptive_alpha=0.3) of a log opened with adaptive={'alpha': ...} raises 'Cannot specify both' "
+        "(test_f121_a_flat_key_changes_one_key_of_the_stored_group)")
+mut("F-101-reopen", "py", "killed",
+    (PYF, "        if not hasattr(self, \"_options\"):   # never opened: Timelog.__new__ only (F-101)\n"
+          "            raise TimelogError(\"Timelog is closed\")\n", ""),
+    why="reopen() on a Timelog.__new__ object raises AttributeError on the unset _options slot "
+        "(test_f101_never_opened_facade_reopen_raises_closed)")
+mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+                                          "            raise TimelogError(\"Timelog is closed\")\n", ""),
+    why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
+        "(test_f019_a_closed_log_raises_before_checking_a_row)")
+mut("F-019-hint", "py", "killed", ("python/timelog/_api.py", "        if type(x) in (_datetime.datetime, _datetime.date):\n",
+                                   "        if isinstance(x, _datetime.datetime):   # MUTANT: the 1.4.0 test\n"),
+    why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
+        "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
+mut("F-012-append-names", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
+     "    def append(self, ts: SupportsIndex, obj: object, /) -> None: ...   # MUTANT: names the runtime lacks\n"),
+    why="append's stub drifts from the runtime under the allowlist's entry: stubtest without it reports the names "
+        "(test_f012_the_allowlist_hides_only_appends_positional_only_parameters)")
+mut("F-012-append-loose", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
+     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /, *more: object) -> None: ...   # MUTANT\n"),
+    why="append's stub takes a third positional, a TypeError at runtime, and the allowlist hides it from stubtest: "
+        "client_bad.py's ignore is unused (test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad, "
+        "test_f012_stub_rejects_what_the_runtime_rejects)")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls

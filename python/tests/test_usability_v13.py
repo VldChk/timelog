@@ -186,7 +186,7 @@ class TestContainerProtocol:
         log = Timelog(maintenance="disabled")
         log[10] = "a"
         r = repr(log)
-        assert "Timelog" in r and "len~1" in r and "'ms'" in r
+        assert "Timelog" in r and "len=1" in r and "'ms'" in r   # len() is exact: 1.4.0 printed len~1
         log.close()
         assert "closed" in repr(log)
 
@@ -598,7 +598,8 @@ class TestTeachingErrorsParity:
             warnings.simplefilter("ignore")
             log.extend([(1, "a"), ("bad", "b"), (2, "c")], insert_on_error=True)
             log.extend([(3, "d"), ("bad", "e"), ("bad2", "f")], insert_on_error=True)
-        assert log.extend_skipped == 3
+        with pytest.warns(DeprecationWarning):   # 2.0 removes it (F-224)
+            assert log.extend_skipped == 3
         assert log.stats()["operational"]["extend_skipped"] == 3
         log.close()
 
@@ -607,11 +608,12 @@ class TestTeachingErrorsParity:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             log.extend([(1, "a"), ("bad", "b")], insert_on_error=True)
-        assert log.extend_skipped == 1
+        assert log.stats()["operational"]["extend_skipped"] == 1
         log.close()
 
         log.reopen(maintenance="disabled")
-        assert log.extend_skipped == 0
+        with pytest.warns(DeprecationWarning):
+            assert log.extend_skipped == 0
         assert log.stats()["operational"]["extend_skipped"] == 0
         log.close()
 
