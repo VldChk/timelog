@@ -2277,6 +2277,42 @@ TEST_DECLARE(f103_window_without_new_records_keeps_its_segment) {
     TEST_ASSERT_EQ(0, (long long)l0);
 }
 
+/* F-103, D19 at a segment's first record (cp6b-a-3, cp6b-c-3): a delete newer
+ * than the segment that covers exactly its first record overlaps its records,
+ * so the next compaction keeps none of its pages and the record stays deleted.
+ * 32 records in 2 full pages, a delete of [100, 101), a record past them. */
+TEST_DECLARE(f103_delete_of_the_first_record_keeps_no_page) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 100; ts < 132; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, f103_compact(tl).st);
+    TEST_ASSERT_MSG(tl_manifest_l1_count(tl->manifest) == 1 &&
+                    tl_manifest_l1_get(tl->manifest, 0)->page_count == 2,
+                    "trigger not reached: 32 records did not make one segment of 2 pages");
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 101));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 201));
+    f103_step_t s = f103_compact(tl);
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    uint64_t count = 0;
+    tl_ts_t first = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MIN, 0, true, &count));
+    TEST_ASSERT_STATUS(TL_OK, tl_min_ts(snap, &first));
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, s.st);
+    char msg[220];
+    snprintf(msg, sizeof msg, "F-103: after a delete of the segment's first record the log reads %llu records "
+             "from %lld (want 32 from 101) and the compaction rewrote %llu L1 records (want 32: no page kept)",
+             (unsigned long long)count, (long long)first, (unsigned long long)s.rewritten);
+    TEST_ASSERT_MSG(count == 32 && first == 101 && s.rewritten == 32, msg);
+}
+
 /* F-103: pages an old segment shares with its successor live as long as either
  * does. A snapshot taken before two shared publishes still reads its old
  * segment whole; once it is released, the newest segment still reads the
@@ -2891,6 +2927,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f103_kept_pages_stay_full);
     RUN_TEST(f103_late_record_keeps_the_pages_before_it);
     RUN_TEST(f103_window_without_new_records_keeps_its_segment);
+    RUN_TEST(f103_delete_of_the_first_record_keeps_no_page);
     RUN_TEST(f103_old_snapshot_reads_its_shared_pages);
     RUN_TEST(f103_readers_share_pages_with_compactions);
     RUN_TEST(f103_page_release_orders_reads_before_the_free);

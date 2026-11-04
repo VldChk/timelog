@@ -1770,6 +1770,11 @@ mut("F-103-tomb", "core", "killed", _TOMB,
     why="pages are kept in a window whose records a newer delete covers: the deleted records come back "
         "(f103_shared_pages_match_a_full_rewrite)")
 mut("F-103-tomb-oracle", "oracle", "killed", _TOMB, why="the same against the model")
+mut("F-103-tomb-first", "core", "killed",
+    (CMP, "               tl_intervals_get(tombs, t)->end <= s->min_ts) {",
+     "               tl_intervals_get(tombs, t)->end <= s->min_ts + 1) {   /* MUTANT */"),
+    why="a newer delete of exactly a segment's first record is skipped: its pages are kept and the record comes back "
+        "(f103_delete_of_the_first_record_keeps_no_page; only the oracle killed it before, cp6b-a-3, cp6b-c-3)")
 _STAY = (CMP, "        if (keep[i] == 0) {\n            ctx->input_l1[n_l1++] = ctx->input_l1[i];",
          "        if (1) {   /* MUTANT */\n            ctx->input_l1[n_l1++] = ctx->input_l1[i];")
 mut("F-103-stay", "core", "killed", _STAY,
