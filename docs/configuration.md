@@ -60,10 +60,10 @@ message:
 | `sealed_wait_ms`, `maintenance_wakeup_ms` | 0 to 4,294,967,295 ms, default 100; `maintenance_wakeup_ms=0` means the default, `sealed_wait_ms=0` busy at once |
 | `max_delta_segments` | 0 (default 8) or any count |
 | `window_size` | 0 (one hour in `time_unit`, widened once at the first compaction for sparse data: see below) or positive |
-| `window_origin` | any timestamp (default 0) |
+| `window_origin` | any timestamp (default 0). With `adaptive`, it aligns the first estimate's windows; an epoch started later aligns at its start, or at its end when it lies below all L1 data, so later window edges need not fall on the origin (window sizes stay multiples of the quantum) |
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
 | `compaction` caps | 0 (unlimited, the default) or any count |
-| `adaptive` | `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100, no negative window, `min_window` at most `max_window` |
+| `adaptive` | `target_records` 0 (off) or the records per window, from the median time that many records take to arrive, in ticks: the window of new data may change until the warm-up ends, and older data keeps its own. `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100 (both otherwise ignored, as are the other four keys), no negative window, `min_window` at most `max_window` |
 | `drain_batch_limit` | 0 (unlimited, the default) to 4,294,967,295 |
 
 ## Releasing removed payloads: `drain_batch_limit`

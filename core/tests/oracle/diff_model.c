@@ -29,6 +29,7 @@
 #include "internal/tl_defs.h"     /* TL_DEFAULT_TARGET_PAGE_BYTES */
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
 #include "storage/tl_window.h"    /* tl_window_default_size */
+#include "query/tl_snapshot.h"    /* tl_snapshot_manifest: the anchor's own L1 window */
 
 static uint64_t R;
 static uint64_t rn(uint64_t n) { R ^= R << 13; R ^= R >> 7; R ^= R << 17; return n ? R % n : 0; }
@@ -377,24 +378,33 @@ static void sparse_first(const tl_config_t* cfg, uint64_t seed) {
  * them flushed and deleted before their compaction (every page kept: the segment stays as it is), (4) a delete of its
  * first record, then a record past it (a newer delete: nothing kept). Each step compacts and is checked. A window
  * narrower than the records repeats timestamps, so the paths shift (ties at page edges). Draws nothing from the log's
- * generator. */
+ * generator. A fixed grid only: in a log with target_records a switch would cut the phase's segment and move its later
+ * records to a new epoch, so its steps would miss their paths (CP6d). */
 static void fold(void) { flush_all(); compact_all(); }
 static void shared_pages(const tl_config_t* cfg) {
     size_t cap = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
                                                                          : TL_DEFAULT_TARGET_PAGE_BYTES);
-    if (cap > 256 || g_bad) return;
-    tl_ts_t gap = (tl_ts_t)1 << 42, ws, we; /* gap: wider than any window here */
+    if (cap > 256 || g_bad || cfg->adaptive.target_records > 0) return;
+    tl_ts_t gap = (tl_ts_t)1 << 42, ws = 0, we = 0; /* gap: wider than any window here */
     tl_ts_t anchor = m_hi == TL_TS_MIN ? base : m_hi < TL_TS_MAX - 2 * gap ? m_hi + gap
                    : m_lo > TL_TS_MIN + 2 * gap ? m_lo - gap : base;
     tl_handle_t h = (tl_handle_t)1 << 30;
     quiesce();
     append(anchor, h++);
     fold();
-    int64_t wid;
-    bool unb;
-    tl_ts_t w = stats().adaptive_window;
-    if (g_bad || tl_window_id_for_ts(anchor, w, cfg->window_origin, &wid) != TL_OK) return;
-    tl_window_bounds(wid, w, cfg->window_origin, &ws, &we, &unb);
+    bool unb = false, found = false;
+    tl_snapshot_t* sn = NULL;
+    if (!g_bad && tl_snapshot_acquire(tl, &sn) == TL_OK) { /* W: the anchor's own L1 window, not one from the origin */
+        const tl_manifest_t* lm = tl_snapshot_manifest(sn);
+        size_t k = tl_manifest_l1_find_window(lm, anchor);
+        if ((found = k < tl_manifest_l1_count(lm))) {
+            const tl_segment_t* seg = tl_manifest_l1_get(lm, k);
+            ws = seg->window_start, we = seg->window_end, unb = seg->window_end_unbounded;
+        }
+        tl_snapshot_release(sn);
+    }
+    if (g_bad) return;
+    if (!found) { bad("shared_pages: the anchor %" PRId64 " is in no L1 window after its fold", anchor); return; }
     uint64_t len = (uint64_t)(unb ? TL_TS_MAX - ws : we - ws), total = 5 * cap;
     if (len > (uint64_t)1 << 40) len = (uint64_t)1 << 40;
 #define AT(k) (ws + (tl_ts_t)((uint64_t)(k) * len / total)) /* record k of the phase, k < total: inside W */

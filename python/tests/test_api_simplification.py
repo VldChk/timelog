@@ -142,22 +142,16 @@ class TestAdaptiveDict:
             Timelog(adaptive={"alpha": val})
 
     def test_f118_adaptive_window_follows_density_then_freezes(self):
-        """F-118: adaptive sizing works end to end. The worker's flush path
-        (maint_step) samples the density, the first compaction moves the window
-        to target_records / density, and once L1 segments exist the window
-        stays put at another density (invariant 9). A density never sampled,
-        a candidate never computed, a window never committed and a grid never
-        frozen each passed every Python test."""
-        with Timelog(maintenance="disabled", busy_policy="raise", window_size=5000,
-                     memtable_max_bytes=64 * 1024,
-                     adaptive={"target_records": 1000, "min_window": 10,
-                               "max_window": 1_000_000, "warmup_flushes": 1,
-                               "alpha": 1.0}) as log:
-            for t in range(10_000):              # 1 record per unit: 2 seals
+        """F-118, CP6d: adaptive sizing works end to end. The first compaction
+        moves the window to the data's (one record per 10 units, target 1,000:
+        about 10,000), and the estimate at the warm-up's end (16 windows'
+        worth, 16,000 records) freezes the grid: records at another density
+        then keep the window (invariant 9). An estimate never made, a window
+        never committed and a grid never frozen each passed every Python test."""
+        with Timelog(maintenance="disabled", window_size=5000,
+                     adaptive={"target_records": 1000}) as log:
+            for t in range(0, 160_000, 10):
                 log.append(t, t)
-            while log.maint_step():               # flushed by maint_step only
-                pass
-            assert log.stats()["adaptive"]["flush_count"] > 0
             log.flush()
             log.compact()
             while log.maint_step():
@@ -166,14 +160,14 @@ class TestAdaptiveDict:
             assert s["storage"]["segments_l1"] > 0, "trigger not reached: no L1 segment"
             window = s["adaptive"]["window"]
             assert window != 5000                 # moved off the configured window
-            for t in range(10_000, 110_000, 50):  # density 1/50: candidate 50000
+            for t in range(160_000, 2_560_000, 150):  # a provisional grid would take 150,000
                 log.append(t, t)
             log.flush()
             log.compact()
             while log.maint_step():
                 pass
             assert log.stats()["adaptive"]["window"] == window
-            assert len(log) == 12_000
+            assert len(log) == 32_000
 
 
 # =============================================================================

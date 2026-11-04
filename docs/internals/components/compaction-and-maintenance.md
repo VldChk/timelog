@@ -53,8 +53,9 @@ and tuning guidance.
   in the manifest as it is: the merge drops it from its inputs.
 - The merge cuts its output into pages as records arrive and buffers at most one page (F-108 b), so the memory a
   compaction adds is the pages it writes.
-- Sharing matches an L1 input to its window's output by `window_start`, so it relies on the frozen grid (C-10): a
-  merge on another grid must not share.
+- Sharing matches an L1 input to its window's output by `window_start`, so it relies on every L1 window being a
+  window of the merge's grid (C-10): the frozen grid, or during an adaptive warm-up the grid of the last switch,
+  whose cut keeps it so (see Grid Freeze). A merge on another grid must not share.
 
 ## Publish and Rebase
 
@@ -95,5 +96,11 @@ and tuning guidance.
 ## Grid Freeze
 
 `Implementation note`
-- After L1 creation, window grid is frozen (`window_grid_frozen`) to preserve partition invariants; page sharing
-  relies on it too (see Page Sharing).
+- A log without `target_records` freezes its window grid (`window_grid_frozen`) at its first L1 segment, to
+  preserve partition invariants (C-10); page sharing relies on them too (see Page Sharing).
+- With `target_records`, the grid freezes after a warm-up (min(16 x target, max(2^20, target)) stored records).
+  Before that, a window change starts an epoch in the L1 gap that holds the median L0 record, and cuts the one L1
+  window below the gap by re-declaring its segment over the same pages, with its generation and watermark. Changing
+  a window after the warm-up, or outside a gap, would violate C-10.
+- A switch that cuts publishes twice, the cut and then the compaction, both through `tl_compact_publish()`: the same
+  rebase over a flush and the same hand-off (F-214). See `adaptive-segmentation.md`.

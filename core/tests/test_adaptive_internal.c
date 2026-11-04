@@ -2,8 +2,8 @@
  * test_adaptive_internal.c - Adaptive Segmentation Internal Tests
  *
  * These tests verify invariants and internal API behavior for the adaptive
- * segmentation subsystem: density tracking, window computation, and
- * hysteresis/quantum policies.
+ * segmentation subsystem: configuration, the quantum snap, the density
+ * feed, and the window a compaction commits.
  *
  * CLASSIFICATION: Implementation tests, not public API contract tests.
  *===========================================================================*/
@@ -13,7 +13,7 @@
 
 /* TL_ADAPTIVE_INTERNAL_TEST is defined via CMake (target_compile_definitions) */
 #include "tl_adaptive.h"
-#include "tl_window.h"  /* tl_floor_div_i64, the quantum snap's division */
+#include "tl_window.h"  /* tl_floor_div_i64 */
 #include "internal/tl_timelog_internal.h"
 
 #include <string.h>
@@ -144,238 +144,82 @@ TEST_DECLARE(adapt_config_invalid_negative_quantum) {
 }
 
 /*===========================================================================
- * Candidate Computation Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_candidate_basic) {
-    /* target_records / density = expected window */
-    double candidate = tl__adaptive_compute_raw_candidate(10000, 10.0);
-    TEST_ASSERT(approx_eq(candidate, 1000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_candidate_zero_density) {
-    /* Zero density should return 0 (invalid) */
-    double candidate = tl__adaptive_compute_raw_candidate(10000, 0.0);
-    TEST_ASSERT(approx_eq(candidate, 0.0, 0.001));
-}
-
-TEST_DECLARE(adapt_candidate_negative_density) {
-    /* Negative density should return 0 (invalid) */
-    double candidate = tl__adaptive_compute_raw_candidate(10000, -5.0);
-    TEST_ASSERT(approx_eq(candidate, 0.0, 0.001));
-}
-
-TEST_DECLARE(adapt_candidate_very_high_density) {
-    /* Very high density -> very small window */
-    double candidate = tl__adaptive_compute_raw_candidate(10000, 1000000.0);
-    TEST_ASSERT(approx_eq(candidate, 0.01, 0.0001));
-}
-
-TEST_DECLARE(adapt_candidate_very_low_density) {
-    /* Very low density -> very large window */
-    double candidate = tl__adaptive_compute_raw_candidate(10000, 0.001);
-    TEST_ASSERT(approx_eq(candidate, 10000000.0, 0.001));
-}
-
-/*===========================================================================
- * Guardrails Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_guardrails_clamp_min) {
-    /* candidate < min -> return min */
-    double result = tl__adaptive_apply_guardrails(500.0, 1000, 100000);
-    TEST_ASSERT(approx_eq(result, 1000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_clamp_max) {
-    /* candidate > max -> return max */
-    double result = tl__adaptive_apply_guardrails(150000.0, 1000, 100000);
-    TEST_ASSERT(approx_eq(result, 100000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_within_range) {
-    /* candidate within range -> unchanged */
-    double result = tl__adaptive_apply_guardrails(50000.0, 1000, 100000);
-    TEST_ASSERT(approx_eq(result, 50000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_at_min) {
-    /* candidate == min -> unchanged */
-    double result = tl__adaptive_apply_guardrails(1000.0, 1000, 100000);
-    TEST_ASSERT(approx_eq(result, 1000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_at_max) {
-    /* candidate == max -> unchanged */
-    double result = tl__adaptive_apply_guardrails(100000.0, 1000, 100000);
-    TEST_ASSERT(approx_eq(result, 100000.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_zero_min) {
-    /* min = 0 means no lower bound */
-    double result = tl__adaptive_apply_guardrails(500.0, 0, 100000);
-    TEST_ASSERT(approx_eq(result, 500.0, 0.001));
-}
-
-TEST_DECLARE(adapt_guardrails_zero_max) {
-    /* max = 0 means no upper bound */
-    double result = tl__adaptive_apply_guardrails(500000.0, 1000, 0);
-    TEST_ASSERT(approx_eq(result, 500000.0, 0.001));
-}
-
-/*===========================================================================
- * Hysteresis Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_hysteresis_skip_small) {
-    /* <10% change should be skipped */
-    bool skip = tl__adaptive_hysteresis_skip(10500.0, 10000, 10);
-    TEST_ASSERT(skip);  /* 5% change < 10% threshold */
-}
-
-TEST_DECLARE(adapt_hysteresis_apply_large) {
-    /* >10% change should not be skipped */
-    bool skip = tl__adaptive_hysteresis_skip(12000.0, 10000, 10);
-    TEST_ASSERT(!skip);  /* 20% change > 10% threshold */
-}
-
-TEST_DECLARE(adapt_hysteresis_at_threshold) {
-    /* Exactly at threshold should NOT skip (strictly less than) */
-    bool skip = tl__adaptive_hysteresis_skip(11000.0, 10000, 10);
-    TEST_ASSERT(!skip);  /* 10% change == 10% threshold, not < */
-}
-
-TEST_DECLARE(adapt_hysteresis_decrease) {
-    /* Hysteresis works for decreases too */
-    bool skip = tl__adaptive_hysteresis_skip(9500.0, 10000, 10);
-    TEST_ASSERT(skip);  /* 5% decrease < 10% threshold */
-}
-
-TEST_DECLARE(adapt_hysteresis_zero_threshold) {
-    /* 0% threshold means never skip */
-    bool skip = tl__adaptive_hysteresis_skip(10001.0, 10000, 0);
-    TEST_ASSERT(!skip);
-}
-
-TEST_DECLARE(adapt_hysteresis_zero_current) {
-    /* current_window = 0 edge case (avoid division by zero) */
-    bool skip = tl__adaptive_hysteresis_skip(1000.0, 0, 10);
-    /* When current is 0, we can't compute relative change, so don't skip */
-    TEST_ASSERT(!skip);
-}
-
-/*===========================================================================
  * Quantum Snapping Tests (NEAREST-quantum, not floor!)
  *===========================================================================*/
 
 TEST_DECLARE(adapt_quantum_round_down) {
-    /* remainder < q/2 -> snap down */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10300.0, 1000, 5000);
-    TEST_ASSERT_EQ(10000, result);  /* 300 < 500, snap down */
+    TEST_ASSERT_EQ(10000, tl__adaptive_snap(10300, 1000));  /* 300 < 500, snap down */
 }
 
 TEST_DECLARE(adapt_quantum_round_up) {
-    /* remainder >= q/2 -> snap up */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10500.0, 1000, 5000);
-    TEST_ASSERT_EQ(11000, result);  /* 500 >= 500, snap up */
+    TEST_ASSERT_EQ(11000, tl__adaptive_snap(10500, 1000));  /* 500 >= 500, snap up */
 }
 
 TEST_DECLARE(adapt_quantum_round_up_600) {
-    /* remainder > q/2 -> snap up */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10600.0, 1000, 5000);
-    TEST_ASSERT_EQ(11000, result);  /* 600 > 500, snap up */
+    TEST_ASSERT_EQ(11000, tl__adaptive_snap(10600, 1000));  /* 600 > 500, snap up */
 }
 
 TEST_DECLARE(adapt_quantum_exact) {
-    /* Exact multiple -> no change */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10000.0, 1000, 5000);
-    TEST_ASSERT_EQ(10000, result);
+    TEST_ASSERT_EQ(10000, tl__adaptive_snap(10000, 1000));
 }
 
 TEST_DECLARE(adapt_quantum_zero) {
-    /* quantum = 0 means no snapping, just round */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10300.0, 0, 5000);
-    TEST_ASSERT_EQ(10300, result);
-}
-
-TEST_DECLARE(adapt_quantum_negative_safe) {
-    /* Negative timestamps should work via floor_div */
-    /* Note: window sizes should be positive, but test the math */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10400.0, 1000, 5000);
-    TEST_ASSERT_EQ(10000, result);
+    /* quantum = 0 means no snapping */
+    TEST_ASSERT_EQ(10300, tl__adaptive_snap(10300, 0));
 }
 
 TEST_DECLARE(adapt_quantum_overflow_guard) {
-    /* Near TL_TS_MAX should not overflow */
-    double candidate = (double)TL_TS_MAX - 100.0;
-    tl_ts_t current = TL_TS_MAX - 1000;
-    tl_ts_t result = tl__adaptive_snap_to_quantum(candidate, 1000, current);
-    /* Should return current_window if snapping would overflow */
-    TEST_ASSERT(result > 0);
-    TEST_ASSERT(result <= TL_TS_MAX);
+    /* A round-up past TL_TS_MAX is skipped: TL_TS_MAX - 100 snaps down */
+    TEST_ASSERT_EQ(TL_TS_MAX - 807, tl__adaptive_snap(TL_TS_MAX - 100, 1000));
 }
 
 TEST_DECLARE(adapt_quantum_small_value) {
-    /* Small quantum values work correctly */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(105.0, 10, 50);
-    TEST_ASSERT_EQ(110, result);  /* 105 -> 110 (round up, 5 >= 5) */
+    TEST_ASSERT_EQ(110, tl__adaptive_snap(105, 10));  /* 5 >= 5, round up */
 }
 
 /*---------------------------------------------------------------------------
  * Odd Quantum Tests
  *
- * For odd quantum q=7, threshold = (7+1)/2 = 4
+ * For odd quantum q=7, threshold = ceil(7/2) = 4
  * Values 0, 1, 2, 3 round down
  * Values 4, 5, 6 round up
  *---------------------------------------------------------------------------*/
 
 TEST_DECLARE(adapt_quantum_odd_round_down) {
-    /* With q=7: remainder 3 < threshold 4 -> round down */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(10.0, 7, 5);
-    TEST_ASSERT_EQ(7, result);  /* 10 -> qid=1, snapped=7, rem=3, 3<4 -> 7 */
+    TEST_ASSERT_EQ(7, tl__adaptive_snap(10, 7));   /* rem 3 < 4 */
 }
 
 TEST_DECLARE(adapt_quantum_odd_round_up) {
-    /* With q=7: remainder 4 >= threshold 4 -> round up */
-    tl_ts_t result = tl__adaptive_snap_to_quantum(11.0, 7, 5);
-    TEST_ASSERT_EQ(14, result);  /* 11 -> qid=1, snapped=7, rem=4, 4>=4 -> 14 */
+    TEST_ASSERT_EQ(14, tl__adaptive_snap(11, 7));  /* rem 4 >= 4 */
 }
 
 TEST_DECLARE(adapt_quantum_odd_boundary) {
-    /* With q=7: test the exact threshold boundary */
-    /* remainder 3 -> down, remainder 4 -> up */
-    tl_ts_t down = tl__adaptive_snap_to_quantum(17.0, 7, 5);  /* rem=3 */
-    tl_ts_t up = tl__adaptive_snap_to_quantum(18.0, 7, 5);    /* rem=4 */
-    TEST_ASSERT_EQ(14, down);  /* 17 -> qid=2, snapped=14, rem=3, 3<4 -> 14 */
-    TEST_ASSERT_EQ(21, up);    /* 18 -> qid=2, snapped=14, rem=4, 4>=4 -> 21 */
+    TEST_ASSERT_EQ(14, tl__adaptive_snap(17, 7));  /* rem 3 -> down */
+    TEST_ASSERT_EQ(21, tl__adaptive_snap(18, 7));  /* rem 4 -> up */
 }
 
 TEST_DECLARE(adapt_quantum_odd_larger) {
-    /* Odd quantum = 13: threshold = (13+1)/2 = 7 */
-    /* rem 0-6 -> down, rem 7-12 -> up */
-    tl_ts_t result1 = tl__adaptive_snap_to_quantum(26.0, 13, 5);  /* rem=0 */
-    tl_ts_t result2 = tl__adaptive_snap_to_quantum(32.0, 13, 5);  /* rem=6 */
-    tl_ts_t result3 = tl__adaptive_snap_to_quantum(33.0, 13, 5);  /* rem=7 */
-    TEST_ASSERT_EQ(26, result1);  /* exact multiple -> no change */
-    TEST_ASSERT_EQ(26, result2);  /* 32 -> snapped=26, rem=6, 6<7 -> 26 */
-    TEST_ASSERT_EQ(39, result3);  /* 33 -> snapped=26, rem=7, 7>=7 -> 39 */
+    /* q = 13: threshold 7 */
+    TEST_ASSERT_EQ(26, tl__adaptive_snap(26, 13));  /* exact multiple */
+    TEST_ASSERT_EQ(26, tl__adaptive_snap(32, 13));  /* rem 6 < 7 */
+    TEST_ASSERT_EQ(39, tl__adaptive_snap(33, 13));  /* rem 7 >= 7 */
 }
 
 /* F-026: the half-up threshold was (q + 1) / 2, a signed overflow at
  * window_quantum = INT64_MAX (UBSan reports it; the value happened to come
  * out right). The exact midpoint 2^62 rounds up to one quantum. */
 TEST_DECLARE(f026_snap_quantum_int64_max_no_overflow) {
-    double midpoint = (double)((tl_ts_t)1 << 62);
-    TEST_ASSERT_EQ(INT64_MAX, tl__adaptive_snap_to_quantum(midpoint, INT64_MAX, 3600));
+    TEST_ASSERT_EQ(INT64_MAX, tl__adaptive_snap((tl_ts_t)1 << 62, INT64_MAX));
 }
 
-/* F-032: a candidate that rounds to less than half a quantum snapped to 0,
- * and the function then kept current_window: the window could never shrink
- * to one quantum. It now snaps to one quantum (one unit with no quantum). */
+/* F-032: a window that rounds to less than half a quantum snapped to 0, and
+ * the snap then kept the current window: the window could never shrink to
+ * one quantum. It snaps to one quantum. */
 TEST_DECLARE(f032_snap_small_candidate_is_one_quantum) {
-    TEST_ASSERT_EQ(1000, tl__adaptive_snap_to_quantum(250.0, 1000, 50000));
-    TEST_ASSERT_EQ(1000, tl__adaptive_snap_to_quantum(0.3, 1000, 50000));
-    TEST_ASSERT_EQ(1, tl__adaptive_snap_to_quantum(0.3, 0, 50000));
+    TEST_ASSERT_EQ(1000, tl__adaptive_snap(250, 1000));
+    TEST_ASSERT_EQ(1000, tl__adaptive_snap(100, 1000));
+    TEST_ASSERT_EQ(1000, tl__adaptive_snap(1, 1000));
+    TEST_ASSERT_EQ(1, tl__adaptive_snap(1, 0));
 }
 
 /* Floor-division oracle: q = floor(a / b) iff 0 <= a - q*b < b. Unsigned
@@ -387,9 +231,8 @@ static bool floor_div_ok(int64_t a, int64_t b) {
 
 /* F-118 (ratchet row M20): the floor correction of tl_floor_div_i64 for
  * negative numerators, against the oracle: every a on, just below and just
- * above the multiples of small divisors, and the int64 edges. The quantum
- * snap, its only caller, never passes a negative numerator, so no adaptive
- * test can reach the correction. */
+ * above the multiples of small divisors, and the int64 edges. No caller
+ * passes a negative numerator, so no adaptive test can reach the correction. */
 TEST_DECLARE(f118_floor_div_matches_floor_oracle) {
     static const int64_t small[] = {1, 2, 3, 7, 10, 3600};
     for (size_t i = 0; i < sizeof(small) / sizeof(small[0]); i++) {
@@ -559,321 +402,6 @@ TEST_DECLARE(adapt_span_large_valid) {
 }
 
 /*===========================================================================
- * Full Computation - Fallback Tests (Control-Loop Stability)
- *
- * CRITICAL: All fallback paths must return current_window, NOT base_window.
- *===========================================================================*/
-
-TEST_DECLARE(adapt_fallback_disabled) {
-    /* Adaptive disabled -> return current_window */
-    tl_adaptive_config_t cfg = {0};  /* target_records = 0 */
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);  /* Returns current, not some default */
-}
-
-TEST_DECLARE(adapt_fallback_warmup) {
-    /* Warmup not complete -> return current_window */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.warmup_flushes = 10;
-
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-    state.flush_count = 5;  /* < warmup_flushes */
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);  /* Returns current, NOT base */
-}
-
-TEST_DECLARE(adapt_fallback_no_ewma) {
-    /* EWMA not initialized -> return current_window */
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = {0};
-    state.flush_count = 100;  /* Past warmup */
-    state.ewma_initialized = false;
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);  /* Returns current, NOT base */
-}
-
-TEST_DECLARE(adapt_fallback_zero_density) {
-    /* ewma_density <= 0 -> return current_window */
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = make_initialized_state(0.0);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);
-}
-
-TEST_DECLARE(adapt_fallback_stale) {
-    /* Density stale -> return current_window */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.stale_flushes = 5;
-
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-    state.flush_count = 100;
-    state.last_density_update_flush = 90;  /* 10 flushes ago > 5 stale threshold */
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);
-}
-
-TEST_DECLARE(adapt_fallback_stale_zero) {
-    /* stale_flushes = 0 means never stale */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.stale_flushes = 0;
-
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-    state.flush_count = 1000000;
-    state.last_density_update_flush = 0;  /* Very old, but stale check disabled */
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    /* Should compute normally, not return current due to staleness */
-    TEST_ASSERT_NE(5000, result);
-}
-
-TEST_DECLARE(adapt_fallback_candidate_zero) {
-    /* Candidate <= 0 (from overflow/bad math) -> return current_window */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.target_records = 0;  /* Would cause division issues if not caught */
-
-    /* But target_records = 0 disables adaptive, so test with extreme density */
-    cfg.target_records = 1;
-    tl_adaptive_state_t state = make_initialized_state(1e308);  /* Huge density */
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    /* Very small candidate will be clamped to min_window or fail */
-    TEST_ASSERT(result > 0);
-}
-
-/*===========================================================================
- * Full Computation - Basic Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_compute_basic) {
-    /* Basic computation without hysteresis trigger */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.hysteresis_pct = 5;  /* 5% threshold */
-    cfg.window_quantum = 0;   /* No snapping */
-
-    /* density = 1.0, target = 10000 -> candidate = 10000 */
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    /* current_window = 5000, candidate = 10000 -> 100% change > 5% */
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-
-    /* Expected: 10000 (clamped to [1000, 100000]) */
-    TEST_ASSERT_EQ(10000, result);
-}
-
-TEST_DECLARE(adapt_compute_with_guardrails) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.min_window = 5000;
-    cfg.max_window = 8000;
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 0;
-
-    /* density = 0.5, target = 10000 -> candidate = 20000 (> max) */
-    tl_adaptive_state_t state = make_initialized_state(0.5);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 6000);
-    TEST_ASSERT_EQ(8000, result);  /* Clamped to max */
-}
-
-TEST_DECLARE(adapt_compute_with_quantum) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 1000;
-
-    /* density = 0.95, target = 10000 -> candidate ~ 10526 */
-    tl_adaptive_state_t state = make_initialized_state(0.95);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    /* 10526 snaps to 11000 (526 >= 500) */
-    TEST_ASSERT_EQ(11000, result);
-}
-
-TEST_DECLARE(adapt_compute_hysteresis_blocks) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.hysteresis_pct = 20;  /* 20% threshold */
-    cfg.window_quantum = 0;
-
-    /* density = 1.0, target = 10000 -> candidate = 10000 */
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    /* current = 9000, candidate = 10000 -> 11% change < 20% threshold */
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 9000);
-    TEST_ASSERT_EQ(9000, result);  /* Hysteresis blocks change */
-}
-
-TEST_DECLARE(adapt_compute_full_pipeline) {
-    /* Test all stages: compute -> backoff -> guardrails -> hysteresis -> quantum */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.target_records = 10000;
-    cfg.min_window = 1000;
-    cfg.max_window = 50000;
-    cfg.hysteresis_pct = 5;
-    cfg.window_quantum = 1000;
-    cfg.alpha = 0.3;
-    cfg.warmup_flushes = 3;
-    cfg.stale_flushes = 10;
-    cfg.failure_backoff_threshold = 3;
-    cfg.failure_backoff_pct = 20;
-
-    /* density = 2.0, target = 10000 -> candidate = 5000 */
-    tl_adaptive_state_t state = make_initialized_state(2.0);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 10000);
-    /* candidate 5000 is in range, 50% change > 5% hysteresis, quantum 5000 */
-    TEST_ASSERT_EQ(5000, result);
-}
-
-/*===========================================================================
- * Failure Tracking Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_failure_backoff_trigger) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.failure_backoff_threshold = 3;
-    cfg.failure_backoff_pct = 50;  /* 50% increase */
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 0;
-
-    /* density = 2.0, target = 10000 -> candidate = 5000 */
-    tl_adaptive_state_t state = make_initialized_state(2.0);
-    state.consecutive_failures = 3;  /* At threshold */
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 3000);
-    /* 5000 * 1.5 = 7500 */
-    TEST_ASSERT_EQ(7500, result);
-}
-
-TEST_DECLARE(adapt_failure_backoff_clamp) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.failure_backoff_threshold = 1;
-    cfg.failure_backoff_pct = 1000;  /* 1000% increase -> way above max */
-    cfg.max_window = 10000;
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 0;
-
-    tl_adaptive_state_t state = make_initialized_state(0.5);
-    state.consecutive_failures = 5;
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(10000, result);  /* Clamped to max */
-}
-
-TEST_DECLARE(adapt_failure_reset_on_success) {
-    tl_adaptive_state_t state = {0};
-    state.consecutive_failures = 5;
-
-    tl_adaptive_record_success(&state);
-
-    TEST_ASSERT_EQ(0, state.consecutive_failures);
-}
-
-TEST_DECLARE(adapt_failure_increment) {
-    tl_adaptive_state_t state = {0};
-    state.consecutive_failures = 2;
-
-    tl_adaptive_record_failure(&state);
-
-    TEST_ASSERT_EQ(3, state.consecutive_failures);
-}
-
-/*===========================================================================
- * Property Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_prop_monotonicity) {
-    /* updensity -> downwindow (inverse relationship) */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 0;
-
-    /* Low density -> large window */
-    tl_adaptive_state_t state_low = make_initialized_state(0.5);
-    tl_ts_t window_low = tl_adaptive_compute_candidate(&state_low, &cfg, 5000);
-
-    /* High density -> small window */
-    tl_adaptive_state_t state_high = make_initialized_state(5.0);
-    tl_ts_t window_high = tl_adaptive_compute_candidate(&state_high, &cfg, 5000);
-
-    TEST_ASSERT(window_low > window_high);
-}
-
-TEST_DECLARE(adapt_inv_window_positive) {
-    /* Window is always > 0 */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.min_window = 1;
-
-    tl_adaptive_state_t state = make_initialized_state(1000000.0);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 1);
-    TEST_ASSERT(result > 0);
-}
-
-TEST_DECLARE(adapt_inv_within_guardrails) {
-    /* Window is always within [min, max] when enforced */
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.min_window = 2000;
-    cfg.max_window = 8000;
-    cfg.hysteresis_pct = 0;
-    cfg.window_quantum = 0;
-
-    /* Test with very low density -> would want huge window */
-    tl_adaptive_state_t state1 = make_initialized_state(0.001);
-    tl_ts_t result1 = tl_adaptive_compute_candidate(&state1, &cfg, 5000);
-    TEST_ASSERT(result1 <= 8000);
-    TEST_ASSERT(result1 >= 2000);
-
-    /* Test with very high density -> would want tiny window */
-    tl_adaptive_state_t state2 = make_initialized_state(100000.0);
-    tl_ts_t result2 = tl_adaptive_compute_candidate(&state2, &cfg, 5000);
-    TEST_ASSERT(result2 <= 8000);
-    TEST_ASSERT(result2 >= 2000);
-}
-
-/*===========================================================================
- * Edge Case Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_edge_ts_extremes) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.hysteresis_pct = 0;
-
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    /* Should handle extreme current_window values */
-    tl_ts_t result1 = tl_adaptive_compute_candidate(&state, &cfg, TL_TS_MAX);
-    TEST_ASSERT(result1 > 0);
-
-    tl_ts_t result2 = tl_adaptive_compute_candidate(&state, &cfg, 1);
-    TEST_ASSERT(result2 > 0);
-}
-
-TEST_DECLARE(adapt_edge_nan_density) {
-    /* NaN density should fallback to current */
-    tl_adaptive_config_t cfg = make_test_config();
-
-    tl_adaptive_state_t state = make_initialized_state(NAN);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    TEST_ASSERT_EQ(5000, result);  /* Fallback to current */
-}
-
-TEST_DECLARE(adapt_edge_inf_density) {
-    /* Inf density should fallback to current (or min_window) */
-    tl_adaptive_config_t cfg = make_test_config();
-
-    tl_adaptive_state_t state = make_initialized_state(INFINITY);
-
-    tl_ts_t result = tl_adaptive_compute_candidate(&state, &cfg, 5000);
-    /* Inf density -> zero window -> fallback */
-    TEST_ASSERT(result > 0);
-}
-
-/*===========================================================================
  * E2E Configuration Tests
  *
  * These tests verify that adaptive configuration is properly validated
@@ -991,11 +519,9 @@ TEST_DECLARE(adapt_e2e_stats_enabled_window) {
 
 TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     /*
-     * E2E test: a manual tl_flush() feeds the density estimate, and the
-     * next compaction commits the window computed from it.
-     *
-     * F-032: tl_flush() fed nothing (only the worker and tl_maint_step
-     * did), so the window kept its configured 50000 for ever.
+     * E2E test: a manually flushed log's next compaction commits the window
+     * its stored records ask for (F-032: the window once kept its
+     * configured 50000 for ever).
      */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1054,10 +580,8 @@ TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     st = tl_stats(snap, &stats);
     TEST_ASSERT_STATUS(TL_OK, st);
 
-    /* The flush fed the density, and the window moved: 500 records over
-     * [0, 50000) with target 100 ask for about 10000, not 50000. */
-    TEST_ASSERT(stats.adaptive_flush_count > 0);
-    TEST_ASSERT(stats.adaptive_window < cfg.window_size);
+    /* 500 records 100 apart with target 100 ask for 10000, not 50000. */
+    TEST_ASSERT_EQ(10000, stats.adaptive_window);
 
     /* Within the guardrails */
     TEST_ASSERT(stats.adaptive_window > 0);
@@ -1067,6 +591,35 @@ TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     /* Verify window is snapped to quantum */
     TEST_ASSERT(stats.adaptive_window % cfg.adaptive.window_quantum == 0);
 
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* Every timestamp equal: every fill time is 0, and the window is one tick,
+ * not "no estimate" (the picker's floor, wd < 1 gives 1). */
+TEST_DECLARE(f032_every_timestamp_equal_gives_one_tick) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.adaptive.target_records = 4;
+    cfg.window_size = 50000;
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (int i = 0; i < 100; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5000, (tl_handle_t)(uintptr_t)(i + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ(1, stats.adaptive_window);
+    TEST_ASSERT_EQ_U64(1, stats.segments_l1);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
     tl_snapshot_release(snap);
     tl_close(tl);
 }
@@ -1090,37 +643,12 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_config_invalid_negative_max_window);
     RUN_TEST(adapt_config_invalid_negative_quantum);
 
-    /* Candidate Computation */
-    RUN_TEST(adapt_candidate_basic);
-    RUN_TEST(adapt_candidate_zero_density);
-    RUN_TEST(adapt_candidate_negative_density);
-    RUN_TEST(adapt_candidate_very_high_density);
-    RUN_TEST(adapt_candidate_very_low_density);
-
-    /* Guardrails */
-    RUN_TEST(adapt_guardrails_clamp_min);
-    RUN_TEST(adapt_guardrails_clamp_max);
-    RUN_TEST(adapt_guardrails_within_range);
-    RUN_TEST(adapt_guardrails_at_min);
-    RUN_TEST(adapt_guardrails_at_max);
-    RUN_TEST(adapt_guardrails_zero_min);
-    RUN_TEST(adapt_guardrails_zero_max);
-
-    /* Hysteresis */
-    RUN_TEST(adapt_hysteresis_skip_small);
-    RUN_TEST(adapt_hysteresis_apply_large);
-    RUN_TEST(adapt_hysteresis_at_threshold);
-    RUN_TEST(adapt_hysteresis_decrease);
-    RUN_TEST(adapt_hysteresis_zero_threshold);
-    RUN_TEST(adapt_hysteresis_zero_current);
-
     /* Quantum Snapping */
     RUN_TEST(adapt_quantum_round_down);
     RUN_TEST(adapt_quantum_round_up);
     RUN_TEST(adapt_quantum_round_up_600);
     RUN_TEST(adapt_quantum_exact);
     RUN_TEST(adapt_quantum_zero);
-    RUN_TEST(adapt_quantum_negative_safe);
     RUN_TEST(adapt_quantum_overflow_guard);
     RUN_TEST(adapt_quantum_small_value);
 
@@ -1150,38 +678,6 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_span_overflow);
     RUN_TEST(adapt_span_large_valid);
 
-    /* Fallback Tests (Control-Loop Stability) */
-    RUN_TEST(adapt_fallback_disabled);
-    RUN_TEST(adapt_fallback_warmup);
-    RUN_TEST(adapt_fallback_no_ewma);
-    RUN_TEST(adapt_fallback_zero_density);
-    RUN_TEST(adapt_fallback_stale);
-    RUN_TEST(adapt_fallback_stale_zero);
-    RUN_TEST(adapt_fallback_candidate_zero);
-
-    /* Full Computation */
-    RUN_TEST(adapt_compute_basic);
-    RUN_TEST(adapt_compute_with_guardrails);
-    RUN_TEST(adapt_compute_with_quantum);
-    RUN_TEST(adapt_compute_hysteresis_blocks);
-    RUN_TEST(adapt_compute_full_pipeline);
-
-    /* Failure Tracking */
-    RUN_TEST(adapt_failure_backoff_trigger);
-    RUN_TEST(adapt_failure_backoff_clamp);
-    RUN_TEST(adapt_failure_reset_on_success);
-    RUN_TEST(adapt_failure_increment);
-
-    /* Property Tests */
-    RUN_TEST(adapt_prop_monotonicity);
-    RUN_TEST(adapt_inv_window_positive);
-    RUN_TEST(adapt_inv_within_guardrails);
-
-    /* Edge Cases */
-    RUN_TEST(adapt_edge_ts_extremes);
-    RUN_TEST(adapt_edge_nan_density);
-    RUN_TEST(adapt_edge_inf_density);
-
     /* E2E Configuration Tests */
     RUN_TEST(adapt_e2e_config_defaults_zeros);
     RUN_TEST(adapt_e2e_open_invalid_rejected);
@@ -1189,4 +685,5 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_e2e_stats_disabled_shows_window);
     RUN_TEST(adapt_e2e_stats_enabled_window);
     RUN_TEST(f032_adapt_e2e_compaction_commits_window);
+    RUN_TEST(f032_every_timestamp_equal_gives_one_tick);
 }

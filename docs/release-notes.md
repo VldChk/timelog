@@ -192,11 +192,20 @@ Focus: correctness fixes from the October 2026 review.
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises
   `TimelogError`; open a new log in the child (see `docs/operations.md`).
-- Adaptive window sizing now learns from `flush()` (and the flushes of
-  `busy_policy="flush"`), one sample per call that flushed records; 1.4.0
-  learned only from background and `maint_step()` flushes, so a manually
-  flushed log, such as `for_bulk_ingest(adaptive=...)`, kept its configured
-  window.
+- Adaptive window sizing (`adaptive={"target_records": ...}`) now sizes a
+  window from the stored timestamps: the lower median of the time
+  `target_records` records take to arrive, in ticks of any unit, so one far
+  record no longer sets it. With one record at ts 0 beside a 100 records/s
+  stream (728,001 records, target 4,096) 1.4.0 took a 229-year window and 1
+  segment, now 40.96 s and 179 segments (F-221). An estimate past int64 kept
+  one hour in `time_unit`: a ns stream got 3.6 ms windows and 728,001
+  segments, now 655.36 s and 13 (F-222). Until a warm-up of 16 windows' worth
+  of records ends (at most max(2^20, `target_records`)), a window change
+  starts a new epoch of windows for new data; older data keeps its windows,
+  and no record is rewritten. Then the windows freeze. `alpha`,
+  `hysteresis_pct`, `warmup_flushes`, `stale_flushes`,
+  `failure_backoff_threshold` and `failure_backoff_pct` no longer change
+  anything.
 - A computed adaptive window below half a `window_quantum` (below 0.5
   without a quantum) now shrinks the window to one quantum instead of
   keeping the current one.

@@ -1538,40 +1538,140 @@ tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segm
     return TL_OK;
 }
 
+/* The switch (F-104): g with a new epoch of windows of w in the L1 gap that
+ * holds head, the median L0 record, so a few far records cannot place it.
+ * lo: the last L1 segment that starts at or below head; hi: the next one.
+ * The epoch covers [b, c): b past lo's last record, or TL_TS_MIN without lo;
+ * c at hi's window, where g's grid resumes, or open-ended without hi. When
+ * lo's window reaches past b, *cut gets lo, to be cut to end at b. False, g
+ * unchanged: no gap, or the grid is full. */
+static bool tl__switch_epoch(const tl_manifest_t* m, tl_ts_t head, tl_ts_t w, tl_grid_t* g,
+                             tl_segment_t** cut) {
+    uint32_t n_l1 = tl_manifest_l1_count(m);
+    /* ponytail: a linear scan, once per estimate; a binary search on min_ts
+     * if the warm-up's L1 ever holds millions of segments. */
+    uint32_t j = n_l1;
+    for (uint32_t i = 0; i < n_l1 && tl_manifest_l1_get(m, i)->min_ts <= head; i++) {
+        j = i;
+    }
+    tl_segment_t* lo = (j < n_l1) ? tl_manifest_l1_get(m, j) : NULL;
+    const tl_segment_t* hi = (j < n_l1) ? ((j + 1 < n_l1) ? tl_manifest_l1_get(m, j + 1) : NULL)
+                                        : tl_manifest_l1_get(m, 0);
+    if (lo != NULL && lo->max_ts == TL_TS_MAX) {
+        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */
+    }
+    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;
+    tl_ts_t c = (hi == NULL) ? TL_TS_MAX : hi->window_start;
+    tl_grid_t ng;
+    if ((hi != NULL && b >= c) || !tl_grid_split(g, b, c, hi != NULL, w, &ng)) {
+        return false;
+    }
+    *g = ng;
+    if (lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {
+        *cut = tl_segment_acquire(lo);
+    }
+    return true;
+}
+
 tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
     TL_ASSERT(tl != NULL);
     if (capped != NULL) {
         *capped = false;
     }
 
-    /* Compute the candidate window (adaptive, or the default widened for
-     * sparse data) under maint_mu, but do NOT commit it yet. Committing
-     * before publish would change the live window even if publish later
-     * fails or returns EBUSY. The commit happens only after a successful
-     * publish; a failed publish leaves the window uncommitted. */
-    tl_ts_t original_window;
-    tl_ts_t candidate_window;
-    tl_grid_t grid;   /* the windows of this compaction */
-
+    /* The window state, read once: this compactor is its only writer. */
     TL_LOCK_MAINT(tl);
-    original_window = tl->effective_window_size;
-    candidate_window = original_window;
-    grid = tl->grid;
-
-    /* Grid frozen means L1 segments already exist; the window grid is
-     * locked in and adaptive resizing is suppressed. */
+    tl_ts_t original_window = tl->effective_window_size;
+    tl_ts_t candidate_window = original_window;
+    uint64_t basis = tl->window_basis;
+    tl_grid_t grid = tl->grid;   /* the windows of this compaction */
+    bool pick = false;
     bool sparse_check = false;
     if (!tl->window_grid_frozen && tl->config.adaptive.target_records > 0) {
-        candidate_window = tl_adaptive_compute_candidate(
-            &tl->adaptive,
-            &tl->config.adaptive,
-            original_window);
-        tl_grid_init(&grid, candidate_window, tl->config.window_origin);
+        pick = true;   /* the warm-up of adaptive sizing (CP6d) */
     } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {
         sparse_check = true;   /* the default window, before the first L1 segment */
     }
     TL_UNLOCK_MAINT(tl);
 
+    /* The estimate: the picker's window, as one epoch while L1 is empty, or
+     * as a switch when it moves more than 2x from the epoch that holds the
+     * median L0 record. It commits at once, before this compaction, or after
+     * its cut's publish: a cut segment's window is a window of the new grid
+     * only, so the grid commits with it. Only this compactor changes L1, so
+     * the estimate stays valid whatever the compaction then does. */
+    bool commit = false;
+    bool freeze = false;
+    tl_segment_t* cut = NULL;
+    if (pick) {
+        const tl_adaptive_config_t* a = &tl->config.adaptive;
+        uint64_t target = a->target_records ? a->target_records : TL_WINDOW_TARGET;
+        uint64_t w16 = (target > UINT64_MAX / 16) ? UINT64_MAX : 16 * target;
+        uint64_t warm = TL_MIN(w16, TL_MAX(TL_WINDOW_WARMUP, target));   /* W: 2^20 at the default target */
+        TL_LOCK_WRITER(tl);
+        tl_manifest_t* m = tl_manifest_acquire(tl->manifest);
+        TL_UNLOCK_WRITER(tl);
+        uint32_t n_l1 = tl_manifest_l1_count(m);
+        uint64_t total = 0;
+        for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
+            total += tl_manifest_l0_get(m, i)->record_count;
+        }
+        for (uint32_t i = 0; i < n_l1; i++) {
+            total += tl_manifest_l1_get(m, i)->record_count;
+        }
+        tl_status_t pst = TL_OK;
+        /* ponytail: estimates at the first compaction, at each doubling and once at the warm-up's end */
+        if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {
+            tl_ts_t w = 0;
+            tl_ts_t head = 0;
+            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);
+            if (pst == TL_OK && w > 0) {
+                commit = true;
+                basis = total;
+                freeze = total >= warm;
+                if (n_l1 == 0) {
+                    candidate_window = w;
+                    tl_grid_init(&grid, w, tl->config.window_origin);
+                } else {
+                    uint64_t x = (uint64_t)w;
+                    uint64_t y = (uint64_t)grid.e[tl_grid_epoch(&grid, head)].size;
+                    if ((x > 2 * y || y > 2 * x) && tl__switch_epoch(m, head, w, &grid, &cut)) {
+                        candidate_window = w;
+                    }
+                }
+            }
+        }
+        tl_manifest_release(m);
+        if (pst != TL_OK) {
+            return pst;   /* no memory: nothing committed; tl_maint_step keeps the request armed, the worker backs off */
+        }
+    }
+    if (cut != NULL) {
+        /* The cut publishes alone, before this compaction. */
+        tl_compact_ctx_t c;
+        tl_status_t cst = tl_compact_cut_init(&c, tl, cut, cut->max_ts + 1);
+        if (cst == TL_OK) {
+            cst = tl_compact_publish(&c);
+        }
+        tl_compact_ctx_destroy(&c);
+        tl_segment_release(cut);
+        if (cst != TL_OK) {
+            return cst;   /* nothing committed: the next compaction estimates again */
+        }
+    }
+    if (commit) {
+        TL_LOCK_MAINT(tl);
+        tl->grid = grid;
+        tl->effective_window_size = candidate_window;
+        tl->window_basis = basis;
+        if (freeze) {
+            tl->window_grid_frozen = true;
+        }
+        TL_UNLOCK_MAINT(tl);
+    }
+
+    /* D6: the default window, widened for sparse data, commits only with the
+     * freeze at the first L1 segment, after the publish below. */
     if (sparse_check) {
         candidate_window = tl__sparse_window(tl, original_window);
         tl_grid_init(&grid, candidate_window, tl->config.window_origin);
@@ -1612,26 +1712,14 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
             *capped = ctx.capped;
         }
 
-        /* Grid freeze and window commit happen under a single maint_mu
-         * acquisition. The window is the one this merge used: the adaptive
-         * candidate, or the default widened for sparse data (F-104), which
-         * commits only with the freeze. Once frozen, it is the frozen window. */
-        bool adaptive = tl->config.adaptive.target_records > 0;
-        if (ctx.output_l1_len > 0 || adaptive) {
+        /* A log that does not pick freezes its grid at its first L1
+         * segment, with the window this merge used: the default widened for
+         * sparse data (F-104) commits only with the freeze. */
+        if (!pick && ctx.output_l1_len > 0) {
             TL_LOCK_MAINT(tl);
-
-            /* First L1 segment seals the window grid; subsequent adaptive
-             * resizes would invalidate L1 partitioning. */
-            if (ctx.output_l1_len > 0) {
-                tl->window_grid_frozen = true;
-            }
-
+            tl->window_grid_frozen = true;
             tl->effective_window_size = candidate_window;
             tl->grid = grid;
-            if (adaptive) {
-                tl_adaptive_record_success(&tl->adaptive);
-            }
-
             TL_UNLOCK_MAINT(tl);
         }
     }

@@ -76,3 +76,6 @@ dfef446de none  # F-103 (cp6b-fix-a): comment only: tl_compact_publish's swap co
 36314d0 none  # F-194 (cp6c-fix-a): a _Static_assert on the live entry's size; no behaviour, the build is its test (row F-194-entry)
 0e06639 none  # F-095, F-194 (cp6c-fix-a): comments in py_handle.c, py_handle.h, py_compat.h and py_timelog.c only; docs
 e8e0cff81 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,h} only, which no build here compiles, so no test here can see it; FIXED-PENDING-CI on the core-debug-windows job. F-036's cross-platform test (5d82f4a) and row F-036 guard the shared contract
+961d410 F-104  # adaptive-review commit 0: tl_validate checks the watermark across L0 and L1; f104_validate_checks_the_watermark_across_levels fails without it
+0b0fab9 F-104  # adaptive-review commit 1a: the window grid, one epoch; delete debt now divides by each window's own length, which changes it only for the window clipped at TL_TS_MIN (amendment 1). Its revert conflicts with commit 1b, so the F-104 rows cover it
+1206bb7 none  # F-104 (adaptive-review): tl_compact_cut_init and the integer snap tl__adaptive_snap, no caller until the next commit

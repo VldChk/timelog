@@ -256,11 +256,17 @@ typedef void (*tl_on_drop_fn)(void* ctx, tl_ts_t ts, tl_handle_t handle);
 
 /**
  * Adaptive segmentation configuration (embedded in tl_config_t).
- * All zeros = disabled. When enabled, dynamically adjusts compaction window
- * sizes based on data density to maintain approximately constant segment sizes.
+ * All zeros = disabled. With target_records > 0, compaction sizes L1 windows
+ * from the stored timestamps: the lower median of the time target_records
+ * records take to arrive, in ticks of any unit, clamped to [min_window,
+ * max_window], snapped to window_quantum, clamped again. Until a warm-up of
+ * min(16 x target_records, max(2^20, target_records)) stored records ends, a
+ * window more than 2x off starts a new epoch of the grid for new data (older
+ * data keeps its windows); then the grid freezes. Only target_records, the
+ * bounds and the quantum act: the other fields are validated and ignored.
  */
 typedef struct tl_adaptive_config {
-    uint64_t    target_records;             /**< 0 = disabled, >0 = target records per segment */
+    uint64_t    target_records;             /**< 0 = disabled, >0 = records per L1 window */
     tl_ts_t     min_window;                 /**< Minimum window size (guardrail) */
     tl_ts_t     max_window;                 /**< Maximum window size (guardrail) */
     uint32_t    hysteresis_pct;             /**< Min % change to apply (e.g., 10) */

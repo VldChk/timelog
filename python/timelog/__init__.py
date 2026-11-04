@@ -209,19 +209,20 @@ class Timelog(_CTimelog):
             Example: ``compaction={"target_bytes": 1048576, "max_inputs": 4}``
         adaptive: Dict of adaptive segmentation settings, or None to
             disable (default). When provided, enables adaptive window
-            sizing. Keys:
-            "target_records" (int): Target records per segment. Required
-                to enable adaptive mode (0 = disabled).
+            sizing: compaction sizes L1 windows from the stored
+            timestamps, in ticks of any unit. Keys:
+            "target_records" (int): Records per window, from the median
+                time that many records take to arrive. Required to enable
+                adaptive mode (0 = disabled). The window of new data may
+                change until the warm-up ends (16 x target_records stored
+                records, at most max(2**20, target_records)); older data
+                keeps its own.
             "min_window" (int): Minimum window size.
             "max_window" (int): Maximum window size.
-            "hysteresis_pct" (int): Minimum % change to apply.
             "window_quantum" (int): Snap window to multiples (0 = none).
-            "alpha" (float): EWMA smoothing factor [0.0, 1.0].
-            "warmup_flushes" (int): Flushes before adapting.
-            "stale_flushes" (int): Flushes without update = stale
-                (0 = infinite).
-            "failure_backoff_threshold" (int): Failures before backoff.
-            "failure_backoff_pct" (int): % to grow window on backoff.
+            "hysteresis_pct", "alpha", "warmup_flushes", "stale_flushes",
+            "failure_backoff_threshold", "failure_backoff_pct": validated,
+                otherwise ignored.
             Example: ``adaptive={"target_records": 10000, "alpha": 0.3}``
 
     Args (Deprecated -- each call warns with DeprecationWarning and timelog 2.0
