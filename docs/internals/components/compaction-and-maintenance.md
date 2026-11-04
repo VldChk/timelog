@@ -48,10 +48,12 @@ and tuning guidance.
   takes `writer_mu` only to compare the manifest pointer and swap it inside the `view_seq` window.
 - A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
   rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
-  adds. In turn a compaction publish waits for a flush in progress (`tl_flush()` holds `flush_mu` for its whole
-  drain). `flush_mu` is not fair: next to a thread that calls `tl_flush()` in a tight loop, a publish can wait for a
-  run of flushes (thousands in a row on a loaded machine, L0 growing by one segment each) before it takes the lock;
-  it then lands with its merge.
+  adds. In turn a compaction publish waits for the memrun a flush is publishing, and no longer (F-214): a flush
+  that holds `flush_mu` and finds a compaction publish waiting for it lets that publish go first, before its next
+  memrun (a `tl_flush()` drain publishes one per sealed memrun). So at most one flush publishes between a publish's
+  request for `flush_mu` and its swap, however tight a `tl_flush()` loop runs. `flush_mu` itself is not fair:
+  without the hand-off, a flusher took it again before the woken publish ran, and next to a tight loop a publish
+  waited for thousands of flushes on a loaded machine while L0 grew by one segment each.
 - If a flush published while the compaction merged, the merge stays valid: the flush added only L0 segments newer
   than every input, and the merge already applied their tombstones up to its snapshot's `op_seq`. Publish rebases:
   it rebuilds on the live manifest, which no flush can overtake under `flush_mu`, and swaps that (F-044). A merge is
@@ -67,6 +69,11 @@ and tuning guidance.
   adds 1 to `compaction_publish_ebusy` and 1 to `compaction_retries`. Their difference counted the steps that gave
   up after 3 lost publishes (1.4.0 threw a merge away at each lost publish); it stays 0. Only the test failpoint
   `tl_test_force_ebusy_count` makes a publish return `TL_EBUSY`.
+- The hand-off (F-214) blocks, it does not spin: the publish raises `publish_waiting` right before it locks
+  `flush_mu`, and lowers it and broadcasts `publish_done` under `flush_mu` after the swap (or a failed build).
+  `tl_flush()`, before each memrun, and `tl__flush_one()` call `flush_let_publish_first()` holding `flush_mu`: it
+  waits on `publish_done` while the count is nonzero, which gives `flush_mu` up, so they read the memrun to flush
+  after it. The lock order does not change: the waiting publish needs only `flush_mu`.
 
 ## Grid Freeze
 

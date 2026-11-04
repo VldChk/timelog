@@ -109,6 +109,14 @@ struct tl_timelog {
      * flusher at a time) and a compaction's builds and swap (CP5-A-1). */
     tl_mutex_t      flush_mu;
 
+    /* Compaction publishes that asked for flush_mu and have not swapped yet.
+     * A flush holding flush_mu waits on publish_done while it is nonzero,
+     * so a publish goes before the next flush (F-214: flush_mu is not fair).
+     * Raised before the publish locks flush_mu, lowered and broadcast under
+     * it after the swap. */
+    tl_atomic_u32   publish_waiting;
+    tl_cond_t       publish_done;   /* with flush_mu */
+
     /* Protects the maintenance state machine and the pending-work flags. */
     tl_mutex_t      maint_mu;
     tl_cond_t       maint_cond;

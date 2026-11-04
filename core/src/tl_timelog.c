@@ -216,6 +216,9 @@ static tl_status_t init_locks(tl_timelog_t* tl) {
     s = tl_mutex_init(&tl->flush_mu);
     if (s != TL_OK) goto fail_flush_mu;
 
+    s = tl_cond_init(&tl->publish_done);
+    if (s != TL_OK) goto fail_publish_done;
+
     s = tl_mutex_init(&tl->maint_mu);
     if (s != TL_OK) goto fail_maint_mu;
 
@@ -239,6 +242,8 @@ fail_memtable_mu:
 fail_maint_cond:
     tl_mutex_destroy(&tl->maint_mu);
 fail_maint_mu:
+    tl_cond_destroy(&tl->publish_done);
+fail_publish_done:
     tl_mutex_destroy(&tl->flush_mu);
 fail_flush_mu:
     tl_mutex_destroy(&tl->writer_mu);
@@ -250,6 +255,7 @@ static void destroy_locks(tl_timelog_t* tl) {
     tl_mutex_destroy(&tl->memtable_mu);
     tl_cond_destroy(&tl->maint_cond);
     tl_mutex_destroy(&tl->maint_mu);
+    tl_cond_destroy(&tl->publish_done);
     tl_mutex_destroy(&tl->flush_mu);
     tl_mutex_destroy(&tl->writer_mu);
 }
@@ -339,6 +345,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl->flush_pending = false;
     tl->compact_pending = false;
     tl_atomic_init_u32(&tl->maint_running, 0);
+    tl_atomic_init_u32(&tl->publish_waiting, 0);
     tl_adaptive_state_init(&tl->adaptive);
 
     /* Once any L1 segment exists the window grid must be frozen: L1 segments
@@ -1063,6 +1070,17 @@ static void flush_metrics_add(const tl_memrun_t* mr, tl_flush_metrics_t* m) {
     m->record_count += (uint64_t)(tl_memrun_run_len(mr) + tl_memrun_ooo_len(mr));
 }
 
+/* Called holding flush_mu before each flush publish: a compaction publish
+ * that asked for flush_mu goes first (F-214). flush_mu is not fair: a flusher
+ * that took it again before the woken publish ran kept the publish waiting
+ * for thousands of flushes while L0 grew. The wait gives flush_mu up, so the
+ * caller reads its state (the memrun to flush) after it. */
+static void flush_let_publish_first(tl_timelog_t* tl) {
+    while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {
+        tl_cond_wait(&tl->publish_done, &tl->flush_mu);
+    }
+}
+
 /*===========================================================================
  * tl__flush_one
  *
@@ -1074,6 +1092,7 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
     TL_ASSERT(tl != NULL);
 
     TL_LOCK_FLUSH(tl);
+    flush_let_publish_first(tl);
 
     tl_memrun_t* mr = NULL;
     TL_LOCK_MEMTABLE(tl);
@@ -1120,6 +1139,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
      * sealed memrun. Repeat until both the active run and the sealed queue
      * are empty, so on return all data is durably in segments. */
     for (;;) {
+        flush_let_publish_first(tl);
         tl_record_t* seal_dropped = NULL;
         size_t seal_dropped_len = 0;
 

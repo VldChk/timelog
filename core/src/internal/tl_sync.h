@@ -109,6 +109,9 @@ bool tl_cond_timedwait(tl_cond_t* cv, tl_mutex_t* mu, uint32_t timeout_ms);
 
 void tl_cond_signal(tl_cond_t* cv);
 
+/** Wake every thread waiting on the condvar. */
+void tl_cond_broadcast(tl_cond_t* cv);
+
 /*===========================================================================
  * Thread
  *

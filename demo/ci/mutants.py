@@ -1113,12 +1113,13 @@ mut("F-047", "core", "killed",
      "    for (size_t i = 0; i < len; i++) {   /* MUTANT: v1.4.0's linear membership */\n"
      "        if (arr[i] == seg) return true;\n    }\n    return false;"),
     why="builder membership is a linear scan again: O(n^2) per remove-and-re-add (f047_builder_cost_is_flat)")
-mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the publish loop
+mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the publish loop; publish-first: it leaves
+    # through publish_unlock_flush, or the request it never lowers would hang every later flush (F-214)
     (CMP, "        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);\n        TL_UNLOCK_WRITER(tl);\n"
           "        tl_manifest_release(new_manifest);\n        tl_manifest_release(ctx->base_manifest);\n"
           "        ctx->base_manifest = live;\n",
      "        TL_UNLOCK_WRITER(tl);   /* MUTANT: v1.4.0's strict publish, the merge never lands */\n"
-     "        TL_UNLOCK_FLUSH(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n"),
+     "        publish_unlock_flush(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n"),
     why="publish discards the merge after any flush instead of rebasing (f044_publish_rebases_over_a_flush)")
 mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
     why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
@@ -1136,10 +1137,11 @@ mut("S8", "oracle", "killed", _S8, threaded=True,
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
 # sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
-mut("F-044-flush-mu", "core", "killed",
+mut("F-044-flush-mu", "core", "killed",  # re-anchored by publish-first: no request either (F-214), as at 3b91e01
     (CMP, "    TL_LOCK_FLUSH(tl);\n    tl_manifest_t* new_manifest = NULL;", "    tl_manifest_t* new_manifest = NULL;   /* MUTANT */"),
-    (CMP, "            TL_UNLOCK_FLUSH(tl);\n            return st;", "            return st;"),
-    (CMP, "    TL_UNLOCK_WRITER(tl);\n    TL_UNLOCK_FLUSH(tl);\n", "    TL_UNLOCK_WRITER(tl);\n"),
+    (CMP, "    tl_atomic_fetch_add_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);\n", ""),
+    (CMP, "    tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);\n    tl_cond_broadcast(&tl->publish_done);\n"
+          "    TL_UNLOCK_FLUSH(tl);\n", "    (void)tl;   /* MUTANT */\n"),
     why="the publish takes no flush_mu: a flush lands between each build and its compare, and an application that "
         "flushes faster than a manifest build starves compaction (f044_flush_in_the_publish_window_waits)")
 mut("F-047-resort", "core", "killed",
@@ -1845,6 +1847,14 @@ mut("F-225", "ci", "killed",
      "        if stray := []:   # MUTANT"),
     why="a leg runs with a module a dev build staged in the checkout's python/timelog "
         "(test_f225_a_leg_fails_on_a_module_staged_in_its_checkout)")
+
+# ---- publish-first (CP8): a flush lets a compaction publish that asked for flush_mu go first (F-214) -----------------
+mut("F-214", "core", "killed",
+    (TL, "    while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {",
+     "    while (0 && tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {   /* MUTANT */"),
+    only("f214_a_waiting_publish_goes_before_the_next_flush"), threaded=True,
+    why="a flush no longer lets a waiting compaction publish go first: next to a tight flush loop, flush_mu's "
+        "unfairness lets hundreds of flushes publish ahead of it (f214_a_waiting_publish_goes_before_the_next_flush)")
 
 
 def killer(out: str, rc: int) -> str:
