@@ -1440,8 +1440,9 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
         tl_atomic_inc_u64(&tl->compaction_retries);         /* and the build after it */
     }
 
-    /* Seqlock-bracketed manifest swap so concurrent readers retry past
-     * the transition point. */
+    /* The manifest swap inside the view_seq write window, as every
+     * publication does. No reader retries on it: snapshot acquisition takes
+     * writer_mu, which is held here (tl_seqlock.h). */
     tl_seqlock_write_begin(&tl->view_seq);
 
     tl_manifest_t* old_manifest = tl->manifest;
