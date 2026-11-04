@@ -51,6 +51,13 @@
 
 - Acquire snapshot/iterator for read isolation.
 - Destroy iterators before releasing their snapshot.
+- An open reader (a snapshot, an iterator, a `views()` span) also keeps the
+  storage of its snapshot: the pages that later compactions replaced. The
+  pages a compaction kept are shared with the live log, so they cost nothing
+  extra: a snapshot taken after the first of ten compactions of 400,000
+  in-order records into one window keeps 16.04 bytes per stored record at the
+  end, against 16.02 once it is released (17.62 without page sharing). Close
+  long-lived readers to free the replaced pages.
 
 ## Space Reclaim After Deletes (Retention Runbook)
 

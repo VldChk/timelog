@@ -406,10 +406,10 @@ Focus: correctness fixes from the October 2026 review.
   ts 0 before about a page of dense data does. Daily and slower series
   still get one L1 segment per record: pass `window_size` (a week or a
   month). Cost: dense data written after a sparse backfill shares those
-  24-hour windows: a delete or cutoff rewrites its window whole and a late
-  record its window from the record's page on, up to 24 times the records of
-  a one-hour window each time (an in-order stream copies about what it does
-  in a one-hour window: compaction keeps pages, below). A bounded
+  24-hour windows: a delete or cutoff over a window's records rewrites it
+  whole and a late record its window from the record's page on, up to 24
+  times the records of a one-hour window each time (an in-order stream copies
+  about what it does in a one-hour window: compaction keeps pages, below). A bounded
   `delete_range()` also counts a smaller share of delete debt in a wider
   window. An explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
 - `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
@@ -427,8 +427,12 @@ Focus: correctness fixes from the October 2026 review.
   stream now copies its new records and the window's last page, whatever the
   window's size. 1.4.0 rewrote the whole window every time (30 copies per
   record for 20M in-order records in one window). A late record copies its
-  window from its page on; a delete, a cutoff and random-order data still
-  rewrite the window. A compaction also builds its pages as it merges
+  window from its page on: a compaction copies from the page of the window's
+  earliest new record, so late records spread over a window keep 1.4.0's
+  cost (1 % of 10M records in one window late at random over the history,
+  maintenance every 20,000 records: 15.2 copies per record, as in 1.4.0), and
+  so does random-order data. A delete or a cutoff over a window's records
+  still rewrites the window. A compaction also builds its pages as it merges
   instead of collecting each window first: one dense window of 1M
   random-order records peaks at 32 bytes per record instead of 49. Results
   are unchanged.
