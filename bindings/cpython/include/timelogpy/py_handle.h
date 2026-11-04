@@ -272,7 +272,10 @@ typedef struct tl_py_handle_ctx {
 #ifdef TL_PY_MODULE_TEST_HOOKS
     uint32_t test_drain_hold_us;  /**< TL_PY_TEST_DRAIN_HOLD_US: pin_lock hold in the drain gate (F-001 seam) */
     _Atomic(uint64_t) test_pushes;  /**< retired-stack pushes, for Timelog._lock_stats() (F-212) */
-    _Atomic(uint64_t) test_walked;  /**< live-table entries tp_traverse examined (F-105) */
+    _Atomic(uint64_t) test_walked;  /**< live-table slots tp_traverse examined (F-105) */
+    _Atomic(uint64_t) test_rebuilds;  /**< rebuilds that replaced a table, for Timelog._lock_stats() */
+    _Atomic(uint64_t) test_shrinks;   /**< of them, to a smaller index */
+    _Atomic(uint64_t) test_kept;      /**< rebuilds that kept what they replaced: a walker was registered */
 #endif
 } tl_py_handle_ctx_t;
 
@@ -456,6 +459,8 @@ size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx);
 void tl_py_test_fail_next_live_growth(void);
 /** Test builds: while on, every malloc of py_handle.c fails (F-008). */
 void tl_py_test_fail_allocations(int on);
+/** Test builds: the mallocs py_handle.c has made so far in this process, failed ones included (F-008). */
+uint64_t tl_py_test_malloc_calls(void);
 #endif
 
 /**

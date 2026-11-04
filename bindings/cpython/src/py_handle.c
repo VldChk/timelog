@@ -94,16 +94,23 @@ void tl_py_test_fail_next_live_growth(void)
     atomic_store_explicit(&tl_py_test_fail_growth, 1, memory_order_relaxed);
 }
 
-/* Test seam (F-008): while armed, every malloc of this file fails. */
+/* Test seam (F-008): while armed, every malloc of this file fails; every call is counted. */
 static atomic_int tl_py_test_fail_allocs;
+static _Atomic(uint64_t) tl_py_test_mallocs;
 
 void tl_py_test_fail_allocations(int on)
 {
     atomic_store_explicit(&tl_py_test_fail_allocs, on, memory_order_relaxed);
 }
 
+uint64_t tl_py_test_malloc_calls(void)
+{
+    return atomic_load_explicit(&tl_py_test_mallocs, memory_order_relaxed);
+}
+
 static void* tl_py_test_malloc(size_t n)
 {
+    atomic_fetch_add_explicit(&tl_py_test_mallocs, 1, memory_order_relaxed);
     return atomic_load_explicit(&tl_py_test_fail_allocs, memory_order_relaxed) ? NULL : malloc(n);
 }
 #  define malloc(n) tl_py_test_malloc(n)
@@ -346,6 +353,10 @@ static tl_status_t tl_py_live_rebuild(tl_py_handle_ctx_t* ctx, size_t needed)
         }
         old->next_retired = ctx->retired_tables;
         ctx->retired_tables = old;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        atomic_fetch_add_explicit(&ctx->test_rebuilds, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&ctx->test_shrinks, tab->cap < old->cap, memory_order_relaxed);
+#endif
     }
     assert(n == live);
     atomic_init(&tab->used, n);
@@ -358,6 +369,9 @@ static tl_status_t tl_py_live_rebuild(tl_py_handle_ctx_t* ctx, size_t needed)
         tl_py_live_free_tables(ctx->retired_tables);
         ctx->retired_tables = NULL;
     }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    atomic_fetch_add_explicit(&ctx->test_kept, ctx->retired_tables != NULL, memory_order_relaxed);
+#endif
     return TL_OK;
 }
 
@@ -471,6 +485,9 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     }
     atomic_init(&ctx->test_pushes, 0);
     atomic_init(&ctx->test_walked, 0);
+    atomic_init(&ctx->test_rebuilds, 0);
+    atomic_init(&ctx->test_shrinks, 0);
+    atomic_init(&ctx->test_kept, 0);
 #endif
 
     tl_py_mutex_init(&ctx->pin_lock);
@@ -1277,11 +1294,11 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
     int rc = 0;
     if (tab != NULL) {
         size_t used = atomic_load_explicit(&tab->used, memory_order_acquire);
-#ifdef TL_PY_MODULE_TEST_HOOKS
-        atomic_fetch_add_explicit(&ctx->test_walked, used, memory_order_relaxed);
-#endif
         for (size_t i = 0; i < used && rc == 0; i++) {
             PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            atomic_fetch_add_explicit(&ctx->test_walked, 1, memory_order_relaxed);   /* a slot examined (F-105) */
+#endif
             uint64_t c = obj != NULL ? atomic_load_explicit(&tab->e[i].count, memory_order_relaxed) : 0;
             for (; c > 0 && rc == 0; c--) {
                 rc = visit(obj, arg);
