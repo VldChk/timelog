@@ -33,6 +33,11 @@ volatile int tl_test_force_ebusy_count = 0;
  * CP5-A-1). Set and cleared while no other thread publishes. */
 void (*tl_test_publish_hook)(tl_timelog_t* tl) = NULL;
 
+/* flushes_total when tl_compact_publish() last asked for flush_mu: the hook
+ * above counts the flushes published since (F-214). Written and read on the
+ * publishing thread only. */
+uint64_t tl_test_publish_flushes0 = 0;
+
 /* When nonzero, compaction shares no page of an L1 input with its output and
  * rewrites each window whole, as 1.4.0 did: a test compares the two (F-103).
  * Set and cleared while no compaction runs. */
@@ -1406,6 +1411,9 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
      * compare (CP5-A-1). One that published during the merge moved the
      * manifest: rebase and build again, which no flush can overtake now, so
      * the loop runs at most twice and the merge is never thrown away. */
+#ifdef TL_TEST_HOOKS
+    tl_test_publish_flushes0 = tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST);
+#endif
     TL_LOCK_FLUSH(tl);
     tl_manifest_t* new_manifest = NULL;
     for (;;) {
