@@ -12,7 +12,8 @@
  * background worker loses nothing), tl_wait_backpressure after a write's
  * TL_EBUSY with the worker running (TL_OK when relieved, TL_EBUSY on timeout;
  * cfg 14 holds the worker so that the wait must time out), full compaction to
- * zero L0 segments and zero tombstones (also with the background worker), and
+ * zero L0 segments and zero tombstones (also with the background worker), the
+ * compaction that keeps a window's segment as it is (op_keep_window), and
  * allocation balance at close.
  *
  * Oracle model: a delete removes every record that exists at the time of the
@@ -45,6 +46,8 @@
 
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
+#include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
+#include "storage/tl_window.h"    /* tl_window_id_for_ts, tl_window_bounds */
 
 /*---------------------------------------------------------------------------*/
 /* RNG                                                                        */
@@ -1007,6 +1010,72 @@ static bool held_worker_wait(void) {
     return true;
 }
 
+/* Flush and compact all of L0, no faults armed. */
+static void compact_all(const char* tag) {
+    tl_status_t st = tl_flush(g_tl); n_flush++;
+    if (st != TL_OK) die("%s: tl_flush -> %s", tag, tl_strerror(st));
+    process_drops();
+    tl_stats_t stt = cur_stats();
+    for (int round = 0; round < 100000 && stt.segments_l0 > 0; round++) {
+        tl_compact(g_tl);
+        st = do_maint_step();
+        if (st != TL_OK) die("%s: maint_step -> %s with l0=%" PRIu64, tag, tl_strerror(st), stt.segments_l0);
+        stt = cur_stats();
+    }
+}
+
+static void append_at(tl_ts_t ts) {
+    tl_handle_t h = new_handle(ts);
+    tl_status_t st = tl_append(g_tl, ts, h);
+    if (st != TL_OK && st != TL_EBUSY) die("tl_append -> %s", tl_strerror(st));
+    live_push(ts, h);
+    n_append++;
+}
+
+/* F-103 (cp6b-a-4): the compaction that keeps a window's segment as it is. op_keep_window's setup, no fault armed:
+ * with all of L0 compacted, the records of a live record's window are topped up to full pages past its newest
+ * record and compacted; then 3 records past them are flushed and deleted. False when the window has no room past
+ * its newest record (the newest window often holds TL_TS_MAX). */
+static bool keep_window_setup(size_t cap) {
+    compact_all("keep window");
+    const tl_record_t* s = oracle_sorted();
+    tl_ts_t w = cur_stats().adaptive_window, ws, we;
+    int64_t wid;
+    bool unb;
+    if (tl_window_id_for_ts(s[rndn(live_n)].ts, w, G.origin, &wid) != TL_OK) return false;
+    tl_window_bounds(wid, w, G.origin, &ws, &we, &unb);
+    size_t i0 = lb(s, live_n, ws), i1 = unb ? live_n : lb(s, live_n, we);
+    tl_ts_t top = s[i1 - 1].ts;
+    size_t pad = (cap - (i1 - i0) % cap) % cap;   /* then the window's records fill its pages */
+    if ((uint64_t)(unb ? TL_TS_MAX : we) - (uint64_t)top <= pad + 4) return false;
+    oplog("keep window: [%" PRId64 ", %" PRId64 ") top=%" PRId64 " pad=%zu", ws, we, top, pad);
+    for (size_t i = 0; i < pad; i++) append_at(++top);
+    compact_all("keep window");
+    tl_ts_t a = top + 1;
+    for (int i = 0; i < 3; i++) append_at(++top);
+    tl_status_t st = tl_flush(g_tl); n_flush++;
+    if (st != TL_OK) die("keep window: tl_flush -> %s", tl_strerror(st));
+    engine_delete(a, top + 1, false);
+    return true;
+}
+
+/* The compaction after keep_window_setup keeps every page of the window's segment and emits nothing for the
+ * window, so the segment stays in the manifest. It runs under the fault plan, with any held snapshot still pinning
+ * the segment. Manual mode only (the worker would compact between the steps); skipped for pages over 256 records. */
+static uint64_t n_keep_window;
+static void op_keep_window(void) {
+    size_t cap = tl_page_builder_compute_capacity(G.cfg.target_page_bytes);
+    if (live_n == 0 || cap > 256) return;
+    unsigned saved_fault = G.fault_pct;
+    G.fault_pct = 0;
+    bool ready = keep_window_setup(cap);
+    G.fault_pct = saved_fault;
+    if (!ready) return;
+    tl_compact(g_tl);
+    for (int i = 0; i < 400; i++) { if (do_maint_step() != TL_OK) break; }
+    n_keep_window++;
+}
+
 /* Flush + compact everything, then check the strong quiescent invariants. */
 static void quiesce_check(void) {
     oplog("quiesce: flush + full compaction");
@@ -1222,6 +1291,7 @@ int main(int argc, char** argv) {
         else if (p < a4) hold_snapshot();
         else if (p < a5) check_held((int)rndn(HELD_N), chance(60));
         else if (p < a6) full_check(3);
+        else if (p < a6 + 2 && !G.background) op_keep_window();
         else op_append();
 
         if (i + 1 >= next_progress) {
@@ -1252,11 +1322,11 @@ int main(int argc, char** argv) {
            " live=%zu deleted=%" PRIu64 " drops=%" PRIu64 " | seals=%" PRIu64 " flushes=%" PRIu64
            " compactions=%" PRIu64 " l0=%" PRIu64 " l1=%" PRIu64 " win=%" PRId64
            " injected=%" PRIu64 " enomem=%" PRIu64 " (reads %" PRIu64 ") maint_failures=%" PRIu64
-           " bpwait=%" PRIu64 "/%" PRIu64 " shrinks=%" PRIu64 " | %.1fs\n",
+           " bpwait=%" PRIu64 "/%" PRIu64 " shrinks=%" PRIu64 " keep_window=%" PRIu64 " | %.1fs\n",
            G.cfg_id, G.seed, g_opno, n_append, n_batch, n_del, n_flush, n_step, n_ebusy, n_checks, n_queries,
            live_n, n_deleted, n_drops, stt.seals_total, stt.flushes_total, stt.compactions_total,
            stt.segments_l0, stt.segments_l1, stt.adaptive_window,
            __atomic_load_n(&n_injected, __ATOMIC_RELAXED), n_enomem, n_read_enomem, stt.maint_failures,
-           n_bpwait_ok, n_bpwait_busy, n_shrinks, secs);
+           n_bpwait_ok, n_bpwait_busy, n_shrinks, n_keep_window, secs);
     return 0;
 }
