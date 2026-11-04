@@ -29,15 +29,19 @@ Focus: correctness fixes from the October 2026 review.
   handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
   payloads alive after `close()` and only emitted that `ResourceWarning`.
 - A log whose records hold many distinct payload objects keeps less memory
-  for them: about 56 bytes per distinct payload in all (1 to 3 million
-  payloads, RSS on 3.14), against 124 to 158 in 1.4.0, which also kept every
-  payload table it had outgrown until `close()`. The table follows the
-  payloads the log still holds: a retention window whose payloads are ever
-  new objects (references into a large pool, say) no longer grows it, and
-  once deletes have taken about seven in eight of its distinct payloads
-  away, the next write shrinks it (`close()` frees it). It holds about 2^31 distinct live
-  payloads at most; a write beyond that raises `MemoryError` and stores
-  nothing.
+  for them: about 56 bytes per distinct payload in all in a fresh process (1
+  to 3 million payloads, RSS on 3.14), against 124 to 158 in 1.4.0, which
+  also kept every payload table it had outgrown until `close()`. After
+  another log in the same process it can be up to twice that, 73 to 90
+  bytes (112 at 700,000 payloads), against 149 to 166 in 1.4.0: glibc then
+  serves the tables from its heap and keeps freed ones there for reuse. The
+  table follows the payloads the log still holds: a retention window whose
+  payloads are ever new objects (references into a large pool, say) no
+  longer grows it, and once deletes have taken about seven in eight of its
+  distinct payloads away, the next write shrinks it; `close()` frees it. It
+  holds at least 2^31 distinct live payloads; a write that needs more raises
+  `MemoryError` ("out of memory") and stores nothing, while an `extend()`
+  keeps the chunks it stored before.
 - Garbage collection visits a log's payloads in the order they were first
   stored, and only the payload table's entries. 1.4.0 walked every slot of a
   hash table and visited the payloads in address-hash order, which CPython

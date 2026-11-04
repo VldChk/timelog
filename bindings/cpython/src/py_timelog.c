@@ -593,9 +593,10 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
  * and, in the same hold, register them in the live table before the engine
  * call: one core_lock acquisition per write. The F-152 insert epoch is sampled
  * inside the hold (py_handle.h). Lock order core_lock -> live_lock. Payloads
- * that do not fit the table without a rehash (O(live) under live_lock) make
- * the write grow it first with core_lock released, so no reader waits for the
- * rehash, and take core_lock a second time.
+ * that need a rebuild of the table (O(the table) under live_lock: no room, or
+ * the shrink after deletes) make the write rebuild it first with core_lock
+ * released, so no reader waits for the rebuild, and take core_lock a second
+ * time.
  *
  * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
  * every objs[i] registered in *out_hctx. The caller already owns one strong
@@ -691,7 +692,7 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
         }
         TL_PY_UNLOCK(self);
         if (st == TL_EBUSY) {
-            st = tl_py_live_reserve(hctx, objs, n);   /* the rehash, outside core_lock */
+            st = tl_py_live_reserve(hctx, objs, n);   /* the rebuild, outside core_lock */
         }
         {
             TL_PY_PRESERVE_EXC_BEGIN;

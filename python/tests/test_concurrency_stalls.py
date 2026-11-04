@@ -109,7 +109,7 @@ def test_f173_one_core_lock_hold_per_write():
     """F-173: a write takes core_lock once (test builds count the acquisitions): lock_writable, the F-152 insert epoch,
     the payloads' live-table registration (under live_lock, the edge core_lock -> live_lock) and the engine insert
     share one hold. 1.4.1's F-092 fix registered first, in a hold of its own, and took core_lock again for the insert.
-    A write whose payloads do not fit the live table grows it outside core_lock (the rehash is O(live)) and takes the
+    A write whose payloads do not fit the live table grows it outside core_lock (the rebuild is O(live)) and takes the
     lock twice: here the first insert, which creates the table."""
     _require_hooks()
     from array import array
@@ -142,8 +142,8 @@ def test_f173_one_core_lock_hold_per_write():
 @pytest.mark.parametrize("payload", ["shared", "None"])
 def test_f208_a_batch_of_one_payload_grows_the_live_table_by_one_entry(payload):
     """F-208: a write reserves live-table room only for the payloads it can add. 1M records of one shared payload, or
-    of None, need one entry; bind-u8's registration reserved room for all 1M (a table of 2^21 slots, 64 MiB), and the
-    table never shrinks. Counted: the table's capacity (Timelog._lock_stats()["live_cap"], test builds)."""
+    of None, need one entry; bind-u8's registration reserved room for all 1M (a table of 2^21 slots, 64 MiB), and
+    1.4.1's table never shrank. Counted: the table's capacity (Timelog._lock_stats()["live_cap"], test builds)."""
     _require_hooks()
     from array import array
 

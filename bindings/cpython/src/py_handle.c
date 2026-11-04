@@ -169,7 +169,8 @@ void tl_py_mutex_note_unlock(tl_py_mutex_t* m)
  *              zero is ordered after the hole and skips it
  *   - rebuild: the new table is filled, then published (seq_cst); the old one
  *              is freed at once when no walker is registered, else kept on
- *              retired_tables until a rebuild sees none, or teardown
+ *              retired_tables until a rebuild sees none, release_all or
+ *              teardown
  * A walker that sees obj != NULL sees a reference nobody can release under it:
  * removals need live_lock, and every Py_DECREF path gates on traverse_readers
  * (drains defer, release_all waits). Missing an in-flight insert, or seeing a

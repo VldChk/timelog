@@ -83,10 +83,13 @@ void __tsan_release(void* addr);
  * instructions on 3.14t (a call into libpython, a clock read, two semaphore
  * operations) and min_ts takes two pairs.
  * ponytail: a spin, no queue. A waiter burns a CPU for as long as a long hold
- * lasts (a live-table rehash, close()'s release_all); the other holds are
- * bounded: a write registers at most 4096 payloads per live_lock hold (F-211),
- * a drain gates 4096 nodes per hold, a reader exit is O(1) (F-171 c). Park
- * attached (futex) if a long hold ever shows in a profile.
+ * lasts: a live-table rebuild, O(the table), which only a write runs (a
+ * growth, or the shrink after deletes) and a write of at most 4096 payloads
+ * runs with core_lock released (F-173). The other holds are bounded: a write
+ * registers at most 4096 payloads per live_lock hold (F-211); a drain looks up
+ * the epochs of at most 4096 nodes per live_lock hold, gates as many per
+ * pin_lock hold and drops one payload per live_lock hold; release_all only
+ * detaches the tables; a reader exit is O(1) (F-171 c). Park attached (futex) if a long hold ever shows in a profile.
  *===========================================================================*/
 
 typedef struct {
