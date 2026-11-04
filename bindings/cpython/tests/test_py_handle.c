@@ -13,6 +13,8 @@
 #include "timelogpy/py_handle.h"
 #include "timelog/timelog.h"
 
+#include <time.h>   /* timespec_get */
+
 /*===========================================================================
  * Tests
  *===========================================================================*/
@@ -807,6 +809,180 @@ TEST(f008_teardown_with_removed_payloads_allocates_nothing)
     ASSERT_EQ(mallocs, 0);
 }
 
+/* F-095, F-008 (CP6C-A-1, C-2): lock-free walkers, as tp_traverse runs where nothing stops the world (a Py_DEBUG
+ * build's PyObject_GC_Track, Timelog._lock_stats()), against a writer whose rebuilds grow, compact and shrink the
+ * table and whose release_all ends every round. A rebuild frees the table it replaced at once only when no walker is
+ * registered (the walker registers, then reloads the table: a Dekker pair), and release_all waits out the walkers
+ * before it frees the detached tables; break either and a walker reads a freed table (ASan: heap-use-after-free, the
+ * c-asan leg). Each round's rebuild and release_all start while a walker is visiting entries, whose visit is slowed
+ * so it is still inside when they run. The payloads are float objects the test keeps alive; the walkers never touch
+ * them. Bounded to about one second. */
+typedef struct {
+    tl_py_handle_ctx_t* ctx;
+    atomic_int stop;
+    atomic_int running;
+    atomic_int inside[2];       /* walker i is visiting entries */
+    _Atomic(uint64_t) walks;
+} f095_walk_t;
+
+typedef struct {
+    f095_walk_t* w;
+    int id;
+} f095_walker_arg_t;
+
+static int f095_slow_visit(PyObject* obj, void* arg)
+{
+    (void)obj;   /* never dereferenced */
+    atomic_store_explicit((atomic_int*)arg, 1, memory_order_relaxed);
+    for (volatile int i = 0; i < 64; i++) {
+    }
+    return 0;
+}
+
+static void f095_walker(void* p)
+{
+    f095_walker_arg_t* a = (f095_walker_arg_t*)p;
+    f095_walk_t* w = a->w;
+    while (!atomic_load(&w->stop)) {
+        (void)tl_py_handle_ctx_traverse(w->ctx, f095_slow_visit, &w->inside[a->id]);
+        atomic_store(&w->inside[a->id], 0);
+        (void)tl_py_test_live_cap(w->ctx);
+        atomic_fetch_add_explicit(&w->walks, 1, memory_order_relaxed);
+        for (volatile int i = 0; i < 20000; i++) {   /* a gap, unregistered: the writer's walker waits end */
+        }
+    }
+    atomic_fetch_sub(&w->running, 1);
+}
+
+static int f095_wait_inside(f095_walk_t* w)
+{
+    for (long spin = 0; spin < (1L << 28); spin++) {
+        if (atomic_load(&w->inside[0]) || atomic_load(&w->inside[1])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static double f095_now(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static uint64_t f095_rng(uint64_t* s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    return *s;
+}
+
+TEST(f095_lock_free_walkers_race_rebuilds_and_release_all)
+{
+    enum { POOL = 1500, EXTRA = 4096, BATCH = 64 };
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    PyObject** pool = (PyObject**)malloc(POOL * sizeof(*pool));
+    Py_ssize_t* base = (Py_ssize_t*)malloc(POOL * sizeof(*base));
+    uint32_t* count = (uint32_t*)calloc(POOL, sizeof(*count));
+    PyObject** extra = (PyObject**)malloc(EXTRA * sizeof(*extra));
+    ASSERT(pool != NULL && base != NULL && count != NULL && extra != NULL);
+    for (int i = 0; i < POOL; i++) {
+        pool[i] = PyFloat_FromDouble(i + 0.5);
+        ASSERT(pool[i] != NULL);
+        base[i] = Py_REFCNT(pool[i]);
+    }
+    for (int i = 0; i < EXTRA; i++) {   /* never registered, never dereferenced: room a rebuild must make */
+        extra[i] = (PyObject*)(uintptr_t)(0x100000 + 64 * (uintptr_t)i);
+    }
+
+    f095_walk_t w = {.ctx = &ctx};
+    atomic_init(&w.stop, 0);
+    atomic_init(&w.running, 2);
+    atomic_init(&w.inside[0], 0);
+    atomic_init(&w.inside[1], 0);
+    atomic_init(&w.walks, 0);
+    f095_walker_arg_t args[2] = {{&w, 0}, {&w, 1}};
+    for (int t = 0; t < 2; t++) {
+        ASSERT(PyThread_start_new_thread(f095_walker, &args[t]) != PYTHREAD_INVALID_THREAD_ID);
+    }
+
+    uint64_t rng = 0x9e3779b97f4a7c15ULL;
+    size_t rounds = 0, kept = 0, released = 0, failed = 0;
+    for (double end = f095_now() + 1.0; f095_now() < end && failed == 0; rounds++) {
+        for (int op = 0; op < 40; op++) {   /* the writer's churn: batches with repeats, drops, rollbacks */
+            uint64_t r = f095_rng(&rng);
+            if (r % 4 != 0) {
+                PyObject* batch[BATCH];
+                size_t idx[BATCH], n = 1 + (size_t)((r >> 8) % BATCH);
+                for (size_t j = 0; j < n; j++) {
+                    idx[j] = j > 0 && f095_rng(&rng) % 4 == 0 ? idx[j - 1] : (size_t)(f095_rng(&rng) % POOL);
+                    batch[j] = pool[idx[j]];
+                    Py_INCREF(batch[j]);   /* the log's reference */
+                }
+                tl_status_t st = tl_py_live_note_n(&ctx, batch, n, 0, 0);
+                if (st == TL_EBUSY) {   /* as a write does: grow or shrink with core_lock released, retry */
+                    st = tl_py_live_reserve(&ctx, batch, n);
+                    st = st == TL_OK ? tl_py_live_note_n(&ctx, batch, n, 0, 1) : st;
+                }
+                failed += st != TL_OK;
+                for (size_t j = 0; j < n; j++) {
+                    count[idx[j]]++;
+                }
+                if (f095_rng(&rng) % 8 == 0) {   /* rolled back, as a write the engine rejects */
+                    tl_py_live_unnote_n(&ctx, batch, n);
+                    for (size_t j = 0; j < n; j++) {
+                        count[idx[j]]--;
+                        Py_DECREF(batch[j]);
+                    }
+                }
+            } else {
+                for (int k = 0; k < 48; k++) {
+                    size_t i = (size_t)(f095_rng(&rng) % POOL);
+                    if (count[i] > 0) {
+                        tl_py_live_note_drop(&ctx, pool[i]);
+                        count[i]--;
+                        Py_DECREF(pool[i]);
+                    }
+                }
+            }
+        }
+        if (f095_wait_inside(&w)) {   /* a rebuild while a walker is on the table it replaces */
+            size_t room = tl_py_test_live_cap(&ctx) / 3 * 2 - ctx.live_len + 1;
+            failed += room > EXTRA || tl_py_live_reserve(&ctx, extra, room) != TL_OK;
+            kept += ctx.retired_tables != NULL;   /* the replaced table waits for the walker */
+        }
+        released += f095_wait_inside(&w);   /* close() while a walker is on the table it frees */
+        tl_py_live_release_all(&ctx);
+        memset(count, 0, POOL * sizeof(*count));
+    }
+    atomic_store(&w.stop, 1);
+    while (atomic_load(&w.running) != 0) {
+    }
+
+    tl_py_handle_ctx_destroy(&ctx);
+    int moved = 0;
+    for (int i = 0; i < POOL; i++) {
+        moved += Py_REFCNT(pool[i]) != base[i];
+        Py_DECREF(pool[i]);
+    }
+    uint64_t walks = atomic_load(&w.walks);
+    free(extra);
+    free(count);
+    free(base);
+    free(pool);
+    printf("(%zu rounds, %llu walks, %zu rebuilds and %zu releases with a walker inside) ", rounds,
+           (unsigned long long)walks, kept, released);
+    ASSERT_EQ(failed, 0);
+    ASSERT_EQ(moved, 0);
+    if (kept == 0 || released == 0) {
+        printf("\n    trigger not reached: no rebuild kept a table for a walker, or no release_all met one");
+    }
+    ASSERT(kept > 0 && released > 0);
+}
+
 /* F-117 (item 4): the last decref without an attached thread state takes the branch documented as calling no Python
  * C-API, yet it freed the context with PyMem_Free, whose MEM domain needs an attached thread state. The context lives
  * in the RAW domain now: a hook on the MEM domain sees no free while the thread state is detached. */
@@ -878,6 +1054,7 @@ int run_py_handle_tests(void)
     run_f105_traverse_visits_live_payloads_in_first_insert_order();
     run_f008_live_release_all_exact_refcounts_under_alloc_failure();
     run_f008_teardown_with_removed_payloads_allocates_nothing();
+    run_f095_lock_free_walkers_race_rebuilds_and_release_all();
     run_f117_detached_last_decref_calls_no_python_allocator();
 
     return tests_failed;

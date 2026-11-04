@@ -21,6 +21,8 @@ per row:
           run is a verdict (about 10 s for a survivor)
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
+  py-san  Debug ASan + UBSan test_py_handle on TL_PY_313, run as ctest py_handle_tests as the c-asan leg runs it: the
+          lock-free walker's handshakes, which only a sanitizer sees break (threaded)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
@@ -72,8 +74,10 @@ SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1
 SUITES["py-hooks"] = ("313", {"TL_REQUIRE_TEST_HOOKS": "1"})
 SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
 SUITES["consumer"] = (None, {})
+SUITES["py-san"] = ("313", {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+                            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
-THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan"}
+THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
@@ -1770,6 +1774,24 @@ mut("F-095-drain-ft", "py-ft-hooks", "killed", _DROP_SHRINK,
     why="the same seen from Python: 'a drain rebuilt the payload table under live_lock', then their longest hold "
         "grows 8.6x to 15x from 100k to 1M payloads (test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_"
         "larger_table)")
+_WALKER = "f095_lock_free_walkers_race_rebuilds_and_release_all, ASan: heap-use-after-free in tl_py_handle_ctx_traverse"
+mut("F-095-walker", "py-san", "killed",
+    (PYH, "    if (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {\n"
+          "        tl_py_live_free_tables(ctx->retired_tables);\n",
+     "    if (1 || atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {   /* MUTANT */\n"
+     "        tl_py_live_free_tables(ctx->retired_tables);\n"),
+    why=f"a rebuild frees the table it replaced with a walker registered on it (CP6C-A-1; {_WALKER})")
+mut("F-008-walker", "py-san", "killed",
+    (PYH, "    while (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) != 0) {\n"
+          "        tl_py_cpu_yield();\n    }\n    tl_py_live_free_tables(retired);\n",
+     "    tl_py_live_free_tables(retired);   /* MUTANT: no wait for the walkers */\n"),
+    why=f"release_all frees the tables it detached with a walker still on one (CP6C-C-2; {_WALKER})")
+mut("F-095-count", "py-ft-hooks", "killed",
+    (PYH, "            atomic_init(&tab->e[n].count, atomic_load_explicit(&old->e[i].count, memory_order_relaxed));\n",
+     "            atomic_init(&tab->e[n].count, 1);   /* MUTANT: a rebuild forgets how many records hold a payload */\n"),
+    threaded=True,
+    why="close() releases a payload stored 8 times once if a rebuild ran meanwhile: 7 references leak, and gc sees one "
+        "(test_f095_rebuilds_shrinks_and_frees_race_gc_and_close: payloads alive after close())")
 mut("F-008-teardown", "py", "killed",
     (PYH, "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n    } else {\n",
      "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n"
@@ -1929,12 +1951,14 @@ class Suite:
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         core = self.name in ("core", "core-san", "core-tsan", "oracle")
         python = not core and self.name != "consumer"
-        san = {"core-san": "address-undefined", "core-tsan": "thread", "py-tsanft": "thread"}.get(self.name, "none")
-        btype = "RelWithDebInfo" if san == "thread" else "Debug" if core else "Release"  # TSan skips Release builds
+        san = {"core-san": "address-undefined", "core-tsan": "thread", "py-tsanft": "thread",
+               "py-san": "address-undefined"}.get(self.name, "none")
+        debug = core or self.name == "py-san"
+        btype = "RelWithDebInfo" if san == "thread" else "Debug" if debug else "Release"  # TSan skips Release builds
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={btype}",
                f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF",
                f"-DTIMELOG_BUILD_CORE_TESTS={on(self.name in ('core', 'core-san', 'core-tsan'))}",
-               f"-DTIMELOG_BUILD_PYTHON={on(python)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
+               f"-DTIMELOG_BUILD_PYTHON={on(python)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name in ('py', 'py-san'))}",
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
@@ -1957,7 +1981,8 @@ class Suite:
             return 0
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
                   "core-tsan": ["--target", "test_timelog"],
-                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"]}
+                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"],
+                  "py-san": ["--target", "test_py_handle"]}
         return run(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
                    timeout=1800)[0]
 
@@ -1969,6 +1994,9 @@ class Suite:
             aslr_off = ["setarch", "-R"] if self.name == "core-tsan" else []
             return run(nopreload([*aslr_off, "ctest", "--test-dir", self.bd, "-L", "core_group", "-j", self.a.jobs,
                                   "--output-on-failure", "--no-tests=error"]), log, env=self.env, timeout=to)[0]
+        if self.name == "py-san":
+            return run(nopreload(["ctest", "--test-dir", self.bd, "-R", "^py_handle_tests$", "--output-on-failure",
+                                  "--no-tests=error", "--timeout", "300"]), log, env=self.env, timeout=to)[0]
         if self.name == "oracle":  # first failing run ends the row: a kill
             return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=to)[0])), 0)
         pytest = [self.py, "-m", "pytest", "-q", "-rfE", "--capture=sys", "-p", "no:cacheprovider"]
