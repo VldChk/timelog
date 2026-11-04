@@ -377,7 +377,7 @@ Focus: correctness fixes from the October 2026 review.
   again: it merges in the segments a compaction adds, and a flush, which adds
   none, sorts nothing (1.4.0: 64,608 comparisons per flush over 10,000 L1
   segments).
-- Compaction rewrites only the L1 segments it changes: those whose window
+- Compaction replaces only the L1 segments it changes: those whose window
   gets new records, and those whose record span (first to last record) a
   flushed delete newer than the segment overlaps.
   1.4.0 rewrote every L1 segment between the oldest and the newest timestamp
@@ -385,7 +385,11 @@ Focus: correctness fixes from the October 2026 review.
   next to fresh appends rewrote the whole retained history at every
   compaction, and so did one late record.
   `stats()["compaction_selection"]["select_l1_inputs"]` (C:
-  `compaction_select_l1_inputs`) now counts only the segments rewritten.
+  `compaction_select_l1_inputs`) now counts only these segments, the ones a
+  compaction selects: each is replaced by a segment that keeps the full pages
+  its window's new records cannot reach (none under a newer delete of its
+  records), or kept as it is when it keeps every page and none of those
+  records survives.
   The space of records whose delete is not flushed yet comes back when that
   delete is compacted, or earlier if their segment is rewritten anyway.
 - With the default `window_size` and no adaptive sizing, the first
