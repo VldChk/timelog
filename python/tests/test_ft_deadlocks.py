@@ -554,8 +554,11 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
         assert after < cap // 16, f"the write after deleting 99 % of {n} payloads left the table at {after} of {cap}"
         return st["live_lock"][1]
 
-    small, big = (min(drain_hold(n) for _ in range(2)) for n in (100_000, 1_000_000))
-    assert big < 4 * small, (f"draining 990k removed payloads holds live_lock {big / small:.1f}x as long as 99k "
+    # The shortest of 3 drains per size: other processes' memory traffic now and then stretches one 4096-lookup hold
+    # in the large table (see the F-171 test above); measured 1.3x to 1.5x, against 8.6x to 15.5x with the shrink in
+    # the drop.
+    small, big = (min(drain_hold(n) for _ in range(3)) for n in (100_000, 1_000_000))
+    assert big < 5 * small, (f"draining 990k removed payloads holds live_lock {big / small:.1f}x as long as 99k "
                              f"({big / 1e3:.0f} us of CPU)")
 
 
