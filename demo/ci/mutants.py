@@ -1754,10 +1754,11 @@ _KEEP = (CMP, "            keep[i] = p;\n", "            keep[i] = 0;   /* MUTAN
 mut("F-103", "core", "killed", _KEEP,
     why="every compaction rewrites each window it touches whole: 6 compactions of 2M in-order records in one window "
         "copy 5M records (f103_in_order_compactions_keep_the_window_pages)")
-mut("F-206", "core", "killed", _KEEP,
+mut("F-206", "core", "killed", _KEEP, only("f206_backfill_then_dense_rewrites_new_records_only"),
     why="after a sparse backfill widens the window to 24 hours, an in-order stream rewrites that window at every "
         "compaction: 14 times the records and the rise of an explicit hour "
-        "(f206_backfill_then_dense_rewrites_new_records_only)")
+        "(f206_backfill_then_dense_rewrites_new_records_only, alone: the F-103 tests kill the same mutant first, "
+        "cp6b-c-7)")
 mut("F-103-short", "core", "killed",
     (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
      "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */"),
