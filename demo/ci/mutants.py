@@ -1108,12 +1108,13 @@ mut("F-047", "core", "killed",
      "    for (size_t i = 0; i < len; i++) {   /* MUTANT: v1.4.0's linear membership */\n"
      "        if (arr[i] == seg) return true;\n    }\n    return false;"),
     why="builder membership is a linear scan again: O(n^2) per remove-and-re-add (f047_builder_cost_is_flat)")
-mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the publish loop
+mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the publish loop; publish-first: it leaves
+    # through publish_unlock_flush, or the request it never lowers would hang every later flush (F-214)
     (CMP, "        tl_manifest_t* live = tl_manifest_acquire(tl->manifest);\n        TL_UNLOCK_WRITER(tl);\n"
           "        tl_manifest_release(new_manifest);\n        tl_manifest_release(ctx->base_manifest);\n"
           "        ctx->base_manifest = live;\n",
      "        TL_UNLOCK_WRITER(tl);   /* MUTANT: v1.4.0's strict publish, the merge never lands */\n"
-     "        TL_UNLOCK_FLUSH(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n"),
+     "        publish_unlock_flush(tl);\n        tl_manifest_release(new_manifest);\n        return TL_EBUSY;\n"),
     why="publish discards the merge after any flush instead of rebasing (f044_publish_rebases_over_a_flush)")
 mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
     why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
