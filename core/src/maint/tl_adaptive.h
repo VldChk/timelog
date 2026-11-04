@@ -179,6 +179,14 @@ tl_ts_t tl_adaptive_compute_candidate(const tl_adaptive_state_t* state,
 void tl_adaptive_record_success(tl_adaptive_state_t* state);
 void tl_adaptive_record_failure(tl_adaptive_state_t* state);
 
+/**
+ * w (>= 1) snapped half-up to a multiple of q, at least one q; w when q <= 0.
+ * The threshold ceil(q/2) = q/2 + q%2 rounds half up for odd and even quanta
+ * and cannot overflow, unlike (q+1)/2 at q = INT64_MAX (F-026); a round-up
+ * past TL_TS_MAX is skipped.
+ */
+tl_ts_t tl__adaptive_snap(tl_ts_t w, tl_ts_t q);
+
 /*===========================================================================
  * Internal Computation Helpers (Exposed for Testing)
  *

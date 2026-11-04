@@ -382,3 +382,18 @@ void tl_adaptive_record_failure(tl_adaptive_state_t* state) {
         state->consecutive_failures++;
     }
 }
+
+/*===========================================================================
+ * The Integer Snap
+ *===========================================================================*/
+
+tl_ts_t tl__adaptive_snap(tl_ts_t w, tl_ts_t q) {
+    if (q <= 0) {
+        return w;
+    }
+    tl_ts_t snapped = w - w % q;
+    if (w % q >= q / 2 + q % 2 && snapped <= TL_TS_MAX - q) {
+        snapped += q;
+    }
+    return (snapped > 0) ? snapped : q;   /* never below one quantum (F-032) */
+}

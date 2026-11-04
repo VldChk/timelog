@@ -1508,6 +1508,36 @@ static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
     return w;
 }
 
+tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segment_t* old, tl_ts_t end) {
+    TL_ASSERT(old != NULL && old->page_count > 0 && end > old->max_ts);
+    tl_compact_ctx_init(ctx, tl, &tl->alloc, 1);
+    tl_page_t** pages = (tl_page_t**)tl__mallocarray(ctx->alloc, old->page_count, sizeof *pages);
+    ctx->input_l1 = (tl_segment_t**)tl__malloc(ctx->alloc, sizeof *ctx->input_l1);
+    ctx->output_l1 = (tl_segment_t**)tl__malloc(ctx->alloc, sizeof *ctx->output_l1);
+    if (pages == NULL || ctx->input_l1 == NULL || ctx->output_l1 == NULL) {
+        tl__free(ctx->alloc, pages);
+        return TL_ENOMEM;
+    }
+    ctx->input_l1[ctx->input_l1_len++] = tl_segment_acquire(old);
+    ctx->output_l1_cap = 1;
+    for (uint32_t i = 0; i < old->page_count; i++) {
+        pages[i] = old->catalog.pages[i].page;
+    }
+    /* old's generation keeps the read path's tie order; its watermark keeps
+     * a newer delete still in L0 applying to its records (CP6d 2.5). */
+    tl_status_t st = tl_segment_build_l1_pages(ctx->alloc, pages, old->page_count, old->window_start, end,
+                                               false, old->generation, old->applied_seq, &ctx->output_l1[0]);
+    tl__free(ctx->alloc, pages);
+    if (st != TL_OK) {
+        return st;
+    }
+    ctx->output_l1_len = 1;
+    TL_LOCK_WRITER(tl);
+    ctx->base_manifest = tl_manifest_acquire(tl->manifest);
+    TL_UNLOCK_WRITER(tl);
+    return TL_OK;
+}
+
 tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
     TL_ASSERT(tl != NULL);
     if (capped != NULL) {

@@ -278,6 +278,19 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx);
 tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx);
 
 /**
+ * Initialize ctx as the cut of the L1 segment old (CP6d): its one input is
+ * old, its one output a new L1 segment over old's pages in order, with the
+ * window [old->window_start, end), old's generation and old's applied_seq;
+ * its base, the live manifest. No record is copied. The caller publishes it
+ * with tl_compact_publish, which rebases it over a flush as any compaction,
+ * and destroys ctx whatever this returns.
+ *
+ * @param end  The cut window's end, past old's last record
+ * @return TL_OK, or TL_ENOMEM
+ */
+tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segment_t* old, tl_ts_t end);
+
+/**
  * Run select -> merge -> publish once. The publish cannot lose to a flush
  * (see tl_compact_publish), so a merge is never thrown away.
  *
