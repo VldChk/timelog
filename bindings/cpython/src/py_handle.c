@@ -24,11 +24,13 @@
  */
 
 #include "timelogpy/py_handle.h"
+#include "timelogpy/py_module_state.h"   /* TL_PY_PRESERVE_EXC_* */
 
 #include <assert.h>   /* assert for debug checks */
 #include <inttypes.h> /* PRIu64 for portable uint64_t formatting */
 #include <stdio.h>    /* fprintf, stderr */
 #include <stdlib.h>   /* malloc, free - NOT Python allocators in on_drop */
+#include <string.h>   /* memset */
 
 #ifdef MS_WINDOWS
 #  include <windows.h>
@@ -84,13 +86,27 @@ void tl_py_test_hold_env(const char* name)
     tl_py_test_hold(hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0);
 }
 
-/* Test seam (F-158): the next live-table growth fails as if its calloc did. */
+/* Test seam (F-158): the next live-table growth fails as if its malloc did. */
 static atomic_int tl_py_test_fail_growth;
 
 void tl_py_test_fail_next_live_growth(void)
 {
     atomic_store_explicit(&tl_py_test_fail_growth, 1, memory_order_relaxed);
 }
+
+/* Test seam (F-008): while armed, every malloc of this file fails. */
+static atomic_int tl_py_test_fail_allocs;
+
+void tl_py_test_fail_allocations(int on)
+{
+    atomic_store_explicit(&tl_py_test_fail_allocs, on, memory_order_relaxed);
+}
+
+static void* tl_py_test_malloc(size_t n)
+{
+    return atomic_load_explicit(&tl_py_test_fail_allocs, memory_order_relaxed) ? NULL : malloc(n);
+}
+#  define malloc(n) tl_py_test_malloc(n)
 
 /* Acquisitions and the longest hold of each binding mutex, for
  * Timelog._lock_stats(). Written only by the holder. A hold is timed in the
@@ -127,42 +143,66 @@ void tl_py_mutex_note_unlock(tl_py_mutex_t* m)
  * Live Handle Tracking (multiset)
  *===========================================================================*/
 
-/* Hash table entry states */
-#define TL_PY_LIVE_EMPTY     0
-#define TL_PY_LIVE_FULL      1
-#define TL_PY_LIVE_TOMBSTONE 2
+/* The live table (F-095, F-105): CPython's dict layout. Entries, one per
+ * distinct live payload, sit in first-insert order; an open-addressing index
+ * (linear probing, at most 2/3 full) maps a payload to its entry. A payload
+ * whose count falls to 0 leaves a hole (obj NULL) and a dummy index slot
+ * until the next rebuild, which copies the live entries in order and is sized
+ * from the live count: holes vanish, and the table follows the live payloads,
+ * not every address ever stored. One allocation: header, entries, index.
+ *
+ * Writers hold live_lock. The lock-free walker (tl_py_handle_ctx_traverse)
+ * reads e[0..used) and nothing else:
+ *   - append:  obj/count/epoch stored, THEN used + 1 (release); the walker
+ *              loads used (acquire) and reads below it
+ *   - hole:    obj -> NULL (seq_cst), and the walker loads obj seq_cst: a
+ *              walker that registers after a drain's traverse_readers gate saw
+ *              zero is ordered after the hole and skips it
+ *   - rebuild: the new table is filled, then published (seq_cst); the old one
+ *              is freed at once when no walker is registered, else kept on
+ *              retired_tables until a rebuild sees none, or teardown
+ * A walker that sees obj != NULL sees a reference nobody can release under it:
+ * removals need live_lock, and every Py_DECREF path gates on traverse_readers
+ * (drains defer, release_all waits). Missing an in-flight insert, or seeing a
+ * hole whose Py_DECREF is still to come, only over-retains for one GC cycle. */
+#define TL_PY_LIVE_EMPTY   0u   /* index slot: free */
+#define TL_PY_LIVE_DUMMY   1u   /* index slot: its entry became a hole; any other value s: entry s - 2 */
+#define TL_PY_LIVE_MIN_CAP 64   /* index slots of the smallest table */
+/* Most distinct live payloads: entry numbers fit the 32-bit index slots. */
+#define TL_PY_LIVE_MAX     ((size_t)1 << 31)
 
-/* Entry publication contract (enables the lock-free tp_traverse fallback):
- *   - publish:   obj/count stores, THEN state -> FULL with release
- *   - retire:    state -> TOMBSTONE with release, THEN obj/count clears
- *   - count updates on existing entries are atomic RMW
- *   - retire stores and the lock-free reader's state loads are seq_cst so
- *     they order against the seq_cst traverse_readers gates (a reader that
- *     registers after a drain's gate observed zero is SC-ordered after the
- *     TOMBSTONE store and must skip the entry)
- * A reader that observes state==FULL therefore always sees a valid obj
- * whose strong reference cannot be released concurrently: removals require
- * live_lock, and every DECREF path gates on traverse_readers (drains defer,
- * release_all waits). Under-observation (missing an in-flight insert, or
- * seeing a TOMBSTONE for a not-yet-DECREF'd drop) only over-retains for one
- * GC cycle — never the unsound over-report direction. */
 struct tl_py_live_entry {
-    PyObject* _Atomic obj;
-    _Atomic(uint64_t) count;
-    uint64_t          epoch;   /* pin_epoch at the FIRST insert of this entry; live_lock */
-    _Atomic(uint8_t)  state;
+    PyObject* _Atomic obj;     /* NULL: a hole */
+    _Atomic(uint64_t) count;   /* records that hold obj */
+    uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */
 };
 
-/* Single-allocation table, published via ctx->live_tab (release store).
- * Resized-out tables are chained on ctx->retired_tables and freed only at
- * ctx teardown, so a lock-free traverse can keep walking a stale table
- * safely. Memory cost is bounded by the doubling schedule (< 1x current). */
 struct tl_py_live_table {
     struct tl_py_live_table* next_retired;
-    size_t                   cap;
-    struct tl_py_live_entry  e[];
+    size_t                   cap;    /* index slots, a power of two */
+    _Atomic(size_t)          used;   /* entries appended, holes included */
+    struct tl_py_live_entry  e[];    /* tl_py_live_usable(cap) entries, then cap uint32_t index slots */
 };
 typedef struct tl_py_live_table tl_py_live_table_t;
+
+static size_t tl_py_live_usable(size_t cap)
+{
+    return cap / 3 * 2;
+}
+
+static uint32_t* tl_py_live_index(tl_py_live_table_t* tab)
+{
+    return (uint32_t*)(tab->e + tl_py_live_usable(tab->cap));
+}
+
+static void tl_py_live_free_tables(tl_py_live_table_t* tab)
+{
+    while (tab != NULL) {
+        tl_py_live_table_t* next = tab->next_retired;
+        free(tab);
+        tab = next;
+    }
+}
 
 /*
  * The interpreter owning the currently-attached Python thread state, or NULL
@@ -253,64 +293,71 @@ static size_t tl_py_live_hash_ptr(const void* ptr)
     return (size_t)x;
 }
 
-static tl_status_t tl_py_live_rehash(tl_py_handle_ctx_t* ctx, size_t new_cap)
+/* A new table sized from the live count (F-095): room for `needed` more
+ * entries and a third of the live ones, at least TL_PY_LIVE_MIN_CAP index
+ * slots. The live entries move over in order (F-105), the holes stay behind.
+ * Caller holds live_lock. */
+static tl_status_t tl_py_live_rebuild(tl_py_handle_ctx_t* ctx, size_t needed)
 {
-    tl_py_live_table_t* old_tab = atomic_load_explicit(&ctx->live_tab,
-                                                       memory_order_relaxed);
-
+    size_t live = ctx->live_len;
+    if (live > TL_PY_LIVE_MAX || needed > TL_PY_LIVE_MAX - live) {
+        return TL_ENOMEM;
+    }
+    uint64_t cap = TL_PY_LIVE_MIN_CAP;
+    while (cap < 2 * (uint64_t)(live + needed)) {
+        cap *= 2;
+    }
+    uint64_t bytes = sizeof(tl_py_live_table_t) + cap / 3 * 2 * sizeof(tl_py_live_entry_t) + cap * sizeof(uint32_t);
 #ifdef TL_PY_MODULE_TEST_HOOKS
-    if (atomic_exchange_explicit(&tl_py_test_fail_growth, 0, memory_order_relaxed)) {
+    if (needed > 0 && atomic_exchange_explicit(&tl_py_test_fail_growth, 0, memory_order_relaxed)) {
         return TL_ENOMEM;
     }
 #endif
-    tl_py_live_table_t* tab = (tl_py_live_table_t*)calloc(
-        1, sizeof(*tab) + new_cap * sizeof(tab->e[0]));
+    /* libc malloc under live_lock; only the index needs zeroes, the entries
+     * are written as they are appended (untouched pages cost no memory). */
+    tl_py_live_table_t* tab = bytes <= SIZE_MAX ? (tl_py_live_table_t*)malloc((size_t)bytes) : NULL;
     if (tab == NULL) {
         return TL_ENOMEM;
     }
-    tab->cap = new_cap;
+    tab->next_retired = NULL;
+    tab->cap = (size_t)cap;
+    uint32_t* index = tl_py_live_index(tab);
+    memset(index, 0, tab->cap * sizeof(*index));
 
-    size_t new_len = 0;
-    if (old_tab != NULL) {
-        for (size_t i = 0; i < old_tab->cap; i++) {
-            if (atomic_load_explicit(&old_tab->e[i].state,
-                                     memory_order_relaxed)
-                    == TL_PY_LIVE_FULL) {
-                /* Reinsert into the not-yet-published table: plain-order
-                 * stores are fine, the release below publishes them all. */
-                PyObject* obj = old_tab->e[i].obj;
-                uint64_t count = atomic_load_explicit(&old_tab->e[i].count,
-                                                      memory_order_relaxed);
-                size_t mask = new_cap - 1;
-                size_t idx = tl_py_live_hash_ptr(obj) & mask;
-                for (;;) {
-                    tl_py_live_entry_t* e = &tab->e[idx];
-                    if (atomic_load_explicit(&e->state,
-                                             memory_order_relaxed)
-                            == TL_PY_LIVE_EMPTY) {
-                        e->obj = obj;
-                        e->epoch = old_tab->e[i].epoch;
-                        atomic_store_explicit(&e->count, count,
-                                              memory_order_relaxed);
-                        atomic_store_explicit(&e->state, TL_PY_LIVE_FULL,
-                                              memory_order_relaxed);
-                        new_len++;
-                        break;
-                    }
-                    idx = (idx + 1) & mask;
-                }
+    size_t n = 0;
+    tl_py_live_table_t* old = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    if (old != NULL) {
+        size_t mask = tab->cap - 1;
+        size_t used = atomic_load_explicit(&old->used, memory_order_relaxed);
+        for (size_t i = 0; i < used; i++) {
+            PyObject* obj = atomic_load_explicit(&old->e[i].obj, memory_order_relaxed);
+            if (obj == NULL) {
+                continue;   /* a hole */
             }
+            atomic_init(&tab->e[n].obj, obj);
+            atomic_init(&tab->e[n].count, atomic_load_explicit(&old->e[i].count, memory_order_relaxed));
+            tab->e[n].epoch = old->e[i].epoch;
+            size_t pos = tl_py_live_hash_ptr(obj) & mask;
+            while (index[pos] != TL_PY_LIVE_EMPTY) {   /* distinct payloads: nothing to compare */
+                pos = (pos + 1) & mask;
+            }
+            index[pos] = (uint32_t)(n + 2);
+            n++;
         }
-        /* A lock-free traverse may still be walking old_tab: never free it
-         * here. Chain it; freed at ctx teardown. */
-        old_tab->next_retired = ctx->retired_tables;
-        ctx->retired_tables = old_tab;
+        old->next_retired = ctx->retired_tables;
+        ctx->retired_tables = old;
     }
+    assert(n == live);
+    atomic_init(&tab->used, n);
 
-    ctx->live_len = new_len;
-    ctx->live_tombstones = 0;
-    atomic_store_explicit(&ctx->live_tab, tab, memory_order_release);
-
+    /* Publish, then free what no walker can be on: a walker registers, then
+     * reloads the table (a Dekker pair, both sides seq_cst), so with zero
+     * registered nobody holds an old table now or can reach one later. */
+    atomic_store_explicit(&ctx->live_tab, tab, memory_order_seq_cst);
+    if (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {
+        tl_py_live_free_tables(ctx->retired_tables);
+        ctx->retired_tables = NULL;
+    }
     return TL_OK;
 }
 
@@ -359,33 +406,17 @@ tl_py_end_drain(tl_py_handle_ctx_t* ctx)
     atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_release);
 }
 
-/* Room for `needed` more entries at a load factor <= ~0.7 (tombstones
- * included). grow == 0: TL_EBUSY instead of the rehash (O(live)), so a writer
- * holding core_lock can grow the table after releasing it (F-173). */
+/* Room for `needed` more entries. grow == 0: TL_EBUSY instead of the rebuild
+ * (O(live)), so a writer holding core_lock rebuilds after releasing it
+ * (F-173). Caller holds live_lock. */
 static tl_status_t tl_py_live_ensure(tl_py_handle_ctx_t* ctx, size_t needed, int grow)
 {
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
-    size_t cap = (tab != NULL) ? tab->cap : 0;
-    if (cap != 0 && (ctx->live_len + ctx->live_tombstones + needed) * 10 <= cap * 7) {
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    if (tab != NULL &&
+        needed <= tl_py_live_usable(tab->cap) - atomic_load_explicit(&tab->used, memory_order_relaxed)) {
         return TL_OK;
     }
-    if (!grow) {
-        return TL_EBUSY;
-    }
-    size_t new_cap = (cap != 0) ? cap : 32;
-    tl_status_t st = TL_OK;
-    do {   /* double at least once; a rehash drops the tombstones */
-        if (new_cap > SIZE_MAX / 128) {
-            st = TL_EOVERFLOW;
-            break;
-        }
-        new_cap *= 2;
-    } while ((ctx->live_len + needed) * 10 > new_cap * 7);
-    if (st == TL_OK) {
-        st = tl_py_live_rehash(ctx, new_cap);
-    }
-    return st;
+    return grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;
 }
 /*===========================================================================
  * Compile-Time Validation
@@ -432,7 +463,6 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     atomic_init(&ctx->live_tab, NULL);
     ctx->retired_tables = NULL;
     ctx->live_len = 0;
-    ctx->live_tombstones = 0;
     atomic_init(&ctx->traverse_readers, 0);
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {
@@ -440,6 +470,7 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
         ctx->test_drain_hold_us = hold != NULL ? (uint32_t)strtoul(hold, NULL, 10) : 0;
     }
     atomic_init(&ctx->test_pushes, 0);
+    atomic_init(&ctx->test_walked, 0);
 #endif
 
     tl_py_mutex_init(&ctx->pin_lock);
@@ -449,14 +480,16 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
 
 tl_py_handle_ctx_t* tl_py_handle_ctx_new(uint32_t drain_batch_limit)
 {
-    tl_py_handle_ctx_t* ctx = PyMem_Malloc(sizeof(*ctx));
+    /* The RAW domain: the last decref may run with no thread state attached
+     * (F-117), where PyMem_Free crashes in pymalloc. */
+    tl_py_handle_ctx_t* ctx = PyMem_RawMalloc(sizeof(*ctx));
     if (ctx == NULL) {
         PyErr_NoMemory();
         return NULL;
     }
 
     if (tl_py_handle_ctx_init(ctx, drain_batch_limit) != TL_OK) {
-        PyMem_Free(ctx);
+        PyMem_RawFree(ctx);
         PyErr_NoMemory();
         return NULL;
     }
@@ -518,7 +551,7 @@ void tl_py_handle_ctx_decref(tl_py_handle_ctx_t* ctx)
     int heap_allocated = ctx->heap_allocated;
     tl_py_handle_ctx_destroy(ctx);
     if (heap_allocated) {
-        PyMem_Free(ctx);
+        PyMem_RawFree(ctx);
     }
 }
 
@@ -554,21 +587,11 @@ void tl_py_handle_ctx_destroy(tl_py_handle_ctx_t* ctx)
     }
 #endif
 
-    {
-        tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                       memory_order_relaxed);
-        free(tab);
-        atomic_store_explicit(&ctx->live_tab, NULL, memory_order_relaxed);
-        tl_py_live_table_t* r = ctx->retired_tables;
-        while (r != NULL) {
-            tl_py_live_table_t* next = r->next_retired;
-            free(r);
-            r = next;
-        }
-        ctx->retired_tables = NULL;
-    }
+    free(atomic_load_explicit(&ctx->live_tab, memory_order_relaxed));
+    atomic_store_explicit(&ctx->live_tab, NULL, memory_order_relaxed);
+    tl_py_live_free_tables(ctx->retired_tables);
+    ctx->retired_tables = NULL;
     ctx->live_len = 0;
-    ctx->live_tombstones = 0;
 }
 
 /*===========================================================================
@@ -727,25 +750,31 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
  * Performs deferred Py_DECREF for retired objects on that thread.
  *===========================================================================*/
 
+/* The index slot of obj's entry, or the free slot where its entry would go.
+ * A free slot always exists: at most 2/3 of the slots are in use. Caller
+ * holds live_lock. */
+static size_t tl_py_live_probe(tl_py_live_table_t* tab, PyObject* obj)
+{
+    const uint32_t* index = tl_py_live_index(tab);
+    size_t mask = tab->cap - 1;
+    for (size_t pos = tl_py_live_hash_ptr(obj) & mask;; pos = (pos + 1) & mask) {
+        uint32_t s = index[pos];
+        if (s == TL_PY_LIVE_EMPTY ||
+            (s != TL_PY_LIVE_DUMMY && atomic_load_explicit(&tab->e[s - 2].obj, memory_order_relaxed) == obj)) {
+            return pos;
+        }
+    }
+}
+
 /* obj's live-table entry, or NULL. Caller holds live_lock. */
 static tl_py_live_entry_t* tl_py_live_find_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
-    if (tab == NULL || tab->cap == 0) {
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    if (tab == NULL) {
         return NULL;
     }
-    size_t mask = tab->cap - 1;
-    for (size_t idx = tl_py_live_hash_ptr(obj) & mask;; idx = (idx + 1) & mask) {
-        tl_py_live_entry_t* e = &tab->e[idx];
-        uint8_t state = atomic_load_explicit(&e->state, memory_order_relaxed);
-        if (state == TL_PY_LIVE_EMPTY) {
-            return NULL;
-        }
-        if (state == TL_PY_LIVE_FULL && e->obj == obj) {
-            return e;
-        }
-    }
+    uint32_t s = tl_py_live_index(tab)[tl_py_live_probe(tab, obj)];
+    return s != TL_PY_LIVE_EMPTY ? &tab->e[s - 2] : NULL;
 }
 
 /* Epoch at which obj's live-table entry was first inserted; 0 ("assume
@@ -1006,92 +1035,63 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
  * Hard rule: no Py_DECREF, warning, weakref callback or any other code
  * that may execute Python may run while live_lock is held — otherwise a
  * __del__ that touches the same context would deadlock or reenter the
- * table mid-mutation. release_all and traverse therefore build a local
- * array of strong references under the lock, then drop the lock before
- * Py_DECREF or visit() touches each entry.
+ * table mid-mutation. release_all detaches the table under the lock and
+ * releases its payloads after unlocking; traverse takes no lock at all.
  *===========================================================================*/
 
 /* The caller made room (tl_py_live_ensure). */
 static void tl_py_live_insert_locked(tl_py_handle_ctx_t* ctx, PyObject* obj,
                                      uint64_t ins_epoch)
 {
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
-    size_t mask = tab->cap - 1;
-    size_t idx = tl_py_live_hash_ptr(obj) & mask;
-    size_t first_tombstone = (size_t)-1;
-
-    for (;;) {
-        tl_py_live_entry_t* e = &tab->e[idx];
-        uint8_t state = atomic_load_explicit(&e->state, memory_order_relaxed);
-        if (state == TL_PY_LIVE_EMPTY) {
-            if (first_tombstone != (size_t)-1) {
-                e = &tab->e[first_tombstone];
-                ctx->live_tombstones--;
-            }
-            /* Publication order for lock-free readers: obj and count are
-             * visible BEFORE state flips to FULL (release). */
-            e->obj = obj;
-            e->epoch = ins_epoch;
-            atomic_store_explicit(&e->count, 1, memory_order_relaxed);
-            atomic_store_explicit(&e->state, TL_PY_LIVE_FULL,
-                                  memory_order_release);
-            ctx->live_len++;
-            return;
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    uint32_t* index = tl_py_live_index(tab);
+    size_t pos = tl_py_live_probe(tab, obj);
+    if (index[pos] != TL_PY_LIVE_EMPTY) {
+        tl_py_live_entry_t* e = &tab->e[index[pos] - 2];
+        if (ins_epoch < e->epoch) {
+            e->epoch = ins_epoch;   /* keep the oldest (most conservative) */
         }
-        if (state == TL_PY_LIVE_TOMBSTONE) {
-            if (first_tombstone == (size_t)-1) {
-                first_tombstone = idx;
-            }
-        } else if (e->obj == obj) {
-            if (ins_epoch < e->epoch) {
-                e->epoch = ins_epoch;   /* keep the oldest (most conservative) */
-            }
-            atomic_fetch_add_explicit(&e->count, 1, memory_order_relaxed);
-            return;
-        }
-        idx = (idx + 1) & mask;
+        atomic_store_explicit(&e->count, atomic_load_explicit(&e->count, memory_order_relaxed) + 1,
+                              memory_order_relaxed);
+        return;
     }
+    size_t i = atomic_load_explicit(&tab->used, memory_order_relaxed);
+    tl_py_live_entry_t* e = &tab->e[i];
+    atomic_store_explicit(&e->obj, obj, memory_order_relaxed);
+    atomic_store_explicit(&e->count, 1, memory_order_relaxed);
+    e->epoch = ins_epoch;
+    index[pos] = (uint32_t)(i + 2);
+    atomic_store_explicit(&tab->used, i + 1, memory_order_release);   /* e[i] to the walker */
+    ctx->live_len++;
 }
 
 static void tl_py_live_drop_locked(tl_py_handle_ctx_t* ctx, PyObject* obj)
 {
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
-    if (tab == NULL || tab->cap == 0) {
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    if (tab == NULL) {
         return;
     }
-    size_t mask = tab->cap - 1;
-    size_t idx = tl_py_live_hash_ptr(obj) & mask;
-
-    for (;;) {
-        tl_py_live_entry_t* e = &tab->e[idx];
-        uint8_t state = atomic_load_explicit(&e->state, memory_order_relaxed);
-        if (state == TL_PY_LIVE_EMPTY) {
-            return;
-        }
-        if (state == TL_PY_LIVE_FULL && e->obj == obj) {
-            uint64_t count = atomic_load_explicit(&e->count,
-                                                  memory_order_relaxed);
-            if (count > 1) {
-                atomic_store_explicit(&e->count, count - 1,
-                                      memory_order_relaxed);
-                return;
-            }
-            /* Retire order for lock-free readers: state leaves FULL
-             * (release) BEFORE obj/count are cleared, so a reader that saw
-             * FULL never observes a wiped obj. The object itself stays
-             * alive past this call: its Py_DECREF is deferred until after
-             * live_lock is released. */
-            atomic_store_explicit(&e->state, TL_PY_LIVE_TOMBSTONE,
-                                  memory_order_seq_cst);
-            e->obj = NULL;
-            atomic_store_explicit(&e->count, 0, memory_order_relaxed);
-            ctx->live_len--;
-            ctx->live_tombstones++;
-            return;
-        }
-        idx = (idx + 1) & mask;
+    uint32_t* index = tl_py_live_index(tab);
+    size_t pos = tl_py_live_probe(tab, obj);
+    if (index[pos] == TL_PY_LIVE_EMPTY) {
+        return;
+    }
+    tl_py_live_entry_t* e = &tab->e[index[pos] - 2];
+    uint64_t count = atomic_load_explicit(&e->count, memory_order_relaxed);
+    if (count > 1) {
+        atomic_store_explicit(&e->count, count - 1, memory_order_relaxed);
+        return;
+    }
+    /* A hole. The payload stays alive past this call: its Py_DECREF comes
+     * after live_lock is released, and after the walkers (traverse_readers). */
+    atomic_store_explicit(&e->obj, NULL, memory_order_seq_cst);
+    index[pos] = TL_PY_LIVE_DUMMY;
+    ctx->live_len--;
+    /* Shrink once the live payloads fill under 1/16 of the index (F-095):
+     * the table follows deletes too, not only later inserts. Out of memory
+     * keeps the table as it is. */
+    if (tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len < tab->cap / 16) {
+        (void)tl_py_live_rebuild(ctx, 0);
     }
 }
 
@@ -1145,8 +1145,13 @@ tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, PyObject* const* objs, s
 #ifdef TL_PY_MODULE_TEST_HOOKS
 size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx)
 {
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_acquire);
-    return tab != NULL ? tab->cap : 0;
+    /* A walker's handshake, not live_lock (Timelog._lock_stats() counts
+     * live_lock): a rebuild frees no table this one can still read. */
+    atomic_fetch_add_explicit(&ctx->traverse_readers, 1, memory_order_seq_cst);
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_seq_cst);
+    size_t cap = tab != NULL ? tab->cap : 0;
+    atomic_fetch_sub_explicit(&ctx->traverse_readers, 1, memory_order_seq_cst);
+    return cap;
 }
 #endif
 
@@ -1193,95 +1198,39 @@ void tl_py_live_release_all(tl_py_handle_ctx_t* ctx)
         return;
     }
 
-    PyObject** refs = NULL;
-    size_t total = 0;
-
-    /* Phase 1: collect strong refs under live_lock; clear the table.
-     * The table allocation itself is NOT freed here (a lock-free traverse
-     * may be walking it); it is reused, and finally freed at ctx teardown. */
+    /* F-008: detach the tables under live_lock, then release each payload
+     * once per record straight from its entry and free them: no scratch
+     * array, so nothing to allocate and nothing to leak. */
     TL_PY_MUTEX_LOCK(&ctx->live_lock);
-    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab,
-                                                   memory_order_relaxed);
+    tl_py_live_table_t* tab = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);
+    tl_py_live_table_t* retired = ctx->retired_tables;
+    atomic_store_explicit(&ctx->live_tab, NULL, memory_order_seq_cst);
+    ctx->retired_tables = NULL;
+    ctx->live_len = 0;
+    TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
+
+    /* A lock-free walker may still be on a detached table and borrow its
+     * payloads: wait it out. Walkers never park, so the spin is short. */
+    while (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) != 0) {
+        tl_py_cpu_yield();
+    }
+    tl_py_live_free_tables(retired);
     if (tab == NULL) {
-        TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
         return;
     }
 
-    /* Two-pass: count the multiset total (live_len counts distinct
-     * entries; total refs = sum of e->count over FULL entries). */
-    size_t needed = 0;
-    for (size_t i = 0; i < tab->cap; i++) {
-        if (atomic_load_explicit(&tab->e[i].state, memory_order_relaxed)
-                == TL_PY_LIVE_FULL) {
-            needed += (size_t)atomic_load_explicit(&tab->e[i].count,
-                                                   memory_order_relaxed);
+    /* No lock held: a __del__ may run Python freely. */
+    size_t used = atomic_load_explicit(&tab->used, memory_order_relaxed);
+    TL_PY_PRESERVE_EXC_BEGIN;
+    for (size_t i = 0; i < used; i++) {
+        PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_relaxed);
+        uint64_t c = obj != NULL ? atomic_load_explicit(&tab->e[i].count, memory_order_relaxed) : 0;
+        for (; c > 0; c--) {
+            Py_DECREF(obj);
         }
     }
-
-    if (needed > 0) {
-        /* libc malloc, not PyMem_*: the latter can acquire CPython's
-         * internal allocator lock and reach back into Python state, which
-         * is forbidden while we still hold live_lock. */
-        refs = (PyObject**)malloc(needed * sizeof(PyObject*));
-        if (refs == NULL) {
-            /* OOM. We must not Py_DECREF under live_lock, so the only safe
-             * option is to drop the entries here and let the payloads leak
-             * until interpreter teardown. The ctx is being destroyed
-             * anyway; the alternative is deadlock or UAF via __del__. */
-            for (size_t i = 0; i < tab->cap; i++) {
-                tl_py_live_entry_t* e = &tab->e[i];
-                atomic_store_explicit(&e->state, TL_PY_LIVE_EMPTY,
-                                      memory_order_seq_cst);
-                e->obj = NULL;
-                atomic_store_explicit(&e->count, 0, memory_order_relaxed);
-            }
-            ctx->live_len = 0;
-            ctx->live_tombstones = 0;
-            TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
-#ifndef NDEBUG
-            fprintf(stderr,
-                "WARNING: tl_py_live_release_all OOM during snapshot; "
-                "deliberately leaked tracked PyObjects.\n");
-#endif
-            return;
-        }
-    }
-
-    for (size_t i = 0; i < tab->cap; i++) {
-        tl_py_live_entry_t* e = &tab->e[i];
-        if (atomic_load_explicit(&e->state, memory_order_relaxed)
-                == TL_PY_LIVE_FULL) {
-            uint64_t c = atomic_load_explicit(&e->count,
-                                              memory_order_relaxed);
-            for (; c > 0; c--) {
-                refs[total++] = e->obj;
-            }
-            /* Retire order: state leaves FULL before obj is wiped. */
-            atomic_store_explicit(&e->state, TL_PY_LIVE_EMPTY,
-                                  memory_order_seq_cst);
-            e->obj = NULL;
-            atomic_store_explicit(&e->count, 0, memory_order_relaxed);
-        }
-    }
-
-    ctx->live_len = 0;
-    ctx->live_tombstones = 0;
-    TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
-
-    /* Wait out any in-flight lock-free tp_traverse walker before releasing
-     * the refs it may be borrowing. Walkers never park, so this is a short
-     * bounded spin (close paths are allowed to wait; traverse is not). */
-    while (atomic_load_explicit(&ctx->traverse_readers,
-                                memory_order_seq_cst) != 0) {
-        tl_py_cpu_yield();
-    }
-
-    /* Phase 2: Py_DECREF outside live_lock. __del__ may reenter Python
-     * freely now that no internal lock is held. */
-    for (size_t i = 0; i < total; i++) {
-        Py_DECREF(refs[i]);
-    }
-    free(refs);
+    TL_PY_PRESERVE_EXC_END;
+    free(tab);
 }
 
 int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* arg)
@@ -1311,39 +1260,31 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
      * without an attached thread state (late-finalization GC).
      *
      * Lifetime of the borrowed obj pointers: while traverse_readers != 0,
-     * drains defer their Py_DECREFs and release_all waits, so nothing a
-     * FULL entry names can be freed before we unregister. Registration is
-     * seq_cst and so are the retire-side state stores and our state loads,
-     * so a walker that registers after a drain's reader-gate observed zero
-     * is ordered after the corresponding TOMBSTONE store and skips the
-     * entry. The table is reloaded AFTER registration so a concurrent
-     * rehash cannot strand us on a view whose releases predate it. */
+     * drains defer their Py_DECREFs, release_all waits and a rebuild frees
+     * no old table, so nothing an entry names can be freed before we
+     * unregister. Registration, the hole stores and our obj loads are
+     * seq_cst, so a walker that registers after a drain's reader gate
+     * observed zero is ordered after the hole and skips it. The table is
+     * reloaded AFTER registration (seq_cst: the rebuild's side of the pair
+     * is its store, then its traverse_readers load).
+     *
+     * F-105: the entries are walked in first-insert order, so the collector
+     * visits the payloads about in their allocation order, and only the
+     * entries in use: no empty index slot. */
     atomic_fetch_add_explicit(&ctx->traverse_readers, 1,
                               memory_order_seq_cst);
-    tab = atomic_load_explicit(&ctx->live_tab, memory_order_acquire);
+    tab = atomic_load_explicit(&ctx->live_tab, memory_order_seq_cst);
     int rc = 0;
     if (tab != NULL) {
-        for (size_t i = 0; i < tab->cap; i++) {
-            tl_py_live_entry_t* e = &tab->e[i];
-            if (atomic_load_explicit(&e->state, memory_order_seq_cst)
-                    != TL_PY_LIVE_FULL) {
-                continue;
-            }
-            PyObject* obj = atomic_load_explicit(&e->obj,
-                                                 memory_order_relaxed);
-            if (obj == NULL) {
-                continue;
-            }
-            uint64_t c = atomic_load_explicit(&e->count,
-                                              memory_order_relaxed);
-            for (; c > 0; c--) {
+        size_t used = atomic_load_explicit(&tab->used, memory_order_acquire);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        atomic_fetch_add_explicit(&ctx->test_walked, used, memory_order_relaxed);
+#endif
+        for (size_t i = 0; i < used && rc == 0; i++) {
+            PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);
+            uint64_t c = obj != NULL ? atomic_load_explicit(&tab->e[i].count, memory_order_relaxed) : 0;
+            for (; c > 0 && rc == 0; c--) {
                 rc = visit(obj, arg);
-                if (rc != 0) {
-                    break;
-                }
-            }
-            if (rc != 0) {
-                break;
             }
         }
     }

@@ -1325,16 +1325,13 @@ mut("F-170", "py", "killed", (PYH, "                if (_Py_IsImmortal(n->obj)) 
 mut("F-170-carry", "py", "killed",
     (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n",
      "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);\n"
-     "                tl_py_live_table_t* t_ = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);   /* MUTANT */\n"
-     "                for (size_t j = 0; t_ != NULL && j < t_->cap; j++) {   /* the planned carry: a payload with */\n"
-     "                    if (atomic_load(&t_->e[j].state) == TL_PY_LIVE_FULL && t_->e[j].obj == slots[i].node->obj &&\n"
-     "                        atomic_load(&t_->e[j].count) > 1) {   /* another live record goes at once */\n"
-     "                        slots[i].ins = UINT64_MAX;\n"
-     "                    }\n"
+     "                tl_py_live_entry_t* e_ = tl_py_live_find_locked(ctx, slots[i].node->obj);   /* MUTANT */\n"
+     "                if (e_ != NULL && atomic_load(&e_->count) > 1) {   /* the planned carry: a payload with */\n"
+     "                    slots[i].ins = UINT64_MAX;                     /* another live record goes at once */\n"
      "                }\n"),
     why="plan-b-3's carry: a removed record whose payload has another live record is released at once, so one drain "
         "that claims r1 and r2 of one object drops its last reference while a reader can yield r2 "
-        "(f170_shared_payload_removed_before_and_after_a_reader)")
+        "(f170_shared_payload_removed_before_and_after_a_reader; re-expressed by bind/U9 on the compact table)")
 mut("F-171-budget", "py-ft-hooks", "killed",
     (PYH, "                      : rel_head != NULL ? 0\n                      : limit > TL_PY_GATE_CHUNK ? limit : TL_PY_GATE_CHUNK;",
      "                      : SIZE_MAX;   /* MUTANT: a limited drain gates its whole claim */"),
@@ -1559,12 +1556,13 @@ for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
     mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
 # ---- bind/U6 (CP3): live-table hygiene (F-158); the test runs in the py suite's binding ctests --------------------------
 mut("F-158", "py", "killed",
-    (PYH, "        st = tl_py_live_rehash(ctx, new_cap);\n    }\n    return st;\n",
-     "        st = tl_py_live_rehash(ctx, new_cap);\n    }\n"
-     "    if (st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
+    (PYH, "    return grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n",
+     "    tl_status_t st = grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n"
+     "    if (grow && st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
      "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
     why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
-        "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn)")
+        "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn; re-anchored "
+        "by bind/U9 on the rebuild)")
 # ---- facade/stub-corrections (CP3): the stub of timelog._timelog (F-119, F-012); the killers in python/tests/test_stub.py
 # run mypy, pyright and stubtest, installed in TL_PY_313 ---------------------------------------------------------------
 _PYI = "python/timelog/_timelog.pyi"
@@ -1699,6 +1697,47 @@ mut("F-108", "core", "killed",
      "        (void)0;   /* MUTANT: the memrun keeps the doubled capacity */\n"),
     why="F-108 part a: a sealed memrun keeps the run's doubled capacity, 24 instead of 16 B/record "
         "(f108_seal_fits_the_run)")
+
+# ---- bind/U9 (CP6c): the compact live table in first-insert order (F-095, F-105, F-194), its teardown (F-008), the
+# context in the RAW domain (F-117 item 4). Killers: test_py_handle's f0xx tests in the py suite's binding ctests, and
+# python/tests/test_retention.py. F-158 and F-170-carry above are re-expressed on the new table. ----------------------
+mut("F-095", "py", "killed",
+    (PYH, "    uint64_t cap = TL_PY_LIVE_MIN_CAP;\n",
+     "    tl_py_live_table_t* o_ = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);\n"
+     "    uint64_t cap = o_ != NULL && needed > 0 ? 2 * (uint64_t)o_->cap : TL_PY_LIVE_MIN_CAP;   /* MUTANT: doubles */\n"),
+    why="a rebuild that makes room doubles the table, holes counted as load, as 1.4.0 did: its size follows every "
+        "address ever stored (f095_address_churn_keeps_the_live_table_compact: 10,000 live payloads, 131,072 slots)")
+mut("F-194", "py", "killed",
+    (PYH, "    if (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {\n"
+          "        tl_py_live_free_tables(ctx->retired_tables);\n",
+     "    if (0 && atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {   /* MUTANT */\n"
+     "        tl_py_live_free_tables(ctx->retired_tables);\n"),
+    why="every replaced table stays allocated until close(), as in 1.4.0 and 1.4.1: about 59 B more per distinct "
+        "payload at 700,000 (test_f194_bytes_per_distinct_payload; f095_address_churn_keeps_the_live_table_compact "
+        "sees the kept table first)")
+mut("F-105", "py", "killed",
+    (PYH, "        for (size_t i = 0; i < used && rc == 0; i++) {\n"
+          "            PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n",
+     "        const uint32_t* ix_ = tl_py_live_index(tab);   /* MUTANT: every index slot, in pointer-hash order */\n"
+     "        for (size_t s_ = 0; s_ < tab->cap && used != 0 && rc == 0; s_++) {\n"
+     "            if (ix_[s_] < 2) {\n                continue;\n            }\n"
+     "            size_t i = ix_[s_] - 2;\n"
+     "            PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n"),
+    why="tp_traverse visits the payloads in pointer-hash order, as 1.4.0 did: 11x an ordered list's collection on 3.14 "
+        "after a bulk load (f105_traverse_visits_live_payloads_in_first_insert_order)")
+mut("F-008", "py", "killed",
+    (PYH, "    /* No lock held: a __del__ may run Python freely. */\n",
+     "    void* scratch_ = malloc(atomic_load(&tab->used) * sizeof(PyObject*) + 1);   /* MUTANT: 1.4.0's scratch */\n"
+     "    if (scratch_ == NULL) {   /* out of memory: the payloads leak */\n        free(tab);\n        return;\n    }\n"
+     "    free(scratch_);\n"
+     "    /* No lock held: a __del__ may run Python freely. */\n"),
+    why="close() needs a scratch array of one slot per record and leaks every payload when its malloc fails "
+        "(f008_live_release_all_exact_refcounts_under_alloc_failure)")
+mut("F-117", "py", "killed",
+    (PYH, "    if (heap_allocated) {\n        PyMem_RawFree(ctx);\n    }\n",
+     "    if (heap_allocated) {\n        PyMem_Free(ctx);   /* MUTANT: the MEM domain, which needs a thread state */\n    }\n"),
+    why="the last decref with no thread state attached frees the context through the MEM domain, as 1.4.0 did; "
+        "pymalloc crashes there (f117_detached_last_decref_calls_no_python_allocator)")
 
 
 # ---- perf/shared-pages (CP6b): compaction keeps the full pages its merge cannot change (F-103, D7: a prefix) and builds

@@ -37,10 +37,6 @@
 #include "timelogpy/py_span.h"
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /*===========================================================================
  * PyPageSpanIter Type
  *
@@ -115,9 +111,5 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
                                 tl_ts_t t2,
                                 int t2_unbounded,
                                 const char* kind);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_SPAN_ITER_H */

@@ -10,6 +10,7 @@ ab.py runs these against every tag from v1.4.0 on, so they use v1.4.0's facade; 
 ABSENT where the method is missing (printed "SKIP absent": ab.py reports the benchmark as new).
 """
 import array
+import gc
 import os
 import statistics
 import subprocess
@@ -306,6 +307,54 @@ def py_retained_bytes():
     it.close()
     log.close()
     return used / held
+
+
+@bench("F-095,F-194", "B/payload")
+def py_payload_bytes():
+    """Resident bytes per distinct payload: the RSS growth of a bulk_append of 1M distinct objects, no deletes, no
+    maintenance: the payload table plus the engine's 16 B per record (review probe livetable_mem.py: 1.4.0 124 B at
+    2M). SKIP without /proc/self/statm."""
+    if not os.path.exists("/proc/self/statm"):
+        return None
+
+    def rss():
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+
+    n = 1_000_000
+    objs, ts = [object() for _ in range(n)], ints(n)
+    gc.collect()
+    r0 = rss()
+    log = manual(memtable_max_bytes=1 << 30)
+    log.bulk_append(ts, objs)
+    per = (rss() - r0) / n
+    log.close()
+    return per
+
+
+@bench("F-105", "x list")
+def py_gc_payloads():
+    """A full collection with 1M dicts held by a log, as a multiple of the same dicts held by a list in creation order:
+    created first, then bulk-loaded (review PERF-8: 11.7x on 3.14.6 in 1.4.0, which visited them in address-hash
+    order). The median of 5 collections each."""
+    def collect():
+        gc.collect()
+        times = []
+        for _ in range(5):
+            t0 = pc()
+            gc.collect()
+            times.append(pc() - t0)
+        return statistics.median(times)
+
+    n = 1_000_000
+    objs = [{} for _ in range(n)]
+    in_list = collect()
+    log = manual()
+    log.bulk_append(ints(n), objs)
+    del objs
+    in_log = collect()
+    log.close()
+    return in_log / in_list
 
 
 @bench("F-171", "ms")

@@ -28,6 +28,23 @@ Focus: correctness fixes from the October 2026 review.
   payload table stores nothing, and `close()` no longer warns about
   handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
   payloads alive after `close()` and only emitted that `ResourceWarning`.
+- A log whose records hold many distinct payload objects keeps less memory
+  for them: about 56 bytes per distinct payload in all (1 to 3 million
+  payloads, RSS on 3.14), against 124 to 158 in 1.4.0, which also kept every
+  payload table it had outgrown until `close()`. The table follows the
+  payloads the log still holds: a retention window whose payloads are ever
+  new objects (references into a large pool, say) no longer grows it, and
+  deleting most records shrinks it. It holds about 2^31 distinct live
+  payloads at most; a write beyond that raises `MemoryError` and stores
+  nothing.
+- Garbage collection visits a log's payloads in the order they were first
+  stored, and only the payload table's entries. 1.4.0 walked every slot of a
+  hash table and visited the payloads in address-hash order, which CPython
+  3.14 pays for heavily: a full collection with 1M bulk-loaded dicts in a log
+  took about 11x the same dicts in a list.
+- `close()` releases the payloads without allocating memory. 1.4.0 needed 8
+  bytes per record for it and, when that allocation failed, kept every
+  payload alive without a warning.
 - Deletes in time order no longer slow down as earlier deletes pile up before
   a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
   touched; a delete that lands before pending ones still shifts them once,

@@ -65,10 +65,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct tl_py_engine_ctx {
     _Atomic(uint64_t) refcnt;
     tl_timelog_t* tl;
@@ -377,9 +373,5 @@ int tl_py_lock_checked(PyTimelog* self);
     ((self)->core_lock \
          ? (PyThread_acquire_lock((self)->core_lock, 0) == 1) \
          : 1)
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_TIMELOG_H */
