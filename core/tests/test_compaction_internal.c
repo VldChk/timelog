@@ -2055,16 +2055,42 @@ static uint64_t f103_records_not_in(const tl_manifest_t* a, const tl_manifest_t*
     return records;
 }
 
+/* The L1 segments of `before` that `after` still holds although the L0
+ * segments of `before` have records in their window: across a compaction of
+ * all of L0, the segments it kept as they are (every page kept, every new
+ * record of the window deleted). */
+static uint64_t f103_stays(const tl_manifest_t* before, const tl_manifest_t* after) {
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < tl_manifest_l1_count(before); i++) {
+        const tl_segment_t* s = tl_manifest_l1_get(before, i);
+        bool still = false;
+        bool got = false;
+        for (uint32_t j = 0; j < tl_manifest_l1_count(after) && !still; j++) {
+            still = tl_manifest_l1_get(after, j) == s;
+        }
+        for (uint32_t k = 0; k < tl_manifest_l0_count(before) && still && !got; k++) {
+            tl_segment_iter_t it;
+            tl_record_t rec;
+            tl_segment_iter_init(&it, tl_manifest_l0_get(before, k), s->window_start, s->window_end,
+                                 s->window_end_unbounded);
+            got = tl_segment_iter_next(&it, &rec) == TL_OK;
+        }
+        n += got;
+    }
+    return n;
+}
+
 /* Flush, then compact all of L0, counted: the L1 records the compaction
- * rewrote and the records it wrote. */
+ * rewrote, the records it wrote, and the segments it kept as they are. */
 typedef struct {
     tl_status_t st;
     uint64_t    rewritten;
     uint64_t    written;
+    uint64_t    stays;
 } f103_step_t;
 
 static f103_step_t f103_compact(tl_timelog_t* tl) {
-    f103_step_t s = {tl_flush(tl), 0, 0};
+    f103_step_t s = {tl_flush(tl), 0, 0, 0};
     tl_manifest_t* before = tl_manifest_acquire(tl->manifest);
     if (s.st == TL_OK) {
         s.st = tl_compact(tl);
@@ -2075,6 +2101,7 @@ static f103_step_t f103_compact(tl_timelog_t* tl) {
     s.st = (s.st == TL_EOF) ? TL_OK : s.st;
     s.rewritten = f103_records_not_in(before, tl->manifest);
     s.written = f103_records_not_in(tl->manifest, before);
+    s.stays = f103_stays(before, tl->manifest);
     tl_manifest_release(before);
     return s;
 }
@@ -2628,19 +2655,23 @@ static tl_status_t f103_twin_append(tl_timelog_t* tl[2], tl_ts_t ts, tl_handle_t
  * duplicate timestamps (ties at page edges), late records into the current and
  * older windows, in-order appends below TL_TS_MAX and records at TL_TS_MAX (the
  * unbounded window), deletes of old records (no sharing in their window) and of
- * the newest ones (all of a window's pages kept). After every compaction both
- * read the same records in the same order and hold the same pages per window;
- * the log with sharing never writes more, and writes less in most
- * compactions. */
+ * the newest ones. Before a compaction, when the newest window's segment ends
+ * on a full page, a delete of the records past it, all of them since the last
+ * compaction, makes the compaction keep that segment as it is (every page
+ * kept, nothing emitted: cp6b-c-1). After every compaction both read the same
+ * records in the same order and hold the same pages per window; the log with
+ * sharing never writes more, and writes less in most compactions. */
 TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
     tl_timelog_t* tl[2] = {f103_open(1000, 256), f103_open(1000, 256)};
     TEST_ASSERT_NOT_NULL(tl[0]);
     TEST_ASSERT_NOT_NULL(tl[1]);
+    const uint32_t cap = (uint32_t)tl_page_builder_compute_capacity(tl[0]->config.target_page_bytes);
     uint64_t r = 88172645463325252ull;
     tl_ts_t cur = 0;
     tl_ts_t top = TL_TS_MAX - 1000;   /* a bounded window, then the unbounded one */
     int compactions = 0;
     int fewer = 0;
+    uint64_t stays = 0;
     bool same = true;
     bool more = false;
     tl_status_t st = TL_OK;
@@ -2669,13 +2700,22 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
                 st = tl_flush(tl[i]);
             }
         } else {
+            const tl_manifest_t* m = tl[0]->manifest;
+            size_t w = tl_manifest_l1_find_window(m, cur);
+            const tl_segment_t* s = (w < tl_manifest_l1_count(m)) ? tl_manifest_l1_get(m, w) : NULL;
+            if (s != NULL && s->catalog.pages[s->page_count - 1].count == cap && s->max_ts < cur) {
+                for (int i = 0; i < 2 && st == TL_OK; i++) {
+                    st = tl_delete_range(tl[i], s->max_ts + 1, cur + 1);
+                }
+            }
             f103_step_t with = f103_compact(tl[0]);
             tl_test_no_page_sharing = 1;
             f103_step_t without = f103_compact(tl[1]);
             tl_test_no_page_sharing = 0;
-            st = (with.st != TL_OK) ? with.st : without.st;
+            st = (st != TL_OK) ? st : (with.st != TL_OK) ? with.st : without.st;
             compactions++;
             fewer += with.written < without.written;
+            stays += with.stays;
             more = with.written > without.written;
             same = f103_same(tl[0], tl[1]);
         }
@@ -2688,6 +2728,7 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
     TEST_ASSERT_MSG(!more, "F-103: a compaction with shared pages wrote more records than a full rewrite");
     TEST_ASSERT_MSG(compactions > 1000 && fewer > compactions / 2,
                     "trigger not reached: most compactions shared no page");
+    TEST_ASSERT_MSG(stays > 0, "trigger not reached: no compaction kept a segment as it is");
 }
 #endif /* TL_TEST_HOOKS */
 

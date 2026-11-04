@@ -1776,6 +1776,9 @@ mut("F-103-stay", "core", "killed", _STAY,
     why="a segment that keeps every page while its window gets no record leaves the manifest, and its records "
         "with it (f103_window_without_new_records_keeps_its_segment)")
 mut("F-103-stay-oracle", "oracle", "killed", _STAY, why="the same, reached by diff_model's sharing phase")
+mut("F-103-stay-twin", "core", "killed", _STAY, only("f103_shared_pages_match_a_full_rewrite"),
+    why="the same against the twin-log test alone, whose deletes of the records past a full-paged segment reach the "
+        "path (cp6b-c-1)")
 mut("F-103-iter-oracle", "oracle", "killed",
     (CMP, "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i]);",
      "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], 0);   /* MUTANT */"),
