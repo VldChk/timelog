@@ -74,7 +74,7 @@ static tl_status_t tl_py_core_call_best_effort(PyTimelog* self,
                                                 tl_py_core_call_fn fn);
 
 /* Internal non-throwing close helper */
-static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer);
+static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach);
 static void tl_py_timelog_drop_handle_ctx(PyTimelog* self);
 static void tl_py_timelog_drop_engine_ctx(PyTimelog* self);
 
@@ -453,13 +453,14 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
      * operators can alert on chronic backpressure even under 'silent'
      * or 'flush' (v1.3 usability lab: stats offered no trace). */
     atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+    tl_py_busy_policy_t policy = atomic_load_explicit(&self->busy_policy, memory_order_relaxed);
 
-    if (self->busy_policy == TL_PY_BUSY_RAISE) {
+    if (policy == TL_PY_BUSY_RAISE) {
         TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s", msg);
         return -1;
     }
 
-    if (self->busy_policy == TL_PY_BUSY_FLUSH) {
+    if (policy == TL_PY_BUSY_FLUSH) {
         tl_status_t flush_st = tl_py_core_call_best_effort(self, tl_flush);
 
         if (flush_st != TL_OK && flush_st != TL_EOF) {
@@ -887,33 +888,59 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
  * F-011: an option carries whether the caller passed it; no value stands for
  * "omitted" (1.4.0 used the minimum int and -1.0, which swallowed those values
  * when they were passed). Each converter runs the getargs conversion ("n",
- * "L", "d"), so conversion errors are the usual ones. The same converters read
- * the values of the adaptive={...} / compaction={...} dicts.
+ * "L", "d", "s"); its error names no keyword parameter ("argument 1 must be
+ * str", "Python int too large to convert to C ssize_t"), so the option's name
+ * goes in front (F-125). The same converters read the values of the
+ * adaptive={...} / compaction={...} dicts, whose options carry their dict
+ * spelling.
  *===========================================================================*/
 
-typedef struct { Py_ssize_t v; int set; } tl_py_opt_ssize_t;
-typedef struct { long long v; int set; } tl_py_opt_ll_t;
-typedef struct { double v; int set; } tl_py_opt_double_t;
+typedef struct { Py_ssize_t v; int set; const char* name; } tl_py_opt_ssize_t;
+typedef struct { long long v; int set; const char* name; } tl_py_opt_ll_t;
+typedef struct { double v; int set; const char* name; } tl_py_opt_double_t;
+typedef struct { const char* v; const char* name; } tl_py_opt_str_t;
+
+/* A conversion failed: getargs' TypeError, ValueError or OverflowError again,
+ * with the option's name; any other exception (from the caller's own __index__
+ * or __float__) as it is. Returns 0, the converter's failure. */
+static int tl_py_opt_failed(const char* name)
+{
+    PyObject* exc = PyErr_GetRaisedException();
+    PyObject* type = (PyObject*)Py_TYPE(exc);
+    if (type == PyExc_TypeError || type == PyExc_ValueError || type == PyExc_OverflowError) {
+        PyErr_Format(type, "Timelog() %s: %S", name, exc);
+        Py_DECREF(exc);
+    } else {
+        PyErr_SetRaisedException(exc);
+    }
+    return 0;
+}
 
 static int tl_py_opt_ssize(PyObject* o, void* out)
 {
     tl_py_opt_ssize_t* p = out;
     p->set = PyArg_Parse(o, "n", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
 }
 
 static int tl_py_opt_ll(PyObject* o, void* out)
 {
     tl_py_opt_ll_t* p = out;
     p->set = PyArg_Parse(o, "L", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
 }
 
 static int tl_py_opt_double(PyObject* o, void* out)
 {
     tl_py_opt_double_t* p = out;
     p->set = PyArg_Parse(o, "d", &p->v);
-    return p->set;
+    return p->set || tl_py_opt_failed(p->name);
+}
+
+static int tl_py_opt_str(PyObject* o, void* out)
+{
+    tl_py_opt_str_t* p = out;
+    return PyArg_Parse(o, "s", &p->v) || tl_py_opt_failed(p->name);
 }
 
 /**
@@ -1082,19 +1109,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* core_lock and op_lock are per object, not per engine, and close() keeps
-     * them, so a reopen reuses them; fresh tp_alloc memory starts with NULL. */
-    if (self->core_lock == NULL) {
-        self->core_lock = PyThread_allocate_lock();
-    }
-    if (self->op_lock == NULL) {
-        self->op_lock = PyThread_allocate_lock();
-    }
-    if (self->core_lock == NULL || self->op_lock == NULL) {
-        PyErr_NoMemory();
-        return -1;
-    }
-
     /* A log its finalizer closed while readers pinned it (then resurrected)
      * still owns its handle_ctx: refuse while those readers live, since they
      * pin payloads that only this object reports to the GC. Read under
@@ -1146,27 +1160,37 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         NULL
     };
 
-    const char* time_unit_str = NULL;
-    const char* maint_str = NULL;
-    const char* busy_policy_str = NULL;
-    tl_py_opt_ssize_t memtable_max_bytes = {0}, target_page_bytes = {0}, sealed_max_runs = {0},
-        drain_batch_limit = {0}, ooo_budget_bytes = {0}, sealed_wait_ms = {0},
-        maintenance_wakeup_ms = {0}, max_delta_segments = {0}, compaction_target_bytes = {0},
-        max_compaction_inputs = {0}, max_compaction_windows = {0}, adaptive_target_records = {0},
-        adaptive_hysteresis_pct = {0}, adaptive_warmup_flushes = {0}, adaptive_stale_flushes = {0},
-        adaptive_failure_backoff_threshold = {0}, adaptive_failure_backoff_pct = {0};
-    tl_py_opt_ll_t window_size = {0}, window_origin = {0}, adaptive_min_window = {0},
-        adaptive_max_window = {0}, adaptive_window_quantum = {0};
-    tl_py_opt_double_t delete_debt_threshold = {0}, adaptive_alpha = {0};
+#define OPT(n) {.name = n}
+    tl_py_opt_str_t time_unit_str = OPT("time_unit"), maint_str = OPT("maintenance"),
+        busy_policy_str = OPT("busy_policy");
+    tl_py_opt_ssize_t memtable_max_bytes = OPT("memtable_max_bytes"),
+        target_page_bytes = OPT("target_page_bytes"), sealed_max_runs = OPT("sealed_max_runs"),
+        drain_batch_limit = OPT("drain_batch_limit"), ooo_budget_bytes = OPT("ooo_budget_bytes"),
+        sealed_wait_ms = OPT("sealed_wait_ms"), maintenance_wakeup_ms = OPT("maintenance_wakeup_ms"),
+        max_delta_segments = OPT("max_delta_segments"),
+        compaction_target_bytes = OPT("compaction['target_bytes']"),
+        max_compaction_inputs = OPT("compaction['max_inputs']"),
+        max_compaction_windows = OPT("compaction['max_windows']"),
+        adaptive_target_records = OPT("adaptive['target_records']"),
+        adaptive_hysteresis_pct = OPT("adaptive['hysteresis_pct']"),
+        adaptive_warmup_flushes = OPT("adaptive['warmup_flushes']"),
+        adaptive_stale_flushes = OPT("adaptive['stale_flushes']"),
+        adaptive_failure_backoff_threshold = OPT("adaptive['failure_backoff_threshold']"),
+        adaptive_failure_backoff_pct = OPT("adaptive['failure_backoff_pct']");
+    tl_py_opt_ll_t window_size = OPT("window_size"), window_origin = OPT("window_origin"),
+        adaptive_min_window = OPT("adaptive['min_window']"), adaptive_max_window = OPT("adaptive['max_window']"),
+        adaptive_window_quantum = OPT("adaptive['window_quantum']");
+    tl_py_opt_double_t delete_debt_threshold = OPT("delete_debt_threshold"), adaptive_alpha = OPT("adaptive['alpha']");
+#undef OPT
     PyObject* adaptive_dict = NULL;
     PyObject* compaction_dict = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
-            &time_unit_str, &maint_str,
+            "|$O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
+            tl_py_opt_str, &time_unit_str, tl_py_opt_str, &maint_str,
             tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
             tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
-            &busy_policy_str,
+            tl_py_opt_str, &busy_policy_str,
             tl_py_opt_ssize, &ooo_budget_bytes, tl_py_opt_ssize, &sealed_wait_ms,
             tl_py_opt_ssize, &maintenance_wakeup_ms, tl_py_opt_ssize, &max_delta_segments,
             tl_py_opt_ll, &window_size, tl_py_opt_ll, &window_origin,
@@ -1315,18 +1339,18 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Parse and apply time_unit */
     int time_unit_set;
-    if (parse_time_unit(time_unit_str, &cfg.time_unit, &time_unit_set) < 0) {
+    if (parse_time_unit(time_unit_str.v, &cfg.time_unit, &time_unit_set) < 0) {
         return -1;
     }
 
     /* Parse and apply maintenance mode */
-    if (parse_maint_mode(maint_str, &cfg.maintenance_mode) < 0) {
+    if (parse_maint_mode(maint_str.v, &cfg.maintenance_mode) < 0) {
         return -1;
     }
 
     /* Parse busy_policy (published with the engine below) */
     tl_py_busy_policy_t busy_policy;
-    if (parse_busy_policy(busy_policy_str, &busy_policy) < 0) {
+    if (parse_busy_policy(busy_policy_str.v, &busy_policy) < 0) {
         return -1;
     }
 
@@ -1492,9 +1516,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
-    self->busy_policy = busy_policy;
+    atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);
     self->bp_wait_ms = bp_wait_ms;
-    self->maint_mode = cfg.maintenance_mode;
+    atomic_store_explicit(&self->maint_mode, cfg.maintenance_mode, memory_order_relaxed);
     atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
     atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
                           memory_order_release);
@@ -1503,6 +1527,26 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     TL_PY_UNLOCK(self);
     tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
+}
+
+/* core_lock and op_lock are per object, not per engine: allocated here, kept
+ * by close() and reopen(), freed in tp_dealloc. Allocated by the first
+ * __init__ instead, a close() racing it on an object leaked from __new__ could
+ * read core_lock NULL to lock and set to unlock (CP3-A-5). */
+static PyObject*
+PyTimelog_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
+{
+    PyTimelog* self = (PyTimelog*)PyType_GenericNew(type, args, kwds);
+    if (self == NULL) {
+        return NULL;
+    }
+    self->core_lock = PyThread_allocate_lock();
+    self->op_lock = PyThread_allocate_lock();
+    if (self->core_lock == NULL || self->op_lock == NULL) {
+        Py_DECREF(self);   /* tp_dealloc frees the one that was allocated */
+        return PyErr_NoMemory();
+    }
+    return (PyObject*)self;
 }
 
 static int
@@ -1529,9 +1573,12 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 /**
  * Non-throwing close helper (close(), __exit__, tp_finalize, tp_clear).
  * Skips Python handle drain during interpreter finalization.
+ * from_finalizer: open readers defer the engine close to the last of them
+ * instead of refusing; detach: the engine close (a worker join) runs detached,
+ * as a user call does (close(), __exit__), never a finalizer.
  */
 static uint64_t
-pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
+pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach)
 {
     if (self == NULL) {
         return 0;
@@ -1548,7 +1595,7 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
         return 0;
     }
     int finalizing = TL_PY_IS_FINALIZING();
-    int allow_threads = (!finalizing && !from_finalizer);
+    int allow_threads = (!finalizing && detach);
     uint64_t pins = 0;
     int defer_engine_close = 0;
     tl_py_engine_ctx_t* engine_ctx = NULL;
@@ -1686,7 +1733,7 @@ PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
     /* Reject close with active pins to avoid inconsistent state. The helper
      * performs this check under core_lock so the handle context cannot be
      * detached between loading it and counting pins. */
-    uint64_t pins = pytimelog_close_no_raise(self, 0);
+    uint64_t pins = pytimelog_close_no_raise(self, 0, 1);
     if (pins != 0) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "Cannot close: %llu active reader(s) still pinned "
@@ -1708,7 +1755,7 @@ PyTimelog_finalize(PyObject* self_obj)
 {
     PyTimelog* self = (PyTimelog*)self_obj;
     TL_PY_PRESERVE_EXC_BEGIN;
-    pytimelog_close_no_raise(self, 1);
+    pytimelog_close_no_raise(self, 1, 0);
     if (PyErr_Occurred()) {
         PyErr_WriteUnraisable(self_obj);
     }
@@ -1795,7 +1842,7 @@ PyTimelog_clear(PyTimelog* self)
      * tp_clear runs only on unreachable objects, so no method is in flight;
      * the worker join is the one tp_finalize already does in a collection.
      */
-    (void)pytimelog_close_no_raise(self, 1);
+    (void)pytimelog_close_no_raise(self, 1, 0);
     tl_py_timelog_drop_handle_ctx(self);
     return 0;
 }
@@ -2008,7 +2055,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         /* The payloads were registered before the engine call
          * (tl_py_prenote_and_lock); nothing to note here. */
         if (st == TL_EBUSY && deferred_busy != NULL &&
-            self->busy_policy == TL_PY_BUSY_RAISE) {
+            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {
             atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
             *deferred_busy = 1;
         } else if (st == TL_EBUSY) {
@@ -3045,7 +3092,7 @@ PyTimelog_start_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
 
-    if (self->maint_mode != TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_BACKGROUND) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "start_maintenance requires maintenance='background'");
     }
@@ -3080,13 +3127,11 @@ PyTimelog_stop_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 static PyObject*
 PyTimelog_enter(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
-    if (self->closed) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
-    }
+    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */
 
     /* Idempotent: re-starts maintenance if previously stopped. Unlike
      * start_maintenance(), a non-background mode is silently skipped. */
-    if (self->maint_mode == TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) == TL_MAINT_BACKGROUND) {
         PyObject* r = tl_py_maint_start_locked(self);
         if (r == NULL) {
             return NULL;
@@ -3119,9 +3164,10 @@ PyTimelog_exit(PyTimelog* self, PyObject* args)
         /* Keep the body's exception, and close anyway (F-098): the
          * finalizer's close marks the log closed and leaves the engine to the
          * open readers, which keep their snapshots; the engine closes when
-         * the last one ends. */
+         * the last one ends. Detached: if the reader ended since, the engine
+         * closes here, joining the worker (CP3-A-4). */
         PyErr_Clear();
-        (void)pytimelog_close_no_raise(self, 1);
+        (void)pytimelog_close_no_raise(self, 1, 1);
         Py_RETURN_FALSE;
     }
 
@@ -3477,7 +3523,7 @@ static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closur
 static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* mode_str;
-    switch (self->maint_mode) {
+    switch (atomic_load_explicit(&self->maint_mode, memory_order_relaxed)) {
         case TL_MAINT_DISABLED:   mode_str = "disabled";   break;
         case TL_MAINT_BACKGROUND: mode_str = "background"; break;
         default:                  mode_str = "unknown";    break;
@@ -3488,7 +3534,7 @@ static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED
 static PyObject* PyTimelog_get_busy_policy(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* policy_str;
-    switch (self->busy_policy) {
+    switch (atomic_load_explicit(&self->busy_policy, memory_order_relaxed)) {
         case TL_PY_BUSY_RAISE:  policy_str = "raise";  break;
         case TL_PY_BUSY_SILENT: policy_str = "silent"; break;
         case TL_PY_BUSY_FLUSH:  policy_str = "flush";  break;
@@ -3562,6 +3608,13 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
     return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K,s:K}", "pin_lock", v[0], v[1], v[2],
                          "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap,
                          "pushes", pushes);
+}
+
+/* Test builds: Timelog._test_holds() -> the seam holds begun so far in this
+ * process; a test waits for the hold it needs instead of sleeping. */
+static PyObject* PyTimelog__test_holds(PyObject* Py_UNUSED(cls), PyObject* Py_UNUSED(args))
+{
+    return PyLong_FromUnsignedLongLong(tl_py_test_holds_begun());
 }
 #endif
 
@@ -3666,8 +3719,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "maint_step($self, /)\n--\n\n"
      "Perform one unit of maintenance work in manual mode.\n"
      "Returns True if work was done, False if no work was due. Raises when\n"
-     "the step fails (its data stays in place); TimelogBusyError and\n"
-     "MemoryError are transient: call it again."},
+     "the step fails (its data stays in place); MemoryError is transient:\n"
+     "call it again."},
 
     {"stats", (PyCFunction)PyTimelog_stats, METH_NOARGS,
      "stats($self, /)\n--\n\n"
@@ -3774,6 +3827,8 @@ static PyMethodDef PyTimelog_methods[] = {
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
      "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
      "holder's CPU time, most work in one hold), live_cap and pushes."},
+    {"_test_holds", (PyCFunction)PyTimelog__test_holds, METH_NOARGS | METH_STATIC,
+     "_test_holds()\n--\n\nTest builds only: the seam holds begun so far in this process."},
 #endif
 
     {NULL, NULL, 0, NULL}
@@ -3793,7 +3848,7 @@ static PyType_Slot PyTimelog_slots[] = {
         "    concurrent writes or lifecycle operations. Snapshot-based iterators\n"
         "    are safe for concurrent reads.\n"
     )},
-    {Py_tp_new, PyType_GenericNew},
+    {Py_tp_new, (void*)PyTimelog_new},
     {Py_tp_init, (void*)PyTimelog_init},
     {Py_tp_dealloc, (void*)PyTimelog_dealloc},
     {Py_tp_finalize, (void*)PyTimelog_finalize},

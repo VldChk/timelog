@@ -15,6 +15,9 @@ import pytest
 
 _CENSUS = textwrap.dedent("""
     import gc, json, os, sys, threading, time
+    # F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL)
+    threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), sys.stderr.flush(),
+                                      os._exit(70))
     from timelog import Timelog, TimelogError
 
     def threads(want=None):  # OS threads, None without /proc; a joined thread stays listed a moment: wait for `want`

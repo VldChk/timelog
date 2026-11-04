@@ -6,6 +6,7 @@ the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-
 TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() (detached, under the
 op token); TL_PY_TEST_WAIT_HOLD_US makes a waiter that just took core_lock or the op token keep it that long, detached.
 TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key.
+Timelog._test_holds() counts the holds begun, so a test waits for the hold it needs instead of sleeping.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
 
@@ -39,19 +40,35 @@ def _require_hooks(compat_runtime, free_threaded: bool = True) -> None:
     pytest.skip("needs _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix leg py-314t-hooks)")
 
 
+# Every child first reports whether the _timelog it imported has the seams, and the parent checks it (F-225: a child
+# could import a module staged in the source tree); a thread that raises ends the child with rc 70 (F-066).
+_PRELUDE = ("import json, os, sys, threading\n"
+            "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+            "sys.stderr.flush(), os._exit(70))\n"
+            "from timelog import _timelog\n"
+            "print(json.dumps({'hooks': getattr(_timelog, '_TEST_HOOKS', False)}), flush=True)\n")
+
+
+def _json_lines(p: subprocess.CompletedProcess) -> list:
+    """The child's JSON lines after the prelude's report, which must name a build with the seams."""
+    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    assert lines[:1] in ([], [{"hooks": True}]), f"the child imported a _timelog without the test seams: {lines[0]}"
+    return lines[1:]
+
+
 def _run_child(script: str, package_root: str, *args: str) -> dict:
     env = os.environ.copy()
-    if package_root:
-        env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if FT_BUILD:
         env["PYTHON_GIL"] = "0"
     try:
-        p = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, env=env, text=True,
+        p = subprocess.run([sys.executable, "-c", _PRELUDE + script, *args], capture_output=True, env=env, text=True,
                            timeout=60, check=False)
     except subprocess.TimeoutExpired:
         pytest.fail("the child outlived its own faulthandler bound")
+    lines = _json_lines(p)
     assert p.returncode == 0, f"deadlock or crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    return json.loads(p.stdout.strip().splitlines()[-1])
+    return lines[-1]
 
 
 def test_f001_test_hooks_only_where_asked():
@@ -59,86 +76,6 @@ def test_f001_test_hooks_only_where_asked():
     cibuildwheel runs this suite on every wheel, so a wheel built with the seams fails here."""
     hooks, asked = bool(getattr(_timelog, "_TEST_HOOKS", False)), os.environ.get("TL_REQUIRE_TEST_HOOKS") == "1"
     assert hooks is asked, f"seams compiled in: {hooks}, asked for (TL_REQUIRE_TEST_HOOKS=1): {asked}"
-
-
-_PARKED_READER = dedent(
-    """
-    import faulthandler, gc, json, os, sys, threading, time
-
-    WAITER, HOLD, D = sys.argv[1], 1.5, 0.25
-    faulthandler.dump_traceback_later(30, exit=True)        # a deadlock ends the child with every thread's stack
-    os.environ["TL_PY_TEST_DRAIN_HOLD_US"] = str(int(HOLD * 1e6))   # read by Timelog(): its drains hold pin_lock
-    from timelog import Timelog
-
-    gc.disable()                                    # the only stop-the-world is the one below
-    log = Timelog(maintenance="disabled")
-    payload = [1, 2, 3]                             # referenced only by the log
-    log.append(0, payload)
-    log.extend((ts, object()) for ts in range(1, 65))
-    log.delete_range(1, 65)                         # the flush drops these 64, so its drain takes pin_lock
-    t, seen = {}, []
-    flushing, r_in, x_in = threading.Event(), threading.Event(), threading.Event()
-
-    def reader():                                   # takes core_lock, then parks on pin_lock under it
-        flushing.wait()
-        time.sleep(D)
-        t["r0"] = time.monotonic()
-        r_in.set()
-        log.min_ts()
-        t["r1"] = time.monotonic()
-
-    def waiter():                                   # waits for core_lock: attached in v1.4.0
-        r_in.wait()
-        time.sleep(D)
-        t["x0"] = time.monotonic()
-        x_in.set()
-        _ = log.retired_queue_len if WAITER == "getter" else log.min_ts()
-        t["x1"] = time.monotonic()
-
-    def stopper():                                  # stops the world while the reader holds core_lock
-        x_in.wait()
-        time.sleep(D)
-        t["g0"] = time.monotonic()
-        seen.append(any(r is payload for r in gc.get_referents(log)))
-        t["g1"] = time.monotonic()
-
-    threads = [threading.Thread(target=f) for f in (reader, waiter, stopper)]
-    for th in threads:
-        th.start()
-    flushing.set()
-    t["w0"] = time.monotonic()
-    log.flush()                                     # its drain holds pin_lock for HOLD s
-    t["w1"] = time.monotonic()
-    for th in threads:
-        th.join()
-    log.close()
-    faulthandler.cancel_dump_traceback_later()
-    print(json.dumps({"t": t, "seen": seen[0], "hold": HOLD}))
-    """
-)
-
-
-@pytest.mark.freethreading
-@pytest.mark.parametrize("waiter", ["getter", "reader"])
-def test_f001_stop_the_world_with_a_reader_parked_under_core_lock(compat_runtime, compat_package_root, waiter):
-    """F-001, forced: a flush's drain holds pin_lock (the seam); a reader takes core_lock and waits for pin_lock under
-    it; a second thread waits for core_lock (a retired_queue_len getter: FORMAL-TLA-1's one-reader trace; or a second
-    reader: BIND-1); then gc.get_referents(log) stops the world.
-
-    v1.4.0 hung: the reader parked detached on pin_lock (a PyMutex) and could not re-attach during the stop, while the
-    waiter waited for core_lock attached. Each fix alone breaks the cycle: the reader waits for pin_lock attached
-    (F-167), the waiter waits detached (13A); test_f001_stop_the_world_while_a_thread_waits_for_core_lock reaches
-    13A on its own.
-    """
-    _require_hooks(compat_runtime)
-    out = _run_child(_PARKED_READER, compat_package_root, waiter)
-    t, hold = out["t"], out["hold"]
-    # Trigger state: the drain held pin_lock; the reader and the waiter were inside their calls when the world was
-    # stopped, before the hold ended (with GC off nothing else stops the world, so the waiter was blocked on core_lock).
-    assert t["w1"] - t["w0"] >= hold, f"trigger not reached: the drain did not hold pin_lock {out}"
-    assert t["r0"] < t["x0"] < t["g0"] < t["w0"] + hold, f"trigger not reached: steps out of order {out}"
-    assert t["r1"] > t["g0"] and t["x1"] > t["g0"], f"trigger not reached: nobody waited on core_lock {out}"
-    assert out["seen"], f"tp_traverse missed the payload while a reader held core_lock {out}"
 
 
 _CORE_LOCK_WAIT = dedent(
@@ -202,6 +139,9 @@ def test_f001_stop_the_world_while_a_thread_waits_for_core_lock(compat_runtime, 
     reads the live table without the lock. Waiting attached, the stop lasts as long as the reader's hold; a try-lock
     tp_traverse skips the payloads while the detached reader holds core_lock. Until the op token (F-002) a flush held
     core_lock across its whole detached engine call; now no binding path holds it across a detach but this wait.
+
+    F-001's proof, rows F-001 and F-001-traverse: since F-167 a reader no longer parks detached on pin_lock under
+    core_lock, so bind/U2's parked-reader test caught a revert of 13A only together with one of F-167 (CP3-A-1).
     """
     _require_hooks(compat_runtime)
     out = _run_child(_CORE_LOCK_WAIT, compat_package_root)
@@ -357,7 +297,7 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
     """
     _require_hooks(compat_runtime)
     (tmp_path / "store.py").write_text(_EXIT_STORE)
-    (tmp_path / "main.py").write_text(_EXIT_MAIN)
+    (tmp_path / "main.py").write_text(_PRELUDE + _EXIT_MAIN)
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
     env["PYTHON_GIL"] = "0"
@@ -367,7 +307,7 @@ def test_f167_teardown_hook_after_a_daemon_waited_for_pin_lock(compat_runtime, c
     except subprocess.TimeoutExpired:
         pytest.fail(f"exit hung: the teardown hook ({hook}) waited for a lock a frozen daemon kept (F-167)")
     assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    lines = _json_lines(p)
     assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
     (out, done), t = lines, lines[0]["t"]
     # Trigger state: the reader was waiting and the exit began while the drain held pin_lock; the hook ran after the
@@ -462,7 +402,7 @@ def test_f002_teardown_close_after_a_daemon_held_the_op_token(compat_runtime, co
     """
     _require_hooks(compat_runtime, free_threaded=False)
     (tmp_path / "store.py").write_text(_TOKEN_STORE)
-    (tmp_path / "main.py").write_text(_TOKEN_MAIN)
+    (tmp_path / "main.py").write_text(_PRELUDE + _TOKEN_MAIN)
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [compat_package_root, str(tmp_path), env.get("PYTHONPATH")]))
     if FT_BUILD:
@@ -473,7 +413,7 @@ def test_f002_teardown_close_after_a_daemon_held_the_op_token(compat_runtime, co
     except subprocess.TimeoutExpired:
         pytest.fail(f"exit hung: the teardown close() waited for an op token a frozen daemon kept ({case}, F-002)")
     assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
-    lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
+    lines = _json_lines(p)
     assert len(lines) == 2, f"trigger not reached: the teardown hook did not run {p.stdout!r}"
     (out, done), t = lines, lines[0]["t"]
     if case == "maint_step":                        # the exit came inside the call, the close after it
@@ -640,7 +580,7 @@ _KEPT_CONTEXT = dedent(
     """
     import faulthandler, gc, json, os, sys, threading, time
 
-    ACTION, HOLD, GAP = sys.argv[1], 1.0, 0.25
+    ACTION, HOLD = sys.argv[1], 1.0
     faulthandler.dump_traceback_later(30, exit=True)
     from timelog import Timelog
 
@@ -662,10 +602,8 @@ _KEPT_CONTEXT = dedent(
     list(keep[0].it)                                # the reader ends: the closed log alone keeps handle_ctx
     keep.clear()
     t = {}
-    ready = threading.Event()
 
     def getter():                                   # loads handle_ctx under core_lock, then waits before its incref
-        ready.set()
         t["g0"] = time.monotonic()
         _ = log.retired_queue_len
         t["g1"] = time.monotonic()
@@ -673,8 +611,8 @@ _KEPT_CONTEXT = dedent(
     os.environ["TL_PY_TEST_INCREF_HOLD_US"] = str(int(HOLD * 1e6))
     th = threading.Thread(target=getter)
     th.start()
-    ready.wait()
-    time.sleep(GAP)
+    while Timelog._test_holds() < 1:                # until the getter waits, holding core_lock
+        time.sleep(0.001)
     t["a0"] = time.monotonic()
     log.close() if ACTION == "close" else log.reopen()   # drops the kept handle_ctx
     t["a1"] = time.monotonic()
@@ -682,7 +620,8 @@ _KEPT_CONTEXT = dedent(
     del os.environ["TL_PY_TEST_INCREF_HOLD_US"]
     log.close()
     faulthandler.cancel_dump_traceback_later()
-    print(json.dumps({"t": t, "hold": HOLD}))
+    print(json.dumps({"t": t, "hold": HOLD}), flush=True)
+    os._exit(0)                                     # a context freed under the getter can hang the exit
     """
 )
 
@@ -697,7 +636,8 @@ def test_f174_dropping_a_kept_handle_ctx_waits_for_core_lock(compat_runtime, com
     _require_hooks(compat_runtime)
     out = _run_child(_KEPT_CONTEXT, compat_package_root, action)
     t, hold = out["t"], out["hold"]
-    assert t["g0"] < t["a0"] < t["g1"], f"trigger not reached: {action}() did not start inside the getter {out}"
+    # Trigger state: the getter's seam held, and the drop began inside it (the child waited for the hold to begin).
+    assert t["g1"] - t["g0"] >= hold and t["a0"] < t["g0"] + hold, f"trigger not reached: {out}"
     assert t["a1"] >= t["g0"] + hold, f"{action}() dropped handle_ctx while the getter held core_lock {out}"
 
 
@@ -708,7 +648,7 @@ _CONFIG_WALK = dedent(
 
     faulthandler.dump_traceback_later(50, exit=True)
     gc.disable()                                    # no stop-the-world waits on the walker's hold
-    HOLD, GAP = 1.0, 0.3
+    HOLD = 1.0
     d = {"target_records": 1000}
     d["".join(["zz_", "victim"])] = 1               # an unknown key that only d references
     t, out = {}, {}
@@ -725,7 +665,8 @@ _CONFIG_WALK = dedent(
     os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"] = str(int(HOLD * 1e6))
     th = threading.Thread(target=builder)
     th.start()
-    time.sleep(GAP)
+    while Timelog._test_holds() < 1:                # until the walk is in its first hold
+        time.sleep(0.001)
     t["c0"] = time.monotonic()
     d.clear()                                       # inside the walk's first hold
     t["c1"] = time.monotonic()
@@ -746,5 +687,62 @@ def test_f004_config_walk_reads_its_own_copy(compat_runtime, compat_package_root
     _require_hooks(compat_runtime)
     out = _run_child(_CONFIG_WALK, compat_package_root)
     t, hold = out["t"], out["hold"]
-    assert t["b0"] < t["c0"] and t["c1"] < t["b0"] + hold, f"trigger not reached: the clear missed the first hold {out}"
+    # Trigger state: the walk's seam held, and the clear came inside its first hold (the child waited for it).
+    assert t["b1"] - t["b0"] >= hold and t["c1"] < t["b0"] + hold, f"trigger not reached: {out}"
     assert out["result"] == "Unknown key 'zz_victim' in adaptive dict", out
+
+
+_REOPEN_OVERLAP = dedent(
+    """
+    import faulthandler, gc, json, os, threading, time
+    from timelog import Timelog, TimelogError
+
+    faulthandler.dump_traceback_later(50, exit=True)
+    gc.disable()                                    # no stop-the-world waits on the walker's hold
+    HOLD = 1.0
+    log = Timelog(maintenance="disabled")
+    log.close()
+    t, won = {}, {}
+
+    def first():                                    # its config walk waits after each key (the seam)
+        t["a0"] = time.monotonic()
+        log.reopen(adaptive={"target_records": 1000})
+        won["first"] = "ok"
+        t["a1"] = time.monotonic()
+
+    os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"] = str(int(HOLD * 1e6))
+    th = threading.Thread(target=first)
+    th.start()
+    while Timelog._test_holds() < 1:                # until the first reopen() is in its walk
+        time.sleep(0.001)
+    t["b0"] = time.monotonic()
+    try:
+        log.reopen()
+        won["second"] = "ok"
+    except TimelogError as e:
+        won["second"] = str(e)
+    t["b1"] = time.monotonic()
+    th.join()
+    del os.environ["TL_PY_TEST_DICT_WALK_HOLD_US"]
+    log.append(1, "x")
+    rows = len(list(log))
+    log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"t": t, "hold": HOLD, "won": won, "rows": rows}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f005_a_reopen_inside_another_is_refused(compat_runtime, compat_package_root):
+    """F-005 (CP2B-C-9), forced: a thread's reopen() waits in its config walk (the seam) while the main thread calls
+    reopen(). One reopen() may win: v1.4.0 let both build an engine, and the late one overwrote the early one's
+    (its engine and worker thread leaked). The racing version is test_free_threading.py's
+    test_f005_concurrent_reopen_opens_one_engine."""
+    _require_hooks(compat_runtime)
+    out = _run_child(_REOPEN_OVERLAP, compat_package_root)
+    t, hold = out["t"], out["hold"]
+    # Trigger state: the first reopen()'s seam held, and the second ran inside its first hold.
+    assert t["a1"] - t["a0"] >= hold and t["b1"] < t["a0"] + hold, f"trigger not reached: {out}"
+    assert out["won"] == {"first": "ok", "second": "Timelog initialization already in progress"}, out
+    assert out["rows"] == 1, out

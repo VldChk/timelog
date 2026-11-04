@@ -291,7 +291,11 @@ class Leg:
         return bd
 
     def stage(self, key: str, bd: Path) -> Path:
-        """Package dir = the facade sources of SRC plus the extension just built; returns the PYTHONPATH entry."""
+        """Package dir = the facade sources of SRC plus the extension just built; returns the PYTHONPATH entry. Fails
+        the leg if SRC/python/timelog holds a built extension (a dev build stages one there, gitignored): code that
+        puts SRC/python on sys.path would test it instead of the leg's build (F-225)."""
+        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):
+            raise Fail(f"{stray[0]} is not the leg's build: delete it")
         pkg = self.a.root / "pkg" / key
         shutil.rmtree(pkg, ignore_errors=True)
         dst = pkg / "timelog"
@@ -585,7 +589,8 @@ def leg_typing(L: Leg) -> None:
     for tool, cwd in (("ruff", SRC / "python"), ("mypy", pkg), ("pyright", pkg)):
         m = re.search(rf"^{tool} (\S+)", run([py, "-m", tool, "--version"], L.log, timeout=300)[1], re.M)
         versions[tool] = m.group(1) if m else "unknown"
-        rc, out = run([py, "-m", tool, *TYPING[tool], cwd / "timelog"], L.log, cwd=cwd, timeout=1800)
+        pin = ["--pythonpath", py] if tool == "pyright" else []  # else pyright analyses for the first python on PATH
+        rc, out = run([py, "-m", tool, *TYPING[tool], *pin, cwd / "timelog"], L.log, cwd=cwd, timeout=1800)
         try:
             got += typing_errors(tool, out, cwd, rc)
         except (ValueError, KeyError) as e:

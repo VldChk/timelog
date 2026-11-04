@@ -20,6 +20,7 @@ from __future__ import annotations
 import collections.abc
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -215,9 +216,15 @@ def test_f030_fork_child_close_does_not_hang():
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
 
 
+# F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL).
+_THREADS_FAIL = ("import os, sys, threading\n"
+                 "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+                 "sys.stderr.flush(), os._exit(70))\n")
+
+
 def _child(script: str, *args: str) -> dict:
     """Run script in a fresh interpreter; return the JSON of its last stdout line."""
-    proc = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True,
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + script, *args], capture_output=True, text=True,
                           timeout=120, check=False)
     assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -293,6 +300,30 @@ def test_f011_extreme_config_values_are_honoured_or_rejected():
                    {"delete_debt_threshold": -1.0}, {"adaptive": {"alpha": -1.0}}):
         with pytest.raises(ValueError):
             Timelog(maintenance="disabled", **kwargs)
+
+
+@pytest.mark.parametrize("kwargs, exc, name", [
+    ({"time_unit": None}, TypeError, "time_unit"),
+    ({"memtable_max_bytes": "x"}, TypeError, "memtable_max_bytes"),
+    ({"memtable_max_bytes": 2**70}, OverflowError, "memtable_max_bytes"),
+    ({"window_size": 2**70}, OverflowError, "window_size"),
+    ({"delete_debt_threshold": "x"}, TypeError, "delete_debt_threshold"),
+    ({"adaptive": {"target_records": "x"}}, TypeError, "adaptive['target_records']"),
+])
+def test_f125_type_and_overflow_errors_name_the_parameter(kwargs, exc, name):
+    # F-125 (CP3-B-4): getargs' own text named no parameter: "Timelog() argument 1 must be str, not None" for
+    # time_unit=None, "Python int too large to convert to C ssize_t" for memtable_max_bytes=2**70.
+    with pytest.raises(exc, match=rf"^Timelog\(\) {re.escape(name)}: "):
+        Timelog(maintenance="disabled", **kwargs)
+
+
+def test_f098_with_on_a_never_initialised_log_raises():
+    # CP3-A-7: __enter__ checked only `closed`, which __new__ leaves 0, so `with Timelog.__new__(Timelog):` entered a
+    # log that reports itself closed (F-101 item 4).
+    log = Timelog.__new__(Timelog)
+    with pytest.raises(_timelog.TimelogError, match="^Timelog is closed$"):
+        with log:
+            pass
 
 
 # A config value whose __index__ calls reopen() while the outer reopen() parses its arguments.

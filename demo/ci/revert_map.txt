@@ -62,3 +62,6 @@ feb5caf7b none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
 66242e1af none  # F-043, F-108 (run-sharing): a comment in tl_memtable.c only; CLAUDE.md, release notes
 2fc3bfcd6 none  # F-043 (run-sharing): the tl_memview_destroy comment in tl_memview.h only
 5d0e809 none  # F-103 (shared-pages): the TL_TEST_HOOKS switch tl_test_no_page_sharing, a no-op until the fix; its tests
+bf1aa22 none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstrings only
+6a6293c none  # F-005 (cp3-fix-a, CP3-A-8): busy_policy and maint_mode as relaxed atomics, the same loads and stores on every target; only a race of reopen() with their readers (misuse) differs, and only TSan sees it
+5585327 none  # F-005, F-174, F-004 (cp3-fix-a): the seam-hold counter and Timelog._test_holds(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel), and their tests

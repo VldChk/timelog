@@ -308,6 +308,8 @@ void tl_py_handle_ctx_decref(tl_py_handle_ctx_t* ctx);
 #ifdef TL_PY_MODULE_TEST_HOOKS
 /** Test seams (test builds only): sleep for the microseconds in env var `name`, if set. Pure C. */
 void tl_py_test_hold_env(const char* name);
+/** Test builds: the seam holds begun so far in this process (Timelog._test_holds()). */
+uint64_t tl_py_test_holds_begun(void);
 #endif
 
 /**

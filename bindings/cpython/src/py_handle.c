@@ -55,17 +55,28 @@ void tl_py_mutex_wait(tl_py_mutex_t* m)
  * makes the drain hold pin_lock that long in its gate, as if the drainer were
  * preempted there. Read once per context, in tl_py_handle_ctx_init. */
 #  include <time.h>
-#  ifdef MS_WINDOWS
-static void tl_py_test_hold(uint32_t us) { if (us != 0) { Sleep((DWORD)((us + 999) / 1000)); } }
-#  else
+/* Holds begun in this process, every seam's: a test waits for the hold it
+ * needs instead of sleeping (CP3-C-7). Counted before the sleep. */
+static _Atomic(uint64_t) tl_py_test_holds;
+
 static void tl_py_test_hold(uint32_t us)
 {
-    if (us != 0) {
-        struct timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000L };
-        nanosleep(&ts, NULL);
+    if (us == 0) {
+        return;
     }
-}
+    atomic_fetch_add_explicit(&tl_py_test_holds, 1, memory_order_relaxed);
+#  ifdef MS_WINDOWS
+    Sleep((DWORD)((us + 999) / 1000));
+#  else
+    struct timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000L };
+    nanosleep(&ts, NULL);
 #  endif
+}
+
+uint64_t tl_py_test_holds_begun(void)
+{
+    return atomic_load_explicit(&tl_py_test_holds, memory_order_relaxed);
+}
 
 void tl_py_test_hold_env(const char* name)
 {

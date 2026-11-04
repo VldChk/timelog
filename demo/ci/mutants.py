@@ -285,7 +285,10 @@ mut("F-001-traverse", "py-ft-hooks", "killed",
         "it (the wait-seam test since bind/U8)", threaded=True)
 mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
-mut("F-091", "py", "killed", (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n            self->busy_policy == TL_PY_BUSY_RAISE) {", "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n            self->busy_policy == TL_PY_BUSY_RAISE) {"),
+_RAISE_POLICY = "            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {"
+mut("F-091", "py", "killed",
+    (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n" + _RAISE_POLICY,
+     "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n" + _RAISE_POLICY),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_n(hctx, &{}, 1, tl_py_pin_epoch_now(hctx), 1);"   # one payload per hold, as 1.4.0
 mut("F-092", "py-ft", "killed",
@@ -900,10 +903,10 @@ mut("F-162", "py", "killed", (PYC, "    return PyDict_GetItemStringRef(dict, key
                               "    int r = PyDict_GetItemStringRef(dict, key, out);   /* MUTANT: 3.12's PyDict_GetItemString */\n"
                               "    if (r < 0) { PyErr_Clear(); r = 0; }\n    return r;"),
     why="a config-dict lookup that fails reads as 'key absent': the passed value is dropped under MemoryError")
-mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set;",
+mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n    return p->set || tl_py_opt_failed(p->name);",
                               "    int ok = PyArg_Parse(o, \"L\", &p->v);\n"
                               "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
-                              "    return ok;"),
+                              "    return ok || tl_py_opt_failed(p->name);"),
     why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
 mut("F-004", "py-ft-hooks", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
                                  "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
@@ -1166,12 +1169,12 @@ mut("F-166-qsort", "ci", "killed",
         "(test_f166_core_src_calls_no_qsort, the static leg's rule)")
 
 # ---- bind/U5 (CP3): GC and context-manager lifecycle (F-097, F-098) --------------------------------------------------
-mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1);\n    tl_py_timelog_drop_handle_ctx(self);",
+mut("F-097", "py", "killed", (PYT, "    (void)pytimelog_close_no_raise(self, 1, 0);\n    tl_py_timelog_drop_handle_ctx(self);",
                               "    if (!self->closed && self->tl != NULL) {   /* MUTANT: 1.4.0 leaves an open log alone */\n"
                               "        return 0;\n    }\n    tl_py_timelog_drop_handle_ctx(self);"),
     why="tp_clear leaves an open log alone: a garbage cycle through a subclass with __del__ and a tuple payload leaks "
         "the log and its worker thread")
-mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1);\n",
+mut("F-098", "py", "killed", (PYT, "        PyErr_Clear();\n        (void)pytimelog_close_no_raise(self, 1, 1);\n",
                               "        PyErr_Clear();   /* MUTANT: the log stays open */\n"),
     why="__exit__ clears close()'s error after a raising body and leaves the log open, its worker alive")
 
@@ -1205,9 +1208,9 @@ mut("F-101-new-closed", "py", "killed",
 
 # ---- python-tests-that-can-fail (CP3): F-066, F-067; F-070 and F-143 are the gil-used and decref-under-lock rows ------
 mut("F-066", "py", "killed",
-    ("pyproject.toml", 'filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]\n', ""),
+    ("pyproject.toml", '    "error::pytest.PytestUnhandledThreadExceptionWarning",\n', ""),
     why="an exception in a thread only warns, so a failed assert in a reader thread passes its test; killed by "
-        "test_f066_thread_exception_fails_the_run")
+        "test_f066_thread_and_unraisable_exceptions_fail_the_run")
 # The review's two read mutants (R/verify-codex-ci/ft/mut_plugin.py, MUT=empty and MUT=wrong), confined to threads other
 # than the main one: only the threaded read stress can see them, which v1.4.0's version did not.
 _OFF_MAIN = '__import__("threading").current_thread() is not __import__("threading").main_thread()'
@@ -1449,8 +1452,8 @@ mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._op
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
-mut("F-125-name", "py", "killed", (PYT, "\"|$ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog\", kwlist,",
-                                   "\"|ssO&O&O&O&sO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO\", kwlist,   /* MUTANT */"),
+_UNITS = "O&" * 27 + "OO"
+mut("F-125-name", "py", "killed", (PYT, f"\"|${_UNITS}:Timelog\", kwlist,", f"\"|{_UNITS}\", kwlist,   /* MUTANT */"),
     why="constructor errors say 'this function', and the raw type takes positional arguments")
 mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hysteresis_pct']\",",
                                    "adaptive_hysteresis_pct, \"adaptive_hysteresis_pct\",   /* MUTANT */"),
@@ -1691,6 +1694,51 @@ mut("F-108-b", "core", "killed",
      "    out.buf = (tl_record_t*)tl__mallocarray(ctx->alloc, (size_t)n_in,   /* MUTANT: room for the whole input */"),
     why="the merge reserves room for its whole input, as 1.4.0's window vector grew to: one dense window of 1M "
         "random-order records peaks at 48 bytes per record (f108_compaction_holds_one_page_of_its_window)")
+
+
+# ---- cp3-fix-a (CP3 fix-up a): the binding's small defects and the seam-test machinery (CP3-A-1..9, CP3-B-1, CP3-B-4,
+# CP3-C-1..13); the F-001 rows are killed by bind/U8's wait-seam test alone since the parked-reader cases are gone -----
+mut("F-125-type", "py", "killed",
+    (PYT, "    if (type == PyExc_TypeError || type == PyExc_ValueError || type == PyExc_OverflowError) {",
+     "    if (0) {   /* MUTANT: getargs' text, no parameter named */"),
+    why="time_unit=None reads 'Timelog() argument 1 must be str', memtable_max_bytes=2**70 'Python int too large to "
+        "convert to C ssize_t' (test_f125_type_and_overflow_errors_name_the_parameter)")
+mut("F-098-enter", "py", "killed",
+    (PYT, "    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */",
+     "    if (atomic_load_explicit(&self->closed, memory_order_acquire)) {   /* MUTANT: 1.4.0 */\n"
+     "        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, \"Timelog is closed\");\n    }"),
+    why="with Timelog.__new__(Timelog): enters a log that reports closed (test_f098_with_on_a_never_initialised_log_"
+        "raises)")
+mut("F-174-new", "py", "killed",
+    (PYT, "    self->core_lock = PyThread_allocate_lock();\n    self->op_lock = PyThread_allocate_lock();\n"
+          "    if (self->core_lock == NULL || self->op_lock == NULL) {",
+     "    if (0) {   /* MUTANT: the first __init__ allocates the locks */"),
+    (PYT, "    if (TlPy_StateFromObject((PyObject*)self) == NULL) {\n        return -1;\n    }\n",
+     "    if (TlPy_StateFromObject((PyObject*)self) == NULL) {\n        return -1;\n    }\n"
+     "    if (self->core_lock == NULL) {\n        self->core_lock = PyThread_allocate_lock();\n    }\n"
+     "    if (self->op_lock == NULL) {\n        self->op_lock = PyThread_allocate_lock();\n    }\n"
+     "    if (self->core_lock == NULL || self->op_lock == NULL) {\n        PyErr_NoMemory();\n        return -1;\n"
+     "    }\n"),
+    why="CP3-A-5: core_lock is NULL until the first __init__, so a close() racing it can lock nothing and unlock the "
+        "new lock (binding ctest f174_new_allocates_core_lock_and_op_lock)")
+mut("F-066-unraisable", "py", "killed",
+    ("pyproject.toml", '    "error::pytest.PytestUnraisableExceptionWarning",\n', ""),
+    why="an exception Python ignores in a __del__ only warns, so the F-143 payloads' errors pass "
+        "(test_f066_thread_and_unraisable_exceptions_fail_the_run)")
+mut("F-066-child", "py", "killed",
+    ("python/tests/conftest.py", '"-c", THREADS_FAIL + code,', '"-c", code,'),
+    why="CP3-C-4: a run_isolated child whose thread raised exits 0 and its test passes "
+        "(test_f066_a_thread_exception_in_a_child_fails_its_test)")
+mut("F-005", "py-ft-hooks", "killed",
+    (PYT, "    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {",
+     "    if (0 && !atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {  /* MUTANT */"),
+    why="CP2B-C-9: a reopen() inside another's config walk builds a second engine (test_f005_a_reopen_inside_another_"
+        "is_refused: the overlap forced by the walk seam)", threaded=True)
+mut("F-225", "ci", "killed",
+    ("demo/ci/validate_matrix.py", '        if stray := sorted((SRC / "python" / "timelog").glob("_timelog*.so")):',
+     "        if stray := []:   # MUTANT"),
+    why="a leg runs with a module a dev build staged in the checkout's python/timelog "
+        "(test_f225_a_leg_fails_on_a_module_staged_in_its_checkout)")
 
 
 def killer(out: str, rc: int) -> str:

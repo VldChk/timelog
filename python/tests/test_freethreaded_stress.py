@@ -362,12 +362,12 @@ class TestMutableObjectStateOverlap:
 _REENTRANT_DEL = dedent(
     """
     import faulthandler, gc, json, sys, threading, time
-    from timelog import Timelog
+    from timelog import Timelog, TimelogError
 
     faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
     producers, per_producer = 4, int(sys.argv[1])
     finalize_lock, writer_lock = threading.Lock(), threading.Lock()  # __del__ may run on several threads at once
-    finalized, errors = [0], []
+    finalized, errors, del_errors, closing = [0], [], [], [False]
     log = Timelog(maintenance="disabled", busy_policy="flush")
 
     class ReentrantPayload:
@@ -379,13 +379,15 @@ _REENTRANT_DEL = dedent(
         def __del__(self):
             # Re-enters the log from the binding's release path: the retired-stack drain when a tombstone drops
             # the handle while the log is open, or close()'s live-set sweep. If the binding held an internal lock
-            # across Py_DECREF, this max_ts() would deadlock. Closed-state errors after close() are expected.
+            # across Py_DECREF, this max_ts() would deadlock; a binding that refused it would raise. Once close()
+            # has begun, the closed log's TimelogError is the answer.
             with finalize_lock:
                 finalized[0] += 1
             try:
                 log.max_ts()
-            except Exception:
-                pass
+            except Exception as e:  # Python ignores what __del__ raises: recorded for the parent
+                if not (closing[0] and isinstance(e, TimelogError)):
+                    del_errors.append(repr(e))
 
     def producer(start):
         try:
@@ -418,9 +420,11 @@ _REENTRANT_DEL = dedent(
                 log.compact()
         time.sleep(0.002)
     while_open = finalized[0]
+    closing[0] = True
     log.close()
     gc.collect()  # close() releases the rest; any straggler goes now
-    print(json.dumps({"while_open": while_open, "finalized": finalized[0], "total": producers * per_producer}))
+    print(json.dumps({"while_open": while_open, "finalized": finalized[0], "total": producers * per_producer,
+                      "del_errors": del_errors[:5]}))
     """
 )
 
@@ -437,6 +441,7 @@ class TestDropDrainStress:
         out = run_isolated(_REENTRANT_DEL, _iters(compat_runtime.short_stress, full=2_000, quick=200))
         assert out["while_open"] > 0, f"trigger not reached: no payload was released while the log was open {out}"
         assert out["finalized"] == out["total"], f"payloads never released (leaked handles): {out}"
+        assert out["del_errors"] == [], f"the re-entrant call failed in __del__: {out}"
 
 
 # ---------------------------------------------------------------------------

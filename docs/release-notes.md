@@ -442,6 +442,14 @@ Focus: correctness fixes from the October 2026 review.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
+- A constructor value of the wrong type, or an integer outside the C type,
+  names its parameter too, with the same exception type: `time_unit=None`
+  reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
+  "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
+  memtable_max_bytes: Python int too large to convert to C ssize_t".
+- `with` on a log that was never initialized (`Timelog.__new__(Timelog)`)
+  raises `TimelogError("Timelog is closed")`, as its methods do; 1.4.0 entered
+  it.
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and
