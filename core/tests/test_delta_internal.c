@@ -1746,7 +1746,7 @@ TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
         memset(&mv, 0, sizeof(mv));
         if (shared) {
             TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
-            TEST_ASSERT(mv.run_buf == mt.run);
+            TEST_ASSERT(mv.run_buf == mt.run && mv.run_seq_buf == mt.run_seqs);
         }
         if (hi > lo) {
             TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, (tl_ts_t)(10 * lo),
@@ -1798,9 +1798,24 @@ TEST_DECLARE(f043_seal_keeps_what_a_memview_shares) {
     tl__alloc_destroy(&alloc);
 }
 
-/* F-043: captures share one immutable copy of the active tombstones, made at
- * the first capture after a tombstone insert; earlier memviews keep theirs. */
-TEST_DECLARE(f043_captures_share_the_tombstones_until_a_delete) {
+/* F-043: memviews share the memtable's tombstone buffer as they share the run.
+ * A delete later than every pending one, adjacent or not, appends past what
+ * they were given, in place; one that rewrites an interval they hold moves the
+ * set to a buffer of its own (copy on write) and leaves them the old one.
+ * Alone again, the writer rewrites in place. */
+static bool f043_tombs_are(const tl_interval_t* t, size_t len, size_t n, const tl_ts_t* bounds) {
+    if (len != n) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (t[i].start != bounds[2 * i] || t[i].end != bounds[2 * i + 1] || t[i].end_unbounded) {
+            return false;
+        }
+    }
+    return true;
+}
+
+TEST_DECLARE(f043_memviews_share_the_tombstones) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
     tl_mutex_t mu;
@@ -1809,22 +1824,41 @@ TEST_DECLARE(f043_captures_share_the_tombstones_until_a_delete) {
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1 << 20, 1 << 20, 4));
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 5, 1));
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 10, 20));
+    const tl_ts_t one[] = { 10, 20 };
+    const tl_ts_t two[] = { 10, 20, 20, 30 };
+    const tl_ts_t four[] = { 10, 12, 12, 14, 14, 20, 20, 30 };
 
     tl_memview_t a, b, c;
     TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&a, &mt, &mu, &alloc));
     TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&b, &mt, &mu, &alloc));
-    TEST_ASSERT(a.tombs_buf != NULL && b.tombs_buf == a.tombs_buf);   /* one copy */
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 30, 40));
+    TEST_ASSERT(a.tombs_buf == mt.tombs && b.tombs_buf == mt.tombs);   /* no copy */
+    const tl_rcbuf_t* first = mt.tombs;
+
+    /* Adjacent to the last, another seq: appended in place, a and b unchanged. */
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 20, 30));
+    TEST_ASSERT(mt.tombs == first);
+    TEST_ASSERT(f043_tombs_are(TL_RCBUF_DATA(mt.tombs, tl_interval_t), mt.tombs_len, 2, two));
+    TEST_ASSERT(f043_tombs_are(a.active_tombs, a.active_tombs_len, 1, one));
     TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&c, &mt, &mu, &alloc));
-    TEST_ASSERT(c.tombs_buf != a.tombs_buf);
-    TEST_ASSERT_EQ_SIZE(2, c.active_tombs_len);
-    TEST_ASSERT(c.active_tombs[0].start == 10 && c.active_tombs[0].end == 20 &&
-                c.active_tombs[1].start == 30 && c.active_tombs[1].end == 40);
-    TEST_ASSERT_EQ_SIZE(1, a.active_tombs_len);
-    TEST_ASSERT(a.active_tombs[0].start == 10 && a.active_tombs[0].end == 20);
+    TEST_ASSERT(c.tombs_buf == mt.tombs);
+
+    /* Inside [10, 20), which a, b and c hold: the set moves to a new buffer. */
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 12, 14));
+    TEST_ASSERT(mt.tombs != first && !tl_rcbuf_shared(mt.tombs));
+    TEST_ASSERT(f043_tombs_are(TL_RCBUF_DATA(mt.tombs, tl_interval_t), mt.tombs_len, 4, four));
+    TEST_ASSERT(f043_tombs_are(a.active_tombs, a.active_tombs_len, 1, one));
+    TEST_ASSERT(f043_tombs_are(b.active_tombs, b.active_tombs_len, 1, one));
+    TEST_ASSERT(f043_tombs_are(c.active_tombs, c.active_tombs_len, 2, two));
     tl_memview_destroy(&a);
     tl_memview_destroy(&b);
     tl_memview_destroy(&c);
+
+    /* Alone: a delete over all of them rewrites the set in place. */
+    const tl_rcbuf_t* alone = mt.tombs;
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 0, 40));
+    const tl_ts_t all[] = { 0, 40 };
+    TEST_ASSERT(mt.tombs == alone);
+    TEST_ASSERT(f043_tombs_are(TL_RCBUF_DATA(mt.tombs, tl_interval_t), mt.tombs_len, 1, all));
 
     tl_memtable_destroy(&mt);
     tl_mutex_destroy(&mu);
@@ -1917,7 +1951,7 @@ TEST_DECLARE(delta_memtable_seal_drop_reserve_failure_preserves_active_state) {
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 20, 20));
     TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert_tombstone(&mt, 0, 30));
     TEST_ASSERT_EQ(2, tl_memtable_run_len(&mt));
-    TEST_ASSERT_EQ(1, tl_intervals_len(&mt.active_tombs));
+    TEST_ASSERT_EQ(1, mt.tombs_len);
 
     size_t before = fail_ctx.alloc_count;
     fail_ctx.fail_after_n = before + 2; /* memrun shell succeeds; drop reserve fails. */
@@ -1930,7 +1964,7 @@ TEST_DECLARE(delta_memtable_seal_drop_reserve_failure_preserves_active_state) {
     TEST_ASSERT_NULL(dropped);
     TEST_ASSERT_EQ(0, dropped_len);
     TEST_ASSERT_EQ(2, tl_memtable_run_len(&mt));
-    TEST_ASSERT_EQ(1, tl_intervals_len(&mt.active_tombs));
+    TEST_ASSERT_EQ(1, mt.tombs_len);
     TEST_ASSERT_EQ(0, mt.sealed_len);
 
     fail_ctx.fail_after_n = 0;
@@ -3785,7 +3819,7 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memtable_seal_empty_noop);
     RUN_TEST(delta_memtable_seal_basic);
     RUN_TEST(f043_seal_keeps_what_a_memview_shares);
-    RUN_TEST(f043_captures_share_the_tombstones_until_a_delete);
+    RUN_TEST(f043_memviews_share_the_tombstones);
     RUN_TEST(delta_memtable_pop_updates_epoch);
     RUN_TEST(delta_memtable_seal_ex_collects_tomb_drops);
     RUN_TEST(delta_memtable_seal_drop_reserve_failure_preserves_active_state);

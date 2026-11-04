@@ -49,7 +49,7 @@ struct tl_memview {
     tl_ooorunset_t* active_ooo_runs; /* Pinned OOO runset */
     size_t          active_ooo_total_len;
 
-    const tl_interval_t* active_tombs; /* The memtable's tombstones */
+    const tl_interval_t* active_tombs; /* The memtable's first active_tombs_len tombstones */
     size_t          active_tombs_len;
     tl_rcbuf_t*     tombs_buf;       /* Pins active_tombs (shared) */
 
@@ -102,14 +102,14 @@ typedef struct tl_memview_shared {
  * Lock ordering: writer_mu -> memtable_mu
  *
  * Shares the active run and tombstones (F-043: a reference to the memtable's
- * buffers; the tombstones are copied once after each tombstone insert),
- * copies the OOO head, and pins the OOO runs and sealed memruns. Under
- * writer_mu that is O(1) + O(OOO head) + O(sealed queue). The OOO head may
- * be sorted later via tl_memview_sort_head (off-lock). The memview is then
- * immutable and can be used for queries without holding any locks.
+ * buffers, no copy), copies the OOO head, and pins the OOO runs and sealed
+ * memruns. Under writer_mu that is O(1) + O(OOO head) + O(sealed queue). The
+ * OOO head may be sorted later via tl_memview_sort_head (off-lock). The
+ * memview is then immutable and can be used for queries without holding any
+ * locks.
  *
  * @param mv          Output memview (caller-allocated, zero-initialized)
- * @param mt          Memtable to capture from (keeps its tombstone copy)
+ * @param mt          Memtable to capture from (its fields do not change)
  * @param memtable_mu Mutex protecting sealed queue (from tl_timelog)
  * @param alloc       Allocator for copies
  * @return TL_OK on success, TL_ENOMEM/TL_EOVERFLOW/TL_EINVAL on failure

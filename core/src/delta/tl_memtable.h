@@ -27,11 +27,12 @@
  * CRITICAL: sealed[] is preallocated to sealed_max_runs at init.
  * This eliminates realloc on the seal hot path and simplifies failure handling.
  *
- * Shared run (F-043): a memview captures the in-order run by taking a
- * reference to its two buffers, not by copying them. The writer only appends
- * past run_len, so the slots a reader was given never change; it grows, or
- * filters and shrinks at seal, in place only while no memview shares the
- * buffer (tl_rcbuf_shared), and otherwise copies.
+ * Shared run and tombstones (F-043): a memview captures the in-order run and
+ * the tombstones by taking a reference to their buffers, not by copying
+ * them. The writer appends past run_len, and past tombs_len for a delete later
+ * than every pending one, so the slots a reader was given never change; it
+ * grows, rewrites tombstones, or filters and shrinks at seal, in place only
+ * while no memview shares the buffer (tl_rcbuf_shared), and otherwise copies.
  *
  *===========================================================================*/
 
@@ -44,16 +45,15 @@ struct tl_memtable {
     size_t          run_len;
     tl_recvec_t     ooo_head;         /* Mutable OOO head (append-only) */
     tl_seqvec_t     ooo_head_seqs;    /* Per-record seqs for OOO head */
-    tl_intervals_t  active_tombs;     /* Coalesced tombstone intervals */
-    tl_rcbuf_t*     tombs_snap;       /* Immutable copy of active_tombs that
-                                       * memviews share; built by the first
-                                       * capture after a tombstone insert,
-                                       * NULL until then */
+    tl_rcbuf_t*     tombs;            /* Tombstone intervals [0, tombs_len),
+                                       * canonical (tl_intervals.h); NULL
+                                       * while there is none */
+    size_t          tombs_len;
     tl_recvec_t     pending_drops;    /* Records a tombstone deleted in a head
                                        * flush; handed out at the next seal for
                                        * their drop callbacks, freed without
                                        * callbacks at destroy. Non-empty implies
-                                       * active_tombs non-empty. */
+                                       * tombs_len > 0. */
 
     tl_ooorunset_t* ooo_runs;         /* Immutable OOO runs (pinned) */
 
@@ -62,7 +62,7 @@ struct tl_memtable {
     tl_handle_t     ooo_head_last_handle; /* Last handle appended to head */
     uint64_t        ooo_next_gen;     /* Monotonic run generation */
 
-    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to active_run */
+    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to the run */
     size_t          active_bytes_est; /* Estimated bytes (run + ooo + tombs) */
 
     /*-----------------------------------------------------------------------
@@ -149,7 +149,7 @@ void tl_memtable_destroy(tl_memtable_t* mt);
  * Insert a single record.
  *
  * Algorithm:
- * - If ts >= last_inorder_ts: append to active_run (fast path)
+ * - If ts >= last_inorder_ts: append to the run (fast path)
  * - Else: append to ooo_head (unsorted, sorted on flush/seal)
  *
  * OOO head append is O(1). Sorting is deferred to head flush or seal,
@@ -171,7 +171,7 @@ tl_status_t tl_memtable_insert(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle
  *   This is NOT a guarantee. Implementation MUST verify sortedness
  *   before using fast path.
  *
- * Fast path (bulk append to active_run):
+ * Fast path (bulk append to the run):
  * - Enabled if batch is verified sorted AND records[0].ts >= last_inorder_ts
  * - Verification: FULL check of records[i].ts <= records[i+1].ts for ALL i.
  *   NO SAMPLING.
@@ -434,22 +434,14 @@ TL_INLINE size_t tl_memtable_ooo_total_len(const tl_memtable_t* mt) {
 }
 
 /**
- * Get immutable view of active tombstones (for snapshot).
+ * The active tombstones as an immutable view, for the writer (head flush,
+ * seal) and tests; a memview pins them instead (tl_memview_capture).
  */
 TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
-    return tl_intervals_as_imm(&mt->active_tombs);
+    tl_intervals_imm_t imm;
+    imm.data = (mt->tombs != NULL) ? TL_RCBUF_DATA(mt->tombs, const tl_interval_t) : NULL;
+    imm.len = mt->tombs_len;
+    return imm;
 }
-
-/**
- * A reference to the active tombstones as an immutable buffer of
- * tl_intervals_len(&mt->active_tombs) intervals, for a memview (F-043).
- * Copies them only on the first call after a tombstone insert.
- *
- * Requires: writer_mu held externally.
- *
- * @param out  Output: new reference, or NULL when there is no tombstone
- * @return TL_OK or TL_ENOMEM
- */
-tl_status_t tl_memtable_share_tombs(tl_memtable_t* mt, tl_rcbuf_t** out);
 
 #endif /* TL_MEMTABLE_H */

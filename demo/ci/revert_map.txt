@@ -66,3 +66,5 @@ bf1aa22 none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstri
 6a6293c none  # F-005 (cp3-fix-a, CP3-A-8): busy_policy and maint_mode as relaxed atomics, the same loads and stores on every target; only a race of reopen() with their readers (misuse) differs, and only TSan sees it
 5585327 none  # F-005, F-174, F-004 (cp3-fix-a): the seam-hold counter and Timelog._test_holds(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel), and their tests
 4d8ffb8 none  # F-214 (publish-first): the TL_TEST_HOOKS seam tl_test_publish_flushes0, one counter load per compaction publish
+35e7fc0 none  # F-043 (cp6a-fix-a): three TL_ASSERTs (a length fits its buffer) on paths every caller reserves for first; TL_ASSUME in Release, so no test can fail without them
+4089fbc none  # F-043, F-108, F-161 (cp6a-fix-a): comments in tl_memtable.h, tl_memview.h, tl_timelog_internal.h and timelog.h only; docs, CLAUDE.md, ONE_PAGER

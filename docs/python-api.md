@@ -181,7 +181,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   is still `True`: it is the `__reversed__` that raises with this guidance.
 - `log[ts]` returns a list of the objects at `ts` and pins nothing;
   `log[t1:t2]` returns a single-use iterator of `(ts, obj)` pairs that pins
-  its snapshot, so `close()` raises until it is exhausted or closed.
+  its snapshot, so `close()` raises until it is exhausted or closed. An open
+  iterator also keeps memory alive (`docs/operations.md`, "Snapshot and
+  Iterator Hygiene").
 - `ts in log` takes a timestamp, as every timestamp argument does: `None`, a
   `str`, a tuple, a `float` or a `bool` raises `TypeError` (a value outside
   int64 `OverflowError`) instead of answering `False`.

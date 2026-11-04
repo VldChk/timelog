@@ -51,6 +51,19 @@
 
 - Acquire snapshot/iterator for read isolation.
 - Destroy iterators before releasing their snapshot.
+- An open reader (an iterator, a `PageSpan` or a memoryview of one; in C, a
+  snapshot) keeps alive what it can read: its segments, the sealed
+  memtables, and the active memtable as it was: its in-order buffer and
+  pending deletes at their buffers' capacity, its sorted out-of-order runs,
+  and the reader's own copy of its out-of-order buffer. The in-order buffer
+  is the large one: up to 1.5x `memtable_max_bytes` per reader while seals
+  succeed (1.5 MiB by default, 24 MiB under `Timelog.for_bulk_ingest()`); a
+  large `bulk_append()` or a memtable that cannot seal makes it larger.
+  Readers opened between two growths of that buffer share it, so K such
+  readers hold one buffer, not K copies. While a reader is open the writer
+  copies what it shares instead of changing it: a growth copies the buffer,
+  and a delete that starts before the last pending delete ends copies the
+  pending deletes, 32 bytes each. Close readers you no longer need.
 
 ## Space Reclaim After Deletes (Retention Runbook)
 

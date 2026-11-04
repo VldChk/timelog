@@ -1390,6 +1390,106 @@ TEST_DECLARE(f048_point_deletes_allocate_log_n_times) {
     TEST_ASSERT_EQ(10, fa.calls);
 }
 
+/* tl_intervals_insert_shared against the same model while up to three readers
+ * hold the set, each a reference and the prefix it was given (F-043). Every
+ * insert must give the model's set and leave every reader's prefix as it was;
+ * with fail set, each insert first fails each of its allocations in turn, and
+ * a failure must change nothing (F-022). Bounded inserts only: the memtable's
+ * deletes are bounded. Returns the inserts that kept a buffer a reader shares
+ * (written in place under it), or -1 on a mismatch. */
+static int model_run_shared(bool fail) {
+    fail_alloc_t fa = {0};
+    tl_allocator_t user = {&fa, fail_malloc, fail_calloc, fail_realloc, fail_free};
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, &user);
+    uint64_t r = 88172645463325252ull;
+    bool bad = false;
+    int in_place_shared = 0;
+
+    for (int set = 0; set < 300 && !bad; set++) {
+        tl_rcbuf_t* rc = NULL;
+        size_t len = 0;
+        tl_seq_t model[MODEL_CELLS] = {0};
+        struct { tl_rcbuf_t* b; size_t len; tl_interval_t saved[MODEL_CELLS]; } rd[3];
+        int nrd = 0;
+
+        for (int op = 0; op < 40 && !bad; op++) {
+            if (len > 0 && model_rand(&r) % 2 == 0) {   /* a reader takes the set */
+                if (nrd == 3) {
+                    tl_rcbuf_release(rd[0].b);
+                    memmove(&rd[0], &rd[1], 2 * sizeof(rd[0]));
+                    nrd--;
+                }
+                rd[nrd].b = tl_rcbuf_acquire(rc);
+                rd[nrd].len = len;
+                memcpy(rd[nrd].saved, rc->data, len * sizeof(tl_interval_t));
+                nrd++;
+            }
+            tl_ts_t a = model_bound(&r);
+            tl_ts_t b = model_bound(&r);
+            tl_seq_t seq = 1 + model_rand(&r) % 4;
+            tl_ts_t t1 = a < b ? a : b;
+            tl_ts_t t2 = a < b ? b : a;
+
+            tl_rcbuf_t* rc0 = rc;
+            size_t len0 = len;
+            bool was_shared = rc0 != NULL && tl_rcbuf_shared(rc0);
+            tl_interval_t saved[MODEL_CELLS];
+            if (len0 > 0) {
+                memcpy(saved, rc0->data, len0 * sizeof(tl_interval_t));
+            }
+            tl_status_t st;
+            int nth = fail ? 1 : 0;
+            do {   /* fail the nth allocation of the call, then the next one */
+                fa.countdown = nth++;
+                fa.watch = rc;
+                st = tl_intervals_insert_shared(&rc, &len, &alloc, t1, t2, seq);
+                tl_intervals_t now = { .data = (rc != NULL) ? TL_RCBUF_DATA(rc, tl_interval_t) : NULL,
+                                       .len = len, .cap = 0, .alloc = &alloc };
+                bad = st == TL_ENOMEM &&
+                      (rc != rc0 || len != len0 || !same_intervals(&now, saved, len0));
+            } while (st == TL_ENOMEM && !bad);
+            fa.countdown = 0;
+            in_place_shared += st == TL_OK && was_shared && rc == rc0 && len > len0;
+
+            for (size_t c = model_cell(t1); c < model_cell(t2); c++) {
+                model[c] = model[c] > seq ? model[c] : seq;
+            }
+            tl_intervals_t now = { .data = (rc != NULL) ? TL_RCBUF_DATA(rc, tl_interval_t) : NULL,
+                                   .len = len, .cap = 0, .alloc = &alloc };
+            bool readers_ok = true;
+            for (int i = 0; i < nrd; i++) {
+                tl_intervals_t held = { .data = TL_RCBUF_DATA(rd[i].b, tl_interval_t),
+                                        .len = rd[i].len, .cap = 0, .alloc = &alloc };
+                readers_ok = readers_ok && same_intervals(&held, rd[i].saved, rd[i].len);
+            }
+            if (bad || st != TL_OK || !model_matches(&now, model) || !readers_ok) {
+                printf("\n    set %d op %d: t1 %lld t2 %lld seq %llu -> %s%s%s\n",
+                       set, op, (long long)t1, (long long)t2, (unsigned long long)seq,
+                       tl_strerror(st), bad ? ", and the failed insert changed the set" : "",
+                       readers_ok ? "" : ", and a reader's prefix changed");
+                bad = true;
+            }
+        }
+        for (int i = 0; i < nrd; i++) {
+            tl_rcbuf_release(rd[i].b);
+        }
+        tl_rcbuf_release(rc);
+    }
+    tl__alloc_destroy(&alloc);
+    return bad ? -1 : in_place_shared;
+}
+
+/* F-043: the tombstone splice on a buffer that readers share gives the
+ * model's set, never changes what a reader holds, and changes nothing when an
+ * allocation fails; some inserts append in place under a reader. */
+TEST_DECLARE(f043_shared_splice_matches_cell_model) {
+    int in_place = model_run_shared(false);
+    TEST_ASSERT(in_place >= 0);
+    TEST_ASSERT_MSG(in_place > 0, "trigger not reached: no insert appended in place under a reader");
+    TEST_ASSERT(model_run_shared(true) >= 0);
+}
+
 /*===========================================================================
  * Min-Heap Tests
  *===========================================================================*/
@@ -1674,6 +1774,7 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(f048_splice_cost_is_flat);
     RUN_TEST(f048_splice_widest_stack_union_allocates_nothing);
     RUN_TEST(f048_point_deletes_allocate_log_n_times);
+    RUN_TEST(f043_shared_splice_matches_cell_model);
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);

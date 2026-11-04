@@ -99,10 +99,11 @@ struct tl_timelog {
 
     /* Serialises manifest publication and snapshot capture. The critical
      * section is intentionally short: publishers build off-lock and only
-     * swap pointers here, and a capture shares the active buffers, copying
-     * only the OOO head (F-043): one chunk while the opportunistic head
-     * flush runs, up to the OOO budget when it cannot (the run limit and a
-     * full sealed queue). */
+     * swap pointers here, and a capture shares the run and the tombstones,
+     * copying only the OOO head (F-043): one chunk while the opportunistic
+     * head flush runs. At the run limit with a full sealed queue that flush
+     * and the seal are refused, and the head grows with every OOO write
+     * (stored, TL_EBUSY) until a seal succeeds: a capture copies all of it. */
     tl_mutex_t      writer_mu;
 
     /* Serialises the manifest publishers: a flush's build and publish (one
@@ -125,8 +126,9 @@ struct tl_timelog {
     tl_mutex_t      memtable_mu;
     tl_cond_t       memtable_cond;  /* Signalled when sealed queue gains space. */
 
-    /* Seqlock published with even/odd parity around manifest swaps so
-     * snapshot readers can detect torn captures and retry. */
+    /* Seqlock, odd while a manifest swap or a sealed-queue pop is under way.
+     * Nothing reads it: a snapshot capture holds writer_mu, as every
+     * publisher does (CLAUDE.md invariant 6). */
     tl_seqlock_t    view_seq;
 
     /*-----------------------------------------------------------------------

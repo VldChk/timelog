@@ -22,7 +22,6 @@ tl_status_t tl_memtable_init(tl_memtable_t* mt,
 
     tl_recvec_init(&mt->ooo_head, alloc);
     tl_seqvec_init(&mt->ooo_head_seqs, alloc);
-    tl_intervals_init(&mt->active_tombs, alloc);
     tl_recvec_init(&mt->pending_drops, alloc);
 
     /* Preallocated to its final capacity so the seal hot path never needs to
@@ -31,7 +30,6 @@ tl_status_t tl_memtable_init(tl_memtable_t* mt,
     if (mt->sealed == NULL) {
         tl_recvec_destroy(&mt->ooo_head);
         tl_seqvec_destroy(&mt->ooo_head_seqs);
-        tl_intervals_destroy(&mt->active_tombs);
         return TL_ENOMEM;
     }
     mt->sealed_head = 0;
@@ -99,9 +97,9 @@ void tl_memtable_destroy(tl_memtable_t* mt) {
     mt->run_len = 0;
     tl_recvec_destroy(&mt->ooo_head);
     tl_seqvec_destroy(&mt->ooo_head_seqs);
-    tl_intervals_destroy(&mt->active_tombs);
-    tl_rcbuf_release(mt->tombs_snap);
-    mt->tombs_snap = NULL;
+    tl_rcbuf_release(mt->tombs);
+    mt->tombs = NULL;
+    mt->tombs_len = 0;
     tl_recvec_destroy(&mt->pending_drops);   /* no callbacks at close */
     if (mt->ooo_runs != NULL) {
         tl_ooorunset_release(mt->ooo_runs);
@@ -326,7 +324,7 @@ static tl_status_t memtable_flush_ooo_head(tl_memtable_t* mt,
 
     /* Room in the sink for every record a newer tombstone covers, before
      * anything changes, so the pushes below cannot fail half way. */
-    tl_intervals_imm_t tombs = tl_intervals_as_imm(&mt->active_tombs);
+    tl_intervals_imm_t tombs = tl_memtable_tombs_imm(mt);
     size_t drops_len = tl_recvec_len(&mt->pending_drops);
     size_t n_drop = 0;
     tl_status_t st = memtable_count_sorted_tomb_drops(copy, copy_seqs, head_len,
@@ -405,36 +403,12 @@ static tl_status_t memtable_run_reserve(tl_memtable_t* mt, size_t min_cap) {
 /* Append to the run; its room is reserved. */
 static void memtable_run_push(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle,
                               tl_seq_t seq) {
+    TL_ASSERT(mt->run_len < mt->run->cap && mt->run_len < mt->run_seqs->cap);
     TL_RCBUF_DATA(mt->run, tl_record_t)[mt->run_len] =
         (tl_record_t){ .ts = ts, .handle = handle };
     TL_RCBUF_DATA(mt->run_seqs, tl_seq_t)[mt->run_len] = seq;
     mt->run_len++;
     mt->last_inorder_ts = ts;
-}
-
-/* ponytail: a delete followed by a read copies all T pending tombstones once
- * more, as every capture did before F-043; give tl_intervals_t copy-on-write
- * storage if alternating deletes and reads over a large T ever matter. */
-tl_status_t tl_memtable_share_tombs(tl_memtable_t* mt, tl_rcbuf_t** out) {
-    TL_ASSERT(mt != NULL);
-    TL_ASSERT(out != NULL);
-
-    size_t n = tl_intervals_len(&mt->active_tombs);
-    *out = NULL;
-    if (n == 0) {
-        return TL_OK;
-    }
-    if (mt->tombs_snap == NULL) {
-        tl_rcbuf_t* b = tl_rcbuf_create(mt->alloc, n, sizeof(tl_interval_t));
-        if (b == NULL) {
-            return TL_ENOMEM;
-        }
-        memcpy(b->data, tl_intervals_as_imm(&mt->active_tombs).data,
-               n * sizeof(tl_interval_t));
-        mt->tombs_snap = b;
-    }
-    *out = tl_rcbuf_acquire(mt->tombs_snap);
-    return TL_OK;
 }
 
 tl_status_t tl_memtable_insert(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle,
@@ -634,17 +608,17 @@ tl_status_t tl_memtable_insert_tombstone(tl_memtable_t* mt, tl_ts_t t1, tl_ts_t 
     TL_ASSERT(mt != NULL);
     TL_ASSERT(seq > 0);
 
-    size_t before_len = tl_intervals_len(&mt->active_tombs);
-    tl_status_t st = tl_intervals_insert(&mt->active_tombs, t1, t2, seq);
+    /* A memview shares the set (F-043): in place unless the insert rewrites
+     * an interval a reader holds. */
+    size_t before_len = mt->tombs_len;
+    tl_status_t st = tl_intervals_insert_shared(&mt->tombs, &mt->tombs_len, mt->alloc,
+                                                t1, t2, seq);
 
     /* Empty intervals (t1 == t2) succeed but are no-ops; skip bookkeeping in
      * that case so the epoch only ticks on observable state changes. */
     if (st == TL_OK && t1 < t2) {
         mt->epoch++;
-        size_t after_len = tl_intervals_len(&mt->active_tombs);
-        memtable_adjust_tomb_bytes(mt, before_len, after_len);
-        tl_rcbuf_release(mt->tombs_snap);   /* the next capture copies the new set */
-        mt->tombs_snap = NULL;
+        memtable_adjust_tomb_bytes(mt, before_len, mt->tombs_len);
     }
 
     return st;
@@ -692,7 +666,7 @@ bool tl_memtable_is_active_empty(const tl_memtable_t* mt) {
     return mt->run_len == 0 &&
            tl_recvec_is_empty(&mt->ooo_head) &&
            tl_ooorunset_total_len(mt->ooo_runs) == 0 &&
-           tl_intervals_is_empty(&mt->active_tombs);
+           mt->tombs_len == 0;
 }
 
 tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* cond,
@@ -727,7 +701,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     tl_rcbuf_t* run = NULL;        /* the run's buffer, once detached */
     tl_rcbuf_t* run_seqs = NULL;
     tl_rcbuf_t* kept = NULL;       /* survivors of a shared run */
-    tl_interval_t* tombs = NULL;
+    tl_rcbuf_t* tombs = NULL;      /* the tombstones' buffer, once detached */
     tl_ooorunset_t* ooo_runs = NULL;
 
     /* Allocate the memrun shell before detaching the active arrays so that an
@@ -750,7 +724,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
      * ENOMEM/EBUSY): the whole head as its bound (the head flush sorts it)
      * and an exact cursor count over the sorted active run. The copy of a
      * shared run's survivors is allocated here for the same reason. */
-    tl_intervals_imm_t active_tombs = tl_intervals_as_imm(&mt->active_tombs);
+    tl_intervals_imm_t active_tombs = tl_memtable_tombs_imm(mt);
     size_t active_drop_count = 0;
     if (active_tombs.len > 0) {
         st = memtable_count_sorted_tomb_drops(
@@ -792,17 +766,16 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     }
 
     /* Detach the active arrays into the memrun; from this point on the
-     * memtable is empty and the new memrun owns the data. */
-    size_t tombs_len = 0;
-
+     * memtable is empty and the new memrun owns the data. The tombstones'
+     * buffer goes as it is: memviews may share it too. */
     run = mt->run;
     run_seqs = mt->run_seqs;
     mt->run = NULL;
     mt->run_seqs = NULL;
     mt->run_len = 0;
-    tombs = tl_intervals_take(&mt->active_tombs, &tombs_len);
-    tl_rcbuf_release(mt->tombs_snap);
-    mt->tombs_snap = NULL;
+    tombs = mt->tombs;
+    mt->tombs = NULL;
+    mt->tombs_len = 0;
     ooo_runs = mt->ooo_runs;
     mt->ooo_runs = NULL;
 
@@ -812,9 +785,8 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
         /* No survivor when kept is NULL on a shared run. */
         tl_record_t* dst = (kept != NULL) ? TL_RCBUF_DATA(kept, tl_record_t)
                          : shared ? NULL : TL_RCBUF_DATA(run, tl_record_t);
-        tl_intervals_imm_t tombs_imm = { .data = tombs, .len = tombs_len };
         tl_intervals_cursor_t cur;
-        tl_intervals_cursor_init(&cur, tombs_imm);
+        tl_intervals_cursor_init(&cur, active_tombs);
         size_t out_len = 0;
         for (size_t i = 0; i < run_len; i++) {
             tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, src[i].ts);
@@ -857,7 +829,8 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     st = tl_memrun_init(mr, mt->alloc,
                         (run != NULL) ? TL_RCBUF_DATA(run, tl_record_t) : NULL, run_len,
                         ooo_runs,
-                        tombs, tombs_len,
+                        (tombs != NULL) ? TL_RCBUF_DATA(tombs, tl_interval_t) : NULL,
+                        active_tombs.len,
                         applied_seq);
     if (st != TL_OK) {
         /* Invariant violation reaching this point means the arrays are no
@@ -868,6 +841,7 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     }
     /* The memrun now owns the detached arrays. */
     mr->run_owner = run;
+    mr->tombs_owner = tombs;
     run = NULL;
     tombs = NULL;
     ooo_runs = NULL;
@@ -925,7 +899,7 @@ cleanup:
     if (ooo_runs != NULL) {
         tl_ooorunset_release(ooo_runs);
     }
-    tl__free(mt->alloc, tombs);
+    tl_rcbuf_release(tombs);
     tl__free(mt->alloc, mr);
     return st;
 }

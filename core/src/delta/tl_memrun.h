@@ -13,9 +13,9 @@
  *
  * A memrun is the sealed, immutable result of a memtable seal operation.
  * It contains:
- * - run: sorted append-only records (from active_run)
+ * - run: sorted append-only records (the memtable's in-order run)
  * - ooo_runs: immutable sorted OOO runs (sorted by ts+handle, created from head)
- * - tombs: coalesced tombstone intervals (from active_tombs)
+ * - tombs: coalesced tombstone intervals (the memtable's)
  *
  * Reference Counting:
  * - Sealed queue owns one reference
@@ -59,6 +59,8 @@ struct tl_memrun {
      *-----------------------------------------------------------------------*/
     tl_interval_t*  tombs;       /* Coalesced intervals */
     size_t          tombs_len;   /* Count of intervals */
+    tl_rcbuf_t*     tombs_owner; /* NULL, or the buffer tombs points into, as
+                                  * run_owner for run (F-043) */
 
     /*-----------------------------------------------------------------------
      * Bounds (computed at seal time - includes records AND tombstones)

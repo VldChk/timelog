@@ -62,21 +62,35 @@ Focus: correctness fixes from the October 2026 review.
   the log (24-48 bytes per row). One million shuffled rows now peak at 73
   bytes per row and keep 16 once flushed and compacted; 1.4.0 peaked at 98
   through the configured allocator plus 24 inside libc's `qsort`, and kept 41.
-- A read right after a write no longer copies the memtable under the writer
-  lock: the first snapshot after a write (any `point()`, `len()`, iterator or
-  count) copied every unflushed in-order record, about 12 MB at 500,000
-  records, and the writer waited for it. Snapshots now share those records
-  and the pending deletes; a capture copies only the out-of-order buffer, one
-  chunk while it keeps flushing (up to `ooo_budget_bytes` when 32 runs wait
-  and the sealed queue is full). While a snapshot is held (a compaction or a
-  background flush holds one too), growing or sealing the memtable copies
-  what it shares instead.
-- After a flush the flushed memtable is freed at once; 1.4.0 kept the last
-  one alive until the next read: 43 instead of 16 bytes per row on an idle
-  log after a bulk load.
+- A read right after a write or a delete no longer copies the memtable under
+  the writer lock: the first snapshot after one (any `point()`, `len()`,
+  iterator or count) copied every in-order record not yet sealed and every
+  pending delete, about 12 MB at 500,000 records, and the writer waited for
+  it. Snapshots now share those records and deletes; a capture copies only
+  the out-of-order buffer. That buffer is one chunk while it keeps flushing
+  into sorted runs. Once 32 runs wait and the sealed queue is full, every
+  out-of-order write is stored and reports busy, and the buffer grows with
+  each one, without bound, until a seal succeeds.
+- While a snapshot is open (a compaction or a background flush holds one
+  too), the writer copies what it shares instead of changing it: a growth of
+  the in-order buffer or of the pending deletes copies it (once per
+  doubling), a seal that drops records copies the survivors (one that drops
+  none keeps the buffer as it is), and a delete that starts before the last
+  pending delete ends (`delete_before()` always does) copies the pending
+  deletes, 32 bytes each; a delete after every pending one, as in a
+  time-ordered upsert, does not.
+- An open reader keeps the in-order buffer it shares at that buffer's
+  capacity: up to 1.5x `memtable_max_bytes` at the presets' sizes while
+  seals succeed, twice what 1.4.0 copied for it at worst. Readers opened
+  between two of its growths share one buffer, where 1.4.0 gave each its own
+  copy (`docs/operations.md`).
+- After a flush the flushed memtable is freed as soon as no open reader holds
+  it; 1.4.0 kept the last one alive until the next read: 43 instead of 16
+  bytes per row on an idle log after a bulk load.
 - A sealed memtable waiting for its flush keeps 16 bytes per row unless a
   snapshot still reads it at the seal; 1.4.0 kept the doubled buffer of
-  single appends, up to 24.
+  single appends: 24 bytes per row at a power-of-two `memtable_max_bytes`
+  (every preset's), up to 32 at other sizes and after large batches.
 - Compaction works with records or deletes at the edges of the timestamp
   range (`NaT`, `TL_TS_MIN`, `TL_TS_MAX`) and with a non-zero
   `window_origin`; 1.4.0 raised from `maint_step()` and stopped compacting.

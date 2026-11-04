@@ -463,7 +463,8 @@ def py_ft_scale():
 
 @bench("F-043,F-001,F-092", "ns/op")
 def py_rw_append():
-    """Append cost next to a thread polling point(): each fresh snapshot copies the memtable under writer_mu.
+    """Append cost next to a thread polling point(); before F-043 each fresh snapshot copied the memtable under
+    writer_mu, now it shares the in-order run and the pending deletes.
     Free-threaded only (bpstall.py point mode on 3.14t, as the perf plan runs it). With a GIL the number is
     the 5 ms switch interval plus scheduler wake-up latency, not F-043."""
     if not gil_off():
