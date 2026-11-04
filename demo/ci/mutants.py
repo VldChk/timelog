@@ -545,6 +545,11 @@ mut("F-078", "py", "killed",
     (BR, '        "complexity": {"pass": 0, "fail": 0, "na": 0},\n',
      '        "complexity": {"pass": 0, "fail": 0, "na": 0},\n        "throughput": {"na": 1},   # MUTANT\n'),
     why="a throughput gate that never had a baseline to compare with, read na on every row (v1.4.0)")
+mut("F-079", "py", "killed",
+    (BR, '        "gates": asdict(gate_status),\n',
+     '        "gates": asdict(gate_status),\n        "apples_contract": {"profile": "pr"},   # MUTANT\n'),
+    why="a scenario carries the apples-to-apples baseline contract again, the matching that omitted essential "
+        "conditions (v1.4.0); test_f078_no_throughput_gate_and_the_exit_codes_hold kills it")
 
 # ---- CP2b ci/binding-strict-warnings-and-version ------------------------------------------------------------------
 mut("F-080", "py", "killed", ("bindings/cpython/CMakeLists.txt", "if(MSVC)\n    add_compile_options(/WX-)\nendif()", "if(MSVC)\n    add_compile_options(/WX-)\nelse()\n    add_compile_options(-Wno-error)   # MUTANT\nendif()"),
