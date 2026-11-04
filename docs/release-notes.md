@@ -580,6 +580,10 @@ Focus: correctness fixes from the October 2026 review.
   `python/tests/typing/stubtest-allowlist.txt`, then without it and with
   `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
   hides only the positional-only parameters the stub keeps on purpose.
+- CI: a `core-debug-windows` job in `tests-pr.yml` builds the core tests in
+  Debug with MSVC and runs them, so the debug-only code (assertions, the lock
+  tracker, the mutex owner check) compiles and runs on Windows; the Windows
+  test job builds Release only.
 - Build: the version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on

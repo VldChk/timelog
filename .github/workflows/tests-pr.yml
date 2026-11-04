@@ -248,3 +248,25 @@ jobs:
         run: |
           python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases --allowlist python/tests/typing/stubtest-allowlist.txt
           python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases --ignore-positional-only
+
+  core-debug-windows:
+    # The test job builds Release, which leaves out the TL_DEBUG code: assertions, the lock tracker, the mutex owner
+    # field (F-035, F-160). Core only: an MSVC Debug build of the extension needs a debug CPython (python3X_d.lib).
+    name: core Debug (windows-latest)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          -DTIMELOG_BUILD_PYTHON=OFF
+          -DTIMELOG_BUILD_PY_TESTS=OFF
+
+      - name: Build the core tests
+        run: cmake --build build --target test_timelog --config Debug -j 2
+
+      - name: Run pure C tests by group
+        run: ctest --test-dir build -C Debug -L core_group -j 4 --output-on-failure --no-tests=error
