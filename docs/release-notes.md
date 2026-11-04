@@ -429,9 +429,9 @@ Focus: correctness fixes from the October 2026 review.
   record for 20M in-order records in one window). A late record copies its
   window from its page on: a compaction copies from the page of the window's
   earliest new record, so late records spread over a window keep 1.4.0's
-  cost (1 % of 10M records in one window late at random over the history,
-  maintenance every 20,000 records: 15.2 copies per record, as in 1.4.0), and
-  so does random-order data. A delete or a cutoff over a window's records
+  cost (with 1 % of 10M records in one window arriving late, at random over
+  the history, and maintenance every 20,000 records: 15.2 copies per record,
+  as in 1.4.0), and so does random-order data. A delete or a cutoff over a window's records
   still rewrites the window. A compaction also builds its pages as it merges
   instead of collecting each window first: one dense window of 1M
   random-order records peaks at 32 bytes per record instead of 49. Results

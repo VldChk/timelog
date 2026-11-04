@@ -305,8 +305,9 @@ fsync, or flash wear — which is *cheaper* than a disk LSM and why the default 
   every time: 30 copies per record for 20M in-order records in one window). An in-order stream copies its new
   records and the window's last page; a late record copies from its page to the window's end; random-order data
   over a dense window copies the window. A compaction copies from the page of the window's earliest new record, so
-  late records spread over a window keep 1.4.0's cost: 1 % of 10M records in one window late at random over the
-  history, with maintenance every 20,000 records, cost 15.2 copies per record as in 1.4.0 (in order: 1.006).
+  late records spread over a window keep 1.4.0's cost: with 1 % of 10M records in one window arriving late, at
+  random over the history, and maintenance every 20,000 records, compaction copies 15.2 records per record, as in
+  1.4.0 (in order: 1.006).
 - the whole window when a delete or a retention cutoff newer than its segment overlaps the segment's records
   (see "Pending deletes trigger compaction" above).
 
@@ -314,10 +315,9 @@ While it merges, a compaction's memory rises above the live data by the pages it
 copies, and at most one page of records more; its inputs, kept pages included, are live data already. 400,000
 in-order records compacted into a window of 4M rise by 6.6 MB (16.5 bytes per new record; 204.7 MB without page
 sharing), with one late record in the middle of the window by 38.6 MB, and a full rewrite of one dense window of 1M
-random-order records peaks at 32 bytes per record, 16 of them live (1.4.0: 49). The pages it does not keep are
-freed after the publish, once no snapshot holds them. A flush holds about three times the
-memtable run it flushes (its sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch,
-not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
+random-order records peaks at 32 bytes per record, 16 of them live (1.4.0: 49). The pages it does not keep are freed
+after the publish, once no snapshot holds them. A flush holds about three times the memtable run it flushes (its
+sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch, not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
 most often — the 75.0 write-amp / 57.9 ms above.
 
 See also: [Compaction and Maintenance internals](internals/components/compaction-and-maintenance.md) ·
