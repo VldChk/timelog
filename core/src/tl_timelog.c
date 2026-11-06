@@ -1603,6 +1603,12 @@ static tl_status_t tl__nav_first_since(const tl_snapshot_t* snap, tl_ts_t t1,
     return st;
 }
 
+#ifdef TL_TEST_HOOKS
+/* The steps of tl_max_ts and tl_prev_ts: each record their walk reads. The
+ * F-106 tests count them. */
+tl_atomic_u64 tl_test_nav_steps;
+#endif
+
 /**
  * Last visible record of [TL_TS_MIN, t2) — or of the full set when
  * t2_unbounded (shared by tl_max_ts / tl_prev_ts). The merge iterator is
@@ -1624,6 +1630,9 @@ static tl_status_t tl__nav_last_of_scan(const tl_snapshot_t* snap, tl_ts_t t2,
     bool found = false;
 
     while (tl_iter_next(it, &rec) == TL_OK) {
+#ifdef TL_TEST_HOOKS
+        tl_atomic_fetch_add_u64(&tl_test_nav_steps, 1, TL_MO_RELAXED);
+#endif
         last_ts = rec.ts;
         found = true;
     }
