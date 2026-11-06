@@ -171,7 +171,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 `Contract`
 - Slices return SINGLE-USE iterators: a second `list(it)` yields `[]`.
   `len(it)` reports remaining rows without consuming them (and counts down
-  as you iterate). Materialize with `list(...)` if you need re-iteration.
+  as you iterate). It counts them in the iterator's snapshot on the first
+  `len()` or `repr()`, so creating an iterator runs no count. Materialize
+  with `list(...)` if you need re-iteration.
 - Reversed slice bounds follow sequence semantics: `log[100:10]` is an empty
   iterator (like `lst[100:10] == []`). The explicit `range(t1, t2)` method
   raises `ValueError` on reversed bounds instead.

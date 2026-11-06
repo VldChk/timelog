@@ -464,6 +464,48 @@ class TestSlicing:
             it.close()
             assert len(it) == 0
 
+    def test_f089_len_counted_on_first_use_is_exact(self):
+        """F-089: an iterator counts its range on the first len() or repr(), not at creation (the counted test is
+        test_py_iter.c's f089_iterator_creation_does_not_count). Asked first after k rows were consumed, through
+        next() or next_batch(), len() and repr() report the n - k left. Records in L1, L0 and the memtable, with
+        duplicates and a delete; to_dict() loops on the same len() (test_export.py checks to_numpy()'s sizes)."""
+        from timelog import Timelog
+
+        with Timelog(maintenance="disabled", busy_policy="flush") as log:
+            log.extend((ts, ts) for ts in range(0, 300, 3))
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            log.extend((ts, ts) for ts in range(1, 300, 3))
+            log.flush()
+            log.extend((ts, ts) for ts in range(2, 300, 3))
+            log.extend([(150, "dup"), (150, "dup2")])
+            del log[10:20]
+            s = log.stats()["storage"]
+            assert s["segments_l1"] > 0 and s["segments_l0"] > 0, f"trigger not reached: {s}"
+            makes = [lambda: log[:], lambda: log[5:200], lambda: log.since(100), lambda: log.until(100),
+                     lambda: log.point(150), lambda: log.equal(11), lambda: log[400:]]
+            for make in makes:
+                rows = list(make())
+                n = len(rows)
+                for k in sorted({0, min(1, n), n // 2, n}):
+                    for first in ("len", "repr"):
+                        it = make()
+                        if k == 1:
+                            next(it)
+                        elif k:
+                            it.next_batch(k)
+                        if first == "repr":
+                            assert f"remaining={n - k}>" in repr(it)
+                        assert len(it) == n - k
+                        assert f"remaining={n - k}>" in repr(it)
+                        assert list(it) == rows[k:]
+                        assert len(it) == 0 and repr(it) == "<TimelogIter closed>"
+            rows = list(log[:])
+            assert len(rows) == 300 - 10 + 2
+            assert len(log.to_dict()) == len({t for t, _ in rows})
+
 
 
     def test_point_max_timestamp_len_matches_equal(self):

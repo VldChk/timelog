@@ -33,6 +33,7 @@ static void pytimelogiter_cleanup(PyTimelogIter* self);
 #ifdef TL_PY_ITER_TEST_HOOKS
 volatile int tl_py_iter_fail_after_fetch_iternext = 0;
 volatile int tl_py_iter_fail_after_fetch_next_batch = 0;
+_Atomic(uint64_t) tl_py_iter_test_counts = 0;   /* range counts run by len() and repr() (F-089) */
 
 void tl_py_iter_test_reset_failpoints(void)
 {
@@ -126,8 +127,6 @@ static int pytimelogiter_detach_locked(
 
     *out_snap = self->pinned_snapshot;
     self->pinned_snapshot = NULL;
-
-    self->remaining_count = 0;
 
     *out_handle_ctx = self->handle_ctx;
     self->handle_ctx = NULL;
@@ -270,9 +269,7 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
              * close()+drain. (Lone INCREF of a distinct object under a
              * single-object CS — permitted, see py_compat.h.) */
             obj = Py_NewRef(tl_py_handle_decode(rec.handle));
-            if (self->remaining_count > 0) {
-                self->remaining_count--;
-            }
+            self->consumed++;
         } else {
             /* EOF or error — detach under CS so concurrent observers see the
              * closed transition coherently. */
@@ -430,13 +427,50 @@ fail:
  * Getters/Setters
  *===========================================================================*/
 
+/*
+ * The rows left: the range counted in the pinned snapshot on the first len()
+ * or repr(), never at creation (F-089), minus the rows yielded since. Under
+ * the iterator's CS, so a close cannot release the snapshot meanwhile. The
+ * count is pure C and runs attached, as it did at creation in 1.4.0:
+ * detaching on every call signals the GIL condvar, and a hot loop of short
+ * reads then wins every GIL handoff and starves the writer (v1.3 usability
+ * lab: a 461x ingest collapse). A closed iterator has none left; a failed
+ * count is tried again on the next call.
+ */
+static tl_status_t pytimelogiter_remaining_locked(PyTimelogIter* self, uint64_t* out)
+{
+    *out = 0;
+    if (self->closed) {
+        return TL_OK;
+    }
+    if (!self->counted) {
+        tl_status_t st = tl_snapshot_count_range(self->pinned_snapshot, self->range_t1,
+                                                 self->range_t2, self->range_unbounded,
+                                                 &self->total);
+        if (st != TL_OK) {
+            return st;
+        }
+        self->counted = 1;
+#ifdef TL_PY_ITER_TEST_HOOKS
+        atomic_fetch_add_explicit(&tl_py_iter_test_counts, 1, memory_order_relaxed);
+#endif
+    }
+    *out = self->total > self->consumed ? self->total - self->consumed : 0;
+    return TL_OK;
+}
+
 static Py_ssize_t PyTimelogIter_len(PyTimelogIter* self)
 {
     uint64_t count;
+    tl_status_t st;
     TL_PY_OBJ_LOCK(self);
-    count = self->remaining_count;
+    st = pytimelogiter_remaining_locked(self, &count);
     TL_PY_OBJ_UNLOCK();
 
+    if (st != TL_OK) {
+        (void)TlPy_RaiseFromObject((PyObject*)self, st);
+        return -1;
+    }
     if (count > (uint64_t)PY_SSIZE_T_MAX) {
         PyErr_SetString(PyExc_OverflowError,
             "iterator length does not fit in Py_ssize_t");
@@ -509,21 +543,25 @@ static PyGetSetDef PyTimelogIter_getset[] = {
 
 static PyObject* PyTimelogIter_repr(PyTimelogIter* self)
 {
-    /* Notebook-grade summary (v1.3 usability lab): the range and the
-     * precomputed remaining count are already on hand. */
+    /* Notebook-grade summary (v1.3 usability lab): the range and the rows
+     * left, counted here if len() has not counted them yet. */
     int closed;
     uint64_t remaining;
+    tl_status_t st;
     tl_ts_t t1, t2;
 
     TL_PY_OBJ_LOCK(self);
     closed = self->closed;
-    remaining = self->remaining_count;
+    st = pytimelogiter_remaining_locked(self, &remaining);
     t1 = self->range_t1;
     t2 = self->range_t2;
     TL_PY_OBJ_UNLOCK();
 
     if (closed) {
         return PyUnicode_FromString("<TimelogIter closed>");
+    }
+    if (st != TL_OK) {
+        return TlPy_RaiseFromObject((PyObject*)self, st);
     }
     if (t2 == TL_TS_MAX) {           /* normalized unbounded upper bound */
         return PyUnicode_FromFormat(
@@ -541,7 +579,7 @@ static PyType_Slot PyTimelogIter_slots[] = {
         "Yields (timestamp, object) tuples. Cannot be instantiated directly;\n"
         "use Timelog.range(), .since(), .until(), .all() factory methods.\n\n"
         "len(iter) reports remaining visible rows in the iterator snapshot,\n"
-        "not a live global timelog count."
+        "not a live global timelog count; it counts them on first use."
     )},
     {Py_tp_dealloc, (void*)PyTimelogIter_dealloc},
     {Py_tp_traverse, (void*)PyTimelogIter_traverse},

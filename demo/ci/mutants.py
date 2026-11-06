@@ -2027,6 +2027,13 @@ mut("F-036", "core", "killed",
     only("f036_sync_cond_timedwait_max_timeout_signalled"), threaded=True,
     why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
         "(f036_sync_cond_timedwait_max_timeout_signalled)")
+# ---- binding-read-path (CP7): the binding halves of F-089 (with F-102 item 1) and F-049. The core halves are
+# l1-read-path's; F-164 is decision D16 (documented, no code: no row) ------------------------------------------------
+mut("F-089-lazy", "py", "killed",
+    (PYT, "    return (PyObject*)pyit;\n",
+     "    (void)PyObject_Length((PyObject*)pyit);   /* MUTANT: creation counts the range again, as 1.4.0 */\n"
+     "    return (PyObject*)pyit;\n"),
+    why="every iterator counts its range when it is created (binding ctest f089_iterator_creation_does_not_count)")
 
 
 def killer(out: str, rc: int) -> str:
