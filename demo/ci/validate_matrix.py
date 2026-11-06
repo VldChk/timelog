@@ -395,8 +395,9 @@ def leg_py(L: Leg, key: str) -> None:
     marks = [] if L.a.tier != "quick" else ["-m", "not stress"]
     L.pytest(py, pkg, env, ["python/tests", *marks])
     if L.a.tier != "quick" and (SRC / "demo" / "tests").is_dir() and key == "313":
-        # demo modules put <repo>/python first on sys.path; the CI gate tests read .github/workflows
-        home = private_home(L.a.root / "demohome", pkg, ["demo", "lab", "pyproject.toml", ".github"])
+        # demo modules put <repo>/python first on sys.path; the CI gate tests read .github/workflows and the
+        # README's badges
+        home = private_home(L.a.root / "demohome", pkg, ["demo", "lab", "pyproject.toml", ".github", "README.md"])
         L.pytest(py, pkg, env, ["demo/tests"], cwd=home)
 
 
