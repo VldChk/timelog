@@ -2077,6 +2077,17 @@ mut("F-071-seams", "ci", "killed",
      '            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"\n', ""),
     why="the compat freethreading leg builds no test seams, so no GitHub job runs a seam test "
         "(test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams)")
+# F-148: main runs the PR workflows, the release can call tests-pr and sanitizers, the badges show main.
+mut("F-148", "ci", "killed", (TPR, "  push:\n    branches: [main]\n", ""),
+    why="a push to main runs no Release-mode, Windows or macOS suite again (v1.4.0; "
+        "test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
+mut("F-148-call", "ci", "killed", (".github/workflows/sanitizers.yml", "  workflow_call:\n", ""),
+    why="the release workflow cannot need the sanitizer jobs (F-061; "
+        "test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
+mut("F-148-badge", "ci", "killed",
+    ("README.md", "/tests-pr.yml/badge.svg?branch=main&event=push)", "/tests-pr.yml/badge.svg)"),
+    why="the Tests badge shows the last run of any branch, a pull request's too "
+        "(test_f148_the_tests_and_packaging_badges_show_main)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -744,6 +744,11 @@ Focus: correctness fixes from the October 2026 review.
   release's wheel jobs, after the tag. New jobs: `py-debug`, the facade suite
   on a `Py_DEBUG` CPython 3.14 with a Debug engine, and the compatibility
   freethreading leg builds the test seams and runs the seam tests.
+- CI: tests-pr, packaging-pr and docs-check also run on every push to `main`,
+  so the Release-mode, Windows, macOS and packaging suites check what lands
+  there; tests-pr and sanitizers can be called by a release workflow
+  (`workflow_call`). The README's Tests and Packaging badges show `main`'s
+  push runs, not the last run of any branch.
 
 ## 1.4.0
 
