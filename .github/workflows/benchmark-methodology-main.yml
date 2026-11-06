@@ -10,8 +10,6 @@ on:
       - 'demo/**'
       - 'docs/PERFORMANCE_METHODOLOGY.md'
       - '.github/workflows/benchmark-methodology-main.yml'
-  schedule:
-    - cron: '0 3 * * 0'
   workflow_dispatch:
 
 permissions:

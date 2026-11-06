@@ -2198,6 +2198,15 @@ mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT:
 mut("F-228-oracle", "oracle", "killed",
     (*_PS, "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1) + 1;   /* MUTANT */"),
     why="a page-span read skips the first L1 segment that reaches t1: fuzz_ops compares page spans with its model")
+# ---- ci/workflow-hardening (CP9b): no schedule (F-064), path filters (F-074), read-only tokens (F-073), job, pytest
+# and ctest timeouts (F-147), pinned actions and tools (F-062), Dependabot (F-065). The workflows run on GitHub only;
+# WorkflowTests checks what they run.
+_WF = ".github/workflows/"
+mut("F-064", "ci", "killed",
+    (_WF + "codeql.yml", "  pull_request:\n  workflow_dispatch:\n",
+     '  pull_request:\n  schedule:\n    - cron: "0 4 * * 1"\n  workflow_dispatch:\n'),
+    why="CodeQL has a schedule again: 60 days without activity disable it, and then it runs on no trigger "
+        "(test_f064_no_workflow_has_a_schedule)")
 
 
 def killer(out: str, rc: int) -> str:

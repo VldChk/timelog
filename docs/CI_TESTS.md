@@ -61,7 +61,8 @@ Compatibility markers:
 2. `--source-mode mixed` never silently degrades to single-source synthetic behavior:
    - With CSV paths: `mixed_csv_syn`.
    - Without CSV paths: `mixed_syn_syn` (primary + alternate synthetic OOO streams).
-3. Nightly correctness CI includes:
+3. Correctness E2E (Main): every push to main touching engine/build inputs, and on demand. Its `nightly` profile
+   includes:
    - synthetic 5% OOO leg
    - synthetic 20% OOO leg
    - mixed synthetic leg (5% primary + 20% alternate)
@@ -107,7 +108,7 @@ Only a job that runs on every pull request is required. A path-filtered workflow
 Benchmark Methodology (PR), reports nothing on a pull request outside its paths, and a required check that never
 reports blocks the merge. Coverage runs on every pull request but is not required, since its upload depends on
 Codecov. GitHub disabled CodeQL for inactivity in September 2026 (F-064): enable a disabled workflow before its
-checks are required.
+checks are required. GitHub disables only a workflow that has a schedule, and no workflow has one since F-064.
 
 Set these checks as required in ruleset B, each after its first green run. A ruleset names a check by the part after
 the slash, with GitHub Actions as its source:

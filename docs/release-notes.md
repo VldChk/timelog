@@ -787,6 +787,11 @@ Focus: correctness fixes from the October 2026 review.
   that runs on each pull request but Coverage, and the two rulesets, which are
   repository settings. 1.4.0's list left out the ASan and CodeQL jobs, and no
   check was required.
+- CI: CodeQL, Correctness E2E (Main) and Benchmark Methodology (Main) have no
+  weekly schedule any more; they run on pushes to `main` (CodeQL on pull
+  requests too) and on demand. GitHub disables a workflow with a schedule
+  after 60 days without activity, and it had disabled all three since
+  September 2026; enabling them again is a repository setting.
 
 ## 1.4.0
 

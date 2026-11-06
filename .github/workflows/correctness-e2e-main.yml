@@ -11,8 +11,6 @@ on:
       - "demo/correctness_ci.py"
       - "demo/hft_synthetic.py"
       - ".github/workflows/correctness-e2e-main.yml"
-  schedule:
-    - cron: "0 3 * * 0"
   workflow_dispatch:
 
 jobs:
@@ -83,7 +81,7 @@ jobs:
 
           p = Path("demo/correctness_runs/correctness_ci_nightly_${{ runner.os }}.json")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("## Correctness E2E (Main/Schedule)\n")
+              out.write("## Correctness E2E (Main)\n")
               if not p.exists():
                   out.write("- summary JSON missing\n")
               else:
