@@ -225,6 +225,12 @@ def _steps(job: str) -> dict[str, str]:
     return {m.group(1): m.group(0) for m in re.finditer(r"^      - name: (.*)\n(?:(?:       .*)?\n)*", job, re.M)}
 
 
+def _on(workflow: str) -> str:
+    """A workflow's triggers: the lines under its top-level on: key."""
+    m = re.search(r"^on:\n((?:(?: .*)?\n)*)", (WORKFLOWS / workflow).read_text(encoding="utf-8"), re.M)
+    return m.group(1) if m else ""
+
+
 class WorkflowTests(unittest.TestCase):
     """The TSan gates of .github/workflows: GitHub runs them, these tests check what they run."""
 
@@ -401,6 +407,30 @@ class WorkflowTests(unittest.TestCase):
                              "python -m pytest python/tests/test_ft_deadlocks.py python/tests/test_concurrency_stalls.py"):
                     with self.subTest(part=part):
                         self.assertIn(part, seams)
+
+    def test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them(self) -> None:
+        # CI-8: pushes to main ran neither the Release-mode nor the Windows suites, nor the packaging and docs checks
+        for workflow in ("tests-pr.yml", "packaging-pr.yml", "docs-check.yml"):
+            with self.subTest(workflow=workflow):
+                on = _on(workflow)
+                self.assertIn("  pull_request:\n", on, "trigger not reached: not a pull request workflow")
+                self.assertIn("  push:\n    branches: [main]\n", on)
+                # one group per ref, so a run on main never cancels a pull request's run
+                self.assertRegex((WORKFLOWS / workflow).read_text(encoding="utf-8"),
+                                 r"\nconcurrency:\n  group: [\w-]+\$\{\{ github\.ref \}\}\n")
+        for workflow in ("tests-pr.yml", "sanitizers.yml"):  # F-061: the release workflow can need them
+            with self.subTest(workflow=workflow):
+                self.assertIn("  workflow_call:\n", _on(workflow))
+
+    def test_f148_the_tests_and_packaging_badges_show_main(self) -> None:
+        # CI-8: the badges showed the last run of any branch, a pull request's included
+        readme = REPO_ROOT / "README.md"
+        if not readme.is_file():
+            self.skipTest("no README.md in this copy: no badge to check")
+        text = readme.read_text(encoding="utf-8")
+        for workflow in ("tests-pr.yml", "packaging-pr.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertIn(f"/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
