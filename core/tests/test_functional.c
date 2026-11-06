@@ -2394,6 +2394,9 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
                 }
                 TEST_ASSERT_STATUS(TL_OK, st);
             }
+            if (round % 2 == 1) {                 /* odd rounds read a deleted tail */
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, t - (tl_ts_t)f106_rand(50), TL_TS_MAX));
+            }
 
             tl_snapshot_t* snap = NULL;
             TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
