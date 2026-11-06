@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -33,6 +34,28 @@ def test_f066_thread_and_unraisable_exceptions_fail_the_run(tmp_path, compat_rep
         capture_output=True, text=True, timeout=300, check=False,  # pytest starts in 41 s on ft-tsan-full's interpreter
     )
     assert p.returncode == 1 and "2 failed" in p.stdout and "ZeroDivisionError" in p.stdout, p.stdout[-3000:] + p.stderr
+
+
+def test_f147_a_hung_test_fails_at_its_time_limit(tmp_path, compat_repo_root):
+    """F-147: no test had a time limit, so a hang held its CI runner for six hours. pyproject.toml gives every test 120
+    s (pytest-timeout, in requirements-test.txt and the test extra). The child reads that bound from the project's
+    configuration; --timeout=2 then stands in for it, and a test that sleeps fails with the plugin's message."""
+    pytest.importorskip("pytest_timeout", reason="pytest-timeout is not installed: no test has a time limit here")
+    (tmp_path / "test_t.py").write_text(
+        "import time\n\n\n"
+        "def test_hangs(pytestconfig):\n"
+        "    assert pytestconfig.getini('timeout') == '120', pytestconfig.getini('timeout')\n"
+        "    time.sleep(10**6)\n"
+    )
+    ini = Path(compat_repo_root) / "pyproject.toml"
+    p = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", str(ini), "--rootdir", str(tmp_path),
+         "--confcutdir", str(tmp_path), "--timeout=2", str(tmp_path / "test_t.py")],
+        capture_output=True, text=True, timeout=300, check=False,  # pytest starts in 41 s on ft-tsan-full's interpreter
+    )
+    out = p.stdout + p.stderr
+    # signal method (POSIX): pytest.fail's message; thread method (Windows): a banner, then os._exit
+    assert p.returncode != 0 and re.search(r"Timeout \(>2\.0s\) from pytest-timeout|\+ Timeout \+", out), out[-3000:]
 
 
 def test_f066_a_thread_exception_in_a_child_fails_its_test(run_isolated):
