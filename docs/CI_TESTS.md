@@ -105,8 +105,8 @@ too (`docs/pypi-release.md`).
 Only a job that runs on every pull request is required. A path-filtered workflow, such as Correctness E2E (PR) or
 Benchmark Methodology (PR), reports nothing on a pull request outside its paths, and a required check that never
 reports blocks the merge. Coverage runs on every pull request but is not required, since its upload depends on
-Codecov. A workflow that GitHub disables, as it did CodeQL for inactivity (F-064), runs on no event: enable it before
-its checks are required.
+Codecov. GitHub disabled CodeQL for inactivity in September 2026 (F-064): enable a disabled workflow before its
+checks are required.
 
 Set these checks as required in ruleset B, each after its first green run. A ruleset names a check by the part after
 the slash, with GitHub Actions as its source:
