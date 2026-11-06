@@ -488,8 +488,9 @@ class WorkflowTests(unittest.TestCase):
             _git(root, "checkout", "-q", "--detach", old)
             off = commit("off")  # a commit of a feature branch, or of no branch at all
             for where, sha, on_main in (("main", old, True), ("main's tip", tip, True), ("off main", off, False)):
-                with self.subTest(tag_on=where):
-                    r = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True,
+                with self.subTest(tag_on=where):  # as GitHub runs a step with shell: bash
+                    r = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=root,
+                                       capture_output=True, text=True,
                                        env={**os.environ, "GITHUB_SHA": sha, "GITHUB_REF_NAME": "v9.9.9"})
                     self.assertEqual(r.returncode == 0, on_main, r.stdout + r.stderr)
 
