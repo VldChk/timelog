@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import unittest
 import zipfile
@@ -436,6 +437,71 @@ class WorkflowTests(unittest.TestCase):
         for workflow in ("tests-pr.yml", "packaging-pr.yml"):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
+
+    def test_f061_a_tag_publishes_only_from_main(self) -> None:
+        # COORD-4, SEC-2: a v* tag on any commit published; the run compared the tag with the version and nothing else.
+        # The step's own script runs here on a main of two commits and on a commit off main.
+        steps = _steps(_jobs("release-pypi.yml")["verify-tag-version"])
+        self.assertIn("          fetch-depth: 0\n", steps.get("Checkout", ""), "the checkout fetches no origin/main")
+        step = steps.get("Verify the tag is on main", "")
+        self.assertIn("        run: |\n", step, "no step checks that the tag's commit is on main")
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash on this host: the step's script cannot run")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def commit(msg: str) -> str:  # each its own message: the same parent, tree and second give one SHA
+                _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                     "commit", "-q", "--allow-empty", "-m", msg)
+                return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            _git(root, "init", "-q")
+            old, tip = commit("old"), commit("tip")
+            _git(root, "update-ref", "refs/remotes/origin/main", tip)  # what the checkout's fetch-depth 0 fetches
+            _git(root, "checkout", "-q", "--detach", old)
+            off = commit("off")  # a commit of a feature branch, or of no branch at all
+            for where, sha, on_main in (("main", old, True), ("main's tip", tip, True), ("off main", off, False)):
+                with self.subTest(tag_on=where):
+                    r = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True,
+                                       env={**os.environ, "GITHUB_SHA": sha, "GITHUB_REF_NAME": "v9.9.9"})
+                    self.assertEqual(r.returncode == 0, on_main, r.stdout + r.stderr)
+
+    def test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds(self) -> None:
+        # CODEX-CI-15, REL141-R-6: publishing needed the two build jobs only, so no native test ever ran on the released
+        # tree. A called workflow runs with its caller's token, so only the publish job may ask for an OIDC token.
+        for workflow, publish in (("release-pypi.yml", "publish-pypi"), ("release-testpypi.yml", "publish-testpypi")):
+            with self.subTest(workflow=workflow):
+                text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+                header, jobs = text.split("\njobs:\n", 1)[0], _jobs(workflow)
+                for job, called in (("tests", "tests-pr.yml"), ("sanitizers", "sanitizers.yml")):
+                    self.assertIn(f"    uses: ./.github/workflows/{called}\n", jobs.get(job, ""))
+                needs = re.search(r"^    needs: \[(.*)\]$", jobs[publish], re.M)
+                self.assertLessEqual({"tests", "sanitizers", "build-sdist", "build-wheels"},
+                                     set(needs.group(1).split(", ") if needs else ()))
+                self.assertRegex(header, r"\npermissions:\n  contents: read\n")
+                self.assertNotRegex(header, r"(?m)^\s+id-token:")
+                self.assertEqual([k for k, j in jobs.items() if re.search(r"(?m)^\s+id-token:", j)], [publish])
+                self.assertNotIn("secrets: inherit", text)
+        jobs = _jobs("release-pypi.yml")
+        for job in ("tests", "sanitizers", "build-sdist", "build-wheels"):  # each waits for the tag's checks
+            with self.subTest(job=job):
+                self.assertIn("    needs: verify-tag-version\n", jobs[job])
+
+    def test_f061_the_release_installs_its_sdist_and_runs_the_suite_before_publishing(self) -> None:
+        # CODEX-CI-15: the sdist was never installed, only twine-checked, in the job that holds the publish token
+        for workflow, publish in (("release-pypi.yml", "publish-pypi"), ("release-testpypi.yml", "publish-testpypi")):
+            with self.subTest(workflow=workflow):
+                jobs = _jobs(workflow)
+                steps = _steps(jobs["build-sdist"])
+                self.assertIn("run: python -m twine check dist/*\n", steps.get("Verify sdist metadata", ""))
+                install = steps.get("Sdist install + tests", "")
+                for part in ("python -m venv .venv-sdist\n", 'python -m pip install "${sdist_path}[test]"\n',
+                             'python -m pytest python/tests -q -m "not stress"\n'):
+                    self.assertIn(part, install, "the sdist is published without an install and a test run")
+                self.assertNotIn("run:", jobs[publish], "the job that holds the publish token runs commands")
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
