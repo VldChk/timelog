@@ -129,6 +129,9 @@ Focus: correctness fixes from the October 2026 review.
   open-ended read visits 2 of them, not 8,000, and allocates 1,600 bytes, not
   1.4 MB; a count visits its two edge segments and those a pending delete
   covers.
+- `page_spans()` and `views()` over a window late in a long history no
+  longer step over every earlier L1 segment: over 8,000 one-record segments a
+  span of the last two visits 2 of them, not 8,000.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

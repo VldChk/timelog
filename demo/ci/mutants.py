@@ -2082,6 +2082,15 @@ mut("F-089-oracle", "oracle", "killed",
      "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target) + 1;   /* MUTANT */"),
     why="a seek of the L1 source skips the segment that holds its target: diff_model's deletes over compacted data, "
         "with the memtable empty of records, make the filter seek")
+_PS = ("core/src/query/tl_pagespan_iter.c",
+       "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1);")
+mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT: the walk starts at the first segment */"),
+    only("f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000"),
+    why="a page-span read over a late window steps over every earlier L1 segment "
+        "(f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-228-oracle", "oracle", "killed",
+    (*_PS, "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1) + 1;   /* MUTANT */"),
+    why="a page-span read skips the first L1 segment that reaches t1: fuzz_ops compares page spans with its model")
 
 
 def killer(out: str, rc: int) -> str:

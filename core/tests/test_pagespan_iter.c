@@ -16,6 +16,7 @@
 #include "test_harness.h"
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
+#include "storage/tl_manifest.h"   /* F-228: the L1 visits counter */
 
 #include <stdbool.h>
 #include <string.h>
@@ -904,6 +905,65 @@ TEST_DECLARE(pagespan_stress_many_segments) {
     tl_close(tl);
 }
 
+/* F-228: a page-span read began its L1 walk at the first segment, so one over
+ * the last window stepped over every earlier segment: page_spans() and views()
+ * of a late window cost O(S) in L1 segments. It starts at the first segment
+ * that reaches t1 now: it visits as many at 500 segments as at 8,000. */
+TEST_DECLARE(f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000) {
+    static const size_t sizes[2] = {500, 8000};
+    uint64_t visits[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+        size_t n = sizes[k];
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.window_size = 1;                        /* one L1 segment per record */
+        cfg.memtable_max_bytes = (size_t)64 << 20;
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        for (size_t i = 0; i < n; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, (tl_handle_t)i + 1));
+        }
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+        tl_status_t st;
+        while ((st = tl_maint_step(tl)) == TL_OK) {}
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        tl_snapshot_t* snap = NULL;
+        tl_stats_t s;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+        tl_snapshot_release(snap);
+        TEST_ASSERT_MSG(s.segments_l1 == n && s.segments_l0 == 0,
+                        "trigger not reached: no log of one L1 segment per record");
+
+        tl_atomic_store_relaxed_u64(&tl_test_l1_visits, 0);
+        tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
+        tl_pagespan_iter_t* it = NULL;
+        st = tl_pagespan_iter_open(tl, (tl_ts_t)n - 2, (tl_ts_t)n, 0, NULL, &it);
+        tl_ts_t seen[2];
+        size_t got = 0;
+        tl_pagespan_view_t view;
+        while (st == TL_OK && (st = tl_pagespan_iter_next(it, &view)) == TL_OK) {
+            for (uint32_t i = 0; i < view.len && got < 2; i++) {
+                seen[got++] = view.ts[i];
+            }
+            tl_pagespan_view_release(&view);
+        }
+        tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
+        visits[k] = tl_atomic_load_relaxed_u64(&tl_test_l1_visits);
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        TEST_ASSERT_EQ_SIZE(2, got);
+        TEST_ASSERT(seen[0] == (tl_ts_t)n - 2 && seen[1] == (tl_ts_t)n - 1);
+        tl_pagespan_iter_close(it);
+        tl_close(tl);
+    }
+    char msg[160];
+    snprintf(msg, sizeof(msg), "F-228: a span over the last two windows visited %llu L1 segments at 500 and %llu "
+             "at 8,000", (unsigned long long)visits[0], (unsigned long long)visits[1]);
+    TEST_ASSERT_MSG(visits[0] == visits[1], msg);
+}
+
 /*===========================================================================
  * Test Registration
  *===========================================================================*/
@@ -953,4 +1013,5 @@ void run_pagespan_iter_tests(void) {
 
     /* Stress */
     RUN_TEST(pagespan_stress_many_segments);
+    RUN_TEST(f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000);
 }
