@@ -2238,6 +2238,10 @@ mut("F-062-backend", "ci", "killed",
     (_RPY, "          CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt\n", ""),
     why="every isolated wheel build takes the latest scikit-build-core, as 1.4.0's took 1.0.3 "
         "(test_f062_the_published_files_are_built_with_pinned_tools)")
+mut("F-065", "ci", "killed",
+    (".github/dependabot.yml", '  - package-ecosystem: github-actions\n    directory: "/"\n    schedule:\n'
+     '      interval: weekly\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
+    why="nothing proposes an update of the action pins, so they only age (test_f065_dependabot_proposes_updates_for_every_pin)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -817,6 +817,11 @@ Focus: correctness fixes from the October 2026 review.
   `.github/build-requirements.txt`. 1.4.0's publish job ran
   `pypa/gh-action-pypi-publish@release/v1`, a branch, and every build took
   the latest tools.
+- CI: Dependabot (`.github/dependabot.yml`) opens one grouped pull request a
+  week for the action pins and one for the Python tooling:
+  `requirements-test.txt`, `pyproject.toml` and the two requirements files in
+  `.github`. 1.4.0 had no update automation; Dependabot's alerts and
+  security updates are repository settings.
 
 ## 1.4.0
 
