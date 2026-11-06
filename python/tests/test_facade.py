@@ -182,6 +182,23 @@ def _fresh_python(code, path, cwd):
                           env={**os.environ, "PYTHONPATH": str(path)}, cwd=cwd, timeout=60)
 
 
+def _installed_metadata():
+    """The metadata of the distribution this process imported timelog from. A source-tree import (PYTHONPATH, as the
+    matrix's py legs run) has no distribution, so no metadata defect can exist there: the pkg leg, packaging-pr and
+    cibuildwheel run these tests against an installed sdist or wheel."""
+    import importlib.metadata
+
+    import timelog
+
+    try:
+        dist = importlib.metadata.distribution("timelog-lib")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("timelog is imported from a source tree, not an installed distribution: no metadata to check")
+    if Path(dist.locate_file("timelog/__init__.py")).resolve() != Path(timelog.__file__).resolve():
+        pytest.skip("the installed timelog-lib is not the timelog this process imported")
+    return dist.metadata
+
+
 class TestVersion:
 
     def test_version_defined(self):
@@ -243,6 +260,25 @@ class TestVersion:
         pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
         expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
         assert _timelog.__version__ == expected
+
+    def test_f018_metadata_declares_the_license_in_the_pep_639_form(self):
+        """License-Expression and License-File, with no License field and no licence classifier (PEP 639 forbids one
+        next to an expression); 1.4.0's wheel had Metadata-Version 2.2 with the whole LICENSE text in License:."""
+        meta = _installed_metadata()
+        assert (meta.get("License-Expression"), meta.get_all("License-File")) == ("MIT", ["LICENSE"])
+        assert "License" not in meta
+        assert [c for c in meta.get_all("Classifier", []) if c.startswith("License ::")] == []
+
+    def test_f088_metadata_has_the_numpy_extra_the_typing_classifiers_and_the_docs(self):
+        """pip install timelog-lib[numpy] brings to_numpy() its numpy; the classifiers say typed (py.typed ships),
+        CPython only and free-threaded; the project links its docs and changelog. 1.4.0 had none of these."""
+        meta = _installed_metadata()
+        assert "numpy" in meta.get_all("Provides-Extra", [])
+        assert [r for r in meta.get_all("Requires-Dist", []) if r.startswith("numpy") and 'extra == "numpy"' in r]
+        classifiers = meta.get_all("Classifier", [])
+        assert {"Typing :: Typed", "Programming Language :: Python :: Implementation :: CPython"} <= set(classifiers)
+        assert [c for c in classifiers if c.startswith("Programming Language :: Python :: Free Threading :: ")]
+        assert {"Documentation", "Changelog"} <= {u.split(",")[0] for u in meta.get_all("Project-URL", [])}
 
 
 # =============================================================================

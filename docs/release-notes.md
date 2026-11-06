@@ -584,6 +584,14 @@ Focus: correctness fixes from the October 2026 review.
   `(**kwargs: Unpack[TimelogOptions])`, where 1.4.0 named
   `(*, min_ts=None, mostly_ordered_default=True, **kwargs)`; the keywords are
   the keys of `TimelogOptions` and are listed in the class docstring.
+- Packaging: the metadata states the licence in the PEP 639 form,
+  `License-Expression: MIT` and `License-File: LICENSE` (Metadata-Version
+  2.4), instead of the whole licence text and a licence classifier. Building
+  from source needs scikit-build-core 0.11 or later; pip fetches it.
+- Packaging: `pip install timelog-lib[numpy]` installs numpy for
+  `to_numpy()`; the classifiers add `Typing :: Typed`, CPython only and
+  free-threading beta, and the project page links the documentation and this
+  changelog.
 
 ### For contributors
 
