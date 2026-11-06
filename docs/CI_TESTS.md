@@ -174,6 +174,28 @@ cases skip; the GIL halves of F-002 and F-003).
 
 See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 
+## Workflow Rules
+
+Every workflow keeps these rules, and the WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one:
+
+1. Every `uses:` names a full commit SHA and its version, `# vX.Y.Z`, one version per action. Dependabot
+   (`.github/dependabot.yml`) proposes their updates once a week in one grouped pull request, and the Python
+   tooling's in another.
+2. The tools that build the published files come from `.github/release-requirements.txt` (`pip install -c`). Every
+   isolated build takes scikit-build-core, cmake and ninja from `.github/build-requirements.txt` (`PIP_CONSTRAINT`).
+   The backend has its own file because on macOS and Windows cibuildwheel installs `build` with its own pins under
+   the same `PIP_CONSTRAINT`, and two pins of one package cannot both hold.
+3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
+   it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
+   tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
+4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
+   pytest test fails after 120 s (`timeout` in `pyproject.toml`, through pytest-timeout), a binding `ctest` entry
+   after 300 s.
+5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
+   disabled workflow runs on no trigger.
+6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
+   requirement files it installs and the scripts it runs.
+
 ## Local Dry-Run Commands
 
 ```bash
