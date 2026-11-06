@@ -797,6 +797,12 @@ Focus: correctness fixes from the October 2026 review.
   `pyproject.toml`, whose version CMake reads; the compatibility one also
   names `requirements-test.txt`, which it installs. The 1.4.0 release commit
   changed only such files and started neither main-branch run.
+- CI: every workflow's token reads only (`permissions: contents: read` at
+  the top), and a job that needs more asks for it itself: CodeQL's analysis
+  `security-events: write`, Coverage's Codecov upload and the two publish
+  jobs `id-token: write`. Before, nine workflows took the repository's
+  default permissions, and CodeQL and Coverage granted their writes to every
+  job.
 
 ## 1.4.0
 

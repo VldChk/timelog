@@ -15,6 +15,9 @@ on:
       - ".github/workflows/correctness-e2e-main.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   correctness-e2e-main:
     runs-on: ${{ matrix.os }}

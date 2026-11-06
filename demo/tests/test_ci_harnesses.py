@@ -610,7 +610,8 @@ class WorkflowTests(unittest.TestCase):
                 for key, job in _jobs(path.name).items():
                     self.assertNotRegex(job, r"(?m)^    permissions: \S", f"{key}: read-all or write-all")
                     block = re.search(r"^    permissions:\n((?:      .*\n)+)", job, re.M)
-                    grants = set(re.findall(r"^      (\S+: \S+)$", block.group(1), re.M)) if block else set()
+                    grants = {f"{k}: {v}" for k, v in re.findall(r"^      ([\w-]+): ([\w-]+)", block.group(1), re.M)
+                              } if block else set()
                     self.assertLessEqual(grants, more.get((path.name, key), {"contents: read"}), key)
 
     def test_f064_no_workflow_has_a_schedule(self) -> None:

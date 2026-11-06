@@ -10,6 +10,9 @@ concurrency:
   group: docs-check-pr-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   docs-check:
     runs-on: ubuntu-latest

@@ -19,6 +19,9 @@ concurrency:
   group: compatibility-baseline-main-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   compatibility-baseline:
     name: compatibility-baseline (${{ matrix.leg-label }})

@@ -2210,6 +2210,9 @@ mut("F-064", "ci", "killed",
 mut("F-074", "ci", "killed", (_WF + "correctness-e2e-main.yml", '      - "CMakeLists.txt"\n', ""),
     why="a push to main that changes only CMakeLists.txt starts no Correctness E2E run, as the 1.4.0 release commit "
         "did (test_f074_path_filters_name_every_input_of_their_workflow)")
+mut("F-073", "ci", "killed", (_WF + "tests-pr.yml", "\npermissions:\n  contents: read\n\njobs:\n", "\njobs:\n"),
+    why="tests-pr takes the repository's default token permissions again, write if the setting says so "
+        "(test_f073_every_token_reads_only_but_where_a_job_needs_more)")
 
 
 def killer(out: str, rc: int) -> str:
