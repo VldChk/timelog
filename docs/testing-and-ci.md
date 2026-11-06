@@ -32,10 +32,14 @@ Packaging and publishing runbook is in `docs/pypi-release.md`.
 
 Current release support gates:
 
-- regular CPython 3.12 and 3.13 on Linux/Windows in `tests-pr.yml`;
+- regular CPython 3.12, 3.13 and 3.14 on Linux, Windows and macOS, and 3.14t on
+  Linux, in `tests-pr.yml`, on pull requests and pushes to `main`;
+- the facade suite on a `Py_DEBUG` CPython 3.14 (`tests-pr.yml`'s `py-debug`
+  job) and the core groups in an MSVC Debug build (`core-debug-windows`);
 - the package's types in `tests-pr.yml`'s `typing` job (CPython 3.13);
 - CPython 3.14 subinterpreter compatibility;
-- CPython 3.14t free-threaded compatibility with `PYTHON_GIL=0`;
+- CPython 3.14t free-threaded compatibility with `PYTHON_GIL=0`, with the
+  binding's test seams built in and their tests run;
 - ThreadSanitizer: the C core groups, the subinterpreter tests and the
   free-threaded tests, each failing on a report that involves timelog code;
 - packaging smoke for regular and free-threaded wheel families, and the
