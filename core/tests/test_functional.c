@@ -2413,9 +2413,14 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
             TEST_ASSERT_MSG(nv == 0 ? st == TL_EOF : (st == TL_OK && got == vis[nv - 1]), msg);
             for (int p = 0; p < PROBES; p++) {
                 uint64_t r = f106_rand(10);
-                tl_ts_t q = (r < 4 && nv > 0) ? vis[f106_rand(nv)] + (tl_ts_t)f106_rand(3) - 1
-                          : (r == 4) ? edge[f106_rand(6)]
-                          : t - 1200 + (tl_ts_t)f106_rand(2400);
+                tl_ts_t q = t - 1200 + (tl_ts_t)f106_rand(2400);
+                if (r < 4 && nv > 0) {            /* a visible record, or one past it either way */
+                    q = vis[f106_rand(nv)];
+                    uint64_t side = f106_rand(3);
+                    q += (side == 0 && q > TL_TS_MIN) ? -1 : (side == 2 && q < TL_TS_MAX) ? 1 : 0;
+                } else if (r == 4) {
+                    q = edge[f106_rand(6)];
+                }
                 size_t lo = 0;
                 size_t hi = nv;                   /* the visible records below q: vis[0, lo) */
                 while (lo < hi) {
