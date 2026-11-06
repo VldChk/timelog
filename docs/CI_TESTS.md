@@ -2,9 +2,9 @@
 
 `.github/workflows/tests-pr.yml` runs on every pull request and every push to `main`, as do `packaging-pr.yml`
 and `docs-check.yml`; their concurrency groups are per ref, so a run on `main` never cancels a pull request's.
-A release workflow can call tests-pr and `sanitizers.yml` (`workflow_call`); a called run takes its caller's ref,
-so their groups also name the event, and a release run that calls them from `main` and `main`'s push run do not
-cancel each other. The jobs of tests-pr (the items are those of the list below):
+Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass; a
+called run takes its caller's ref, so their groups also name the event, and a release run that calls them from `main`
+and `main`'s push run do not cancel each other. The jobs of tests-pr (the items are those of the list below):
 
 | Job | Runner | CPython | Runs |
 |---|---|---|---|
@@ -91,7 +91,26 @@ it), so a skipped group cannot pass with 0 tests:
 
 ## Required Branch Protection Checks
 
-Set these GitHub checks as required, each after its first green run:
+This section specifies the two repository rulesets that protect `main`. They are settings, not files: the owner
+keeps them in step with it, and `gh api repos/VldChk/timelog/rules/branches/main` shows what is set.
+
+1. Ruleset A targets the default branch and requires a pull request with 1 approval, Copilot code review and signed
+   commits. Its one bypass actor, the Repository admin role, has the mode "pull requests only": the admin can merge
+   an own pull request without an approval but cannot push to `main`.
+2. Ruleset B targets the default branch and requires the status checks below; it also blocks force pushes and
+   restricts deletions. It has no bypass actor, so the checks bind the admin too.
+
+Neither ruleset targets other branches, which must take pushes. Release commits reach `main` through a pull request
+too (`docs/pypi-release.md`).
+
+Only a job that runs on every pull request is required. A path-filtered workflow, such as Correctness E2E (PR) or
+Benchmark Methodology (PR), reports nothing on a pull request outside its paths, and a required check that never
+reports blocks the merge. Coverage runs on every pull request but is not required, since its upload depends on
+Codecov. GitHub disabled CodeQL for inactivity in September 2026 (F-064): enable a disabled workflow before its
+checks are required.
+
+Set these checks as required in ruleset B, each after its first green run. A ruleset names a check by the part after
+the slash, with GitHub Actions as its source:
 
 1. `Tests (PR) / test (ubuntu-latest, 3.12)`
 2. `Tests (PR) / test (ubuntu-latest, 3.13)`
@@ -117,6 +136,9 @@ Set these GitHub checks as required, each after its first green run:
 22. `Tests (PR) / typing (ubuntu-latest, 3.13)`
 23. `Tests (PR) / core Debug (windows-latest)`
 24. `Tests (PR) / py-debug (ubuntu-24.04, 3.14-dbg)`
+25. `Sanitizers / sanitizers`, the ASan and UBSan job
+26. `CodeQL / Analyze (c-cpp)`
+27. `CodeQL / Analyze (python)`
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
@@ -146,7 +168,8 @@ cases skip; the GIL halves of F-002 and F-003).
 1. Packaging validation on pull requests and pushes to `main`: `.github/workflows/packaging-pr.yml`
 2. Dependency policy gate: `.github/workflows/dependency-review.yml`
 3. Manual TestPyPI release: `.github/workflows/release-testpypi.yml`
-4. Tag-triggered PyPI release: `.github/workflows/release-pypi.yml`
+4. Tag-triggered PyPI release: `.github/workflows/release-pypi.yml`; a tag publishes only from `main`, after tests-pr,
+   sanitizers and both builds pass on it
 
 See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 

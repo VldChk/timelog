@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import unittest
 import zipfile
@@ -231,6 +233,29 @@ def _on(workflow: str) -> str:
     return m.group(1) if m else ""
 
 
+def _check_names(workflow: str) -> list[str]:
+    """The check names a workflow's jobs report: each job's name, its matrix expanded; a job with no name reports its
+    key, followed by its matrix values."""
+    names = []
+    for key, job in _jobs(workflow).items():
+        name = re.search(r"^    name: (.*)$", job, re.M)
+        matrix = re.search(r"^      matrix:\n((?:(?:        .*)?\n)*)", job, re.M)
+        legs = [{}]
+        if matrix:
+            lists = re.findall(r"^        ([\w-]+): \[(.*)\]$", matrix.group(1), re.M)
+            values = [[v.strip(' "') for v in vals.split(",")] for _, vals in lists]
+            legs = [dict(zip([k for k, _ in lists], leg)) for leg in itertools.product(*values)] if lists else []
+            # ponytail: each include entry is one more leg, as every include here is; one that extends a leg would not
+            for entry in re.findall(r"^          - (.*\n(?:            .*\n)*)", matrix.group(1), re.M):
+                legs.append({k: v.strip('"') for k, v in re.findall(r"^\s*([\w-]+): (.*)$", entry, re.M)})
+        for leg in legs:
+            if name:
+                names.append(re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda m: leg[m.group(1)], name.group(1)))
+            else:
+                names.append(f"{key} ({', '.join(leg.values())})" if leg else key)
+    return names
+
+
 class WorkflowTests(unittest.TestCase):
     """The TSan gates of .github/workflows: GitHub runs them, these tests check what they run."""
 
@@ -436,6 +461,94 @@ class WorkflowTests(unittest.TestCase):
         for workflow in ("tests-pr.yml", "packaging-pr.yml"):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
+
+    def test_f061_a_tag_publishes_only_from_main(self) -> None:
+        # COORD-4, SEC-2: a v* tag on any commit published; the run compared the tag with the version and nothing else.
+        # The step's own script runs here on a main of two commits and on a commit off main.
+        steps = _steps(_jobs("release-pypi.yml")["verify-tag-version"])
+        self.assertIn("          fetch-depth: 0\n", steps.get("Checkout", ""), "the checkout fetches no origin/main")
+        step = steps.get("Verify the tag is on main", "")
+        self.assertIn("        run: |\n", step, "no step checks that the tag's commit is on main")
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash on this host: the step's script cannot run")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def commit(msg: str) -> str:  # each its own message: the same parent, tree and second give one SHA
+                _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                     "commit", "-q", "--allow-empty", "-m", msg)
+                return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            _git(root, "init", "-q")
+            old, tip = commit("old"), commit("tip")
+            _git(root, "update-ref", "refs/remotes/origin/main", tip)  # what the checkout's fetch-depth 0 fetches
+            _git(root, "checkout", "-q", "--detach", old)
+            off = commit("off")  # a commit of a feature branch, or of no branch at all
+            for where, sha, on_main in (("main", old, True), ("main's tip", tip, True), ("off main", off, False)):
+                with self.subTest(tag_on=where):  # as GitHub runs a step with shell: bash
+                    r = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=root,
+                                       capture_output=True, text=True,
+                                       env={**os.environ, "GITHUB_SHA": sha, "GITHUB_REF_NAME": "v9.9.9"})
+                    self.assertEqual(r.returncode == 0, on_main, r.stdout + r.stderr)
+
+    def test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds(self) -> None:
+        # CODEX-CI-15, REL141-R-6: publishing needed the two build jobs only, so no native test ever ran on the released
+        # tree. A called workflow runs with its caller's token, so only the publish job may ask for an OIDC token.
+        for workflow, publish in (("release-pypi.yml", "publish-pypi"), ("release-testpypi.yml", "publish-testpypi")):
+            with self.subTest(workflow=workflow):
+                text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+                header, jobs = text.split("\njobs:\n", 1)[0], _jobs(workflow)
+                for job, called in (("tests", "tests-pr.yml"), ("sanitizers", "sanitizers.yml")):
+                    self.assertIn(f"    uses: ./.github/workflows/{called}\n", jobs.get(job, ""))
+                needs = re.search(r"^    needs: \[(.*)\]$", jobs[publish], re.M)
+                self.assertLessEqual({"tests", "sanitizers", "build-sdist", "build-wheels"},
+                                     set(needs.group(1).split(", ") if needs else ()))
+                self.assertRegex(header, r"\npermissions:\n  contents: read\n")
+                self.assertNotRegex(header, r"(?m)^\s+id-token:")
+                self.assertEqual([k for k, j in jobs.items() if re.search(r"(?m)^\s+id-token:", j)], [publish])
+                self.assertNotIn("secrets: inherit", text)
+        jobs = _jobs("release-pypi.yml")
+        for job in ("tests", "sanitizers", "build-sdist", "build-wheels"):  # each waits for the tag's checks
+            with self.subTest(job=job):
+                self.assertIn("    needs: verify-tag-version\n", jobs[job])
+
+    def test_f061_the_release_installs_its_sdist_and_runs_the_suite_before_publishing(self) -> None:
+        # CODEX-CI-15: the sdist was never installed, only twine-checked, in the job that holds the publish token
+        for workflow, publish in (("release-pypi.yml", "publish-pypi"), ("release-testpypi.yml", "publish-testpypi")):
+            with self.subTest(workflow=workflow):
+                jobs = _jobs(workflow)
+                steps = _steps(jobs["build-sdist"])
+                self.assertIn("run: python -m twine check dist/*\n", steps.get("Verify sdist metadata", ""))
+                install = steps.get("Sdist install + tests", "")
+                for part in ("python -m venv .venv-sdist\n", 'python -m pip install "${sdist_path}[test]"\n',
+                             'python -m pytest python/tests -q -m "not stress"\n'):
+                    self.assertIn(part, install, "the sdist is published without an install and a test run")
+                self.assertNotIn("run:", jobs[publish], "the job that holds the publish token runs commands")
+
+    def test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request(self) -> None:
+        # COORD-3, V-CODEX-CI-8: no check was required, and the owner's list lacked the ASan job and CodeQL. A
+        # path-filtered workflow reports nothing on a pull request outside its paths: as a required check it blocks it.
+        doc = REPO_ROOT / "docs" / "CI_TESTS.md"
+        if not doc.is_file():
+            self.skipTest("no docs/ in this copy")
+        section = doc.read_text(encoding="utf-8").split("## Required Branch Protection Checks", 1)[1]
+        section = section.split("\n## ", 1)[0]
+        listed = sorted(re.findall(r"^\d+\. `(.+?) / (.+?)`", section, re.M))
+        want = []
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            title = re.search(r"^name: (.*)$", path.read_text(encoding="utf-8"), re.M).group(1)
+            pr = re.search(r"^  pull_request:\n((?:    .*\n)*)", _on(path.name), re.M)
+            if not pr or "paths" in pr.group(1):
+                self.assertNotIn(title, {w for w, _ in listed}, "it does not run on every pull request")
+            elif path.name != "coverage.yml":  # its upload depends on Codecov (CI_TESTS.md)
+                want += [(title, check) for check in _check_names(path.name)]
+        self.assertTrue(want, "trigger not reached: no workflow runs on every pull request")
+        self.assertEqual(listed, sorted(want))
+        for setting in ('"pull requests only"', "no bypass actor"):  # the admin merges by pull request only
+            self.assertIn(setting, section.lower())
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",

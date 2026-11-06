@@ -3,7 +3,20 @@ name: Release (TestPyPI)
 on:
   workflow_dispatch:
 
+# Every job reads only; publish-testpypi alone adds an OIDC token. A called workflow runs with its caller's token, so
+# tests-pr and sanitizers never hold one.
+permissions:
+  contents: read
+
+# The dry run of release-pypi.yml on the branch it is dispatched from, with the same gates but the two that need a
+# tag: the tag-on-main check and the tag-equals-version check (F-061).
 jobs:
+  tests:
+    uses: ./.github/workflows/tests-pr.yml
+
+  sanitizers:
+    uses: ./.github/workflows/sanitizers.yml
+
   build-sdist:
     runs-on: ubuntu-latest
 
@@ -17,10 +30,24 @@ jobs:
           python-version: "3.13"
 
       - name: Install sdist build tools
-        run: python -m pip install --upgrade pip build
+        run: python -m pip install --upgrade pip build twine
 
       - name: Build sdist
         run: python -m build --sdist --outdir dist
+
+      - name: Verify sdist metadata
+        run: python -m twine check dist/*
+
+      # The sdist alone builds the package and passes the suite (F-061), as packaging-pr's cp313 leg checks it.
+      - name: Sdist install + tests
+        shell: bash
+        run: |
+          python -m venv .venv-sdist
+          source .venv-sdist/bin/activate
+          python -m pip install --upgrade pip
+          sdist_path="$(ls dist/timelog_lib-*.tar.gz)"
+          python -m pip install "${sdist_path}[test]"
+          python -m pytest python/tests -q -m "not stress"
 
       - name: Upload sdist artifact
         uses: actions/upload-artifact@v4
@@ -78,7 +105,7 @@ jobs:
           path: wheelhouse/*.whl
 
   publish-testpypi:
-    needs: [build-sdist, build-wheels]
+    needs: [tests, sanitizers, build-sdist, build-wheels]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -100,11 +127,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Verify artifacts
-        run: |
-          python -m pip install --upgrade pip twine
-          python -m twine check dist/*
-
+      # The action checks every file's metadata before it uploads (verify-metadata, on by default).
       - name: Publish to TestPyPI (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

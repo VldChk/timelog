@@ -2107,6 +2107,37 @@ mut("F-148-group", "ci", "killed",
     (TPR, "  group: tests-pr-${{ github.event_name }}-${{ github.ref }}\n", "  group: tests-pr-${{ github.ref }}\n"),
     why="a release run that calls tests-pr from main shares main's push group: either cancels the other "
         "(test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
+# ---- ci/release-path (CP9b): a tag publishes only from main, after tests-pr, sanitizers and both builds, with the
+# sdist installed and tested (F-061). The workflows run on GitHub only; WorkflowTests runs the ancestry step's script.
+RPY, RTP = ".github/workflows/release-pypi.yml", ".github/workflows/release-testpypi.yml"
+mut("F-061", "ci", "killed",
+    (RPY, "    needs: [tests, sanitizers, build-sdist, build-wheels]\n", "    needs: [build-sdist, build-wheels]\n"),
+    why="PyPI publishes a tag that no test ran on, as 1.4.0 did "
+        "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
+mut("F-061-ancestry", "ci", "killed",
+    (RPY, '--is-ancestor "$GITHUB_SHA" origin/main;', '--is-ancestor "$GITHUB_SHA" HEAD;'),
+    why="the tag is compared with the commit it tags, so a tag off main publishes "
+        "(test_f061_a_tag_publishes_only_from_main)")
+mut("F-061-sdist", "ci", "killed", (RPY, '          python -m pytest python/tests -q -m "not stress"\n', ""),
+    why="the published sdist is installed but runs no test "
+        "(test_f061_the_release_installs_its_sdist_and_runs_the_suite_before_publishing)")
+mut("F-061-token", "ci", "killed",
+    (RPY, "\npermissions:\n  contents: read\n", "\npermissions:\n  contents: read\n  id-token: write\n"),
+    why="every job, tests-pr and sanitizers included, may mint the PyPI publish token "
+        "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
+mut("F-061-testpypi", "ci", "killed",
+    (RTP, "    needs: [tests, sanitizers, build-sdist, build-wheels]\n", "    needs: [build-sdist, build-wheels]\n"),
+    why="the dry run publishes to TestPyPI before tests-pr and sanitizers pass "
+        "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
+# F-063: CI_TESTS.md's required checks are the jobs that run on every pull request (its rulesets are settings).
+mut("F-063", "ci", "killed", ("docs/CI_TESTS.md", "25. `Sanitizers / sanitizers`, the ASan and UBSan job\n", ""),
+    why="the owner's list leaves out a job that runs on every pull request, as 1.4.0's left out ASan and CodeQL "
+        "(test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request)")
+mut("F-063-path", "ci", "killed",
+    ("docs/CI_TESTS.md", "27. `CodeQL / Analyze (python)`\n",
+     "27. `CodeQL / Analyze (python)`\n28. `Correctness E2E (PR) / correctness-e2e-pr`\n"),
+    why="a path-filtered check is required: a pull request outside its paths can never merge "
+        "(test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request)")
 
 # ---- l1-read-path (CP7): reads allocate with malloc; point lookups stream past TL_POINT_EAGER_MAX matches; L1 is one
 # chained source and counts and stats take the manifest's L1 prefix sums; page spans seek their first L1 segment (F-109,
