@@ -11,6 +11,11 @@
 #include "tl_count.h"
 #include <string.h>
 
+#ifdef TL_TEST_HOOKS
+tl_atomic_u32 tl_test_tomb_visits_on;   /* tl_tombstone_utils.h: the tombstone intervals a read walks */
+tl_atomic_u64 tl_test_tomb_visits;
+#endif
+
 /*===========================================================================
  * Internal Helpers
  *===========================================================================*/
@@ -291,6 +296,7 @@ static uint64_t count_l1_range(const tl_manifest_t* m,
                                                    t1, t2, t2_unbounded);
     total += m->l1_prefix[hi - 1] - m->l1_prefix[lo + 1];
 
+    TL_TEST_TOMB_VISITS(sky_len);
     for (size_t k = 0; k < sky_len; k++) {
         const tl_interval_t* f = &sky[k];
         size_t i = TL_MAX(tl_manifest_l1_find_first_overlap(m, f->start), lo + 1);

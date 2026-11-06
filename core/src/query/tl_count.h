@@ -4,6 +4,7 @@
 #include "../internal/tl_defs.h"
 #include "../internal/tl_search.h"
 #include "../internal/tl_intervals.h"
+#include "../internal/tl_tombstone_utils.h"
 #include "../storage/tl_segment.h"
 #include "../delta/tl_memrun.h"
 #include "../delta/tl_memview.h"
@@ -181,6 +182,7 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
             : tl_count_records_in_segment_range(seg, eff_lo, eff_hi));
 
     tl_seq_t watermark = tl_segment_applied_seq(seg);
+    TL_TEST_TOMB_VISITS(tomb_count);
     for (size_t i = 0; i < tomb_count; i++) {
         const tl_interval_t* f = &tombs[i];
         if (f->max_seq <= watermark) {
@@ -228,6 +230,7 @@ TL_INLINE uint64_t tl__visible_sorted_wm(
     }
     uint64_t gross = tl__count_records_sorted_range(data, len, eff_lo, eff_hi,
                                                     eff_hi_unbounded);
+    TL_TEST_TOMB_VISITS(tomb_count);
     for (size_t i = 0; i < tomb_count; i++) {
         const tl_interval_t* f = &tombs[i];
         if (f->max_seq <= watermark) {
@@ -321,6 +324,7 @@ TL_INLINE uint64_t tl__count_visible_sorted_range(
 
     /* Cursor-based tombstone check; records are in sorted order */
     tl_intervals_cursor_t cur;
+    TL_TEST_TOMB_VISITS(skyline.len);   /* the intervals the cursor may walk */
     tl_intervals_cursor_init(&cur, skyline);
 
     uint64_t visible = 0;
