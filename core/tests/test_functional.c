@@ -2353,6 +2353,7 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
     static const tl_ts_t edge[6] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MIN + 2, 0, TL_TS_MAX - 1, TL_TS_MAX};
     static tl_ts_t vis[MAXV];
     char msg[200];
+    uint64_t reach[7] = {0};   /* rounds that read L0, L1, sealed runs, OOO records, deletes, both extremes */
     for (uint64_t seed = 1; seed <= LOGS; seed++) {
         f106_rng = seed * 0x9E3779B97F4A7C15ull;
         tl_config_t cfg;
@@ -2405,6 +2406,15 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
             }
             tl_iter_destroy(it);
             TEST_ASSERT(nv < MAXV);
+            tl_stats_t s;
+            TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+            reach[0] += s.segments_l0 > 0;
+            reach[1] += s.segments_l1 > 0;
+            reach[2] += s.memtable_sealed_runs > 0;
+            reach[3] += s.memtable_ooo_records > 0;
+            reach[4] += s.tombstone_count > 0;
+            reach[5] += nv > 0 && vis[0] == TL_TS_MIN + 1;
+            reach[6] += nv > 0 && vis[nv - 1] == TL_TS_MAX;
 
             tl_ts_t got = 0;
             tl_status_t st = tl_max_ts(snap, &got);
@@ -2440,6 +2450,11 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
             tl_snapshot_release(snap);
         }
         tl_close(tl);
+    }
+    for (int i = 0; i < 7; i++) {
+        snprintf(msg, sizeof(msg), "trigger not reached: no round read state %d "
+                 "(L0, L1, sealed runs, OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX)", i);
+        TEST_ASSERT_MSG(reach[i] > 0, msg);
     }
 }
 
