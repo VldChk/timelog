@@ -2,9 +2,9 @@
 
 `.github/workflows/tests-pr.yml` runs on every pull request and every push to `main`, as do `packaging-pr.yml`
 and `docs-check.yml`; their concurrency groups are per ref, so a run on `main` never cancels a pull request's.
-A release workflow can call tests-pr and `sanitizers.yml` (`workflow_call`); a called run takes its caller's ref,
-so their groups also name the event, and a release run that calls them from `main` and `main`'s push run do not
-cancel each other. The jobs of tests-pr (the items are those of the list below):
+Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass; a
+called run takes its caller's ref, so their groups also name the event, and a release run that calls them from `main`
+and `main`'s push run do not cancel each other. The jobs of tests-pr (the items are those of the list below):
 
 | Job | Runner | CPython | Runs |
 |---|---|---|---|
@@ -146,7 +146,8 @@ cases skip; the GIL halves of F-002 and F-003).
 1. Packaging validation on pull requests and pushes to `main`: `.github/workflows/packaging-pr.yml`
 2. Dependency policy gate: `.github/workflows/dependency-review.yml`
 3. Manual TestPyPI release: `.github/workflows/release-testpypi.yml`
-4. Tag-triggered PyPI release: `.github/workflows/release-pypi.yml`
+4. Tag-triggered PyPI release: `.github/workflows/release-pypi.yml`; a tag publishes only from `main`, after tests-pr,
+   sanitizers and both builds pass on it
 
 See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 

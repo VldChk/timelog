@@ -760,6 +760,12 @@ Focus: correctness fixes from the October 2026 review.
   there; tests-pr and sanitizers can be called by a release workflow
   (`workflow_call`). The README's Tests and Packaging badges show `main`'s
   push runs, not the last run of any branch.
+- Release: a `v*` tag publishes to PyPI only when the tagged commit is on
+  `main`, tests-pr and sanitizers pass on it in full, and its sdist installs in
+  a fresh venv and passes the suite; then the `pypi` environment waits for its
+  reviewer, a repository setting. 1.4.0 published any `v*` tag once the sdist
+  and wheels were built. The TestPyPI dry run has the same gates but the two
+  that read a tag.
 
 ## 1.4.0
 
