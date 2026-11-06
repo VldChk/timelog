@@ -2125,6 +2125,15 @@ mut("F-061-testpypi", "ci", "killed",
     (RTP, "    needs: [tests, sanitizers, build-sdist, build-wheels]\n", "    needs: [build-sdist, build-wheels]\n"),
     why="the dry run publishes to TestPyPI before tests-pr and sanitizers pass "
         "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
+# F-063: CI_TESTS.md's required checks are the jobs that run on every pull request (its rulesets are settings).
+mut("F-063", "ci", "killed", ("docs/CI_TESTS.md", "25. `Sanitizers / sanitizers`, the ASan and UBSan job\n", ""),
+    why="the owner's list leaves out a job that runs on every pull request, as 1.4.0's left out ASan and CodeQL "
+        "(test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request)")
+mut("F-063-path", "ci", "killed",
+    ("docs/CI_TESTS.md", "27. `CodeQL / Analyze (python)`\n",
+     "27. `CodeQL / Analyze (python)`\n28. `Correctness E2E (PR) / correctness-e2e-pr`\n"),
+    why="a path-filtered check is required: a pull request outside its paths can never merge "
+        "(test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request)")
 
 
 def killer(out: str, rc: int) -> str:

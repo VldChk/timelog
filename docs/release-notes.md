@@ -766,6 +766,12 @@ Focus: correctness fixes from the October 2026 review.
   reviewer, a repository setting. 1.4.0 published any `v*` tag once the sdist
   and wheels were built. The TestPyPI dry run has the same gates but the two
   that read a tag.
+- Contributing: a change reaches `main` only through a pull request whose
+  required checks pass, the release commit too, and the admin can no longer
+  push to `main`; `docs/CI_TESTS.md` lists the 27 required checks, every job
+  that runs on each pull request but Coverage, and the two rulesets, which are
+  repository settings. 1.4.0's list left out the ASan and CodeQL jobs, and no
+  check was required.
 
 ## 1.4.0
 

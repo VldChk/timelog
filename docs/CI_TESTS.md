@@ -91,7 +91,25 @@ it), so a skipped group cannot pass with 0 tests:
 
 ## Required Branch Protection Checks
 
-Set these GitHub checks as required, each after its first green run:
+Two repository rulesets protect `main`. They are settings, which the owner keeps in step with this section:
+
+1. Ruleset A targets the default branch and requires a pull request with 1 approval, Copilot code review and signed
+   commits. Its one bypass actor, the Repository admin role, has the mode "pull requests only": the admin can merge
+   an own pull request without an approval but cannot push to `main`.
+2. Ruleset B targets the default branch and requires the status checks below; it also blocks force pushes and
+   restricts deletions. It has no bypass actor, so the checks bind the admin too.
+
+Neither ruleset targets other branches, which must take pushes. Release commits reach `main` through a pull request
+too (`docs/pypi-release.md`).
+
+Only a job that runs on every pull request is required. A path-filtered workflow, such as Correctness E2E (PR) or
+Benchmark Methodology (PR), reports nothing on a pull request outside its paths, and a required check that never
+reports blocks the merge. Coverage runs on every pull request but is not required, since its upload depends on
+Codecov. A workflow that GitHub disables, as it did CodeQL for inactivity (F-064), runs on no event: enable it before
+its checks are required.
+
+Set these checks as required in ruleset B, each after its first green run. A ruleset names a check by the part after
+the slash, with GitHub Actions as its source:
 
 1. `Tests (PR) / test (ubuntu-latest, 3.12)`
 2. `Tests (PR) / test (ubuntu-latest, 3.13)`
@@ -117,6 +135,9 @@ Set these GitHub checks as required, each after its first green run:
 22. `Tests (PR) / typing (ubuntu-latest, 3.13)`
 23. `Tests (PR) / core Debug (windows-latest)`
 24. `Tests (PR) / py-debug (ubuntu-24.04, 3.14-dbg)`
+25. `Sanitizers / sanitizers`, the ASan and UBSan job
+26. `CodeQL / Analyze (c-cpp)`
+27. `CodeQL / Analyze (python)`
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
