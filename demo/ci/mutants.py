@@ -2027,6 +2027,26 @@ mut("F-036", "core", "killed",
     only("f036_sync_cond_timedwait_max_timeout_signalled"), threaded=True,
     why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
         "(f036_sync_cond_timedwait_max_timeout_signalled)")
+# ---- ci/packaging-metadata (CP9b): the sdist's contents (F-081) and the PEP 639 and extras metadata (F-018, F-088).
+# Their defects live in pyproject.toml and show only in a built sdist or an installed distribution, which no suite here
+# builds: the pkg leg judges them (revert_deferred.txt). These rows keep the guards themselves from going blind.
+mut("F-081-check", "ci", "killed",
+    (VM, '    return f"{sdist.name}: top level adds {extra}, lacks {missing}" if extra or missing else ""\n',
+     '    return ""\n'),
+    why="the sdist check passes any top level: docs/, demo/ or a stray file ships unseen "
+        "(test_f081_the_sdist_check_takes_only_what_builds_and_tests_the_package)")
+mut("F-081-ci-check", "ci", "killed",
+    (".github/workflows/packaging-pr.yml",
+     ("      - name: Verify sdist contents\n        if: matrix.wheel_tag == 'cp313'\n"
+      "        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n"), ""),
+    why="packaging-pr no longer checks the sdist it builds (test_f081_packaging_pr_checks_the_sdist_and_runs_the_"
+        "suite_on_its_install)")
+mut("F-081-ci-install", "ci", "killed",
+    (".github/workflows/packaging-pr.yml",
+     '          python -m pip install "${sdist_path}[test]"\n          python -m pytest python/tests -q\n',
+     '          python -m pip install "${sdist_path}[test]"\n'),
+    why="packaging-pr installs the sdist but runs no test on it, so a file the allow-list drops goes unseen "
+        "(test_f081_packaging_pr_checks_the_sdist_and_runs_the_suite_on_its_install)")
 
 
 def killer(out: str, rc: int) -> str:

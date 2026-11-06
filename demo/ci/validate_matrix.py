@@ -8,7 +8,8 @@ Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT 
 with --with-thread-sanitizer); each needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab.
 The pkg leg needs network access to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the
 summary lists every SKIP with its reason. No TSan run takes a suppressions file: the Python TSan legs count reports
-with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR [--gil-build]).
+with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR [--gil-build]). The pkg leg
+checks the sdist's top level as packaging-pr does (validate_matrix.py sdist-check SDIST).
 Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if the full or
 rigor tier skipped a leg (perf without --perf-base excepted): a skip is not green.
 """
@@ -45,6 +46,9 @@ FT_KEYS = {"314t", "dbgft"}
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
 LAB_ALL = 112
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
+# An sdist's top level (F-081): what builds and tests the package, as pyproject.toml's sdist.exclude keeps it, and the
+# backend's PKG-INFO
+SDIST_TOP = ["CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "bindings", "core", "pyproject.toml", "python"]
 TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadSanitizer: reported \d+ warnings")
 TL_FRAME = re.compile(r"\(_timelog[\w.-]*\+0x")  # a stack frame in timelog's extension
 TL_TRAVERSE = re.compile(r" +#\d+ \w+_traverse .*" + TL_FRAME.pattern)  # a frame in a timelog *_traverse function
@@ -661,11 +665,20 @@ def leg_perf(L: Leg) -> None:
         raise Fail("; ".join(bad))
 
 
+def sdist_problem(sdist: Path) -> str:
+    """'' when the sdist's top level is SDIST_TOP, else what it adds and lacks (F-081)."""
+    with tarfile.open(sdist) as t:
+        top = {m.name.split("/")[1] for m in t.getmembers() if "/" in m.name}
+    extra, missing = sorted(top - set(SDIST_TOP)), sorted(set(SDIST_TOP) - top)
+    return f"{sdist.name}: top level adds {extra}, lacks {missing}" if extra or missing else ""
+
+
 def leg_pkg(L: Leg) -> None:
     """The release path: python -m build (sdist, then the wheel from it) in a 3.14t venv holding [build-system]'s
-    requirements; METADATA against pyproject.toml; the sdist installed in a fresh 3.13 venv and the wheel in a fresh
-    3.14t venv, each with the [test] extra; then pytest -m "not stress" against each install, run from a copy of the
-    tests outside the source tree so nothing can shadow the installed package."""
+    requirements; the sdist's top level (sdist_problem) and METADATA against pyproject.toml; the sdist installed in a
+    fresh 3.13 venv and the wheel in a fresh 3.14t venv, each with the [test] extra; then pytest -m "not stress" against
+    each install, run from a copy of the tests outside the source tree so nothing can shadow the installed package.
+    The metadata tests (test_f018, test_f088) run only against such an install."""
     proj = tomllib.loads((SRC / "pyproject.toml").read_text())
     pys = {k: interp(k) for k in ("313", "314t")}
     w = L.a.root / "pkgleg"
@@ -681,6 +694,8 @@ def leg_pkg(L: Leg) -> None:
     if L.sh([bpy, "-m", "build", "--no-isolation", "--outdir", w / "dist", SRC]):
         raise Fail("python -m build failed")
     sdist, wheel = next((w / "dist").glob("*.tar.gz")), next((w / "dist").glob("*.whl"))
+    if bad := sdist_problem(sdist):
+        raise Fail(bad)
     with tarfile.open(sdist) as t:
         pkg_info = t.extractfile(next(m for m in t.getmembers() if re.fullmatch(r"[^/]+/PKG-INFO", m.name))).read()
     with zipfile.ZipFile(wheel) as z:
@@ -869,6 +884,12 @@ def main() -> int:
         if len(sys.argv) not in (4, 5) or sys.argv[4:] not in ([], ["--gil-build"]):  # a typo keeps no exemption
             raise SystemExit("usage: validate_matrix.py tsan-gate LOG REPORT_DIR [--gil-build]")
         return tsan_gate(Path(sys.argv[2]), Path(sys.argv[3]), stock=sys.argv[4:] == [])
+    if sys.argv[1:2] == ["sdist-check"]:  # packaging-pr's cp313 leg (F-081)
+        if len(sys.argv) != 3:
+            raise SystemExit("usage: validate_matrix.py sdist-check SDIST")
+        bad = sdist_problem(Path(sys.argv[2]))
+        print(f"::error::{bad}" if bad else f"sdist top level: {' '.join(SDIST_TOP)}")
+        return 1 if bad else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")

@@ -47,7 +47,10 @@ cmake.source-dir = "."
 cmake.build-type = "Release"
 wheel.packages = ["python/timelog"]
 install.components = ["python"]
-sdist.exclude = ["lab/", ".coverage", "coverage.xml"]
+# The sdist holds what builds and tests the package, nothing else (F-081): every top-level entry but these is excluded,
+# and .gitignore still applies below them. demo/ci/validate_matrix.py's SDIST_TOP lists the same names.
+sdist.exclude = ["/*", "!/bindings", "!/core", "!/python", "!/CMakeLists.txt", "!/LICENSE", "!/README.md",
+                 "!/pyproject.toml"]
 
 [tool.scikit-build.cmake.define]
 TIMELOG_BUILD_PYTHON = true

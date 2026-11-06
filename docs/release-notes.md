@@ -592,6 +592,11 @@ Focus: correctness fixes from the October 2026 review.
   `to_numpy()`; the classifiers add `Typing :: Typed`, CPython only and
   free-threading beta, and the project page links the documentation and this
   changelog.
+- Packaging: the sdist holds only what builds and tests the package:
+  `core/`, `bindings/`, `python/`, `CMakeLists.txt`, `pyproject.toml`,
+  `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
+  the demos, the agent notes, coverage data with a local path, and any
+  untracked file at the top of the tree it was built from.
 
 ### For contributors
 
@@ -723,6 +728,10 @@ Focus: correctness fixes from the October 2026 review.
   `na` on every run. Medians are reported, not gated, and
   benchmark-methodology-main no longer has write permissions or opens
   baseline pull requests.
+- CI: packaging-pr's cp313 leg checks the sdist's top level
+  (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
+  installs the package from the sdist alone and runs the suite on it. The
+  tracked `.coverage` and `coverage.xml` are gone and ignored.
 
 ## 1.4.0
 
