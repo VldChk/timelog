@@ -2058,6 +2058,25 @@ mut("F-081-ci-install", "ci", "killed",
      '          python -m pip install "${sdist_path}[test]"\n'),
     why="packaging-pr installs the sdist but runs no test on it, so a file the allow-list drops goes unseen "
         "(test_f081_packaging_pr_checks_the_sdist_and_runs_the_suite_on_its_install)")
+# ---- ci/ci-matrix (CP9b): the OS by Python matrix, the debug CPython job and the seam tests on GitHub (F-071). The
+# workflows run on GitHub only; WorkflowTests checks what they run.
+TPR = ".github/workflows/tests-pr.yml"
+mut("F-071", "ci", "killed",
+    (TPR, "        os: [ubuntu-latest, windows-latest, macos-latest]\n", "        os: [ubuntu-latest, windows-latest]\n"),
+    why="macOS builds and runs no core or binding test again (test_f071_every_os_runs_every_python_and_every_suite)")
+mut("F-071-windows-debug", "ci", "killed",
+    (TPR, "          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug\n          -DTIMELOG_BUILD_PYTHON=OFF\n",
+     "          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release\n          -DTIMELOG_BUILD_PYTHON=OFF\n"),
+    why="no Windows job runs the TL_DEBUG code: assertions, lock tracker, mutex owner field (F-035, F-036; "
+        "test_f071_every_os_runs_every_python_and_every_suite)")
+mut("F-071-debug-cpython", "ci", "killed", (TPR, "          debug: true\n", ""),
+    why="py-debug installs a release CPython: no Py_DEBUG assertion checks a deallocation (F-093; "
+        "test_f071_a_debug_cpython_runs_the_facade_suite)")
+mut("F-071-seams", "ci", "killed",
+    (".github/workflows/compatibility-baseline-pr.yml",
+     '            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"\n', ""),
+    why="the compat freethreading leg builds no test seams, so no GitHub job runs a seam test "
+        "(test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams)")
 
 
 def killer(out: str, rc: int) -> str:

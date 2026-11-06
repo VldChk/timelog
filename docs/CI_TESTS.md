@@ -1,6 +1,14 @@
 # PR Test CI
 
-This repository includes a dedicated PR workflow at `.github/workflows/tests-pr.yml` that runs on every pull request on Linux and Windows for CPython 3.12 and 3.13. It also has a required Linux CPython 3.14 subinterpreter job for Layer A.
+`.github/workflows/tests-pr.yml` runs on every pull request. Its jobs (the items are those of the list below):
+
+| Job | Runner | CPython | Runs |
+|---|---|---|---|
+| `test` | ubuntu, windows, macos | 3.12, 3.13, 3.14 | items 1 to 6; the Linux 3.14 leg also item 7 |
+| `test` | ubuntu | 3.14t | items 1 to 6 with no `PYTHON_GIL` set: the free-threaded build as users run it |
+| `typing` | ubuntu | 3.13 | item 8 |
+| `core-debug-windows` | windows | none | item 1 in an MSVC Debug build: the `TL_DEBUG` assertions, the lock-order tracker, the mutex owner field |
+| `py-debug` | ubuntu-24.04 | 3.14 debug (deadsnakes `python3.14-dbg`) | item 5 on a `Py_DEBUG` interpreter, whose assertions check every deallocation, with a Debug engine and no sanitizer; the numpy tests skip (no numpy wheel for the debug ABI) |
 
 ## What It Runs
 
@@ -79,13 +87,13 @@ it), so a skipped group cannot pass with 0 tests:
 
 ## Required Branch Protection Checks
 
-Set these GitHub checks as required:
+Set these GitHub checks as required, each after its first green run:
 
 1. `Tests (PR) / test (ubuntu-latest, 3.12)`
 2. `Tests (PR) / test (ubuntu-latest, 3.13)`
 3. `Tests (PR) / test (windows-latest, 3.12)`
 4. `Tests (PR) / test (windows-latest, 3.13)`
-5. `Tests (PR) / subinterpreters (ubuntu-latest, 3.14)`
+5. `Tests (PR) / test (ubuntu-latest, 3.14)` (it also runs the subinterpreter leg)
 6. `Packaging (PR) / packaging-pr (cp313)`
 7. `Packaging (PR) / packaging-pr (cp314t)`
 8. `Packaging (PR) / packaging-pr (cp314t-aarch64)`
@@ -97,6 +105,14 @@ Set these GitHub checks as required:
 14. `Sanitizers / thread-sanitizer-core (ubuntu-latest)`
 15. `Sanitizers / thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)`
 16. `Sanitizers / thread-sanitizer-freethreaded (ubuntu-latest, 3.14t)`
+17. `Tests (PR) / test (ubuntu-latest, 3.14t)`
+18. `Tests (PR) / test (windows-latest, 3.14)`
+19. `Tests (PR) / test (macos-latest, 3.12)`
+20. `Tests (PR) / test (macos-latest, 3.13)`
+21. `Tests (PR) / test (macos-latest, 3.14)`
+22. `Tests (PR) / typing (ubuntu-latest, 3.13)`
+23. `Tests (PR) / core Debug (windows-latest)`
+24. `Tests (PR) / py-debug (ubuntu-24.04, 3.14-dbg)`
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
@@ -112,9 +128,12 @@ real race (one against a thread that has since finished, or a `tp_traverse`
 against a write made with no thread state attached), which CI then does not
 see; the local `ft-tsan-full` leg (a TSan-built interpreter) counts both kinds.
 
-GitHub CI builds no variant with the test seams (`-DTL_PY_MODULE_TEST_HOOKS`). The
-local matrix (`demo/ci/validate_matrix.py --tier full`) runs the seam tests in two
-legs: `py-314t-hooks` (3.14t) and `py-313-hooks` (3.13, a GIL build:
+GitHub builds the test seams (`-DTL_PY_MODULE_TEST_HOOKS`) in one leg, the
+compatibility workflows' `freethreading-3.14t-ubuntu`, which runs
+`test_ft_deadlocks.py` and `test_concurrency_stalls.py` after its baseline with
+`TL_REQUIRE_TEST_HOOKS=1`, so a seam test that finds no seam fails. No wheel
+defines it. The local matrix (`demo/ci/validate_matrix.py --tier full`) runs the
+seam tests in two legs: `py-314t-hooks` (3.14t) and `py-313-hooks` (3.13, a GIL build:
 `test_concurrency_stalls.py` and `test_ft_deadlocks.py`, whose free-threaded-only
 cases skip; the GIL halves of F-002 and F-003).
 

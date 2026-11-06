@@ -35,6 +35,8 @@ jobs:
             python-version: "3.14t"
             compat-legs: "freethreading"
             stress-tests: "0"
+            # The binding's test seams, which no wheel builds: the seam tests run after the baseline.
+            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"
 
     steps:
       - name: Checkout
@@ -65,6 +67,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          ${{ matrix.cmake-args }}
 
       - name: Build e2e targets
         run: cmake --build build --target timelog_e2e_build --config Release -j 2
@@ -86,6 +89,16 @@ jobs:
             2>&1 | tee "${RUNNER_TEMP}/compatibility-${{ matrix.leg-label }}.log"
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
+
+      # The deadlock and stall tests driven by the test seams (F-001, F-002, F-003, F-173); TL_REQUIRE_TEST_HOOKS=1
+      # fails, not skips, a seam test whose build has no seams.
+      - name: Seam tests (freethreading leg only)
+        if: (success() || failure()) && matrix.leg-label == 'freethreading-3.14t-ubuntu'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python
+          PYTHON_GIL: "0"
+          TL_REQUIRE_TEST_HOOKS: "1"
+        run: python -m pytest python/tests/test_ft_deadlocks.py python/tests/test_concurrency_stalls.py -q -rs
 
       - name: Upload compatibility baseline artifacts
         if: always()

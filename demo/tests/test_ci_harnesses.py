@@ -353,7 +353,8 @@ class WorkflowTests(unittest.TestCase):
                      '          - os: ubuntu-latest\n            python-version: "3.14t"\n'):
             with self.subTest(part=part):
                 self.assertIn(part, test)
-        self.assertNotIn("PYTHON_GIL", test, "3.14t runs as users run it; the compat freethreading leg sets PYTHON_GIL=0")
+        gil = [ln.strip() for ln in test.splitlines() if "PYTHON_GIL" in ln and not ln.lstrip().startswith("#")]
+        self.assertEqual(gil, [], "3.14t runs as users run it; the compat freethreading leg sets PYTHON_GIL=0")
         steps = _steps(test)
         self.assertIn("sysconfig.get_config_var('Py_GIL_DISABLED') == 1",
                       steps.get("Verify the free-threaded build (3.14t only)", ""))
