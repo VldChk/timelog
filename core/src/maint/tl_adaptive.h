@@ -85,13 +85,13 @@ typedef struct tl_flush_metrics {
 /*===========================================================================
  * Configuration Validation
  *
- * Validates adaptive configuration parameters.
- * Called during tl_open() if adaptive.target_records > 0.
+ * Validates adaptive configuration parameters, at every tl_open().
  *
- * Validation rules:
+ * Validation rules, for every config (the default log picks its window too):
+ * - min_window, max_window and window_quantum >= 0
  * - min_window <= max_window (if both > 0)
+ * With target_records > 0 only, as in 1.4.0:
  * - alpha in [0.0, 1.0]
- * - window_quantum >= 0
  * - hysteresis_pct in [0, 100]
  *
  * @param cfg  Adaptive configuration to validate

@@ -1,5 +1,6 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
+import array
 import re
 import time
 import warnings
@@ -33,23 +34,44 @@ def _adaptive_on(log):
     return log.stats()["adaptive"]["flush_count"] > 0
 
 
+_HOUR = 3_600_000
+_T0 = 1_767_225_600_000                      # 2026-01-01 in ms
+
+
+def _segments_after(log):
+    """Flush, compact to the end, and return the L1 segment count."""
+    log.flush()
+    log.compact()
+    while log.maint_step():
+        pass
+    return log.stats()["storage"]["segments_l1"]
+
+
 def test_stats_window_shows_the_widened_default():
-    """CP5-B-3: stats()["adaptive"]["window"] is the effective window in every
-    mode. 20,000 hourly records widen the one-hour default to 24 hours at the
-    first compaction (834 L1 segments); with adaptive sizing off the field
-    read 0, so the widened window could not be read back."""
-    hour = 3_600_000
+    """CP5-B-3, CP6d: stats()["adaptive"]["window"] is the effective window in
+    every mode. 20,000 hourly records in a default log get the window of 65,536
+    of them, 65,536 hours, at the first compaction: 1 L1 segment."""
     with Timelog(maintenance="disabled") as log:
-        assert log.stats()["adaptive"]["window"] == hour
+        assert log.stats()["adaptive"]["window"] == _HOUR
         for i in range(20_000):
-            log.append(i * hour, None)
-        log.flush()
-        log.compact()
-        while log.maint_step():
-            pass
-        s = log.stats()
-        assert s["storage"]["segments_l1"] == 834, "trigger not reached: the window did not widen"
-        assert s["adaptive"]["window"] == 24 * hour
+            log.append(i * _HOUR, None)
+        assert _segments_after(log) == 1, "trigger not reached: the window did not follow the data"
+        assert log.stats()["adaptive"]["window"] == 65_536 * _HOUR
+
+
+def test_f216_ns_and_ms_get_the_same_segments():
+    """F-216: the same hourly series as ms and as ns integers, through
+    bulk_append into a default log (time_unit left at ms), takes the same L1
+    segments: the window comes from the data, in ticks. The one-hour default
+    in the unit gave 834 segments for ms data and 20,000 for ns data."""
+    counts = []
+    for mul in (1, 1_000_000):
+        with Timelog(maintenance="disabled") as log:
+            ts = array.array("q", [(_T0 + i * _HOUR) * mul for i in range(20_000)])
+            log.bulk_append(ts, [None] * len(ts))
+            counts.append(_segments_after(log))
+    assert max(counts) <= 2 * min(counts), f"F-216: ms and ns data took {counts} L1 segments"
+    assert max(counts) <= 2
 
 
 # =============================================================================

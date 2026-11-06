@@ -28,7 +28,6 @@
 #include "timelog/timelog.h"
 #include "internal/tl_defs.h"     /* TL_DEFAULT_TARGET_PAGE_BYTES */
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
-#include "storage/tl_window.h"    /* tl_window_default_size */
 #include "query/tl_snapshot.h"    /* tl_snapshot_manifest: the anchor's own L1 window */
 
 static uint64_t R;
@@ -337,38 +336,6 @@ static void delete_burst(uint64_t seed) {
 #endif
 }
 
-/* F-104, D31 (CP5-C-7): most default-window logs start with a sparse first compaction, so that each branch of the
- * first-window estimate runs and a widening after the freeze has room to show (at the cap it changes nothing).
- * seed % 4 == 1: 2 to 6 records, each alone in its default window, take the 24x cap below a page. 2 and 3: one page
- * of records over 2, 4 or 8 default windows from the origin stops there; then two records, each alone in a window
- * next to that L1 segment, compact on the frozen grid (a widening now would build a 24x segment over the old one,
- * and the publish fails). 0: as drawn. The phase's records are then deleted, and it draws nothing from the log's
- * generator: the main loop's operations stay what they were. */
-static void sparse_first(const tl_config_t* cfg, uint64_t seed) {
-    if (cfg->window_size != 0 || cfg->adaptive.target_records != 0 || seed % 4 == 0) return;
-    tl_ts_t o = cfg->window_origin, d = tl_window_default_size(cfg->time_unit), w = 24 * d;
-    size_t n = 2 + (size_t)(seed % 5);
-    if (seed % 4 == 1) {
-        for (size_t i = 0; i < n; i++) append(o + (tl_ts_t)i * d + d / 2, (tl_handle_t)(i + 1));
-    } else {
-        w = ((tl_ts_t)2 << (seed % 3)) * d;
-        n = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
-                                                                    : TL_DEFAULT_TARGET_PAGE_BYTES);
-        for (size_t i = 0; i < n; i++) append(o + (tl_ts_t)i * (w / (tl_ts_t)n), (tl_handle_t)(i + 1));
-    }
-    flush_all();
-    compact_all();
-    tl_stats_t s = stats();
-    if (s.adaptive_window != w) bad("the sparse first phase froze %" PRId64 ", want %" PRId64, s.adaptive_window, w);
-    if (seed % 4 != 1) {
-        append(o + w, 1);
-        append(o + 2 * w + w / 2, 2);
-        flush_all();
-        compact_all();
-    }
-    del(o, o + 3 * w);
-}
-
 /* F-103: the page-sharing paths of compaction, in logs whose pages hold at most 253 records (4,093-record pages rarely
  * fill one of these logs' windows). After the main loop is folded and one record past the stored ones (else before
  * them, else at base) has frozen the grid, in that record's window W, records spread over W: a segment of two and a
@@ -378,13 +345,13 @@ static void sparse_first(const tl_config_t* cfg, uint64_t seed) {
  * them flushed and deleted before their compaction (every page kept: the segment stays as it is), (4) a delete of its
  * first record, then a record past it (a newer delete: nothing kept). Each step compacts and is checked. A window
  * narrower than the records repeats timestamps, so the paths shift (ties at page edges). Draws nothing from the log's
- * generator. A fixed grid only: in a log with target_records a switch would cut the phase's segment and move its later
- * records to a new epoch, so its steps would miss their paths (CP6d). */
+ * generator. A fixed grid only: in a log that picks its window (target_records, or the default window) a switch
+ * would cut the phase's segment and move its later records to a new epoch, so its steps would miss their paths (CP6d). */
 static void fold(void) { flush_all(); compact_all(); }
 static void shared_pages(const tl_config_t* cfg) {
     size_t cap = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
                                                                          : TL_DEFAULT_TARGET_PAGE_BYTES);
-    if (cap > 256 || g_bad || cfg->adaptive.target_records > 0) return;
+    if (cap > 256 || g_bad || cfg->adaptive.target_records > 0 || cfg->window_size == 0) return;
     tl_ts_t gap = (tl_ts_t)1 << 42, ws = 0, we = 0; /* gap: wider than any window here */
     tl_ts_t anchor = m_hi == TL_TS_MIN ? base : m_hi < TL_TS_MAX - 2 * gap ? m_hi + gap
                    : m_lo > TL_TS_MIN + 2 * gap ? m_lo - gap : base;
@@ -492,7 +459,6 @@ static void one_log(uint64_t seed) {
     alarm(300);
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }
-    sparse_first(&cfg, seed);
 
     tl_ts_t cursor = base, last = base;
     unsigned p_app = 1000 - 83 - mp[0] - mp[1] - mp[2];

@@ -153,7 +153,7 @@ class TestContainerProtocol:
         hour = 3_600_000
 
         def median_contains_ns(segments):
-            # One L1 segment per hour: an explicit window, as the default widens for sparse data (F-104).
+            # One L1 segment per hour: an explicit window, as the default picks wider windows for sparse data (F-104).
             log = Timelog(maintenance="disabled", busy_policy="flush", window_size=hour)
             ts = array.array("q", [w * hour + k * 1000 for w in range(segments) for k in range(10)])
             log.bulk_append(ts, [None] * len(ts))

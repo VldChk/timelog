@@ -21,7 +21,18 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg) {
         return TL_EINVAL;
     }
 
-    /* Disabled config (all zeros) is always valid */
+    /* The bounds and the quantum act on every log that picks its window, the
+     * default included (CP6d): checked whatever target_records says. Non-
+     * negative (tl_ts_t is signed), and min <= max when both are set. */
+    if (cfg->min_window < 0 || cfg->max_window < 0 || cfg->window_quantum < 0) {
+        return TL_EINVAL;
+    }
+    if (cfg->min_window > 0 && cfg->max_window > 0 && cfg->min_window > cfg->max_window) {
+        return TL_EINVAL;
+    }
+
+    /* alpha and hysteresis_pct act on nothing; checked, as in 1.4.0, only
+     * with target_records > 0. */
     if (cfg->target_records == 0) {
         return TL_OK;
     }
@@ -29,18 +40,6 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg) {
     /* Validate alpha: must be finite and in [0.0, 1.0] */
     if (!isfinite(cfg->alpha) || cfg->alpha < 0.0 || cfg->alpha > 1.0) {
         return TL_EINVAL;
-    }
-
-    /* Validate non-negative values (tl_ts_t is signed, negative is invalid) */
-    if (cfg->min_window < 0 || cfg->max_window < 0 || cfg->window_quantum < 0) {
-        return TL_EINVAL;
-    }
-
-    /* Validate guardrails: min <= max (when both are specified) */
-    if (cfg->min_window > 0 && cfg->max_window > 0) {
-        if (cfg->min_window > cfg->max_window) {
-            return TL_EINVAL;
-        }
     }
 
     /* Validate hysteresis: must be in [0, 100] */

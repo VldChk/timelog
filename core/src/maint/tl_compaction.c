@@ -1430,84 +1430,6 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
  * Main Entry Point
  *===========================================================================*/
 
-/* The widest default window a first compaction picks: 24 x 1 hour (D6). A
- * wider window costs a rewrite of up to that many hours of records each time
- * a delete or a late record lands in it. */
-#define TL_SPARSE_WINDOW_CAP 24
-
-/* The windows of size w that the records of m's L0 segments touch, counted up
- * to stop: from each counted window, the next record past it on any segment.
- * Distinct across segments, which overlap in time. ponytail: one binary
- * search per segment and window, at most stop x L0 count of them; a heap over
- * the segments if a first compaction ever meets hundreds of them. */
-static uint64_t tl__l0_windows(const tl_manifest_t* m, tl_ts_t w, tl_ts_t origin,
-                                uint64_t stop) {
-    uint64_t count = 0;
-    tl_ts_t from = TL_TS_MIN;
-    while (count < stop) {
-        bool found = false;
-        tl_ts_t next = TL_TS_MAX;
-        for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
-            tl_segment_iter_t it;
-            tl_record_t rec;
-            tl_segment_iter_init(&it, tl_manifest_l0_get(m, i), from, 0, true);
-            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {
-                next = rec.ts;
-                found = true;
-            }
-        }
-        int64_t wid;
-        tl_ts_t w_start, w_end;
-        bool unbounded;
-        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {
-            break;
-        }
-        count++;
-        tl_window_bounds(wid, w, origin, &w_start, &w_end, &unbounded);
-        if (unbounded) {
-            break;
-        }
-        from = w_end;
-    }
-    return count;
-}
-
-/**
- * The default window for the first compaction (F-104, D31): w doubled while
- * the L0 records touch more windows than they fill pages, at most
- * TL_SPARSE_WINDOW_CAP x the default. It counts the windows the records touch,
- * not their span, so one far record adds one window (F-205), and reads
- * records only: a cutoff's tombstone says nothing about density. Below a page
- * it widens, straight to the cap, only when every record (two at least) sits
- * alone in its window: a log flushed early would otherwise keep one hour for
- * good (CP5-B-2). v1.4.0 kept one hour, so one record per hour made one L1
- * segment per record.
- */
-static tl_ts_t tl__sparse_window(tl_timelog_t* tl, tl_ts_t w) {
-    TL_LOCK_WRITER(tl);
-    tl_manifest_t* m = tl_manifest_acquire(tl->manifest);
-    TL_UNLOCK_WRITER(tl);
-
-    uint64_t n = 0;
-    for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {
-        n += tl_manifest_l0_get(m, i)->record_count;
-    }
-    uint64_t pages = n / tl_page_builder_compute_capacity(tl->config.target_page_bytes);
-    tl_ts_t limit = TL_SPARSE_WINDOW_CAP * tl_window_default_size(tl->config.time_unit);
-    tl_ts_t origin = tl->config.window_origin;
-    if (pages == 0) {
-        if (n >= 2 && tl__l0_windows(m, w, origin, n) == n) {
-            w = limit;
-        }
-    } else {
-        while (w < limit && tl__l0_windows(m, w, origin, pages + 1) > pages) {
-            w = (w > limit / 2) ? limit : 2 * w;
-        }
-    }
-    tl_manifest_release(m);
-    return w;
-}
-
 tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segment_t* old, tl_ts_t end) {
     TL_ASSERT(old != NULL && old->page_count > 0 && end > old->max_ts);
     tl_compact_ctx_init(ctx, tl, &tl->alloc, 1);
@@ -1538,9 +1460,9 @@ tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segm
     return TL_OK;
 }
 
-/* The switch (F-104): g with a new epoch of windows of w in the L1 gap that
- * holds head, the median L0 record, so a few far records cannot place it.
- * lo: the last L1 segment that starts at or below head; hi: the next one.
+/* The switch (F-104): g with a new epoch of windows of w in the L1 gap past
+ * lo, the last L1 segment that starts at or below head, the median L0 record,
+ * so a few far records cannot place it. hi: the segment after lo.
  * The epoch covers [b, c): b past lo's last record, or TL_TS_MIN without lo;
  * c at hi's window, where g's grid resumes, or open-ended without hi. When
  * lo's window reaches past b, *cut gets lo, to be cut to end at b. False, g
@@ -1581,17 +1503,13 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
 
     /* The window state, read once: this compactor is its only writer. */
     TL_LOCK_MAINT(tl);
-    tl_ts_t original_window = tl->effective_window_size;
-    tl_ts_t candidate_window = original_window;
+    tl_ts_t candidate_window = tl->effective_window_size;
     uint64_t basis = tl->window_basis;
     tl_grid_t grid = tl->grid;   /* the windows of this compaction */
-    bool pick = false;
-    bool sparse_check = false;
-    if (!tl->window_grid_frozen && tl->config.adaptive.target_records > 0) {
-        pick = true;   /* the warm-up of adaptive sizing (CP6d) */
-    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {
-        sparse_check = true;   /* the default window, before the first L1 segment */
-    }
+    /* The warm-up: a log picks its window unless window_size is explicit and
+     * target_records 0, which keeps one epoch of window_size for good. */
+    bool pick = !tl->window_grid_frozen &&
+                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);
     TL_UNLOCK_MAINT(tl);
 
     /* The estimate: the picker's window, as one epoch while L1 is empty, or
@@ -1670,13 +1588,6 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
         TL_UNLOCK_MAINT(tl);
     }
 
-    /* D6: the default window, widened for sparse data, commits only with the
-     * freeze at the first L1 segment, after the publish below. */
-    if (sparse_check) {
-        candidate_window = tl__sparse_window(tl, original_window);
-        tl_grid_init(&grid, candidate_window, tl->config.window_origin);
-    }
-
     tl_compact_ctx_t ctx;
     tl_compact_ctx_init(&ctx, tl, &tl->alloc, candidate_window);
     ctx.grid = grid;
@@ -1710,17 +1621,6 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
         tl_atomic_inc_u64(&tl->compactions_total);
         if (capped != NULL) {
             *capped = ctx.capped;
-        }
-
-        /* A log that does not pick freezes its grid at its first L1
-         * segment, with the window this merge used: the default widened for
-         * sparse data (F-104) commits only with the freeze. */
-        if (!pick && ctx.output_l1_len > 0) {
-            TL_LOCK_MAINT(tl);
-            tl->window_grid_frozen = true;
-            tl->effective_window_size = candidate_window;
-            tl->grid = grid;
-            TL_UNLOCK_MAINT(tl);
         }
     }
     tl_compact_ctx_destroy(&ctx);

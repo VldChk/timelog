@@ -199,7 +199,7 @@ Focus: correctness fixes from the October 2026 review.
   stream (728,001 records, target 4,096) 1.4.0 took a 229-year window and 1
   segment, now 40.96 s and 179 segments (F-221). An estimate past int64 kept
   one hour in `time_unit`: a ns stream got 3.6 ms windows and 728,001
-  segments, now 655.36 s and 13 (F-222). Until a warm-up of 16 windows' worth
+  segments, at target 65,536 now 655.36 s and 13 (F-222). Until a warm-up of 16 windows' worth
   of records ends (at most max(2^20, `target_records`)), a window change
   starts a new epoch of windows for new data; older data keeps its windows,
   and no record is rewritten. Then the windows freeze. `alpha`,
@@ -425,28 +425,37 @@ Focus: correctness fixes from the October 2026 review.
   records survives.
   The space of records whose delete is not flushed yet comes back when that
   delete is compacted, or earlier if their segment is rewritten anyway.
-- With the default `window_size` and no adaptive sizing, the first
-  compaction widens the window once for sparse data and keeps it for good: it
-  doubles the one-hour default while the records touch more windows than they
-  fill pages (a page is about 4,000 records), up to 24 hours. 20,000 hourly
-  records now make 834 L1 segments instead of 20,000, also when early
-  `flush()` calls start the first compaction with less than a page of
-  records, as long as every record sits alone in its hour. Dense data keeps
-  one hour, a few records far from the rest included, while the hours its
-  records touch are no more than its full pages; near one page per hour it
-  can take two hours. Known issue: a first compaction of a page or more with
-  at least as many far records as full pages takes 24 hours: one record at
-  ts 0 before about a page of dense data does. Daily and slower series
-  still get one L1 segment per record: pass `window_size` (a week or a
-  month). Cost: dense data written after a sparse backfill shares those
-  24-hour windows: a delete or cutoff over a window's records rewrites it
-  whole and a late record its window from the record's page on, up to 24
-  times the records of a one-hour window each time (an in-order stream copies
-  about what it does in a one-hour window: compaction keeps pages, below). A bounded
-  `delete_range()` also counts a smaller share of delete debt in a wider
-  window. An explicit `window_size` or `adaptive={...}` behaves as in 1.4.0.
+- With the default `window_size=0`, a log sizes its L1 windows from its own
+  timestamps, as `adaptive={"target_records": ...}` does, at 65,536 records
+  per window: the lower median of the time 65,536 records take to arrive, in
+  ticks. ms, µs and ns integers get the same segments, and one far record
+  never sets the window (F-216, F-205). This changes how data is segmented,
+  not what a query returns. 10,000 daily records make 1 L1 segment instead of
+  10,000, and 20,000 hourly records 1 instead of 20,000, also written live;
+  4,000,000 records at 1 kHz make 62 segments of 65.5 s. 1.4.0 read its hour
+  as 3,600,000 ticks of any unit: 3.6 ms on ns data. Until the warm-up's
+  first 2^20 stored records, a window change starts an epoch of windows for
+  the newest data; older data keeps its windows, and no record is copied.
+  Then the windows freeze. After loading a history, call `flush()` then
+  `compact()` before live data: a month of minute bars, then 1,000,000 ticks
+  at 1 kHz, keep 19 segments, against 39,567 without the step and 721 for
+  1.4.0's hour. "The default window" in `docs/configuration.md` counts the
+  shapes the default does not fix, each with its lever: a history compacted
+  with the live data, a history loaded below live data, one record dated
+  ahead of a live stream, a burst in the warm-up's last compaction, phases of
+  density inside the first estimate, dense data turning sparse after the
+  warm-up, and a sparse history of more than 2^20 records before a stream
+  with stragglers. `window_size=3_600_000` on ms data keeps 1.4.0's hour. C:
+  `target_records == 0` now means 65,536, not "adaptive sizing off"; for a
+  fixed window set `window_size` and leave `target_records` 0.
+- The adaptive `min_window`, `max_window` and `window_quantum` act on every
+  log that picks its window, the default included, so they are checked for
+  every configuration: a negative value or `min_window` above `max_window`
+  raises `ValueError` (C: `TL_EINVAL`) also without `target_records`, which
+  1.4.0 ignored. `alpha` and `hysteresis_pct` are checked only with
+  `target_records` set, as in 1.4.0.
 - `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
-  the window in effect in every mode, so the widened default can be read
+  the window in effect in every mode, so the picked default can be read
   back; without adaptive sizing it read 0.
 - Compaction also runs once flushed deletes hold 4,096 tombstone ranges,
   however few L0 segments that is: per-event deletes (`del log[ts]`, small
@@ -517,7 +526,8 @@ Focus: correctness fixes from the October 2026 review.
   "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
   ..."). A configuration only the engine rejects (a page, memtable or OOO
   budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
-  `min_window` above `max_window` or `hysteresis_pct` above 100) reads
+  `min_window` above `max_window`, or `hysteresis_pct` above 100 with
+  `target_records` set) reads
   "Timelog(): invalid configuration: ..." with those rules instead of "invalid
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.

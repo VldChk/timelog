@@ -1259,56 +1259,50 @@ mut("F-045-tombs-oracle", "oracle", "killed",
     (CMP, "                if (iv->max_seq > tl_segment_applied_seq(l1)) {",
      "                if (0 && iv->max_seq > tl_segment_applied_seq(l1)) {   /* MUTANT */"),
     why="an input tombstone selects no L1 segment: the records it deletes come back once the merge consumes it")
-# The default window widened once at the first compaction, at most 24x (F-104, D6). Re-anchored for its commit, which
-# now also commits the widened window: adaptive-never-commits (the window commit is one line for both).
+# The default window from the data (CP6d commit 2): a log without an explicit window_size picks, as one with
+# target_records does. D6's widening, D31's small first compaction and F-205's window count went with it, and their rows
+# (F-104-cap, F-104-evidence, F-104-freeze-oracle, F-104-small-alone, F-104-small-oracle, F-205-stop-oracle) retired; the
+# names F-104, F-104-small and F-205 now plant the same findings in the picker.
+mut("F-216", "core", "killed",
+    (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
+     "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
+    only("f216_the_unit_does_not_change_the_segments"),
+    why="the default window stays one hour in time_unit: hourly data as ns integers takes 20,000 L1 segments "
+        "(f216_the_unit_does_not_change_the_segments)")
+mut("F-216-py", "py", "killed",
+    (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
+     "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
+    why="the same through bulk_append (test_f216_ns_and_ms_get_the_same_segments)")
 mut("F-104", "core", "killed",
-    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n",
-     "    if (sparse_check && 0) {   /* MUTANT: v1.4.0 keeps the one-hour default */\n"
-     "        candidate_window = tl__sparse_window(tl, original_window);\n"),  # re-anchored by CP6d: the grid
-    why="the default window is never widened: sparse data makes one L1 segment per record "
-        "(f104_sparse_default_window_widens_once)")
-mut("F-104-cap", "core", "killed",
-    (CMP, "#define TL_SPARSE_WINDOW_CAP 24", "#define TL_SPARSE_WINDOW_CAP 1000000   /* MUTANT: no cap */"),
-    why="the widening has no cap (D6): 20,000 hourly records take 8,192-hour windows, and every later delete or late "
-        "record rewrites up to 8,192 hours (f104_sparse_default_window_widens_once)")
-mut("F-104-evidence", "core", "killed",  # re-anchored by cp5-fix-c: the estimate walks the records (F-205)
-    (CMP, "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n",
-     "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n"
-     "                rec.ts = TL_MAX(TL_MIN(rec.ts, tl_manifest_l0_get(m, i)->min_ts), from);   /* MUTANT */\n"),
-    why="the widening reads L0 bounds that tombstones widen: dense data with a cutoff takes the 24-hour cap "
-        "(f104_dense_and_explicit_keep_their_window)")
-mut("F-104-freeze-oracle", "oracle", "killed",
-    (CMP, "    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {",
-     "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
-    why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
-        "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
-# ---- cp5-fix-c (CP5 fix-up): the windows the records touch (F-205), a small first compaction (D31), the window in
-# tl_stats (CP5-B-3), and the CP5 tests that pinned nothing (CP5-C-9, CP5-C-4) ----------------------------------------
-_SMALL = (CMP, "        if (n >= 2 && tl__l0_windows(m, w, origin, n) == n) {")
+    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+     "            w = TL_MIN(w, tl_window_default_size(tl->config.time_unit));   /* MUTANT: one hour at most */\n"),
+    only("f104_sparse_data_gets_wide_windows"),
+    why="the picked window is capped at one hour in the unit: daily data keeps one segment per record "
+        "(f104_sparse_data_gets_wide_windows)")
+mut("F-104-small", "core", "killed",
+    (CMP, "                freeze = total >= warm;", "                freeze = true;   /* MUTANT: the first estimate freezes */"),
+    only("f104_small_first_compaction_does_not_set_the_grid"),
+    why="a small first compaction sets the grid for good: 10 records 1 ms apart, then 20,000 hourly ones, make "
+        "20,001 L1 segments (f104_small_first_compaction_does_not_set_the_grid)")
 mut("F-205", "core", "killed",
-    (CMP, "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {",
-     "        next = (found && from != TL_TS_MIN) ? from : next;   /* MUTANT: every window in the span */\n"
-     "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {"),
-    why="the estimate counts every window from the oldest record to the newest, the span: one far record makes dense "
-        "data take the 24-hour cap (f205_one_far_record_keeps_the_default_window)")
-mut("F-104-small", "core", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
-    why="a first compaction under a page keeps one hour for good: 10 hourly records compacted first, then 20,000, "
-        "make 20,010 L1 segments (f104_small_first_compaction_widens_when_every_record_is_alone)")
-mut("F-104-small-alone", "core", "killed", (*_SMALL, "        if (n >= 2) {   /* MUTANT */"),
-    why="any first compaction under a page widens to the cap: 100 records within one second freeze 24 hours "
-        "(f104_dense_and_explicit_keep_their_window)")
-mut("F-104-small-oracle", "oracle", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
-    why="the same, reached by diff_model's sparse first phase: a few records alone in their hours keep one hour "
-        "(1 of 40 logs)")
-mut("F-205-stop-oracle", "oracle", "killed",
-    (CMP, "    while (count < stop) {", "    while (count + 1 < stop) {   /* MUTANT */"),
-    why="the window count stops one short, so the first compaction never widens: diff_model's sparse first phase "
-        "freezes one hour (4 of 40 logs)")
+    ("core/src/maint/tl_adaptive.c",
+     "        uint64_t r = TL_MIN(target / stride + (target % stride != 0), (uint64_t)k / 2);",
+     "        uint64_t r = (uint64_t)k - 1;   /* MUTANT: one fill time, the span */"),
+    only("f205_one_far_record_never_sets_the_grid"),
+    why="the window is the span from the oldest record to the newest: one far record sets the grid of a dense log "
+        "(f205_one_far_record_never_sets_the_grid)")
+mut("F-206-straggler", "core", "killed",
+    (CMP, "        if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {",
+     "        if (basis == 0) {   /* MUTANT: one estimate, at the first compaction */"),
+    only("f206_stragglers_cost_no_more_than_an_hour"),
+    why="CP6B-B-2: the backfill's estimate stays for good: the stream's stragglers rewrite its 65,536-hour window, "
+        "more than twice what an explicit hour rewrites (f206_stragglers_cost_no_more_than_an_hour)")
 _STATS = (TL, "        out->adaptive_window = tl->effective_window_size;\n        if (tl->config.adaptive.target_records > 0) {\n",
           "        if (tl->config.adaptive.target_records > 0) {\n"
           "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n")
 mut("F-104-stats", "core", "killed", _STATS,
-    why="tl_stats reports the window 0 without adaptive sizing: the widened default cannot be read back "
+    why="tl_stats reports the window 0 without target_records: the picked default cannot be read back "
         "(f104_stats_report_the_effective_window)")
 mut("F-104-stats-py", "py", "killed", _STATS,
     why="the same through stats()['adaptive']['window'] (test_stats_window_shows_the_widened_default)")
@@ -1829,10 +1823,10 @@ mut("F-103", "core", "killed", _KEEP,
     why="every compaction rewrites each window it touches whole: 6 compactions of 2M in-order records in one window "
         "copy 5M records (f103_in_order_compactions_keep_the_window_pages)")
 mut("F-206", "core", "killed", _KEEP, only("f206_backfill_then_dense_rewrites_new_records_only"),
-    why="after a sparse backfill widens the window to 24 hours, an in-order stream rewrites that window at every "
-        "compaction: 14 times the records and the rise of an explicit hour "
+    why="after a backfill freezes the default window at 65,536 minutes, an in-order stream rewrites that window at "
+        "every compaction: 26 times the records and 14 times the rise of an explicit hour "
         "(f206_backfill_then_dense_rewrites_new_records_only, alone: the F-103 tests kill the same mutant first, "
-        "cp6b-c-7)")
+        "cp6b-c-7; its backfill passes the warm-up, or the stream gets its own epoch and the row survives, CP6d)")
 _SHORT = (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
           "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */")
 mut("F-103-short", "core", "killed", _SHORT,

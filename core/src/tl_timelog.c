@@ -350,9 +350,8 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u32(&tl->publish_waiting, 0);
     tl_adaptive_state_init(&tl->adaptive);
 
-    /* Once any L1 segment exists the window grid must be frozen: L1 segments
-     * partition the time domain into non-overlapping windows, so changing the
-     * window size after the fact would break that partitioning. */
+    /* The grid freezes at the warm-up's end (tl_compact_one); until then a
+     * window change starts an epoch, so L1 keeps its windows (C-10). */
     tl->window_grid_frozen = (tl_manifest_l1_count(tl->manifest) > 0);
 
     if (tl->config.maintenance_mode == TL_MAINT_BACKGROUND) {
@@ -2206,9 +2205,9 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
         /* The window and the adaptive metrics live behind maint_mu. The
-         * window is the effective one in every mode: the default widens at
-         * the first compaction (F-104). The other adaptive fields stay zero
-         * when adaptive sizing is disabled. */
+         * window is the effective one in every mode: the picked one, or
+         * window_size (F-104, CP6d). The EWMA fields stay zero without
+         * target_records. */
         TL_LOCK_MAINT(tl);
         out->adaptive_window = tl->effective_window_size;
         if (tl->config.adaptive.target_records > 0) {

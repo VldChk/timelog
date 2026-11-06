@@ -30,7 +30,7 @@
 - `tl_timelog` is the single authoritative internal instance type. (`core/src/internal/tl_timelog_internal.h:7`, `core/src/internal/tl_timelog_internal.h:56`)
 - Lock order is explicitly `maint_mu -> flush_mu -> writer_mu -> memtable_mu`. (`core/src/internal/tl_timelog_internal.h:85`)
 - `tl_timelog` stores `op_seq`, manifest pointer, memtable, worker state, adaptive state, and cumulative atomics. (`core/src/internal/tl_timelog_internal.h:163`, `core/src/internal/tl_timelog_internal.h:166`, `core/src/internal/tl_timelog_internal.h:178`, `core/src/internal/tl_timelog_internal.h:127`, `core/src/internal/tl_timelog_internal.h:140`, `core/src/internal/tl_timelog_internal.h:188`)
-- The window-grid freeze flag is part of core state and is intended to become permanent once L1 exists. (`core/src/internal/tl_timelog_internal.h:143`, `core/src/internal/tl_timelog_internal.h:156`)
+- The window grid and its freeze flag are part of core state; the flag latches at the warm-up's end, after which no epoch starts. (`core/src/internal/tl_timelog_internal.h:171`, `core/src/internal/tl_timelog_internal.h:185`)
 
 ## Lifecycle Implementation
 - `tl_open()` copies config, normalizes, initializes locks/memtable/manifest/counters, sets `op_seq=0`, and may auto-start maintenance worker in background mode. (`core/src/tl_timelog.c:417`, `core/src/tl_timelog.c:426`, `core/src/tl_timelog.c:437`, `core/src/tl_timelog.c:448`, `core/src/tl_timelog.c:451`, `core/src/tl_timelog.c:489`, `core/src/tl_timelog.c:508`)
@@ -109,18 +109,18 @@
 - Publish holds `flush_mu` from its manifest build to the swap; if the manifest moved (a flush published during the merge), it rebases onto the live manifest and builds again, which no flush can overtake, so the merge always lands (F-044). (`core/src/maint/tl_compaction.c:1280`, `core/src/maint/tl_compaction.c:1296`, `core/src/maint/tl_compaction.c:1309`)
 - Compaction publish swap uses seqlock around manifest pointer update. (`core/src/maint/tl_compaction.c:1316`, `core/src/maint/tl_compaction.c:1319`, `core/src/maint/tl_compaction.c:1321`)
 - `tl_compact_one()` publishes once; each rebase adds 1 to `compaction_publish_ebusy` and 1 to `compaction_retries`, so their difference (steps that gave up) stays 0. (`core/src/maint/tl_compaction.c:1310`, `core/src/maint/tl_compaction.c:1446`)
-- After successful publish with L1 outputs, compaction freezes window grid and commits adaptive success updates under `maint_mu`. (`core/src/maint/tl_compaction.c:1584`, `core/src/maint/tl_compaction.c:1588`, `core/src/maint/tl_compaction.c:1593`, `core/src/maint/tl_compaction.c:1594`)
+- Before selection, an unfrozen grid takes the window estimate: it commits under `maint_mu` at once, or after the publish of a switch's cut, and freezes the grid at the warm-up's end. (`core/src/maint/tl_compaction.c:1542`, `core/src/maint/tl_compaction.c:1570`, `core/src/maint/tl_compaction.c:1586`)
 - Background maintenance worker runs a flag-based loop under `maint_mu`, drains flush work first, and executes compaction with transient-error backoff and retry flag restoration. (`core/src/tl_timelog.c:1901`, `core/src/tl_timelog.c:1922`, `core/src/tl_timelog.c:1937`, `core/src/tl_timelog.c:1944`, `core/src/tl_timelog.c:1992`, `core/src/tl_timelog.c:2006`, `core/src/tl_timelog.c:2058`, `core/src/tl_timelog.c:2082`)
 
 ## Adaptive Segmentation
-- Adaptive logic is feature-gated by `target_records`; zero means disabled. (`core/src/maint/tl_adaptive.h:12`, `core/src/maint/tl_adaptive.c:27`)
-- Candidate computation is conservative: fallback returns current window when preconditions are not met (warmup, invalid EWMA, etc.). (`core/src/maint/tl_adaptive.h:160`, `core/src/maint/tl_adaptive.c:304`, `core/src/maint/tl_adaptive.c:309`, `core/src/maint/tl_adaptive.c:319`, `core/src/maint/tl_adaptive.c:322`)
-- Candidate pipeline computes `target_records / ewma_density`, applies failure backoff, guardrails, hysteresis, and quantum snapping. (`core/src/maint/tl_adaptive.c:339`, `core/src/maint/tl_adaptive.c:346`, `core/src/maint/tl_adaptive.c:353`, `core/src/maint/tl_adaptive.c:363`, `core/src/maint/tl_adaptive.c:369`)
-- Resize desire is blocked when `window_grid_frozen` is true. (`core/src/maint/tl_adaptive.c:434`)
+- Every log picks its window during the warm-up, except an explicit `window_size` with `target_records` 0, which keeps it; `target_records` 0 means 65,536. (`core/src/maint/tl_compaction.c:1511`, `core/src/maint/tl_adaptive.h:45`)
+- The picker is the lower median, over a sample of stored timestamps (L0 alone once L1 exists), of the time `target_records` records take to arrive, then bounds and the quantum snap. (`core/src/maint/tl_adaptive.c:200`)
+- An estimate runs at the first compaction, at each doubling of the stored records and once at the warm-up's end; with L1, a change of more than 2x starts an epoch past the last L1 segment that starts at or below the median L0 record. (`core/src/maint/tl_compaction.c:1542`, `core/src/maint/tl_compaction.c:1470`)
+- No estimate runs once `window_grid_frozen` is true. (`core/src/maint/tl_compaction.c:1511`)
 
 ## Stats And Validation
 - `tl_stats()` aggregates segment/page/record counts from manifest plus memview, includes tombstone totals across active/sealed/L0, and reads cumulative counters from parent `tl_timelog`. (`core/src/tl_timelog.c:2382`, `core/src/tl_timelog.c:2397`, `core/src/tl_timelog.c:2416`, `core/src/tl_timelog.c:2455`, `core/src/tl_timelog.c:2465`, `core/src/tl_timelog.c:2494`)
-- Adaptive stats are read under `maint_mu` when adaptive is enabled. (`core/src/tl_timelog.c:2514`, `core/src/tl_timelog.c:2515`, `core/src/tl_timelog.c:2520`)
+- The window stat is read under `maint_mu` in every mode; the EWMA stats only with `target_records` > 0. (`core/src/tl_timelog.c:2212`)
 - `tl_validate()` is a debug-only deep validator and returns `TL_OK` no-op in release builds. (`core/src/tl_timelog.c:2533`, `core/src/tl_timelog.c:2540`)
 
 ## CPython Binding Architecture

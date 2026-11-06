@@ -472,8 +472,8 @@ static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
     if (rc != TL_OK) die("%s: tl_validate -> %s", tag, tl_strerror(rc));
     READ(rc, tl_stats(snap, &st));
     if (rc != TL_OK) die("%s: tl_stats -> %s", tag, tl_strerror(rc));
-    /* window edges follow the engine's grid: the default window widens at the first compaction (F-104, CP5-C-2), and
-     * an adaptive log's grid gains epochs during its warm-up (CP6d) */
+    /* window edges follow the engine's grid: the picked window, whose grid gains epochs during the warm-up (F-104,
+     * CP6d) */
     if (current && st.adaptive_window > 0) G.win = st.adaptive_window;
     if (current) G.epochs = tl_test_grid(g_tl, &G.grid_origin, G.ep_start, G.ep_size, TL_GRID_MAX);
 

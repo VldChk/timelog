@@ -96,11 +96,13 @@ and tuning guidance.
 ## Grid Freeze
 
 `Implementation note`
-- A log without `target_records` freezes its window grid (`window_grid_frozen`) at its first L1 segment, to
-  preserve partition invariants (C-10); page sharing relies on them too (see Page Sharing).
-- With `target_records`, the grid freezes after a warm-up (min(16 x target, max(2^20, target)) stored records).
-  Before that, a window change starts an epoch in the L1 gap that holds the median L0 record, and cuts the one L1
-  window below the gap by re-declaring its segment over the same pages, with its generation and watermark. Changing
-  a window after the warm-up, or outside a gap, would violate C-10.
+- A log with an explicit `window_size` and `target_records` 0 keeps one epoch of `window_size` for good. Every other
+  log picks its window during a warm-up (min(16 x target, max(2^20, target)) stored records, target 0 meaning
+  65,536), and the estimate at its end freezes the grid (`window_grid_frozen`), to preserve partition invariants
+  (C-10); page sharing relies on them too (see Page Sharing).
+- Before the freeze, while L1 is empty, an estimate replaces the grid. With L1, a window change starts an epoch past
+  the last L1 segment that starts at or below the median L0 record, up to the next segment's window, and cuts that
+  segment's window to end where the epoch starts, re-declaring the segment over the same pages, with its generation
+  and watermark. Changing a window after the warm-up, or outside such a gap, would violate C-10.
 - A switch that cuts publishes twice, the cut and then the compaction, both through `tl_compact_publish()`: the same
   rebase over a flush and the same hand-off (F-214). See `adaptive-segmentation.md`.

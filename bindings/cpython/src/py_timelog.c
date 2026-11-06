@@ -1490,8 +1490,8 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             TL_PY_RAISE_STATUS_FMT(self, TL_EINVAL,
                 "Timelog(): invalid configuration: target_page_bytes, "
                 "memtable_max_bytes and ooo_budget_bytes must be 0 or at least "
-                "256, sealed_max_runs at most 65536; with adaptive enabled "
-                "(target_records > 0), min_window must be <= max_window and "
+                "256, sealed_max_runs at most 65536, adaptive min_window "
+                "<= max_window; with adaptive target_records > 0, "
                 "hysteresis_pct <= 100");
         } else {
             TL_PY_RAISE_STATUS(self, st);

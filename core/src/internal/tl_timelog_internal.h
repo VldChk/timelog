@@ -172,15 +172,15 @@ struct tl_timelog {
      * The Window Grid, under maint_mu (C-10)
      *
      * grid: the windows compaction builds L1 in, set at open to one epoch of
-     * effective_window_size. Without target_records the first L1 segment
-     * freezes it, the default window widened once for sparse data (D6).
-     * With target_records > 0 the grid is
-     * provisional through a warm-up: each estimate commits its window as
-     * one epoch while L1 is empty, or else, when it moves more than 2x, as
-     * a new epoch in the L1 gap that holds the median L0 record (the
-     * switch, tl_compact_one). window_basis: the records stored at the last
-     * estimate, 0 before the first. The estimate at the warm-up's end sets
-     * window_grid_frozen; once true it remains true, and no epoch starts.
+     * effective_window_size. An explicit window_size with target_records 0
+     * keeps that epoch for good. Every other log's grid is provisional
+     * through a warm-up: each estimate commits its window as one epoch while
+     * L1 is empty, or else, when it moves more than 2x, as a new epoch in the
+     * L1 gap past the last L1 segment that starts at or below the median L0
+     * record (the switch, tl_compact_one). window_basis: the records stored
+     * at the last estimate, 0 before the first. The estimate at the warm-up's
+     * end sets window_grid_frozen; once true it remains true, and no epoch
+     * starts.
      *-----------------------------------------------------------------------*/
     bool window_grid_frozen;
     uint64_t window_basis;

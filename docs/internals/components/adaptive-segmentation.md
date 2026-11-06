@@ -7,13 +7,15 @@ Sources:
 
 ## Purpose
 
-With `target_records` (R) set, adaptive segmentation sizes the L1 window from the stored timestamps, so a window
-holds about R records whatever the time unit.
+Adaptive segmentation sizes the L1 window from the stored timestamps, so a window holds about R records whatever
+the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks but one with an explicit
+`window_size` and `target_records` 0, which keeps one epoch of `window_size` for good (`tl_compact_one()`'s
+`pick`).
 
 ## Inputs
 
-- `target_records`
-- the clamp, `min_window` and `max_window`, and the snap, `window_quantum`
+- `target_records`, 0 meaning 65,536
+- the clamp, `min_window` and `max_window`, and the snap, `window_quantum`, validated for every config
 - `alpha`, `hysteresis_pct`, `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and
   `failure_backoff_pct` are validated and ignored. The flush density feed (`tl_adaptive_update_density`) still runs
   but sets no window.
@@ -59,32 +61,6 @@ holds about R records whatever the time unit.
   under `maint_mu`; the compactor is their only writer. The picker runs off every lock on a manifest pinned under a
   brief `writer_mu`. Trigger checks and `tl_test_grid` copy the grid under `maint_mu`; no read, flush or validator
   reads it, since every segment carries its own window.
-
-## Without adaptive sizing: the default window (F-104, D31)
-
-`Implementation note`
-- With `window_size = 0` and adaptive sizing off, `tl_compact_one()` computes a candidate next to the adaptive one
-  (`tl__sparse_window`) until the grid freezes: the default (1 hour in `time_unit`) doubled while the L0 records
-  touch more windows of the candidate size than they fill pages (`tl_page_builder_compute_capacity(target_page_bytes)`
-  records each), at most 24x the default (`TL_SPARSE_WINDOW_CAP`).
-- Evidence: the windows the records touch, counted by `tl__l0_windows` (from each counted window, the next record
-  past it on any L0 segment: one binary search per segment and window, distinct across overlapping segments, and
-  the count stops past what the loop needs). Never the span from the oldest record to the newest, where one far
-  record made dense data take the cap (F-205), and never tombstones. A far record still counts one window at every
-  size, so a first compaction of a page or more with at least as many far records as full pages takes the cap
-  (CP5-V-6, CP6d's to fix).
-- Below a page of L0 records: the cap when every record, two at least, sits alone in its default window, the case
-  that made one L1 segment per record (D31, CP5-B-2); otherwise the default.
-- The candidate commits only with the grid freeze, after a successful publish that built L1 segments; a compaction
-  that built none leaves the default for the next one to decide. `tl_stats()` reports the effective window
-  (`adaptive_window`) in every mode.
-- Cost (D6, D31): the window stays wide for good. Dense data after a sparse backfill shares windows up to 24x wider:
-  an in-order stream copies about what it copies with a one-hour window (compaction keeps pages, F-103, F-206), a
-  late record rewrites its window from its page on and a delete over the window's records rewrites it whole, up to
-  24 times a one-hour window. Daily and slower series keep one segment per record under the
-  cap (CP5-B-13); they need an explicit `window_size`. Delete debt is a window's deleted share, so a bounded
-  `delete_range` counts less in a wider window (CP5-B-11). An explicit `window_size` or adaptive sizing skips all
-  of this.
 
 `Out of scope`
 - Adaptive behavior is an implementation strategy; API contract remains timestamp/range semantics.

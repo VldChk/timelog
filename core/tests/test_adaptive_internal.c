@@ -75,8 +75,25 @@ TEST_DECLARE(adapt_config_valid) {
 }
 
 TEST_DECLARE(adapt_config_disabled_valid) {
-    /* All zeros = disabled, should be valid */
+    /* All zeros: the default picker's config (CP6d), valid */
     tl_adaptive_config_t cfg = {0};
+    TEST_ASSERT_STATUS(TL_OK, tl_adaptive_config_validate(&cfg));
+}
+
+/* CP6d: the default log picks its window too, so the bounds and the quantum
+ * are checked without target_records; alpha and hysteresis_pct, which act on
+ * nothing, are checked only with it, as in 1.4.0. */
+TEST_DECLARE(adapt_config_bounds_checked_without_target) {
+    tl_adaptive_config_t cfg = {0};
+    cfg.min_window = 50000;
+    cfg.max_window = 10000;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_adaptive_config_validate(&cfg));
+    cfg = (tl_adaptive_config_t){0};
+    cfg.window_quantum = -1;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_adaptive_config_validate(&cfg));
+    cfg = (tl_adaptive_config_t){0};
+    cfg.alpha = 1.5;
+    cfg.hysteresis_pct = 101;
     TEST_ASSERT_STATUS(TL_OK, tl_adaptive_config_validate(&cfg));
 }
 
@@ -409,7 +426,8 @@ TEST_DECLARE(adapt_span_large_valid) {
  *===========================================================================*/
 
 TEST_DECLARE(adapt_e2e_config_defaults_zeros) {
-    /* When adaptive config is not set (all zeros), feature is disabled */
+    /* tl_config_init_defaults zeroes adaptive: the default picker,
+     * 65,536 records per window (CP6d) */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
 
@@ -461,11 +479,12 @@ TEST_DECLARE(adapt_e2e_open_valid_accepted) {
 }
 
 TEST_DECLARE(adapt_e2e_stats_disabled_shows_window) {
-    /* When adaptive is disabled, stats show the effective window (the
-     * default widens at the first compaction, F-104) and zeros elsewhere */
+    /* Without target_records, stats show the effective window, one hour at
+     * open until the first compaction picks it (F-104, CP6d), and zeros
+     * elsewhere */
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
-    /* adaptive is all zeros (disabled) */
+    /* adaptive all zeros: the default picker */
 
     tl_timelog_t* tl = NULL;
     tl_status_t st = tl_open(&cfg, &tl);
@@ -632,6 +651,7 @@ void run_adaptive_internal_tests(void) {
     /* Configuration Validation */
     RUN_TEST(adapt_config_valid);
     RUN_TEST(adapt_config_disabled_valid);
+    RUN_TEST(adapt_config_bounds_checked_without_target);
     RUN_TEST(adapt_config_invalid_min_max);
     RUN_TEST(adapt_config_invalid_alpha_too_high);
     RUN_TEST(adapt_config_invalid_alpha_negative);

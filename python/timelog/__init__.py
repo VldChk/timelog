@@ -152,7 +152,10 @@ class Timelog(_CTimelog):
 
     Args (Essential):
         time_unit: Timestamp resolution. One of "s", "ms", "us", "ns".
-            Default: "ms" (milliseconds).
+            Default: "ms" (milliseconds). It sets the clock of
+            append(obj), the labels, and the window before the first
+            compaction (delete debt included); the window after that comes
+            from the data, in ticks of any unit.
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
@@ -194,11 +197,11 @@ class Timelog(_CTimelog):
             compact() then grows read-amplification unbounded. See
             docs/configuration.md for the measured trade-off curve and
             guidance.
-        window_size: L1 window size (0 = one hour in time_unit, widened once
-            at the first compaction, up to 24 hours, when its records touch
-            more windows than they fill pages, or, below a page, when each
-            record, two at least, sits alone in its hour; see
-            docs/configuration.md, "The default window").
+        window_size: L1 window size (0 = sized from the data, about
+            65,536 records per window in ticks of any unit; see
+            docs/configuration.md, "The default window"). A positive value
+            is a fixed window; window_size=3_600_000 on ms data keeps 1.4.0's
+            hour.
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
             compaction. 0.0 = disabled (no delete-debt compaction).
@@ -207,16 +210,16 @@ class Timelog(_CTimelog):
             "max_inputs" (int): Max inputs per compaction (0 = unlimited).
             "max_windows" (int): Max windows per compaction (0 = unlimited).
             Example: ``compaction={"target_bytes": 1048576, "max_inputs": 4}``
-        adaptive: Dict of adaptive segmentation settings, or None to
-            disable (default). When provided, enables adaptive window
-            sizing: compaction sizes L1 windows from the stored
-            timestamps, in ticks of any unit. Keys:
+        adaptive: Dict of adaptive segmentation settings, or None (the
+            default picker). Compaction sizes L1 windows from the stored
+            timestamps, in ticks of any unit, unless window_size is set and
+            target_records is 0. Keys:
             "target_records" (int): Records per window, from the median
-                time that many records take to arrive. Required to enable
-                adaptive mode (0 = disabled). The window of new data may
-                change until the warm-up ends (16 x target_records stored
-                records, at most max(2**20, target_records)); older data
-                keeps its own.
+                time that many records take to arrive (0 = 65,536). With an
+                explicit window_size a nonzero target still picks. The
+                window of new data may change until the warm-up ends (16 x
+                target_records stored records, at most max(2**20,
+                target_records)); older data keeps its own.
             "min_window" (int): Minimum window size.
             "max_window" (int): Maximum window size.
             "window_quantum" (int): Snap window to multiples (0 = none).
@@ -247,8 +250,10 @@ class Timelog(_CTimelog):
         For most numeric parameters, 0 means "use engine default".
         Exceptions:
         - ``delete_debt_threshold``: 0.0 means disabled.
-        - ``adaptive["target_records"]``: 0 means disabled.
-        - ``adaptive``: None or omitted means disabled.
+        - ``window_size``: 0 means a window sized from the data.
+        - ``adaptive["target_records"]``: 0 means 65,536, not disabled.
+        - ``adaptive``: None or omitted means the default picker, not
+          disabled. Set ``window_size`` for a fixed window.
 
     Raises:
         ValueError: Invalid configuration parameter or unknown dict key.

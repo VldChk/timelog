@@ -247,8 +247,12 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   EVERY `busy_policy` (including `"silent"`); `config` echoes the effective
   instance configuration (`time_unit`, `maintenance`, `busy_policy`,
   `min_ts`, `mostly_ordered_default`) for dashboards. `adaptive.window` is
-  the L1 window in effect in every mode, so a default window widened at the
-  first compaction reads back there.
+  the window of the first estimate or of the newest switch, in every mode
+  (one hour in `time_unit` before the first compaction; an explicit
+  `window_size` reads back unchanged). An estimate within 2x of the current
+  window, or a switch that finds no gap, leaves it; after a switch into a gap
+  below the newest data it reports that gap's window. With epochs, older data
+  keeps its own windows, so it is not every L1 segment's window.
   `operational.maintenance_failures` counts failed background flush and
   compaction attempts: the worker retries with backoff (at most about 10
   attempts per second), so a growing value means maintenance is stuck. An
