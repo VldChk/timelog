@@ -898,9 +898,12 @@ latest results.
 ### CI Workflows
 
 The project has extensive CI in `.github/workflows/` (15 workflows). Key workflows:
-- `tests-pr.yml` — C core + binding + Python tests on PR (includes Layer A static check)
-- `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg)
-- `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs
+- `tests-pr.yml` — C core + binding + Python + demo tests on PRs and pushes to main: Linux, Windows and macOS
+  × 3.12-3.14 and Linux 3.14t; `py-debug` (facade suite on a Py_DEBUG 3.14), `core-debug-windows` (MSVC Debug
+  core groups), `typing`; the release can call it (`workflow_call`); includes Layer A static check
+- `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg); `workflow_call` too
+- `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs;
+  the freethreading leg builds the test seams (`-DTL_PY_MODULE_TEST_HOOKS`) and runs the seam tests
 - `packaging-pr.yml` — sdist top-level check (`validate_matrix.py sdist-check`), sdist install + suite (cp313),
   wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 builds only)
 - `correctness-e2e-pr.yml` / `correctness-e2e-main.yml` — Full E2E correctness
