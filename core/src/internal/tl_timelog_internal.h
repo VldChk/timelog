@@ -161,14 +161,6 @@ struct tl_timelog {
     tl_atomic_u32     maint_running;
 
     /*-----------------------------------------------------------------------
-     * Adaptive Segmentation State
-     *
-     * The EWMA of flush density, fed under maint_mu. Nothing reads it to
-     * size a window: the picker reads the stored records.
-     *-----------------------------------------------------------------------*/
-    tl_adaptive_state_t adaptive;
-
-    /*-----------------------------------------------------------------------
      * The Window Grid, under maint_mu (C-10)
      *
      * grid: the windows compaction builds L1 in, set at open to one epoch of

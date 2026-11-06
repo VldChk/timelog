@@ -2,8 +2,8 @@
  * test_adaptive_internal.c - Adaptive Segmentation Internal Tests
  *
  * These tests verify invariants and internal API behavior for the adaptive
- * segmentation subsystem: configuration, the quantum snap, the density
- * feed, and the window a compaction commits.
+ * segmentation subsystem: configuration, the quantum snap, and the window a
+ * compaction commits.
  *
  * CLASSIFICATION: Implementation tests, not public API contract tests.
  *===========================================================================*/
@@ -11,7 +11,6 @@
 #include "test_harness.h"
 #include "timelog/timelog.h"
 
-/* TL_ADAPTIVE_INTERNAL_TEST is defined via CMake (target_compile_definitions) */
 #include "tl_adaptive.h"
 #include "tl_window.h"  /* tl_floor_div_i64 */
 #include "internal/tl_timelog_internal.h"
@@ -42,27 +41,6 @@ static tl_adaptive_config_t make_test_config(void) {
     cfg.failure_backoff_threshold = 3;
     cfg.failure_backoff_pct = 20;
     return cfg;
-}
-
-/**
- * Create a default adaptive state with EWMA initialized.
- */
-static tl_adaptive_state_t make_initialized_state(double density) {
-    tl_adaptive_state_t state = {0};
-    state.ewma_density = density;
-    state.ewma_initialized = true;
-    state.flush_count = 10;  /* Past warmup */
-    state.last_density_update_flush = 9;  /* Not stale */
-    return state;
-}
-
-/**
- * Check if two doubles are approximately equal (within tolerance).
- */
-static bool approx_eq(double a, double b, double tol) {
-    if (isnan(a) && isnan(b)) return true;
-    if (isinf(a) && isinf(b)) return (a > 0) == (b > 0);
-    return fabs(a - b) <= tol;
 }
 
 /*===========================================================================
@@ -268,157 +246,6 @@ TEST_DECLARE(f118_floor_div_matches_floor_oracle) {
 }
 
 /*===========================================================================
- * State Initialization Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_state_init_zeros) {
-    tl_adaptive_state_t state;
-    memset(&state, 0xFF, sizeof(state));  /* Garbage fill */
-    tl_adaptive_state_init(&state);
-
-    TEST_ASSERT_EQ_U64(0, state.last_flush_records);
-    TEST_ASSERT_EQ(0, state.last_flush_min_ts);
-    TEST_ASSERT_EQ(0, state.last_flush_max_ts);
-    TEST_ASSERT_EQ_U64(0, state.flush_count);
-    TEST_ASSERT_EQ_U64(0, state.last_density_update_flush);
-    TEST_ASSERT(approx_eq(state.ewma_density, 0.0, 0.0001));
-    TEST_ASSERT(!state.ewma_initialized);
-    TEST_ASSERT_EQ(0, state.consecutive_failures);
-    /* NOTE: last_compact_windows removed - not used in implementation */
-}
-
-/*===========================================================================
- * Density Update Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_density_first_sample) {
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = {0};
-
-    tl_flush_metrics_t metrics = {
-        .record_count = 1000,
-        .min_ts = 0,
-        .max_ts = 999   /* span = 1000 */
-    };
-
-    tl_adaptive_update_density(&state, &cfg, &metrics);
-
-    /* First sample initializes directly (no smoothing) */
-    /* density = 1000 / 1000 = 1.0 */
-    TEST_ASSERT(state.ewma_initialized);
-    TEST_ASSERT(approx_eq(state.ewma_density, 1.0, 0.0001));
-    TEST_ASSERT_EQ_U64(1, state.flush_count);
-}
-
-TEST_DECLARE(adapt_density_ewma_smoothing) {
-    tl_adaptive_config_t cfg = make_test_config();
-    cfg.alpha = 0.5;  /* 50% weight on new sample */
-
-    tl_adaptive_state_t state = {0};
-    state.ewma_density = 1.0;
-    state.ewma_initialized = true;
-    state.flush_count = 5;
-
-    tl_flush_metrics_t metrics = {
-        .record_count = 2000,
-        .min_ts = 0,
-        .max_ts = 999   /* span = 1000, density = 2.0 */
-    };
-
-    tl_adaptive_update_density(&state, &cfg, &metrics);
-
-    /* EWMA: new = alpha * sample + (1 - alpha) * old */
-    /* new = 0.5 * 2.0 + 0.5 * 1.0 = 1.5 */
-    TEST_ASSERT(approx_eq(state.ewma_density, 1.5, 0.0001));
-    TEST_ASSERT_EQ_U64(6, state.flush_count);
-}
-
-TEST_DECLARE(adapt_density_empty_ignored) {
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-    uint64_t old_flush_count = state.flush_count;
-
-    tl_flush_metrics_t metrics = {
-        .record_count = 0,
-        .min_ts = 0,
-        .max_ts = 0
-    };
-
-    tl_adaptive_update_density(&state, &cfg, &metrics);
-
-    /* State should be unchanged */
-    TEST_ASSERT(approx_eq(state.ewma_density, 1.0, 0.0001));
-    /* flush_count still increments (we did flush, just no records) */
-    TEST_ASSERT_EQ_U64(old_flush_count + 1, state.flush_count);
-    /* But density was not updated */
-    TEST_ASSERT_EQ_U64(old_flush_count - 1, state.last_density_update_flush);
-}
-
-TEST_DECLARE(adapt_density_negative_span) {
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    tl_flush_metrics_t metrics = {
-        .record_count = 1000,
-        .min_ts = 1000,
-        .max_ts = 500   /* Invalid: max < min */
-    };
-
-    tl_adaptive_update_density(&state, &cfg, &metrics);
-
-    /* Should skip update due to invalid span */
-    TEST_ASSERT(approx_eq(state.ewma_density, 1.0, 0.0001));
-}
-
-TEST_DECLARE(adapt_density_overflow_span) {
-    tl_adaptive_config_t cfg = make_test_config();
-    tl_adaptive_state_t state = make_initialized_state(1.0);
-
-    tl_flush_metrics_t metrics = {
-        .record_count = 1000,
-        .min_ts = TL_TS_MIN,
-        .max_ts = TL_TS_MAX   /* span would overflow */
-    };
-
-    tl_adaptive_update_density(&state, &cfg, &metrics);
-
-    /* Should skip update due to overflow */
-    TEST_ASSERT(approx_eq(state.ewma_density, 1.0, 0.0001));
-}
-
-/*===========================================================================
- * Span Computation Tests
- *===========================================================================*/
-
-TEST_DECLARE(adapt_span_basic) {
-    int64_t span = tl__adaptive_compute_span(0, 999);
-    TEST_ASSERT_EQ(1000, span);  /* max - min + 1 */
-}
-
-TEST_DECLARE(adapt_span_single_point) {
-    int64_t span = tl__adaptive_compute_span(100, 100);
-    TEST_ASSERT_EQ(1, span);  /* Single point has span 1 */
-}
-
-TEST_DECLARE(adapt_span_negative) {
-    int64_t span = tl__adaptive_compute_span(1000, 500);
-    TEST_ASSERT_EQ(0, span);  /* Invalid: max < min -> 0 */
-}
-
-TEST_DECLARE(adapt_span_overflow) {
-    int64_t span = tl__adaptive_compute_span(TL_TS_MIN, TL_TS_MAX);
-    TEST_ASSERT_EQ(0, span);  /* Would overflow -> 0 */
-}
-
-TEST_DECLARE(adapt_span_large_valid) {
-    /* Large but valid span */
-    tl_ts_t min_ts = -1000000000LL;
-    tl_ts_t max_ts = 1000000000LL;
-    int64_t span = tl__adaptive_compute_span(min_ts, max_ts);
-    TEST_ASSERT_EQ(2000000001LL, span);
-}
-
-/*===========================================================================
  * E2E Configuration Tests
  *
  * These tests verify that adaptive configuration is properly validated
@@ -465,8 +292,6 @@ TEST_DECLARE(adapt_e2e_open_valid_accepted) {
     cfg.adaptive.target_records = 10000;
     cfg.adaptive.min_window = 1000;
     cfg.adaptive.max_window = 100000;
-    cfg.adaptive.alpha = 0.3;
-    cfg.adaptive.warmup_flushes = 3;
 
     tl_timelog_t* tl = NULL;
     tl_status_t st = tl_open(&cfg, &tl);
@@ -514,8 +339,6 @@ TEST_DECLARE(adapt_e2e_stats_enabled_window) {
     cfg.adaptive.target_records = 10000;
     cfg.adaptive.min_window = 1000;
     cfg.adaptive.max_window = 100000;
-    cfg.adaptive.alpha = 0.3;
-    cfg.adaptive.warmup_flushes = 3;
 
     tl_timelog_t* tl = NULL;
     tl_status_t st = tl_open(&cfg, &tl);
@@ -549,11 +372,7 @@ TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     cfg.adaptive.target_records = 100;     /* Low target for quick test */
     cfg.adaptive.min_window = 1000;        /* 1000 time units minimum */
     cfg.adaptive.max_window = 1000000;     /* 1M time units maximum */
-    cfg.adaptive.alpha = 0.5;              /* Fast EWMA adaptation */
-    cfg.adaptive.warmup_flushes = 1;       /* Minimal warmup for test */
-    cfg.adaptive.hysteresis_pct = 0;       /* No hysteresis (accept all changes) */
     cfg.adaptive.window_quantum = 100;     /* Snap to 100-unit boundaries */
-    cfg.adaptive.stale_flushes = 100;      /* Don't go stale during test */
 
     /* Set base window_size within guardrails (fallback uses this).
      * Default is 1 hour in ns which exceeds max_window. */
@@ -680,23 +499,6 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(f026_snap_quantum_int64_max_no_overflow);
     RUN_TEST(f032_snap_small_candidate_is_one_quantum);
     RUN_TEST(f118_floor_div_matches_floor_oracle);
-
-    /* State Initialization */
-    RUN_TEST(adapt_state_init_zeros);
-
-    /* Density Updates */
-    RUN_TEST(adapt_density_first_sample);
-    RUN_TEST(adapt_density_ewma_smoothing);
-    RUN_TEST(adapt_density_empty_ignored);
-    RUN_TEST(adapt_density_negative_span);
-    RUN_TEST(adapt_density_overflow_span);
-
-    /* Span Computation */
-    RUN_TEST(adapt_span_basic);
-    RUN_TEST(adapt_span_single_point);
-    RUN_TEST(adapt_span_negative);
-    RUN_TEST(adapt_span_overflow);
-    RUN_TEST(adapt_span_large_valid);
 
     /* E2E Configuration Tests */
     RUN_TEST(adapt_e2e_config_defaults_zeros);

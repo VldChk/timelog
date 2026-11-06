@@ -74,6 +74,9 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
          **{"adaptive_" + k: ("adaptive", k) for k in (
              "target_records", "min_window", "max_window", "hysteresis_pct", "window_quantum", "alpha",
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
+# F-213: the adaptive keys that do nothing since 1.5 (still parsed and validated); timelog 2.0 removes them.
+_DEAD = ("alpha", "warmup_flushes", "stale_flushes", "hysteresis_pct", "failure_backoff_threshold",
+         "failure_backoff_pct")
 
 
 def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
@@ -81,16 +84,22 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
 
     The group is the dict passed in options, else reopen()'s stored one (a flat
     key changes one entry of it), else a new dict. One DeprecationWarning per
-    call, at the caller's line (through presets and reopen() too). The C
-    keywords stay for direct _timelog users until 2.0.
+    call, at the caller's line (through presets and reopen() too), that also
+    names each key of _DEAD passed in adaptive= (F-213). The C keywords stay
+    for direct _timelog users until 2.0.
     """
     flat = [name for name in options if name in _FLAT]
-    if not flat:
+    group = options.get("adaptive")
+    # Look the six up, never iterate the caller's dict: another thread may be changing it (F-004).
+    dead = [key for key in _DEAD if key in group] if isinstance(group, dict) else []
+    if not flat and not dead:
         return options
     import os
     import warnings
     warnings.warn("Timelog(): deprecated keyword(s): " + ", ".join(
-        f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}" for name in flat)
+        [f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}"
+         + (", which does nothing since 1.5" if _FLAT[name][1] in _DEAD else "") for name in flat]
+        + [f"adaptive['{key}'] does nothing since 1.5" for key in dead])
         + "; timelog 2.0 removes them", DeprecationWarning,
         skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
     out = {k: v for k, v in options.items() if k not in _FLAT}
@@ -227,9 +236,10 @@ class Timelog(_CTimelog):
             "max_window" (int): Maximum window size.
             "window_quantum" (int): Snap window to multiples (0 = none).
             "hysteresis_pct", "alpha", "warmup_flushes", "stale_flushes",
-            "failure_backoff_threshold", "failure_backoff_pct": validated,
-                otherwise ignored.
-            Example: ``adaptive={"target_records": 10000, "alpha": 0.3}``
+            "failure_backoff_threshold", "failure_backoff_pct": deprecated,
+                they do nothing since 1.5: validated, then ignored. Each
+                warns with DeprecationWarning; timelog 2.0 removes them.
+            Example: ``adaptive={"target_records": 10000, "max_window": 3_600_000}``
 
     Args (Deprecated -- each call warns with DeprecationWarning and timelog 2.0
     removes them; use the ``adaptive`` and ``compaction`` dicts instead):
@@ -239,15 +249,11 @@ class Timelog(_CTimelog):
         adaptive_target_records: Use ``adaptive={"target_records": ...}``.
         adaptive_min_window: Use ``adaptive={"min_window": ...}``.
         adaptive_max_window: Use ``adaptive={"max_window": ...}``.
-        adaptive_hysteresis_pct: Use ``adaptive={"hysteresis_pct": ...}``.
         adaptive_window_quantum: Use ``adaptive={"window_quantum": ...}``.
-        adaptive_alpha: Use ``adaptive={"alpha": ...}``.
-        adaptive_warmup_flushes: Use ``adaptive={"warmup_flushes": ...}``.
-        adaptive_stale_flushes: Use ``adaptive={"stale_flushes": ...}``.
-        adaptive_failure_backoff_threshold: Use
-            ``adaptive={"failure_backoff_threshold": ...}``.
-        adaptive_failure_backoff_pct: Use
-            ``adaptive={"failure_backoff_pct": ...}``.
+        adaptive_hysteresis_pct, adaptive_alpha, adaptive_warmup_flushes,
+        adaptive_stale_flushes, adaptive_failure_backoff_threshold,
+        adaptive_failure_backoff_pct: do nothing since 1.5, as their
+            ``adaptive`` keys do; drop them.
 
     Zero semantics:
         For most numeric parameters, 0 means "use engine default".
@@ -271,12 +277,16 @@ class Timelog(_CTimelog):
     __slots__ = ("_extend_skipped", "_mostly_ordered_default", "_options")
 
     def __init__(self, **kwargs: Unpack[TimelogOptions]) -> None:
-        mostly_ordered_default = kwargs.pop("mostly_ordered_default", True)
+        self._open(_fold_deprecated(kwargs))
+
+    def _open(self, folded: Mapping[str, Any]) -> None:
+        """__init__ after the fold; reopen() calls it too, so a call warns once (F-213)."""
+        options = dict(folded)
+        mostly_ordered_default = options.pop("mostly_ordered_default", True)
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
-        min_ts = kwargs.pop("min_ts", None)
+        min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        options = _fold_deprecated(kwargs)
         super().__init__(**options)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
@@ -299,7 +309,7 @@ class Timelog(_CTimelog):
             raise TimelogError("Timelog must be closed to reopen")
         if not hasattr(self, "_options"):   # never opened: Timelog.__new__ only (F-101)
             raise TimelogError("Timelog is closed")
-        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})
+        self._open({**self._options, **_fold_deprecated(changes, self._options)})
 
     def configure(self, **changes: Unpack[TimelogOptions]) -> None:
         """Alias for reopen(); requires a closed log."""

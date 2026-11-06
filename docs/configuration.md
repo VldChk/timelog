@@ -63,7 +63,7 @@ bounds and `hysteresis_pct`) are listed together in one
 | `window_origin` | any timestamp (default 0). With `adaptive`, it aligns the first estimate's windows; an epoch started later aligns at its start, or at its end when it lies below all L1 data, so later window edges need not fall on the origin (window sizes stay multiples of the quantum) |
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
 | `compaction` caps | 0 (unlimited, the default) or any count |
-| `adaptive` | `target_records`: the records per window (0: 65,536), from the median time that many records take to arrive, in ticks; with an explicit `window_size` a nonzero target still picks. The window of new data may change until the warm-up ends, and older data keeps its own. For every config: no negative window or quantum, `min_window` at most `max_window`. With `target_records` > 0 only: `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100 (both otherwise ignored, as are the other four keys) |
+| `adaptive` | `target_records`: the records per window (0: 65,536), from the median time that many records take to arrive, in ticks; with an explicit `window_size` a nonzero target still picks. The window of new data may change until the warm-up ends, and older data keeps its own. For every config: no negative window or quantum, `min_window` at most `max_window`. With `target_records` > 0 only: `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100. Those two and `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do nothing since 1.5: each warns (`DeprecationWarning`), and 2.0 removes them |
 | `drain_batch_limit` | 0 (unlimited, the default) to 4,294,967,295 |
 
 ## Releasing removed payloads: `drain_batch_limit`

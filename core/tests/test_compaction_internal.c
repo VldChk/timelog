@@ -1147,8 +1147,8 @@ static tl_stats_t f102_stats(tl_timelog_t* tl);
 
 /* CP5-B-3: tl_stats() reports the effective window in every mode, so the
  * picked default can be read back: one hour at open, 65,536 hours once 20,000
- * hourly records compacted. The other adaptive fields stay zero without
- * target_records. D6's first version reported 0. */
+ * hourly records compacted (D6's first version reported 0). The EWMA fields
+ * read 0 in every mode since 1.5 (F-213). */
 TEST_DECLARE(f104_stats_report_the_effective_window) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1167,11 +1167,23 @@ TEST_DECLARE(f104_stats_report_the_effective_window) {
     tl_ts_t w = f104_window(tl);
     tl_close(tl);
 
+    /* F-213: the EWMA fields read 0 since 1.5, with target_records too */
+    cfg.adaptive.target_records = 5000;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t t = 0; t < 1000; t++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, t, (tl_handle_t)(t + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_stats_t s_target = f102_stats(tl);
+    tl_close(tl);
+
     TEST_ASSERT_EQ(F104_HOUR, s_open.adaptive_window);
     TEST_ASSERT_EQ(65536 * F104_HOUR, w);
     TEST_ASSERT_EQ(w, s.adaptive_window);
     TEST_ASSERT_EQ_U64(0, s.adaptive_flush_count);
     TEST_ASSERT_EQ(0, (long long)s.adaptive_failures);
+    TEST_ASSERT_EQ_U64(0, s_target.adaptive_flush_count);
+    TEST_ASSERT(s_target.adaptive_ewma_density == 0.0);
 }
 
 #define F216_H ((tl_ts_t)3600000)

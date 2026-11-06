@@ -64,7 +64,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
   not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
   `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
-  as `adaptive_alpha` changes only its key of the stored dict. For a fresh default configuration, create a new
+  as `adaptive_target_records` changes only its key of the stored dict. A `reopen()` warns once for the deprecated
+  settings it passes, not for those the log was opened with. For a fresh default configuration, create a new
   `Timelog()`.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
@@ -260,6 +261,12 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   window, or a switch that finds no gap, leaves it; after a switch into a gap
   below the newest data it reports that gap's window. With epochs, older data
   keeps its own windows, so it is not every L1 segment's window.
+  `adaptive.ewma_density`, `adaptive.flush_count` and `adaptive.failures`
+  read 0 since 1.5 and are deprecated; 2.0 removes them. So do the six
+  `adaptive` keys that do nothing since 1.5 (`alpha`, `hysteresis_pct`,
+  `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold`,
+  `failure_backoff_pct`): each, in `adaptive=` or as its flat keyword, warns
+  with a `DeprecationWarning` at the caller's line.
   `operational.maintenance_failures` counts failed background flush and
   compaction attempts: the worker retries with backoff (at most about 10
   attempts per second), so a growing value means maintenance is stuck. An

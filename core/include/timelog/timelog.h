@@ -263,24 +263,21 @@ typedef void (*tl_on_drop_fn)(void* ctx, tl_ts_t ts, tl_handle_t handle);
  * warm-up of min(16 x target, max(2^20, target)) stored records ends, a
  * window more than 2x off starts a new epoch of the grid for new data (older
  * data keeps its windows); then the grid freezes. Only target_records, the
- * bounds and the quantum act: the other fields are ignored (validated only
- * with target_records > 0).
+ * bounds and the quantum act. The six others are ignored since 1.5 and
+ * removed in 2.0 (validated only with target_records > 0, as in 1.4.0).
  * Zeros no longer mean disabled: set window_size for a fixed window.
  */
 typedef struct tl_adaptive_config {
     uint64_t    target_records;             /**< records per L1 window; 0 = 65,536 */
-    tl_ts_t     min_window;                 /**< Minimum window size (guardrail) */
-    tl_ts_t     max_window;                 /**< Maximum window size (guardrail) */
-    uint32_t    hysteresis_pct;             /**< Min % change to apply (e.g., 10) */
+    tl_ts_t     min_window;                 /**< Minimum window size, ticks (0 = none) */
+    tl_ts_t     max_window;                 /**< Maximum window size, ticks (0 = none) */
+    uint32_t    hysteresis_pct;             /**< Ignored since 1.5; removed in 2.0 */
     tl_ts_t     window_quantum;             /**< Snap to multiples (0 = no snapping) */
-    double      alpha;                      /**< EWMA smoothing factor [0.0, 1.0] */
-    uint32_t    warmup_flushes;             /**< Flushes before adapting (a tl_flush() call
-                                                 counts once, the worker and tl_maint_step
-                                                 once per memrun) */
-    uint32_t    stale_flushes;              /**< Flushes without update = stale (0 = infinite);
-                                                 counted as warmup_flushes */
-    uint32_t    failure_backoff_threshold;  /**< Failures before backoff */
-    uint32_t    failure_backoff_pct;        /**< % to grow window on backoff */
+    double      alpha;                      /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    warmup_flushes;             /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    stale_flushes;              /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    failure_backoff_threshold;  /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    failure_backoff_pct;        /**< Ignored since 1.5; removed in 2.0 */
 } tl_adaptive_config_t;
 
 /** Configuration for tl_open() */
@@ -834,11 +831,11 @@ typedef struct tl_stats {
 
     /* Adaptive segmentation metrics. adaptive_window is filled in every mode
      * (the window picked from the data, or window_size); the other three
-     * only when adaptive.target_records > 0 in config. */
+     * read 0 since 1.5 and are removed in 2.0. */
     tl_ts_t  adaptive_window;          /* Current effective window size */
-    double   adaptive_ewma_density;    /* EWMA density (records per time unit) */
-    uint64_t adaptive_flush_count;     /* Flush count for density tracking */
-    uint32_t adaptive_failures;        /* Consecutive compaction failures */
+    double   adaptive_ewma_density;    /* 0 since 1.5 */
+    uint64_t adaptive_flush_count;     /* 0 since 1.5 */
+    uint32_t adaptive_failures;        /* 0 since 1.5 */
 
     /* Added in 1.5.0 at the end, so older fields keep their offsets; code
      * built against an older header must be rebuilt (the struct grew). */

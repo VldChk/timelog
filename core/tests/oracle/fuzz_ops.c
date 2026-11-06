@@ -81,7 +81,7 @@ typedef struct {
     int         domain;         /* 0 dense, 1 drift, 2 wide, 3 mix */
     bool        background;
     bool        hold_worker;    /* cfg 14: hold the worker at each quiesce, then tl_wait_backpressure must time out */
-    bool        use_maint_step_flush; /* prefer maint_step over tl_flush (feeds adaptive density) */
+    bool        use_maint_step_flush; /* drain the sealed queue through maint_step rather than tl_flush */
     size_t      max_live;
     unsigned    ooo_pct;        /* OOO rate in drift mode */
     unsigned    p_flush, p_maint; /* permille of ops */
@@ -900,8 +900,7 @@ static void op_delete(void) {
 
 static void op_flush(void) {
     if (G.use_maint_step_flush && !G.background) {
-        /* drain the sealed queue through maint_step (the only path that feeds
-         * adaptive density); only sometimes follow up with tl_flush */
+        /* drain the sealed queue through maint_step; only sometimes follow up with tl_flush */
         oplog("maint_step drain");
         for (int i = 0; i < 16; i++) { if (do_maint_step() != TL_OK) break; }
         if (!chance(30)) return;
@@ -1273,8 +1272,9 @@ int main(int argc, char** argv) {
         full_check(2);
     }
 
-    /* adaptive warm-up: let natural seals + maint_step flushes build density
-     * history before the first compaction freezes the grid */
+    /* adaptive warm-up: natural seals and maint_step flushes put records in
+     * L0 before the main loop, and the compactions they trigger pick the
+     * window from them */
     if (G.warmup_records) {
         unsigned saved = G.fault_pct; G.fault_pct = 0;
         for (unsigned i = 0; i < G.warmup_records; i++) op_append();

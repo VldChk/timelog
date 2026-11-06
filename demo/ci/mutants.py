@@ -1273,6 +1273,19 @@ mut("F-216-py", "py", "killed",
     (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
      "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
     why="the same through bulk_append (test_f216_ns_and_ms_get_the_same_segments)")
+# F-213 (CP6d commit 4): the six adaptive settings that do nothing since 1.5 warn.
+mut("F-213", "py", "killed",
+    (PYF, "_DEAD = (\"alpha\", \"warmup_flushes\", \"stale_flushes\", \"hysteresis_pct\", \"failure_backoff_threshold\",\n"
+          "         \"failure_backoff_pct\")",
+     "_DEAD: tuple[str, ...] = ()   # MUTANT: the dead keys warn nothing"),
+    why="adaptive={'alpha': ...} warns nothing and adaptive_alpha warns only F-124's text "
+        "(test_f213_old_adaptive_settings_warn_and_change_nothing)")
+mut("F-213-iter", "py", "killed",
+    (PYF, "    dead = [key for key in _DEAD if key in group] if isinstance(group, dict) else []",
+     "    dead = [key for key in group if key in _DEAD] if isinstance(group, dict) else []   # MUTANT: iterates it"),
+    why="the dead-key scan iterates the caller's adaptive dict: a thread changing it during the constructor raises "
+        "RuntimeError (test_f213_the_dead_key_scan_never_iterates_the_callers_dict; on 3.14t also "
+        "test_f004_config_dict_mutated_during_construction)")
 # F-216's unit warning (CP6d commit 3): once per log opened without time_unit, above the ms value of 9999-12-31.
 mut("F-216-warn", "py", "killed",
     (PYT, "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n",
@@ -1325,9 +1338,10 @@ mut("F-206-straggler", "core", "killed",
     only("f206_stragglers_cost_no_more_than_an_hour"),
     why="CP6B-B-2: the backfill's estimate stays for good: the stream's stragglers rewrite its 65,536-hour window, "
         "more than twice what an explicit hour rewrites (f206_stragglers_cost_no_more_than_an_hour)")
-_STATS = (TL, "        out->adaptive_window = tl->effective_window_size;\n        if (tl->config.adaptive.target_records > 0) {\n",
-          "        if (tl->config.adaptive.target_records > 0) {\n"
-          "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n")
+_STATS = (TL, "        TL_LOCK_MAINT(tl);\n        out->adaptive_window = tl->effective_window_size;\n        TL_UNLOCK_MAINT(tl);\n",
+          "        TL_LOCK_MAINT(tl);\n        if (tl->config.adaptive.target_records > 0) {\n"
+          "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n"
+          "        }\n        TL_UNLOCK_MAINT(tl);\n")  # re-anchored by CP6d commit 4: the EWMA fills went
 mut("F-104-stats", "core", "killed", _STATS,
     why="tl_stats reports the window 0 without target_records: the picked default cannot be read back "
         "(f104_stats_report_the_effective_window)")
@@ -1482,10 +1496,10 @@ mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated ke
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
                               "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
     why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
-mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})",
-                              "        Timelog.__init__(self, **{\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
+mut("F-121", "py", "killed", (PYF, "        self._open({**self._options, **_fold_deprecated(changes, self._options)})",
+                              "        self._open({\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
                               "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
-                              "            **_fold_deprecated(changes)})"),
+                              "            **_fold_deprecated(changes)})"),  # re-anchored by CP6d commit 4: _open
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")

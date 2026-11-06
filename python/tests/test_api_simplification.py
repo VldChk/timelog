@@ -28,14 +28,6 @@ _FLAT_KW = {
 }
 
 
-def _adaptive_on(log):
-    """The engine counts flushes for density only when adaptive sizing is on
-    (the window it reports in every mode, F-104)."""
-    log.append(0, None)
-    log.flush()
-    return log.stats()["adaptive"]["flush_count"] > 0
-
-
 _HOUR = 3_600_000
 _T0 = 1_767_225_600_000                      # 2026-01-01 in ms
 _NS = 1_700_000_000_000_000_000              # 2023-11-14 in ns since 1970
@@ -49,6 +41,16 @@ def _segments_after(log):
     while log.maint_step():
         pass
     return log.stats()["storage"]["segments_l1"]
+
+
+def _window_after(log):
+    """20,000 records one tick apart, flushed and compacted: the window. 5,000
+    with target_records 5,000, 65,536 by default (F-213: what the adaptive
+    settings still change)."""
+    for t in range(20_000):
+        log.append(t, None)
+    _segments_after(log)
+    return log.stats()["adaptive"]["window"]
 
 
 def test_stats_window_shows_the_widened_default():
@@ -127,6 +129,43 @@ def test_f216_no_unit_warning_when_time_unit_was_passed():
             assert len(log) == 3
 
 
+# F-213: the six adaptive settings that do nothing until 2.0, with a valid value each
+_DEAD = {"alpha": 0.5, "warmup_flushes": 3, "stale_flushes": 2, "hysteresis_pct": 50,
+         "failure_backoff_threshold": 1, "failure_backoff_pct": 50}
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["dict", "flat"])
+@pytest.mark.parametrize("key", sorted(_DEAD))
+def test_f213_old_adaptive_settings_warn_and_change_nothing(key, flat):
+    """F-213: alpha, the warm-up, stale and hysteresis settings and the failure
+    backoff do nothing since 1.5: each warns once at the caller's line, as a
+    flat keyword or a key of adaptive=, and the window stays what it is
+    without it."""
+    with Timelog(maintenance="disabled", adaptive={"target_records": 5000}) as log:
+        want = _window_after(log)
+    kw = ({"adaptive": {"target_records": 5000}, "adaptive_" + key: _DEAD[key]} if flat
+          else {"adaptive": {"target_records": 5000, key: _DEAD[key]}})
+    text = (f"adaptive_{key} -> adaptive={{'{key}': ...}}, which does nothing since 1.5" if flat
+            else f"adaptive['{key}'] does nothing since 1.5")
+    with pytest.warns(DeprecationWarning, match=re.escape(text)) as rec:
+        log = Timelog(maintenance="disabled", **kw)
+    assert [w.filename for w in rec if issubclass(w.category, DeprecationWarning)] == [__file__]
+    with log:
+        assert _window_after(log) == want
+
+
+def test_f213_the_dead_key_scan_never_iterates_the_callers_dict():
+    """F-213, F-004: the facade looks the six keys up in adaptive=; iterating
+    it raised 'dictionary changed size during iteration' when another thread
+    changed the dict during the constructor (free-threaded 3.14t)."""
+    class NoIter(dict):
+        def __iter__(self):
+            raise AssertionError("the caller's adaptive dict was iterated")
+
+    with pytest.warns(DeprecationWarning, match=re.escape("adaptive['alpha'] does nothing since 1.5")):
+        Timelog(maintenance="disabled", adaptive=NoIter(target_records=5000, alpha=0.5)).close()
+
+
 # =============================================================================
 # Category 1: adaptive dict kwarg
 # =============================================================================
@@ -142,8 +181,9 @@ class TestAdaptiveDict:
             assert list(log) == [(1, "a")]
 
     def test_adaptive_dict_all_keys(self):
-        """All 10 adaptive keys are accepted."""
-        with Timelog(adaptive={
+        """All 10 adaptive keys are accepted; the six that do nothing warn (F-213)."""
+        with pytest.warns(DeprecationWarning, match="does nothing since 1.5"), Timelog(
+                maintenance="disabled", adaptive={
             "target_records": 5000,
             "min_window": 100,
             "max_window": 100000,
@@ -155,17 +195,17 @@ class TestAdaptiveDict:
             "failure_backoff_threshold": 5,
             "failure_backoff_pct": 20,
         }) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
     def test_adaptive_none_accepted(self):
-        """adaptive=None is the same as omitting it."""
-        with Timelog(adaptive=None) as log:
-            assert not _adaptive_on(log)
+        """adaptive=None is the same as omitting it: the default picker."""
+        with Timelog(maintenance="disabled", adaptive=None) as log:
+            assert _window_after(log) == 65_536
 
     def test_adaptive_empty_dict(self):
-        """Empty adaptive dict is valid (all defaults: adaptive stays off)."""
-        with Timelog(adaptive={}) as log:
-            assert not _adaptive_on(log)
+        """Empty adaptive dict is valid (all defaults: the default picker)."""
+        with Timelog(maintenance="disabled", adaptive={}) as log:
+            assert _window_after(log) == 65_536
 
     def test_adaptive_unknown_key_rejected(self):
         """Unknown key in adaptive dict raises ValueError."""
@@ -201,8 +241,8 @@ class TestAdaptiveDict:
 
     def test_adaptive_flat_still_works(self):
         """Flat adaptive_* kwargs continue to work (backward compat)."""
-        with pytest.warns(DeprecationWarning), Timelog(adaptive_target_records=5000) as log:
-            assert _adaptive_on(log)
+        with pytest.warns(DeprecationWarning), Timelog(maintenance="disabled", adaptive_target_records=5000) as log:
+            assert _window_after(log) == 5000
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_flat(self, val):
@@ -212,8 +252,8 @@ class TestAdaptiveDict:
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_dict(self, val):
-        """adaptive alpha rejects NaN/Inf (dict kwarg)."""
-        with pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
+        """adaptive alpha rejects NaN/Inf (dict kwarg); it does nothing, so it warns first (F-213)."""
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive={"alpha": val})
 
     def test_f118_adaptive_window_follows_density_then_freezes(self):
@@ -318,18 +358,20 @@ class TestBothDicts:
     def test_both_dicts_together(self):
         """Both dict kwargs can be used at the same time."""
         with Timelog(
-            adaptive={"target_records": 5000, "alpha": 0.3},
+            maintenance="disabled",
+            adaptive={"target_records": 5000, "max_window": 100_000},
             compaction={"target_bytes": 1048576},
         ) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
     def test_mixed_dict_and_flat(self):
         """Dict for one group, flat kwargs for the other."""
         with pytest.warns(DeprecationWarning), Timelog(
+            maintenance="disabled",
             adaptive={"target_records": 5000},
             compaction_target_bytes=1048576,
         ) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
 
 # =============================================================================
@@ -356,6 +398,7 @@ class TestValidation:
         with pytest.raises(ValueError, match=r"adaptive\['target_records'\] must be >= 0"):
             Timelog(adaptive={"target_records": -1})
 
+    @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # hysteresis_pct does nothing (F-213)
     @pytest.mark.parametrize("bad, good, name", [
         ({"target_page_bytes": 255}, {"target_page_bytes": 256}, "target_page_bytes"),
         ({"memtable_max_bytes": 255}, {"memtable_max_bytes": 256}, "memtable_max_bytes"),
@@ -372,6 +415,7 @@ class TestValidation:
             Timelog(maintenance="disabled", **bad)
         Timelog(maintenance="disabled", **good).close()
 
+    @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # six of the keys do nothing (F-213)
     @pytest.mark.parametrize("name", sorted(_FLAT_KW))
     def test_f125_value_errors_use_the_dict_spelling(self, name):
         """1.4.0 named adaptive={'hysteresis_pct': -1} adaptive_hysteresis_pct, a deprecated keyword."""

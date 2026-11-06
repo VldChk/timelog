@@ -7,10 +7,8 @@
 
 #include "tl_adaptive.h"
 #include "../internal/tl_sort.h"
-#include "../storage/tl_window.h"  /* For tl_sub_overflow_i64 */
 
-#include <math.h>   /* llround, isnan, isinf */
-#include <string.h> /* memset */
+#include <math.h>   /* llround, isfinite */
 
 /*===========================================================================
  * Configuration Validation
@@ -48,101 +46,6 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg) {
     }
 
     return TL_OK;
-}
-
-/*===========================================================================
- * State Lifecycle
- *===========================================================================*/
-
-void tl_adaptive_state_init(tl_adaptive_state_t* state) {
-    TL_ASSERT(state != NULL);
-    memset(state, 0, sizeof(*state));
-}
-
-/*===========================================================================
- * Internal Computation Helpers
- *
- * These are exposed in the header when TL_ADAPTIVE_INTERNAL_TEST is defined.
- *===========================================================================*/
-
-/**
- * Compute span from min_ts to max_ts with overflow check.
- * Returns span on success (always >= 1 for valid input), or 0 on overflow.
- * Note: span = max_ts - min_ts + 1 (single record has span 1)
- */
-int64_t tl__adaptive_compute_span(tl_ts_t min_ts, tl_ts_t max_ts) {
-    /* Invalid: max < min */
-    if (max_ts < min_ts) {
-        return 0;
-    }
-
-    /* Compute max_ts - min_ts with overflow check */
-    int64_t diff;
-    if (tl_sub_overflow_i64(max_ts, min_ts, &diff)) {
-        return 0;  /* Overflow */
-    }
-
-    /* Add 1 for inclusive span, check for overflow */
-    if (diff > INT64_MAX - 1) {
-        return 0;  /* Would overflow when adding 1 */
-    }
-
-    return diff + 1;
-}
-
-/*===========================================================================
- * Density Update
- *===========================================================================*/
-
-void tl_adaptive_update_density(tl_adaptive_state_t* state,
-                                const tl_adaptive_config_t* cfg,
-                                const tl_flush_metrics_t* metrics) {
-    TL_ASSERT(state != NULL);
-    TL_ASSERT(cfg != NULL);
-    TL_ASSERT(metrics != NULL);
-
-    /* Always increment flush count (even if no records) */
-    state->flush_count++;
-
-    /* Skip if no records */
-    if (metrics->record_count == 0) {
-        return;
-    }
-
-    /* Compute span with overflow check */
-    int64_t span = tl__adaptive_compute_span(metrics->min_ts, metrics->max_ts);
-    if (span <= 0) {
-        return;  /* Invalid span (overflow or max < min) */
-    }
-
-    /* Compute density: records / span */
-    double sample_density = (double)metrics->record_count / (double)span;
-
-    /* Validate computed density */
-    if (sample_density <= 0.0 || isnan(sample_density) || isinf(sample_density)) {
-        return;
-    }
-
-    if (!state->ewma_initialized) {
-        /* Seed EWMA with the first sample directly. */
-        state->ewma_density = sample_density;
-        state->ewma_initialized = true;
-    } else {
-        /* new = alpha * sample + (1 - alpha) * old */
-        state->ewma_density = cfg->alpha * sample_density +
-                              (1.0 - cfg->alpha) * state->ewma_density;
-
-        /* Reset on NaN/Inf/non-positive to stop bad state propagating. */
-        if (!isfinite(state->ewma_density) || state->ewma_density <= 0.0) {
-            state->ewma_density = sample_density;
-        }
-    }
-
-    /* Update tracking fields */
-    state->last_flush_records = metrics->record_count;
-    state->last_flush_min_ts = metrics->min_ts;
-    state->last_flush_max_ts = metrics->max_ts;
-    state->last_density_update_flush = state->flush_count;
 }
 
 /*===========================================================================

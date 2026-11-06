@@ -513,14 +513,23 @@ Focus: correctness fixes from the October 2026 review.
 - The 13 flat constructor keywords documented as deprecated (`adaptive_<key>`,
   `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`)
   now emit `DeprecationWarning` at the caller's line, so `-W error` finds them;
-  the values still apply. Use `adaptive={...}` and `compaction={...}`; timelog
-  2.0 removes the flat keywords (the raw `_timelog.Timelog` keeps them until
-  then).
+  the values still apply, except those of the six settings below that do
+  nothing. Use `adaptive={...}` and `compaction={...}`; timelog 2.0 removes the
+  flat keywords (the raw `_timelog.Timelog` keeps them until then).
+- The adaptive settings `alpha`, `hysteresis_pct`, `warmup_flushes`,
+  `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do
+  nothing since 1.5: each, as a key of `adaptive=` or as its flat keyword,
+  warns once per call (`DeprecationWarning`, at the caller's line; a
+  `reopen()` too), and timelog 2.0 removes them. They are still parsed and
+  validated. `stats()["adaptive"]` keys `ewma_density`, `flush_count` and
+  `failures` (C: `adaptive_ewma_density`, `adaptive_flush_count`,
+  `adaptive_failures`) read 0 and are deprecated (F-213). The C struct
+  layouts do not change.
 - `reopen()` and `configure()` keep every option you do not pass:
   `log.configure(memtable_max_bytes=...)` keeps the log's `time_unit`,
   `maintenance`, `busy_policy` and sizes; `adaptive` and `compaction` are each
   replaced as a whole when passed, and a deprecated flat keyword such as
-  `adaptive_alpha` changes only its key of the stored dict. 1.4.0 reset
+  `adaptive_target_records` changes only its key of the stored dict. 1.4.0 reset
   everything but `min_ts` and `mostly_ordered_default` to the defaults:
   `time_unit` `"ms"`, a background worker, `busy_policy` `"raise"`. For the
   defaults, create a new `Timelog()`.
