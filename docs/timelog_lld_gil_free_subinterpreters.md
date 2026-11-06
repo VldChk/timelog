@@ -506,7 +506,7 @@ No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call
 | `PyTimelog.op_busy`, `op_lock` (the op token, L1b) | `core_lock` | Taken under `core_lock`; the holder gives it back without it (`op_busy` is atomic). Readers never look at it. |
 | `PyTimelog.bp_wait_ms` | `core_lock` | The configured `sealed_wait_ms` (F-003); written at open, read in a write's hold. |
 | `tl_pagespan_owner.refcnt` | atomic refcount in core | Required for free-threaded `views()` / `PageSpan` lifetime. |
-| `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `remaining_count` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
+| `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `consumed`, `total`, `counted` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
 | `PyPageSpan.closed`, `exports` | object critical section | `close()`, buffer acquire/release, and property access can overlap in free-threaded builds. |
 | `PyPageSpan.ts`, `h`, `len`, `first_ts`, `last_ts` | immutable after construction; invalidated only under PageSpan critical section | Readers must observe either open+valid or closed+invalid state. |
 | `PyPageSpanIter.closed`, `iter`, `timelog` | object critical section | Same iterator instance remains semantically non-thread-safe. |
