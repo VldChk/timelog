@@ -154,7 +154,7 @@ Shapes the default does not fix, each with its lever:
   100 per second with stragglers: 5.564 records copied per record and 7
   segments, against 2.605 and 12 without that record (one 1 day ahead, in the
   next window, costs nothing: 2.605). At one record per second the two match,
-  0.120. Keep future-dated records out of the history's compaction: write them
+  0.122. Keep future-dated records out of the history's compaction: write them
   after the stream passes them, or into another log.
 - A burst in the warm-up's last compaction, in a log that compacts fewer than
   65,536 records at a time (frequent `flush()` or `compact()` calls, or manual

@@ -1273,6 +1273,33 @@ mut("F-216-py", "py", "killed",
     (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
      "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
     why="the same through bulk_append (test_f216_ns_and_ms_get_the_same_segments)")
+# F-216's unit warning (CP6d commit 3): once per log opened without time_unit, above the ms value of 9999-12-31.
+mut("F-216-warn", "py", "killed",
+    (PYT, "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n",
+     "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n"
+     "    return 0;   /* MUTANT: no unit warning */\n"),
+    why="ns timestamps without time_unit never warn (test_f216_ns_timestamps_warn_once_at_the_callers_line)")
+mut("F-216-warn-stream", "py", "killed",
+    (PYT, "        if (tl_py_unit_check(self, ts_ll, 2) < 0) {   /* 2: past the facade's extend */",
+     "        if (0) {   /* MUTANT: the streaming extend never checks */"),
+    why="the facade's extend() never warns (test_f216_ns_timestamps_warn_once_at_the_callers_line[extend_pairs])")
+mut("F-216-warn-tuple", "py", "killed",
+    (PYT, "            if (tl_py_unit_check(self, ts_ll, 1) < 0) {\n                goto error_seq;",
+     "            if (0) {   /* MUTANT: the tuple path never checks */\n                goto error_seq;"),
+    why="_CTimelog.extend(log, list) never warns (test_f216_ns_timestamps_warn_once_at_the_callers_line"
+        "[extend_tuple])")
+mut("F-216-warn-unit", "py", "killed",
+    (PYT, "    atomic_store_explicit(&self->unit_hint, time_unit_set ? 0 : 1, memory_order_relaxed);",
+     "    atomic_store_explicit(&self->unit_hint, 1, memory_order_relaxed);   /* MUTANT: armed with time_unit too */"),
+    why="a log opened with time_unit='ms' warns about ns data (test_f216_no_unit_warning_when_time_unit_was_passed)")
+mut("F-216-warn-sentinel", "py", "killed",
+    (PYT, "#define TL_PY_UNIT_BOUND 253402300799999LL",
+     "#define TL_PY_UNIT_BOUND 100000000000000LL   /* MUTANT: the bound at 10^14 */"),
+    why="ms data up to 9999-12-31 warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
+mut("F-216-warn-max", "py", "killed",
+    (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == TL_TS_MAX ||",
+     "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT: TL_TS_MAX warns */"),
+    why="a TL_TS_MAX sentinel warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
 mut("F-104", "core", "killed",
     (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
      "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"

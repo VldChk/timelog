@@ -155,7 +155,10 @@ class Timelog(_CTimelog):
             Default: "ms" (milliseconds). It sets the clock of
             append(obj), the labels, and the window before the first
             compaction (delete debt included); the window after that comes
-            from the data, in ticks of any unit.
+            from the data, in ticks of any unit. Without it, a timestamp
+            above 9999-12-31 in ms, which looks like us or ns since 1970,
+            warns once per log (UserWarning, TL_TS_MAX excepted); the
+            record is stored.
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that

@@ -206,6 +206,10 @@ Focus: correctness fixes from the October 2026 review.
   `hysteresis_pct`, `warmup_flushes`, `stale_flushes`,
   `failure_backoff_threshold` and `failure_backoff_pct` no longer change
   anything.
+- A log opened without `time_unit` warns once (`UserWarning`) when a
+  timestamp looks like µs or ns since 1970, above the ms value of
+  9999-12-31T23:59:59.999 (`TL_TS_MAX` excepted): if so, pass `time_unit`.
+  The warning changes nothing; the record is stored (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5
   without a quantum) now shrinks the window to one quantum instead of
   keeping the current one.

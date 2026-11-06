@@ -1,12 +1,14 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
 import array
+import inspect
 import re
 import time
 import warnings
 
 import pytest
-from timelog import Timelog
+from timelog import Timelog, TimelogError
+from timelog._timelog import Timelog as _CTimelog
 
 # F-124: the 13 deprecated flat keywords -> (group dict, key, a valid value)
 _FLAT_KW = {
@@ -36,6 +38,8 @@ def _adaptive_on(log):
 
 _HOUR = 3_600_000
 _T0 = 1_767_225_600_000                      # 2026-01-01 in ms
+_NS = 1_700_000_000_000_000_000              # 2023-11-14 in ns since 1970
+_TS_MAX = (1 << 63) - 1
 
 
 def _segments_after(log):
@@ -66,12 +70,61 @@ def test_f216_ns_and_ms_get_the_same_segments():
     in the unit gave 834 segments for ms data and 20,000 for ns data."""
     counts = []
     for mul in (1, 1_000_000):
-        with Timelog(maintenance="disabled") as log:
+        with Timelog(maintenance="disabled") as log, warnings.catch_warnings():
+            warnings.simplefilter("ignore")   # the unit warning is not under test here
             ts = array.array("q", [(_T0 + i * _HOUR) * mul for i in range(20_000)])
             log.bulk_append(ts, [None] * len(ts))
             counts.append(_segments_after(log))
     assert max(counts) <= 2 * min(counts), f"F-216: ms and ns data took {counts} L1 segments"
     assert max(counts) <= 2
+
+
+def _w_append(log): log.append(_NS, None)                       # noqa: E704
+def _w_append_kw(log): log.append(None, ts=_NS)                 # noqa: E704
+def _w_setitem(log): log[_NS] = None                            # noqa: E704
+def _w_extend_pairs(log): log.extend([(_NS, None)])             # noqa: E704
+def _w_extend_lists(log): log.extend([_NS], [None])             # noqa: E704
+def _w_extend_tuple(log): _CTimelog.extend(log, [(_NS, None)])  # noqa: E704
+def _w_bulk(log): log.bulk_append(array.array("q", [_NS]), [None])  # noqa: E704
+
+
+@pytest.mark.parametrize("write", [_w_append, _w_append_kw, _w_setitem, _w_extend_pairs, _w_extend_lists,
+                                   _w_extend_tuple, _w_bulk], ids=lambda f: f.__name__[3:])
+def test_f216_ns_timestamps_warn_once_at_the_callers_line(write):
+    """F-216: a log whose time_unit was not passed warns once, at the caller's
+    line, when a timestamp looks like ns since 1970; the record is stored and
+    a second such write is silent. A closed log raises first and warns not."""
+    line = inspect.getsourcelines(write)[1]
+    with Timelog(maintenance="disabled") as log, warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        write(log)
+        write(log)
+        assert len(log) == 2
+    got = [(w.category, w.filename, w.lineno) for w in rec]
+    assert got == [(UserWarning, __file__, line)], got
+    assert "looks like nanoseconds since 1970" in str(rec[0].message)
+    assert "time_unit='ns'" in str(rec[0].message)
+    log = Timelog(maintenance="disabled")
+    log.close()
+    with warnings.catch_warnings(record=True) as rec, pytest.raises(TimelogError):
+        warnings.simplefilter("always")
+        write(log)
+    assert rec == []
+
+
+def test_f216_no_unit_warning_when_time_unit_was_passed():
+    """F-216: a unit passed explicitly is never second-guessed, and ms data
+    never warns: 253,402,300,799,999 (9999-12-31T23:59:59.999) and TL_TS_MAX,
+    a sentinel, stay silent in a default log."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for unit in ("ms", "ns"):
+            with Timelog(maintenance="disabled", time_unit=unit) as log:
+                log.append(_NS, None)
+        with Timelog(maintenance="disabled") as log:
+            for ts in (_T0, 253_402_300_799_999, _TS_MAX):
+                log.append(ts, None)
+            assert len(log) == 3
 
 
 # =============================================================================
