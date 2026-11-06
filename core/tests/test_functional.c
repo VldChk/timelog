@@ -2421,9 +2421,12 @@ TEST_DECLARE(f102_unclipped_deletes_match_a_model) {
             TEST_ASSERT_STATUS(TL_EOF, st);
             uint64_t c = 0;
             TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, a, b, unb, &c));
-            snprintf(msg, sizeof(msg), "[%lld, %s%lld): iterated %llu, counted %llu, model %llu",
-                     (long long)a, unb ? "+inf " : "", (long long)b, (unsigned long long)got,
-                     (unsigned long long)c, (unsigned long long)want);
+            char end[32] = "+inf";
+            if (!unb) {
+                snprintf(end, sizeof(end), "%lld", (long long)b);
+            }
+            snprintf(msg, sizeof(msg), "[%lld, %s): iterated %llu, counted %llu, model %llu", (long long)a, end,
+                     (unsigned long long)got, (unsigned long long)c, (unsigned long long)want);
             TEST_ASSERT_MSG(got == want && got_hash == hash && c == want, msg);
         }
     }
