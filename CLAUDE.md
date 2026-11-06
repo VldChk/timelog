@@ -912,7 +912,10 @@ The project has extensive CI in `.github/workflows/` (15 workflows). Key workflo
 - `coverage.yml` — Code coverage via codecov
 - `codeql.yml` / `dependency-review.yml` — Security analysis
 - `docs-check.yml` — Docs consistency (`demo/ci/check_docs_consistency.py`)
-- `release-pypi.yml` / `release-testpypi.yml` — PyPI publishing
+- `release-pypi.yml` / `release-testpypi.yml` — PyPI publishing: a `v*` tag publishes only from a commit of
+  `main`, after the called tests-pr and sanitizers, the sdist install + suite and the wheel builds pass, and once
+  the `pypi` environment's reviewer approves; the TestPyPI dry run, from any branch, has the same gates but the tag
+  checks. Required checks and the two rulesets on `main`: `docs/CI_TESTS.md`
 
 ### When In Doubt
 
