@@ -139,15 +139,17 @@ static tl_snapshot_t* million_in_l1(tl_timelog_t** out) {
     compact_all(tl);
     tl_snapshot_t* sn; CHECK(tl_snapshot_acquire(tl, &sn)); *out = tl; return sn;
 }
-static double max_ts(void) {   /* F-106 */
-    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_ts_t o; double t0 = now();
-    for (int i = 0; i < 20; i++) CHECK(tl_max_ts(sn, &o));
-    return (now() - t0) / 20 * 1e6;
+/* F-106: blocks of 20 calls until 50 ms or 200,000 calls. A v1.4.0 walk stops after one block of milliseconds-long
+ * calls; a search, a count or a few per call, runs long enough to measure. */
+static double max_ts(void) {
+    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_ts_t o; int n = 0; double t0 = now();
+    do { for (int i = 0; i < 20; i++, n++) CHECK(tl_max_ts(sn, &o)); } while (n < 200000 && now() - t0 < 0.05);
+    return (now() - t0) / n * 1e6;
 }
-static double prev_ts_walk(void) {   /* F-106: walking back from the end */
-    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_ts_t t = 1000000; double t0 = now();
-    for (int i = 0; i < 20; i++) CHECK(tl_prev_ts(sn, t, &t));
-    return (now() - t0) / 20 * 1e6;
+static double prev_ts_walk(void) {   /* walking back from the end, one record a step */
+    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_ts_t t = 1000000; int n = 0; double t0 = now();
+    do { for (int i = 0; i < 20; i++, n++) CHECK(tl_prev_ts(sn, t, &t)); } while (n < 200000 && now() - t0 < 0.05);
+    return (now() - t0) / n * 1e6;
 }
 
 /*---------------------------------------------------------------------------- deletes and tombstones */
