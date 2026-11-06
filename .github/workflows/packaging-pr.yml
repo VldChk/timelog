@@ -40,6 +40,7 @@ jobs:
             wheel_tag: "cp314t-aarch64"
             arch: "aarch64"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     name: packaging-pr (${{ matrix.wheel_tag }})
 
     steps:

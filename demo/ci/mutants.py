@@ -2213,6 +2213,17 @@ mut("F-074", "ci", "killed", (_WF + "correctness-e2e-main.yml", '      - "CMakeL
 mut("F-073", "ci", "killed", (_WF + "tests-pr.yml", "\npermissions:\n  contents: read\n\njobs:\n", "\njobs:\n"),
     why="tests-pr takes the repository's default token permissions again, write if the setting says so "
         "(test_f073_every_token_reads_only_but_where_a_job_needs_more)")
+mut("F-147", "ci", "killed",
+    (_WF + "tests-pr.yml", "    runs-on: windows-latest\n    timeout-minutes: 30\n", "    runs-on: windows-latest\n"),
+    why="a hung core-debug-windows job holds its runner for GitHub's six hours "
+        "(test_f147_every_job_stops_before_githubs_six_hours)")
+mut("F-147-pytest", "py", "killed", ("pyproject.toml", "timeout = 120\n", ""),
+    why="no pytest test has a time limit: a hang holds the job (test_f147_a_hung_test_fails_at_its_time_limit)")
+mut("F-147-ctest", "ci", "killed",
+    ("bindings/cpython/CMakeLists.txt",
+     "    set_tests_properties(\n        py_handle_tests py_timelog_tests py_iter_tests py_span_tests py_maint_b5_tests"
+     " py_errors_tests\n        py_module_tests py_module_exec_tests\n        PROPERTIES TIMEOUT 300\n    )\n", ""),
+    why="a hung binding ctest runs until the job's own limit (test_f147_every_binding_ctest_has_a_timeout)")
 
 
 def killer(out: str, rc: int) -> str:

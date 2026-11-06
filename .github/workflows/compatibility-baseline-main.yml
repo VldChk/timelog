@@ -26,6 +26,7 @@ jobs:
   compatibility-baseline:
     name: compatibility-baseline (${{ matrix.leg-label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

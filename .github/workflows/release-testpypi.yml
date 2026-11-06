@@ -19,6 +19,7 @@ jobs:
 
   build-sdist:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -57,6 +58,7 @@ jobs:
 
   build-wheels:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +109,7 @@ jobs:
   publish-testpypi:
     needs: [tests, sanitizers, build-sdist, build-wheels]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read

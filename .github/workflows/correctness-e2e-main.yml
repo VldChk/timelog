@@ -21,6 +21,7 @@ permissions:
 jobs:
   correctness-e2e-main:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

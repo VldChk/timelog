@@ -803,6 +803,12 @@ Focus: correctness fixes from the October 2026 review.
   jobs `id-token: write`. Before, nine workflows took the repository's
   default permissions, and CodeQL and Coverage granted their writes to every
   job.
+- Tests and CI: a pytest test still running after 120 s fails and prints its
+  threads' stacks (`timeout = 120` in `pyproject.toml`, through
+  pytest-timeout); a binding `ctest` entry fails after 300 s; every CI job
+  stops after 30 minutes (Benchmark Methodology (Main) after 90, the release
+  wheel builds after 60). Before, a hang held its runner for GitHub's six
+  hours.
 
 ## 1.4.0
 

@@ -652,7 +652,7 @@ class WorkflowTests(unittest.TestCase):
         for call in re.findall(r"(?ms)^\s*set_tests_properties\((.*?)\)$", text):  # its ) ends a line
             names, _, props = call.partition("PROPERTIES")
             m = re.search(r"\bTIMEOUT (\d+)", props)
-            if m and int(m.group(1)) <= 300:
+            if m and 0 < int(m.group(1)) <= 300:  # CTest reads 0 as no limit
                 timed.update(names.split())
         self.assertEqual(sorted(tests - timed), [], "a hung binding test runs until the job's own limit")
 

@@ -19,6 +19,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -184,6 +185,7 @@ jobs:
   typing:
     name: typing (ubuntu-latest, 3.13)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -234,6 +236,7 @@ jobs:
     # field (F-035, F-160). Core only: an MSVC Debug build of the extension needs a debug CPython (python3X_d.lib).
     name: core Debug (windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -259,6 +262,7 @@ jobs:
     name: py-debug (ubuntu-24.04, 3.14-dbg)
     # deadsnakes builds python3.14-dbg for 24.04; an image that ships its own 3.14 makes the action refuse it
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout

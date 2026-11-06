@@ -99,6 +99,9 @@ markers = [
     "timing: compares the cost of one operation at two sizes; sanitizer legs deselect it",
     "timeout(timeout): fail a test when pytest-timeout is installed and runtime exceeds the bound",
 ]
+# F-147: with pytest-timeout (requirements-test.txt, the test extra) a test still running after 120 s fails, its
+# threads' stacks printed; @pytest.mark.timeout sets another bound. Without the plugin pytest warns and runs on.
+timeout = 120
 # F-066: an exception in a thread, or one Python ignores in __del__ or a weakref callback, fails its test; by default
 # pytest only warns.
 filterwarnings = [
