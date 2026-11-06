@@ -343,6 +343,64 @@ class WorkflowTests(unittest.TestCase):
         for step in (check, install):  # only the cp313 leg builds the sdist
             self.assertIn("if: matrix.wheel_tag == 'cp313'\n", step)
 
+    def test_f071_every_os_runs_every_python_and_every_suite(self) -> None:
+        # CODEX-CI-14, CI-3: macOS built no core or binding test, 3.14t never ran the binding tests, regular 3.14 ran
+        # the facade suite only in the release's wheel jobs, after the tag, and no Windows job ran a Debug build
+        jobs = _jobs("tests-pr.yml")
+        test = jobs.get("test", "")
+        for part in ("        os: [ubuntu-latest, windows-latest, macos-latest]\n",
+                     '        python-version: ["3.12", "3.13", "3.14"]\n',
+                     '          - os: ubuntu-latest\n            python-version: "3.14t"\n'):
+            with self.subTest(part=part):
+                self.assertIn(part, test)
+        self.assertNotIn("PYTHON_GIL", test, "3.14t runs as users run it; the compat freethreading leg sets PYTHON_GIL=0")
+        steps = _steps(test)
+        self.assertIn("sysconfig.get_config_var('Py_GIL_DISABLED') == 1",
+                      steps.get("Verify the free-threaded build (3.14t only)", ""))
+        for name, part in (("Run pure C tests by group", "ctest --test-dir build -C Release -L core_group"),
+                           ("Run C-level CPython binding tests", "-R '^py_.*_tests$'"),
+                           ("Run Python facade tests", "python -m pytest python/tests"),
+                           ("Run demo unit tests", "unittest discover -s demo/tests")):
+            with self.subTest(step=name):
+                step = steps.get(name, "")
+                self.assertIn(part, step)
+                self.assertIn(re.findall(r"^        if: (.*)$", step, re.M), ([], ["success() || failure()"]),
+                              "a suite that some legs skip")
+        sub = steps.get("Run required subinterpreter tests", "")  # the separate 3.14 job's leg, now on the 3.14 leg
+        self.assertIn("run_compat_baseline.py \\\n              --legs subinterpreters", sub)
+        self.assertIn("matrix.python-version == '3.14'", sub)
+        windows = jobs.get("core-debug-windows", "")  # Windows runs the TL_DEBUG code (F-035, F-036) nowhere else
+        for part in ("runs-on: windows-latest", "-DCMAKE_BUILD_TYPE=Debug\n          -DTIMELOG_BUILD_PYTHON=OFF",
+                     "ctest --test-dir build -C Debug -L core_group"):
+            with self.subTest(part=part):
+                self.assertIn(part, windows)
+
+    def test_f071_a_debug_cpython_runs_the_facade_suite(self) -> None:
+        # F-093: every deallocation aborted on a Py_DEBUG CPython 3.14, and no CI job used a debug interpreter
+        job = _jobs("tests-pr.yml").get("py-debug", "")
+        self.assertRegex(job, r"uses: deadsnakes/action@[0-9a-f]{40} ", "no debug interpreter, or a mutable ref")
+        for part in ("          debug: true\n", "assert hasattr(sys, 'gettotalrefcount')",
+                     "-DCMAKE_BUILD_TYPE=Debug -DTIMELOG_SANITIZER=none", "python -m pytest python/tests"):
+            with self.subTest(part=part):
+                self.assertIn(part, job)
+
+    def test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams(self) -> None:
+        # No GitHub job built the binding's test seams, so their deadlock and stall tests (F-001, F-002, F-003, F-173)
+        # ran only in the local hooks legs
+        for workflow in ("compatibility-baseline-pr.yml", "compatibility-baseline-main.yml"):
+            with self.subTest(workflow=workflow):
+                job = _jobs(workflow)["compatibility-baseline"]
+                ft = re.search(r"^          - leg-label: freethreading-3\.14t-ubuntu\n((?:            .*\n)*)", job, re.M)
+                self.assertTrue(ft, "trigger not reached: no freethreading leg")
+                self.assertIn('            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"\n', ft.group(1))
+                steps = _steps(job)
+                self.assertIn("${{ matrix.cmake-args }}", steps.get("Configure", ""))
+                seams = steps.get("Seam tests (freethreading leg only)", "")
+                for part in ("matrix.leg-label == 'freethreading-3.14t-ubuntu'", 'TL_REQUIRE_TEST_HOOKS: "1"',
+                             "python -m pytest python/tests/test_ft_deadlocks.py python/tests/test_concurrency_stalls.py"):
+                    with self.subTest(part=part):
+                        self.assertIn(part, seams)
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:
