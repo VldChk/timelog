@@ -24,6 +24,9 @@
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`
 
+No workflow runs Claude Code (`claude.yml` and `claude-code-review.yml` are
+gone); `demo/tests/test_ci_harnesses.py` fails if one runs it again.
+
 Detailed test commands and branch-protection checks are in `docs/CI_TESTS.md`.
 Packaging and publishing runbook is in `docs/pypi-release.md`.
 

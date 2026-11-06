@@ -715,6 +715,11 @@ Focus: correctness fixes from the October 2026 review.
   `na` on every run. Medians are reported, not gated, and
   benchmark-methodology-main no longer has write permissions or opens
   baseline pull requests.
+- CI: the Claude Code workflows are gone. `claude.yml` (`@claude` mentions)
+  skipped all 54 of its runs, and the `claude-review` check
+  (`claude-code-review.yml`) posted no review in 34. Both used the action,
+  which takes an App token that can write contents, issues and pull requests.
+  `demo/tests/test_ci_harnesses.py` fails if a workflow runs Claude Code again.
 
 ## 1.4.0
 
