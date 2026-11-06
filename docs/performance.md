@@ -69,6 +69,13 @@ Use conditional wording tied to measured conditions:
 - Point lookup: near O(log N) when fan-out is bounded.
 - Range query: near O(log N + M) with bounded fan-out and linear scan in output size `M`.
 
+## Decisions on Constant Factors
+
+- No fast path for an iterator over one source: it runs through the plan, the k-way merge and the tombstone filter
+  like any other, a few ns per record natively, which Python's per-record cost hides (F-109).
+- `to_numpy()` and `to_dict()` are loops in Python. `views()` exposes timestamps as buffers without one: it is the
+  fast path for bulk export (F-109).
+
 ## Reporting Rules
 
 - Publish unit-consistent metrics (ops/sec vs records/sec vs queries/sec).

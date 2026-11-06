@@ -2028,6 +2028,15 @@ mut("F-036", "core", "killed",
     why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
         "(f036_sync_cond_timedwait_max_timeout_signalled)")
 
+# ---- l1-read-path (CP7): reads allocate with malloc; point lookups stream past TL_POINT_EAGER_MAX matches; L1 is one
+# chained source and counts and stats take the manifest's L1 prefix sums; page spans seek their first L1 segment (F-109,
+# F-049, F-089, F-228)
+mut("F-109", "core", "killed",
+    (TL, "    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));   /* F-109: see iter_create_internal */",
+     "    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);   /* MUTANT: calloc, then memset */"),
+    only("f109_reads_make_no_calloc"),
+    why="a point lookup's iterator comes from calloc again (f109_reads_make_no_calloc)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C

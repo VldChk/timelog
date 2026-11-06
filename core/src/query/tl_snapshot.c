@@ -77,7 +77,9 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
 
     *out = NULL;
 
-    tl_snapshot_t* snap = TL_NEW(alloc, tl_snapshot_t);
+    /* malloc, not TL_NEW's calloc: glibc serves calloc without its thread
+     * cache, and the memset zeroes it anyway (F-109). */
+    tl_snapshot_t* snap = tl__malloc(alloc, sizeof(*snap));
     if (snap == NULL) {
         return TL_ENOMEM;
     }

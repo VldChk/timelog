@@ -1043,9 +1043,10 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
 }
 
 /* F-157: a counting allocator. Each block carries its size in a header, so the
- * live and peak bytes do not depend on the C library. One thread only. */
+ * live and peak bytes do not depend on the C library. One thread only. It also
+ * counts calloc_fn calls (F-109). */
 #define F157_HDR ((size_t)16)
-static size_t f157_live, f157_peak;
+static size_t f157_live, f157_peak, f157_callocs;
 
 static void* f157_malloc(void* ctx, size_t n) {
     (void)ctx;
@@ -1060,6 +1061,7 @@ static void* f157_malloc(void* ctx, size_t n) {
 }
 
 static void* f157_calloc(void* ctx, size_t k, size_t n) {
+    f157_callocs++;
     if (n != 0 && k > SIZE_MAX / n) {
         return NULL;
     }
@@ -1703,6 +1705,47 @@ TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
 
     tl_snapshot_release(snap);
     tl_close(tl);
+}
+
+/* F-109: a point lookup spent about half its instructions in calloc and free:
+ * the snapshot and the iterator came from calloc, which glibc serves without
+ * its thread cache, and were zeroed again by memset. They come from malloc now:
+ * with the memview cached, a snapshot, a point lookup and a range read make no
+ * calloc_fn call. */
+TEST_DECLARE(f109_reads_make_no_calloc) {
+    tl_timelog_t* tl = f043_open((size_t)1 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 0; ts < 1000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));   /* captures the memview and caches it */
+    tl_snapshot_release(snap);
+
+    f157_callocs = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 500, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
+    TEST_ASSERT(rec.ts == 500 && rec.handle == 501);
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 10, 20, &it));
+    size_t got = 0;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        TEST_ASSERT(rec.ts == (tl_ts_t)(10 + got) && rec.handle == (tl_handle_t)(11 + got));
+        got++;
+    }
+    tl_iter_destroy(it);
+    tl_snapshot_release(snap);
+    TEST_ASSERT_EQ_SIZE(10, got);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "F-109: a snapshot, a point lookup and a range read made %zu calloc_fn calls (want 0)",
+             f157_callocs);
+    TEST_ASSERT_MSG(f157_callocs == 0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
 TEST_DECLARE(func_stats_active_memtable_filtered) {
@@ -4158,6 +4201,7 @@ void run_functional_tests(void) {
     RUN_TEST(f161_capture_overtaken_by_a_pop_or_delete_is_not_cached);
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
+    RUN_TEST(f109_reads_make_no_calloc);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */

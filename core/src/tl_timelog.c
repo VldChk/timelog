@@ -1319,7 +1319,9 @@ static tl_status_t iter_create_internal(tl_snapshot_t* snap,
     tl_alloc_ctx_t* alloc = snap->alloc;
     tl_status_t st;
 
-    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);
+    /* malloc, not TL_NEW's calloc: glibc serves calloc without its thread
+     * cache, and the memset zeroes it anyway (F-109). */
+    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));
     if (it == NULL) {
         return TL_ENOMEM;
     }
@@ -1422,7 +1424,7 @@ tl_status_t tl_iter_point(const tl_snapshot_t* snap, tl_ts_t ts,
     *out = NULL;
 
     tl_alloc_ctx_t* alloc = snap->alloc;
-    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);
+    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));   /* F-109: see iter_create_internal */
     if (it == NULL) {
         return TL_ENOMEM;
     }
