@@ -121,6 +121,8 @@ Focus: correctness fixes from the October 2026 review.
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
   same result. 1.4.0 counted on every creation, which grew with the L1
   segments and the pending deletes the range covers.
+- `ts in log` takes the first record at `ts` instead of counting every record
+  there; the answer is unchanged.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

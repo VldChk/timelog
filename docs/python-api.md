@@ -149,7 +149,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `log[:]` -> full iterator
 - `log[ts]` -> list of objects at exact timestamp
 - `at(ts)` -> alias for exact timestamp lookup
-- `ts in log` -> True if any record exists at exactly `ts` (O(log n) point check)
+- `ts in log` -> True if any record exists at exactly `ts`: it takes the first record of `point(ts)` and counts
+  nothing. The lookup is a binary search in each source that can hold `ts` (one L1 segment, every L0 segment and
+  memtable run), so its cost grows with the L0 segments; it is not O(log n) overall
 - `__iter__()` -> full iterator
 - `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(components): the memtable's runs
   and every L0 and L1 segment)

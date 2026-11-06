@@ -2034,6 +2034,10 @@ mut("F-089-lazy", "py", "killed",
      "    (void)PyObject_Length((PyObject*)pyit);   /* MUTANT: creation counts the range again, as 1.4.0 */\n"
      "    return (PyObject*)pyit;\n"),
     why="every iterator counts its range when it is created (binding ctest f089_iterator_creation_does_not_count)")
+mut("F-049-contains", "py", "killed",
+    ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
+     "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
+    why="`ts in log` counts every record at ts (test_f049_contains_reads_one_record_and_never_counts)")
 
 
 def killer(out: str, rc: int) -> str:
