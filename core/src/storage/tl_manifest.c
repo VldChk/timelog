@@ -3,6 +3,11 @@
 #include "../internal/tl_sort.h"
 #include <stdlib.h>  /* bsearch */
 
+#ifdef TL_TEST_HOOKS
+tl_atomic_u32 tl_test_l1_visits_on;   /* tl_manifest.h: the L1 segments a read visits */
+tl_atomic_u64 tl_test_l1_visits;
+#endif
+
 /*===========================================================================
  * Internal: Destroy Manifest (called when refcnt hits 0)
  *===========================================================================*/
