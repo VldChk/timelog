@@ -72,8 +72,8 @@ Use conditional wording tied to measured conditions:
 - Range query: O(log S) to find the first L1 segment, then O(M log K) for `M` records: all of L1 is one source of the
   merge, which opens its segments as it reads them (F-089); each L0 segment and memrun is a source.
 - Counts, `len()` and `stats()`: O(log S) over L1, whose segments inside the range come from the manifest's prefix sums,
-  plus O(K) for the other sources; T pending tombstone intervals add O(T) per partly covered segment and one step per
-  L1 segment a pending delete covers (F-089).
+  plus O(K) for the other sources; T pending tombstone intervals add O(T) per partly covered segment and, over L1,
+  O(T log S) plus one step per segment a pending delete covers (F-089).
 
 ## Decisions on Constant Factors
 
