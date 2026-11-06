@@ -6,6 +6,7 @@
 #include "internal/tl_seqlock.h"
 #include "internal/tl_search.h"
 #include "internal/tl_locks.h"
+#include "internal/tl_math.h"
 #include "internal/tl_timelog_internal.h"
 #include "delta/tl_memtable.h"
 #include "delta/tl_memview.h"
@@ -1604,46 +1605,77 @@ static tl_status_t tl__nav_first_since(const tl_snapshot_t* snap, tl_ts_t t1,
 }
 
 #ifdef TL_TEST_HOOKS
-/* The steps of tl_max_ts and tl_prev_ts: each record their walk reads. The
- * F-106 tests count them. */
+/* The steps of tl_max_ts and tl_prev_ts: each count of their search, counted
+ * while tl_test_l1_visits_on is set (tl_manifest.h), as the L1 visits are.
+ * The F-106 tests read it; unset, a count costs one relaxed load. */
 tl_atomic_u64 tl_test_nav_steps;
 #endif
 
-/**
- * Last visible record of [TL_TS_MIN, t2) — or of the full set when
- * t2_unbounded (shared by tl_max_ts / tl_prev_ts). The merge iterator is
- * forward-only, so this walks the entire visible range; cheaper than
- * maintaining a reverse iterator for documented O(N) diagnostics.
- */
-static tl_status_t tl__nav_last_of_scan(const tl_snapshot_t* snap, tl_ts_t t2,
-                                        bool t2_unbounded, tl_ts_t* out) {
-    tl_iter_t* it = NULL;
-    tl_status_t st = t2_unbounded
-        ? tl_iter_since(snap, TL_TS_MIN, &it)
-        : tl_iter_range(snap, TL_TS_MIN, t2, &it);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    tl_record_t rec;
-    tl_ts_t last_ts = 0;
-    bool found = false;
-
-    while (tl_iter_next(it, &rec) == TL_OK) {
+/* Whether [a, b] holds a visible record; b == TL_TS_MAX counts to +inf. */
+static tl_status_t tl__nav_any(const tl_snapshot_t* snap, tl_ts_t a, tl_ts_t b,
+                               bool* any) {
 #ifdef TL_TEST_HOOKS
+    if (tl_atomic_load_relaxed_u32(&tl_test_l1_visits_on)) {
         tl_atomic_fetch_add_u64(&tl_test_nav_steps, 1, TL_MO_RELAXED);
+    }
 #endif
-        last_ts = rec.ts;
-        found = true;
+    tl_ts_t t2 = 0;
+    bool t2_unbounded = false;
+    tl__range_end_from_inclusive_max(b, &t2, &t2_unbounded);
+    uint64_t n = 0;
+    tl_status_t st = tl_snapshot_count_range_internal(snap, a, t2, t2_unbounded, &n);
+    *any = (n > 0);
+    return st;
+}
+
+/**
+ * Last visible record in [lo, hi] (F-106; shared by tl_max_ts / tl_prev_ts).
+ * A count is exact, so [x, hi] holds a visible record for every x up to the
+ * answer and for none past it. Windows [hi - d, hi] of 1, 2, 4, ... timestamps
+ * step down from hi until one holds a record (exponential search), and
+ * halving that window finds the answer (binary search): at most
+ * 2 floor(log2(gap + 1)) + 1 counts, gap = hi - answer. A count's error is
+ * returned, never read as "no record".
+ */
+static tl_status_t tl__nav_last_in(const tl_snapshot_t* snap, tl_ts_t lo,
+                                   tl_ts_t hi, tl_ts_t* out) {
+    bool any = false;
+    tl_status_t st;
+    tl_ts_t d = 0;
+    for (;;) {
+        tl_ts_t x;
+        if (tl_sub_overflow_i64(hi, d, &x) || x < lo) {
+            x = lo;
+        }
+        st = tl__nav_any(snap, x, hi, &any);
+        if (st != TL_OK) {
+            return st;
+        }
+        if (any) {
+            lo = x;
+            break;
+        }
+        if (x == lo) {
+            return TL_EOF;
+        }
+        hi = x - 1;
+        d = (d > INT64_MAX / 2) ? INT64_MAX : 2 * d + 1;
     }
 
-    tl_iter_destroy(it);
-
-    if (!found) {
-        return TL_EOF;
+    /* [lo, hi] holds the answer and hi - lo <= d, so nothing below overflows. */
+    while (lo < hi) {
+        tl_ts_t mid = hi - (hi - lo) / 2;   /* lo < mid <= hi */
+        st = tl__nav_any(snap, mid, hi, &any);
+        if (st != TL_OK) {
+            return st;
+        }
+        if (any) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
-
-    *out = last_ts;
+    *out = lo;
     return TL_OK;
 }
 
@@ -1666,7 +1698,7 @@ tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    return tl__nav_last_of_scan(snap, 0, true, out);
+    return tl__nav_last_in(snap, snap->min_ts, snap->max_ts, out);
 }
 
 tl_status_t tl_next_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
@@ -1696,9 +1728,12 @@ tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    /* Forward scan of [TL_TS_MIN, ts): the last record yielded is the
-     * predecessor of ts. */
-    return tl__nav_last_of_scan(snap, ts, false, out);
+    /* The snapshot's bounds enclose every record it holds. */
+    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);
+    if (hi < snap->min_ts) {
+        return TL_EOF;
+    }
+    return tl__nav_last_in(snap, snap->min_ts, hi, out);
 }
 
 /*===========================================================================

@@ -618,9 +618,8 @@ TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
  * adjacent timestamps. These are intended for diagnostic/debugging use cases.
  *
  * **Performance note**: Forward navigation (tl_min_ts, tl_next_ts) is efficient
- * at O(K log P), but backward navigation (tl_max_ts, tl_prev_ts) requires full
- * dataset scan at O(N) due to LSM architecture. For performance-critical paths,
- * use iterators directly or maintain your own bounds tracking.
+ * at O(K log P). Backward navigation (tl_max_ts, tl_prev_ts) searches with
+ * exact counts, O(log G) of them, where G is the gap it crosses (see each).
  *
  * Where: K = component count, P = pages/component, N = total visible records.
  *===========================================================================*/
@@ -651,11 +650,12 @@ TL_API tl_status_t tl_min_ts(const tl_snapshot_t* snap, tl_ts_t* out);
  * @return TL_OK   Success, *out contains maximum timestamp
  *         TL_EOF  No visible records (empty or all deleted)
  *         TL_EINVAL  snap or out is NULL
- *         TL_ENOMEM  Iterator allocation failed
+ *         TL_ENOMEM  A count's allocation failed
  *
- * **WARNING: O(N) COMPLEXITY** - This function scans ALL visible records
- * because LSM iterators only support forward traversal. For large datasets,
- * consider maintaining your own max tracker during append operations.
+ * Complexity: at most 2 floor(log2(G + 1)) + 1 counts (tl_snapshot_count_range),
+ * G being the gap between the largest stored timestamp and the result: one
+ * count when the last stored record is visible. Deletes at the top that no
+ * compaction has applied yet widen G.
  */
 TL_API tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out);
 
@@ -688,12 +688,12 @@ TL_API tl_status_t tl_next_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  * @return TL_OK   Success, *out contains previous timestamp before ts
  *         TL_EOF  No visible records before ts
  *         TL_EINVAL  snap or out is NULL
- *         TL_ENOMEM  Iterator allocation failed
+ *         TL_ENOMEM  A count's allocation failed
  *
- * **WARNING: O(N) COMPLEXITY** - This function scans ALL visible records
- * in [TL_TS_MIN, ts) to find the last one, because LSM iterators only
- * support forward traversal. For large datasets, consider using iterators
- * directly or implementing reverse navigation in your application layer.
+ * Complexity: at most 2 floor(log2(G + 1)) + 1 counts (tl_snapshot_count_range),
+ * G being the gap between min(ts - 1, the largest stored timestamp) and the
+ * result. The cost follows the gap, not the number of records: walking back
+ * over consecutive timestamps takes one count a step.
  *
  * Note: If ts == TL_TS_MIN, returns TL_EOF (no underflow).
  */

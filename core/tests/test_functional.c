@@ -2232,7 +2232,8 @@ TEST_DECLARE(func_next_ts_at_ts_max_eof) {
 }
 
 /* The steps of tl_max_ts and tl_prev_ts: a TL_TEST_HOOKS counter of
- * tl_timelog.c that F-106's tests read. */
+ * tl_timelog.c that F-106's tests read. It counts while f089_visits_start's
+ * switch is on. */
 extern tl_atomic_u64 tl_test_nav_steps;
 
 /* The most counts a backward search may make for a record gap timestamps below

@@ -138,6 +138,13 @@ Focus: correctness fixes from the October 2026 review.
 - `page_spans()` and `views()` over a window late in a long history no
   longer step over every earlier L1 segment: over 8,000 one-record segments a
   span of the last two visits 2 of them, not 8,000.
+- `max_ts()` and `prev_ts()` no longer read every visible record below their
+  bound: they search with counts, logarithmic in the gap they cross, with the
+  same results. Over 8,000 records, `max_ts()` makes one count where 1.4.0
+  read every record, and 100 `prev_ts()` steps back from the end make 100
+  counts where it read about 785,000 records. Walking back with `prev_ts()`,
+  as the `reversed()` error suggests, now costs one count a step over
+  consecutive timestamps.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

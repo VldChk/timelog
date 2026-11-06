@@ -2168,6 +2168,25 @@ mut("F-228-oracle", "oracle", "killed",
     (*_PS, "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1) + 1;   /* MUTANT */"),
     why="a page-span read skips the first L1 segment that reaches t1: fuzz_ops compares page spans with its model")
 
+# ---- backward-navigation (CP7): tl_max_ts and tl_prev_ts search with counts, not a walk of every record (F-106)
+mut("F-106", "core", "killed",
+    (TL, "        d = (d > INT64_MAX / 2) ? INT64_MAX : 2 * d + 1;",
+     "        d = 0;   /* MUTANT: windows of one timestamp: the search walks down */"),
+    only("f106_backward_navigation_costs_as_much_at_500_as_at_8000_records"),
+    why="a backward search steps down one timestamp at a time, linear in the gap it crosses "
+        "(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records)")
+mut("F-106-error", "core", "killed",
+    (TL, "    *any = (n > 0);\n    return st;\n",
+     "    *any = (n > 0);\n    (void)st;\n    return TL_OK;   /* MUTANT: a failed count reads as no record */\n"),
+    only("f106_backward_navigation_returns_a_count_error"),
+    why="max_ts and prev_ts read a count's allocation failure as an empty window and answer TL_EOF or an earlier "
+        "record (plan-a-13; f106_backward_navigation_returns_a_count_error)")
+mut("F-106-oracle", "oracle", "killed",
+    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);",
+     "    tl_ts_t hi = TL_MIN(ts, snap->max_ts);   /* MUTANT: prev_ts may return ts itself */"),
+    why="prev_ts searches [.., ts] instead of [.., ts - 1]: diff_model compares prev_ts with the model at "
+        "existing timestamps")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
