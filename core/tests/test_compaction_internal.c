@@ -1786,6 +1786,40 @@ TEST_DECLARE(cint_delete_debt_extreme_range) {
     tl_segment_release(seg);
     tl_close(tl);
 }
+
+/* CP6D-1B-1: delete debt divides a window's deleted ticks by the window's own
+ * length. In a grid of two epochs, epoch 0's window [1,000, 2,000) ends at
+ * epoch 1's start, 1,500; a delete of [1,000, 1,500) covers it whole: debt
+ * 1.0. Divided by the epoch's window size it would read 0.5, as a minute's
+ * window read as a share of a day would undercount its deletes 1,440 times. */
+TEST_DECLARE(f104_delete_debt_reads_each_window_by_its_own_length) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;   /* no worker reads the grid set below */
+    cfg.window_size = 1000;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_grid_t two;
+    TEST_ASSERT(tl_grid_split(&tl->grid, 1500, TL_TS_MAX, false, 10, &two));
+    tl->grid = two;
+
+    tl_interval_t tombs[1] = {{1000, 1500, false, 1}};
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc, NULL, 0, tombs, 1, cfg.target_page_bytes, 1, &seg));
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &tl->alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, seg));
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    double debt = tl_test_compute_delete_debt(tl, m);
+    tl_manifest_release(m);
+    tl_segment_release(seg);
+    tl_close(tl);
+    TEST_ASSERT_MSG(fabs(debt - 1.0) < 1e-12,
+                    "CP6D-1B-1: a delete over a whole epoch-trimmed window reads a debt below 1.0");
+}
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
@@ -3808,6 +3842,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(cint_delete_debt_unbounded_returns_max);
     /* Delete debt extreme range (1 test) */
     RUN_TEST(cint_delete_debt_extreme_range);
+    RUN_TEST(f104_delete_debt_reads_each_window_by_its_own_length);
     /* A failed publish */
     RUN_TEST(cint_failed_publish_keeps_inputs_and_request);
     RUN_TEST(f118_compaction_drops_only_after_publish);

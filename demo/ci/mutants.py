@@ -2045,6 +2045,12 @@ mut("grid-no-trim", "core", "killed",
      "    if (0 && i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {   /* MUTANT */"),
     why="a window over an epoch's end reaches past the next epoch's start: two L1 windows would overlap "
         "(f104_the_grid_maps_and_splits)")
+mut("debt-epoch-size", "core", "killed",
+    (CMP, "        double ratio = (double)covered / (double)((uint64_t)w_end - (uint64_t)w_start);",
+     "        double ratio = (double)covered / (double)g->e[tl_grid_epoch(g, w_start)].size;   /* MUTANT */"),
+    only("f104_delete_debt_reads_each_window_by_its_own_length"),
+    why="CP6D-1B-1: delete debt divides by the epoch's window size: a delete over a whole epoch-trimmed window reads "
+        "a share of the full size (f104_delete_debt_reads_each_window_by_its_own_length)")
 AD = "core/src/maint/tl_adaptive.c"
 mut("F-221", "core", "killed", (AD, "    double wd = (double)d[(s - 1) / 2] *", "    double wd = (double)d[s - 1] *   /* MUTANT */"),
     why="the window is the longest fill time, not the median: one record at ts 0 sets a 229-year window "
