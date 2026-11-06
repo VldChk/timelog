@@ -235,7 +235,7 @@ ALGO_M = [
     ("M10d", CMP, "    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "    if (ctx.on_drop_handle != NULL) { /* MUTANT */\n        for (size_t i = 0; i < ctx.dropped_len; i++) {\n            ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n        }\n        ctx.dropped_len = 0;\n    }\n    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "killed"),
     ("M11", "core/src/internal/tl_heap.c", "    return a->tie_break_key < b->tie_break_key;", "    return a->tie_break_key > b->tie_break_key;", "equal timestamps merged in reverse source order", "killed"),
     ("M12", TL, "        tl_scan_decision_t decision = fn(ctx, &rec);", "        tl_record_t bad = rec; bad.handle ^= 1;\n        tl_scan_decision_t decision = fn(ctx, &bad);", "tl_scan_range passes a corrupted handle", "killed"),
-    ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    for (size_t i = 0; i < tomb_count; i++) {\n        const tl_interval_t* f = &tombs[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1", "killed"),
+    ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1 (re-anchored by F-102: the segment's slice of the deletes)", "killed"),
     ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "killed"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
     ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "killed"),
@@ -2167,6 +2167,45 @@ mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT:
 mut("F-228-oracle", "oracle", "killed",
     (*_PS, "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1) + 1;   /* MUTANT */"),
     why="a page-span read skips the first L1 segment that reaches t1: fuzz_ops compares page spans with its model")
+
+# ---- tombstone-slices (CP7): F-102 items 2 to 4. Two binary searches find each source's deletes over a read's range;
+# a read takes one source's slice in place and unions only when two or more sources contribute; each count deduction
+# takes only the deletes over its own source.
+_TU = "core/src/internal/tl_tombstone_utils.h"
+_F102V = only("f102_reads_walk_as_many_tombstones_at_10k_as_at_100k")
+mut("F-102-scan", "core", "killed",
+    (_TU, "    while (lo < hi) {   /* the first interval that ends past t1 */\n        size_t mid = lo + (hi - lo) / 2;\n"
+          "        if (!tombs.data[mid].end_unbounded && tombs.data[mid].end <= t1) {\n            lo = mid + 1;\n"
+          "        } else {\n            hi = mid;\n        }\n    }\n",
+     "    while (lo < hi && !tombs.data[lo].end_unbounded && tombs.data[lo].end <= t1) {   /* MUTANT: a scan from the "
+     "first */\n        TL_TEST_TOMB_VISITS(1);\n        lo++;\n    }\n"), _F102V,
+    why="a read scans each source's deletes from the first again (1.4.0): a narrow count or iterator and next_ts walk "
+        "every pending delete before their range (f102_reads_walk_as_many_tombstones_at_10k_as_at_100k)")
+mut("F-102-borrow", "core", "killed",
+    (_TU, "    if (v->len == 0) {\n        *v = s;\n        return TL_OK;\n    }\n",
+     "    if (0) {   /* MUTANT: the first source's slice is copied too */\n        *v = s;\n        return TL_OK;\n    }\n"),
+    only("f102_narrow_reads_copy_no_pending_tombstones"),
+    why="a read copies the deletes over its range though one source holds them all (1.4.0): 256 B for one delete, "
+        "next_ts every delete past its timestamp (f102_narrow_reads_copy_no_pending_tombstones)")
+mut("F-102-deduct", "core", "killed",
+    (A, "    tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},\n"
+        "                                                  eff_lo, eff_hi, eff_hi_unbounded);\n"
+        "    tl_seq_t watermark = tl_segment_applied_seq(seg);",
+     "    tl_intervals_imm_t over = {tombs, tomb_count};   /* MUTANT: every delete of the range */\n"
+     "    tl_seq_t watermark = tl_segment_applied_seq(seg);"), _F102V,
+    why="a segment deducts every delete of the count's range, not only those over its records (1.4.0): a count over "
+        "narrow runs walks the pending deletes once per run (f102_reads_walk_as_many_tombstones_at_10k_as_at_100k)")
+mut("F-102-slice-oracle", "oracle", "killed",
+    (_TU, "        if (!tombs.data[mid].end_unbounded && tombs.data[mid].end <= t1) {",
+     "        if (tombs.data[mid].start < t1) {   /* MUTANT: by start, so the delete that straddles t1 is missed */"),
+    why="a read's slice of the deletes leaves out the one that straddles t1: diff_model's ranges start inside deletes "
+        "(39 of 40 logs mismatch)")
+mut("F-102-union-oracle", "oracle", "killed",
+    (_TU, "    tl_status_t st = tl_tombstones_union_into(acc, *v, s);\n    if (st == TL_OK) {\n"
+          "        *v = tl_intervals_as_imm(acc);\n    }\n    return st;\n",
+     "    (void)acc;\n    return TL_OK;   /* MUTANT: a second source's deletes are dropped */\n"),
+    why="a read keeps the deletes of the first source that holds some: diff_model's logs hold deletes in the "
+        "memtable, sealed memruns and L0 at once (37 of 40 logs mismatch)")
 
 
 def killer(out: str, rc: int) -> str:

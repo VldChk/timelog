@@ -193,18 +193,47 @@ void tl_snapshot_release_internal(tl_snapshot_t* snap) {
  * Tombstone Collection
  *===========================================================================*/
 
-/** Add one segment's tombstones to `out` if they overlap the range. */
-static tl_status_t collect_segment_tombstones(const tl_segment_t* seg,
-                                              tl_intervals_t* out,
-                                              tl_ts_t t1, tl_ts_t t2,
-                                              bool t2_unbounded) {
-    if (!tl_segment_has_tombstones(seg) ||
-        !tl_range_overlaps(seg->tomb_min_ts, seg->tomb_max_ts,
-                           t1, t2, t2_unbounded)) {
-        return TL_OK;
+tl_status_t tl_snapshot_tombstones(const tl_snapshot_t* snap,
+                                   tl_intervals_t* acc,
+                                   tl_intervals_imm_t* out,
+                                   tl_ts_t t1, tl_ts_t t2,
+                                   bool t2_unbounded) {
+    TL_ASSERT(snap != NULL);
+    TL_ASSERT(acc != NULL && acc->len == 0);
+    TL_ASSERT(out != NULL);
+
+    const tl_manifest_t* manifest = snap->manifest;
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    out->data = NULL;
+    out->len = 0;
+
+    /* Active memview tombstones */
+    tl_status_t st = tl_tombstones_view_add(acc, out,
+        tl_tombstones_slice(tl_memview_tombs_imm(mv), t1, t2, t2_unbounded));
+
+    /* Sealed memrun tombstones */
+    for (size_t i = 0; st == TL_OK && i < tl_memview_sealed_len(mv); i++) {
+        const tl_memrun_t* mr = tl_memview_sealed_get(mv, i);
+        if (tl_range_overlaps(tl_memrun_min_ts(mr), tl_memrun_max_ts(mr),
+                              t1, t2, t2_unbounded)) {
+            st = tl_tombstones_view_add(acc, out,
+                tl_tombstones_slice(tl_memrun_tombs_imm(mr), t1, t2, t2_unbounded));
+        }
     }
-    return tl_tombstones_add_intervals(out, tl_segment_tombstones_imm(seg),
-                                       t1, t2, t2_unbounded);
+
+    /* L0 segment tombstones. L1 segments hold none (both L1 builders,
+     * tl_segment_validate). */
+    for (size_t i = 0; st == TL_OK && i < tl_manifest_l0_count(manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
+        if (tl_segment_has_tombstones(seg) &&
+            tl_range_overlaps(seg->tomb_min_ts, seg->tomb_max_ts,
+                              t1, t2, t2_unbounded)) {
+            st = tl_tombstones_view_add(acc, out,
+                tl_tombstones_slice(tl_segment_tombstones_imm(seg), t1, t2, t2_unbounded));
+        }
+    }
+
+    return st;
 }
 
 tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
@@ -215,46 +244,13 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
     TL_ASSERT(out != NULL);
 
     tl_intervals_clear(out);
-
-    const tl_manifest_t* manifest = snap->manifest;
-    const tl_memview_t* mv = tl_snapshot_memview(snap);
-
-    tl_status_t st;
-
-    /* Active memview tombstones */
-    st = tl_tombstones_add_intervals(out, tl_memview_tombs_imm(mv),
-                                     t1, t2, t2_unbounded);
-    if (st != TL_OK) {
-        return st;
+    tl_intervals_imm_t view;
+    tl_status_t st = tl_snapshot_tombstones(snap, out, &view, t1, t2, t2_unbounded);
+    if (st == TL_OK && view.len > 0 && tl_intervals_is_empty(out)) {
+        /* One source: copy the slice it lent. */
+        st = tl_tombstones_add_intervals(out, view, TL_TS_MIN, 0, true);
     }
-
-    /* Sealed memrun tombstones */
-    for (size_t i = 0; i < tl_memview_sealed_len(mv); i++) {
-        const tl_memrun_t* mr = tl_memview_sealed_get(mv, i);
-
-        if (!tl_range_overlaps(tl_memrun_min_ts(mr), tl_memrun_max_ts(mr),
-                               t1, t2, t2_unbounded)) {
-            continue;
-        }
-
-        st = tl_tombstones_add_intervals(out, tl_memrun_tombs_imm(mr),
-                                         t1, t2, t2_unbounded);
-        if (st != TL_OK) {
-            return st;
-        }
-    }
-
-    /* L0 segment tombstones. L1 segments hold none (both L1 builders,
-     * tl_segment_validate). */
-    for (size_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
-        st = collect_segment_tombstones(tl_manifest_l0_get(manifest, i),
-                                        out, t1, t2, t2_unbounded);
-        if (st != TL_OK) {
-            return st;
-        }
-    }
-
-    return TL_OK;
+    return st;
 }
 
 
@@ -329,17 +325,18 @@ tl_status_t tl_snapshot_count_range_internal(const tl_snapshot_t* snap,
         return TL_OK;
     }
 
-    /* Collect tombstone skyline for query range */
+    /* The tombstone skyline over the range: one source's slice is read in
+     * place, several are unioned into skyline (F-102). */
     tl_intervals_t skyline;
     tl_intervals_init(&skyline, snap->alloc);
-    tl_status_t st = tl_snapshot_collect_tombstones(snap, &skyline,
-                                                     t1, t2, t2_unbounded);
+    tl_intervals_imm_t sky_imm;
+    tl_status_t st = tl_snapshot_tombstones(snap, &skyline, &sky_imm,
+                                            t1, t2, t2_unbounded);
     if (st != TL_OK) {
         tl_intervals_destroy(&skyline);
         return st;
     }
 
-    tl_intervals_imm_t sky_imm = tl_intervals_as_imm(&skyline);
     const tl_interval_t* sky_data = sky_imm.data;
     size_t sky_len = sky_imm.len;
 

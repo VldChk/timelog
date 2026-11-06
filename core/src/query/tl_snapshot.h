@@ -125,15 +125,32 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
 void tl_snapshot_release_internal(tl_snapshot_t* snap);
 
 /**
+ * The snapshot's tombstones that overlap [t1, t2) or [t1, +inf), for a read.
+ *
+ * A piecewise-max tombstone map across the active memview, its sealed
+ * memruns and the L0 segments (L1 holds none), unclipped: its first and last
+ * interval may reach past the range. Each source's intervals over the range
+ * come from two binary searches (F-102). When one source holds them all,
+ * *out views that source's array, which lives as long as the snapshot, and
+ * nothing is copied; otherwise *out views their union, built in acc.
+ *
+ * @param snap         Snapshot (must outlive *out)
+ * @param acc          Empty interval set (initialized by caller, who
+ *                     destroys it once done with *out)
+ * @param out          The canonical view
+ * @return TL_OK on success, TL_ENOMEM on failure
+ */
+tl_status_t tl_snapshot_tombstones(const tl_snapshot_t* snap,
+                                   tl_intervals_t* acc,
+                                   tl_intervals_imm_t* out,
+                                   tl_ts_t t1, tl_ts_t t2,
+                                   bool t2_unbounded);
+
+/**
  * Collect tombstones from snapshot into a mutable interval set.
  *
- * Builds a piecewise-max tombstone map across:
- * - Active memview tombstones
- * - Sealed memruns in the memview
- * - Manifest L0/L1 segments (if present)
- *
- * Intervals are filtered to those overlapping [t1, t2) or [t1, +inf).
- * The output set is cleared before insertions.
+ * The set of tl_snapshot_tombstones, as a copy the caller owns (flush and
+ * compaction clip it in place). The output set is cleared first.
  *
  * @param snap         Snapshot (must remain valid)
  * @param out          Output interval set (initialized by caller)

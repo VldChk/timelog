@@ -206,7 +206,9 @@ delete lands before pending tombstones.
 
 **Observations:**
 - Tombstone insertion time is negligible compared to data loading
-- Query filtering cost is O(log T) per page boundary
+- Query filtering costs amortized O(1) per record: a cursor walks the deletes over the range. Finding them
+  costs a binary search, O(log T), per source that holds pending deletes, plus a copy of those in range
+  when two or more sources hold some (F-102)
 - `compact()` physically removes deleted data
 
 ---

@@ -1,7 +1,6 @@
 #include "tl_plan.h"
 #include "../internal/tl_range.h"
 #include "../internal/tl_intervals.h"
-#include "../internal/tl_tombstone_utils.h"
 #include "../storage/tl_manifest.h"
 #include <string.h>
 #include <stdlib.h>
@@ -223,8 +222,7 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
 
     const tl_manifest_t* manifest = snapshot->manifest;
     const tl_memview_t* mv = tl_snapshot_memview(snapshot);
-    tl_intervals_t tombs;
-    tl_intervals_init(&tombs, alloc);
+    tl_intervals_init(&plan->tomb_buf, alloc);
     tl_status_t st;
 
     /* Empty range short-circuit (unbounded ranges are never empty). */
@@ -259,10 +257,6 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         }
 
         st = add_segment_source(plan, seg, seg->generation);
-        if (st != TL_OK) goto fail;
-
-        st = tl_tombstones_add_intervals(&tombs, tl_segment_tombstones_imm(seg),
-                                         t1, t2, t2_unbounded);
         if (st != TL_OK) goto fail;
     }
 
@@ -301,10 +295,6 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
 
         st = add_memrun_source(plan, mr, priority);
         if (st != TL_OK) goto fail;
-
-        st = tl_tombstones_add_intervals(&tombs, tl_memrun_tombs_imm(mr),
-                                         t1, t2, t2_unbounded);
-        if (st != TL_OK) goto fail;
     }
 
     /* Active memview holds the most recent writes; always max priority. */
@@ -316,30 +306,19 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
             st = add_active_source(plan, mv);
             if (st != TL_OK) goto fail;
         }
-
-        st = tl_tombstones_add_intervals(&tombs, tl_memview_tombs_imm(mv),
-                                         t1, t2, t2_unbounded);
-        if (st != TL_OK) goto fail;
     }
 
-    /* Clip the accumulated tombstones to the query range so the
-     * filter pass never visits intervals that cannot affect output. */
-    if (!tl_intervals_is_empty(&tombs)) {
-        if (t2_unbounded) {
-            tl_intervals_clip_lower(&tombs, t1);
-        } else {
-            tl_intervals_clip(&tombs, t1, t2);
-        }
-    }
-
-    plan->tombstones = tl_intervals_take(&tombs, &plan->tomb_count);
-
-    tl_intervals_destroy(&tombs);
+    /* The deletes over the range (F-102): one source's are read in place for
+     * the snapshot's lifetime, several are unioned into tomb_buf. Unclipped:
+     * the filter takes intervals that reach past the range, since a seek past
+     * t2 ends every source. */
+    st = tl_snapshot_tombstones(snapshot, &plan->tomb_buf, &plan->tombs,
+                                t1, t2, t2_unbounded);
+    if (st != TL_OK) goto fail;
 
     return TL_OK;
 
 fail:
-    tl_intervals_destroy(&tombs);
     tl_plan_destroy(plan);
     return st;
 }
@@ -363,9 +342,7 @@ void tl_plan_destroy(tl_plan_t* plan) {
     plan->source_capacity = 0;
     plan->has_active_source = false;
 
-    if (plan->tombstones != NULL) {
-        tl__free(plan->alloc, plan->tombstones);
-        plan->tombstones = NULL;
-    }
-    plan->tomb_count = 0;
+    tl_intervals_destroy(&plan->tomb_buf);
+    plan->tombs.data = NULL;
+    plan->tombs.len = 0;
 }

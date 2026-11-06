@@ -636,7 +636,9 @@ TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
  *         TL_ENOMEM  Iterator allocation failed
  *
  * Complexity: O(K log P) typical - creates iterator and fetches first record.
- * However, if tombstones delete early records, the function must scan past
+ * Pending tombstone intervals cost a binary search per source that holds
+ * some; when two or more sources do, the iterator also copies their union
+ * (F-102). If tombstones delete early records, the function must scan past
  * them to find the first VISIBLE record, degrading to O(N) in tombstone-heavy
  * edge cases. For truly performance-critical paths with heavy deletes,
  * consider maintaining your own min tracker.
@@ -671,9 +673,11 @@ TL_API tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out);
  *         TL_ENOMEM  Iterator allocation failed
  *
  * Complexity: O(K log P) typical - creates iterator at ts+1 and fetches first.
- * However, if tombstones delete records after ts, the function must scan past
- * them to find the first VISIBLE record, degrading to O(N) in tombstone-heavy
- * edge cases.
+ * Pending tombstone intervals cost a binary search per source that holds
+ * some; when two or more sources hold some past ts, the iterator also copies
+ * the union of those (F-102). If tombstones delete records after ts, the
+ * function must scan past them to find the first VISIBLE record, degrading to
+ * O(N) in tombstone-heavy edge cases.
  *
  * Note: If ts == TL_TS_MAX, returns TL_EOF (no overflow).
  */

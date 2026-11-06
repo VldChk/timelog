@@ -138,6 +138,14 @@ Focus: correctness fixes from the October 2026 review.
 - `page_spans()` and `views()` over a window late in a long history no
   longer step over every earlier L1 segment: over 8,000 one-record segments a
   span of the last two visits 2 of them, not 8,000.
+- Reads find the pending deletes over their range with a binary search instead
+  of walking all of them. When those deletes sit in one place, such as the
+  memtable, a read uses them where they are and copies nothing. A count
+  deducts from each part of the log only the deletes over its records. With
+  100,000 point deletes pending in the memtable, a narrow count or iterator,
+  `next_ts()` and `since()` do as much work as with 10,000; 1.4.0 walked them
+  from the first and copied those in range. A full count, `len(log)` and
+  `stats()` still pay for each pending delete over the data they count.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

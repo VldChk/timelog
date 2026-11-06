@@ -27,6 +27,7 @@
 #include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
 #include "query/tl_snapshot.h"
 #include "query/tl_point.h"      /* F-049: TL_POINT_EAGER_MAX */
+#include "internal/tl_tombstone_utils.h"   /* F-102: the tombstone visit counter */
 
 #include <stdbool.h>
 #include <string.h>
@@ -2110,6 +2111,324 @@ TEST_DECLARE(f109_reads_make_no_calloc) {
     TEST_ASSERT_MSG(f157_callocs == 0, msg);
     tl_close(tl);
     TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+/* Tombstone intervals the reads walked between start and stop (the
+ * TL_TEST_HOOKS counter of tl_tombstone_utils.h; binary searches count
+ * nothing). */
+static void f102_visits_start(void) {
+    tl_atomic_store_relaxed_u64(&tl_test_tomb_visits, 0);
+    tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 1);
+}
+
+static uint64_t f102_visits_stop(void) {
+    tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 0);
+    return tl_atomic_load_relaxed_u64(&tl_test_tomb_visits);
+}
+
+/* The manual logs of the F-102 tests, for t: shape 'A' holds records at
+ * 0 .. 2t - 1 compacted into L1. Shape 'B' holds no L1, only narrow runs of
+ * records: an L0 segment at [100, 110), a sealed memrun of one record at 10^12
+ * and an out-of-order run at [200, 211), and the active run at [300, 310),
+ * written after the deletes. With deletes, t point deletes at the odd
+ * timestamps 1 .. 2t - 1 are pending in the memtable: one tombstone source.
+ * On the F-157 allocator when counted. */
+static tl_timelog_t* f102_log(char shape, size_t t, bool deletes, bool counted) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = (size_t)64 << 20;
+    cfg.ooo_budget_bytes = 256;   /* B: the eleventh late record seals */
+    if (counted) {
+        cfg.allocator.malloc_fn = f157_malloc;
+        cfg.allocator.calloc_fn = f157_calloc;
+        cfg.allocator.realloc_fn = f157_realloc;
+        cfg.allocator.free_fn = f157_free;
+    }
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return NULL;
+    }
+    tl_status_t st = TL_OK;
+    if (shape == 'A') {
+        tl_record_t* r = (tl_record_t*)malloc(2 * t * sizeof(*r));   /* the caller's: not counted */
+        st = (r == NULL) ? TL_ENOMEM : TL_OK;
+        for (size_t i = 0; st == TL_OK && i < 2 * t; i++) {
+            r[i].ts = (tl_ts_t)i;
+            r[i].handle = (tl_handle_t)i + 1;
+        }
+        if (st == TL_OK) {
+            st = tl_append_batch(tl, r, 2 * t, 0);
+        }
+        free(r);
+        if (st == TL_OK && (st = tl_flush(tl)) == TL_OK && (st = tl_compact(tl)) == TL_OK) {
+            while ((st = tl_maint_step(tl)) == TL_OK) {
+            }
+            st = (st == TL_EOF) ? TL_OK : st;
+        }
+    } else {
+        for (tl_ts_t ts = 100; st == TL_OK && ts < 110; ts++) {
+            st = tl_append(tl, ts, (tl_handle_t)ts);
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        st = (st == TL_OK) ? tl_append(tl, (tl_ts_t)1000000000000, 1) : st;
+        for (tl_ts_t ts = 200; st == TL_OK && ts < 211; ts++) {
+            st = tl_append(tl, ts, (tl_handle_t)ts);
+        }
+    }
+    for (size_t i = 0; deletes && st == TL_OK && i < t; i++) {
+        st = tl_delete_range(tl, (tl_ts_t)(2 * i + 1), (tl_ts_t)(2 * i + 2));
+    }
+    for (tl_ts_t ts = 300; shape == 'B' && st == TL_OK && ts < 310; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)ts);
+    }
+    if (st != TL_OK) {
+        tl_close(tl);
+        return NULL;
+    }
+    return tl;
+}
+
+/* The trigger state of an f102_log. */
+static bool f102_reached(tl_timelog_t* tl, char shape, size_t t, bool deletes) {
+    tl_stats_t s = func_stats(tl);
+    if (s.tombstone_count != (deletes ? t : 0) || s.memtable_ooo_records != 0) {
+        return false;
+    }
+    if (shape == 'A') {
+        return s.segments_l1 > 0 && s.segments_l0 == 0 && s.memtable_sealed_runs == 0 &&
+               s.memtable_active_records == 0;
+    }
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return false;
+    }
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    bool ok = s.segments_l1 == 0 && s.segments_l0 == 1 && s.memtable_active_records == 10 &&
+              tl_memview_sealed_len(mv) == 1 && tl_memrun_ooo_run_count(tl_memview_sealed_get(mv, 0)) > 0;
+    tl_snapshot_release(snap);
+    return ok;
+}
+
+/* The reads of the F-102 tests: 0-3 on shape A at x = 2t - 1000 (even, so
+ * [x - 5, x + 5) holds 10 records, 5 of them at deleted odd timestamps), 4-5
+ * on shape B: a narrow count and iterator, next_ts, an open-ended iterator,
+ * and a full count and stats over B's narrow runs. */
+enum { F102_OPS = 6, F102_FIRST_B = 4 };
+static const char* const f102_op_name[F102_OPS] = {
+    "tl_snapshot_count_range(x - 5, x + 5)", "tl_iter_range(x - 5, x + 5) and its first record", "tl_next_ts(x)",
+    "tl_iter_since(x - 5) and its first 3 records", "tl_snapshot_count_range(TL_TS_MIN, +inf) over narrow runs",
+    "tl_stats over narrow runs"};
+
+static bool f102_op(int op, const tl_snapshot_t* snap, tl_ts_t x, bool deletes) {
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    tl_ts_t ts = 0;
+    uint64_t c = 0;
+    tl_stats_t s;
+    bool ok = false;
+    tl_ts_t d = deletes ? 1 : 0;
+    switch (op) {
+    case 0: ok = tl_snapshot_count_range(snap, x - 5, x + 5, 0, &c) == TL_OK && c == (deletes ? 5u : 10u); break;
+    case 1: ok = tl_iter_range(snap, x - 5, x + 5, &it) == TL_OK && tl_iter_next(it, &rec) == TL_OK &&
+                 rec.ts == x - 5 + d; break;
+    case 2: ok = tl_next_ts(snap, x, &ts) == TL_OK && ts == x + 1 + d; break;
+    case 3:
+        ok = tl_iter_since(snap, x - 5, &it) == TL_OK;
+        for (tl_ts_t i = 0; ok && i < 3; i++) {
+            ok = tl_iter_next(it, &rec) == TL_OK && rec.ts == x - 5 + d + i * (1 + d);
+        }
+        break;
+    case 4: ok = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c) == TL_OK && c == (deletes ? 22u : 32u); break;
+    case 5: ok = tl_stats(snap, &s) == TL_OK && s.records_estimate == (deletes ? 22u : 32u); break;
+    default: break;
+    }
+    tl_iter_destroy(it);
+    return ok;
+}
+
+/* F-102: each read collected the pending deletes over its range by scanning
+ * each source's tombstones from the first, and copied them into a union; a
+ * count deducted every collected delete from every source. With t point
+ * deletes pending, a narrow count or iterator, next_ts and an open-ended
+ * iterator walked about t intervals, a count over narrow runs about 6t. Each
+ * walks as many at t = 100,000 as at 10,000 now: two binary searches find the
+ * deletes over the range, one source's are read where they are, and a source
+ * deducts only the deletes over its own records. */
+TEST_DECLARE(f102_reads_walk_as_many_tombstones_at_10k_as_at_100k) {
+    static const size_t sizes[2] = {10000, 100000};
+    uint64_t v[F102_OPS][2];
+    char msg[240];
+    for (int k = 0; k < 2; k++) {
+        for (char shape = 'A'; shape <= 'B'; shape++) {
+            tl_timelog_t* tl = f102_log(shape, sizes[k], true, false);
+            TEST_ASSERT_MSG(tl != NULL && f102_reached(tl, shape, sizes[k], true),
+                            "trigger not reached: no F-102 log with its point deletes pending in the memtable");
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            for (int op = (shape == 'A') ? 0 : F102_FIRST_B; op < ((shape == 'A') ? F102_FIRST_B : F102_OPS); op++) {
+                f102_visits_start();
+                bool ok = f102_op(op, snap, (tl_ts_t)(2 * sizes[k]) - 1000, true);
+                v[op][k] = f102_visits_stop();
+                snprintf(msg, sizeof(msg), "%s gave a wrong result at %zu pending deletes", f102_op_name[op], sizes[k]);
+                TEST_ASSERT_MSG(ok, msg);
+            }
+            tl_snapshot_release(snap);
+            tl_close(tl);
+        }
+    }
+    for (int op = 0; op < F102_OPS; op++) {
+        snprintf(msg, sizeof(msg), "F-102: %s walked %llu tombstone intervals at 10,000 pending deletes and %llu at "
+                 "100,000", f102_op_name[op], (unsigned long long)v[op][0], (unsigned long long)v[op][1]);
+        TEST_ASSERT_MSG(v[op][0] == v[op][1], msg);
+    }
+}
+
+/* F-102: a read copied the pending deletes over its range into a new array:
+ * 256 B for the one delete of a narrow range, and next_ts or an open-ended
+ * iterator copied every delete past their start. A source that alone holds
+ * the deletes over a range is read where it is now: with 100,000 point deletes
+ * pending in the memtable, each read allocates as much as on the same log
+ * without them, and a count allocates nothing. */
+TEST_DECLARE(f102_narrow_reads_copy_no_pending_tombstones) {
+    enum { T = 100000 };
+    size_t bytes[F102_OPS][2];
+    char msg[240];
+    for (int del = 0; del < 2; del++) {
+        for (char shape = 'A'; shape <= 'B'; shape++) {
+            f157_live = 0;
+            tl_timelog_t* tl = f102_log(shape, T, del == 1, true);
+            TEST_ASSERT_MSG(tl != NULL && f102_reached(tl, shape, T, del == 1),
+                            "trigger not reached: no F-102 log with its point deletes pending in the memtable");
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            for (int op = (shape == 'A') ? 0 : F102_FIRST_B; op < ((shape == 'A') ? F102_FIRST_B : F102_OPS); op++) {
+                size_t base = f157_live;
+                f157_peak = base;
+                bool ok = f102_op(op, snap, (tl_ts_t)(2 * T) - 1000, del == 1);
+                bytes[op][del] = f157_peak - base;
+                snprintf(msg, sizeof(msg), "%s gave a wrong result", f102_op_name[op]);
+                TEST_ASSERT_MSG(ok, msg);
+                TEST_ASSERT_EQ_SIZE(base, f157_live);
+            }
+            tl_snapshot_release(snap);
+            tl_close(tl);
+            TEST_ASSERT_EQ_SIZE(0, f157_live);
+        }
+    }
+    for (int op = 0; op < F102_OPS; op++) {
+        bool count = (op == 0 || op == 4);
+        snprintf(msg, sizeof(msg), "F-102: %s allocated %zu B with 100,000 deletes pending and %zu B without%s",
+                 f102_op_name[op], bytes[op][1], bytes[op][0], count ? " (want 0)" : "");
+        TEST_ASSERT_MSG(bytes[op][1] == bytes[op][0] && (!count || bytes[op][1] == 0), msg);
+    }
+}
+
+/* F-102: a read takes the deletes over its range unclipped, in place when one
+ * source holds them, so an interval may reach past either end of the range and
+ * the filter may seek past t2. Deletes sit in an L0 segment, in a sealed
+ * memrun and in the memtable, over records in L1, L0, the sealed memrun and
+ * the memtable. Every range between the edges below, bounded and open-ended,
+ * iterates and counts what a model keeps: a record is gone when a later delete
+ * covers it. */
+TEST_DECLARE(f102_unclipped_deletes_match_a_model) {
+    enum { MAXR = 640 };
+    static struct { tl_ts_t ts; tl_handle_t h; int seq; } rec[MAXR];
+    static struct { tl_ts_t a, b; int seq; } del[8];
+    size_t nr = 0, nd = 0;
+    int seq = 0;
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 10;
+    cfg.ooo_budget_bytes = 256;   /* the eleventh late record seals */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+#define F102_APPEND(t, hd) do { TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (t), (hd))); \
+        rec[nr].ts = (t); rec[nr].h = (hd); rec[nr++].seq = ++seq; } while (0)
+#define F102_DELETE(x, y) do { TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, (x), (y))); \
+        del[nd].a = (x); del[nd].b = (y); del[nd++].seq = ++seq; } while (0)
+    for (tl_ts_t t = 0; t < 200; t++) {                 /* L1 */
+        F102_APPEND(t, (tl_handle_t)t + 1);
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    for (tl_ts_t t = 0; t < 200; t++) {                 /* L0, with two deletes */
+        F102_APPEND(t, (tl_handle_t)t + 1000);
+    }
+    F102_DELETE(15, 35);
+    F102_DELETE(150, 152);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    F102_APPEND(1000000, 5000);                         /* a sealed memrun with a delete */
+    F102_DELETE(50, 70);
+    for (tl_ts_t t = 100; t < 111; t++) {
+        F102_APPEND(t, (tl_handle_t)t + 2000);
+    }
+    F102_DELETE(60, 120);                               /* the memtable */
+    F102_DELETE(180, 190);
+    for (tl_ts_t t = 300; t < 310; t++) {
+        F102_APPEND(t, (tl_handle_t)t + 3000);
+    }
+#undef F102_APPEND
+#undef F102_DELETE
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t s;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+    const tl_memview_t* mv = tl_snapshot_memview(snap);
+    TEST_ASSERT_MSG(s.segments_l1 == 20 && s.segments_l0 == 1 && tl_memview_sealed_len(mv) == 1 &&
+                    tl_memrun_tombs_imm(tl_memview_sealed_get(mv, 0)).len == 1 &&
+                    tl_memview_tomb_len(mv) == 2 && s.memtable_active_records == 10,
+                    "trigger not reached: deletes in an L0 segment, a sealed memrun and the memtable");
+
+    static const tl_ts_t edge[] = {TL_TS_MIN, 0, 10, 14, 15, 16, 30, 34, 35, 36, 50, 55, 60, 65, 69, 70, 100,
+                                   105, 119, 120, 121, 150, 151, 152, 185, 190, 199, 200, 305, 310, 1000000,
+                                   1000001};
+    const size_t ne = sizeof(edge) / sizeof(edge[0]);
+    char msg[200];
+    for (size_t i = 0; i < ne; i++) {
+        for (size_t j = i; j <= ne; j++) {               /* j == ne: [edge[i], +inf) */
+            bool unb = (j == ne);
+            tl_ts_t a = edge[i];
+            tl_ts_t b = unb ? 0 : edge[j];
+            uint64_t want = 0;
+            uint64_t hash = 0;
+            for (size_t r = 0; r < nr; r++) {
+                bool live = rec[r].ts >= a && (unb || rec[r].ts < b);
+                for (size_t d = 0; live && d < nd; d++) {
+                    live = !(del[d].seq > rec[r].seq && rec[r].ts >= del[d].a && rec[r].ts < del[d].b);
+                }
+                want += live;
+                hash += live ? (uint64_t)rec[r].ts * 1000003u + rec[r].h : 0;
+            }
+            tl_iter_t* it = NULL;
+            TEST_ASSERT_STATUS(TL_OK, unb ? tl_iter_since(snap, a, &it) : tl_iter_range(snap, a, b, &it));
+            tl_record_t rr;
+            uint64_t got = 0;
+            uint64_t got_hash = 0;
+            tl_ts_t prev = TL_TS_MIN;
+            while ((st = tl_iter_next(it, &rr)) == TL_OK) {
+                TEST_ASSERT(rr.ts >= prev && rr.ts >= a && (unb || rr.ts < b));
+                prev = rr.ts;
+                got++;
+                got_hash += (uint64_t)rr.ts * 1000003u + rr.handle;
+            }
+            tl_iter_destroy(it);
+            TEST_ASSERT_STATUS(TL_EOF, st);
+            uint64_t c = 0;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, a, b, unb, &c));
+            snprintf(msg, sizeof(msg), "[%lld, %s%lld): iterated %llu, counted %llu, model %llu",
+                     (long long)a, unb ? "+inf " : "", (long long)b, (unsigned long long)got,
+                     (unsigned long long)c, (unsigned long long)want);
+            TEST_ASSERT_MSG(got == want && got_hash == hash && c == want, msg);
+        }
+    }
+    tl_snapshot_release(snap);
+    tl_close(tl);
 }
 
 TEST_DECLARE(func_stats_active_memtable_filtered) {
@@ -4571,6 +4890,9 @@ void run_functional_tests(void) {
     RUN_TEST(f049_point_lookup_streams_many_duplicates);
     RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
     RUN_TEST(f109_reads_make_no_calloc);
+    RUN_TEST(f102_reads_walk_as_many_tombstones_at_10k_as_at_100k);
+    RUN_TEST(f102_narrow_reads_copy_no_pending_tombstones);
+    RUN_TEST(f102_unclipped_deletes_match_a_model);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */

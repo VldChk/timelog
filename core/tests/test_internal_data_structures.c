@@ -17,6 +17,7 @@
 #include "internal/tl_alloc.h"
 #include "internal/tl_recvec.h"
 #include "internal/tl_intervals.h"
+#include "internal/tl_tombstone_utils.h"
 #include "internal/tl_heap.h"
 #include "internal/tl_math.h"
 #include "internal/tl_sort.h"
@@ -1713,6 +1714,57 @@ TEST_DECLARE(ds_heap_replace_top_becomes_smallest) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-102: tl_tombstones_slice finds a read's deletes with two binary searches
+ * instead of a scan from the first interval. It must keep exactly what the
+ * scan kept: the intervals that end past t1 (an unbounded one never ends) and
+ * start before t2, which are contiguous. Random canonical sets of later and
+ * later deletes, some ending unbounded; range edges on, next to and between
+ * interval edges, and at TL_TS_MIN and TL_TS_MAX. */
+TEST_DECLARE(f102_slice_matches_an_overlap_scan) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    uint64_t x = 88172645463325252ull;
+#define F102_RND(n) (x ^= x << 13, x ^= x >> 7, x ^= x << 17, (tl_ts_t)(x % (uint64_t)(n)))
+    size_t nonempty = 0;
+    for (int round = 0; round < 600; round++) {
+        tl_intervals_t iv;
+        tl_intervals_init(&iv, &alloc);
+        tl_seq_t seq = 1;
+        for (int i = round % 17; i > 0; i--) {
+            tl_ts_t a = F102_RND(200) - 100;
+            TEST_ASSERT_STATUS(TL_OK, intervals_insert_seq(&iv, a, a + 1 + F102_RND(9), seq++));
+        }
+        if (round % 4 == 0) {
+            TEST_ASSERT_STATUS(TL_OK, intervals_insert_unbounded_seq(&iv, F102_RND(200) - 50, seq++));
+        }
+        TEST_ASSERT(tl_intervals_validate(&iv));
+        tl_intervals_imm_t all = tl_intervals_as_imm(&iv);
+        for (int q = 0; q < 60; q++) {
+            tl_ts_t t1 = (q % 9 == 0) ? TL_TS_MIN : F102_RND(240) - 120;
+            tl_ts_t t2 = (q % 7 == 0) ? TL_TS_MAX : t1 + 1 + F102_RND(30);
+            bool unb = (q % 5 == 0);
+            tl_intervals_imm_t s = tl_tombstones_slice(all, t1, t2, unb);
+            size_t first = all.len;
+            size_t n = 0;
+            for (size_t i = 0; i < all.len; i++) {
+                const tl_interval_t* v = &all.data[i];
+                if ((v->end_unbounded || v->end > t1) && (unb || v->start < t2)) {
+                    first = (n == 0) ? i : first;
+                    n++;
+                    TEST_ASSERT_EQ_SIZE(first + n - 1, i);   /* contiguous */
+                }
+            }
+            TEST_ASSERT_EQ_SIZE(n, s.len);
+            TEST_ASSERT(n == 0 ? s.data == NULL : s.data == all.data + first);
+            nonempty += (n > 0);
+        }
+        tl_intervals_destroy(&iv);
+    }
+#undef F102_RND
+    TEST_ASSERT_MSG(nonempty > 10000, "trigger not reached: few ranges overlap a delete");
+    tl__alloc_destroy(&alloc);
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1775,6 +1827,7 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(f048_splice_widest_stack_union_allocates_nothing);
     RUN_TEST(f048_point_deletes_allocate_log_n_times);
     RUN_TEST(f043_shared_splice_matches_cell_model);
+    RUN_TEST(f102_slice_matches_an_overlap_scan);
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);

@@ -94,11 +94,11 @@ typedef struct tl_plan {
     size_t          source_count;
     size_t          source_capacity;
 
-    /* Tombstone intervals from all sources.
-     * Merged and sorted for efficient filtering.
-     * Intervals are COPIED into this array. */
-    tl_interval_t*  tombstones;
-    size_t          tomb_count;
+    /* The deletes over the range, canonical and unclipped (F-102): when one
+     * source holds them all, tombs views that source's array, which lives as
+     * long as the snapshot; otherwise it views their union in tomb_buf. */
+    tl_intervals_imm_t tombs;
+    tl_intervals_t     tomb_buf;
 
     /* True iff the active memview was added as a source (per-record
      * watermarks). Set ONLY when the active source is actually added
@@ -119,7 +119,8 @@ typedef struct tl_plan {
  *    that starts at the first segment reaching t1 (F-089)
  * 2. Prunes memruns that don't overlap [t1, t2)
  * 3. Creates iterators for overlapping sources
- * 4. Collects and clips tombstone intervals (L1 holds none)
+ * 4. Collects the tombstone intervals over the range (L1 holds none), in
+ *    place when one source holds them (tl_snapshot_tombstones)
  *
  * @param plan         Plan to initialize
  * @param snapshot     Source snapshot (must remain valid)
@@ -167,13 +168,13 @@ TL_INLINE tl_iter_source_t* tl_plan_source(tl_plan_t* plan, size_t idx) {
 /** Get tombstone intervals. */
 TL_INLINE const tl_interval_t* tl_plan_tombstones(const tl_plan_t* plan) {
     TL_ASSERT(plan != NULL);
-    return plan->tombstones;
+    return plan->tombs.data;
 }
 
 /** Get tombstone count. */
 TL_INLINE size_t tl_plan_tomb_count(const tl_plan_t* plan) {
     TL_ASSERT(plan != NULL);
-    return plan->tomb_count;
+    return plan->tombs.len;
 }
 
 /** Check if plan is empty (no data sources). */
