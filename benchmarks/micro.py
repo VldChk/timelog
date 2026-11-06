@@ -243,6 +243,18 @@ def py_iter_l1():
     return (pc() - t0) / q * 1e6
 
 
+@bench("F-089", "us/op")
+def py_since_l1():
+    """An unbounded iterator, log[k:], created and closed at 20,000 L1 segments: 1.4.0 also counted every segment
+    from k on at creation (len() counts on first use since F-089), and the plan's per-segment sources are the core's
+    half of F-089."""
+    log, q = many_l1(), 200
+    t0 = pc()
+    for k in range(q):
+        log[k:].close()
+    return (pc() - t0) / q * 1e6
+
+
 def retention_ticks(log, ticks, per_tick, keep=None):
     """Append per_tick fresh payloads, delete them, flush and compact; returns the weakrefs."""
     refs, t = [], 1_000

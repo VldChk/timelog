@@ -3276,76 +3276,35 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     pyit->handle_ctx = hctx;
     pyit->engine_ctx = ectx;
     pyit->pin = pin;
-    pyit->remaining_count = 0;
     pyit->closed = 0;
 
-    /* Normalized range for view()/__len__/repr plus the count-precompute bounds,
-     * assigned per mode in ONE switch. The two encodings deliberately
-     * DIVERGE at the TS_MAX edge (half-open invariant): SINCE normalizes
-     * range_t2 to TL_TS_MAX but counts UNBOUNDED (includes TS_MAX), while
-     * RANGE(t1, TS_MAX) stays bounded (excludes TS_MAX); EQUAL/POINT at
-     * t1 == TS_MAX likewise counts unbounded. Never derive one encoding
-     * from the other — they differ by exactly one record at the boundary.
-     * view() takes the count's unbounded flag with it (range_unbounded),
-     * so its spans include TS_MAX exactly when the iterator does (F-010). */
-    tl_ts_t count_t1, count_t2;
-    int count_unbounded;
+    /* The normalized range of view(), len() and repr, one switch per mode.
+     * range_unbounded marks [range_t1, +inf), TL_TS_MAX included: since(),
+     * all() and point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count
+     * ignores. RANGE(t1, TS_MAX) stays bounded and excludes TS_MAX (the
+     * half-open invariant), so never derive the flag from range_t2: the two
+     * differ by one record at the boundary. view() spans include TS_MAX
+     * exactly when the iterator does (F-010). len() counts this range in the
+     * pinned snapshot on first use, never here (F-089). */
     switch (mode) {
         case ITER_MODE_RANGE:
-            pyit->range_t1 = t1; pyit->range_t2 = t2;
-            count_t1 = t1; count_t2 = t2; count_unbounded = 0;
+            pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;
             break;
         case ITER_MODE_SINCE:
-            pyit->range_t1 = t1; pyit->range_t2 = TL_TS_MAX;
-            count_t1 = t1; count_t2 = 0; count_unbounded = 1;
+            pyit->range_t1 = t1; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;
             break;
         case ITER_MODE_UNTIL:
-            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2;
-            count_t1 = TL_TS_MIN; count_t2 = t2; count_unbounded = 0;
+            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2; pyit->range_unbounded = 0;
             break;
         case ITER_MODE_EQUAL:
         case ITER_MODE_POINT:
             pyit->range_t1 = t1;
             pyit->range_t2 = (t1 < TL_TS_MAX) ? t1 + 1 : TL_TS_MAX;
-            count_t1 = t1;
-            count_t2 = (t1 < TL_TS_MAX) ? t1 + 1 : 0;
-            count_unbounded = (t1 == TL_TS_MAX) ? 1 : 0;
+            pyit->range_unbounded = (t1 == TL_TS_MAX) ? 1 : 0;
             break;
         default:
-            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = TL_TS_MAX;
-            count_t1 = TL_TS_MIN; count_t2 = 0; count_unbounded = 1;
+            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;
             break;
-    }
-    pyit->range_unbounded = count_unbounded;
-
-    /* Deliberately NO thread-state detach here. The count is a cheap
-     * fence-pointer walk (O(K log P)), but detaching on EVERY iterator
-     * creation signals the GIL condvar and resets other threads'
-     * switch-interval timers: a hot reader loop creating slices
-     * back-to-back then wins every GIL handoff race indefinitely,
-     * starving the writer (measured 461x ingest collapse; v1.3
-     * usability lab, hft persona). Keeping the state attached restores
-     * normal ~5ms GIL fairness; on free-threaded builds there is no
-     * GIL to release anyway. */
-    st = tl_snapshot_count_range(snap, count_t1, count_t2,
-                                  count_unbounded,
-                                  &pyit->remaining_count);
-    if (st != TL_OK) {
-        /* Clear the iterator's pointers before Py_DECREF so its cleanup
-         * does not double-release the resources we release manually here
-         * via tl_py_release_snapshot_pinned. */
-        pyit->iter = NULL;
-        pyit->pinned_snapshot = NULL;
-        pyit->handle_ctx = NULL;
-        pyit->engine_ctx = NULL;
-        pyit->pin = NULL;
-        pyit->closed = 1;
-        tl_iter_destroy(it);
-        Py_DECREF(pyit->owner);
-        pyit->owner = NULL;
-        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
-        Py_DECREF(pyit);
-        return TL_PY_RAISE_STATUS(self, st);
     }
 
     return (PyObject*)pyit;

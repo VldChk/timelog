@@ -496,14 +496,18 @@ class Timelog(_CTimelog):
         return int(s["storage"]["records_estimate"])
 
     def __contains__(self, ts: object) -> bool:
-        """Return True if any record exists at exactly ``ts`` (O(log n)).
+        """Return True if any record exists at exactly ``ts``.
 
-        Without this, Python's fallback would full-scan ``(ts, obj)`` tuples
-        and silently answer False for timestamps that exist.
+        Takes the first record of ``point(ts)`` instead of counting its
+        matches. The lookup is a binary search in each source that can hold
+        ``ts`` (one L1 segment, every L0 segment and memtable run), so its
+        cost grows with the L0 segments; it is not O(log n) overall.
+        Without this, Python's fallback would full-scan ``(ts, obj)``
+        tuples and silently answer False for timestamps that exist.
         """
         it = self.point(_coerce_ts(ts))
         try:
-            return len(it) > 0          # precomputed count; nothing consumed
+            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)
         finally:
             it.close()
 

@@ -500,6 +500,48 @@ class TestSlicing:
             it.close()
             assert len(it) == 0
 
+    def test_f089_len_counted_on_first_use_is_exact(self):
+        """F-089: an iterator counts its range on the first len() or repr(), not at creation (the counted test is
+        test_py_iter.c's f089_iterator_creation_does_not_count). Asked first after k rows were consumed, through
+        next() or next_batch(), len() and repr() report the n - k left. Records in L1, L0 and the memtable, with
+        duplicates and a delete; to_dict() loops on the same len() (test_export.py checks to_numpy()'s sizes)."""
+        from timelog import Timelog
+
+        with Timelog(maintenance="disabled", busy_policy="flush") as log:
+            log.extend((ts, ts) for ts in range(0, 300, 3))
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            log.extend((ts, ts) for ts in range(1, 300, 3))
+            log.flush()
+            log.extend((ts, ts) for ts in range(2, 300, 3))
+            log.extend([(150, "dup"), (150, "dup2")])
+            del log[10:20]
+            s = log.stats()["storage"]
+            assert s["segments_l1"] > 0 and s["segments_l0"] > 0, f"trigger not reached: {s}"
+            makes = [lambda: log[:], lambda: log[5:200], lambda: log.since(100), lambda: log.until(100),
+                     lambda: log.point(150), lambda: log.equal(11), lambda: log[400:]]
+            for make in makes:
+                rows = list(make())
+                n = len(rows)
+                for k in sorted({0, min(1, n), n // 2, n}):
+                    for first in ("len", "repr"):
+                        it = make()
+                        if k == 1:
+                            next(it)
+                        elif k:
+                            it.next_batch(k)
+                        if first == "repr":
+                            assert f"remaining={n - k}>" in repr(it)
+                        assert len(it) == n - k
+                        assert f"remaining={n - k}>" in repr(it)
+                        assert list(it) == rows[k:]
+                        assert len(it) == 0 and repr(it) == "<TimelogIter closed>"
+            rows = list(log[:])
+            assert len(rows) == 300 - 10 + 2
+            assert len(log.to_dict()) == len({t for t, _ in rows})
+
 
 
     def test_point_max_timestamp_len_matches_equal(self):
@@ -1524,6 +1566,67 @@ class TestProtocols:
         assert not log
         if log:
             log.close()
+
+    def test_f049_contains_reads_one_record_and_never_counts(self):
+        """F-049: `ts in log` asks whether point(ts) yields a record. 1.4.0 asked len(point(ts)), which counts
+        every match in every source. Counted: the len() calls on the point iterator, through a subclass whose
+        point() returns a counting wrapper."""
+        from timelog import Timelog
+
+        wrappers = []
+
+        class Counted:
+            def __init__(self, it):
+                self.it, self.lens = it, 0
+                wrappers.append(self)
+
+            def __len__(self):
+                self.lens += 1
+                return len(self.it)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self.it)
+
+            def close(self):
+                self.it.close()
+
+        class Spy(Timelog):
+            def point(self, ts):
+                return Counted(super().point(ts))
+
+        with Spy(maintenance="disabled") as log:
+            log.extend([(5, None)] * 1000)
+            assert 5 in log
+            assert 6 not in log
+        assert len(wrappers) == 2, "trigger not reached: `in` did not call point()"
+        assert [w.lens for w in wrappers] == [0, 0], "`in` asked the point iterator's len()"
+
+    def test_f049_contains_in_every_layer(self):
+        """F-049: `ts in log` is True for 1 and 1,000 records at ts (a None payload included) and False for none and
+        for a deleted ts, with the records in L1, in L0 and in the memtable, and the deletes pending above them."""
+        from timelog import Timelog
+
+        bases = (0, 10_000, 20_000)                 # L1, L0, memtable
+        with Timelog(maintenance="disabled", busy_policy="flush") as log:
+            for base in bases:
+                log.append(base + 1, None)
+                log.extend([(base + 2, k) for k in range(1000)])
+                log.append(base + 3, "deleted")
+                if base != bases[2]:
+                    log.flush()
+                if base == bases[0]:
+                    log.compact()
+                    while log.maint_step():
+                        pass
+            for base in bases:
+                del log[base + 3]
+            s = log.stats()["storage"]
+            assert s["segments_l1"] == 1 and s["segments_l0"] == 1, f"trigger not reached: {s}"
+            for base in bases:
+                assert [base + k in log for k in (1, 2, 3, 4)] == [True, True, False, False], base
 
     def test_f133_views_is_the_facade_name_only(self):
         """1.4.0: _timelog.Timelog.views was a second name of page_spans, and a views() error named page_spans."""

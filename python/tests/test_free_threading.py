@@ -421,3 +421,89 @@ def test_f070_import_keeps_the_gil_off_without_python_gil(compat_runtime, compat
         capture_output=True, env=env, text=True, timeout=60, check=False,
     )
     assert (proc.returncode, proc.stdout.strip()) == (0, "False"), proc.stdout + proc.stderr[-2000:]
+
+
+@pytest.mark.parametrize("seconds", [2.0, pytest.param(10.0, marks=pytest.mark.stress)])
+def test_f164_short_reads_next_to_an_appender_and_close(compat_runtime, run_isolated, seconds):
+    """F-164, decision D16 (documented, no code): on 3.14t a read takes the log's lock to take its snapshot, so short
+    reads on one log take turns (F-152's invariant keeps the pin and the snapshot in one hold). They must stay exact
+    and safe next to a writer and close(). Eight readers loop point(), `in` and log[ts] over records 0..999 (each
+    value its timestamp) while a thread appends above them and the background worker flushes and compacts; close()
+    raises while a reader holds an iterator; then close() is retried while the readers still run, until one lands
+    between their pins, and the readers stop on the closed error."""
+    compat_runtime.require_free_threaded_build()
+
+    script = dedent(
+        """
+        import json, sys, threading, time
+        from timelog import Timelog, TimelogError
+
+        seconds, n = float(sys.argv[1]), 1000
+        log = Timelog()
+        log.extend((ts, ts) for ts in range(n))
+        go, stop = threading.Barrier(10), threading.Event()
+        reads, bad, appended, ended = [0] * 8, [], [0], [0] * 8
+
+        def closed(e):
+            if "Timelog is closed" not in str(e):
+                raise e
+
+        def reader(k):
+            go.wait()
+            ts = k
+            while True:
+                ts = (ts + 7) % n
+                try:
+                    ok = log[ts] == [ts] and ts in log and list(log.point(ts)) == [(ts, ts)]
+                except TimelogError as e:
+                    closed(e)
+                    ended[k] = 1          # the only way out: the close landed while this reader read
+                    return
+                if not ok:
+                    bad.append(ts)
+                reads[k] += 1
+
+        def appender():
+            go.wait()
+            ts = n
+            while not stop.is_set():
+                try:
+                    log.append(ts, ts)
+                except TimelogError as e:
+                    return closed(e)
+                ts += 1
+                appended[0] += 1
+
+        threads = [threading.Thread(target=reader, args=(k,)) for k in range(8)] + [threading.Thread(target=appender)]
+        for t in threads:
+            t.start()
+        held = log.all()
+        go.wait()
+        time.sleep(seconds)
+        try:
+            log.close()
+            refused = "closed"
+        except TimelogError as e:
+            refused = str(e)
+        held.close()
+        stop.set()
+        tries = 1
+        while True:
+            try:
+                log.close()
+                break
+            except TimelogError as e:
+                assert "active reader" in str(e), e
+                tries += 1
+        for t in threads:
+            t.join()
+        print(json.dumps({"reads": reads, "bad": bad[:10], "appended": appended[0], "refused": refused,
+                          "tries": tries, "ended_on_close": sum(ended)}))
+        """
+    )
+
+    out = run_isolated(script, seconds, timeout=seconds + 90)
+    assert min(out["reads"]) > 0 and out["appended"] > 0, f"trigger not reached: {out}"
+    assert out["ended_on_close"] == 8, f"a reader did not end on the closed error: {out}"
+    assert "active reader" in out["refused"], f"close() with an open reader did not raise: {out}"
+    assert out["bad"] == [], f"a short read returned a wrong answer: {out}"

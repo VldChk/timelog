@@ -2058,6 +2058,17 @@ mut("F-081-ci-install", "ci", "killed",
      '          python -m pip install "${sdist_path}[test]"\n'),
     why="packaging-pr installs the sdist but runs no test on it, so a file the allow-list drops goes unseen "
         "(test_f081_packaging_pr_checks_the_sdist_and_runs_the_suite_on_its_install)")
+# ---- binding-read-path (CP7): the binding halves of F-089 (with F-102 item 1) and F-049. The core halves are
+# l1-read-path's; F-164 is decision D16 (documented, no code: no row) ------------------------------------------------
+mut("F-089-lazy", "py", "killed",
+    (PYT, "    return (PyObject*)pyit;\n",
+     "    (void)PyObject_Length((PyObject*)pyit);   /* MUTANT: creation counts the range again, as 1.4.0 */\n"
+     "    return (PyObject*)pyit;\n"),
+    why="every iterator counts its range when it is created (binding ctest f089_iterator_creation_does_not_count)")
+mut("F-049-contains", "py", "killed",
+    ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
+     "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
+    why="`ts in log` counts every record at ts (test_f049_contains_reads_one_record_and_never_counts)")
 
 
 def killer(out: str, rc: int) -> str:
