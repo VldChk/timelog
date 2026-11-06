@@ -2344,16 +2344,16 @@ static uint64_t f106_rand(uint64_t n) {
 /* F-106: tl_max_ts and tl_prev_ts answer as a walk of the visible records
  * does, for 2,000 probes per log, on random logs: out-of-order appends,
  * duplicates, deletes (some over the last records), flushes and compactions
- * between them, records at TL_TS_MIN + 1 and TL_TS_MAX - 1. A record at
- * TL_TS_MAX itself tests max_ts's unbounded count; core/U6 (D5) will reject
- * that write. */
+ * between them, records at TL_TS_MIN + 1 and TL_TS_MAX - 1. Logs 3 and 4
+ * also write at TL_TS_MAX itself, for max_ts's unbounded count; core/U6 (D5)
+ * will reject that write. In logs 1 and 2 max_ts crosses deleted tails. */
 TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
     enum { LOGS = 4, ROUNDS = 4, OPS = 300, PROBES = 500, MAXV = 4096 };
     static const tl_ts_t extreme[3] = {TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MAX};
     static const tl_ts_t edge[6] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MIN + 2, 0, TL_TS_MAX - 1, TL_TS_MAX};
     static tl_ts_t vis[MAXV];
     char msg[200];
-    uint64_t reach[7] = {0};   /* rounds that read L0, L1, sealed runs, OOO records, deletes, both extremes */
+    uint64_t reach[8] = {0};   /* rounds that read each state (the message below) */
     for (uint64_t seed = 1; seed <= LOGS; seed++) {
         f106_rng = seed * 0x9E3779B97F4A7C15ull;
         tl_config_t cfg;
@@ -2374,7 +2374,7 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
                 } else if (r < 75) {
                     st = tl_append(tl, t - (tl_ts_t)f106_rand(600), (tl_handle_t)op + 1);
                 } else if (r < 78) {
-                    st = tl_append(tl, extreme[f106_rand(3)], (tl_handle_t)op + 1);
+                    st = tl_append(tl, extreme[f106_rand(seed <= 2 ? 2 : 3)], (tl_handle_t)op + 1);
                 } else if (r < 88) {
                     tl_ts_t a = t - (tl_ts_t)f106_rand(800);
                     st = tl_delete_range(tl, a, a + 1 + (tl_ts_t)f106_rand(100));
@@ -2415,6 +2415,7 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
             reach[4] += s.tombstone_count > 0;
             reach[5] += nv > 0 && vis[0] == TL_TS_MIN + 1;
             reach[6] += nv > 0 && vis[nv - 1] == TL_TS_MAX;
+            reach[7] += nv > 0 && vis[nv - 1] < s.max_ts;   /* the last stored record is deleted */
 
             tl_ts_t got = 0;
             tl_status_t st = tl_max_ts(snap, &got);
@@ -2451,9 +2452,9 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
         }
         tl_close(tl);
     }
-    for (int i = 0; i < 7; i++) {
-        snprintf(msg, sizeof(msg), "trigger not reached: no round read state %d "
-                 "(L0, L1, sealed runs, OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX)", i);
+    for (int i = 0; i < 8; i++) {
+        snprintf(msg, sizeof(msg), "trigger not reached: no round read state %d (L0, L1, sealed runs, "
+                 "OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX, a deleted last record)", i);
         TEST_ASSERT_MSG(reach[i] > 0, msg);
     }
 }
