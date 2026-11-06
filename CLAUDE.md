@@ -897,7 +897,7 @@ latest results.
 
 ### CI Workflows
 
-The project has extensive CI in `.github/workflows/` (17 workflows). Key workflows:
+The project has extensive CI in `.github/workflows/` (15 workflows). Key workflows:
 - `tests-pr.yml` — C core + binding + Python tests on PR (includes Layer A static check)
 - `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg)
 - `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs
@@ -908,7 +908,6 @@ The project has extensive CI in `.github/workflows/` (17 workflows). Key workflo
 - `codeql.yml` / `dependency-review.yml` — Security analysis
 - `docs-check.yml` — Docs consistency (`demo/ci/check_docs_consistency.py`)
 - `release-pypi.yml` / `release-testpypi.yml` — PyPI publishing
-- `claude.yml` / `claude-code-review.yml` — Claude Code automation
 
 ### When In Doubt
 
