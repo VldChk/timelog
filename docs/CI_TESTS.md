@@ -91,7 +91,8 @@ it), so a skipped group cannot pass with 0 tests:
 
 ## Required Branch Protection Checks
 
-Two repository rulesets protect `main`. They are settings, which the owner keeps in step with this section:
+This section specifies the two repository rulesets that protect `main`. They are settings, not files: the owner
+keeps them in step with it, and `gh api repos/VldChk/timelog/rules/branches/main` shows what is set.
 
 1. Ruleset A targets the default branch and requires a pull request with 1 approval, Copilot code review and signed
    commits. Its one bypass actor, the Repository admin role, has the mode "pull requests only": the admin can merge

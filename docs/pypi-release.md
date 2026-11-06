@@ -172,5 +172,5 @@ git tag -s "v${version}" -m "timelog-lib ${version}"
 git push origin "v${version}"
 ```
 
-5. `Release (PyPI)` runs on the tag. Once every other job has passed, `publish-pypi` waits for the `pypi` reviewer:
-   approve the deployment.
+5. `Release (PyPI)` runs on the tag. Once every other job has passed, `publish-pypi` waits for the reviewer that
+   item 1 of "Repository Settings" names: approve the deployment.
