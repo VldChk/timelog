@@ -90,8 +90,8 @@ jobs:
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
 
-      # The deadlock and stall tests driven by the test seams (F-001, F-002, F-003, F-173); TL_REQUIRE_TEST_HOOKS=1
-      # fails, not skips, a seam test whose build has no seams.
+      # The deadlock, stall and lifecycle tests the test seams drive; TL_REQUIRE_TEST_HOOKS=1 fails, not skips, a
+      # seam test whose build has no seams.
       - name: Seam tests (freethreading leg only)
         if: (success() || failure()) && matrix.leg-label == 'freethreading-3.14t-ubuntu'
         env:

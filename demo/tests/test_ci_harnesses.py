@@ -392,8 +392,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(part, job)
 
     def test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams(self) -> None:
-        # No GitHub job built the binding's test seams, so their deadlock and stall tests (F-001, F-002, F-003, F-173)
-        # ran only in the local hooks legs
+        # No GitHub job built the binding's test seams, so the tests they drive (deadlocks, stalls and lifecycle races
+        # of a dozen findings) ran only in the local hooks legs
         for workflow in ("compatibility-baseline-pr.yml", "compatibility-baseline-main.yml"):
             with self.subTest(workflow=workflow):
                 job = _jobs(workflow)["compatibility-baseline"]
