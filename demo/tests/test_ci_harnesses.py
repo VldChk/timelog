@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -230,6 +231,29 @@ def _on(workflow: str) -> str:
     """A workflow's triggers: the lines under its top-level on: key."""
     m = re.search(r"^on:\n((?:(?: .*)?\n)*)", (WORKFLOWS / workflow).read_text(encoding="utf-8"), re.M)
     return m.group(1) if m else ""
+
+
+def _check_names(workflow: str) -> list[str]:
+    """The check names a workflow's jobs report: each job's name, its matrix expanded; a job with no name reports its
+    key, followed by its matrix values."""
+    names = []
+    for key, job in _jobs(workflow).items():
+        name = re.search(r"^    name: (.*)$", job, re.M)
+        matrix = re.search(r"^      matrix:\n((?:(?:        .*)?\n)*)", job, re.M)
+        legs = [{}]
+        if matrix:
+            lists = re.findall(r"^        ([\w-]+): \[(.*)\]$", matrix.group(1), re.M)
+            values = [[v.strip(' "') for v in vals.split(",")] for _, vals in lists]
+            legs = [dict(zip([k for k, _ in lists], leg)) for leg in itertools.product(*values)] if lists else []
+            # ponytail: each include entry is one more leg, as every include here is; one that extends a leg would not
+            for entry in re.findall(r"^          - (.*\n(?:            .*\n)*)", matrix.group(1), re.M):
+                legs.append({k: v.strip('"') for k, v in re.findall(r"^\s*([\w-]+): (.*)$", entry, re.M)})
+        for leg in legs:
+            if name:
+                names.append(re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda m: leg[m.group(1)], name.group(1)))
+            else:
+                names.append(f"{key} ({', '.join(leg.values())})" if leg else key)
+    return names
 
 
 class WorkflowTests(unittest.TestCase):
@@ -502,6 +526,28 @@ class WorkflowTests(unittest.TestCase):
                              'python -m pytest python/tests -q -m "not stress"\n'):
                     self.assertIn(part, install, "the sdist is published without an install and a test run")
                 self.assertNotIn("run:", jobs[publish], "the job that holds the publish token runs commands")
+
+    def test_f063_ci_docs_require_every_job_that_runs_on_each_pull_request(self) -> None:
+        # COORD-3, V-CODEX-CI-8: no check was required, and the owner's list lacked the ASan job and CodeQL. A
+        # path-filtered workflow reports nothing on a pull request outside its paths: as a required check it blocks it.
+        doc = REPO_ROOT / "docs" / "CI_TESTS.md"
+        if not doc.is_file():
+            self.skipTest("no docs/ in this copy")
+        section = doc.read_text(encoding="utf-8").split("## Required Branch Protection Checks", 1)[1]
+        section = section.split("\n## ", 1)[0]
+        listed = sorted(re.findall(r"^\d+\. `(.+?) / (.+?)`", section, re.M))
+        want = []
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            title = re.search(r"^name: (.*)$", path.read_text(encoding="utf-8"), re.M).group(1)
+            pr = re.search(r"^  pull_request:\n((?:    .*\n)*)", _on(path.name), re.M)
+            if not pr or "paths" in pr.group(1):
+                self.assertNotIn(title, {w for w, _ in listed}, "it does not run on every pull request")
+            elif path.name != "coverage.yml":  # its upload depends on Codecov (CI_TESTS.md)
+                want += [(title, check) for check in _check_names(path.name)]
+        self.assertTrue(want, "trigger not reached: no workflow runs on every pull request")
+        self.assertEqual(listed, sorted(want))
+        for setting in ('"pull requests only"', "no bypass actor"):  # the admin merges by pull request only
+            self.assertIn(setting, section.lower())
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
