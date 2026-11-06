@@ -266,6 +266,56 @@ TEST_DECLARE(sync_cond_timedwait_timeout) {
     tl_mutex_destroy(&mu);
 }
 
+typedef struct {
+    tl_mutex_t* mu;
+    tl_cond_t*  cv;
+    bool        signalled;   /* under mu */
+} sync_late_signal_t;
+
+static void* sync_late_signaller(void* arg) {
+    sync_late_signal_t* s = (sync_late_signal_t*)arg;
+    tl_sleep_ms(10);
+    tl_mutex_lock(s->mu);
+    s->signalled = true;
+    tl_cond_signal(s->cv);
+    tl_mutex_unlock(s->mu);
+    return NULL;
+}
+
+/* F-036: the largest timeout, UINT32_MAX ms, waits like any other and ends at
+ * the signal. On Windows 0xFFFFFFFF is SleepConditionVariableSRW's INFINITE,
+ * so tl_cond_timedwait must clamp it to a finite wait, 49.7 days as on POSIX;
+ * a clamp that made it a zero timeout returns false before the signal, 10 ms
+ * later. The helper takes mu only once the wait has released it, so the
+ * signal cannot come before the wait. */
+TEST_DECLARE(f036_sync_cond_timedwait_max_timeout_signalled) {
+    tl_mutex_t mu;
+    tl_cond_t cv;
+    TEST_ASSERT_STATUS(TL_OK, tl_mutex_init(&mu));
+    TEST_ASSERT_STATUS(TL_OK, tl_cond_init(&cv));
+    sync_late_signal_t s = { .mu = &mu, .cv = &cv, .signalled = false };
+
+    tl_mutex_lock(&mu);
+    tl_thread_t th;
+    tl_status_t th_st = tl_thread_create(&th, sync_late_signaller, &s);
+    bool woke = th_st == TL_OK;
+    int waits = 0;
+    while (woke && !s.signalled) {   /* a spurious wake-up waits again */
+        woke = tl_cond_timedwait(&cv, &mu, UINT32_MAX);
+        waits++;
+    }
+    tl_mutex_unlock(&mu);
+    if (th_st == TL_OK) {
+        tl_thread_join(&th, NULL);
+    }
+    tl_cond_destroy(&cv);
+    tl_mutex_destroy(&mu);
+
+    TEST_ASSERT_STATUS(TL_OK, th_st);
+    TEST_ASSERT_MSG(waits > 0, "trigger not reached: no wait with the largest timeout");
+    TEST_ASSERT_MSG(woke, "the UINT32_MAX wait timed out before the signal");
+}
+
 /*===========================================================================
  * Seqlock Tests
  *===========================================================================*/
@@ -409,10 +459,11 @@ void run_internal_sync_tests(void) {
     RUN_TEST(sync_mutex_lock_unlock);
     RUN_TEST(sync_mutex_trylock);
 
-    /* Condition variable (3 tests) */
+    /* Condition variable (4 tests) */
     RUN_TEST(sync_cond_init_destroy);
     RUN_TEST(sync_cond_signal_wakeup);
     RUN_TEST(sync_cond_timedwait_timeout);
+    RUN_TEST(f036_sync_cond_timedwait_max_timeout_signalled);
 
     /* Seqlock */
     RUN_TEST(sync_seqlock_init);

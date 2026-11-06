@@ -17,6 +17,9 @@ Focus: correctness fixes from the October 2026 review.
   busy at once instead of waiting `sealed_wait_ms` for a worker that does not
   run; `backpressure_waits` no longer counts those waits. The write is stored,
   as before.
+- On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at the top of its
+  range, 4,294,967,295 ms, waits 49.7 days, as on Linux and macOS; 1.4.0
+  waited forever there, since Windows reads that value as "infinite".
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
 - `stats()["operational"]["seals_total"]` now also counts the seal that
@@ -592,6 +595,10 @@ Focus: correctness fixes from the October 2026 review.
   `python/tests/typing/stubtest-allowlist.txt`, then without it and with
   `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
   hides only the positional-only parameters the stub keeps on purpose.
+- CI: a `core-debug-windows` job in `tests-pr.yml` builds the core tests in
+  Debug with MSVC and runs them, so the debug-only code (assertions, the lock
+  tracker, the mutex owner check) compiles and runs on Windows; the Windows
+  test job builds Release only.
 - Build: the version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on

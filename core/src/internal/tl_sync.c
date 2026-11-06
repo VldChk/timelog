@@ -24,7 +24,7 @@ tl_status_t tl_mutex_init(tl_mutex_t* mu) {
     TL_ASSERT(mu != NULL);
     InitializeSRWLock(&mu->lock);
 #ifdef TL_DEBUG
-    mu->owner = 0;
+    tl_atomic_init_u32(&mu->owner, 0);
 #endif
     return TL_OK;
 }
@@ -33,7 +33,7 @@ void tl_mutex_destroy(tl_mutex_t* mu) {
     if (mu == NULL) return;
     /* SRWLOCK has no explicit destroy operation. */
 #ifdef TL_DEBUG
-    TL_ASSERT(mu->owner == 0);
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) == 0);
 #endif
 }
 
@@ -41,20 +41,22 @@ void tl_mutex_lock(tl_mutex_t* mu) {
     TL_ASSERT(mu != NULL);
 #ifdef TL_DEBUG
     /* Catch recursive locking: the engine treats all internal mutexes as
-     * non-recursive, and SRWLOCK would deadlock if we tried. */
-    TL_ASSERT(mu->owner != GetCurrentThreadId());
+     * non-recursive, and SRWLOCK would deadlock if we tried. Relaxed is
+     * enough: only this thread stores its own id, and it stores 0 before
+     * it releases, so the check is exact for the calling thread (F-035). */
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) != GetCurrentThreadId());
 #endif
     AcquireSRWLockExclusive(&mu->lock);
 #ifdef TL_DEBUG
-    mu->owner = GetCurrentThreadId();
+    tl_atomic_store_relaxed_u32(&mu->owner, GetCurrentThreadId());
 #endif
 }
 
 void tl_mutex_unlock(tl_mutex_t* mu) {
     TL_ASSERT(mu != NULL);
 #ifdef TL_DEBUG
-    TL_ASSERT(mu->owner == GetCurrentThreadId());
-    mu->owner = 0;
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) == GetCurrentThreadId());
+    tl_atomic_store_relaxed_u32(&mu->owner, 0);
 #endif
     ReleaseSRWLockExclusive(&mu->lock);
 }
@@ -62,11 +64,11 @@ void tl_mutex_unlock(tl_mutex_t* mu) {
 bool tl_mutex_trylock(tl_mutex_t* mu) {
     TL_ASSERT(mu != NULL);
 #ifdef TL_DEBUG
-    TL_ASSERT(mu->owner != GetCurrentThreadId());
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) != GetCurrentThreadId());
 #endif
     if (TryAcquireSRWLockExclusive(&mu->lock)) {
 #ifdef TL_DEBUG
-        mu->owner = GetCurrentThreadId();
+        tl_atomic_store_relaxed_u32(&mu->owner, GetCurrentThreadId());
 #endif
         return true;
     }
@@ -92,25 +94,28 @@ void tl_cond_wait(tl_cond_t* cv, tl_mutex_t* mu) {
     TL_ASSERT(cv != NULL);
     TL_ASSERT(mu != NULL);
 #ifdef TL_DEBUG
-    TL_ASSERT(mu->owner == GetCurrentThreadId());
-    mu->owner = 0;
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) == GetCurrentThreadId());
+    tl_atomic_store_relaxed_u32(&mu->owner, 0);
 #endif
     SleepConditionVariableSRW(&cv->cond, &mu->lock, INFINITE, 0);
 #ifdef TL_DEBUG
-    mu->owner = GetCurrentThreadId();
+    tl_atomic_store_relaxed_u32(&mu->owner, GetCurrentThreadId());
 #endif
 }
 
 bool tl_cond_timedwait(tl_cond_t* cv, tl_mutex_t* mu, uint32_t timeout_ms) {
     TL_ASSERT(cv != NULL);
     TL_ASSERT(mu != NULL);
+    /* 0xFFFFFFFF is INFINITE to SleepConditionVariableSRW: the longest
+     * bounded wait is one less, 49.7 days, as on POSIX (F-036). */
+    DWORD ms = (timeout_ms == INFINITE) ? INFINITE - 1 : timeout_ms;
 #ifdef TL_DEBUG
-    TL_ASSERT(mu->owner == GetCurrentThreadId());
-    mu->owner = 0;
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&mu->owner) == GetCurrentThreadId());
+    tl_atomic_store_relaxed_u32(&mu->owner, 0);
 #endif
-    BOOL result = SleepConditionVariableSRW(&cv->cond, &mu->lock, timeout_ms, 0);
+    BOOL result = SleepConditionVariableSRW(&cv->cond, &mu->lock, ms, 0);
 #ifdef TL_DEBUG
-    mu->owner = GetCurrentThreadId();
+    tl_atomic_store_relaxed_u32(&mu->owner, GetCurrentThreadId());
 #endif
     return result != 0;
 }

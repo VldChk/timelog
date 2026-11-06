@@ -2016,6 +2016,17 @@ mut("F-043-cache-tryseal", "core", "killed",
      "    /* MUTANT: the seal keeps the cache */\n"),
     why="the seal of tl_wait_backpressure keeps a cached memview a reader filled after the busy write, so the run "
         "is sealed unfitted: 32 slots for 22 records (f043_wait_backpressure_seal_drops_the_cached_memview)")
+# ---- core/U8 (CP8): Windows sync (F-035, F-036). Both fixes sit in tl_sync.c's Windows branch, which no suite here
+# compiles (D20: one isolated commit, pending the core-debug-windows job). F-035 has no row: only a race detector sees
+# the plain owner field, and no Windows leg runs one. F-036's test runs on every platform; this row plants the clamp
+# mistake it guards against, the largest wait made a zero timeout, in the POSIX branch the suite compiles.
+mut("F-036", "core", "killed",
+    ("core/src/internal/tl_sync.c", "    ts.tv_sec += timeout_ms / 1000;\n",
+     "    if (timeout_ms == UINT32_MAX) {\n        timeout_ms = 0;   /* MUTANT: the largest wait made a zero timeout */\n"
+     "    }\n    ts.tv_sec += timeout_ms / 1000;\n"),
+    only("f036_sync_cond_timedwait_max_timeout_signalled"), threaded=True,
+    why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
+        "(f036_sync_cond_timedwait_max_timeout_signalled)")
 
 
 def killer(out: str, rc: int) -> str:
