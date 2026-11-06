@@ -2129,8 +2129,10 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
     out->max_ts = TL_TS_MIN;
     stats_memview_record_bounds(memview, out);
 
-    /* Count pages and segment record bounds without scanning rows. */
-    uint64_t total_pages = 0;
+    /* Count pages and segment record bounds without scanning rows. L1 is
+     * sorted and each of its segments holds records: its bounds are those of
+     * its first and last segment, its pages the manifest's total (F-089). */
+    uint64_t total_pages = manifest->l1_pages_total;
     for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
         const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
         total_pages += seg->page_count;
@@ -2138,19 +2140,16 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
             stats_widen(out, seg->record_min_ts, seg->record_max_ts);
         }
     }
-    for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
-        total_pages += seg->page_count;
-        if (tl_segment_has_records(seg)) {
-            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
-        }
+    uint32_t n_l1 = tl_manifest_l1_count(manifest);
+    if (n_l1 > 0) {
+        stats_widen(out, tl_manifest_l1_get(manifest, 0)->record_min_ts,
+                    tl_manifest_l1_get(manifest, n_l1 - 1)->record_max_ts);
     }
     out->pages_total = total_pages;
 
     /* Tombstone-visible record estimate: identical to the unbounded
      * count query — the full-extent counting helpers were the range
-     * variants specialized to [TL_TS_MIN, +inf) (B5). Iterating the
-     * manifest again is fine on this cold diagnostics path. */
+     * variants specialized to [TL_TS_MIN, +inf) (B5). */
     tl_status_t count_st = tl_snapshot_count_range_internal(snap,
                                                             TL_TS_MIN,
                                                             0,

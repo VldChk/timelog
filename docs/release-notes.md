@@ -121,6 +121,14 @@ Focus: correctness fixes from the October 2026 review.
   records at its timestamp; past that it streams them, as `equal()` does.
   1.4.0 copied all of them before it returned the first: 24 MiB for a million
   records at one timestamp.
+- Open-ended reads (`all()`, `since()`, slices without an end), `min_ts()`,
+  `next_ts()`, counts, `len()` and `stats()` no longer walk every L1 segment
+  (one per window of the log's history): L1 is one source of a read, which
+  opens its segments as it reads them, and a count takes the segments inside
+  its range from sums each manifest keeps. Over 8,000 one-record segments an
+  open-ended read visits 2 of them, not 8,000, and allocates 1,600 bytes, not
+  1.4 MB; a count visits its two edge segments and those a pending delete
+  covers.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

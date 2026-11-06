@@ -32,6 +32,14 @@ typedef struct tl_manifest {
     tl_segment_t** l1;
     uint32_t       n_l1;
 
+    /* L1 summaries, built with the catalog, so that a read takes them without
+     * walking L1 (F-089): l1_prefix[i] is the record count of l1[0 .. i)
+     * (n_l1 + 1 entries; NULL without L1), the page total, and the largest
+     * applied_seq of an L1 segment. */
+    uint64_t*      l1_prefix;
+    uint64_t       l1_pages_total;
+    tl_seq_t       l1_max_applied_seq;
+
     /* L0 segments: may overlap, in generation order */
     tl_segment_t** l0;
     uint32_t       n_l0;
@@ -267,6 +275,7 @@ size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts);
  * - L1 segments non-overlapping by window
  * - All segment pointers non-NULL
  * - Cached bounds correct (if has_bounds)
+ * - L1 summaries (prefix sums, page total, largest applied_seq) correct
  */
 bool tl_manifest_validate(const tl_manifest_t* m);
 

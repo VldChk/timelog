@@ -216,7 +216,7 @@ ALGO_M = [
     ("M01", "core/src/internal/tl_search.h", "            base += (size_t)(data[base + half].ts < target) * (length - half);", "            base += (size_t)(data[base + half].ts <= target) * (length - half);", "branchless lower_bound acts as upper_bound", "killed"),
     ("M02", "core/src/storage/tl_page.c", "        if (cat->pages[mid].max_ts < ts) {\n            lo = mid + 1;", "        if (cat->pages[mid].max_ts <= ts) {\n            lo = mid + 1;", "page-fence search skips a page whose max_ts == t1", "killed"),
     ("M03", "core/src/internal/tl_search.h", "        if (data[mid].ts < target) {\n            lo = mid + 1;", "        if (data[mid].ts <= target) {\n            lo = mid + 1;", "branchy lower_bound (arrays > 2^18) off by one", "killed"),
-    ("M04a", "core/src/query/tl_plan.c", "    src->watermark = tl_segment_applied_seq(seg);\n\n    tl_segment_iter_init(&src->iter.segment, seg,", "    src->watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n\n    tl_segment_iter_init(&src->iter.segment, seg,", "iteration treats L1 as immune to tombstones", "killed"),
+    ("M04a", "core/src/query/tl_plan.c", "        src->watermark = tl_segment_applied_seq(seg);\n\n        tl_segment_iter_init(&src->iter.segment, seg, t1, t2, t2_unbounded);", "        src->watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n\n        tl_segment_iter_init(&src->iter.segment, seg, t1, t2, t2_unbounded);", "iteration treats L1 as immune to tombstones (re-anchored by F-089: the L1 source)", "killed"),
     ("M04b", "core/src/query/tl_iter_build.c", "                                 (uint32_t)(1 + i),\n                                 run->applied_seq);", "                                 (uint32_t)(1 + i),\n                                 (run_seqs == NULL && run_watermark != 0) ? run_watermark : run->applied_seq);", "iteration uses the memrun watermark for its OOO runs", "killed"),
     ("M04c", "core/src/query/tl_point.c", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 run->applied_seq, tomb_seq);", "        if (run == NULL || run->len == 0) {\n            continue;\n        }\n        st = collect_from_sorted(result, run->records, NULL, run->len, ts,\n                                 tl_memrun_applied_seq(mr), tomb_seq);", "point lookup uses the memrun watermark for its OOO runs", "killed"),
     ("M05e", "core/src/delta/tl_memrun.c", "    mr->applied_seq = applied_seq;", "    mr->applied_seq = applied_seq + 1;", "sealed memrun stamped applied_seq + 1", "killed"),
@@ -271,8 +271,10 @@ mut("F-110", "core", "killed", (CMP, "                span_diff = INT64_MAX;", "
     why="stack 03: a window span over 2^63 fails selection; killed by stack 03's test")
 mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
-mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (!t2_unbounded && seg->min_ts >= t2) {", "        if (!t2_unbounded && seg->max_ts >= t2) {"),
-    why="stack 04: bounded L1 count loop stops at a segment that straddles t2")
+mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (hi < n && m->l1[hi]->min_ts < t2) {",
+                                         "        if (0 && hi < n && m->l1[hi]->min_ts < t2) {   /* MUTANT */"),
+    why="stack 04: a bounded L1 count leaves out the segment that straddles t2 (re-expressed by F-089 in the count's "
+        "index range)")
 # Re-expressed by bind/U11 (F-171 b, c): the gate sorts each chunk newest stamp first and its pin cursor only steps back.
 mut("F-171-restart", "py", "killed",
     (PYH, "            if (sorted < k) {", "            if (0 && sorted < k) {   /* MUTANT: the chunk is not sorted */"),
@@ -738,7 +740,7 @@ for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle
 for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n > 0) {"),
                ("F-039-runs", "        if (tl_ooorun_len(run) > 0) {"),
                ("F-039-sealed", "        if (tl__memrun_record_bounds(tl_memview_sealed_get(mv, i), &lo, &hi)) {"),
-               ("F-039-l1", "        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);\n        total_pages += seg->page_count;\n        if (tl_segment_has_records(seg)) {")]:
+               ("F-039-l1", "    if (n_l1 > 0) {\n        stats_widen(out, tl_manifest_l1_get(manifest, 0)->record_min_ts,")]:  # F-089
     mut(n, "core", "killed", (TL, old, old.replace("if (", "if (0 && ") + "   /* MUTANT */"),
         why="cp2a-c-4: stats bounds skip one record source (f039_stats_bounds_cover_every_source)")
 mut("F-030-stop", "core", "killed",
@@ -2050,6 +2052,36 @@ mut("F-049-oracle", "oracle", "killed",
      "        return (st == TL_EOVERFLOW) ? tl_iter_since(snap, ts, out) : st;   /* MUTANT */"),
     why="past TL_POINT_EAGER_MAX matches the streaming fallback reads [ts, +inf), not [ts, ts + 1): diff_model, "
         "built with a cap of 8, compares point lookups with the model")
+_SN = "core/src/query/tl_snapshot.c"
+_F089 = only("f089_reads_visit_as_many_l1_segments_at_500_as_at_8000")
+mut("F-089", "core", "killed",
+    (_SN, "    total += m->l1_prefix[hi - 1] - m->l1_prefix[lo + 1];",
+     "    for (size_t j = lo + 1; j + 1 < hi; j++) {   /* MUTANT: the inner segments one by one */\n"
+     "        total += tl_manifest_l1_get(m, j)->record_count;\n    }"), _F089,
+    why="a count, and so len() and stats, visits every L1 segment of its range again "
+        "(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-089-start", "core", "killed",
+    ("core/src/query/tl_plan.c", "    if (tl_iter_source_l1_open(src, tl_manifest_l1_find_first_overlap(m, plan->t1),",
+     "    if (tl_iter_source_l1_open(src, 0,   /* MUTANT */"), _F089,
+    why="the L1 source starts at the first segment, not at the first that reaches t1: a read late in the log opens "
+        "every earlier segment (f089_reads_visit_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-089-stats", "core", "killed",
+    (TL, "    uint64_t total_pages = manifest->l1_pages_total;",
+     "    uint64_t total_pages = 0;   /* MUTANT: the L1 pages summed one segment at a time */\n"
+     "    for (uint32_t j = 0; j < tl_manifest_l1_count(manifest); j++) {\n"
+     "        total_pages += tl_manifest_l1_get(manifest, j)->page_count;\n    }"), _F089,
+    why="stats walks every L1 segment for its page total again "
+        "(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-089-count-oracle", "oracle", "killed",
+    (_SN, "    total += m->l1_prefix[hi - 1] - m->l1_prefix[lo + 1];",
+     "    total += m->l1_prefix[hi - 1] - m->l1_prefix[lo];   /* MUTANT: the first edge segment twice */"),
+    why="a count over three or more L1 segments counts its first segment twice: diff_model compares every count "
+        "API with the model")
+mut("F-089-oracle", "oracle", "killed",
+    ("core/src/query/tl_merge_iter.c", "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target);",
+     "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target) + 1;   /* MUTANT */"),
+    why="a seek of the L1 source skips the segment that holds its target: diff_model's deletes over compacted data, "
+        "with the memtable empty of records, make the filter seek")
 
 
 def killer(out: str, rc: int) -> str:

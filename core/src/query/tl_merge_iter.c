@@ -29,7 +29,13 @@ static tl_status_t source_next(tl_iter_source_t* src, tl_record_t* out,
     }
 #endif
     if (src->kind == TL_ITER_SEGMENT) {
-        tl_status_t st = tl_segment_iter_next(&src->iter.segment, out);
+        tl_segment_iter_t* si = &src->iter.segment;
+        tl_status_t st = tl_segment_iter_next(si, out);
+        /* The L1 source goes on with its next segment (F-089). */
+        if (st == TL_EOF && src->l1 != NULL &&
+            tl_iter_source_l1_open(src, src->l1_next, si->t1, si->t2, si->t2_unbounded)) {
+            st = tl_segment_iter_next(si, out);
+        }
         if (st == TL_OK && out_watermark != NULL) {
             *out_watermark = src->watermark;
         }
@@ -59,7 +65,17 @@ static bool source_done(const tl_iter_source_t* src) {
 /** Seek a source to target timestamp (forward-only). */
 static tl_status_t source_seek(tl_iter_source_t* src, tl_ts_t target) {
     if (src->kind == TL_ITER_SEGMENT) {
-        tl_segment_iter_seek(&src->iter.segment, target);
+        tl_segment_iter_t* si = &src->iter.segment;
+        tl_segment_iter_seek(si, target);
+        /* Past its segment the L1 source binary-searches for the first one
+         * that reaches target, never one before its next (F-089). Afterwards
+         * it is done only when L1 holds nothing more in the range, so
+         * source_done stays exact. A seek target lies past the range start. */
+        if (src->l1 != NULL && tl_segment_iter_done(si)) {
+            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target);
+            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),
+                                         target, si->t2, si->t2_unbounded);
+        }
         return TL_OK;
     }
     if (src->kind == TL_ITER_DELTA) {
@@ -129,13 +145,16 @@ tl_status_t tl_kmerge_iter_init(tl_kmerge_iter_t* it,
     /* Compute skip-ahead metadata. The plan records whether the active
      * memview was added as a source (per-record watermarks); its
      * source-level watermark is set to 0 at plan build, so folding it
-     * unconditionally cannot raise the max. */
+     * unconditionally cannot raise the max. The L1 source's watermark
+     * follows its segment: take the largest of any L1 segment (F-089), else
+     * a skip could pass records a later segment holds. */
     it->max_watermark = 0;
     it->has_variable_watermark = plan->has_active_source;
     for (size_t i = 0; i < plan->source_count; i++) {
         const tl_iter_source_t* src = tl_plan_source(plan, i);
-        if (src->watermark > it->max_watermark) {
-            it->max_watermark = src->watermark;
+        tl_seq_t w = (src->l1 != NULL) ? src->l1->l1_max_applied_seq : src->watermark;
+        if (w > it->max_watermark) {
+            it->max_watermark = w;
         }
     }
 
@@ -207,16 +226,17 @@ tl_status_t tl_kmerge_iter_next(tl_kmerge_iter_t* it, tl_record_t* out,
     }
 
     tl_iter_source_t* src = (tl_iter_source_t*)peek->iter;
-    uint32_t tie_id = peek->tie_break_key;
 
     tl_record_t next_rec;
     tl_seq_t next_watermark = 0;
     tl_status_t st = source_next(src, &next_rec, &next_watermark);
 
     if (st == TL_OK) {
+        /* The tie key is the source's priority after the read: the L1
+         * source's follows the segment it reads (F-089). */
         tl_heap_entry_t new_entry = {
             .ts = next_rec.ts,
-            .tie_break_key = tie_id,
+            .tie_break_key = src->priority,
             .handle = next_rec.handle,
             .watermark = next_watermark,
             .iter = src
@@ -305,7 +325,7 @@ void tl_kmerge_iter_seek(tl_kmerge_iter_t* it, tl_ts_t target) {
 
         tl_heap_entry_t entry = {
             .ts = rec.ts,
-            .tie_break_key = popped.tie_break_key,
+            .tie_break_key = src->priority,
             .handle = rec.handle,
             .watermark = watermark,
             .iter = src

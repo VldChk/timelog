@@ -1075,17 +1075,7 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         }
     }
 
-    /* L1 inputs should be tombstone-free by invariant, but collect
-     * defensively to remain correct if that ever changes. */
-    for (size_t i = 0; i < ctx->input_l1_len; i++) {
-        const tl_segment_t* seg = ctx->input_l1[i];
-        if (tl_segment_has_tombstones(seg)) {
-            tl_intervals_imm_t seg_tombs = tl_segment_tombstones_imm(seg);
-            st = tl_tombstones_add_intervals(&ctx->tombs, seg_tombs,
-                                             TL_TS_MIN, 0, true);
-            if (st != TL_OK) return st;
-        }
-    }
+    /* L1 inputs hold no tombstones (both L1 builders, tl_segment_validate). */
     for (size_t i = 0; i < tl_intervals_len(&ctx->tombs); i++) {
         if (tl_intervals_get(&ctx->tombs, i)->max_seq > ctx->applied_seq) {
             return TL_EINVAL;
