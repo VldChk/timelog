@@ -26,6 +26,7 @@
 #include "internal/tl_sync.h"
 #include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
 #include "query/tl_snapshot.h"
+#include "query/tl_point.h"      /* F-049: TL_POINT_EAGER_MAX */
 
 #include <stdbool.h>
 #include <string.h>
@@ -1043,9 +1044,10 @@ TEST_DECLARE(f021_count_sealed_memrun_per_run_watermark) {
 }
 
 /* F-157: a counting allocator. Each block carries its size in a header, so the
- * live and peak bytes do not depend on the C library. One thread only. */
+ * live and peak bytes do not depend on the C library. One thread only. It also
+ * counts calloc_fn calls (F-109). */
 #define F157_HDR ((size_t)16)
-static size_t f157_live, f157_peak;
+static size_t f157_live, f157_peak, f157_callocs;
 
 static void* f157_malloc(void* ctx, size_t n) {
     (void)ctx;
@@ -1060,6 +1062,7 @@ static void* f157_malloc(void* ctx, size_t n) {
 }
 
 static void* f157_calloc(void* ctx, size_t k, size_t n) {
+    f157_callocs++;
     if (n != 0 && k > SIZE_MAX / n) {
         return NULL;
     }
@@ -1703,6 +1706,410 @@ TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
 
     tl_snapshot_release(snap);
     tl_close(tl);
+}
+
+/* L1 segments that tl_manifest_l1_get handed out between start and stop (the
+ * TL_TEST_HOOKS counter of tl_manifest.h; binary searches count nothing). */
+static void f089_visits_start(void) {
+    tl_atomic_store_relaxed_u64(&tl_test_l1_visits, 0);
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
+}
+
+static uint64_t f089_visits_stop(void) {
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
+    return tl_atomic_load_relaxed_u64(&tl_test_l1_visits);
+}
+
+/* A manual log of n L1 segments of one record each: window 1, records at
+ * 0 .. n-1 with handle ts + 1. On the F-157 allocator when counted. */
+static tl_timelog_t* f089_l1_log(size_t n, bool counted) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1;
+    cfg.memtable_max_bytes = (size_t)64 << 20;
+    if (counted) {
+        cfg.allocator.malloc_fn = f157_malloc;
+        cfg.allocator.calloc_fn = f157_calloc;
+        cfg.allocator.realloc_fn = f157_realloc;
+        cfg.allocator.free_fn = f157_free;
+    }
+    tl_timelog_t* tl = NULL;
+    tl_record_t* r = (tl_record_t*)malloc(n * sizeof(*r));
+    if (r == NULL || tl_open(&cfg, &tl) != TL_OK) {
+        free(r);
+        return NULL;
+    }
+    for (size_t i = 0; i < n; i++) {
+        r[i].ts = (tl_ts_t)i;
+        r[i].handle = (tl_handle_t)i + 1;
+    }
+    tl_status_t st = tl_append_batch(tl, r, n, 0);
+    free(r);
+    if ((st == TL_OK || st == TL_EBUSY) && tl_flush(tl) == TL_OK && tl_compact(tl) == TL_OK) {
+        while ((st = tl_maint_step(tl)) == TL_OK) {
+        }
+        if (st == TL_EOF && func_stats(tl).segments_l1 == n) {
+            return tl;
+        }
+    }
+    tl_close(tl);
+    return NULL;
+}
+
+/* The reads of the F-089 tests, on a snapshot of an f089_l1_log of n segments
+ * with [100, 110) deleted: open-ended and bounded iterators (their first
+ * records; one reads past the delete), min_ts, next_ts, counts, stats, point
+ * and equal lookups. */
+enum { F089_OPS = 11 };
+static const char* const f089_op_name[F089_OPS] = {
+    "tl_iter_since(TL_TS_MIN) and its first record", "tl_min_ts", "tl_next_ts(n / 2)",
+    "tl_iter_since(95) and its first 6 records (past the delete)", "tl_iter_range(10, n - 10) and its first record",
+    "tl_snapshot_count_range(TL_TS_MIN, +inf)", "tl_snapshot_count_range(10, n - 10)", "tl_stats",
+    "tl_iter_point(n / 2)", "tl_iter_equal(n / 2)", "tl_snapshot_count_range(n / 2, n / 2 + 1)"};
+
+static bool f089_op(int op, const tl_snapshot_t* snap, tl_ts_t n) {
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    tl_ts_t ts = 0;
+    uint64_t c = 0;
+    tl_stats_t s;
+    bool ok = false;
+    switch (op) {
+    case 0: ok = tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK && tl_iter_next(it, &rec) == TL_OK && rec.ts == 0; break;
+    case 1: ok = tl_min_ts(snap, &ts) == TL_OK && ts == 0; break;
+    case 2: ok = tl_next_ts(snap, n / 2, &ts) == TL_OK && ts == n / 2 + 1; break;
+    case 3:
+        ok = tl_iter_since(snap, 95, &it) == TL_OK;
+        for (int i = 0; ok && i < 6; i++) {
+            ok = tl_iter_next(it, &rec) == TL_OK && rec.ts == (i < 5 ? 95 + i : 110);
+        }
+        break;
+    case 4: ok = tl_iter_range(snap, 10, n - 10, &it) == TL_OK && tl_iter_next(it, &rec) == TL_OK && rec.ts == 10; break;
+    case 5: ok = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c) == TL_OK && c == (uint64_t)n - 10; break;
+    case 6: ok = tl_snapshot_count_range(snap, 10, n - 10, 0, &c) == TL_OK && c == (uint64_t)n - 30; break;
+    case 7: ok = tl_stats(snap, &s) == TL_OK && s.records_estimate == (uint64_t)n - 10 && s.min_ts == 0 &&
+                 s.max_ts == n - 1; break;
+    case 8: ok = tl_iter_point(snap, n / 2, &it) == TL_OK && tl_iter_next(it, &rec) == TL_OK && rec.ts == n / 2; break;
+    case 9: ok = tl_iter_equal(snap, n / 2, &it) == TL_OK && tl_iter_next(it, &rec) == TL_OK && rec.ts == n / 2; break;
+    case 10: ok = tl_snapshot_count_range(snap, n / 2, n / 2 + 1, 0, &c) == TL_OK && c == 1; break;
+    default: break;
+    }
+    tl_iter_destroy(it);
+    return ok;
+}
+
+/* F-089: an open-ended read, min_ts, next_ts, a count and stats walked every L1
+ * segment they could reach: an iterator opened a merge source for each, a count
+ * counted each and stats summed each. Each read now visits as many segments at
+ * 8,000 as at 500: the L1 source opens only the segments it reads, a count takes
+ * the segments inside its range from the manifest's prefix sums and deducts a
+ * pending delete from the segments under it. */
+TEST_DECLARE(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000) {
+    static const size_t sizes[2] = {500, 8000};
+    tl_timelog_t* tl[2] = {NULL, NULL};
+    tl_snapshot_t* snap[2] = {NULL, NULL};
+    for (int k = 0; k < 2; k++) {
+        tl[k] = f089_l1_log(sizes[k], false);
+        TEST_ASSERT_MSG(tl[k] != NULL, "trigger not reached: no log of one L1 segment per record");
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl[k], 100, 110));   /* pending, no record in the memtable */
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl[k], &snap[k]));
+    }
+    tl_stats_t s = func_stats(tl[1]);
+    TEST_ASSERT_MSG(s.segments_l1 == 8000 && s.tombstone_count == 1 &&
+                    s.memtable_active_records + s.memtable_ooo_records == 0,
+                    "trigger not reached: a pending delete over 8,000 L1 segments and an empty memtable");
+
+    char msg[240];
+    for (int op = 0; op < F089_OPS; op++) {
+        uint64_t v[2];
+        for (int k = 0; k < 2; k++) {
+            f089_visits_start();
+            bool ok = f089_op(op, snap[k], (tl_ts_t)sizes[k]);
+            v[k] = f089_visits_stop();
+            snprintf(msg, sizeof(msg), "%s gave a wrong result at %zu L1 segments", f089_op_name[op], sizes[k]);
+            TEST_ASSERT_MSG(ok, msg);
+        }
+        snprintf(msg, sizeof(msg), "F-089: %s visited %llu L1 segments at 500 and %llu at 8,000",
+                 f089_op_name[op], (unsigned long long)v[0], (unsigned long long)v[1]);
+        TEST_ASSERT_MSG(v[0] == v[1], msg);
+    }
+    for (int k = 0; k < 2; k++) {
+        tl_snapshot_release(snap[k]);
+        tl_close(tl[k]);
+    }
+}
+
+/* F-089: an open-ended read opened one merge source per L1 segment it could
+ * reach, 112 B each and a heap entry, before it read one record: about 1.7 MB
+ * at 8,000 segments for tl_iter_since(TL_TS_MIN), tl_min_ts and tl_next_ts
+ * (4.5 MB at 20,000). L1 is one source now: the bytes do not grow with it. */
+TEST_DECLARE(f089_open_ended_reads_allocate_as_much_at_500_as_at_8000_l1_segments) {
+    static const size_t sizes[2] = {500, 8000};
+    size_t peak[2][3];
+    for (int k = 0; k < 2; k++) {
+        f157_live = 0;
+        tl_timelog_t* tl = f089_l1_log(sizes[k], true);
+        TEST_ASSERT_MSG(tl != NULL, "trigger not reached: no log of one L1 segment per record");
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_ts_t n = (tl_ts_t)sizes[k];
+        for (int op = 0; op < 3; op++) {
+            size_t base = f157_live;
+            f157_peak = base;
+            TEST_ASSERT(f089_op(op, snap, n));
+            peak[k][op] = f157_peak - base;
+        }
+        tl_snapshot_release(snap);
+        tl_close(tl);
+        TEST_ASSERT_EQ_SIZE(0, f157_live);
+    }
+    char msg[240];
+    for (int op = 0; op < 3; op++) {
+        snprintf(msg, sizeof(msg), "F-089: %s allocated %zu B at 500 L1 segments and %zu B at 8,000",
+                 f089_op_name[op], peak[0][op], peak[1][op]);
+        TEST_ASSERT_MSG(peak[0][op] == peak[1][op] && peak[1][op] < 65536, msg);
+    }
+}
+
+/* F-089: reads over L1 with deletes pending and no record in the memtable, so
+ * the filter skips each deleted run with a seek: one through the L1 source
+ * lands past its segment, on a segment edge, inside a segment or past the last.
+ * Iteration and counts of every range agree with a model. */
+TEST_DECLARE(f089_l1_reads_with_pending_deletes_match_a_model) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 10;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    enum { W = 12 };                        /* window w holds 10w + {2, 5, 7} */
+    tl_ts_t live[3 * W];
+    size_t n = 0;
+    for (tl_ts_t w = 0; w < W; w++) {
+        for (int k = 0; k < 3; k++) {
+            tl_ts_t ts = 10 * w + (k == 0 ? 2 : k == 1 ? 5 : 7);
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+            live[n++] = ts;
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    static const tl_ts_t del[5][2] = {{24, 47}, {60, 70}, {85, 86}, {92, 95}, {107, 200}};
+    for (int d = 0; d < 5; d++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, del[d][0], del[d][1]));
+        size_t w = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (live[i] < del[d][0] || live[i] >= del[d][1]) {
+                live[w++] = live[i];
+            }
+        }
+        n = w;
+    }
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 == W && s.tombstone_count == 5 &&
+                    s.memtable_active_records + s.memtable_ooo_records == 0,
+                    "trigger not reached: deletes pending over L1 and an empty memtable");
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    char msg[160];
+    for (tl_ts_t a = -1; a <= 10 * W + 1; a++) {
+        for (tl_ts_t b = a; b <= 10 * W + 2; b++) {
+            bool unb = (b == 10 * W + 2);       /* the last column is [a, +inf) */
+            tl_iter_t* it = NULL;
+            TEST_ASSERT_STATUS(TL_OK, unb ? tl_iter_since(snap, a, &it) : tl_iter_range(snap, a, b, &it));
+            size_t i = 0;
+            while (i < n && live[i] < a) {
+                i++;
+            }
+            size_t want = 0;
+            tl_record_t rec;
+            while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+                snprintf(msg, sizeof(msg), "[%lld, %lld%s): got %lld, want %lld", (long long)a, (long long)b,
+                         unb ? " +inf" : "", (long long)rec.ts, (long long)(i < n ? live[i] : -1));
+                TEST_ASSERT_MSG(i < n && (unb || live[i] < b) && rec.ts == live[i] &&
+                                rec.handle == (tl_handle_t)rec.ts + 1, msg);
+                i++;
+                want++;
+            }
+            TEST_ASSERT_STATUS(TL_EOF, st);
+            tl_iter_destroy(it);
+            snprintf(msg, sizeof(msg), "[%lld, %lld%s): iteration stopped early", (long long)a, (long long)b,
+                     unb ? " +inf" : "");
+            TEST_ASSERT_MSG(i == n || (!unb && live[i] >= b), msg);
+            uint64_t c = 0;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, a, unb ? 0 : b, unb, &c));
+            TEST_ASSERT_EQ_U64(want, c);
+        }
+    }
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* F-049: a point lookup copied every match into one doubling array before it
+ * returned its first record: about 3 MB for 100,000 records at one timestamp
+ * (24 MiB for a million). It holds at most TL_POINT_EAGER_MAX of them, then
+ * streams through the range iterator. */
+TEST_DECLARE(f049_point_lookup_streams_many_duplicates) {
+    enum { N = 100000, M = 10 };
+    tl_timelog_t* tl = f043_open((size_t)16 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (size_t i = 0; i < N; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 7, (tl_handle_t)i + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 6, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 8, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    for (size_t i = 0; i < M; i++) {           /* and some in the memtable */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 7, (tl_handle_t)(N + i) + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_MSG(func_stats(tl).segments_l1 == 1, "trigger not reached: the duplicates are not in L1");
+
+    size_t base = f157_live;
+    f157_peak = base;
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 7, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
+    size_t first = f157_peak - base;
+    size_t got = 1;
+    bool same_ts = (rec.ts == 7);
+    while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+        got++;
+        same_ts = same_ts && rec.ts == 7;
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    tl_iter_destroy(it);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-049: a point lookup over %d records at one timestamp allocated %zu B before its "
+             "first record (want < 64 KiB)", N + M, first);
+    TEST_ASSERT_MSG(first < 65536, msg);
+    TEST_ASSERT_EQ_SIZE((size_t)N + M, got);
+    TEST_ASSERT(same_ts);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+static int f049_cmp(const void* a, const void* b) {
+    const tl_record_t* x = (const tl_record_t*)a;
+    const tl_record_t* y = (const tl_record_t*)b;
+    return (x->handle > y->handle) - (x->handle < y->handle);
+}
+
+/* F-049: up to TL_POINT_EAGER_MAX matches a point lookup holds them all, as
+ * 1.4.0 did; one more and it streams. Both give what tl_iter_equal gives, with
+ * matches in L1, in L0 and in the memtable, at 7 and at TL_TS_MAX. */
+TEST_DECLARE(f049_point_lookup_is_eager_up_to_its_cap) {
+    for (size_t run = 0; run < 4; run++) {
+        size_t n = TL_POINT_EAGER_MAX + run % 2;
+        tl_ts_t ts = (run < 2) ? 7 : TL_TS_MAX;
+        tl_timelog_t* tl = f043_open((size_t)1 << 20, 4);
+        TEST_ASSERT_NOT_NULL(tl);
+        for (size_t i = 0; i < n; i++) {
+            if (i == n / 3 || i == 2 * n / 3) {   /* a third in L1, a third in L0, the rest in the memtable */
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts - 1, 1));
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts < TL_TS_MAX ? ts + 1 : ts - 2, 1));
+                TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+                if (i == n / 3) {
+                    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+                    tl_status_t st;
+                    while ((st = tl_maint_step(tl)) == TL_OK) {}
+                    TEST_ASSERT_STATUS(TL_EOF, st);
+                }
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)i + 1));
+        }
+        tl_stats_t s = func_stats(tl);
+        TEST_ASSERT_MSG(s.segments_l1 == 1 && s.segments_l0 == 1 && s.memtable_active_records > 0,
+                        "trigger not reached: matches in L1, L0 and the memtable");
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_record_t got[2][TL_POINT_EAGER_MAX + 1];
+        size_t len[2] = {0, 0};
+        size_t held = 0;
+        for (int k = 0; k < 2; k++) {
+            size_t base = f157_live;
+            tl_iter_t* it = NULL;
+            TEST_ASSERT_STATUS(TL_OK, k == 0 ? tl_iter_point(snap, ts, &it) : tl_iter_equal(snap, ts, &it));
+            if (k == 0) {
+                held = f157_live - base;
+            }
+            tl_record_t rec;
+            tl_status_t st;
+            while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+                TEST_ASSERT(len[k] < n);
+                got[k][len[k]++] = rec;
+            }
+            TEST_ASSERT_STATUS(TL_EOF, st);
+            tl_iter_destroy(it);
+            qsort(got[k], len[k], sizeof(got[k][0]), f049_cmp);
+        }
+        TEST_ASSERT_EQ_SIZE(n, len[0]);
+        TEST_ASSERT_EQ_SIZE(n, len[1]);
+        for (size_t i = 0; i < n; i++) {
+            TEST_ASSERT(got[0][i].ts == ts && got[0][i].handle == (tl_handle_t)i + 1);
+            TEST_ASSERT(got[1][i].ts == ts && got[1][i].handle == (tl_handle_t)i + 1);
+        }
+        if (n == TL_POINT_EAGER_MAX) {
+            TEST_ASSERT_MSG(held >= n * sizeof(tl_record_t),
+                            "trigger not reached: a lookup at the cap does not hold its matches");
+        }
+        tl_snapshot_release(snap);
+        tl_close(tl);
+        TEST_ASSERT_EQ_SIZE(0, f157_live);
+    }
+}
+
+/* F-109: a point lookup spent about half its instructions in calloc and free:
+ * the snapshot and the iterator came from calloc, which glibc serves without
+ * its thread cache, and were zeroed again by memset. They come from malloc now:
+ * with the memview cached, a snapshot, a point lookup and a range read make no
+ * calloc_fn call. */
+TEST_DECLARE(f109_reads_make_no_calloc) {
+    tl_timelog_t* tl = f043_open((size_t)1 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (tl_ts_t ts = 0; ts < 1000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));   /* captures the memview and caches it */
+    tl_snapshot_release(snap);
+
+    f157_callocs = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 500, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
+    TEST_ASSERT(rec.ts == 500 && rec.handle == 501);
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 10, 20, &it));
+    size_t got = 0;
+    while (tl_iter_next(it, &rec) == TL_OK) {
+        TEST_ASSERT(rec.ts == (tl_ts_t)(10 + got) && rec.handle == (tl_handle_t)(11 + got));
+        got++;
+    }
+    tl_iter_destroy(it);
+    tl_snapshot_release(snap);
+    TEST_ASSERT_EQ_SIZE(10, got);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "F-109: a snapshot, a point lookup and a range read made %zu calloc_fn calls (want 0)",
+             f157_callocs);
+    TEST_ASSERT_MSG(f157_callocs == 0, msg);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
 TEST_DECLARE(func_stats_active_memtable_filtered) {
@@ -4158,6 +4565,12 @@ void run_functional_tests(void) {
     RUN_TEST(f161_capture_overtaken_by_a_pop_or_delete_is_not_cached);
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
+    RUN_TEST(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000);
+    RUN_TEST(f089_open_ended_reads_allocate_as_much_at_500_as_at_8000_l1_segments);
+    RUN_TEST(f089_l1_reads_with_pending_deletes_match_a_model);
+    RUN_TEST(f049_point_lookup_streams_many_duplicates);
+    RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
+    RUN_TEST(f109_reads_make_no_calloc);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */

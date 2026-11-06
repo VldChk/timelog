@@ -66,8 +66,21 @@ Use conditional wording tied to measured conditions:
 
 - Insert path: amortized O(1) on memtable ingest path under bounded maintenance contention.
 - Delete path: a delete costs O(log T + k) with T tombstone intervals pending and k of them touched, plus one O(T) shift when it lands before pending tombstones (deletes in append order shift nothing); avoid a universal O(1) claim.
-- Point lookup: near O(log N) when fan-out is bounded.
-- Range query: near O(log N + M) with bounded fan-out and linear scan in output size `M`.
+- Point lookup: a binary search in the one L1 segment that can hold the timestamp and in each L0 segment and sealed
+  memrun that can, O(log S + K log P) for S L1 segments, K other sources and P pages; it holds at most 256 matches and
+  streams the rest through the range iterator (F-049).
+- Range query: O(log S) to find the first L1 segment, then O(M log K) for `M` records: all of L1 is one source of the
+  merge, which opens its segments as it reads them (F-089); each L0 segment and memrun is a source.
+- Counts, `len()` and `stats()`: O(log S) over L1, whose segments inside the range come from the manifest's prefix sums,
+  plus O(K) for the other sources; T pending tombstone intervals add O(T) per partly covered segment and, over L1,
+  O(T log S) plus one step per segment a pending delete covers (F-089).
+
+## Decisions on Constant Factors
+
+- No fast path for an iterator over one source: it runs through the plan, the k-way merge and the tombstone filter
+  like any other, a few ns per record natively, which Python's per-record cost hides (F-109).
+- `to_numpy()` and `to_dict()` are loops in Python. `views()` exposes timestamps as buffers without one: it is the
+  fast path for bulk export (F-109).
 
 ## Reporting Rules
 

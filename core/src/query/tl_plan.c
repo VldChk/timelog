@@ -69,12 +69,53 @@ static tl_status_t add_segment_source(tl_plan_t* plan,
     src->kind = TL_ITER_SEGMENT;
     src->priority = priority;
     src->watermark = tl_segment_applied_seq(seg);
+    src->l1 = NULL;
 
     tl_segment_iter_init(&src->iter.segment, seg,
                          plan->t1, plan->t2, plan->t2_unbounded);
 
     /* Only add if not immediately exhausted */
     if (!tl_segment_iter_done(&src->iter.segment)) {
+        plan->source_count++;
+    }
+
+    return TL_OK;
+}
+
+bool tl_iter_source_l1_open(tl_iter_source_t* src, size_t i,
+                            tl_ts_t t1, tl_ts_t t2, bool t2_unbounded) {
+    const tl_manifest_t* m = src->l1;
+    /* At most two rounds: a segment that reaches t1 but holds nothing in the
+     * range has its last record at or past t2, so the next one starts past t2. */
+    for (; i < tl_manifest_l1_count(m); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(m, i);
+        if (!t2_unbounded && seg->min_ts >= t2) {
+            break;   /* L1 is sorted: the rest starts past the range */
+        }
+        src->l1_next = i + 1;
+        src->priority = seg->generation;
+        src->watermark = tl_segment_applied_seq(seg);
+
+        tl_segment_iter_init(&src->iter.segment, seg, t1, t2, t2_unbounded);
+        if (!tl_segment_iter_done(&src->iter.segment)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Add the L1 source: one for all of L1, from the first segment that reaches t1. */
+static tl_status_t add_l1_source(tl_plan_t* plan, const tl_manifest_t* m) {
+    tl_status_t st = ensure_source_capacity(plan);
+    if (st != TL_OK) {
+        return st;
+    }
+
+    tl_iter_source_t* src = &plan->sources[plan->source_count];
+    src->kind = TL_ITER_SEGMENT;
+    src->l1 = m;
+    if (tl_iter_source_l1_open(src, tl_manifest_l1_find_first_overlap(m, plan->t1),
+                               plan->t1, plan->t2, plan->t2_unbounded)) {
         plan->source_count++;
     }
 
@@ -94,6 +135,7 @@ static tl_status_t add_memrun_source(tl_plan_t* plan,
     src->kind = TL_ITER_DELTA;
     src->priority = priority;
     src->watermark = tl_memrun_applied_seq(mr);
+    src->l1 = NULL;
 
     tl_status_t init_st = tl_delta_iter_init_memrun(&src->iter.delta, mr,
                                                     plan->t1, plan->t2,
@@ -126,6 +168,7 @@ static tl_status_t add_active_source(tl_plan_t* plan,
     src->kind = TL_ITER_DELTA;
     src->priority = UINT32_MAX;  /* Active is always highest priority */
     src->watermark = 0;
+    src->l1 = NULL;
 
     tl_status_t init_st = tl_delta_iter_init_memview(&src->iter.delta, mv,
                                                      plan->t1, plan->t2,
@@ -189,28 +232,11 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         return TL_OK;
     }
 
-    /* L1: non-overlapping, sorted by window_start. Binary-search to
-     * the first window that can overlap [t1, ...), then linear-scan
-     * forward until past t2. */
-    size_t l1_start = tl_manifest_l1_find_first_overlap(manifest, t1);
-    for (size_t i = l1_start; i < tl_manifest_l1_count(manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
-
-        if (!t2_unbounded && seg->min_ts >= t2) {
-            break;
-        }
-
-        if (!tl_range_overlaps(seg->min_ts, seg->max_ts, t1, t2, t2_unbounded)) {
-            continue;
-        }
-
-        st = add_segment_source(plan, seg, seg->generation);
-        if (st != TL_OK) goto fail;
-
-        /* L1 segments are tombstone-free by invariant; collect
-         * defensively to remain correct if that ever changes. */
-        st = tl_tombstones_add_intervals(&tombs, tl_segment_tombstones_imm(seg),
-                                         t1, t2, t2_unbounded);
+    /* L1: non-overlapping, sorted by window_start, so one source walks the
+     * segments the range overlaps (F-089); it opens each when it reads it.
+     * L1 segments hold no tombstones (both L1 builders, tl_segment_validate). */
+    if (tl_manifest_l1_count(manifest) > 0) {
+        st = add_l1_source(plan, manifest);
         if (st != TL_OK) goto fail;
     }
 

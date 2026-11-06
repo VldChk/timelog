@@ -77,7 +77,9 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
 
     *out = NULL;
 
-    tl_snapshot_t* snap = TL_NEW(alloc, tl_snapshot_t);
+    /* malloc, not TL_NEW's calloc: glibc serves calloc without its thread
+     * cache, and the memset zeroes it anyway (F-109). */
+    tl_snapshot_t* snap = tl__malloc(alloc, sizeof(*snap));
     if (snap == NULL) {
         return TL_ENOMEM;
     }
@@ -237,24 +239,11 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
         }
     }
 
-    /* L0 segment tombstones */
+    /* L0 segment tombstones. L1 segments hold none (both L1 builders,
+     * tl_segment_validate). */
     for (size_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
         st = collect_segment_tombstones(tl_manifest_l0_get(manifest, i),
                                         out, t1, t2, t2_unbounded);
-        if (st != TL_OK) {
-            return st;
-        }
-    }
-
-    /* Defensive: L1 segments are tombstone-free by invariant, but
-     * include any L1 tombstones to stay correct if that ever changes. */
-    for (size_t i = tl_manifest_l1_find_first_overlap(manifest, t1);
-         i < tl_manifest_l1_count(manifest); i++) {
-        const tl_segment_t* l1seg = tl_manifest_l1_get(manifest, i);
-        if (!t2_unbounded && l1seg->min_ts >= t2) {
-            break;   /* L1 is sorted: the rest starts past the query range */
-        }
-        st = collect_segment_tombstones(l1seg, out, t1, t2, t2_unbounded);
         if (st != TL_OK) {
             return st;
         }
@@ -267,6 +256,57 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
 /*===========================================================================
  * Snapshot Count API
  *===========================================================================*/
+
+/*
+ * Visible L1 records in [t1, t2) (F-089). L1 is sorted, disjoint and holds no
+ * tombstones, so the segments the range overlaps are the index range
+ * [lo, hi), found by binary search. Its two edge segments are counted exactly;
+ * those between them lie inside the range, and the manifest's prefix sums
+ * count them. A skyline interval is deducted from the inner segments it
+ * overlaps only, where it is newer than the segment: the skyline is disjoint,
+ * so no record is deducted twice.
+ */
+static uint64_t count_l1_range(const tl_manifest_t* m,
+                               const tl_interval_t* sky, size_t sky_len,
+                               tl_ts_t t1, tl_ts_t t2, bool t2_unbounded) {
+    size_t n = tl_manifest_l1_count(m);
+    size_t lo = tl_manifest_l1_find_first_overlap(m, t1);
+    size_t hi = n;
+    if (!t2_unbounded) {
+        hi = tl_manifest_l1_find_first_overlap(m, t2);   /* the first that reaches t2 ... */
+        if (hi < n && m->l1[hi]->min_ts < t2) {
+            hi++;                                         /* ... straddles it when it starts before */
+        }
+    }
+    if (lo >= hi) {
+        return 0;
+    }
+
+    uint64_t total = tl__visible_records_in_segment_range(tl_manifest_l1_get(m, lo), sky, sky_len,
+                                                           t1, t2, t2_unbounded);
+    if (hi - lo == 1) {
+        return total;
+    }
+    total += tl__visible_records_in_segment_range(tl_manifest_l1_get(m, hi - 1), sky, sky_len,
+                                                   t1, t2, t2_unbounded);
+    total += m->l1_prefix[hi - 1] - m->l1_prefix[lo + 1];
+
+    for (size_t k = 0; k < sky_len; k++) {
+        const tl_interval_t* f = &sky[k];
+        size_t i = TL_MAX(tl_manifest_l1_find_first_overlap(m, f->start), lo + 1);
+        for (; i < hi - 1; i++) {
+            const tl_segment_t* seg = tl_manifest_l1_get(m, i);
+            if (!f->end_unbounded && seg->min_ts >= f->end) {
+                break;
+            }
+            if (f->max_seq > tl_segment_applied_seq(seg)) {
+                total -= f->end_unbounded ? tl_count_records_in_segment_since(seg, f->start)
+                                          : tl_count_records_in_segment_range(seg, f->start, f->end);
+            }
+        }
+    }
+    return total;
+}
 
 tl_status_t tl_snapshot_count_range_internal(const tl_snapshot_t* snap,
                                               tl_ts_t t1, tl_ts_t t2,
@@ -309,16 +349,7 @@ tl_status_t tl_snapshot_count_range_internal(const tl_snapshot_t* snap,
                                                        t1, t2, t2_unbounded);
     }
 
-    /* L1 segments */
-    for (size_t i = tl_manifest_l1_find_first_overlap(manifest, t1);
-         i < tl_manifest_l1_count(manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
-        if (!t2_unbounded && seg->min_ts >= t2) {
-            break;   /* L1 is sorted: the rest starts past the query range */
-        }
-        total += tl__visible_records_in_segment_range(seg, sky_data, sky_len,
-                                                       t1, t2, t2_unbounded);
-    }
+    total += count_l1_range(manifest, sky_data, sky_len, t1, t2, t2_unbounded);
 
     /* Sealed memruns */
     for (size_t i = 0; i < tl_memview_sealed_len(memview); i++) {

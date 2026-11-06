@@ -374,19 +374,22 @@ tl_status_t tl_pagespan_iter_open(
     it->closed = false;
     it->manifest = tl_snapshot_manifest(snap);
 
+    it->seg_idx = 0;
     if (empty_range) {
         /* Empty range: first next() returns EOF without scanning. */
         it->phase = PHASE_DONE;
     } else {
         if (flags & TL_PAGESPAN_INCLUDE_L1) {
             it->phase = PHASE_L1;
+            /* L1 is sorted: start at the first segment that reaches t1, not
+             * at the first of the log's history (F-228). */
+            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1);
         } else if (flags & TL_PAGESPAN_INCLUDE_L0) {
             it->phase = PHASE_L0;
         } else {
             it->phase = PHASE_DONE;
         }
     }
-    it->seg_idx = 0;
     it->current_seg = NULL;
 
     /* Arm the release hook only after a successful open: a failure

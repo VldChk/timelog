@@ -123,6 +123,21 @@ Focus: correctness fixes from the October 2026 review.
   segments and the pending deletes the range covers.
 - `ts in log` takes the first record at `ts` instead of counting every record
   there; the answer is unchanged.
+- A point lookup (`point()`, `log[ts]`, `ts in log`) holds at most 256 of the
+  records at its timestamp; past that it streams them, as `equal()` does.
+  1.4.0 copied all of them before it returned the first: 24 MiB for a million
+  records at one timestamp.
+- Open-ended reads (`all()`, `since()`, slices without an end), `min_ts()`,
+  `next_ts()`, counts, `len()` and `stats()` no longer walk every L1 segment
+  (one per window of the log's history): L1 is one source of a read, which
+  opens its segments as it reads them, and a count takes the segments inside
+  its range from sums each manifest keeps. Over 8,000 one-record segments an
+  open-ended read visits 2 of them, not 8,000, and allocates 1,600 bytes, not
+  1.4 MB; a count visits its two edge segments and those a pending delete
+  covers.
+- `page_spans()` and `views()` over a window late in a long history no
+  longer step over every earlier L1 segment: over 8,000 one-record segments a
+  span of the last two visits 2 of them, not 8,000.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

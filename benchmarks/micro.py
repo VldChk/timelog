@@ -234,6 +234,19 @@ def py_len_l1():
     return (pc() - t0) / q * 1e6
 
 
+@bench("F-228", "us/op")
+def py_views_late_l1():
+    """views() over the last two of 20,000 one-record L1 windows: the span read seeks the first L1 segment that reaches
+    t1; 1.4.0 stepped over every earlier one (F-228)."""
+    log, q, n = many_l1(), 2_000, 20_000
+    t0 = pc()
+    for _ in range(q):
+        with log.views(n - 2, n) as spans:
+            for span in spans:
+                span.close()
+    return (pc() - t0) / q * 1e6
+
+
 @bench("F-089", "us/op")
 def py_iter_l1():
     log, q = many_l1(), 2_000

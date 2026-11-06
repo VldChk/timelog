@@ -3,6 +3,11 @@
 #include "../internal/tl_sort.h"
 #include <stdlib.h>  /* bsearch */
 
+#ifdef TL_TEST_HOOKS
+tl_atomic_u32 tl_test_l1_visits_on;   /* tl_manifest.h: the L1 segments a read visits */
+tl_atomic_u64 tl_test_l1_visits;
+#endif
+
 /*===========================================================================
  * Internal: Destroy Manifest (called when refcnt hits 0)
  *===========================================================================*/
@@ -23,6 +28,9 @@ static void manifest_destroy(tl_manifest_t* m) {
     }
     if (m->l1 != NULL) {
         TL_FREE(alloc, m->l1);
+    }
+    if (m->l1_prefix != NULL) {
+        TL_FREE(alloc, m->l1_prefix);
     }
     TL_FREE(alloc, m);
 }
@@ -499,8 +507,11 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
 
     if (new_l1_count > 0) {
         m->l1 = TL_NEW_ARRAY(alloc, tl_segment_t*, new_l1_count);
-        if (m->l1 == NULL) {
+        m->l1_prefix = tl__mallocarray(alloc, new_l1_count + 1, sizeof(uint64_t));
+        if (m->l1 == NULL || m->l1_prefix == NULL) {
             if (m->l0 != NULL) TL_FREE(alloc, m->l0);
+            if (m->l1 != NULL) TL_FREE(alloc, m->l1);
+            if (m->l1_prefix != NULL) TL_FREE(alloc, m->l1_prefix);
             TL_FREE(alloc, m);
             return TL_ENOMEM;
         }
@@ -576,6 +587,19 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
         }
     }
 
+    /* L1 summaries (F-089): a count takes the segments inside its range from
+     * the prefix sums, stats the page total, and the merge iterator the largest
+     * watermark of its one L1 source. */
+    if (m->n_l1 > 0) {
+        m->l1_prefix[0] = 0;
+        for (uint32_t i = 0; i < m->n_l1; i++) {
+            const tl_segment_t* seg = m->l1[i];
+            m->l1_prefix[i + 1] = m->l1_prefix[i] + seg->record_count;
+            m->l1_pages_total += seg->page_count;
+            m->l1_max_applied_seq = TL_MAX(m->l1_max_applied_seq, seg->applied_seq);
+        }
+    }
+
     m->has_bounds = false;
     if (m->n_l0 > 0 || m->n_l1 > 0) {
         tl_ts_t global_min = TL_TS_MAX;
@@ -636,11 +660,17 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
      * window must be the very last entry. */
     tl_ts_t prev_window_end = TL_TS_MIN;
     bool prev_window_unbounded = false;
+    uint64_t l1_records = 0;
+    uint64_t l1_pages = 0;
+    tl_seq_t l1_max_seq = 0;
 
     for (uint32_t i = 0; i < m->n_l1; i++) {
-        if (m->l1[i] == NULL) {
+        if (m->l1[i] == NULL || m->l1_prefix[i] != l1_records) {
             return false;
         }
+        l1_records += m->l1[i]->record_count;
+        l1_pages += m->l1[i]->page_count;
+        l1_max_seq = TL_MAX(l1_max_seq, m->l1[i]->applied_seq);
         if (m->l1[i]->level != TL_SEG_L1) {
             return false;
         }
@@ -665,6 +695,10 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
 
         prev_window_end = m->l1[i]->window_end;
         prev_window_unbounded = m->l1[i]->window_end_unbounded;
+    }
+    if ((m->n_l1 > 0 && m->l1_prefix[m->n_l1] != l1_records) ||
+        m->l1_pages_total != l1_pages || m->l1_max_applied_seq != l1_max_seq) {
+        return false;
     }
 
     /* Cached bounds, if present, must match a fresh scan of the segments. */
