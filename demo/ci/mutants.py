@@ -21,6 +21,8 @@ per row:
           run is a verdict (about 10 s for a survivor)
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
+  py-san  Debug ASan + UBSan test_py_handle on TL_PY_313, run as ctest py_handle_tests as the c-asan leg runs it: the
+          lock-free walker's handshakes, which only a sanitizer sees break (threaded)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
           python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
@@ -72,8 +74,10 @@ SUITES["py-ft-hooks"] = ("314T", {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1
 SUITES["py-hooks"] = ("313", {"TL_REQUIRE_TEST_HOOKS": "1"})
 SUITES["py-tsanft"] = ("TSANFT", {"PYTHON_GIL": "0"})
 SUITES["consumer"] = (None, {})
+SUITES["py-san"] = ("313", {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+                            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
-THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan"}
+THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
@@ -1569,13 +1573,13 @@ for _r in [r for r in ROWS if r["suite"] == "py-ft-hooks" and r["name"] in
     mut(_r["name"], "py-hooks", "killed", *_r["edits"], why=_r["why"] + "; a GIL build", threaded=_r["threaded"])
 # ---- bind/U6 (CP3): live-table hygiene (F-158); the test runs in the py suite's binding ctests --------------------------
 mut("F-158", "py", "killed",
-    (PYH, "    return grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n",
-     "    tl_status_t st = grow ? tl_py_live_rebuild(ctx, needed) : TL_EBUSY;\n"
-     "    if (grow && st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
-     "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n    return st;\n"),
+    (PYH, "    tl_status_t st = tl_py_live_rebuild(ctx, needed);\n",
+     "    tl_status_t st = tl_py_live_rebuild(ctx, needed);\n"
+     "    if (st != TL_OK) {   /* MUTANT: a failed growth counts as a handle-tracking degradation */\n"
+     "        atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);\n    }\n"),
     why="close() warns 'handle-tracking degradation' after a write whose live-table growth failed, although it raised "
         "MemoryError and stored nothing (f158_failed_table_growth_stores_nothing_and_close_does_not_warn; re-anchored "
-        "by bind/U9 on the rebuild)")
+        "by bind/U9 on the rebuild, by cp6c-fix-a on the rebuild in tl_py_live_ensure)")
 # ---- facade/stub-corrections (CP3): the stub of timelog._timelog (F-119, F-012); the killers in python/tests/test_stub.py
 # run mypy, pyright and stubtest, installed in TL_PY_313 ---------------------------------------------------------------
 _PYI = "python/timelog/_timelog.pyi"
@@ -1752,6 +1756,66 @@ mut("F-117", "py", "killed",
      "    if (heap_allocated) {\n        PyMem_Free(ctx);   /* MUTANT: the MEM domain, which needs a thread state */\n    }\n"),
     why="the last decref with no thread state attached frees the context through the MEM domain, as 1.4.0 did; "
         "pymalloc crashes there (f117_detached_last_decref_calls_no_python_allocator)")
+
+# ---- cp6c-fix-a (CP6c fix-up): the shrink moves from the drop to the next write (CP6C-A-2, C-3), the shrink's own row
+# (C-7). Killers: test_py_handle's f095 and f008 tests in the py suite, test_ft_deadlocks.py in py-ft-hooks -------------
+mut("F-095-shrink", "py", "killed",
+    (PYH, "    int sparse = room && tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len + needed < tab->cap / 16;\n",
+     "    int sparse = 0;   /* MUTANT: deletes never shrink the table */\n"),
+    why="a mass delete leaves the table at its largest until new payloads fill it: 16,384 index slots for 5 payloads "
+        "(f095_a_write_after_a_mass_delete_shrinks_the_table: 'found room: the table never shrinks')")
+_DROP_SHRINK = (PYH, "    ctx->live_len--;   /* O(1): the next write shrinks a table this leaves too sparse (tl_py_live_ensure) */\n",
+                "    ctx->live_len--;\n"
+                "    if (tab->cap > TL_PY_LIVE_MIN_CAP && ctx->live_len < tab->cap / 16) {   /* MUTANT: bind-u9's shrink */\n"
+                "        (void)tl_py_live_rebuild(ctx, 0);\n    }\n")
+mut("F-095-drain", "py", "killed", _DROP_SHRINK,
+    why="the drop that leaves the table under 1/16 live rebuilds it, an O(table) live_lock hold in a drain, a reader's "
+        "exit or close() (f095_a_write_after_a_mass_delete_shrinks_the_table: 'a drop rebuilt the table under live_lock')")
+mut("F-095-drain-ft", "py-ft-hooks", "killed", _DROP_SHRINK,
+    why="the same seen from Python: 'a drain rebuilt the payload table under live_lock', then their longest hold "
+        "grows 8.6x to 15x from 100k to 1M payloads (test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_"
+        "larger_table)")
+_WALKER = "f095_lock_free_walkers_race_rebuilds_and_release_all, ASan: heap-use-after-free in tl_py_handle_ctx_traverse"
+mut("F-095-walker", "py-san", "killed",
+    (PYH, "    if (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {\n"
+          "        tl_py_live_free_tables(ctx->retired_tables);\n",
+     "    if (1 || atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) == 0) {   /* MUTANT */\n"
+     "        tl_py_live_free_tables(ctx->retired_tables);\n"),
+    why=f"a rebuild frees the table it replaced with a walker registered on it (CP6C-A-1; {_WALKER})")
+mut("F-008-walker", "py-san", "killed",
+    (PYH, "    while (atomic_load_explicit(&ctx->traverse_readers, memory_order_seq_cst) != 0) {\n"
+          "        tl_py_cpu_yield();\n    }\n    tl_py_live_free_tables(retired);\n",
+     "    tl_py_live_free_tables(retired);   /* MUTANT: no wait for the walkers */\n"),
+    why=f"release_all frees the tables it detached with a walker still on one (CP6C-C-2; {_WALKER})")
+mut("F-095-count", "py-ft-hooks", "killed",
+    (PYH, "            atomic_init(&tab->e[n].count, atomic_load_explicit(&old->e[i].count, memory_order_relaxed));\n",
+     "            atomic_init(&tab->e[n].count, 1);   /* MUTANT: a rebuild forgets how many records hold a payload */\n"),
+    threaded=True,
+    why="close() releases a payload stored 8 times once if a rebuild ran meanwhile: 7 references leak, and gc sees one "
+        "(test_f095_rebuilds_shrinks_and_frees_race_gc_and_close: payloads alive after close())")
+mut("F-194-entry", "py", "killed",
+    (PYH, "    uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */\n};\n",
+     "    uint64_t          epoch;   /* pin_epoch at obj's first insert (F-152) */\n"
+     "    uint64_t          pad_;    /* MUTANT: 1.4.1's 32-byte slot */\n};\n"),
+    build_kills="static assertion failed: F-194: an entry is a payload",
+    why="the entry grows to 1.4.1's 32-byte slot, F-194's own cause: 8 B more per distinct payload, which an RSS bound "
+        "cannot tell from noise on 3.14t (CP6C-C-9; the _Static_assert next to the struct)")
+mut("F-105-walk", "py", "killed",
+    (PYH, "        for (size_t i = 0; i < used && rc == 0; i++) {\n"
+          "            PyObject* obj = atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n",
+     "        for (size_t s_ = 0; s_ < tab->cap + used && rc == 0; s_++) {   /* MUTANT: every index slot too */\n"
+     "            size_t i = s_ < tab->cap ? 0 : s_ - tab->cap;\n"
+     "            PyObject* obj = s_ < tab->cap ? NULL : atomic_load_explicit(&tab->e[i].obj, memory_order_seq_cst);\n"),
+    why="the walk examines every index slot before the entries, as 1.4.0 walked its whole table; the visit order "
+        "holds (CP6C-A-4, C-6: f105_traverse_visits_live_payloads_in_first_insert_order's count of the slots one "
+        "traverse examines)")
+mut("F-008-teardown", "py", "killed",
+    (PYH, "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n    } else {\n",
+     "        TL_PY_MUTEX_UNLOCK(&ctx->pin_lock);\n"
+     "        TL_PY_MUTEX_LOCK(&ctx->live_lock);   /* MUTANT: the forced drain rebuilds the table release_all frees */\n"
+     "        (void)tl_py_live_rebuild(ctx, 0);\n        TL_PY_MUTEX_UNLOCK(&ctx->live_lock);\n    } else {\n"),
+    why="close() allocates a table it frees at once, as bind-u9's forced drain did when its drops shrank the table "
+        "(f008_teardown_with_removed_payloads_allocates_nothing: 1 malloc)")
 
 
 # ---- perf/shared-pages (CP6b): compaction keeps the full pages its merge cannot change (F-103, D7: a prefix) and builds
@@ -2000,12 +2064,14 @@ class Suite:
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
         core = self.name in ("core", "core-san", "core-tsan", "oracle")
         python = not core and self.name != "consumer"
-        san = {"core-san": "address-undefined", "core-tsan": "thread", "py-tsanft": "thread"}.get(self.name, "none")
-        btype = "RelWithDebInfo" if san == "thread" else "Debug" if core else "Release"  # TSan skips Release builds
+        san = {"core-san": "address-undefined", "core-tsan": "thread", "py-tsanft": "thread",
+               "py-san": "address-undefined"}.get(self.name, "none")
+        debug = core or self.name == "py-san"
+        btype = "RelWithDebInfo" if san == "thread" else "Debug" if debug else "Release"  # TSan skips Release builds
         cfg = ["cmake", "-S", self.tree, "-B", self.bd, f"-DCMAKE_BUILD_TYPE={btype}",
                f"-DTIMELOG_SANITIZER={san}", "-DTIMELOG_BUILD_DEMOS=OFF",
                f"-DTIMELOG_BUILD_CORE_TESTS={on(self.name in ('core', 'core-san', 'core-tsan'))}",
-               f"-DTIMELOG_BUILD_PYTHON={on(python)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name == 'py')}",
+               f"-DTIMELOG_BUILD_PYTHON={on(python)}", f"-DTIMELOG_BUILD_PY_TESTS={on(self.name in ('py', 'py-san'))}",
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
@@ -2028,7 +2094,8 @@ class Suite:
             return 0
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
                   "core-tsan": ["--target", "test_timelog"],
-                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"]}
+                  "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"],
+                  "py-san": ["--target", "test_py_handle"]}
         return run(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
                    timeout=1800)[0]
 
@@ -2040,6 +2107,9 @@ class Suite:
             aslr_off = ["setarch", "-R"] if self.name == "core-tsan" else []
             return run(nopreload([*aslr_off, "ctest", "--test-dir", self.bd, "-L", "core_group", "-j", self.a.jobs,
                                   "--output-on-failure", "--no-tests=error"]), log, env=self.env, timeout=to)[0]
+        if self.name == "py-san":
+            return run(nopreload(["ctest", "--test-dir", self.bd, "-R", "^py_handle_tests$", "--output-on-failure",
+                                  "--no-tests=error", "--timeout", "300"]), log, env=self.env, timeout=to)[0]
         if self.name == "oracle":  # first failing run ends the row: a kill
             return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=to)[0])), 0)
         pytest = [self.py, "-m", "pytest", "-q", "-rfE", "--capture=sys", "-p", "no:cacheprovider"]

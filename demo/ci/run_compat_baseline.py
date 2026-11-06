@@ -29,7 +29,7 @@ LEG_CONFIG = {
         "marker": "freethreading",
     },
     "stress": {
-        "paths": ["python/tests/test_compat_stress.py"],
+        "paths": ["python/tests/test_compat_stress.py", "python/tests/test_retention.py"],
         "marker": "stress",
     },
 }

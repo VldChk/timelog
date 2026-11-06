@@ -355,25 +355,33 @@ other binding lock.
 #### L2. `handle_ctx.live_lock` (new)
 
 Purpose:
-- protect the live-handle multiset / hash table, which previously assumed interpreter-lock serialization.
+- protect the live-handle multiset (the payload table), which previously assumed interpreter-lock serialization.
 
 Protects (mutation):
-- the live table (`live_tab`, a single-allocation hash table published via
-  an atomic pointer; resized-out tables chain on `retired_tables` and are
-  freed only at ctx teardown)
-- `live_len`
-- `live_tombstones`
-- live-table scans used by cleanup paths (`release_all`)
+- the live table (`live_tab`): one allocation published via an atomic
+  pointer, CPython's dict layout: 24-byte entries `{obj, count, epoch}` in
+  first-insert order, then a `uint32` index (linear probing, at most 2/3
+  full). A payload whose count falls to 0 leaves a hole (`obj` NULL) and a
+  dummy index slot until the next rebuild, which copies the live entries in
+  order and is sized from the live count (F-095, F-105).
+- `retired_tables`: tables a rebuild replaced while a walker was registered;
+  a later rebuild that sees none frees them, else `release_all` or the ctx
+  teardown. With no walker a rebuild frees the table it replaced at once.
+- `live_len` (distinct live payloads)
 
 NOT held by `tp_traverse`, which must never park or allocate: during a
 free-threaded stop-the-world collection the holder of live_lock — or of the
 libc allocator's arena lock — can be a frozen thread that only runs again
 after the GC finishes (the v1.3 deadlock fix). Traverse is a single
-registered lock-free walk: retire-side state stores and the walker's state
-loads are seq_cst so they order against the seq_cst `traverse_readers`
-gates; borrowed pointers stay alive because drains defer their `Py_DECREF`s
-(re-push to the retired stack) and `release_all` waits while walkers are
-registered.
+registered lock-free walk of the entries `e[0..used)`: the hole store (`obj`
+set to NULL) and the walker's `obj` loads are seq_cst so they order against
+the seq_cst `traverse_readers` gates; borrowed pointers stay alive because
+drains defer their `Py_DECREF`s to their next call (the leftovers stay on
+`ready_head`), and `release_all` and `tl_py_live_unnote_n` wait while walkers
+are registered. A rebuild stores the new table, then loads
+`traverse_readers` (both seq_cst) and frees what it replaced only when none
+is registered: a walker registers, then reloads the table, so it can hold no
+freed table (a Dekker pair).
 
 Implementation:
 - `tl_py_mutex_t` (py_compat.h): a yield spinlock whose waiter stays attached
@@ -381,13 +389,18 @@ Implementation:
 - A write of up to 4,096 payloads takes it inside its `core_lock` hold to
   register them before the engine insert (`tl_py_live_note_n`; edge
   `core_lock -> live_lock`, F-173): one `core_lock` acquisition per write. A
-  write whose payloads do not fit grows the table (`tl_py_live_reserve`, a
-  rehash, O(live), under `live_lock`) after releasing `core_lock`, then takes
-  it again: a reader does not wait for the rehash on `core_lock`, but on
+  write whose payloads do not fit the table, or the first write after deletes
+  left fewer live payloads than 1/16 of the index, rebuilds it
+  (`tl_py_live_reserve`: a growth or a shrink, O(the old table's entries plus
+  the new index), under `live_lock`) after releasing `core_lock`, then takes
+  it again: a reader does not wait for the rebuild on `core_lock`, but on
   free-threaded builds a drain on another thread waits for `live_lock` until
-  the rehash ends. A larger batch registers before its insert, 4,096 payloads
-  per `live_lock` hold with no `core_lock` held, growing the table in those
-  holds as needed (F-211). It takes `core_lock` twice, briefly to own the
+  the rebuild ends. A drop (a drain's release, a rollback) is O(1) and never
+  rebuilds, so no drain, reader exit or `close()` holds the lock for the
+  table's size (CP6C-A-2); `release_all` holds it only to detach the tables
+  (F-008). A larger batch registers before its insert, 4,096 payloads
+  per `live_lock` hold with no `core_lock` held, rebuilding the table in
+  those holds as needed (F-211). It takes `core_lock` twice, briefly to own the
   handle context and then for the insert, and rolls the registration back
   when a chunk fails or the log was closed or reopened meanwhile.
 

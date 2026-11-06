@@ -524,6 +524,141 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
 
 
 @pytest.mark.freethreading
+def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table(compat_runtime):
+    """F-095 (CP6C-A-2): the drains that release a mass delete leave the payload table as it is (a drop is O(1)), and
+    the next write shrinks it. bind-u9 shrank it inside the drop, under live_lock: one drain hold walked every entry of
+    the old table, so the longest live_lock hold of those drains grew 8.6x to 18.4x from 100k to 1M payloads (1.5x
+    before bind-u9), on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
+    Timelog._lock_stats(): the table's size across the drains, and their longest hold in CPU time at 10x the payloads,
+    as lock_probes.py compares holds."""
+    _require_hooks(compat_runtime, free_threaded=False)
+    import array
+
+    from timelog import Timelog
+
+    def drain_hold(n):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
+        cap = log._lock_stats(True)["live_cap"]
+        log.cutoff(n - n // 100)                    # keep 1 %
+        log.flush()                                 # each call drains what it removed, with no lock held
+        log.compact()
+        while log.maint_step():
+            pass
+        st, left = log._lock_stats(True), log.retired_queue_len
+        log.append(n, object())                     # the write after the deletes
+        after = log._lock_stats()["live_cap"]
+        log.close()
+        assert left == 0 and st["live_lock"][0] >= n - n // 100, f"trigger not reached: {left} undrained, {st}"
+        assert st["live_cap"] == cap, f"a drain rebuilt the payload table under live_lock: {cap} -> {st['live_cap']}"
+        assert after < cap // 16, f"the write after deleting 99 % of {n} payloads left the table at {after} of {cap}"
+        return st["live_lock"][1]
+
+    # The shortest of 3 drains per size: other processes' memory traffic now and then stretches one 4096-lookup hold
+    # in the large table (see the F-171 test above); measured 1.3x to 1.5x, against 8.6x to 15.5x with the shrink in
+    # the drop.
+    small, big = (min(drain_hold(n) for _ in range(3)) for n in (100_000, 1_000_000))
+    assert big < 5 * small, (f"draining 990k removed payloads holds live_lock {big / small:.1f}x as long as 99k "
+                             f"({big / 1e3:.0f} us of CPU)")
+
+
+_TABLE_RACE = dedent(
+    """
+    import gc, time, weakref
+    from array import array
+    from timelog import Timelog
+
+    class P:
+        __slots__ = ("k", "__weakref__")
+
+        def __init__(self, k):
+            self.k = k
+
+    stop, errors, gcs = threading.Event(), [], [0]
+
+    def collector():                                # 3.14t: each collection stops the world
+        while not stop.is_set():
+            gc.collect()
+            gcs[0] += 1
+
+    def checker(log, done):                         # gc's view of the log; _lock_stats() walks it as tp_traverse does
+        while not done.is_set():
+            for o in gc.get_referents(log):         # payloads, or the facade's int, bool and dict slots and its type
+                if type(o) is not P and not isinstance(o, (int, dict, type)):
+                    errors.append(f"a referent of the log is a {type(o).__name__}")
+            try:
+                log._lock_stats()
+            except Exception:                       # closed
+                pass
+
+    gt = threading.Thread(target=collector)
+    gt.start()
+    totals, rounds, refs = [0, 0, 0], 0, []
+    end = time.monotonic() + 3.0
+    while (rounds < 3 or time.monotonic() < end) and not errors:
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        done = threading.Event()
+        th = threading.Thread(target=checker, args=(log, done))
+        th.start()
+        shared = [P(-1 - i) for i in range(8)]     # stored 4 times each, then once per cycle; never deleted
+        refs += [weakref.ref(o) for o in shared]
+        log.extend([(-100 + i, shared[i % 8]) for i in range(32)])
+        keep, ts = {}, 0
+        for cycle in range(4):
+            n = (4_000, 12_000, 40_000)[(rounds + cycle) % 3]
+            objs = [P(ts + i) for i in range(n)]
+            refs += [weakref.ref(o) for o in objs]
+            log.bulk_append(array("q", range(ts, ts + n)), objs)   # the table grows
+            keep.update((t, t) for t in range(ts, ts + n, n // 50))
+            ts += n
+            del objs
+            lo = 0
+            for t in sorted(keep):                  # delete all but the survivors
+                if t > lo:
+                    log.delete_range(lo, t)
+                lo = t + 1
+            log.delete_range(lo, ts)
+            log.flush()                             # drops them; its drain leaves holes
+            if cycle % 2:
+                log.compact()
+                while log.maint_step():
+                    pass
+            log.append(-1, shared[cycle])           # the next write shrinks the table
+        got = {t: o.k for t, o in log[0:]}
+        if got != keep:
+            errors.append(f"round {rounds}: {len(got)} records, the model {len(keep)}")
+        totals = [a + b for a, b in zip(totals, log._lock_stats()["rebuilds"])]
+        log.close()                                 # while the checker and the collector run
+        done.set()
+        th.join()
+        rounds += 1
+        del shared, log
+    stop.set()
+    gt.join()
+    gc.collect()
+    alive = sum(r() is not None for r in refs)
+    print(json.dumps({"rounds": rounds, "gcs": gcs[0], "rebuilds": totals, "alive": alive, "errors": errors[:3]}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f095_rebuilds_shrinks_and_frees_race_gc_and_close(compat_runtime, compat_package_root):
+    """F-095, F-008 (CP6C-C-4): rounds of a log whose payload table grows with fresh payloads, shrinks at the write
+    after each mass delete and frees what it replaced, while a thread loops gc.collect() (each a stop-the-world on
+    3.14t), another gc.get_referents(log) and Timelog._lock_stats() (whose live_cap read registers as a walker), and
+    close() ends each round under them. Checked: the log against the model, referents are payloads, and every payload
+    dead after close(), those stored 8 times included. Triggers counted by the test build's _lock_stats()["rebuilds"]:
+    rebuilds that replaced a table, shrinks, rebuilds that kept the old table for a walker."""
+    _require_hooks(compat_runtime)
+    out = _run_child(_TABLE_RACE, compat_package_root)
+    rebuilds, shrinks, kept = out["rebuilds"]
+    assert out["rounds"] >= 3 and out["gcs"] > 0 and shrinks > 0 and rebuilds > kept, f"trigger not reached: {out}"
+    assert not out["errors"], out
+    assert out["alive"] == 0, f"{out['alive']} payloads alive after close() (F-095, F-008) {out}"
+
+
+@pytest.mark.freethreading
 def test_f171_a_drain_gate_steps_over_each_open_reader_at_most_once_per_hold(compat_runtime):
     """F-171 (a), F-212: payloads removed by the worker, then 100 readers opened (younger than every removal), then one
     drain: each pin_lock hold of its gate steps over at most readers + 1 pins (the cursor only steps back), counted by

@@ -593,9 +593,10 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
  * and, in the same hold, register them in the live table before the engine
  * call: one core_lock acquisition per write. The F-152 insert epoch is sampled
  * inside the hold (py_handle.h). Lock order core_lock -> live_lock. Payloads
- * that do not fit the table without a rehash (O(live) under live_lock) make
- * the write grow it first with core_lock released, so no reader waits for the
- * rehash, and take core_lock a second time.
+ * that need a rebuild of the table (O(the table) under live_lock: no room, or
+ * the shrink after deletes) make the write rebuild it first with core_lock
+ * released, so no reader waits for the rebuild, and take core_lock a second
+ * time.
  *
  * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
  * every objs[i] registered in *out_hctx. The caller already owns one strong
@@ -691,7 +692,7 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
         }
         TL_PY_UNLOCK(self);
         if (st == TL_EBUSY) {
-            st = tl_py_live_reserve(hctx, objs, n);   /* the rehash, outside core_lock */
+            st = tl_py_live_reserve(hctx, objs, n);   /* the rebuild, outside core_lock */
         }
         {
             TL_PY_PRESERVE_EXC_BEGIN;
@@ -3569,9 +3570,11 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
  * hold), "live_lock": (acquisitions, longest hold, most payloads one write
  * registered in one hold)} of the current handle context, "core_lock":
  * (acquisitions, 0, most payloads registered in one hold) of this object
- * (holds are not timed), "live_cap", the live table's capacity, and
+ * (holds are not timed), "live_cap", the live table's capacity,
  * "pushes", the retired-stack pushes (a reader exit hands its blocked nodes
- * back in one); reset zeroes the counters after the read. */
+ * back in one), and "rebuilds": (rebuilds that replaced a table, of them the
+ * shrinks, rebuilds that kept the replaced table for a registered walker);
+ * reset zeroes the counters after the read. */
 static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
 {
     int reset = 0;
@@ -3598,6 +3601,12 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
     unsigned long long pushes = reset
         ? atomic_exchange_explicit(&hctx->test_pushes, 0, memory_order_relaxed)
         : atomic_load_explicit(&hctx->test_pushes, memory_order_relaxed);
+    _Atomic(uint64_t)* table[3] = {&hctx->test_rebuilds, &hctx->test_shrinks, &hctx->test_kept};
+    unsigned long long rebuilds[3];
+    for (int i = 0; i < 3; i++) {
+        rebuilds[i] = reset ? atomic_exchange_explicit(table[i], 0, memory_order_relaxed)
+                            : atomic_load_explicit(table[i], memory_order_relaxed);
+    }
     tl_py_handle_ctx_decref(hctx);
     unsigned long long core = (reset   /* minus this call's own acquisition */
         ? atomic_exchange_explicit(&self->test_core_lock_ops, 0, memory_order_relaxed)
@@ -3605,9 +3614,9 @@ static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
     unsigned long long noted = reset
         ? atomic_exchange_explicit(&self->test_core_lock_noted, 0, memory_order_relaxed)
         : atomic_load_explicit(&self->test_core_lock_noted, memory_order_relaxed);
-    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K,s:K}", "pin_lock", v[0], v[1], v[2],
+    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K,s:K,s:(KKK)}", "pin_lock", v[0], v[1], v[2],
                          "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap,
-                         "pushes", pushes);
+                         "pushes", pushes, "rebuilds", rebuilds[0], rebuilds[1], rebuilds[2]);
 }
 
 /* Test builds: Timelog._test_holds() -> the seam holds begun so far in this
@@ -3826,7 +3835,7 @@ static PyMethodDef PyTimelog_methods[] = {
 #ifdef TL_PY_MODULE_TEST_HOOKS
     {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
      "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
-     "holder's CPU time, most work in one hold), live_cap and pushes."},
+     "holder's CPU time, most work in one hold), live_cap, pushes and rebuilds."},
     {"_test_holds", (PyCFunction)PyTimelog__test_holds, METH_NOARGS | METH_STATIC,
      "_test_holds()\n--\n\nTest builds only: the seam holds begun so far in this process."},
 #endif

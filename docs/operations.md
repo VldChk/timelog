@@ -104,6 +104,11 @@
   entrypoints; `log.retired_queue_len` exposes the pending count. Monitor
   reclaim with `stats()["storage"]` (`tombstone_count`, `records_estimate`
   vs `pages_total`).
+- The payload table (one 24-byte entry per distinct payload object the log
+  holds, plus its index) gives memory back once the deletes have removed
+  about seven in eight of its distinct payloads: the next write rebuilds it
+  smaller, and `close()` frees it. Short of that it keeps its size, and new
+  payloads fill it before a rebuild drops the deleted ones.
 - By default (`drain_batch_limit=0`) a drain frees every payload it may, so
   the call after a large retention delete, or the `close()` of a reader that
   held many payloads back, pauses in proportion to the payloads it frees
@@ -160,6 +165,10 @@
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.
+- A log holds at least 2^31 distinct live payload objects (its payload
+  table's index is 32-bit). A write that needs more raises `MemoryError`
+  ("out of memory") and stores nothing; an `extend()` keeps the chunks it
+  stored before (see `docs/python-api.md`).
 
 ## Common Failure Patterns
 

@@ -238,19 +238,20 @@ typedef struct tl_py_handle_ctx {
      * deadlock). The table lives in a single allocation published via an
      * atomic pointer (`live_tab`); a replaced table is freed at once when
      * no walker is registered, else it waits on `retired_tables` for a
-     * rebuild that sees none, or for ctx teardown. See `traverse_readers`
-     * below for the lifetime handshake.
+     * rebuild that sees none, for release_all or for ctx teardown. See
+     * `traverse_readers` below for the lifetime handshake.
      */
     _Atomic(struct tl_py_live_table*) live_tab;
     struct tl_py_live_table* retired_tables;
     size_t                  live_len;   /**< distinct live payloads */
     /**
      * Count of in-flight lock-free tp_traverse walkers. While nonzero,
-     * drains DEFER their Py_DECREFs (re-pushing nodes to the retired
-     * stack), release_all waits and a rebuild keeps the table it
-     * replaced, so a borrowed obj pointer observed by a walker can never
-     * be freed mid-visit. Walkers never park, so the counter is transient
-     * by construction.
+     * drains DEFER their Py_DECREFs to their next call (the leftovers stay
+     * on ready_head), release_all and tl_py_live_unnote_n wait, and a
+     * rebuild keeps the table it replaced, so neither a borrowed obj
+     * pointer a walker observed nor the table it walks can be freed
+     * mid-visit. Walkers never park, so the counter is transient by
+     * construction.
      */
     _Atomic(size_t)         traverse_readers;
 
@@ -272,7 +273,10 @@ typedef struct tl_py_handle_ctx {
 #ifdef TL_PY_MODULE_TEST_HOOKS
     uint32_t test_drain_hold_us;  /**< TL_PY_TEST_DRAIN_HOLD_US: pin_lock hold in the drain gate (F-001 seam) */
     _Atomic(uint64_t) test_pushes;  /**< retired-stack pushes, for Timelog._lock_stats() (F-212) */
-    _Atomic(uint64_t) test_walked;  /**< live-table entries tp_traverse examined (F-105) */
+    _Atomic(uint64_t) test_walked;  /**< live-table slots tp_traverse examined (F-105) */
+    _Atomic(uint64_t) test_rebuilds;  /**< rebuilds that replaced a table, for Timelog._lock_stats() */
+    _Atomic(uint64_t) test_shrinks;   /**< of them, to a smaller index */
+    _Atomic(uint64_t) test_kept;      /**< rebuilds that kept what they replaced: a walker was registered */
 #endif
 } tl_py_handle_ctx_t;
 
@@ -425,15 +429,17 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force);
 /**
  * Register n inserted payloads (increments their counts) under ONE live_lock
  * hold, all or nothing; the table grows only by the entries they can add
- * (F-208). The 32-bit index caps the table at about 2^31 distinct live
- * payloads: a write that needs a larger table fails with TL_ENOMEM
- * (MemoryError, nothing stored). A write of at most
+ * (F-208). The 32-bit index holds at least 2^31 distinct live payloads: a
+ * rebuild for more fails with TL_ENOMEM (MemoryError, "out of memory", and
+ * this call registers nothing), while a table already larger keeps taking
+ * payloads up to its 2/3 load. A write of at most
  * TL_PY_NOTE_CHUNK payloads calls it inside the
  * core_lock hold of its engine insert, before the insert (lock order
  * core_lock -> live_lock, F-092, F-173); a larger write calls it chunk by
- * chunk before taking core_lock (F-211). grow == 0: if the payloads do not
- * fit without growing the table (a rehash is O(live)), register none and
- * return TL_EBUSY; the writer then releases core_lock, grows the table with
+ * chunk before taking core_lock (F-211). grow == 0: if the payloads need a
+ * rebuild (O(the table)): no room for them, or, after deletes, a table under
+ * 1/16 live that this write shrinks (F-095), register none and return
+ * TL_EBUSY; the writer then releases core_lock, rebuilds the table with
  * tl_py_live_reserve() and tries again with grow == 1. Must be called on the
  * owning interpreter with an attached Python thread state.
  *
@@ -444,8 +450,9 @@ tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, si
                               uint64_t ins_epoch, int grow);
 
 /**
- * Grow the live table, if needed, so that objs[0..n) fit without a rehash.
- * Pure C under live_lock; called with no other lock held.
+ * Rebuild the live table if a write of objs[0..n) needs it (no room, or a
+ * shrink after deletes), so that they fit without one. Pure C under
+ * live_lock; called with no other lock held.
  */
 tl_status_t tl_py_live_reserve(tl_py_handle_ctx_t* ctx, PyObject* const* objs, size_t n);
 
@@ -456,6 +463,8 @@ size_t tl_py_test_live_cap(tl_py_handle_ctx_t* ctx);
 void tl_py_test_fail_next_live_growth(void);
 /** Test builds: while on, every malloc of py_handle.c fails (F-008). */
 void tl_py_test_fail_allocations(int on);
+/** Test builds: the mallocs py_handle.c has made so far in this process, failed ones included (F-008). */
+uint64_t tl_py_test_malloc_calls(void);
 #endif
 
 /**
@@ -473,9 +482,13 @@ static inline uint64_t tl_py_pin_epoch_now(tl_py_handle_ctx_t* ctx) {
 }
 
 /**
- * Record that a handle was physically dropped (decrements count).
- * Must be called on the owning interpreter with an attached Python thread
- * state.
+ * Record that a handle was physically dropped: O(1), one live_lock hold,
+ * no rebuild (a drop that leaves the table under 1/16 live leaves the
+ * shrink to the next write, CP6C-A-2). A payload whose count reaches 0
+ * leaves a hole that a walker may still be reading through: the caller
+ * waits until traverse_readers is 0 before its Py_DECREF, as the drain
+ * and tl_py_live_unnote_n do. Must be called on the owning interpreter
+ * with an attached Python thread state.
  */
 void tl_py_live_note_drop(tl_py_handle_ctx_t* ctx, PyObject* obj);
 
