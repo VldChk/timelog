@@ -597,6 +597,10 @@ Focus: correctness fixes from the October 2026 review.
   `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
   the demos, the agent notes, coverage data with a local path, and any
   untracked file at the top of the tree it was built from.
+- Security: `SECURITY.md` says how to report a vulnerability (privately,
+  through GitHub's private vulnerability reporting), what a report should
+  give, and that only the latest minor release gets security fixes. 1.4.0
+  had no security policy.
 
 ### For contributors
 
