@@ -2106,6 +2106,17 @@ mut("cut-watermark", "core", "killed",
      "false, old->generation, tl->op_seq, &ctx->output_l1[0]);   /* MUTANT */"),
     why="the cut segment takes the newest watermark: a newer delete still in L0 no longer applies to it, 101 records "
         "read instead of 98 (f104_a_cut_changes_no_read)")
+mut("cut-watermark-oracle", "oracle", "killed",
+    (CMP, "false, old->generation, old->applied_seq, &ctx->output_l1[0]);",
+     "false, old->generation, tl->op_seq, &ctx->output_l1[0]);   /* MUTANT */"),
+    why="the cut segment takes the newest watermark: diff_model's provisional phase deletes two records of the cut "
+        "window, the merge consumes the delete without applying it, and they come back (CP6d commit 5)")
+mut("picker-moves-oracle", "oracle", "killed",
+    (CMP, "                if (n_l1 == 0) {\n                    candidate_window = w;",
+     "                if (1) {   /* MUTANT: the estimate replaces the grid with L1 too */\n"
+     "                    candidate_window = w;"),
+    why="an estimate replaces the grid while L1 exists: a compaction of the provisional phase builds a window over "
+        "an old one and fails H-14 with TL_EINVAL (CP6d commit 5)")
 mut("cut-generation", "core", "killed",
     (CMP, "false, old->generation, old->applied_seq, &ctx->output_l1[0]);",
      "false, tl->next_gen, old->applied_seq, &ctx->output_l1[0]);   /* MUTANT */"),

@@ -8,12 +8,13 @@
  * and maintenance steps, records and tombstones at TL_TS_MIN and TL_TS_MAX. At random points and at the end a
  * snapshot is compared with the model (the live records; a delete removes what it covers at that moment):
  * iteration and scan of [t1, t2), [t1, +inf) and [TL_TS_MIN, t2), every count API, point lookups, next / prev /
- * min / max. A third of the logs size their windows adaptively with a quantum (the snap of F-026 and F-032 runs at
- * every compaction until the first L1 segment freezes the grid). Then the log is flushed and compacted to the end:
- * every maintenance call must succeed, compaction must converge (no L0 segment, no tombstone left) and the result
- * must still match the model. Before that, a phase drives the page-sharing paths of compaction (F-103).
- * Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too); exit 1 on
- * any mismatch. `diff_model <seed> 1` replays one log.
+ * min / max. Every log but one with an explicit window and no target_records picks its window from its data through
+ * a warm-up; a third of the logs set target_records, with a quantum (the snap of F-026 and F-032), and in those with
+ * a target of at most 256 a phase first drives the picker's switches and cut (CP6d). Then the log is flushed and
+ * compacted to the end: every maintenance call must succeed, compaction must converge (no L0 segment, no tombstone
+ * left) and the result must still match the model. Before that, a phase drives the page-sharing paths of compaction
+ * (F-103). Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too), and
+ * the provisional phase's reach; exit 1 on any mismatch. `diff_model <seed> 1` replays one log.
  * ponytail: the model is a flat array sorted on demand; fine for the <= ~10k records of one log. */
 #include <inttypes.h>
 #include <signal.h>
@@ -29,6 +30,9 @@
 #include "internal/tl_defs.h"     /* TL_DEFAULT_TARGET_PAGE_BYTES */
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
 #include "query/tl_snapshot.h"    /* tl_snapshot_manifest: the anchor's own L1 window */
+#include "storage/tl_window.h"    /* TL_GRID_MAX */
+
+uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
 
 static uint64_t R;
 static uint64_t rn(uint64_t n) { R ^= R << 13; R ^= R >> 7; R ^= R << 17; return n ? R % n : 0; }
@@ -346,12 +350,14 @@ static void delete_burst(uint64_t seed) {
  * first record, then a record past it (a newer delete: nothing kept). Each step compacts and is checked. A window
  * narrower than the records repeats timestamps, so the paths shift (ties at page edges). Draws nothing from the log's
  * generator. A fixed grid only: in a log that picks its window (target_records, or the default window) a switch
- * would cut the phase's segment and move its later records to a new epoch, so its steps would miss their paths (CP6d). */
+ * would cut the phase's segment and move its later records to a new epoch, so its steps would miss their paths,
+ * unless the provisional phase froze its grid (CP6d). */
 static void fold(void) { flush_all(); compact_all(); }
-static void shared_pages(const tl_config_t* cfg) {
+static void shared_pages(const tl_config_t* cfg, bool frozen) {
     size_t cap = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
                                                                          : TL_DEFAULT_TARGET_PAGE_BYTES);
-    if (cap > 256 || g_bad || cfg->adaptive.target_records > 0 || cfg->window_size == 0) return;
+    bool picks = cfg->adaptive.target_records > 0 || cfg->window_size == 0;
+    if (cap > 256 || g_bad || (picks && !frozen)) return;
     tl_ts_t gap = (tl_ts_t)1 << 42, ws = 0, we = 0; /* gap: wider than any window here */
     tl_ts_t anchor = m_hi == TL_TS_MIN ? base : m_hi < TL_TS_MAX - 2 * gap ? m_hi + gap
                    : m_lo > TL_TS_MIN + 2 * gap ? m_lo - gap : base;
@@ -400,6 +406,65 @@ static void shared_pages(const tl_config_t* cfg) {
     fold();
     check(4);
 #undef AT
+}
+
+/* CP6d: the picker's warm-up, its switches and its cut, in logs with target_records R of at most 256 (5 in 7 of the
+ * adaptive third; at most 31.5R + 1 records). Each block is folded and checked; every record but block D's lies at or
+ * above window_origin o.
+ *   A: 3.5R records 32,000 ticks apart. The first estimate, R x 32,000, is one epoch: three windows and a half.
+ *   D: 4R records 1 tick apart just below o, below every L1 segment. The total doubles and the median lies below L1:
+ *      the switch has no lo, cuts nothing, and A's epoch resumes at A's first window, o. Then one late record at
+ *      o + 5, folded alone, on the resumed grid.
+ *   B: 8R records 2,000 ticks apart past A, flushed, then a delete of two of A's records in its fourth window, flushed
+ *      alone. The total doubles; the estimate from L0, R x 2,000, switches, cutting the fourth window's segment past
+ *      A's last record. The delete is newer than the cut segment, so the compaction selects and applies it.
+ *   C: 12R records 3,000 ticks apart past B. The total passes W = 16R without doubling: the warm-up's last estimate,
+ *      within 2x of B's epoch, keeps the grid and freezes it.
+ * Then the phase's records are deleted, and the log's generator, which check() draws from, is restored: the main
+ * loop's operations stay what they were. True when it ran: the grid is frozen. Counts the logs whose block D switched
+ * (an epoch starts at o), those whose block B switched (one starts inside A's fourth window), and the most epochs. A
+ * TL_TS_MAX quantum makes every window TL_TS_MAX, so that log switches nowhere. */
+static uint64_t n_prov_logs, n_prov_d, n_prov_b, n_epochs_max;
+static bool epoch_starts_in(tl_ts_t lo, tl_ts_t hi) {   /* some epoch of the engine's grid starts in [lo, hi) */
+    tl_ts_t origin, start[TL_GRID_MAX], size[TL_GRID_MAX];
+    uint32_t n = tl_test_grid(tl, &origin, start, size, TL_GRID_MAX), i = 0;
+    if (n > n_epochs_max) n_epochs_max = n;
+    while (i < n && !(start[i] >= lo && start[i] < hi)) i++;
+    return i < n;
+}
+static bool provisional(const tl_config_t* cfg) {
+    uint64_t r = cfg->adaptive.target_records;
+    if (r == 0 || r > 256 || g_bad) return false;
+    n_prov_logs++;
+    uint64_t saved = R;
+    tl_ts_t o = cfg->window_origin, w = (tl_ts_t)r * 32000;
+    tl_handle_t h = (tl_handle_t)1 << 40;
+    size_t na = (size_t)(r * 7 / 2), nd = (size_t)(4 * r);
+    for (size_t i = 0; i < na; i++) append(o + (tl_ts_t)i * 32000, h++);
+    fold();
+    check(4);
+    for (size_t i = 0; i < nd; i++) append(o - (tl_ts_t)nd + (tl_ts_t)i, h++);
+    fold();
+    check(4);
+    append(o + 5, h++);
+    fold();
+    check(4);
+    n_prov_d += epoch_starts_in(o, o + 1);
+    tl_ts_t bs = o + (tl_ts_t)na * 32000;
+    for (size_t i = 0; i < 8 * r; i++) append(bs + (tl_ts_t)i * 2000, h++);
+    flush_all();
+    del(o + 3 * w, o + 3 * w + 2 * 32000);
+    flush_all();
+    fold();
+    check(4);
+    n_prov_b += epoch_starts_in(o + 3 * w + 1, o + 4 * w);
+    tl_ts_t cs = bs + (tl_ts_t)(8 * r) * 2000;
+    for (size_t i = 0; i < 12 * r; i++) append(cs + (tl_ts_t)i * 3000, h++);
+    fold();
+    check(4);
+    del(o - (tl_ts_t)nd, cs + (tl_ts_t)(12 * r) * 3000);
+    R = saved;
+    return true;
 }
 
 static void one_log(uint64_t seed) {
@@ -459,6 +524,7 @@ static void one_log(uint64_t seed) {
     alarm(300);
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }
+    bool frozen = provisional(&cfg);
 
     tl_ts_t cursor = base, last = base;
     unsigned p_app = 1000 - 83 - mp[0] - mp[1] - mp[2];
@@ -510,7 +576,7 @@ static void one_log(uint64_t seed) {
         }
     }
     check(48);
-    shared_pages(&cfg);
+    shared_pages(&cfg, frozen);
     delete_burst(seed);
     quiesce();
     check(24);
@@ -529,6 +595,8 @@ int main(int argc, char** argv) {
     printf("diff_model: seeds [%" PRIu64 ", %" PRIu64 ") logs=%" PRIu64 " mismatching=%" PRIu64 " checks=%" PRIu64
            " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
            n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
+    printf("diff_model: the provisional phase ran in %" PRIu64 " logs; block D switched in %" PRIu64 ", block B in %"
+           PRIu64 "; the most epochs %" PRIu64 "\n", n_prov_logs, n_prov_d, n_prov_b, n_epochs_max);
     free(M);
     free(E);
     return n_badlogs ? 1 : 0;
