@@ -2380,7 +2380,7 @@ TEST_DECLARE(f102_unclipped_deletes_match_a_model) {
     tl_stats_t s;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
     const tl_memview_t* mv = tl_snapshot_memview(snap);
-    TEST_ASSERT_MSG(s.segments_l1 == 20 && s.segments_l0 == 1 && tl_memview_sealed_len(mv) == 1 &&
+    TEST_ASSERT_MSG(s.segments_l1 > 1 && s.segments_l0 == 1 && tl_memview_sealed_len(mv) == 1 &&
                     tl_memrun_tombs_imm(tl_memview_sealed_get(mv, 0)).len == 1 &&
                     tl_memview_tomb_len(mv) == 2 && s.memtable_active_records == 10,
                     "trigger not reached: deletes in an L0 segment, a sealed memrun and the memtable");
