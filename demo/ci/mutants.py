@@ -2027,6 +2027,17 @@ mut("F-036", "core", "killed",
     only("f036_sync_cond_timedwait_max_timeout_signalled"), threaded=True,
     why="a wait of UINT32_MAX ms times out at once, before the signal 10 ms later "
         "(f036_sync_cond_timedwait_max_timeout_signalled)")
+# ---- claude-automation (CP9b): no workflow runs Claude Code (F-072, F-134). The deleted files cannot come back
+# through an anchor, so each row puts the action back as a job of a workflow that stays.
+mut("F-072", "ci", "killed",
+    (".github/workflows/docs-check.yml", "\njobs:\n",
+     "\njobs:\n  claude:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"),
+    why="an @claude job is back, with the action's App token (v1.4.0's claude.yml)")
+mut("F-134", "ci", "killed",
+    (".github/workflows/tests-pr.yml", "\njobs:\n",
+     "\njobs:\n  claude-review:\n    runs-on: ubuntu-latest\n    steps:\n"
+     "      - uses: anthropics/claude-code-action@v1\n        with:\n          prompt: /code-review:code-review\n"),
+    why="the claude-review check is back on every pull request (v1.4.0's claude-code-review.yml)")
 
 
 def killer(out: str, rc: int) -> str:

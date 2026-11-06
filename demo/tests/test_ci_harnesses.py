@@ -323,6 +323,15 @@ class WorkflowTests(unittest.TestCase):
                 if job == "build-wheels":  # readelf exists on the Linux runner only
                     self.assertIn("if: runner.os == 'Linux'", check[0])
 
+    def test_f072_f134_no_workflow_runs_claude_code(self) -> None:
+        # The two Claude Code workflows took an App token with write access, cloned a plugin marketplace at run time
+        # and did nothing (54 runs skipped, 34 reviews that posted no comment): no workflow runs its action, its CLI
+        # or its token again.
+        files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+        self.assertTrue(files, "trigger not reached: no workflow to scan")
+        claude = [p.name for p in files if re.search(r"(?i)claude[-_]code", p.read_text(encoding="utf-8"))]
+        self.assertEqual(claude, [], "a workflow runs Claude Code again (F-072, F-134: delete it)")
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:
