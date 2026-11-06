@@ -901,7 +901,8 @@ The project has extensive CI in `.github/workflows/` (15 workflows). Key workflo
 - `tests-pr.yml` — C core + binding + Python tests on PR (includes Layer A static check)
 - `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg)
 - `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs
-- `packaging-pr.yml` — Wheel build + install verification (cp312–cp314 + cp314t)
+- `packaging-pr.yml` — sdist top-level check (`validate_matrix.py sdist-check`), sdist install + suite (cp313),
+  wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 builds only)
 - `correctness-e2e-pr.yml` / `correctness-e2e-main.yml` — Full E2E correctness
 - `benchmark-methodology-pr.yml` / `benchmark-methodology-main.yml` — Benchmark methodology runs
 - `coverage.yml` — Code coverage via codecov
