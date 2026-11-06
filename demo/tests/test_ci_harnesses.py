@@ -410,17 +410,22 @@ class WorkflowTests(unittest.TestCase):
 
     def test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them(self) -> None:
         # CI-8: pushes to main ran neither the Release-mode nor the Windows suites, nor the packaging and docs checks
+        def group(workflow: str) -> str:
+            m = re.search(r"^concurrency:\n(?:  #.*\n)*  group: (.*)\n", (WORKFLOWS / workflow).read_text("utf-8"), re.M)
+            return m.group(1) if m else ""
+
         for workflow in ("tests-pr.yml", "packaging-pr.yml", "docs-check.yml"):
             with self.subTest(workflow=workflow):
                 on = _on(workflow)
                 self.assertIn("  pull_request:\n", on, "trigger not reached: not a pull request workflow")
                 self.assertIn("  push:\n    branches: [main]\n", on)
                 # one group per ref, so a run on main never cancels a pull request's run
-                self.assertRegex((WORKFLOWS / workflow).read_text(encoding="utf-8"),
-                                 r"\nconcurrency:\n  group: [\w-]+\$\{\{ github\.ref \}\}\n")
+                self.assertTrue(group(workflow).endswith("${{ github.ref }}"), group(workflow))
         for workflow in ("tests-pr.yml", "sanitizers.yml"):  # F-061: the release workflow can need them
             with self.subTest(workflow=workflow):
                 self.assertIn("  workflow_call:\n", _on(workflow))
+                # a called run takes its caller's ref: from main, it must not cancel main's push run, nor die by it
+                self.assertIn("${{ github.event_name }}", group(workflow))
 
     def test_f148_the_tests_and_packaging_badges_show_main(self) -> None:
         # CI-8: the badges showed the last run of any branch, a pull request's included

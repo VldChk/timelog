@@ -2088,6 +2088,10 @@ mut("F-148-badge", "ci", "killed",
     ("README.md", "/tests-pr.yml/badge.svg?branch=main&event=push)", "/tests-pr.yml/badge.svg)"),
     why="the Tests badge shows the last run of any branch, a pull request's too "
         "(test_f148_the_tests_and_packaging_badges_show_main)")
+mut("F-148-group", "ci", "killed",
+    (TPR, "  group: tests-pr-${{ github.event_name }}-${{ github.ref }}\n", "  group: tests-pr-${{ github.ref }}\n"),
+    why="a release run that calls tests-pr from main shares main's push group: either cancels the other "
+        "(test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
 
 
 def killer(out: str, rc: int) -> str:
