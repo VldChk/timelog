@@ -108,9 +108,9 @@ branch before its merge included. It has the gates of the PyPI workflow but the 
 
 1. `verify-tag-version` checks that the tagged commit is on `main` (`git merge-base --is-ancestor`) and that the tag
    is `v` followed by `project.version` from `pyproject.toml`
-2. then `tests-pr.yml` and `sanitizers.yml` run as called workflows on the tagged commit, next to the sdist job of the
-   TestPyPI workflow and the full wheel matrix
-3. `publish-pypi` starts only when all four passed, in the environment `pypi`; it is the only job with
+2. then, on the tagged commit: `tests-pr.yml` and `sanitizers.yml` as called workflows, the sdist job and the wheel
+   builds, as in the TestPyPI workflow
+3. `publish-pypi` starts only when those four jobs passed, in the environment `pypi`; it is the only job with
    `id-token: write` and runs no command of its own: the publish action checks each file's metadata, then uploads
    with OIDC trusted publishing
 
@@ -147,9 +147,9 @@ Complete these once per registry:
 
 The release relies on these GitHub settings, which no file holds:
 
-1. Environment `pypi`: required reviewer `VldChk`, self-review allowed, since one maintainer both tags and approves;
-   deployment branches and tags: selected, the tag pattern `v*` only.
-2. Environment `testpypi`: required reviewer `VldChk`, self-review allowed.
+1. Environment `pypi`: required reviewer `VldChk` with "Prevent self-review" off, since one maintainer both tags and
+   approves; deployment branches and tags: selected, the tag pattern `v*` only.
+2. Environment `testpypi`: required reviewer `VldChk` with "Prevent self-review" off.
 3. A tag ruleset on `refs/tags/v*` that restricts creations, updates and deletions, with the admin role as its only
    bypass actor.
 4. The two rulesets on `main` that `docs/CI_TESTS.md` describes: a change reaches `main` only through a pull request
@@ -157,7 +157,7 @@ The release relies on these GitHub settings, which no file holds:
 
 ## Release Operator Commands
 
-1. On a branch, set the new version in `pyproject.toml` and move the release notes' `Unreleased` section under it.
+1. On a branch, set the new version in `pyproject.toml` and rename the release notes' `Unreleased` heading to it.
    To rehearse, dispatch `Release (TestPyPI)` on that branch, then check
    `pip install -i https://test.pypi.org/simple timelog-lib`.
 2. Open a pull request and merge it once its required checks pass.
