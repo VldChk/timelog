@@ -208,9 +208,11 @@ cmake -E env PYTHONPATH="$PWD/python" PYTHON_GIL=0 python demo/ci/run_compat_bas
 
 ## Local Packaging Dry-Run Commands
 
+The tools at CI's versions, and the build backend at its pins, as packaging-pr and the release workflows take them:
+
 ```bash
-python -m pip install --upgrade pip build twine
-python -m build
+python -m pip install -c .github/release-requirements.txt build twine
+PIP_CONSTRAINT=.github/build-requirements.txt python -m build
 python -m twine check dist/*
 
 python -m venv .venv-wheel-smoke

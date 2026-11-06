@@ -573,7 +573,7 @@ class WorkflowTests(unittest.TestCase):
         # pins have a file of their own: on macOS and Windows cibuildwheel installs build itself, with its own pins,
         # under the same PIP_CONSTRAINT.
         tools, backend = REPO_ROOT / ".github" / "release-requirements.txt", REPO_ROOT / ".github" / "build-requirements.txt"
-        pins = {p.name: dict(re.findall(r"^([\w-]+)==\S+$", p.read_text(encoding="utf-8"), re.M)) if p.is_file() else {}
+        pins = {p.name: set(re.findall(r"^([\w-]+)==\S+$", p.read_text(encoding="utf-8"), re.M)) if p.is_file() else set()
                 for p in (tools, backend)}
         self.assertEqual(sorted(pins[tools.name]), ["build", "cibuildwheel", "twine"])
         self.assertEqual(sorted(pins[backend.name]), ["cmake", "ninja", "scikit-build-core"])

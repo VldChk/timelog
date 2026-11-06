@@ -809,6 +809,14 @@ Focus: correctness fixes from the October 2026 review.
   stops after 30 minutes (Benchmark Methodology (Main) after 90, the release
   wheel builds after 60). Before, a hang held its runner for GitHub's six
   hours.
+- CI and release: every action runs at a fixed commit. Each `uses:` names a
+  commit SHA and its version (`# v4.4.0`), the commit its tag named on 6
+  November 2026. The tools that build the published files are pinned:
+  cibuildwheel, build and twine in `.github/release-requirements.txt`, and
+  for every isolated build scikit-build-core, cmake and ninja in
+  `.github/build-requirements.txt`. 1.4.0's publish job ran
+  `pypa/gh-action-pypi-publish@release/v1`, a branch, and every build took
+  the latest tools.
 
 ## 1.4.0
 

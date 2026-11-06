@@ -1,0 +1,7 @@
+# The build backend of the published sdist and wheels (F-062), for the isolated builds of `python -m build` and of
+# cibuildwheel through PIP_CONSTRAINT. cmake and ninja apply only when scikit-build-core finds none on the host. The
+# tools have their own file, release-requirements.txt: cibuildwheel installs build itself, with its own pins, under
+# the same PIP_CONSTRAINT on macOS and Windows, and two different pins of one package cannot both hold.
+cmake==4.4.4
+ninja==1.13.2
+scikit-build-core==1.1.2

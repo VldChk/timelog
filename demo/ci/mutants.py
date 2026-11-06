@@ -2224,6 +2224,20 @@ mut("F-147-ctest", "ci", "killed",
      "    set_tests_properties(\n        py_handle_tests py_timelog_tests py_iter_tests py_span_tests py_maint_b5_tests"
      " py_errors_tests\n        py_module_tests py_module_exec_tests\n        PROPERTIES TIMEOUT 300\n    )\n", ""),
     why="a hung binding ctest runs until the job's own limit (test_f147_every_binding_ctest_has_a_timeout)")
+_RPY = _WF + "release-pypi.yml"
+mut("F-062", "ci", "killed",
+    (_RPY, "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3",
+     "pypa/gh-action-pypi-publish@release/v1"),
+    why="the job that holds the PyPI token runs whatever release/v1 names when it starts, as 1.4.0's did "
+        "(test_f062_every_action_is_pinned_to_a_commit_with_its_version)")
+mut("F-062-tools", "ci", "killed",
+    (_RPY, "python -m pip install -c .github/release-requirements.txt cibuildwheel",
+     "python -m pip install --upgrade pip cibuildwheel"),
+    why="the release wheels are built by the latest cibuildwheel (test_f062_the_published_files_are_built_with_pinned_tools)")
+mut("F-062-backend", "ci", "killed",
+    (_RPY, "          CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt\n", ""),
+    why="every isolated wheel build takes the latest scikit-build-core, as 1.4.0's took 1.0.3 "
+        "(test_f062_the_published_files_are_built_with_pinned_tools)")
 
 
 def killer(out: str, rc: int) -> str:
