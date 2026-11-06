@@ -49,13 +49,29 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
   F-214 hand-off, as any compaction.
 - **The watermark check**: `tl_validate()` checks every L0 delete against the L1 segments it overlaps. A delete at
   or below a segment's `applied_seq` was applied when the segment was built, so it must cover none of its records;
-  a cut that took a newer watermark fails it.
+  a cut that took a newer watermark fails it. A correct log never fails it. Take an L1 segment built from snapshot
+  seq s and an L0 delete T at or below s: T was in that snapshot, in the memview or in L0, and the merge's filter set
+  read both (`tl_snapshot_collect_tombstones()`), so the merge dropped every input record written before T. A record
+  written after T sits in T's memrun or a later one, and T outlives a merge only from a memrun not yet flushed or an
+  L0 segment not selected; selection takes an L0 prefix, so no later record under T was an input. A residual of T
+  lies outside its merge's windows (F-041), and page sharing keeps no page under a delete newer than the input
+  (D19), so the argument holds for kept pages too. The check costs one pass over the L0 deletes, a binary search in
+  L1 for each, and one seek per overlapping segment whose watermark is not below the delete. The generation has no
+  validator: reads use it only to order ties, and the switch tests' range reads compare a tie record for record.
 - **The commit**: the window, the grid, the basis and the freeze commit together under `maint_mu`, right after the
   estimate, or after its cut's publish. A cut that fails to publish commits nothing. Only the one compactor changes
   L1, so an estimate stays valid whatever its compaction then does. The compaction merges on the new grid: L0
   records at or past b land in the new epoch's windows, late records below b keep their epoch's.
 - **The freeze and its L0**: the freezing estimate reads L0 alone, as every estimate once L1 exists, so that L0
-  sizes the windows of every later record: a burst or a lull there sets them for good.
+  sizes the windows of every later record: a burst or a lull there sets them for good. Windows that follow the load
+  after the warm-up come in a later release; `docs/configuration.md` ("The default window") counts the shapes that
+  need them, each with its lever.
+- **The bounds, by count**: at most one switch per estimate, and a warm-up runs at most log2(W) + 2 estimates, 22
+  at the default target and 66 at any. A switch adds at most 2 epochs, so a grid reaches at most 45 epochs at the
+  default target and 133 at any; `TL_GRID_MAX` is 48, so only a target above 2^20 can fill it, and then a switch
+  that would pass it is skipped while its estimate still commits. A switch copies no record: a cut holds one array
+  of page pointers, 8 bytes per page of the cut segment, and publishes once more than the compaction (two manifest
+  swaps). The grid is 784 bytes per log, copied once per compaction and once per trigger check.
 - **The state and its lock**: `effective_window_size` (the window of the first estimate or of the newest switch,
   reported as `tl_stats_t.adaptive_window`), `window_basis`, `window_grid_frozen` and `grid` live in `tl_timelog_t`
   under `maint_mu`; the compactor is their only writer. The picker runs off every lock on a manifest pinned under a
