@@ -26,6 +26,7 @@
 #include "internal/tl_sync.h"
 #include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
 #include "query/tl_snapshot.h"
+#include "query/tl_point.h"      /* F-049: TL_POINT_EAGER_MAX */
 
 #include <stdbool.h>
 #include <string.h>
@@ -1705,6 +1706,127 @@ TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
 
     tl_snapshot_release(snap);
     tl_close(tl);
+}
+
+/* F-049: a point lookup copied every match into one doubling array before it
+ * returned its first record: about 3 MB for 100,000 records at one timestamp
+ * (24 MiB for a million). It holds at most TL_POINT_EAGER_MAX of them, then
+ * streams through the range iterator. */
+TEST_DECLARE(f049_point_lookup_streams_many_duplicates) {
+    enum { N = 100000, M = 10 };
+    tl_timelog_t* tl = f043_open((size_t)16 << 20, 4);
+    TEST_ASSERT_NOT_NULL(tl);
+    for (size_t i = 0; i < N; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 7, (tl_handle_t)i + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 6, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 8, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    for (size_t i = 0; i < M; i++) {           /* and some in the memtable */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 7, (tl_handle_t)(N + i) + 1));
+    }
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_MSG(func_stats(tl).segments_l1 == 1, "trigger not reached: the duplicates are not in L1");
+
+    size_t base = f157_live;
+    f157_peak = base;
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, 7, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
+    size_t first = f157_peak - base;
+    size_t got = 1;
+    bool same_ts = (rec.ts == 7);
+    while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+        got++;
+        same_ts = same_ts && rec.ts == 7;
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    tl_iter_destroy(it);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-049: a point lookup over %d records at one timestamp allocated %zu B before its "
+             "first record (want < 64 KiB)", N + M, first);
+    TEST_ASSERT_MSG(first < 65536, msg);
+    TEST_ASSERT_EQ_SIZE((size_t)N + M, got);
+    TEST_ASSERT(same_ts);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    TEST_ASSERT_EQ_SIZE(0, f157_live);
+}
+
+static int f049_cmp(const void* a, const void* b) {
+    const tl_record_t* x = (const tl_record_t*)a;
+    const tl_record_t* y = (const tl_record_t*)b;
+    return (x->handle > y->handle) - (x->handle < y->handle);
+}
+
+/* F-049: up to TL_POINT_EAGER_MAX matches a point lookup holds them all, as
+ * 1.4.0 did; one more and it streams. Both give what tl_iter_equal gives, with
+ * matches in L1, in L0 and in the memtable, at 7 and at TL_TS_MAX. */
+TEST_DECLARE(f049_point_lookup_is_eager_up_to_its_cap) {
+    for (size_t run = 0; run < 4; run++) {
+        size_t n = TL_POINT_EAGER_MAX + run % 2;
+        tl_ts_t ts = (run < 2) ? 7 : TL_TS_MAX;
+        tl_timelog_t* tl = f043_open((size_t)1 << 20, 4);
+        TEST_ASSERT_NOT_NULL(tl);
+        for (size_t i = 0; i < n; i++) {
+            if (i == n / 3 || i == 2 * n / 3) {   /* a third in L1, a third in L0, the rest in the memtable */
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts - 1, 1));
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts < TL_TS_MAX ? ts + 1 : ts - 2, 1));
+                TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+                if (i == n / 3) {
+                    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+                    tl_status_t st;
+                    while ((st = tl_maint_step(tl)) == TL_OK) {}
+                    TEST_ASSERT_STATUS(TL_EOF, st);
+                }
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)i + 1));
+        }
+        tl_stats_t s = func_stats(tl);
+        TEST_ASSERT_MSG(s.segments_l1 == 1 && s.segments_l0 == 1 && s.memtable_active_records > 0,
+                        "trigger not reached: matches in L1, L0 and the memtable");
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_record_t got[2][TL_POINT_EAGER_MAX + 1];
+        size_t len[2] = {0, 0};
+        size_t held = 0;
+        for (int k = 0; k < 2; k++) {
+            size_t base = f157_live;
+            tl_iter_t* it = NULL;
+            TEST_ASSERT_STATUS(TL_OK, k == 0 ? tl_iter_point(snap, ts, &it) : tl_iter_equal(snap, ts, &it));
+            if (k == 0) {
+                held = f157_live - base;
+            }
+            tl_record_t rec;
+            tl_status_t st;
+            while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+                TEST_ASSERT(len[k] < n);
+                got[k][len[k]++] = rec;
+            }
+            TEST_ASSERT_STATUS(TL_EOF, st);
+            tl_iter_destroy(it);
+            qsort(got[k], len[k], sizeof(got[k][0]), f049_cmp);
+        }
+        TEST_ASSERT_EQ_SIZE(n, len[0]);
+        TEST_ASSERT_EQ_SIZE(n, len[1]);
+        for (size_t i = 0; i < n; i++) {
+            TEST_ASSERT(got[0][i].ts == ts && got[0][i].handle == (tl_handle_t)i + 1);
+            TEST_ASSERT(got[1][i].ts == ts && got[1][i].handle == (tl_handle_t)i + 1);
+        }
+        if (n == TL_POINT_EAGER_MAX) {
+            TEST_ASSERT_MSG(held >= n * sizeof(tl_record_t),
+                            "trigger not reached: a lookup at the cap does not hold its matches");
+        }
+        tl_snapshot_release(snap);
+        tl_close(tl);
+        TEST_ASSERT_EQ_SIZE(0, f157_live);
+    }
 }
 
 /* F-109: a point lookup spent about half its instructions in calloc and free:
@@ -4201,6 +4323,8 @@ void run_functional_tests(void) {
     RUN_TEST(f161_capture_overtaken_by_a_pop_or_delete_is_not_cached);
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
+    RUN_TEST(f049_point_lookup_streams_many_duplicates);
+    RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
     RUN_TEST(f109_reads_make_no_calloc);
     RUN_TEST(func_stats_active_memtable_filtered);
 

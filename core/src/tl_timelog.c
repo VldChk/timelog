@@ -1437,7 +1437,8 @@ tl_status_t tl_iter_point(const tl_snapshot_t* snap, tl_ts_t ts,
     tl_status_t st = tl_point_lookup(&it->point_result, snap, ts, alloc);
     if (st != TL_OK) {
         tl__free(alloc, it);
-        return st;
+        /* More matches than a point lookup holds: stream them (F-049). */
+        return (st == TL_EOVERFLOW) ? tl_iter_equal(snap, ts, out) : st;
     }
 
     it->done = (it->point_result.count == 0);

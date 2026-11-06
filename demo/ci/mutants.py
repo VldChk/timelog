@@ -15,7 +15,8 @@ per row:
           CTest entries set (stress switches, LSan suppressions)
   core-tsan  RelWithDebInfo TSan, ctest -L core_group under setarch -R with no suppressions, as CI's
           thread-sanitizer-core job and the c-tsan leg run it: any report fails its group (threaded)
-  oracle  Debug core/tests/oracle targets, no sanitizer, TL_COMPACT_TOMBSTONE_TRIGGER=64 as in the oracle leg (F-102):
+  oracle  Debug core/tests/oracle targets, no sanitizer, TL_COMPACT_TOMBSTONE_TRIGGER=64 and TL_POINT_EAGER_MAX=8 as in
+          the oracle leg (F-102, F-049):
           diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order runs), 9 (delete-heavy), 10 (background worker), 0
           with faults in 30 % of the calls, and 14 (a held worker: tl_wait_backpressure must time out); seeded, so one
           run is a verdict (about 10 s for a survivor)
@@ -63,7 +64,8 @@ import sys
 import time
 from pathlib import Path
 
-from validate_matrix import JOBS, heavy_slot, kill_live_on_signals, nopreload, run, tsan_findings  # same directory
+from validate_matrix import (JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals, nopreload, run,  # same directory
+                             tsan_findings)
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -2036,6 +2038,18 @@ mut("F-109", "core", "killed",
      "    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);   /* MUTANT: calloc, then memset */"),
     only("f109_reads_make_no_calloc"),
     why="a point lookup's iterator comes from calloc again (f109_reads_make_no_calloc)")
+_PT = "core/src/query/tl_point.c"
+mut("F-049", "core", "killed",
+    (_PT, "    if (result->count == TL_POINT_EAGER_MAX) {",
+     "    if (0 && result->count == TL_POINT_EAGER_MAX) {   /* MUTANT */"),
+    only("f049_point_lookup_streams_many_duplicates"),
+    why="a point lookup holds every match before its first record again: 3 MB for 100,000 at one timestamp "
+        "(f049_point_lookup_streams_many_duplicates)")
+mut("F-049-oracle", "oracle", "killed",
+    (TL, "        return (st == TL_EOVERFLOW) ? tl_iter_equal(snap, ts, out) : st;",
+     "        return (st == TL_EOVERFLOW) ? tl_iter_since(snap, ts, out) : st;   /* MUTANT */"),
+    why="past TL_POINT_EAGER_MAX matches the streaming fallback reads [ts, +inf), not [ts, ts + 1): diff_model, "
+        "built with a cap of 8, compares point lookups with the model")
 
 
 def killer(out: str, rc: int) -> str:
@@ -2097,8 +2111,8 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name in ("py-ft-hooks", "py-hooks"):  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
-        if self.name == "oracle":  # F-102: the tombstone trigger within reach of a log, as in the oracle leg
-            cfg.append("-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64")
+        if self.name == "oracle":  # F-102, F-049: compile-time values within reach of a log, as in the oracle leg
+            cfg.append(f"-DCMAKE_C_FLAGS={ORACLE_CFLAGS}")
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
