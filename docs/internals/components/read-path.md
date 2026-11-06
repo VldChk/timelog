@@ -20,7 +20,8 @@ Sources:
 
 1. Build source set from L1, L0, and memview.
 2. Prune by range using segment/page metadata.
-3. Build iterators per source.
+3. Build iterators per source. All of L1 is one source: it starts at the first segment that reaches `t1` and
+   opens the next segment when it reaches the end of one (F-089).
 4. K-way merge by timestamp.
 5. Apply tombstone visibility filtering.
 

@@ -244,7 +244,8 @@ Build segments OFF-LOCK, then briefly acquire to swap manifest.
 
 ### K-Way Merge (Read Path)
 
-Queries merge K sorted sources (memview + L0 segments + L1 segments).
+Queries merge K sorted sources (memview + L0 segments + one L1 source that walks the
+L1 segments in window order).
 Uses a min-heap of iterators, each yielding records in timestamp order.
 
 **Two-level merge architecture:**
