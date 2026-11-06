@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -331,6 +332,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(files, "trigger not reached: no workflow to scan")
         claude = [p.name for p in files if re.search(r"(?i)claude[-_]code", p.read_text(encoding="utf-8"))]
         self.assertEqual(claude, [], "a workflow runs Claude Code again (F-072, F-134: delete it)")
+
+    def test_f081_packaging_pr_checks_the_sdist_and_runs_the_suite_on_its_install(self) -> None:
+        steps = _steps(_jobs("packaging-pr.yml")["packaging-pr"])
+        check, install = steps.get("Verify sdist contents", ""), steps.get("Sdist install + tests", "")
+        self.assertIn("run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n", check)
+        for part in ('python -m pip install "${sdist_path}[test]"', "python -m pytest python/tests -q\n"):
+            with self.subTest(part=part):
+                self.assertIn(part, install, "no step installs the sdist and runs the suite on it")
+        for step in (check, install):  # only the cp313 leg builds the sdist
+            self.assertIn("if: matrix.wheel_tag == 'cp313'\n", step)
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
@@ -709,6 +720,24 @@ class MatrixMachineryTests(unittest.TestCase):
                                        capture_output=True, text=True, timeout=60)
                     self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
                     self.assertIn(want, p.stdout + p.stderr)
+
+    def test_f081_the_sdist_check_takes_only_what_builds_and_tests_the_package(self) -> None:
+        # The command packaging-pr runs and the pkg leg's check: 1.4.0's sdist shipped .github, CLAUDE.md, demo, docs,
+        # the coverage files and any untracked file at the top of the tree
+        cases = (("the allow-list", vm.SDIST_TOP, 0, "sdist top level: CMakeLists.txt"),
+                 ("docs", [*vm.SDIST_TOP, "docs"], 1, "adds ['docs'], lacks []"),
+                 ("an untracked file", [*vm.SDIST_TOP, "NOTES.md"], 1, "adds ['NOTES.md']"),
+                 ("no core", [n for n in vm.SDIST_TOP if n != "core"], 1, "lacks ['core']"))
+        for name, top, want, says in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                sdist = Path(td) / "timelog_lib-0.tar.gz"
+                with tarfile.open(sdist, "w:gz") as t:
+                    for n in top:
+                        t.addfile(tarfile.TarInfo(f"timelog_lib-0/{n}"))
+                p = subprocess.run([sys.executable, str(CI / "validate_matrix.py"), "sdist-check", str(sdist)],
+                                   capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(p.returncode, want, p.stdout + p.stderr)
+                self.assertIn(says, p.stdout)
 
     def test_f225_a_leg_fails_on_a_module_staged_in_its_checkout(self) -> None:
         # F-225: a dev build stages _timelog*.so in python/timelog (gitignored), and code that puts the checkout's

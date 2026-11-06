@@ -60,6 +60,11 @@ jobs:
         if: matrix.wheel_tag == 'cp313'
         run: python -m build --sdist
 
+      # The sdist holds only what builds and tests the package: pyproject.toml's sdist.exclude (F-081).
+      - name: Verify sdist contents
+        if: matrix.wheel_tag == 'cp313'
+        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz
+
       - name: Build representative wheel (${{ matrix.cibw_build }})
         env:
           CIBW_BUILD: ${{ matrix.cibw_build }}
@@ -123,6 +128,20 @@ jobs:
               assert rows == [(1, "ok")]
           print(__version__)
           PY
+
+      # The sdist alone builds the package and passes the suite (F-081), metadata tests included (F-018, F-088).
+      - name: Sdist install + tests
+        if: matrix.wheel_tag == 'cp313'
+        shell: bash
+        env:
+          TIMELOG_SHORT_STRESS: "1"
+        run: |
+          python -m venv .venv-sdist
+          source .venv-sdist/bin/activate
+          python -m pip install --upgrade pip
+          sdist_path="$(ls dist/timelog_lib-*.tar.gz)"
+          python -m pip install "${sdist_path}[test]"
+          python -m pytest python/tests -q
 
       - name: Verify Py_mod_gil declaration honored (free-threaded only)
         if: matrix.wheel_tag == 'cp314t'

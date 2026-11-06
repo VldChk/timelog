@@ -584,6 +584,19 @@ Focus: correctness fixes from the October 2026 review.
   `(**kwargs: Unpack[TimelogOptions])`, where 1.4.0 named
   `(*, min_ts=None, mostly_ordered_default=True, **kwargs)`; the keywords are
   the keys of `TimelogOptions` and are listed in the class docstring.
+- Packaging: the metadata states the licence in the PEP 639 form,
+  `License-Expression: MIT` and `License-File: LICENSE` (Metadata-Version
+  2.4), instead of the whole licence text and a licence classifier. Building
+  from source needs scikit-build-core 0.11 or later; pip fetches it.
+- Packaging: `pip install timelog-lib[numpy]` installs numpy for
+  `to_numpy()`; the classifiers add `Typing :: Typed`, CPython only and
+  free-threading beta, and the project page links the documentation and this
+  changelog.
+- Packaging: the sdist holds only what builds and tests the package:
+  `core/`, `bindings/`, `python/`, `CMakeLists.txt`, `pyproject.toml`,
+  `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
+  the demos, the agent notes, coverage data with a local path, and any
+  untracked file at the top of the tree it was built from.
 
 ### For contributors
 
@@ -720,6 +733,10 @@ Focus: correctness fixes from the October 2026 review.
   (`claude-code-review.yml`) posted no review in 34. Both used the action,
   which takes an App token that can write contents, issues and pull requests.
   `demo/tests/test_ci_harnesses.py` fails if a workflow runs Claude Code again.
+- CI: packaging-pr's cp313 leg checks the sdist's top level
+  (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
+  installs the package from the sdist alone and runs the suite on it. The
+  tracked `.coverage` and `coverage.xml` are gone and ignored.
 
 ## 1.4.0
 

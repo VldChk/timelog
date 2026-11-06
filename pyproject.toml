@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.10"]
+requires = ["scikit-build-core>=0.11"]  # 0.11: PEP 639 licence metadata
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -8,12 +8,12 @@ version = "1.4.0"
 description = "In-memory LSM-style time-indexed storage engine with CPython bindings."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Timelog Contributors" }]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
@@ -23,25 +23,34 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Free Threading :: 2 - Beta",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: Database",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
+numpy = ["numpy>=1.26"]  # to_numpy()
 # numpy is required so the bulk_append endianness/dtype contract tests run
 # (they importorskip numpy and would silently skip without it).
 test = ["pytest>=8", "pytest-timeout>=2.3", "numpy>=1.26"]
 
 [project.urls]
 Homepage = "https://github.com/VldChk/timelog"
+Documentation = "https://github.com/VldChk/timelog/blob/main/docs/index.md"
 Repository = "https://github.com/VldChk/timelog"
 Issues = "https://github.com/VldChk/timelog/issues"
+Changelog = "https://github.com/VldChk/timelog/blob/main/docs/release-notes.md"
 
 [tool.scikit-build]
 cmake.source-dir = "."
 cmake.build-type = "Release"
 wheel.packages = ["python/timelog"]
 install.components = ["python"]
-sdist.exclude = ["lab/", ".coverage", "coverage.xml"]
+# The sdist holds what builds and tests the package, nothing else (F-081): every top-level entry but these is excluded,
+# and .gitignore still applies below them. demo/ci/validate_matrix.py's SDIST_TOP lists the same names.
+sdist.exclude = ["/*", "!/bindings", "!/core", "!/python", "!/CMakeLists.txt", "!/LICENSE", "!/README.md",
+                 "!/pyproject.toml"]
 
 [tool.scikit-build.cmake.define]
 TIMELOG_BUILD_PYTHON = true
