@@ -7,8 +7,10 @@ on:
       - "core/**"
       - "bindings/**"
       - "python/**"
+      - "CMakeLists.txt"
       - "demo/ci/run_compat_baseline.py"
       - "pyproject.toml"
+      - "requirements-test.txt"
       - "docs/CI_TESTS.md"
       - ".github/workflows/compatibility-baseline-main.yml"
   workflow_dispatch:

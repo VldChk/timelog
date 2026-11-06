@@ -792,6 +792,11 @@ Focus: correctness fixes from the October 2026 review.
   requests too) and on demand. GitHub disables a workflow with a schedule
   after 60 days without activity, and it had disabled all three since
   September 2026; enabling them again is a repository setting.
+- CI: the path filters of Benchmark Methodology and Correctness E2E (PR and
+  Main) and of Compatibility Baseline (Main) name `CMakeLists.txt` and
+  `pyproject.toml`, whose version CMake reads; the compatibility one also
+  names `requirements-test.txt`, which it installs. The 1.4.0 release commit
+  changed only such files and started neither main-branch run.
 
 ## 1.4.0
 

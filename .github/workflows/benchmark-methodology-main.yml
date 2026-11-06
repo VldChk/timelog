@@ -7,6 +7,8 @@ on:
       - 'core/**'
       - 'bindings/**'
       - 'python/**'
+      - 'CMakeLists.txt'
+      - 'pyproject.toml'
       - 'demo/**'
       - 'docs/PERFORMANCE_METHODOLOGY.md'
       - '.github/workflows/benchmark-methodology-main.yml'

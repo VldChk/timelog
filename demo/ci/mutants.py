@@ -2207,6 +2207,9 @@ mut("F-064", "ci", "killed",
      '  pull_request:\n  schedule:\n    - cron: "0 4 * * 1"\n  workflow_dispatch:\n'),
     why="CodeQL has a schedule again: 60 days without activity disable it, and then it runs on no trigger "
         "(test_f064_no_workflow_has_a_schedule)")
+mut("F-074", "ci", "killed", (_WF + "correctness-e2e-main.yml", '      - "CMakeLists.txt"\n', ""),
+    why="a push to main that changes only CMakeLists.txt starts no Correctness E2E run, as the 1.4.0 release commit "
+        "did (test_f074_path_filters_name_every_input_of_their_workflow)")
 
 
 def killer(out: str, rc: int) -> str:
