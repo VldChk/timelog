@@ -108,11 +108,15 @@ def bind_results(log: Path, wt: Path, bd: Path, py: str, tests: list[tuple[str, 
            **no_gil(log, py)}
     _, out = run(nopreload(["ctest", "--test-dir", bd, "-V", "--timeout", "900", "-R", f"^({'|'.join(ctests)})$"]),
                  log, env, wt, timeout=1800)
-    res = {}
-    for _, name in tests:
-        m = re.search(rf"\b{name}\.\.\. ?(PASS|FAIL)?", out)
-        res[name] = "not run" if not m else "passed" if m.group(1) == "PASS" else "failed"
-    return res
+    return {name: bind_status(out, name) for _, name in tests}
+
+
+def bind_status(out: str, name: str) -> str:
+    """One binding test's result in ctest -V output: the first PASS or FAIL after '  name...', before the next test's
+    '... '. A test may print a note first, '(index 512 -> 64 slots) PASS'; a failing one prints its message, FAIL,
+    then the harness's stray PASS (F-229). A name followed by neither crashed inside the test."""
+    m = re.search(rf"\b{re.escape(name)}\.\.\.((?:(?!\.\.\. ).)*?)(PASS|FAIL)", out, re.DOTALL)
+    return "not run" if not m else "passed" if m.group(2) == "PASS" else "failed"
 
 
 def py_results(log: Path, wt: Path, py: str, pkg: Path, names: list[str], tests: str) -> str:

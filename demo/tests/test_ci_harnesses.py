@@ -877,6 +877,20 @@ class MatrixMachineryTests(unittest.TestCase):
                 with self.subTest(line=line):
                     self.assertIsNotNone(rc.map_ids(w[1:]))
 
+    def test_f229_a_binding_test_is_read_by_its_own_result(self) -> None:
+        import revert_check as rc
+        # cp6c-fix-a's tests print a note before PASS; the old parser read that as a failure WITH the fix (UNSTABLE)
+        out = ("1:   a_plain... PASS\n"
+               "1:   b_note... (index 16384 -> 64 slots at the write) PASS\n"
+               "1:   c_fails... \n1:     a drop rebuilt the table: 16384 -> 64 index slotsFAIL\n1:     Got 64 != 16384\n"
+               "1: PASS\n"
+               "1:   d_crashes... \n"
+               "1:   e_after... PASS\n")
+        for name, want in (("a_plain", "passed"), ("b_note", "passed"), ("c_fails", "failed"),
+                           ("d_crashes", "not run"), ("e_after", "passed"), ("f_absent", "not run")):
+            with self.subTest(name=name):
+                self.assertEqual(rc.bind_status(out, name), want)
+
     def test_f203_revert_check_finds_tests_registered_with_run_test_or_exit(self) -> None:
         import revert_check as rc
         # cp2b-c-1: RUN_TEST\( missed every RUN_TEST_OR_EXIT test, so F-003's fixes read as NOTEST
