@@ -38,6 +38,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock.
+- On free-threaded 3.14t, short reads on one log take turns: each read takes the log's lock briefly to take its
+  snapshot (`point()`, `ts in log`, `log[ts]`, a slice, `len()`, `min_ts()`), so threads that make many short
+  reads on one instance run at about the speed of one thread. Iterating an iterator that already exists runs in
+  parallel. For parallel lookups, read ranges rather than single points, with one iterator per thread consumed by
+  `next_batch()`, or give each thread its own log.
 - A write that finds the sealed queue full (background maintenance) waits up to `sealed_wait_ms` for the worker the
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
   collection does not wait for it.
