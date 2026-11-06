@@ -747,6 +747,19 @@ Focus: correctness fixes from the October 2026 review.
   (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
   installs the package from the sdist alone and runs the suite on it. The
   tracked `.coverage` and `coverage.xml` are gone and ignored.
+- CI: tests-pr runs the core, binding, facade and demo tests on Linux, Windows
+  and macOS for CPython 3.12, 3.13 and 3.14, and on Linux 3.14t with no
+  `PYTHON_GIL` set. Before, macOS built no core or binding test, 3.14t never
+  ran the binding tests, and regular 3.14 ran the facade suite only in the
+  release's wheel jobs, after the tag. A new job, `py-debug`, runs the facade
+  suite on a `Py_DEBUG` CPython 3.14 with a Debug engine, and the
+  compatibility freethreading leg builds the binding's test seams and runs
+  the seam tests.
+- CI: tests-pr, packaging-pr and docs-check also run on every push to `main`,
+  so the Release-mode, Windows, macOS and packaging suites check what lands
+  there; tests-pr and sanitizers can be called by a release workflow
+  (`workflow_call`). The README's Tests and Packaging badges show `main`'s
+  push runs, not the last run of any branch.
 
 ## 1.4.0
 

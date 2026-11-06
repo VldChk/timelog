@@ -3,9 +3,13 @@ name: Tests (PR)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_call:
 
 concurrency:
-  group: tests-pr-${{ github.ref }}
+  # The event too: a release run that calls this from main must not cancel main's push run (workflow_call).
+  group: tests-pr-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,8 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12", "3.13"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          # Free-threaded, as users run it: no PYTHON_GIL (the compat freethreading leg sets PYTHON_GIL=0).
+          - os: ubuntu-latest
+            python-version: "3.14t"
 
     steps:
       - name: Checkout
@@ -26,6 +34,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+
+      # A regular build would pass this leg with every free-threaded test skipped.
+      - name: Verify the free-threaded build (3.14t only)
+        if: matrix.python-version == '3.14t'
+        run: python -c "import sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'not a free-threaded build'"
 
       - name: Install Python test dependencies
         run: python -m pip install --upgrade pip -r requirements-test.txt
@@ -88,6 +101,22 @@ jobs:
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
 
+      # The facade suite runs these too, but skips them without concurrent.interpreters; this runner fails a leg that
+      # only skips.
+      - name: Run required subinterpreter tests
+        if: (success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.14'
+        shell: bash
+        run: |
+          set +e
+          cmake -E env "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
+            python demo/ci/run_compat_baseline.py \
+              --legs subinterpreters \
+              --summary-json "${RUNNER_TEMP}/subinterpreters-3.14.json" \
+              --summary-md "${RUNNER_TEMP}/subinterpreters-3.14.md" \
+            2>&1 | tee "${RUNNER_TEMP}/subinterpreters-3.14.log"
+          exit_code=${PIPESTATUS[0]}
+          exit $exit_code
+
       - name: Upload PR test artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -99,6 +128,7 @@ jobs:
             ${{ runner.temp }}/ctest-bindings-${{ runner.os }}-${{ matrix.python-version }}.log
             ${{ runner.temp }}/pytest-facade-${{ runner.os }}-${{ matrix.python-version }}.log
             ${{ runner.temp }}/unittest-demo-${{ runner.os }}-${{ matrix.python-version }}.log
+            ${{ runner.temp }}/subinterpreters-3.14.*
 
       - name: Append summary
         if: always()
@@ -147,59 +177,6 @@ jobs:
               out.write("- pytest facade: see artifact log\n")
               out.write("- demo unittests: see artifact log\n")
           PY
-
-  subinterpreters:
-    name: subinterpreters (ubuntu-latest, 3.14)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: "3.14"
-          allow-prereleases: true
-
-      - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip -r requirements-test.txt
-
-      - name: Configure
-        run: >
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DTIMELOG_BUILD_PYTHON=ON
-          -DTIMELOG_BUILD_PY_TESTS=ON
-
-      - name: Build e2e targets
-        run: cmake --build build --target timelog_e2e_build --config Release -j 2
-
-      - name: Run module exec isolation tests
-        shell: bash
-        run: ctest --test-dir build -C Release --output-on-failure -R '^py_module_exec_tests$'
-
-      - name: Run required subinterpreter tests
-        shell: bash
-        run: |
-          set +e
-          cmake -E env "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
-            python demo/ci/run_compat_baseline.py \
-              --legs subinterpreters \
-              --summary-json "${RUNNER_TEMP}/subinterpreters-3.14.json" \
-              --summary-md "${RUNNER_TEMP}/subinterpreters-3.14.md" \
-            2>&1 | tee "${RUNNER_TEMP}/subinterpreters-3.14.log"
-          exit_code=${PIPESTATUS[0]}
-          exit $exit_code
-
-      - name: Upload subinterpreter artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: subinterpreters-3.14
-          path: |
-            ${{ runner.temp }}/subinterpreters-3.14.json
-            ${{ runner.temp }}/subinterpreters-3.14.md
-            ${{ runner.temp }}/subinterpreters-3.14.log
 
   typing:
     name: typing (ubuntu-latest, 3.13)
@@ -270,3 +247,40 @@ jobs:
 
       - name: Run pure C tests by group
         run: ctest --test-dir build -C Debug -L core_group -j 4 --output-on-failure --no-tests=error
+
+  py-debug:
+    # The facade suite on a Py_DEBUG CPython, whose own assertions check every deallocation (F-093: each one aborted
+    # on 3.14), with a Debug engine and no sanitizer, as the local py-dbg leg builds it: the TL_ASSERTs, the lock-order
+    # tracker and the binding's assert()s run under the suite (F-189). No numpy wheel exists for the debug ABI, so the
+    # numpy tests skip.
+    name: py-debug (ubuntu-24.04, 3.14-dbg)
+    # deadsnakes builds python3.14-dbg for 24.04; an image that ships its own 3.14 makes the action refuse it
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup debug Python
+        uses: deadsnakes/action@e640ac8743173a67cca4d7d77cd837e514bf98e8 # v3.2.0
+        with:
+          python-version: "3.14"
+          debug: true
+
+      - name: Verify the debug build
+        run: python -c "import sys; assert hasattr(sys, 'gettotalrefcount'), 'not a Py_DEBUG build'; print(sys.version)"
+
+      - name: Install Python test dependencies
+        run: python -m pip install pytest pytest-timeout
+
+      - name: Build the extension
+        # It stages into python/timelog, under the debug ABI's name (cpython-314d).
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DTIMELOG_SANITIZER=none \
+            -DPython3_EXECUTABLE="$(command -v python)" -DTIMELOG_BUILD_PY_TESTS=OFF -DTIMELOG_BUILD_CORE_TESTS=OFF
+          cmake --build build --target _timelog -j 2
+
+      - name: Run Python facade tests
+        env:
+          PYTHONPATH: python
+        run: python -m pytest python/tests -q -rs

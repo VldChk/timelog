@@ -3,6 +3,8 @@ name: Docs Check (PR)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
 
 concurrency:
   group: docs-check-pr-${{ github.ref }}

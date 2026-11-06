@@ -3,6 +3,8 @@ name: Packaging (PR)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
 
 concurrency:
   group: packaging-pr-${{ github.ref }}

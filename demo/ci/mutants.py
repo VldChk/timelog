@@ -2069,6 +2069,40 @@ mut("F-049-contains", "py", "killed",
     ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
      "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
     why="`ts in log` counts every record at ts (test_f049_contains_reads_one_record_and_never_counts)")
+# ---- ci/ci-matrix (CP9b): the OS by Python matrix, the debug CPython job and the seam tests on GitHub (F-071). The
+# workflows run on GitHub only; WorkflowTests checks what they run.
+TPR = ".github/workflows/tests-pr.yml"
+mut("F-071", "ci", "killed",
+    (TPR, "        os: [ubuntu-latest, windows-latest, macos-latest]\n", "        os: [ubuntu-latest, windows-latest]\n"),
+    why="macOS builds and runs no core or binding test again (test_f071_every_os_runs_every_python_and_every_suite)")
+mut("F-071-windows-debug", "ci", "killed",
+    (TPR, "          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug\n          -DTIMELOG_BUILD_PYTHON=OFF\n",
+     "          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release\n          -DTIMELOG_BUILD_PYTHON=OFF\n"),
+    why="no Windows job runs the TL_DEBUG code: assertions, lock tracker, mutex owner field (F-035, F-036; "
+        "test_f071_every_os_runs_every_python_and_every_suite)")
+mut("F-071-debug-cpython", "ci", "killed", (TPR, "          debug: true\n", ""),
+    why="py-debug installs a release CPython: no Py_DEBUG assertion checks a deallocation (F-093; "
+        "test_f071_a_debug_cpython_runs_the_facade_suite)")
+mut("F-071-seams", "ci", "killed",
+    (".github/workflows/compatibility-baseline-pr.yml",
+     '            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"\n', ""),
+    why="the compat freethreading leg builds no test seams, so no GitHub job runs a seam test "
+        "(test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams)")
+# F-148: main runs the PR workflows, the release can call tests-pr and sanitizers, the badges show main.
+mut("F-148", "ci", "killed", (TPR, "  push:\n    branches: [main]\n", ""),
+    why="a push to main runs no Release-mode, Windows or macOS suite again (v1.4.0; "
+        "test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
+mut("F-148-call", "ci", "killed", (".github/workflows/sanitizers.yml", "  workflow_call:\n", ""),
+    why="the release workflow cannot need the sanitizer jobs (F-061; "
+        "test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
+mut("F-148-badge", "ci", "killed",
+    ("README.md", "/tests-pr.yml/badge.svg?branch=main&event=push)", "/tests-pr.yml/badge.svg)"),
+    why="the Tests badge shows the last run of any branch, a pull request's too "
+        "(test_f148_the_tests_and_packaging_badges_show_main)")
+mut("F-148-group", "ci", "killed",
+    (TPR, "  group: tests-pr-${{ github.event_name }}-${{ github.ref }}\n", "  group: tests-pr-${{ github.ref }}\n"),
+    why="a release run that calls tests-pr from main shares main's push group: either cancels the other "
+        "(test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
 
 
 def killer(out: str, rc: int) -> str:
