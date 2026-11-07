@@ -67,13 +67,21 @@ Use conditional wording tied to measured conditions:
 - Insert path: amortized O(1) on memtable ingest path under bounded maintenance contention.
 - Delete path: a delete costs O(log T + k) with T tombstone intervals pending and k of them touched, plus one O(T) shift when it lands before pending tombstones (deletes in append order shift nothing); avoid a universal O(1) claim.
 - Point lookup: a binary search in the one L1 segment that can hold the timestamp and in each L0 segment and sealed
-  memrun that can, O(log S + K log P) for S L1 segments, K other sources and P pages; it holds at most 256 matches and
-  streams the rest through the range iterator (F-049).
+  memrun that can, O(log S + K log P) for S L1 segments, K other sources and P pages. It holds at most 256 matches;
+  past that it frees them and reads every match again through the range iterator, as `equal()` does (F-049).
 - Range query: O(log S) to find the first L1 segment, then O(M log K) for `M` records: all of L1 is one source of the
-  merge, which opens its segments as it reads them (F-089); each L0 segment and memrun is a source.
+  merge, which opens its segments as it reads them (F-089); each L0 segment and memrun is a source. Its pending
+  deletes cost a binary search per source that holds some, plus a copy of the k in range only when two or more
+  sources hold some (F-102). A run of deleted records costs one seek when the delete is newer than every source but
+  L1. Only when some L1 segment is as new as the delete does the seek first check each L1 segment it would pass, one
+  step each; it stops at the first such segment (F-233). While the active memtable holds records in the range, every
+  deleted record is read and dropped.
 - Counts, `len()` and `stats()`: O(log S) over L1, whose segments inside the range come from the manifest's prefix sums,
-  plus O(K) for the other sources; T pending tombstone intervals add O(T) per partly covered segment and, over L1,
-  O(T log S) plus one step per segment a pending delete covers (F-089).
+  plus O(K) for the other sources. T pending tombstone intervals add a binary search per source for those over its
+  records, O(log T), and O(log P) for each of them; over L1 each of the k in the range adds O(log S), and the segments
+  it covers come from the prefix sums. Once a compaction of any window has run after a delete, a count steps over each
+  L1 segment that delete covers, until a compaction applies it (F-089, F-102). With a pending delete in the range, a
+  count also reads the active memtable's records in the range one by one.
 
 ## Decisions on Constant Factors
 

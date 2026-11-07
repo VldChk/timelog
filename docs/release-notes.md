@@ -120,7 +120,9 @@ Focus: correctness fixes from the October 2026 review.
 - Creating an iterator (a slice, `point()`, `iter(log)`, `since()`) no longer
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
   same result. 1.4.0 counted on every creation, which grew with the L1
-  segments and the pending deletes the range covers.
+  segments and the pending deletes the range covers. A count that fails
+  raises its error, such as `MemoryError`, from `len()` or `repr()`, and the
+  next call counts again.
 - `ts in log` takes the first record at `ts` instead of counting every record
   there; the answer is unchanged.
 - A point lookup (`point()`, `log[ts]`, `ts in log`) holds at most 256 of the
@@ -133,8 +135,9 @@ Focus: correctness fixes from the October 2026 review.
   opens its segments as it reads them, and a count takes the segments inside
   its range from sums each manifest keeps. Over 8,000 one-record segments an
   open-ended read visits 2 of them, not 8,000, and allocates 1,600 bytes, not
-  1.4 MB; a count visits its two edge segments and those a pending delete
-  covers.
+  1.4 MB; a count visits its two edge segments and two more per pending
+  delete. A delete that a compaction of any window has run after still makes
+  a count visit each L1 segment it covers, until a compaction applies it.
 - `page_spans()` and `views()` over a window late in a long history no
   longer step over every earlier L1 segment: over 8,000 one-record segments a
   span of the last two visits 2 of them, not 8,000.
@@ -144,7 +147,9 @@ Focus: correctness fixes from the October 2026 review.
   read every record, and 100 `prev_ts()` steps back from the end make 100
   counts where it read about 785,000 records. Walking back with `prev_ts()`,
   as the `reversed()` error suggests, now costs one count a step over
-  consecutive timestamps.
+  consecutive timestamps. The search starts at the last stored record: the
+  part of a pending delete above it, as `del log[t:]` writes up to
+  `TL_TS_MAX`, adds no count.
 - Reads find the pending deletes over their range with a binary search instead
   of walking all of them. When those deletes sit in one place, such as the
   memtable, a read uses them where they are and copies nothing. A count
