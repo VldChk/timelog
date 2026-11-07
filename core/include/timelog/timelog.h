@@ -264,7 +264,8 @@ typedef void (*tl_on_drop_fn)(void* ctx, tl_ts_t ts, tl_handle_t handle);
  * window more than 2x off starts a new epoch of the grid for new data (older
  * data keeps its windows); then the grid freezes. Only target_records, the
  * bounds and the quantum act. The six others are ignored since 1.5 and
- * removed in 2.0 (validated only with target_records > 0, as in 1.4.0).
+ * removed in 2.0 (alpha and hysteresis_pct validated only with
+ * target_records > 0, as in 1.4.0; the four others never).
  * Zeros no longer mean disabled: set window_size for a fixed window.
  */
 typedef struct tl_adaptive_config {

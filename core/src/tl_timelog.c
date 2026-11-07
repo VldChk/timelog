@@ -99,7 +99,7 @@ tl_status_t tl_config_init_defaults(tl_config_t* cfg) {
     cfg->sealed_wait_ms      = TL_DEFAULT_SEALED_WAIT_MS;
     cfg->maintenance_wakeup_ms = 0;  /* 0 = default (100ms) in normalize */
     cfg->max_delta_segments     = TL_DEFAULT_MAX_DELTA_SEGMENTS;
-    cfg->window_size            = 0;    /* 0 = default based on time_unit */
+    cfg->window_size            = 0;    /* 0 = sized from the data (CP6d) */
     cfg->window_origin          = 0;
     cfg->delete_debt_threshold  = 0.0;  /* disabled */
     cfg->compaction_target_bytes = 0;

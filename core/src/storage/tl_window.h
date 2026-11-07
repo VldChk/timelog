@@ -133,7 +133,7 @@ void tl_window_bounds(int64_t window_id, tl_ts_t window_size, tl_ts_t window_ori
  * during its warm-up (tl_compact_one); then the grid freezes (C-10).
  *---------------------------------------------------------------------------*/
 
-#define TL_GRID_MAX 48   /* 1 + 2 x 22: at most 22 estimates of 2 epochs each at the default target */
+#define TL_GRID_MAX 48   /* the default target reaches 1 + 2 x 22 = 45: one epoch, then 2 per estimate */
 
 typedef struct {
     tl_ts_t start;   /* TL_TS_MIN for epoch 0 */
