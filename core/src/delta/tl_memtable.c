@@ -687,8 +687,8 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     }
 
     /* Reject quickly when the sealed queue has no room: callers must apply
-     * backpressure or wait. The same check is repeated under the lock at
-     * publish time because flushers can drain entries concurrently. */
+     * backpressure or wait. Flushers only shrink the queue, so the room
+     * holds until the publish below. */
     TL_LOCK(mu, TL_LOCK_MEMTABLE_MU);
     if (mt->sealed_len >= mt->sealed_max_runs) {
         TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);
@@ -846,17 +846,11 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     tombs = NULL;
     ooo_runs = NULL;
 
-    /* Publish: re-check capacity under the lock since concurrent flushers may
-     * have changed the queue between the pre-check and now. */
+    /* Publish. Only sealers grow the queue, they all hold writer_mu, and room
+     * was checked above, so it still has room (F-037: a branch here would
+     * free the memrun that now owns the active data). */
     TL_LOCK(mu, TL_LOCK_MEMTABLE_MU);
-    if (mt->sealed_len >= mt->sealed_max_runs) {
-        TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);
-        tl_memrun_release(mr);
-        mr = NULL;
-        st = TL_EBUSY;
-        goto cleanup;
-    }
-    TL_ASSERT(mt->sealed_len < mt->sealed_max_runs);
+    TL_VERIFY(mt->sealed_len < mt->sealed_max_runs);
     size_t idx = tl_memtable_sealed_index(mt, mt->sealed_len);
     mt->sealed[idx] = mr;
     mt->sealed_len++;
