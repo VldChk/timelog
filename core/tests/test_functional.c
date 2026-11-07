@@ -1801,12 +1801,32 @@ static bool f089_op(int op, const tl_snapshot_t* snap, tl_ts_t n) {
     return ok;
 }
 
+/* The counts of the F-089 test once [n / 2, TL_TS_MAX) is deleted too, pending
+ * over half of L1 (cp7-a-2). */
+enum { F089_WIDE_OPS = 3 };
+static const char* const f089_wide_op_name[F089_WIDE_OPS] = {
+    "tl_snapshot_count_range(TL_TS_MIN, +inf) under [n / 2, TL_TS_MAX)",
+    "tl_snapshot_count_range(10, n - 10) under [n / 2, TL_TS_MAX)", "tl_stats under [n / 2, TL_TS_MAX)"};
+
+static bool f089_wide_op(int op, const tl_snapshot_t* snap, tl_ts_t n) {
+    uint64_t c = 0;
+    tl_stats_t s;
+    switch (op) {
+    case 0: return tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c) == TL_OK && c == (uint64_t)(n / 2 - 10);
+    case 1: return tl_snapshot_count_range(snap, 10, n - 10, 0, &c) == TL_OK && c == (uint64_t)(n / 2 - 20);
+    case 2: return tl_stats(snap, &s) == TL_OK && s.records_estimate == (uint64_t)(n / 2 - 10);
+    default: return false;
+    }
+}
+
 /* F-089: an open-ended read, min_ts, next_ts, a count and stats walked every L1
  * segment they could reach: an iterator opened a merge source for each, a count
  * counted each and stats summed each. Each read now visits as many segments at
  * 8,000 as at 500: the L1 source opens only the segments it reads, a count takes
  * the segments inside its range from the manifest's prefix sums and deducts a
- * pending delete from the segments under it. */
+ * pending delete from the segments under it. A delete over half of L1 that is
+ * newer than every L1 segment takes the segments under it from the prefix sums
+ * too (cp7-a-2): a count stepped over each, 251 at 500 and 4,001 at 8,000. */
 TEST_DECLARE(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000) {
     static const size_t sizes[2] = {500, 8000};
     tl_timelog_t* tl[2] = {NULL, NULL};
@@ -1834,6 +1854,24 @@ TEST_DECLARE(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000) {
         }
         snprintf(msg, sizeof(msg), "F-089: %s visited %llu L1 segments at 500 and %llu at 8,000",
                  f089_op_name[op], (unsigned long long)v[0], (unsigned long long)v[1]);
+        TEST_ASSERT_MSG(v[0] == v[1], msg);
+    }
+    for (int k = 0; k < 2; k++) {
+        tl_snapshot_release(snap[k]);
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl[k], (tl_ts_t)sizes[k] / 2, TL_TS_MAX));
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl[k], &snap[k]));
+    }
+    for (int op = 0; op < F089_WIDE_OPS; op++) {
+        uint64_t v[2];
+        for (int k = 0; k < 2; k++) {
+            f089_visits_start();
+            bool ok = f089_wide_op(op, snap[k], (tl_ts_t)sizes[k]);
+            v[k] = f089_visits_stop();
+            snprintf(msg, sizeof(msg), "%s gave a wrong result at %zu L1 segments", f089_wide_op_name[op], sizes[k]);
+            TEST_ASSERT_MSG(ok, msg);
+        }
+        snprintf(msg, sizeof(msg), "F-089: %s visited %llu L1 segments at 500 and %llu at 8,000",
+                 f089_wide_op_name[op], (unsigned long long)v[0], (unsigned long long)v[1]);
         TEST_ASSERT_MSG(v[0] == v[1], msg);
     }
     for (int k = 0; k < 2; k++) {

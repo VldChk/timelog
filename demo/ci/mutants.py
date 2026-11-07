@@ -2226,6 +2226,17 @@ mut("F-089-oracle", "oracle", "killed",
      "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target) + 1;   /* MUTANT */"),
     why="a seek of the L1 source skips the segment that holds its target: diff_model's deletes over compacted data, "
         "with the memtable empty of records, make the filter seek")
+mut("F-089-cover", "core", "killed",
+    (_SN, "        if (f->max_seq > m->l1_max_applied_seq) {", "        if (0 && f->max_seq > m->l1_max_applied_seq) {   /* MUTANT */"),
+    _F089,
+    why="a count under a pending delete newer than all of L1 steps over each L1 segment the delete covers again: "
+        "251 visits at 500 segments and 4,001 at 8,000 under [n / 2, TL_TS_MAX) (cp7-a-2; "
+        "f089_reads_visit_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-089-cover-oracle", "oracle", "killed",
+    (_SN, "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];",
+     "                total -= m->l1_prefix[b] - m->l1_prefix[i + 1];   /* MUTANT: the last covered segment twice */"),
+    why="a count deducts the last L1 segment a newer pending delete covers twice: diff_model compares every count "
+        "API with the model")
 _MI = "core/src/query/tl_merge_iter.c"
 _KEEP = ("uint32_t keep_pr = src->priority;   /* MUTANT: the first segment's tie key and watermark for all of L1 */\n"
          "tl_seq_t keep_wm = src->watermark;\n")
