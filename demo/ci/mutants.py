@@ -279,7 +279,9 @@ mut("F-022", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = (rc !=
 mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;", "    int64_t diff_;\n    if (tl_sub_overflow_i64(ts, window_origin, &diff_)) {\n        return TL_EOVERFLOW;   /* MUTANT */\n    }\n    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;"),
     why="stack 03: window id refuses ts - origin overflow; killed by stack 03's tests")
 mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
-    why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
+    only("f024_compact_record_in_lowest_window"),
+    why="stack 03: the window holding TL_TS_MIN is empty: every compaction of a record there fails, TL_EINVAL "
+        "(f024_compact_record_in_lowest_window, with an explicit hour since cp6d-c-2)")
 mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
 mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left

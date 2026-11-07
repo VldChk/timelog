@@ -4359,9 +4359,11 @@ static void compact_window_rounds(tl_ts_t window_size, tl_ts_t window_origin,
 }
 
 /* F-024: a record in the lowest window (numpy NaT is TL_TS_MIN): its window
- * collapsed to [TL_TS_MIN, TL_TS_MIN) and every compaction failed (TL_EINVAL). */
+ * collapsed to [TL_TS_MIN, TL_TS_MIN) and every compaction failed (TL_EINVAL).
+ * An explicit hour: the defect needs a window that starts below TL_TS_MIN,
+ * and 3,600,000 does not divide 2^63; a picked 65,536 does (cp6d-c-2). */
 TEST_DECLARE(f024_compact_record_in_lowest_window) {
-    compact_window_rounds(0, 0, 0, 0.0, 5, TL_TS_MIN, 0, 0);
+    compact_window_rounds(3600000, 0, 0, 0.0, 5, TL_TS_MIN, 0, 0);
 }
 
 /* F-023: non-zero origin: ts - origin overflowed for a tombstone from
