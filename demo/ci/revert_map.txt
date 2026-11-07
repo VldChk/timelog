@@ -86,3 +86,5 @@ fe8899b none  # F-233 (cp7-fix-a): the TL_TEST_HOOKS counter tl_test_filter_drop
 560ba17 none  # F-089 (cp7-fix-a, cp7-b-8): a count failpoint in py_iter.c compiled only with TL_PY_ITER_TEST_HOOKS (the py_iter test target, never a wheel), and its binding test; row F-089-retry guards the retry
 b7e9dbf none  # F-089 (cp7-fix-a): the same failpoint as _Atomic(int), for the Layer A static check; test-target only
 ee646ca none  # F-233, F-089, F-106, F-102, F-049 (cp7-fix-a): comments in timelog.h, py_timelog.c and py_timelog.h only; docs and the demo's complexity table
+c6985e4 none  # F-102 (cp7-fix-a, cp7-c-4): the TL_TEST_HOOKS counter tl_test_record_checks, one relaxed load per count of a memtable run and nothing else until a test sets tl_test_tomb_visits_on; its test is fix a1db4cb's
+0578fd3 none  # F-089, F-102 (cp7-fix-a): comments in timelog.h and the compact() docstring in py_timelog.c only; docs
