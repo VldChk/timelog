@@ -653,12 +653,13 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | OOO seal | O(H log H) | O(H) |
 | Range query [t1, t2) | O(K log P + M) | O(K) |
 | Point query at T | O(K log P) | O(K) |
+| Last record below a bound (`max_ts`, `prev_ts`) | at most 2 log2(G + 1) + 1 range counts | O(1) |
 | Delete range | O(log T + k), plus one O(T) shift when the delete lands before pending tombstones | O(T) |
 | Delete debt calc | O(T + W) | O(1) |
 | Flush | O(M log M) | O(M) |
 | Compaction | O(S log K) | O(K + S) |
 
-Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches, S = segment records, H = OOO head size, W = window count
+Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches, S = segment records, H = OOO head size, W = window count, G = distance from the bound to the answer
 
 ### Background Maintenance (Default)
 
