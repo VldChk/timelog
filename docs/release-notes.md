@@ -138,6 +138,7 @@ Focus: correctness fixes from the October 2026 review.
   1.4 MB; a count visits its two edge segments and two more per pending
   delete. A delete that a compaction of any window has run after still makes
   a count visit each L1 segment it covers, until a compaction applies it.
+  `compact()` does not flush: call `flush()` first to apply a delete.
 - `page_spans()` and `views()` over a window late in a long history no
   longer step over every earlier L1 segment: over 8,000 one-record segments a
   span of the last two visits 2 of them, not 8,000.
@@ -157,7 +158,10 @@ Focus: correctness fixes from the October 2026 review.
   100,000 point deletes pending in the memtable, a narrow count or iterator,
   `next_ts()` and `since()` do as much work as with 10,000; 1.4.0 walked them
   from the first and copied those in range. A full count, `len(log)` and
-  `stats()` still pay for each pending delete over the data they count.
+  `stats()` still pay for each pending delete over the data they count. A
+  count of the memtable checks only its records under a pending delete:
+  1.4.0 checked every memtable record in the range once any delete lay in
+  it.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

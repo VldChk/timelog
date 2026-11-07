@@ -250,7 +250,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `flush()` — synchronously seal + materialize all pending writes into segments.
 - `compact()` — request compaction of all L0 work (background worker performs
   it; in `maintenance="disabled"` follow with `maint_step()`). With
-  `compaction` caps it takes several steps.
+  `compaction` caps it takes several steps. It does not flush: call `flush()`
+  first so that it applies the deletes still in the memtable. A delete it
+  leaves pending makes `len()`, `stats()` and each count step over the L1
+  segments the delete covers until a later compaction applies it.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode):
   returns `True` when it did work, `False` when none is due, and raises when
   the step failed; its inputs stay in place. `TimelogBusyError` and

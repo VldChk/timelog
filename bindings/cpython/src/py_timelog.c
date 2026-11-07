@@ -3722,7 +3722,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "compact($self, /)\n--\n\n"
      "Request compaction of all L0 work. In maintenance='disabled', call\n"
      "maint_step() until it returns False to perform it (with compaction\n"
-     "caps it takes several steps)."},
+     "caps it takes several steps). It does not flush: call flush() first\n"
+     "so that it applies the deletes still in the memtable."},
 
     {"maint_step", (PyCFunction)PyTimelog_maint_step, METH_NOARGS,
      "maint_step($self, /)\n--\n\n"

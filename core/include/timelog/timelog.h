@@ -521,6 +521,9 @@ TL_API tl_status_t tl_flush(tl_timelog_t* tl);
  * covers all L0 work: with compaction caps it takes several steps. A step
  * that fails with TL_ENOMEM or TL_EBUSY keeps it; any other failure of its
  * step consumes it (logged once and counted in maint_failures by the worker).
+ * It does not flush: call tl_flush first so that it applies the memtable's
+ * deletes. A delete it leaves pending makes each count step over the L1
+ * segments the delete covers (see tl_snapshot_count_range).
  */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
@@ -611,6 +614,14 @@ TL_API tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2
  * @param t2_unbounded If nonzero, treat range as [t1, +inf)
  * @param out          Output count
  * @return TL_OK on success
+ *
+ * Complexity: O(log S) over the S L1 segments, by the manifest's prefix sums,
+ * plus O(K log P) over the other sources; each pending tombstone interval in
+ * the range adds O(log S + K log P), and a memtable run checks only its
+ * records under one. A compaction that ran after a pending delete, before the
+ * delete was flushed, as tl_compact right after tl_delete_range does, makes
+ * the count step over each L1 segment that delete covers until a later
+ * compaction applies it.
  */
 TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
                                             tl_ts_t t1, tl_ts_t t2,

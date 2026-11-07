@@ -77,11 +77,14 @@ Use conditional wording tied to measured conditions:
   step each; it stops at the first such segment (F-233). While the active memtable holds records in the range, every
   deleted record is read and dropped.
 - Counts, `len()` and `stats()`: O(log S) over L1, whose segments inside the range come from the manifest's prefix sums,
-  plus O(K) for the other sources. T pending tombstone intervals add a binary search per source for those over its
-  records, O(log T), and O(log P) for each of them; over L1 each of the k in the range adds O(log S), and the segments
-  it covers come from the prefix sums. Once a compaction of any window has run after a delete, a count steps over each
-  L1 segment that delete covers, until a compaction applies it (F-089, F-102). With a pending delete in the range, a
-  count also reads the active memtable's records in the range one by one.
+  plus O(K) for the other sources. T pending tombstone intervals add a binary search per source, O(log T); each of the
+  k in the range costs O(log P) per source whose records it overlaps and, over L1, O(log S), the segments it covers
+  coming from the prefix sums (F-089, F-102). A memtable run checks only its records under a pending delete: two
+  binary searches per delete and one step per record under it.
+- The limit of that L1 term: a compaction that runs after a delete, before the delete is flushed, stamps its output
+  with a seq at least the delete's. `delete_range()` then `compact()` does it, since `compact()` does not flush. Until
+  a later compaction takes the delete from L0, a count steps over each L1 segment it covers, and so does each count of
+  `max_ts()` and `prev_ts()`. Call `flush()` before `compact()` to apply a delete.
 
 ## Decisions on Constant Factors
 
