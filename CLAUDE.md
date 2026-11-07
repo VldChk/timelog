@@ -288,6 +288,10 @@ For each record at timestamp T:
   Else: yield record
 ```
 Uses cursor to avoid O(T) lookup per record — amortized O(1).
+The intervals over the range come from two binary searches per component
+(`tl_tombstones_slice`); when one component holds them all, the filter and the
+count read its array in place, else their union is built (`tl_snapshot_tombstones`,
+F-102). Each count deduction takes only the intervals over its own source.
 
 ### Compaction Flow
 
@@ -651,7 +655,8 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | Append (in-order) | O(1) amortized | O(1) |
 | Append (OOO) | O(log H + T/H) amortized: one sort and one tombstone pass per head flush of H records | O(1) |
 | OOO seal | O(H log H) | O(H) |
-| Range query [t1, t2) | O(K log P + M) | O(K) |
+| Range query [t1, t2) | O(K log P + K log T + M), plus a copy of the k tombstones in range when two or more components hold some | O(K + k) |
+| Count [t1, t2) | O(K (log P + log T) + k log P) | O(k) when two or more components hold tombstones in range, else O(1) |
 | Point query at T | O(K log P) | O(K) |
 | Last record below a bound (`max_ts`, `prev_ts`) | at most 2 log2(G + 1) + 1 range counts | O(1) |
 | Delete range | O(log T + k), plus one O(T) shift when the delete lands before pending tombstones | O(T) |
@@ -659,7 +664,7 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | Flush | O(M log M) | O(M) |
 | Compaction | O(S log K) | O(K + S) |
 
-Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches, S = segment records, H = OOO head size, W = window count, G = distance from the bound to the answer
+Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches (for a read: those in its range), S = segment records, H = OOO head size, W = window count, G = distance from the bound to the answer
 
 ### Background Maintenance (Default)
 
