@@ -1765,6 +1765,47 @@ TEST_DECLARE(f102_slice_matches_an_overlap_scan) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-041 (DARK-5): a bounded delete inside an unbounded one splits it, and the
+ * clips keep the split. The unbounded interval stays last, the only place a
+ * canonical set holds it, which intervals_coalesce now asserts. */
+TEST_DECLARE(f041_intervals_unbounded_then_bounded_stays_canonical) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_intervals_t iv;
+    tl_intervals_init(&iv, &alloc);
+    TEST_ASSERT_STATUS(TL_OK, intervals_insert_unbounded_seq(&iv, 2, 1));
+    TEST_ASSERT_STATUS(TL_OK, intervals_insert_seq(&iv, 5, 7, 2));
+
+    const tl_interval_t want[3] = {
+        {.start = 2, .end = 5, .end_unbounded = false, .max_seq = 1},
+        {.start = 5, .end = 7, .end_unbounded = false, .max_seq = 2},
+        {.start = 7, .end = 0, .end_unbounded = true, .max_seq = 1},
+    };
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 1) {
+            tl_intervals_clip_lower(&iv, 2);   /* no change: coalesce over the unbounded tail */
+        } else if (pass == 2) {
+            tl_intervals_clip(&iv, 3, 9);      /* [3,5)s1 [5,7)s2 [7,9)s1 */
+        }
+        TEST_ASSERT(tl_intervals_validate(&iv));
+        TEST_ASSERT_EQ_SIZE(3, tl_intervals_len(&iv));
+        for (size_t i = 0; i < 3; i++) {
+            const tl_interval_t* v = tl_intervals_get(&iv, i);
+            TEST_ASSERT_EQ(pass == 2 && i == 0 ? 3 : want[i].start, v->start);
+            TEST_ASSERT_EQ(want[i].max_seq, v->max_seq);
+            if (pass == 2 && i == 2) {
+                TEST_ASSERT(!v->end_unbounded);
+                TEST_ASSERT_EQ(9, v->end);
+            } else {
+                TEST_ASSERT(v->end_unbounded == want[i].end_unbounded);
+                TEST_ASSERT(v->end_unbounded || v->end == want[i].end);
+            }
+        }
+    }
+    tl_intervals_destroy(&iv);
+    tl__alloc_destroy(&alloc);
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1828,6 +1869,7 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(f048_point_deletes_allocate_log_n_times);
     RUN_TEST(f043_shared_splice_matches_cell_model);
     RUN_TEST(f102_slice_matches_an_overlap_scan);
+    RUN_TEST(f041_intervals_unbounded_then_bounded_stays_canonical);
 
     /* Min-Heap tests */
     RUN_TEST(ds_heap_init_empty);

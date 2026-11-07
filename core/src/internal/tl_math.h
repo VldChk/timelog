@@ -58,7 +58,10 @@ TL_INLINE bool tl_mul_overflow_i64(int64_t a, int64_t b, int64_t* out) {
      * 2. a > 0 && b < 0 && b < INT64_MIN / a
      * 3. a < 0 && b > 0 && a < INT64_MIN / b
      * 4. a < 0 && b < 0 && a < INT64_MAX / b
-     * 5. Special case: INT64_MIN * -1 overflows
+     *
+     * Case 4 covers INT64_MIN as either operand (F-041): INT64_MAX / -1 is
+     * -INT64_MAX, above INT64_MIN, and INT64_MAX / INT64_MIN is 0, above
+     * every negative a. No division here can overflow.
      */
 
     if (a == 0 || b == 0) {
@@ -82,10 +85,6 @@ TL_INLINE bool tl_mul_overflow_i64(int64_t a, int64_t b, int64_t* out) {
                 return true;
             }
         } else {
-            if (a == INT64_MIN || b == INT64_MIN) {
-                if (a == INT64_MIN && b < -1) return true;
-                if (b == INT64_MIN && a < -1) return true;
-            }
             if (a < INT64_MAX / b) {
                 return true;
             }
