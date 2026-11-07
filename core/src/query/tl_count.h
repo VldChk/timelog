@@ -282,18 +282,17 @@ TL_INLINE uint64_t tl__visible_records_in_memrun_range(
  * Active Buffer Visible Counting (per-record watermarks)
  *
  * Active buffers (run, OOO head, OOO runs) have per-record watermarks
- * stored in seqs[]. Each record is individually checked against the
- * tombstone skyline.
+ * stored in seqs[]. Each record under a delete is checked against it.
  *
- * This is O(R_active * 1) amortized per sorted source since both records
- * and the tombstone cursor advance forward together.
+ * This is O(log R + k log R + D) per sorted source of R records, for the k
+ * deletes over its records and the D records under them (cp7-c-4).
  *---------------------------------------------------------------------------*/
 
 /**
  * Count visible records in a sorted (records, seqs) array within [t1, t2).
  *
- * Uses a locally-initialized tombstone cursor for amortized O(1)
- * per-record checking.
+ * Two binary searches per delete over the records find those under it;
+ * only they are checked.
  *
  * @param data      Sorted record array
  * @param seqs      Per-record watermark array (parallel to data), or NULL
@@ -330,26 +329,27 @@ TL_INLINE uint64_t tl__count_visible_sorted_range(
         return (uint64_t)(hi - lo);
     }
 
-    /* Cursor-based tombstone check; records are in sorted order. The cursor
-     * walks only the deletes over these records (F-102). */
+    /* Only the records under a delete are checked (cp7-c-4). The deletes
+     * over these records come from the slice (F-102); the skyline is
+     * disjoint, so each record lies under one interval at most, and two
+     * binary searches find the records under each. */
     tl_ts_t last = data[hi - 1].ts;
     tl_intervals_imm_t over = tl_tombstones_slice(skyline, data[lo].ts,
                                                   (last == TL_TS_MAX) ? 0 : last + 1,
                                                   last == TL_TS_MAX);
-    tl_intervals_cursor_t cur;
-    TL_TEST_TOMB_VISITS(over.len);   /* the intervals the cursor may walk */
-    TL_TEST_RECORD_CHECKS(hi - lo);  /* the records the loop checks */
-    tl_intervals_cursor_init(&cur, over);
-
-    uint64_t visible = 0;
-    for (size_t i = lo; i < hi; i++) {
-        tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, data[i].ts);
-        tl_seq_t w = (seqs != NULL) ? seqs[i] : watermark;
-        if (tomb_seq == 0 || tomb_seq <= w) {
-            visible++;
+    TL_TEST_TOMB_VISITS(over.len);
+    uint64_t visible = (uint64_t)(hi - lo);
+    for (size_t k = 0; k < over.len; k++) {
+        const tl_interval_t* f = &over.data[k];
+        size_t a = TL_MAX(lo, tl_record_lower_bound(data, len, f->start));
+        size_t b = f->end_unbounded ? hi : TL_MIN(hi, tl_record_lower_bound(data, len, f->end));
+        TL_TEST_RECORD_CHECKS(b > a ? b - a : 0);
+        for (size_t i = a; i < b; i++) {
+            if (f->max_seq > ((seqs != NULL) ? seqs[i] : watermark)) {
+                visible--;
+            }
         }
     }
-
     return visible;
 }
 
@@ -385,7 +385,7 @@ TL_INLINE uint64_t tl__count_active_visible_range(
         t1, t2, t2_unbounded,
         skyline);
 
-    /* Active OOO head (must be sorted for cursor correctness) */
+    /* Active OOO head (must be sorted for the binary searches) */
     TL_ASSERT(mv->active_ooo_head_sorted ||
               tl_memview_ooo_head_len(mv) == 0);
     total += tl__count_visible_sorted_range(

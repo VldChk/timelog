@@ -2508,6 +2508,77 @@ TEST_DECLARE(f102_narrow_reads_copy_no_pending_tombstones) {
     }
 }
 
+
+/* F-102 (cp7-c-4): a count of a memtable run checked every record in its range
+ * against the deletes once any delete lay in the count's range, though only the
+ * records under a delete can be deleted. 1,000 records in L1 with [10, 20)
+ * pending, then n records in the active run: A, no delete among them; B, a
+ * point delete among them; C, the run ends at TL_TS_MAX with a record there and
+ * [TL_TS_MAX - 3, TL_TS_MAX) deleted. count(all) checked n records, now only
+ * those under a delete: as many at 100,000 as at 10,000. */
+TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
+    static const tl_ts_t sizes[2] = {10000, 100000};
+    char msg[220];
+    for (int shape = 0; shape < 3; shape++) {
+        uint64_t checks[2];
+        for (int k = 0; k < 2; k++) {
+            tl_ts_t n = sizes[k];
+            tl_config_t cfg;
+            tl_config_init_defaults(&cfg);
+            cfg.maintenance_mode = TL_MAINT_DISABLED;
+            cfg.memtable_max_bytes = (size_t)64 << 20;
+            tl_timelog_t* tl = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+            for (tl_ts_t ts = 0; ts < 1000; ts++) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, 1));
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+            TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+            tl_status_t st;
+            while ((st = tl_maint_step(tl)) == TL_OK) {}
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 10, 20));          /* over L1 only */
+            tl_ts_t base = (shape == 2) ? TL_TS_MAX - n : 1000000;
+            for (tl_ts_t i = 0; i < n; i++) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, base + i, 2));
+            }
+            uint64_t want = 990 + (uint64_t)n;
+            if (shape == 1) {
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, base + n / 2, base + n / 2 + 1));
+                want -= 1;
+            } else if (shape == 2) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 3));
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MAX - 3, TL_TS_MAX));
+                want -= 2;   /* one record more, three deleted */
+            }
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            tl_stats_t s = func_stats(tl);
+            TEST_ASSERT_MSG(s.memtable_active_records >= (uint64_t)n && s.segments_l1 == 1,
+                            "trigger not reached: the records in the active run, a delete over L1");
+            uint64_t c = 0;
+            tl_atomic_store_relaxed_u64(&tl_test_record_checks, 0);
+            tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 1);
+            st = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c);
+            tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 0);
+            checks[k] = tl_atomic_load_relaxed_u64(&tl_test_record_checks);
+            snprintf(msg, sizeof(msg), "F-102: shape %c counted %llu of %llu records at %lld", 'A' + shape,
+                     (unsigned long long)c, (unsigned long long)want, (long long)n);
+            TEST_ASSERT_MSG(st == TL_OK && c == want, msg);
+            if (shape == 2) {   /* the tail: TL_TS_MAX - 10 .. TL_TS_MAX, three of them deleted */
+                TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 10, 0, 1, &c));
+                TEST_ASSERT_EQ_U64(8, c);
+                TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 3, TL_TS_MAX, 0, &c));
+                TEST_ASSERT_EQ_U64(0, c);
+            }
+            tl_snapshot_release(snap);
+            tl_close(tl);
+        }
+        snprintf(msg, sizeof(msg), "F-102: shape %c's count checked %llu memtable records at 10,000 and %llu at 100,000",
+                 'A' + shape, (unsigned long long)checks[0], (unsigned long long)checks[1]);
+        TEST_ASSERT_MSG(checks[0] == checks[1], msg);
+    }
+}
+
 /* F-102: a read takes the deletes over its range unclipped, in place when one
  * source holds them, so an interval may reach past either end of the range and
  * the filter may seek past t2. Deletes sit in an L0 segment, in a sealed
@@ -5395,6 +5466,7 @@ void run_functional_tests(void) {
     RUN_TEST(f102_reads_walk_as_many_tombstones_at_10k_as_at_100k);
     RUN_TEST(f102_narrow_reads_copy_no_pending_tombstones);
     RUN_TEST(f102_unclipped_deletes_match_a_model);
+    RUN_TEST(f102_counts_check_only_the_memtable_records_under_a_delete);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */

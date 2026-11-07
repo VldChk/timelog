@@ -2348,6 +2348,24 @@ mut("F-106-bounds", "core", "killed",
     why="max_ts and prev_ts start their search at the snapshot's bound again, which spans pending deletes: 125 counts "
         "after delete_range(n - 10, TL_TS_MAX) where the gap to the last stored record allows 7 (cp7-b-2; "
         "f106_max_ts_counts_from_the_largest_stored_record)")
+# ---- cp7-fix-a (CP7 fix-up): a count of a memtable run checks only the records under a delete (cp7-c-4)
+mut("F-102-active", "core", "killed",
+    (A, "    uint64_t visible = (uint64_t)(hi - lo);\n    for (size_t k = 0; k < over.len; k++) {\n",
+     "    tl_intervals_cursor_t cur;   /* MUTANT: the walk of every record in the range, as at 675cae4 */\n"
+     "    tl_intervals_cursor_init(&cur, over);\n    TL_TEST_RECORD_CHECKS(hi - lo);\n    uint64_t visible = 0;\n"
+     "    for (size_t i = lo; i < hi; i++) {\n"
+     "        tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, data[i].ts);\n"
+     "        if (tomb_seq == 0 || tomb_seq <= ((seqs != NULL) ? seqs[i] : watermark)) {\n"
+     "            visible++;\n        }\n    }\n    return visible;\n"
+     "    for (size_t k = 0; k < over.len; k++) {\n"),
+    only("f102_counts_check_only_the_memtable_records_under_a_delete"),
+    why="a count checks every memtable record in its range once any delete lies in the range: 10,000 and 100,000 "
+        "checks for a delete over L1 only (cp7-c-4; f102_counts_check_only_the_memtable_records_under_a_delete)")
+mut("F-102-active-oracle", "oracle", "killed",
+    (A, "        size_t a = TL_MAX(lo, tl_record_lower_bound(data, len, f->start));",
+     "        size_t a = TL_MAX(lo, tl_record_lower_bound(data, len, f->start) + 1);   /* MUTANT */"),
+    why="a count of a memtable run skips the first record under each delete: diff_model compares every count API "
+        "with the model")
 # ---- tombstone-slices (CP7): F-102 items 2 to 4. Two binary searches find each source's deletes over a read's range;
 # a read takes one source's slice in place and unions only when two or more sources contribute; each count deduction
 # takes only the deletes over its own source.
