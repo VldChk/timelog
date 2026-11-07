@@ -28,6 +28,7 @@
 #include "query/tl_snapshot.h"
 #include "query/tl_point.h"      /* F-049: TL_POINT_EAGER_MAX */
 #include "internal/tl_tombstone_utils.h"   /* F-102: the tombstone visit counter */
+#include "query/tl_filter.h"      /* F-233: the filter-drop counter */
 
 #include <stdbool.h>
 #include <string.h>
@@ -1172,11 +1173,14 @@ TEST_DECLARE(f157_unsorted_batch_memory) {
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
-/* A manual-mode log on the F-157 counting allocator. */
+/* A manual-mode log on the F-157 counting allocator, with a fixed one-hour
+ * window: CP6d sizes a default window from the data, and the F-049 tests'
+ * duplicates at one timestamp then spread over several L1 segments. */
 static tl_timelog_t* f043_open(size_t memtable_max_bytes, size_t sealed_max_runs) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 3600000;
     cfg.memtable_max_bytes = memtable_max_bytes;
     cfg.sealed_max_runs = sealed_max_runs;
     cfg.allocator.malloc_fn = f157_malloc;
@@ -1709,6 +1713,11 @@ TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
     tl_close(tl);
 }
 
+/* The steps of tl_max_ts and tl_prev_ts: a TL_TEST_HOOKS counter of
+ * tl_timelog.c that the F-106 tests and the F-089 visit test read. It counts while f089_visits_start's
+ * switch is on. */
+extern tl_atomic_u64 tl_test_nav_steps;
+
 /* L1 segments that tl_manifest_l1_get handed out between start and stop (the
  * TL_TEST_HOOKS counter of tl_manifest.h; binary searches count nothing). */
 static void f089_visits_start(void) {
@@ -1800,12 +1809,35 @@ static bool f089_op(int op, const tl_snapshot_t* snap, tl_ts_t n) {
     return ok;
 }
 
+/* The counts of the F-089 test under a wide pending delete, newer than every
+ * L1 segment: shape 0 adds [n / 2, TL_TS_MAX) to [100, 110) (cp7-a-2); shape 1,
+ * on a fresh log, deletes [10, n - 10) only (cp7-c-1). */
+enum { F089_WIDE_OPS = 3 };
+static const char* const f089_wide_op_name[F089_WIDE_OPS] = {
+    "tl_snapshot_count_range(TL_TS_MIN, +inf)", "tl_snapshot_count_range(10, n - 10)", "tl_stats"};
+static const char* const f089_wide_name[2] = {"[100, 110) and [n / 2, TL_TS_MAX)", "[10, n - 10)"};
+
+static bool f089_wide_op(int op, int shape, const tl_snapshot_t* snap, tl_ts_t n) {
+    uint64_t all = (shape == 0) ? (uint64_t)(n / 2 - 10) : 20;
+    uint64_t c = 0;
+    tl_stats_t s;
+    switch (op) {
+    case 0: return tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c) == TL_OK && c == all;
+    case 1: return tl_snapshot_count_range(snap, 10, n - 10, 0, &c) == TL_OK && c == (shape == 0 ? all - 10 : 0);
+    case 2: return tl_stats(snap, &s) == TL_OK && s.records_estimate == all;
+    default: return false;
+    }
+}
+
 /* F-089: an open-ended read, min_ts, next_ts, a count and stats walked every L1
  * segment they could reach: an iterator opened a merge source for each, a count
  * counted each and stats summed each. Each read now visits as many segments at
  * 8,000 as at 500: the L1 source opens only the segments it reads, a count takes
  * the segments inside its range from the manifest's prefix sums and deducts a
- * pending delete from the segments under it. */
+ * pending delete from the segments under it. A wide delete newer than every L1
+ * segment takes the segments under it from the prefix sums too: a count stepped
+ * over each, 251 at 500 and 4,001 at 8,000 under [n / 2, TL_TS_MAX) (cp7-a-2).
+ * prev_ts across [10, n - 10) makes at most 4 L1 visits a count (cp7-c-1). */
 TEST_DECLARE(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000) {
     static const size_t sizes[2] = {500, 8000};
     tl_timelog_t* tl[2] = {NULL, NULL};
@@ -1835,9 +1867,103 @@ TEST_DECLARE(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000) {
                  f089_op_name[op], (unsigned long long)v[0], (unsigned long long)v[1]);
         TEST_ASSERT_MSG(v[0] == v[1], msg);
     }
+    for (int shape = 0; shape < 2; shape++) {
+        for (int k = 0; k < 2; k++) {
+            tl_snapshot_release(snap[k]);
+            if (shape == 1) {
+                tl_close(tl[k]);
+                tl[k] = f089_l1_log(sizes[k], false);
+                TEST_ASSERT_MSG(tl[k] != NULL, "trigger not reached: no log of one L1 segment per record");
+            }
+            TEST_ASSERT_STATUS(TL_OK, shape == 0 ? tl_delete_range(tl[k], (tl_ts_t)sizes[k] / 2, TL_TS_MAX)
+                                                 : tl_delete_range(tl[k], 10, (tl_ts_t)sizes[k] - 10));
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl[k], &snap[k]));
+        }
+        for (int op = 0; op < F089_WIDE_OPS; op++) {
+            uint64_t v[2];
+            for (int k = 0; k < 2; k++) {
+                f089_visits_start();
+                bool ok = f089_wide_op(op, shape, snap[k], (tl_ts_t)sizes[k]);
+                v[k] = f089_visits_stop();
+                snprintf(msg, sizeof(msg), "%s under %s gave a wrong result at %zu L1 segments",
+                         f089_wide_op_name[op], f089_wide_name[shape], sizes[k]);
+                TEST_ASSERT_MSG(ok, msg);
+            }
+            snprintf(msg, sizeof(msg), "F-089: %s under %s visited %llu L1 segments at 500 and %llu at 8,000",
+                     f089_wide_op_name[op], f089_wide_name[shape], (unsigned long long)v[0],
+                     (unsigned long long)v[1]);
+            TEST_ASSERT_MSG(v[0] == v[1], msg);
+        }
+    }
+    /* prev_ts(n - 10) crosses [10, n - 10): a count visits its two edge segments
+     * and two per delete, and the search reads the first and last for its bounds. */
+    for (int k = 0; k < 2; k++) {
+        tl_ts_t ts = 0;
+        tl_atomic_store_relaxed_u64(&tl_test_nav_steps, 0);
+        f089_visits_start();
+        tl_status_t st = tl_prev_ts(snap[k], (tl_ts_t)sizes[k] - 10, &ts);
+        uint64_t v = f089_visits_stop();
+        uint64_t steps = tl_atomic_load_relaxed_u64(&tl_test_nav_steps);
+        snprintf(msg, sizeof(msg), "F-089: tl_prev_ts(n - 10) under [10, n - 10) gave %lld after %llu counts and %llu "
+                 "L1 visits at %zu L1 segments, want 9 and at most 4 visits a count", (long long)ts,
+                 (unsigned long long)steps, (unsigned long long)v, sizes[k]);
+        TEST_ASSERT_MSG(st == TL_OK && ts == 9 && steps > 0 && v <= 4 * steps + 2, msg);
+    }
     for (int k = 0; k < 2; k++) {
         tl_snapshot_release(snap[k]);
         tl_close(tl[k]);
+    }
+}
+
+/* F-089 (cp7-c-2): a count over L1 finds the first segment each pending delete
+ * reaches by binary search. A compaction of another window after the deletes,
+ * before any flush, stamps its output with a seq at least theirs, so a count
+ * steps over the segments each delete covers; that step too starts at the
+ * delete. A walk from the first inner segment kept every result and visited
+ * about n segments per delete. Visits are equal at 500 and 8,000. */
+TEST_DECLARE(f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000) {
+    static const size_t sizes[2] = {500, 8000};
+    char msg[240];
+    uint64_t v[2][3];
+    for (int k = 0; k < 2; k++) {
+        tl_ts_t n = (tl_ts_t)sizes[k];
+        tl_timelog_t* tl = f089_l1_log(sizes[k], false);
+        TEST_ASSERT_MSG(tl != NULL, "trigger not reached: no log of one L1 segment per record");
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 2 * n, 1));            /* a far window, in L0 */
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 110));       /* pending in the memtable */
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, n - 20, n - 19));
+        TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));                      /* rewrites the far window only */
+        tl_status_t st;
+        while ((st = tl_maint_step(tl)) == TL_OK) {}
+        tl_snapshot_t* snap = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        tl_intervals_imm_t tombs = tl_memview_tombs_imm(tl_snapshot_memview(snap));
+        bool gate_off = tombs.len == 2;
+        for (size_t i = 0; i < tombs.len; i++) {
+            gate_off = gate_off && tombs.data[i].max_seq <= tl_snapshot_manifest(snap)->l1_max_applied_seq;
+        }
+        tl_stats_t s = func_stats(tl);
+        TEST_ASSERT_MSG(gate_off && s.segments_l1 == sizes[k] + 1 && s.segments_l0 == 0 &&
+                        s.memtable_active_records + s.memtable_ooo_records == 0,
+                        "trigger not reached: two pending deletes no newer than the newest L1 segment");
+        for (int op = 0; op < 3; op++) {
+            uint64_t c = 0;
+            f089_visits_start();
+            bool ok = (op == 0) ? tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c) == TL_OK && c == (uint64_t)n - 10
+                    : (op == 1) ? tl_snapshot_count_range(snap, 10, n - 10, 0, &c) == TL_OK && c == (uint64_t)n - 31
+                    : tl_stats(snap, &s) == TL_OK && s.records_estimate == (uint64_t)n - 10;
+            v[k][op] = f089_visits_stop();
+            snprintf(msg, sizeof(msg), "%s gave a wrong result at %zu L1 segments", f089_wide_op_name[op], sizes[k]);
+            TEST_ASSERT_MSG(ok, msg);
+        }
+        tl_snapshot_release(snap);
+        tl_close(tl);
+    }
+    for (int op = 0; op < 3; op++) {
+        snprintf(msg, sizeof(msg), "F-089: %s after a later compaction visited %llu L1 segments at 500 and %llu at 8,000",
+                 f089_wide_op_name[op], (unsigned long long)v[0][op], (unsigned long long)v[1][op]);
+        TEST_ASSERT_MSG(v[0][op] == v[1][op], msg);
     }
 }
 
@@ -1948,6 +2074,151 @@ TEST_DECLARE(f089_l1_reads_with_pending_deletes_match_a_model) {
         }
     }
     tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* F-089 (cp7-a-6): the L1 source takes the watermark of each segment it reads.
+ * Window 0 is rewritten after a pending delete over windows 5 to 7, so its
+ * segment is newer than the delete and the others older. A source that kept
+ * window 0's watermark for all of L1 brought the 3,000 deleted records back;
+ * only the oracle saw it. */
+TEST_DECLARE(f089_l1_source_takes_each_segments_watermark) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    uint64_t want_rows = 0, want_sum = 0;
+    for (tl_ts_t ts = 0; ts < 10000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+        if (ts < 5000 || ts >= 8000) {
+            want_rows++;
+            want_sum += (uint64_t)ts + 1;
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    for (tl_ts_t ts = 500; ts < 510; ts++) {                       /* late records for window 0 */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 100000));
+        want_rows++;
+        want_sum += (uint64_t)ts + 100000;
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 5000, 8000));   /* pending in the memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));                     /* rewrites window 0 only */
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 == 10 && s.segments_l0 == 0 && s.tombstone_count == 1 &&
+                    s.memtable_active_records + s.memtable_ooo_records == 0 &&
+                    tl_segment_applied_seq(tl_manifest_l1_get(m, 0)) >
+                        tl_segment_applied_seq(tl_manifest_l1_get(m, 9)),
+                    "trigger not reached: window 0 newer than the other windows, a delete pending over them");
+
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 10000, &it));
+    uint64_t rows = 0, sum = 0, under = 0;
+    tl_record_t rec;
+    while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+        rows++;
+        sum += rec.handle;
+        under += (rec.ts >= 5000 && rec.ts < 8000);
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    tl_iter_destroy(it);
+    uint64_t c = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 0, 10000, 0, &c));
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-089: %llu rows, %llu of them deleted; want %llu rows, none deleted, count %llu",
+             (unsigned long long)rows, (unsigned long long)under, (unsigned long long)want_rows,
+             (unsigned long long)c);
+    TEST_ASSERT_MSG(rows == want_rows && under == 0 && sum == want_sum && c == want_rows, msg);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* Rows of [0, 45000) and the records the filter dropped reading them
+ * (tl_filter.h's TL_TEST_HOOKS counter). */
+static uint64_t f233_read(tl_timelog_t* tl, uint64_t* drops) {
+    tl_snapshot_t* snap = NULL;
+    tl_iter_t* it = NULL;
+    uint64_t rows = 0;
+    tl_record_t rec;
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return 0;
+    }
+    tl_atomic_store_relaxed_u64(&tl_test_filter_drops, 0);
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
+    if (tl_iter_range(snap, 0, 45000, &it) == TL_OK) {
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            rows += (rec.ts < 10000 || rec.ts >= 40000) && rec.handle == (tl_handle_t)rec.ts + 1;
+        }
+    }
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
+    *drops = tl_atomic_load_relaxed_u64(&tl_test_filter_drops);
+    tl_iter_destroy(it);
+    tl_snapshot_release(snap);
+    return rows;
+}
+
+/* F-233: a bounded read seeks past a pending delete only when the delete is
+ * newer than every source. With L1 one source, its bound was the newest L1
+ * segment: one compaction of any window after the delete made the read drop
+ * every deleted record one by one, 30,000 here where it dropped 1. The read
+ * now looks only at the L1 segments under the delete. */
+TEST_DECLARE(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 50000; ts++) {                      /* 50 windows */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    for (tl_ts_t ts = 500000; ts < 500010; ts++) {                /* a far window in L0 */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, 7));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 10000, 40000));  /* pending in the memtable */
+
+    uint64_t drops[3];
+    uint64_t rows[3];
+    rows[0] = f233_read(tl, &drops[0]);
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));                     /* rewrites the far window only */
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    tl_stats_t s = func_stats(tl);
+    bool newer = s.segments_l1 == 51 && m->l1_max_applied_seq > tl_segment_applied_seq(tl_manifest_l1_get(m, 10));
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(newer && s.segments_l0 == 0 && s.tombstone_count == 1 &&
+                    s.memtable_active_records + s.memtable_ooo_records == 0,
+                    "trigger not reached: the far window's L1 segment newer than a delete pending over others");
+    rows[1] = f233_read(tl, &drops[1]);
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                       /* the delete moves to L0, still pending */
+    rows[2] = f233_read(tl, &drops[2]);
+
+    char msg[200];
+    for (int k = 0; k < 3; k++) {
+        snprintf(msg, sizeof(msg), "F-233: read %d gave %llu of the 15,000 rows", k, (unsigned long long)rows[k]);
+        TEST_ASSERT_MSG(rows[k] == 15000, msg);
+    }
+    snprintf(msg, sizeof(msg), "F-233: a read across the delete dropped %llu records before the far window's "
+             "compaction, %llu after it and %llu with the delete in L0", (unsigned long long)drops[0],
+             (unsigned long long)drops[1], (unsigned long long)drops[2]);
+    TEST_ASSERT_MSG(drops[0] == drops[1] && drops[0] == drops[2], msg);
     tl_close(tl);
 }
 
@@ -2324,6 +2595,78 @@ TEST_DECLARE(f102_narrow_reads_copy_no_pending_tombstones) {
     }
 }
 
+
+/* F-102 (cp7-c-4): a count of a memtable run checked every record in its range
+ * against the deletes once any delete lay in the count's range, though only the
+ * records under a delete can be deleted. 1,000 records in L1 with [10, 20)
+ * pending, then n records in the active run: A, no delete among them; B, a
+ * point delete among them; C, the run ends at TL_TS_MAX with a record there and
+ * [TL_TS_MAX - 3, TL_TS_MAX) deleted. count(all) checked n records, now only
+ * those under a delete: as many at 100,000 as at 10,000. */
+TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
+    static const tl_ts_t sizes[2] = {10000, 100000};
+    char msg[220];
+    for (int shape = 0; shape < 3; shape++) {
+        uint64_t checks[2];
+        for (int k = 0; k < 2; k++) {
+            tl_ts_t n = sizes[k];
+            tl_config_t cfg;
+            tl_config_init_defaults(&cfg);
+            cfg.maintenance_mode = TL_MAINT_DISABLED;
+            cfg.memtable_max_bytes = (size_t)64 << 20;
+            cfg.window_size = 1 << 20;   /* fixed: the 1,000 L1 records in one window */
+            tl_timelog_t* tl = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+            for (tl_ts_t ts = 0; ts < 1000; ts++) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, 1));
+            }
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+            TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+            tl_status_t st;
+            while ((st = tl_maint_step(tl)) == TL_OK) {}
+            TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 10, 20));          /* over L1 only */
+            tl_ts_t base = (shape == 2) ? TL_TS_MAX - n : 1000000;
+            for (tl_ts_t i = 0; i < n; i++) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, base + i, 2));
+            }
+            uint64_t want = 990 + (uint64_t)n;
+            if (shape == 1) {
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, base + n / 2, base + n / 2 + 1));
+                want -= 1;
+            } else if (shape == 2) {
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 3));
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MAX - 3, TL_TS_MAX));
+                want -= 2;   /* one record more, three deleted */
+            }
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            tl_stats_t s = func_stats(tl);
+            TEST_ASSERT_MSG(s.memtable_active_records >= (uint64_t)n && s.segments_l1 == 1,
+                            "trigger not reached: the records in the active run, a delete over L1");
+            uint64_t c = 0;
+            tl_atomic_store_relaxed_u64(&tl_test_record_checks, 0);
+            tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 1);
+            st = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &c);
+            tl_atomic_store_relaxed_u32(&tl_test_tomb_visits_on, 0);
+            checks[k] = tl_atomic_load_relaxed_u64(&tl_test_record_checks);
+            snprintf(msg, sizeof(msg), "F-102: shape %c counted %llu of %llu records at %lld", 'A' + shape,
+                     (unsigned long long)c, (unsigned long long)want, (long long)n);
+            TEST_ASSERT_MSG(st == TL_OK && c == want, msg);
+            if (shape == 2) {   /* the tail: TL_TS_MAX - 10 .. TL_TS_MAX, three of them deleted */
+                TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 10, 0, 1, &c));
+                TEST_ASSERT_EQ_U64(8, c);
+                TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 3, TL_TS_MAX, 0, &c));
+                TEST_ASSERT_EQ_U64(0, c);
+            }
+            tl_snapshot_release(snap);
+            tl_close(tl);
+        }
+        snprintf(msg, sizeof(msg), "F-102: shape %c's count checked %llu memtable records at 10,000 and %llu at 100,000",
+                 'A' + shape, (unsigned long long)checks[0], (unsigned long long)checks[1]);
+        TEST_ASSERT_MSG(checks[0] == checks[1], msg);
+    }
+}
+
 /* F-102: a read takes the deletes over its range unclipped, in place when one
  * source holds them, so an interval may reach past either end of the range and
  * the filter may seek past t2. Deletes sit in an L0 segment, in a sealed
@@ -2553,10 +2896,6 @@ TEST_DECLARE(func_next_ts_at_ts_max_eof) {
     tl_close(tl);
 }
 
-/* The steps of tl_max_ts and tl_prev_ts: a TL_TEST_HOOKS counter of
- * tl_timelog.c that F-106's tests read. It counts while f089_visits_start's
- * switch is on. */
-extern tl_atomic_u64 tl_test_nav_steps;
 
 /* The most counts a backward search may make for a record gap timestamps below
  * the top of its range: 2 floor(log2(gap + 1)) + 1. */
@@ -2650,6 +2989,46 @@ TEST_DECLARE(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records) {
     for (int k = 0; k < 2; k++) {
         tl_snapshot_release(snap[k]);
         tl_close(tl[k]);
+    }
+}
+
+/* F-106 (cp7-b-2): max_ts and prev_ts started their search at the snapshot's
+ * upper bound, which spans pending deletes. A delete above every record made
+ * max_ts take 19 counts at 500 records and 27 at 8,000, where its answer is
+ * the last record; after delete_range(n - 10, TL_TS_MAX) the bound was
+ * TL_TS_MAX and it took 125, where the answer lies 10 below the last record.
+ * They start at the largest stored record now, within the bound of that gap. */
+TEST_DECLARE(f106_max_ts_counts_from_the_largest_stored_record) {
+    static const size_t sizes[2] = {500, 8000};
+    char msg[240];
+    for (int k = 0; k < 2; k++) {
+        tl_ts_t n = (tl_ts_t)sizes[k];
+        tl_timelog_t* tl = f089_l1_log(sizes[k], false);
+        TEST_ASSERT_MSG(tl != NULL, "trigger not reached: no log of one L1 segment per record");
+        for (int shape = 0; shape < 2; shape++) {
+            /* 0: a delete above every record; 1: the newest 10 deleted up to TL_TS_MAX as well */
+            TEST_ASSERT_STATUS(TL_OK, shape == 0 ? tl_delete_range(tl, 2 * n, 3 * n)
+                                                 : tl_delete_range(tl, n - 10, TL_TS_MAX));
+            tl_ts_t want = (shape == 0) ? n - 1 : n - 11;
+            uint64_t bound = f106_count_bound((uint64_t)(n - 1 - want));
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            TEST_ASSERT_MSG(snap->max_ts >= 3 * n - 1, "trigger not reached: the snapshot's bound spans the delete");
+            for (int op = 0; op < 2; op++) {
+                tl_ts_t ts = 0;
+                tl_atomic_store_relaxed_u64(&tl_test_nav_steps, 0);
+                f089_visits_start();
+                tl_status_t st = (op == 0) ? tl_max_ts(snap, &ts) : tl_prev_ts(snap, TL_TS_MAX, &ts);
+                (void)f089_visits_stop();
+                uint64_t steps = tl_atomic_load_relaxed_u64(&tl_test_nav_steps);
+                snprintf(msg, sizeof(msg), "F-106: %s gave %lld after %llu counts at %zu records, want %lld after at "
+                         "most %llu", op == 0 ? "tl_max_ts" : "tl_prev_ts(TL_TS_MAX)", (long long)ts,
+                         (unsigned long long)steps, sizes[k], (long long)want, (unsigned long long)bound);
+                TEST_ASSERT_MSG(st == TL_OK && ts == want && steps <= bound, msg);
+            }
+            tl_snapshot_release(snap);
+        }
+        tl_close(tl);
     }
 }
 
@@ -4505,7 +4884,9 @@ TEST_DECLARE(f069_sharing_compaction_enomem_sweep) {
  * that fails fails the call: it never reads as TL_EOF or as another record.
  * Each allocation of the call fails in turn, on a fresh snapshot of one log
  * whose deletes come from two sources, an L0 segment and the memtable, so a
- * count over them builds a tombstone set. */
+ * count over them builds a tombstone set. The records sit in an L0 segment of
+ * their own, so the deletes cover the last stored record, where the search
+ * starts (cp7-b-2), and both reach the windows that hold the answer. */
 TEST_DECLARE(f106_backward_navigation_returns_a_count_error) {
     func_targeted_fail_ctx_t fail_ctx = {0};
     tl_config_t cfg;
@@ -4521,9 +4902,10 @@ TEST_DECLARE(f106_backward_navigation_returns_a_count_error) {
     for (tl_ts_t ts = 0; ts < 100; ts++) {
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
     }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* the records in L0 */
     TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 90, 200));
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* the records and a delete in L0 */
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 95, 200));   /* a delete in the memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* a delete in another L0 segment */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 90, 95));    /* a delete in the memtable, next to 89 */
 
     size_t failures = 0;
     char msg[200];
@@ -5158,14 +5540,18 @@ void run_functional_tests(void) {
     RUN_TEST(f108_seal_fits_the_run);
     RUN_TEST(f089_l1_fast_paths_match_iteration);
     RUN_TEST(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000);
+    RUN_TEST(f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000);
     RUN_TEST(f089_open_ended_reads_allocate_as_much_at_500_as_at_8000_l1_segments);
     RUN_TEST(f089_l1_reads_with_pending_deletes_match_a_model);
+    RUN_TEST(f089_l1_source_takes_each_segments_watermark);
+    RUN_TEST(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted);
     RUN_TEST(f049_point_lookup_streams_many_duplicates);
     RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
     RUN_TEST(f109_reads_make_no_calloc);
     RUN_TEST(f102_reads_walk_as_many_tombstones_at_10k_as_at_100k);
     RUN_TEST(f102_narrow_reads_copy_no_pending_tombstones);
     RUN_TEST(f102_unclipped_deletes_match_a_model);
+    RUN_TEST(f102_counts_check_only_the_memtable_records_under_a_delete);
     RUN_TEST(func_stats_active_memtable_filtered);
 
     /* Timestamp navigation tests (3 tests) */
@@ -5175,6 +5561,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_next_ts_at_ts_max_eof);
     RUN_TEST(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records);
     RUN_TEST(f106_prev_ts_and_max_ts_match_iteration);
+    RUN_TEST(f106_max_ts_counts_from_the_largest_stored_record);
 
     /* Post-flush tests (2 tests) */
     RUN_TEST(func_iter_after_flush);

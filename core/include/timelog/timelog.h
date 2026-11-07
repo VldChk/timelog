@@ -25,7 +25,7 @@
  * Example - querying at timestamp boundaries:
  *   tl_iter_t* it;
  *   tl_iter_equal(snap, TL_TS_MAX, &it);   // All records at INT64_MAX
- *   tl_iter_point(snap, TL_TS_MAX, &it);   // First record at INT64_MAX
+ *   tl_iter_point(snap, TL_TS_MAX, &it);   // All records at INT64_MAX, as tl_iter_equal
  *   tl_iter_since(snap, TL_TS_MAX, &it);   // Records from INT64_MAX to +inf
  */
 
@@ -521,6 +521,9 @@ TL_API tl_status_t tl_flush(tl_timelog_t* tl);
  * covers all L0 work: with compaction caps it takes several steps. A step
  * that fails with TL_ENOMEM or TL_EBUSY keeps it; any other failure of its
  * step consumes it (logged once and counted in maint_failures by the worker).
+ * It does not flush: call tl_flush first so that it applies the memtable's
+ * deletes. A delete it leaves pending makes each count step over the L1
+ * segments the delete covers (see tl_snapshot_count_range).
  */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
@@ -564,7 +567,8 @@ TL_API tl_status_t tl_iter_until(const tl_snapshot_t* snap, tl_ts_t t2,
 TL_API tl_status_t tl_iter_equal(const tl_snapshot_t* snap, tl_ts_t ts,
                                  tl_iter_t** out);
 
-/** Point lookup: iterate all records with timestamp == ts via fast path.
+/** Point lookup: iterate all records with timestamp == ts. It holds up to 256
+ *  matches; past that it streams all of them through tl_iter_equal.
  *  Duplicates are returned; tie order is unspecified. */
 TL_API tl_status_t tl_iter_point(const tl_snapshot_t* snap, tl_ts_t ts,
                                  tl_iter_t** out);
@@ -610,6 +614,14 @@ TL_API tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2
  * @param t2_unbounded If nonzero, treat range as [t1, +inf)
  * @param out          Output count
  * @return TL_OK on success
+ *
+ * Complexity: O(log S) over the S L1 segments, by the manifest's prefix sums,
+ * plus O(K log P) over the other sources; each pending tombstone interval in
+ * the range adds O(log S + K log P), and a memtable run checks only its
+ * records under one. A compaction that ran after a pending delete, before the
+ * delete was flushed, as tl_compact right after tl_delete_range does, makes
+ * the count step over each L1 segment that delete covers until a later
+ * compaction applies it.
  */
 TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
                                             tl_ts_t t1, tl_ts_t t2,
@@ -661,8 +673,10 @@ TL_API tl_status_t tl_min_ts(const tl_snapshot_t* snap, tl_ts_t* out);
  *
  * Complexity: at most 2 floor(log2(G + 1)) + 1 counts (tl_snapshot_count_range),
  * G being the gap between the largest stored timestamp and the result: one
- * count when the last stored record is visible. Deletes at the top that no
- * compaction has applied yet widen G.
+ * count when the last stored record is visible. Deleted records at the top
+ * stay stored until a flush or compaction drops them, and widen G; a pending
+ * delete's end above the last stored record does not. The largest stored
+ * timestamp takes O(K), as in tl_stats.
  */
 TL_API tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out);
 
@@ -701,8 +715,9 @@ TL_API tl_status_t tl_next_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* ou
  *
  * Complexity: at most 2 floor(log2(G + 1)) + 1 counts (tl_snapshot_count_range),
  * G being the gap between min(ts - 1, the largest stored timestamp) and the
- * result. The cost follows the gap, not the number of records: walking back
- * over consecutive timestamps takes one count a step.
+ * result; a pending delete's end above the last stored record does not count.
+ * The cost follows the gap, not the number of records: walking back over
+ * consecutive timestamps takes one count a step.
  *
  * Note: If ts == TL_TS_MIN, returns TL_EOF (no underflow).
  */

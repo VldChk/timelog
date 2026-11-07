@@ -27,6 +27,13 @@
  * - Underlying merge iterator must remain valid
  *===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* Tests count the records the filter drops as deleted (F-233): while
+ * tl_test_l1_visits_on is set (tl_manifest.h), each drop adds one to
+ * tl_test_filter_drops. Unset, a drop costs one relaxed load. */
+extern tl_atomic_u64 tl_test_filter_drops;
+#endif
+
 typedef struct tl_filter_iter {
     /* Underlying K-way merge iterator (borrowed, must remain valid) */
     tl_kmerge_iter_t*     merge;

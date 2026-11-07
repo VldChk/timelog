@@ -146,15 +146,17 @@ tl_status_t tl_kmerge_iter_init(tl_kmerge_iter_t* it,
      * memview was added as a source (per-record watermarks); its
      * source-level watermark is set to 0 at plan build, so folding it
      * unconditionally cannot raise the max. The L1 source's watermark
-     * follows its segment: take the largest of any L1 segment (F-089), else
-     * a skip could pass records a later segment holds. */
+     * follows its segment, so it stays out of the max: a skip asks
+     * tl_kmerge_iter_l1_stop about the segments it would pass (F-233). */
     it->max_watermark = 0;
     it->has_variable_watermark = plan->has_active_source;
+    it->l1_src = NULL;
     for (size_t i = 0; i < plan->source_count; i++) {
         const tl_iter_source_t* src = tl_plan_source(plan, i);
-        tl_seq_t w = (src->l1 != NULL) ? src->l1->l1_max_applied_seq : src->watermark;
-        if (w > it->max_watermark) {
-            it->max_watermark = w;
+        if (src->l1 != NULL) {
+            it->l1_src = src;
+        } else if (src->watermark > it->max_watermark) {
+            it->max_watermark = src->watermark;
         }
     }
 
@@ -193,6 +195,7 @@ void tl_kmerge_iter_destroy(tl_kmerge_iter_t* it) {
     it->error = TL_OK;
     it->max_watermark = 0;
     it->has_variable_watermark = false;
+    it->l1_src = NULL;
 }
 
 /*===========================================================================
@@ -257,6 +260,27 @@ tl_status_t tl_kmerge_iter_next(tl_kmerge_iter_t* it, tl_record_t* out,
     }
 
     return TL_OK;
+}
+
+bool tl_kmerge_iter_l1_stop(const tl_kmerge_iter_t* it, tl_seq_t tomb_seq,
+                            tl_ts_t ts, bool bounded, tl_ts_t* target) {
+    const tl_iter_source_t* src = it->l1_src;
+    if (src == NULL || tomb_seq > src->l1->l1_max_applied_seq) {
+        return false;   /* every L1 segment is older than the delete */
+    }
+    const tl_plan_t* plan = it->plan;
+    for (size_t i = src->l1_next - 1; i < tl_manifest_l1_count(src->l1); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(src->l1, i);
+        if ((bounded && seg->min_ts >= *target) ||
+            (!plan->t2_unbounded && seg->min_ts >= plan->t2)) {
+            return false;   /* L1 is sorted: the rest starts past the skip */
+        }
+        if (tl_segment_applied_seq(seg) >= tomb_seq) {
+            *target = TL_MAX(seg->min_ts, ts);
+            return true;
+        }
+    }
+    return false;
 }
 
 /*===========================================================================

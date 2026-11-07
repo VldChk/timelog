@@ -27,11 +27,10 @@
  *   core calls such as flush(), compact(), maint_step(), stop_maintenance(),
  *   a write's backpressure wait (F-003) and explicit close(); the long calls
  *   hold the op token, not core_lock, so other threads' reads never wait for
- *   them (F-002). Iterator
- *   range-count precomputation deliberately stays attached (per-creation
- *   detach reset GIL fairness timers and let a hot reader loop starve the
- *   writer; v1.3 fix). Finalizer and dealloc cleanup keep the thread state
- *   attached.
+ *   them (F-002). The lazy range count of len(it) and repr(it)
+ *   deliberately stays attached (a detach per call reset GIL fairness
+ *   timers and let a hot reader loop starve the writer; v1.3 fix).
+ *   Finalizer and dealloc cleanup keep the thread state attached.
  *
  *   Supported builds:
  *     - Regular CPython 3.12-3.14 (single interpreter).

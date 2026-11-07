@@ -21,8 +21,8 @@
  *   core calls: flush, compact, maint_step, stop_maintenance, explicit
  *   close() — after preserving Python lifetimes. The long calls hold the op
  *   token instead of core_lock (F-002): reads go on, writes and lifecycle
- *   calls wait for the token (tl_py_lock_writable). Iterator range-count
- *   precomputation deliberately stays attached (GIL-fairness; v1.3).
+ *   calls wait for the token (tl_py_lock_writable). The lazy range count
+ *   of len(it) and repr(it) stays attached (GIL fairness; v1.3).
  *   Finalizer/dealloc cleanup keeps the thread state attached.
  * - Write operations stay attached, except the backpressure wait of a write
  *   that returned TL_EBUSY: the engine is opened with sealed_wait_ms = 0 and
@@ -3722,7 +3722,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "compact($self, /)\n--\n\n"
      "Request compaction of all L0 work. In maintenance='disabled', call\n"
      "maint_step() until it returns False to perform it (with compaction\n"
-     "caps it takes several steps)."},
+     "caps it takes several steps). It does not flush: call flush() first\n"
+     "so that it applies the deletes still in the memtable."},
 
     {"maint_step", (PyCFunction)PyTimelog_maint_step, METH_NOARGS,
      "maint_step($self, /)\n--\n\n"

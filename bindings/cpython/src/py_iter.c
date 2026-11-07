@@ -34,6 +34,7 @@ static void pytimelogiter_cleanup(PyTimelogIter* self);
 volatile int tl_py_iter_fail_after_fetch_iternext = 0;
 volatile int tl_py_iter_fail_after_fetch_next_batch = 0;
 _Atomic(uint64_t) tl_py_iter_test_counts = 0;   /* range counts run by len() and repr() (F-089) */
+_Atomic(int) tl_py_iter_fail_count_once = 0;     /* the next such count fails as with TL_ENOMEM (cp7-b-8) */
 
 void tl_py_iter_test_reset_failpoints(void)
 {
@@ -447,6 +448,13 @@ static tl_status_t pytimelogiter_remaining_locked(PyTimelogIter* self, uint64_t*
         tl_status_t st = tl_snapshot_count_range(self->pinned_snapshot, self->range_t1,
                                                  self->range_t2, self->range_unbounded,
                                                  &self->total);
+#ifdef TL_PY_ITER_TEST_HOOKS
+        if (tl_py_iter_fail_count_once > 0) {   /* as a failed count: no total */
+            tl_py_iter_fail_count_once--;
+            self->total = 0;
+            st = TL_ENOMEM;
+        }
+#endif
         if (st != TL_OK) {
             return st;
         }

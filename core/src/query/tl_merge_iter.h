@@ -39,9 +39,11 @@ typedef struct tl_kmerge_iter {
     bool            done;
     tl_status_t     error;
 
-    /* Skip-ahead optimization state */
+    /* Skip-ahead optimization state: the largest watermark of the sources
+     * but L1, and the L1 source, NULL when the plan has none (F-233). */
     tl_seq_t        max_watermark;
     bool            has_variable_watermark;
+    const tl_iter_source_t* l1_src;
 } tl_kmerge_iter_t;
 
 /*===========================================================================
@@ -111,15 +113,29 @@ tl_status_t tl_kmerge_iter_next(tl_kmerge_iter_t* it, tl_record_t* out,
 void tl_kmerge_iter_seek(tl_kmerge_iter_t* it, tl_ts_t target);
 
 /**
- * Check if skip-ahead is safe for a tombstone seq.
+ * Check if skip-ahead is safe for a tombstone seq, but for L1.
  *
  * Safe when all sources have constant watermarks and tomb_seq is newer
- * than every source watermark.
+ * than the watermark of every source but L1; tl_kmerge_iter_l1_stop then
+ * bounds the skip for L1.
  */
 TL_INLINE bool tl_kmerge_iter_can_skip(const tl_kmerge_iter_t* it,
                                        tl_seq_t tomb_seq) {
     return !it->has_variable_watermark && tomb_seq > it->max_watermark;
 }
+
+/**
+ * Where a skip from ts over a delete of tomb_seq stops for L1 (F-233).
+ *
+ * The skip covers [ts, *target), or [ts, +inf) when !bounded. When every L1
+ * segment is older than the delete (the manifest's l1_max_applied_seq), it
+ * stops nowhere. Otherwise the L1 segments from the source's current one on
+ * that start in the skip and before the read's end are walked: the first as
+ * new as the delete ends the skip at its first record, at least ts, set in
+ * *target, and true is returned. A read walks each segment at most once.
+ */
+bool tl_kmerge_iter_l1_stop(const tl_kmerge_iter_t* it, tl_seq_t tomb_seq,
+                            tl_ts_t ts, bool bounded, tl_ts_t* target);
 
 /*===========================================================================
  * State Queries

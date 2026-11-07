@@ -14,6 +14,7 @@
 #ifdef TL_TEST_HOOKS
 tl_atomic_u32 tl_test_tomb_visits_on;   /* tl_tombstone_utils.h: the tombstone intervals a read walks */
 tl_atomic_u64 tl_test_tomb_visits;
+tl_atomic_u64 tl_test_record_checks;     /* tl_tombstone_utils.h: the memtable records a count checks */
 #endif
 
 /*===========================================================================
@@ -258,6 +259,12 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
  * Snapshot Count API
  *===========================================================================*/
 
+/* The records of L1 segment seg in skyline interval f; L1 holds no tombstones. */
+static uint64_t l1_records_in(const tl_segment_t* seg, const tl_interval_t* f) {
+    return f->end_unbounded ? tl_count_records_in_segment_since(seg, f->start)
+                            : tl_count_records_in_segment_range(seg, f->start, f->end);
+}
+
 /*
  * Visible L1 records in [t1, t2) (F-089). L1 is sorted, disjoint and holds no
  * tombstones, so the segments the range overlaps are the index range
@@ -265,7 +272,10 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
  * those between them lie inside the range, and the manifest's prefix sums
  * count them. A skyline interval is deducted from the inner segments it
  * overlaps only, where it is newer than the segment: the skyline is disjoint,
- * so no record is deducted twice.
+ * so no record is deducted twice. An interval newer than every L1 segment
+ * deducts the inner segments wholly inside it by the prefix sums and counts
+ * only the two it may cover in part: O(log S + log P). An older one steps over
+ * each inner segment it overlaps (cp7-a-2).
  */
 static uint64_t count_l1_range(const tl_manifest_t* m,
                                const tl_interval_t* sky, size_t sky_len,
@@ -296,14 +306,33 @@ static uint64_t count_l1_range(const tl_manifest_t* m,
     for (size_t k = 0; k < sky_len; k++) {
         const tl_interval_t* f = &sky[k];
         size_t i = TL_MAX(tl_manifest_l1_find_first_overlap(m, f->start), lo + 1);
+        if (f->max_seq > m->l1_max_applied_seq) {
+            /* The inner segments [i, b) overlap f; those between i and
+             * b - 1 lie inside it. */
+            size_t b = hi - 1;
+            if (!f->end_unbounded) {
+                b = tl_manifest_l1_find_first_overlap(m, f->end);
+                if (b < n && m->l1[b]->min_ts < f->end) {
+                    b++;   /* it straddles f's end */
+                }
+                b = TL_MIN(b, hi - 1);
+            }
+            if (i < b) {
+                total -= l1_records_in(tl_manifest_l1_get(m, i), f);
+            }
+            if (i + 1 < b) {
+                total -= l1_records_in(tl_manifest_l1_get(m, b - 1), f);
+                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];
+            }
+            continue;
+        }
         for (; i < hi - 1; i++) {
             const tl_segment_t* seg = tl_manifest_l1_get(m, i);
             if (!f->end_unbounded && seg->min_ts >= f->end) {
                 break;
             }
             if (f->max_seq > tl_segment_applied_seq(seg)) {
-                total -= f->end_unbounded ? tl_count_records_in_segment_since(seg, f->start)
-                                          : tl_count_records_in_segment_range(seg, f->start, f->end);
+                total -= l1_records_in(seg, f);
             }
         }
     }

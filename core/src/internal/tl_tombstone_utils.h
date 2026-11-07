@@ -17,8 +17,18 @@ extern tl_atomic_u64 tl_test_tomb_visits;
             tl_atomic_fetch_add_u64(&tl_test_tomb_visits, (uint64_t)(n), TL_MO_RELAXED); \
         }                                                                           \
     } while (0)
+/* And the records a count of a memtable run checks against a delete one by
+ * one (cp7-c-4), in tl_test_record_checks under the same switch. */
+extern tl_atomic_u64 tl_test_record_checks;
+#define TL_TEST_RECORD_CHECKS(n)                                                    \
+    do {                                                                            \
+        if (tl_atomic_load_relaxed_u32(&tl_test_tomb_visits_on)) {                  \
+            tl_atomic_fetch_add_u64(&tl_test_record_checks, (uint64_t)(n), TL_MO_RELAXED); \
+        }                                                                           \
+    } while (0)
 #else
 #define TL_TEST_TOMB_VISITS(n) ((void)0)
+#define TL_TEST_RECORD_CHECKS(n) ((void)0)
 #endif
 
 /*

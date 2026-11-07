@@ -2106,6 +2106,18 @@ mut("F-089-lazy", "py", "killed",
      "    (void)PyObject_Length((PyObject*)pyit);   /* MUTANT: creation counts the range again, as 1.4.0 */\n"
      "    return (PyObject*)pyit;\n"),
     why="every iterator counts its range when it is created (binding ctest f089_iterator_creation_does_not_count)")
+mut("F-089-retry", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "        if (st != TL_OK) {\n            return st;\n        }\n        self->counted = 1;\n",
+     "        if (st != TL_OK) {\n            self->counted = 1;   /* MUTANT: a failed count is never tried again */\n"
+     "            return st;\n        }\n        self->counted = 1;\n"),
+    why="after a failed count len(it) and repr(it) report 0 rows left instead of counting again (cp7-b-8; binding "
+        "ctest f089_failed_count_raises_and_is_retried)")
+mut("F-089-len-error", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "        if (st != TL_OK) {\n            return st;\n        }\n        self->counted = 1;\n",
+     "        if (st != TL_OK) {\n            return TL_OK;   /* MUTANT: a failed count reads as 0 rows left */\n"
+     "        }\n        self->counted = 1;\n"),
+    why="len(it) and repr(it) report 0 rows left on a failed count and raise nothing (cp7-c-3's m6; binding ctest "
+        "f089_failed_count_raises_and_is_retried)")
 mut("F-049-contains", "py", "killed",
     ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
      "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
@@ -2226,6 +2238,54 @@ mut("F-089-oracle", "oracle", "killed",
      "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target) + 1;   /* MUTANT */"),
     why="a seek of the L1 source skips the segment that holds its target: diff_model's deletes over compacted data, "
         "with the memtable empty of records, make the filter seek")
+mut("F-089-cover", "core", "killed",
+    (_SN, "        if (f->max_seq > m->l1_max_applied_seq) {", "        if (0 && f->max_seq > m->l1_max_applied_seq) {   /* MUTANT */"),
+    _F089,
+    why="a count under a pending delete newer than all of L1 steps over each L1 segment the delete covers again: "
+        "251 visits at 500 segments and 4,001 at 8,000 under [n / 2, TL_TS_MAX) (cp7-a-2; "
+        "f089_reads_visit_as_many_l1_segments_at_500_as_at_8000)")
+mut("F-089-cover-oracle", "oracle", "killed",
+    (_SN, "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];",
+     "                total -= m->l1_prefix[b] - m->l1_prefix[i + 1];   /* MUTANT: the last covered segment twice */"),
+    why="a count deducts the last L1 segment a newer pending delete covers twice: diff_model compares every count "
+        "API with the model")
+mut("F-089-search", "core", "killed",
+    (_SN, "        for (; i < hi - 1; i++) {\n            const tl_segment_t* seg = tl_manifest_l1_get(m, i);\n",
+     "        for (i = lo + 1; i < hi - 1; i++) {   /* MUTANT: the step starts at the first inner segment */\n"
+     "            const tl_segment_t* seg = tl_manifest_l1_get(m, i);\n"),
+    only("f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000"),
+    why="once a compaction ran after a pending delete, a count steps over every inner L1 segment before it too, "
+        "with the same results (cp7-c-2's m1, on the per-segment loop; "
+        "f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000)")
+_MI = "core/src/query/tl_merge_iter.c"
+_KEEP = ("uint32_t keep_pr = src->priority;   /* MUTANT: the first segment's tie key and watermark for all of L1 */\n"
+         "tl_seq_t keep_wm = src->watermark;\n")
+_BACK = "src->priority = keep_pr;\nsrc->watermark = keep_wm;\n"
+mut("F-089-watermark", "core", "killed",
+    (_MI, "        /* The L1 source goes on with its next segment (F-089). */\n",
+     "        /* The L1 source goes on with its next segment (F-089). */\n" + _KEEP),
+    (_MI, "            st = tl_segment_iter_next(si, out);\n        }\n", "            st = tl_segment_iter_next(si, out);\n"
+     "        }\n" + _BACK),
+    (_MI, "            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),\n"
+          "                                         target, si->t2, si->t2_unbounded);\n",
+     _KEEP + "            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),\n"
+     "                                         target, si->t2, si->t2_unbounded);\n" + _BACK),
+    only("f089_l1_source_takes_each_segments_watermark"),
+    why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
+        "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
+        "f089_l1_source_takes_each_segments_watermark)")
+# F-233's partial stop, at an L1 segment as new as the delete, is unreachable today: compaction filters with every
+# snapshot delete, so such a segment holds no record under one, and a walk that never stops there is an equivalent
+# mutant (cp7-c's m4). CP6d trigger: when cut L1 segments land, add a correctness test of a skip across a segment
+# newer than a pending delete that holds visible records under it.
+mut("F-233", "core", "killed",
+    (_MI, "            it->l1_src = src;\n",
+     "            it->l1_src = src;\n"
+     "            it->max_watermark = TL_MAX(it->max_watermark, src->l1->l1_max_applied_seq);   /* MUTANT: all of L1 */\n"),
+    only("f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted"),
+    why="a skip past a pending delete needs it newer than every L1 segment again, as at 675cae4: after a "
+        "compaction of any other window a bounded read drops 30,000 deleted records one by one where it dropped 1 "
+        "(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
 _PS = ("core/src/query/tl_pagespan_iter.c",
        "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1);")
 mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT: the walk starts at the first segment */"),
@@ -2294,10 +2354,36 @@ mut("F-106-error", "core", "killed",
     why="max_ts and prev_ts read a count's allocation failure as an empty window and answer TL_EOF or an earlier "
         "record (plan-a-13; f106_backward_navigation_returns_a_count_error)")
 mut("F-106-oracle", "oracle", "killed",
-    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);",
-     "    tl_ts_t hi = TL_MIN(ts, snap->max_ts);   /* MUTANT: prev_ts may return ts itself */"),
+    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);",
+     "    tl_ts_t hi = TL_MIN(ts, b.max_ts);   /* MUTANT: prev_ts may return ts itself */"),
     why="prev_ts searches [.., ts] instead of [.., ts - 1]: diff_model compares prev_ts with the model at "
         "existing timestamps")
+mut("F-106-bounds", "core", "killed",
+    (TL, "    return tl__nav_last_in(snap, b.min_ts, b.max_ts, out);",
+     "    return tl__nav_last_in(snap, b.min_ts, snap->max_ts, out);   /* MUTANT: the snapshot's bound */"),
+    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);", "    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);   /* MUTANT */"),
+    only("f106_max_ts_counts_from_the_largest_stored_record"),
+    why="max_ts and prev_ts start their search at the snapshot's bound again, which spans pending deletes: 125 counts "
+        "after delete_range(n - 10, TL_TS_MAX) where the gap to the last stored record allows 7 (cp7-b-2; "
+        "f106_max_ts_counts_from_the_largest_stored_record)")
+# ---- cp7-fix-a (CP7 fix-up): a count of a memtable run checks only the records under a delete (cp7-c-4)
+mut("F-102-active", "core", "killed",
+    (A, "    uint64_t visible = (uint64_t)(hi - lo);\n    for (size_t k = 0; k < over.len; k++) {\n",
+     "    tl_intervals_cursor_t cur;   /* MUTANT: the walk of every record in the range, as at 675cae4 */\n"
+     "    tl_intervals_cursor_init(&cur, over);\n    TL_TEST_RECORD_CHECKS(hi - lo);\n    uint64_t visible = 0;\n"
+     "    for (size_t i = lo; i < hi; i++) {\n"
+     "        tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, data[i].ts);\n"
+     "        if (tomb_seq == 0 || tomb_seq <= ((seqs != NULL) ? seqs[i] : watermark)) {\n"
+     "            visible++;\n        }\n    }\n    return visible;\n"
+     "    for (size_t k = 0; k < over.len; k++) {\n"),
+    only("f102_counts_check_only_the_memtable_records_under_a_delete"),
+    why="a count checks every memtable record in its range once any delete lies in the range: 10,000 and 100,000 "
+        "checks for a delete over L1 only (cp7-c-4; f102_counts_check_only_the_memtable_records_under_a_delete)")
+mut("F-102-active-oracle", "oracle", "killed",
+    (A, "        size_t a = TL_MAX(lo, tl_record_lower_bound(data, len, f->start));",
+     "        size_t a = TL_MAX(lo, tl_record_lower_bound(data, len, f->start) + 1);   /* MUTANT */"),
+    why="a count of a memtable run skips the first record under each delete: diff_model compares every count API "
+        "with the model")
 # ---- tombstone-slices (CP7): F-102 items 2 to 4. Two binary searches find each source's deletes over a read's range;
 # a read takes one source's slice in place and unions only when two or more sources contribute; each count deduction
 # takes only the deletes over its own source.

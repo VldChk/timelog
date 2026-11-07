@@ -46,9 +46,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock.
 - On free-threaded 3.14t, short reads on one log take turns: each read takes the log's lock briefly to take its
-  snapshot (`point()`, `ts in log`, `log[ts]`, a slice, `len()`, `min_ts()`), so threads that make many short
+  snapshot (`point()`, `ts in log`, `log[ts]`, a slice, `len(log)`, `min_ts()`), so threads that make many short
   reads on one instance run at about the speed of one thread. Iterating an iterator that already exists runs in
-  parallel. For parallel lookups, read ranges rather than single points, with one iterator per thread consumed by
+  parallel, and so does its `len(it)`: it counts in the iterator's own snapshot, without the log's lock. For parallel lookups, read ranges rather than single points, with one iterator per thread consumed by
   `next_batch()`, or give each thread its own log.
 - A write that finds the sealed queue full (background maintenance) waits up to `sealed_wait_ms` for the worker the
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
@@ -166,8 +166,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   nothing. The lookup is a binary search in each source that can hold `ts` (one L1 segment, every L0 segment and
   memtable run), so its cost grows with the L0 segments; it is not O(log n) overall
 - `__iter__()` -> full iterator
-- `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(components): the memtable's runs
-  and every L0 and L1 segment)
+- `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(log S) over the S L1 segments plus
+  O(K) over the memtable's runs and the L0 segments, and more for the pending deletes over the counted data: see
+  `docs/performance.md`)
 - `bool(log)` -> `False` when the log is closed or empty, so `if log:` means open and holding records and is safe
   after `close()`; as with any container, `log or default` replaces an empty log
 
@@ -183,15 +184,19 @@ a flush or compaction reclaims it. `next_ts(ts)` / `prev_ts(ts)`
 return the nearest strictly-greater / strictly-smaller visible timestamp.
 `max_ts()` and `prev_ts()` search with counts, so their cost grows with the
 logarithm of the gap they cross, not with the size of the log: walking back
-over consecutive timestamps with `prev_ts()` takes one count a step.
+over consecutive timestamps with `prev_ts()` takes one count a step. The
+search starts at the last stored record, so the part of a pending delete
+above it adds nothing; each count costs what `len()` of its range does.
 For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`
 - Slices return SINGLE-USE iterators: a second `list(it)` yields `[]`.
   `len(it)` reports remaining rows without consuming them (and counts down
   as you iterate). It counts them in the iterator's snapshot on the first
-  `len()` or `repr()`, so creating an iterator runs no count. Materialize
-  with `list(...)` if you need re-iteration.
+  `len()` or `repr()`, so creating an iterator runs no count. A count that
+  fails raises its error, such as `MemoryError`, from `len()` or `repr()`;
+  the next call counts again. Materialize with `list(...)` if you need
+  re-iteration.
 - Reversed slice bounds follow sequence semantics: `log[100:10]` is an empty
   iterator (like `lst[100:10] == []`). The explicit `range(t1, t2)` method
   raises `ValueError` on reversed bounds instead.
@@ -245,7 +250,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `flush()` — synchronously seal + materialize all pending writes into segments.
 - `compact()` — request compaction of all L0 work (background worker performs
   it; in `maintenance="disabled"` follow with `maint_step()`). With
-  `compaction` caps it takes several steps.
+  `compaction` caps it takes several steps. It does not flush: call `flush()`
+  first so that it applies the deletes still in the memtable. A delete it
+  leaves pending makes `len()`, `stats()` and each count step over the L1
+  segments the delete covers until a later compaction applies it.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode):
   returns `True` when it did work, `False` when none is due, and raises when
   the step failed; its inputs stay in place. `TimelogBusyError` and
