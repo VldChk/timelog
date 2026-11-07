@@ -2243,6 +2243,14 @@ mut("F-089-cover-oracle", "oracle", "killed",
      "                total -= m->l1_prefix[b] - m->l1_prefix[i + 1];   /* MUTANT: the last covered segment twice */"),
     why="a count deducts the last L1 segment a newer pending delete covers twice: diff_model compares every count "
         "API with the model")
+mut("F-089-search", "core", "killed",
+    (_SN, "        for (; i < hi - 1; i++) {\n            const tl_segment_t* seg = tl_manifest_l1_get(m, i);\n",
+     "        for (i = lo + 1; i < hi - 1; i++) {   /* MUTANT: the step starts at the first inner segment */\n"
+     "            const tl_segment_t* seg = tl_manifest_l1_get(m, i);\n"),
+    only("f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000"),
+    why="once a compaction ran after a pending delete, a count steps over every inner L1 segment before it too, "
+        "with the same results (cp7-c-2's m1, on the per-segment loop; "
+        "f089_counts_after_a_later_compaction_visit_as_many_l1_segments_at_500_as_at_8000)")
 _MI = "core/src/query/tl_merge_iter.c"
 _KEEP = ("uint32_t keep_pr = src->priority;   /* MUTANT: the first segment's tie key and watermark for all of L1 */\n"
          "tl_seq_t keep_wm = src->watermark;\n")
