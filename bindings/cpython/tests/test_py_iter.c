@@ -21,7 +21,7 @@ extern void tl_py_iter_test_reset_failpoints(void);
 extern void tl_py_iter_test_fail_iternext_once(void);
 extern void tl_py_iter_test_fail_next_batch_once(void);
 extern _Atomic(uint64_t) tl_py_iter_test_counts;   /* range counts the iterators ran (F-089) */
-extern volatile int tl_py_iter_fail_count_once;     /* the next such count fails (cp7-b-8) */
+extern _Atomic(int) tl_py_iter_fail_count_once;     /* the next such count fails (cp7-b-8) */
 #endif
 
 static PyObject* test_module = NULL;
