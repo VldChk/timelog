@@ -2112,6 +2112,12 @@ mut("F-089-retry", "py", "killed",
      "            return st;\n        }\n        self->counted = 1;\n"),
     why="after a failed count len(it) and repr(it) report 0 rows left instead of counting again (cp7-b-8; binding "
         "ctest f089_failed_count_raises_and_is_retried)")
+mut("F-089-len-error", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "        if (st != TL_OK) {\n            return st;\n        }\n        self->counted = 1;\n",
+     "        if (st != TL_OK) {\n            return TL_OK;   /* MUTANT: a failed count reads as 0 rows left */\n"
+     "        }\n        self->counted = 1;\n"),
+    why="len(it) and repr(it) report 0 rows left on a failed count and raise nothing (cp7-c-3's m6; binding ctest "
+        "f089_failed_count_raises_and_is_retried)")
 mut("F-049-contains", "py", "killed",
     ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
      "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
@@ -2268,6 +2274,10 @@ mut("F-089-watermark", "core", "killed",
     why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
         "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
         "f089_l1_source_takes_each_segments_watermark)")
+# F-233's partial stop, at an L1 segment as new as the delete, is unreachable today: compaction filters with every
+# snapshot delete, so such a segment holds no record under one, and a walk that never stops there is an equivalent
+# mutant (cp7-c's m4). CP6d trigger: when cut L1 segments land, add a correctness test of a skip across a segment
+# newer than a pending delete that holds visible records under it.
 mut("F-233", "core", "killed",
     (_MI, "            it->l1_src = src;\n",
      "            it->l1_src = src;\n"
