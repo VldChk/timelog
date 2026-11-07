@@ -319,6 +319,9 @@ double tl_test_compute_delete_debt(const tl_timelog_t* tl,
  * to cap epochs' starts and sizes; returns the epoch count.
  */
 uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
+
+/** Test-only: the cuts published so far, in every log (relaxed). */
+extern tl_atomic_u64 tl_test_cuts;
 #endif
 
 #endif /* TL_COMPACTION_H */
