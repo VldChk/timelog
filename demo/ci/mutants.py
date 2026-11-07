@@ -2243,6 +2243,14 @@ mut("F-089-watermark", "core", "killed",
     why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
         "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
         "f089_l1_source_takes_each_segments_watermark)")
+mut("F-233", "core", "killed",
+    (_MI, "            it->l1_src = src;\n",
+     "            it->l1_src = src;\n"
+     "            it->max_watermark = TL_MAX(it->max_watermark, src->l1->l1_max_applied_seq);   /* MUTANT: all of L1 */\n"),
+    only("f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted"),
+    why="a skip past a pending delete needs it newer than every L1 segment again, as at 675cae4: after a "
+        "compaction of any other window a bounded read drops 30,000 deleted records one by one where it dropped 1 "
+        "(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
 _PS = ("core/src/query/tl_pagespan_iter.c",
        "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1);")
 mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT: the walk starts at the first segment */"),

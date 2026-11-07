@@ -70,7 +70,13 @@ tl_status_t tl_filter_iter_next(tl_filter_iter_t* it, tl_record_t* out) {
 #endif
             if (tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {
                 tl_ts_t next_ts = rec.ts;
-                if (!tl_intervals_cursor_skip_to(&it->tomb_cursor, rec.ts, &next_ts)) {
+                bool bounded = tl_intervals_cursor_skip_to(&it->tomb_cursor, rec.ts, &next_ts);
+                /* An L1 segment as new as the delete ends the skip at its
+                 * first record, rather than refusing it (F-233). */
+                if (tl_kmerge_iter_l1_stop(it->merge, tomb_seq, rec.ts, bounded, &next_ts)) {
+                    bounded = true;
+                }
+                if (!bounded) {
                     it->done = true;
                     return TL_EOF;
                 }
