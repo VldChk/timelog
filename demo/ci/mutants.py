@@ -1300,6 +1300,12 @@ mut("F-213-iter", "py", "killed",
     why="the dead-key scan iterates the caller's adaptive dict: a thread changing it during the constructor raises "
         "RuntimeError (test_f213_the_dead_key_scan_never_iterates_the_callers_dict; on 3.14t also "
         "test_f004_config_dict_mutated_during_construction)")
+mut("F-213-reopen", "py", "killed",
+    (PYF, "        self._open({**self._options, **_fold_deprecated(changes, self._options)})",
+     "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})   # MUTANT"),
+    why="cp6d-b-3: reopen() folds the stored options again, so a dead key the log was opened with warns once more: "
+        "reopen() and configure(memtable_max_bytes=...) warn once, reopen(adaptive_alpha=...) twice "
+        "(test_f213_reopen_warns_once_and_arms_the_unit_warning)")
 # F-216's unit warning (CP6d commit 3): once per log opened without time_unit, above the ms value of 9999-12-31.
 mut("F-216-warn", "py", "killed",
     (PYT, "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n",
