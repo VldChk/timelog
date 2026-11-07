@@ -2553,6 +2553,13 @@ mut("F-112", "core", "killed",
     only("f112_count_segment_overlapping_tombstones_clamps"),
     why="an assert before the segment count's clamp: Debug aborts, and release drops the clamp, 2^64 - 10 for 0 "
         "(f112_count_segment_overlapping_tombstones_clamps)")
+mut("F-034", "core", "killed",
+    ("core/src/query/tl_snapshot.c", "    tl_atomic_fetch_add_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
+     "    tl_atomic_store_relaxed_u32(&snap->iter_count,   /* MUTANT: a load and a store, as 1.4.0's ++ */\n"
+     "                                tl_atomic_load_relaxed_u32(&snap->iter_count) + 1);"),
+    only("f034_shared_snapshot_iterators"), threaded=True,
+    why="the Debug iterator counter loses updates when threads share a snapshot: 'prev > 0' or 'Outstanding "
+        "iterators' aborts (f034_shared_snapshot_iterators)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -835,6 +835,78 @@ TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
 }
 
 /*===========================================================================
+ * F-034: threads that share one snapshot create and destroy iterators on it.
+ * The Debug build's outstanding-iterator counter was a plain uint32_t: lost
+ * updates tripped its asserts ("iter_count > 0" in destroy, or "Outstanding
+ * iterators" at release). Release builds have no counter.
+ *===========================================================================*/
+
+typedef struct {
+    tl_snapshot_t* snap;
+    tl_atomic_u32  ready;
+    tl_atomic_u32  live;       /* iterators open right now, across threads */
+    tl_atomic_u32  overlap;    /* 1 once two threads held iterators together */
+    tl_atomic_u32  errors;
+} f034_ctx_t;
+
+static void* f034_iter_thread(void* arg) {
+    f034_ctx_t* c = (f034_ctx_t*)arg;
+    tl_atomic_fetch_add_u32(&c->ready, 1, TL_MO_RELAXED);
+    while (tl_atomic_load_relaxed_u32(&c->ready) < 4) {
+        /* start together */
+    }
+    for (int i = 0; i < 50000; i++) {
+        tl_iter_t* it = NULL;
+        if (tl_iter_range(c->snap, 0, 10, &it) != TL_OK) {
+            tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
+            break;
+        }
+        if (tl_atomic_fetch_add_u32(&c->live, 1, TL_MO_RELAXED) > 0) {
+            tl_atomic_store_relaxed_u32(&c->overlap, 1);
+        }
+        tl_atomic_fetch_sub_u32(&c->live, 1, TL_MO_RELAXED);
+        tl_iter_destroy(it);
+    }
+    return NULL;
+}
+
+TEST_DECLARE(f034_shared_snapshot_iterators) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1, 1));
+
+    f034_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    tl_atomic_init_u32(&c.ready, 0);
+    tl_atomic_init_u32(&c.live, 0);
+    tl_atomic_init_u32(&c.overlap, 0);
+    tl_atomic_init_u32(&c.errors, 0);
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &c.snap));
+
+    tl_thread_t th[4];
+    int started = 0;
+    while (started < 4 && tl_thread_create(&th[started], f034_iter_thread, &c) == TL_OK) {
+        started++;
+    }
+    if (started < 4) {   /* unblock the started ones */
+        tl_atomic_fetch_add_u32(&c.ready, (uint32_t)(4 - started), TL_MO_RELAXED);
+    }
+    for (int i = 0; i < started; i++) {
+        tl_thread_join(&th[i], NULL);
+    }
+    tl_snapshot_release(c.snap);
+    tl_close(tl);
+
+    TEST_ASSERT(started == 4);
+    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
+    TEST_ASSERT_MSG(tl_atomic_load_relaxed_u32(&c.overlap) == 1,
+                    "trigger not reached: no two threads held iterators together");
+}
+
+/*===========================================================================
  * Backpressure Wait (F-003)
  *
  * A gated allocator parks the background worker in its first flush: while
@@ -1312,4 +1384,5 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f003_stop_ends_backpressure_wait);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_no_worker);
     RUN_TEST_OR_EXIT(f043_wait_backpressure_seal_drops_the_cached_memview);
+    RUN_TEST_OR_EXIT(f034_shared_snapshot_iterators);
 }
