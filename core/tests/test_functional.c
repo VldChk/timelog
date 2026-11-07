@@ -1951,6 +1951,72 @@ TEST_DECLARE(f089_l1_reads_with_pending_deletes_match_a_model) {
     tl_close(tl);
 }
 
+/* F-089 (cp7-a-6): the L1 source takes the watermark of each segment it reads.
+ * Window 0 is rewritten after a pending delete over windows 5 to 7, so its
+ * segment is newer than the delete and the others older. A source that kept
+ * window 0's watermark for all of L1 brought the 3,000 deleted records back;
+ * only the oracle saw it. */
+TEST_DECLARE(f089_l1_source_takes_each_segments_watermark) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    uint64_t want_rows = 0, want_sum = 0;
+    for (tl_ts_t ts = 0; ts < 10000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+        if (ts < 5000 || ts >= 8000) {
+            want_rows++;
+            want_sum += (uint64_t)ts + 1;
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    for (tl_ts_t ts = 500; ts < 510; ts++) {                       /* late records for window 0 */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 100000));
+        want_rows++;
+        want_sum += (uint64_t)ts + 100000;
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 5000, 8000));   /* pending in the memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));                     /* rewrites window 0 only */
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    const tl_manifest_t* m = tl_snapshot_manifest(snap);
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 == 10 && s.segments_l0 == 0 && s.tombstone_count == 1 &&
+                    s.memtable_active_records + s.memtable_ooo_records == 0 &&
+                    tl_segment_applied_seq(tl_manifest_l1_get(m, 0)) >
+                        tl_segment_applied_seq(tl_manifest_l1_get(m, 9)),
+                    "trigger not reached: window 0 newer than the other windows, a delete pending over them");
+
+    tl_iter_t* it = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_range(snap, 0, 10000, &it));
+    uint64_t rows = 0, sum = 0, under = 0;
+    tl_record_t rec;
+    while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+        rows++;
+        sum += rec.handle;
+        under += (rec.ts >= 5000 && rec.ts < 8000);
+    }
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    tl_iter_destroy(it);
+    uint64_t c = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, 0, 10000, 0, &c));
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-089: %llu rows, %llu of them deleted; want %llu rows, none deleted, count %llu",
+             (unsigned long long)rows, (unsigned long long)under, (unsigned long long)want_rows,
+             (unsigned long long)c);
+    TEST_ASSERT_MSG(rows == want_rows && under == 0 && sum == want_sum && c == want_rows, msg);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
 /* F-049: a point lookup copied every match into one doubling array before it
  * returned its first record: about 3 MB for 100,000 records at one timestamp
  * (24 MiB for a million). It holds at most TL_POINT_EAGER_MAX of them, then
@@ -5160,6 +5226,7 @@ void run_functional_tests(void) {
     RUN_TEST(f089_reads_visit_as_many_l1_segments_at_500_as_at_8000);
     RUN_TEST(f089_open_ended_reads_allocate_as_much_at_500_as_at_8000_l1_segments);
     RUN_TEST(f089_l1_reads_with_pending_deletes_match_a_model);
+    RUN_TEST(f089_l1_source_takes_each_segments_watermark);
     RUN_TEST(f049_point_lookup_streams_many_duplicates);
     RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
     RUN_TEST(f109_reads_make_no_calloc);

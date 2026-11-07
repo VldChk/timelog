@@ -2226,6 +2226,23 @@ mut("F-089-oracle", "oracle", "killed",
      "            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target) + 1;   /* MUTANT */"),
     why="a seek of the L1 source skips the segment that holds its target: diff_model's deletes over compacted data, "
         "with the memtable empty of records, make the filter seek")
+_MI = "core/src/query/tl_merge_iter.c"
+_KEEP = ("uint32_t keep_pr = src->priority;   /* MUTANT: the first segment's tie key and watermark for all of L1 */\n"
+         "tl_seq_t keep_wm = src->watermark;\n")
+_BACK = "src->priority = keep_pr;\nsrc->watermark = keep_wm;\n"
+mut("F-089-watermark", "core", "killed",
+    (_MI, "        /* The L1 source goes on with its next segment (F-089). */\n",
+     "        /* The L1 source goes on with its next segment (F-089). */\n" + _KEEP),
+    (_MI, "            st = tl_segment_iter_next(si, out);\n        }\n", "            st = tl_segment_iter_next(si, out);\n"
+     "        }\n" + _BACK),
+    (_MI, "            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),\n"
+          "                                         target, si->t2, si->t2_unbounded);\n",
+     _KEEP + "            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),\n"
+     "                                         target, si->t2, si->t2_unbounded);\n" + _BACK),
+    only("f089_l1_source_takes_each_segments_watermark"),
+    why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
+        "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
+        "f089_l1_source_takes_each_segments_watermark)")
 _PS = ("core/src/query/tl_pagespan_iter.c",
        "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1);")
 mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT: the walk starts at the first segment */"),
