@@ -2330,10 +2330,18 @@ mut("F-106-error", "core", "killed",
     why="max_ts and prev_ts read a count's allocation failure as an empty window and answer TL_EOF or an earlier "
         "record (plan-a-13; f106_backward_navigation_returns_a_count_error)")
 mut("F-106-oracle", "oracle", "killed",
-    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);",
-     "    tl_ts_t hi = TL_MIN(ts, snap->max_ts);   /* MUTANT: prev_ts may return ts itself */"),
+    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);",
+     "    tl_ts_t hi = TL_MIN(ts, b.max_ts);   /* MUTANT: prev_ts may return ts itself */"),
     why="prev_ts searches [.., ts] instead of [.., ts - 1]: diff_model compares prev_ts with the model at "
         "existing timestamps")
+mut("F-106-bounds", "core", "killed",
+    (TL, "    return tl__nav_last_in(snap, b.min_ts, b.max_ts, out);",
+     "    return tl__nav_last_in(snap, b.min_ts, snap->max_ts, out);   /* MUTANT: the snapshot's bound */"),
+    (TL, "    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);", "    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);   /* MUTANT */"),
+    only("f106_max_ts_counts_from_the_largest_stored_record"),
+    why="max_ts and prev_ts start their search at the snapshot's bound again, which spans pending deletes: 125 counts "
+        "after delete_range(n - 10, TL_TS_MAX) where the gap to the last stored record allows 7 (cp7-b-2; "
+        "f106_max_ts_counts_from_the_largest_stored_record)")
 # ---- tombstone-slices (CP7): F-102 items 2 to 4. Two binary searches find each source's deletes over a read's range;
 # a read takes one source's slice in place and unions only when two or more sources contribute; each count deduction
 # takes only the deletes over its own source.

@@ -1650,6 +1650,8 @@ tl_status_t tl_min_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
     return tl__nav_first_since(snap, TL_TS_MIN, out);
 }
 
+static void stats_record_bounds(const tl_snapshot_t* snap, tl_stats_t* out);   /* with tl_stats */
+
 tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
     if (snap == NULL || out == NULL) {
         return TL_EINVAL;
@@ -1658,7 +1660,14 @@ tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    return tl__nav_last_in(snap, snap->min_ts, snap->max_ts, out);
+    /* From the last stored record, not the snapshot's bound, which a pending
+     * delete's end can raise to TL_TS_MAX (cp7-b-2). */
+    tl_stats_t b;
+    stats_record_bounds(snap, &b);
+    if (b.max_ts < b.min_ts) {
+        return TL_EOF;   /* no stored record */
+    }
+    return tl__nav_last_in(snap, b.min_ts, b.max_ts, out);
 }
 
 tl_status_t tl_next_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
@@ -1688,12 +1697,14 @@ tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    /* The snapshot's bounds enclose every record it holds. */
-    tl_ts_t hi = TL_MIN(ts - 1, snap->max_ts);
-    if (hi < snap->min_ts) {
+    /* The stored records' bounds enclose every record (cp7-b-2). */
+    tl_stats_t b;
+    stats_record_bounds(snap, &b);
+    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);
+    if (hi < b.min_ts) {
         return TL_EOF;
     }
-    return tl__nav_last_in(snap, snap->min_ts, hi, out);
+    return tl__nav_last_in(snap, b.min_ts, hi, out);
 }
 
 /*===========================================================================
@@ -2114,6 +2125,30 @@ static void stats_memview_record_bounds(const tl_memview_t* mv, tl_stats_t* out)
     }
 }
 
+/* Bounds of the stored records in out->min_ts and out->max_ts (F-039), not
+ * the snapshot's pruning bounds, which span tombstones too. No record leaves
+ * the sentinels, min_ts > max_ts. Segment record bounds come without scanning
+ * rows; L1 is sorted and each of its segments holds records, so its bounds are
+ * those of its first and last segment (F-089). O(K): tl_stats, tl_max_ts and
+ * tl_prev_ts (cp7-b-2). */
+static void stats_record_bounds(const tl_snapshot_t* snap, tl_stats_t* out) {
+    const tl_manifest_t* manifest = tl_snapshot_manifest(snap);
+    out->min_ts = TL_TS_MAX;
+    out->max_ts = TL_TS_MIN;
+    stats_memview_record_bounds(tl_snapshot_memview(snap), out);
+    for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
+        if (tl_segment_has_records(seg)) {
+            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
+        }
+    }
+    uint32_t n_l1 = tl_manifest_l1_count(manifest);
+    if (n_l1 > 0) {
+        stats_widen(out, tl_manifest_l1_get(manifest, 0)->record_min_ts,
+                    tl_manifest_l1_get(manifest, n_l1 - 1)->record_max_ts);
+    }
+}
+
 tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
     if (snap == NULL || out == NULL) {
         return TL_EINVAL;
@@ -2126,28 +2161,12 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
 
     out->segments_l0 = tl_manifest_l0_count(manifest);
     out->segments_l1 = tl_manifest_l1_count(manifest);
+    stats_record_bounds(snap, out);
 
-    /* Bounds of the stored records (F-039), not the snapshot's pruning
-     * bounds, which span tombstones too. No record leaves the sentinels. */
-    out->min_ts = TL_TS_MAX;
-    out->max_ts = TL_TS_MIN;
-    stats_memview_record_bounds(memview, out);
-
-    /* Count pages and segment record bounds without scanning rows. L1 is
-     * sorted and each of its segments holds records: its bounds are those of
-     * its first and last segment, its pages the manifest's total (F-089). */
+    /* Count pages without scanning rows: L1's are the manifest's total (F-089). */
     uint64_t total_pages = manifest->l1_pages_total;
     for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
-        total_pages += seg->page_count;
-        if (tl_segment_has_records(seg)) {
-            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
-        }
-    }
-    uint32_t n_l1 = tl_manifest_l1_count(manifest);
-    if (n_l1 > 0) {
-        stats_widen(out, tl_manifest_l1_get(manifest, 0)->record_min_ts,
-                    tl_manifest_l1_get(manifest, n_l1 - 1)->record_max_ts);
+        total_pages += tl_manifest_l0_get(manifest, i)->page_count;
     }
     out->pages_total = total_pages;
 

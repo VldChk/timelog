@@ -2837,6 +2837,46 @@ TEST_DECLARE(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records) {
     }
 }
 
+/* F-106 (cp7-b-2): max_ts and prev_ts started their search at the snapshot's
+ * upper bound, which spans pending deletes. A delete above every record made
+ * max_ts take 19 counts at 500 records and 27 at 8,000, where its answer is
+ * the last record; after delete_range(n - 10, TL_TS_MAX) the bound was
+ * TL_TS_MAX and it took 125, where the answer lies 10 below the last record.
+ * They start at the largest stored record now, within the bound of that gap. */
+TEST_DECLARE(f106_max_ts_counts_from_the_largest_stored_record) {
+    static const size_t sizes[2] = {500, 8000};
+    char msg[240];
+    for (int k = 0; k < 2; k++) {
+        tl_ts_t n = (tl_ts_t)sizes[k];
+        tl_timelog_t* tl = f089_l1_log(sizes[k], false);
+        TEST_ASSERT_MSG(tl != NULL, "trigger not reached: no log of one L1 segment per record");
+        for (int shape = 0; shape < 2; shape++) {
+            /* 0: a delete above every record; 1: the newest 10 deleted up to TL_TS_MAX as well */
+            TEST_ASSERT_STATUS(TL_OK, shape == 0 ? tl_delete_range(tl, 2 * n, 3 * n)
+                                                 : tl_delete_range(tl, n - 10, TL_TS_MAX));
+            tl_ts_t want = (shape == 0) ? n - 1 : n - 11;
+            uint64_t bound = f106_count_bound((uint64_t)(n - 1 - want));
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            TEST_ASSERT_MSG(snap->max_ts >= 3 * n - 1, "trigger not reached: the snapshot's bound spans the delete");
+            for (int op = 0; op < 2; op++) {
+                tl_ts_t ts = 0;
+                tl_atomic_store_relaxed_u64(&tl_test_nav_steps, 0);
+                f089_visits_start();
+                tl_status_t st = (op == 0) ? tl_max_ts(snap, &ts) : tl_prev_ts(snap, TL_TS_MAX, &ts);
+                (void)f089_visits_stop();
+                uint64_t steps = tl_atomic_load_relaxed_u64(&tl_test_nav_steps);
+                snprintf(msg, sizeof(msg), "F-106: %s gave %lld after %llu counts at %zu records, want %lld after at "
+                         "most %llu", op == 0 ? "tl_max_ts" : "tl_prev_ts(TL_TS_MAX)", (long long)ts,
+                         (unsigned long long)steps, sizes[k], (long long)want, (unsigned long long)bound);
+                TEST_ASSERT_MSG(st == TL_OK && ts == want && steps <= bound, msg);
+            }
+            tl_snapshot_release(snap);
+        }
+        tl_close(tl);
+    }
+}
+
 static uint64_t f106_rng;
 
 /* xorshift64: a number in [0, n). */
@@ -4689,7 +4729,9 @@ TEST_DECLARE(f069_sharing_compaction_enomem_sweep) {
  * that fails fails the call: it never reads as TL_EOF or as another record.
  * Each allocation of the call fails in turn, on a fresh snapshot of one log
  * whose deletes come from two sources, an L0 segment and the memtable, so a
- * count over them builds a tombstone set. */
+ * count over them builds a tombstone set. The records sit in an L0 segment of
+ * their own, so the deletes cover the last stored record, where the search
+ * starts (cp7-b-2), and both reach the windows that hold the answer. */
 TEST_DECLARE(f106_backward_navigation_returns_a_count_error) {
     func_targeted_fail_ctx_t fail_ctx = {0};
     tl_config_t cfg;
@@ -4705,9 +4747,10 @@ TEST_DECLARE(f106_backward_navigation_returns_a_count_error) {
     for (tl_ts_t ts = 0; ts < 100; ts++) {
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
     }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* the records in L0 */
     TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 90, 200));
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* the records and a delete in L0 */
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 95, 200));   /* a delete in the memtable */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* a delete in another L0 segment */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 90, 95));    /* a delete in the memtable, next to 89 */
 
     size_t failures = 0;
     char msg[200];
@@ -5361,6 +5404,7 @@ void run_functional_tests(void) {
     RUN_TEST(func_next_ts_at_ts_max_eof);
     RUN_TEST(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records);
     RUN_TEST(f106_prev_ts_and_max_ts_match_iteration);
+    RUN_TEST(f106_max_ts_counts_from_the_largest_stored_record);
 
     /* Post-flush tests (2 tests) */
     RUN_TEST(func_iter_after_flush);
