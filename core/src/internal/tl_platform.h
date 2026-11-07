@@ -79,6 +79,11 @@
  * explicit branches returning TL_EINVAL — never with TL_ASSERT, because the
  * release-build TL_ASSUME would let the compiler optimise the check away
  * and miscompile downstream code on bad input.
+ *
+ * For the same reason a TL_ASSERT must never precede a fallback that is meant
+ * to run (F-112): `TL_ASSERT(x <= y); d = (x <= y) ? y - x : 0;` compiles to
+ * `d = y - x` in release. Write an assert with no fallback, or a fallback
+ * with no assert, or TL_VERIFY when the check must survive release.
  *===========================================================================*/
 
 #ifdef TL_DEBUG

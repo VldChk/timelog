@@ -2543,6 +2543,17 @@ mut("gap-ts-max", "core-san", "killed",
      "    }\n"),
     why="b is formed before its guard: TL_TS_MAX + 1, a signed overflow UBSan reports (f222_no_switch_past_ts_max)")
 
+# ---- core/U6 (CP8): assertion policy and dead paths (F-112, F-037, F-041, F-111, F-034); D5, no record at TL_TS_MAX
+# (F-010's delete side). F-037, F-041 and F-111 have no row: their changes delete or retype code no input reaches, so a
+# mutant that restores it is equivalent.
+mut("F-112", "core", "killed",
+    (A, "        gross = (dec <= gross) ? (gross - dec) : 0;\n    }\n\n    return gross;",
+     "        TL_ASSERT(dec <= gross);   /* MUTANT: an assert before the fallback */\n"
+     "        gross = (dec <= gross) ? (gross - dec) : 0;\n    }\n\n    return gross;"),
+    only("f112_count_segment_overlapping_tombstones_clamps"),
+    why="an assert before the segment count's clamp: Debug aborts, and release drops the clamp, 2^64 - 10 for 0 "
+        "(f112_count_segment_overlapping_tombstones_clamps)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
