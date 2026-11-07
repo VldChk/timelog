@@ -31,6 +31,7 @@
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
 #include "query/tl_snapshot.h"    /* tl_snapshot_manifest: the anchor's own L1 window */
 #include "storage/tl_window.h"    /* TL_GRID_MAX */
+#include "internal/tl_timelog_internal.h"   /* window_grid_frozen */
 
 uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
 
@@ -351,13 +352,22 @@ static void delete_burst(uint64_t seed) {
  * narrower than the records repeats timestamps, so the paths shift (ties at page edges). Draws nothing from the log's
  * generator. A fixed grid only: in a log that picks its window (target_records, or the default window) a switch
  * would cut the phase's segment and move its later records to a new epoch, so its steps would miss their paths,
- * unless the provisional phase froze its grid (CP6d). */
+ * unless its grid is frozen, as the provisional phase leaves it when its estimates commit (CP6d; read from the log,
+ * since an estimate that finds no spacing commits nothing, F-235). */
 static void fold(void) { flush_all(); compact_all(); }
-static void shared_pages(const tl_config_t* cfg, bool frozen) {
+static uint64_t n_shared_logs;
+static bool grid_frozen(void) {
+    tl_mutex_lock(&tl->maint_mu);
+    bool f = tl->window_grid_frozen;
+    tl_mutex_unlock(&tl->maint_mu);
+    return f;
+}
+static void shared_pages(const tl_config_t* cfg) {
     size_t cap = tl_page_builder_compute_capacity(cfg->target_page_bytes ? cfg->target_page_bytes
                                                                          : TL_DEFAULT_TARGET_PAGE_BYTES);
     bool picks = cfg->adaptive.target_records > 0 || cfg->window_size == 0;
-    if (cap > 256 || g_bad || (picks && !frozen)) return;
+    if (cap > 256 || g_bad || (picks && !grid_frozen())) return;
+    n_shared_logs++;
     tl_ts_t gap = (tl_ts_t)1 << 42, ws = 0, we = 0; /* gap: wider than any window here */
     tl_ts_t anchor = m_hi == TL_TS_MIN ? base : m_hi < TL_TS_MAX - 2 * gap ? m_hi + gap
                    : m_lo > TL_TS_MIN + 2 * gap ? m_lo - gap : base;
@@ -421,7 +431,7 @@ static void shared_pages(const tl_config_t* cfg, bool frozen) {
  *   C: 12R records 3,000 ticks apart past B. The total passes W = 16R without doubling: the warm-up's last estimate,
  *      within 2x of B's epoch, keeps the grid and freezes it.
  * Then the phase's records are deleted, and the log's generator, which check() draws from, is restored: the main
- * loop's operations stay what they were. True when it ran: the grid is frozen. Counts the logs whose block D switched
+ * loop's operations stay what they were. Counts the logs whose block D switched
  * (an epoch starts at o), those whose block B switched (one starts inside A's fourth window), and the most epochs. A
  * TL_TS_MAX quantum makes every window TL_TS_MAX, so that log switches nowhere. */
 static uint64_t n_prov_logs, n_prov_d, n_prov_b, n_epochs_max;
@@ -432,9 +442,9 @@ static bool epoch_starts_in(tl_ts_t lo, tl_ts_t hi) {   /* some epoch of the eng
     while (i < n && !(start[i] >= lo && start[i] < hi)) i++;
     return i < n;
 }
-static bool provisional(const tl_config_t* cfg) {
+static void provisional(const tl_config_t* cfg) {
     uint64_t r = cfg->adaptive.target_records;
-    if (r == 0 || r > 256 || g_bad) return false;
+    if (r == 0 || r > 256 || g_bad) return;
     n_prov_logs++;
     uint64_t saved = R;
     tl_ts_t o = cfg->window_origin, w = (tl_ts_t)r * 32000;
@@ -464,7 +474,6 @@ static bool provisional(const tl_config_t* cfg) {
     check(4);
     del(o - (tl_ts_t)nd, cs + (tl_ts_t)(12 * r) * 3000);
     R = saved;
-    return true;
 }
 
 static void one_log(uint64_t seed) {
@@ -524,7 +533,7 @@ static void one_log(uint64_t seed) {
     alarm(300);
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) { bad("tl_open -> %s", tl_strerror(st)); n_badlogs++; return; }
-    bool frozen = provisional(&cfg);
+    provisional(&cfg);
 
     tl_ts_t cursor = base, last = base;
     unsigned p_app = 1000 - 83 - mp[0] - mp[1] - mp[2];
@@ -576,7 +585,7 @@ static void one_log(uint64_t seed) {
         }
     }
     check(48);
-    shared_pages(&cfg, frozen);
+    shared_pages(&cfg);
     delete_burst(seed);
     quiesce();
     check(24);
@@ -596,7 +605,8 @@ int main(int argc, char** argv) {
            " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
            n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
     printf("diff_model: the provisional phase ran in %" PRIu64 " logs; block D switched in %" PRIu64 ", block B in %"
-           PRIu64 "; the most epochs %" PRIu64 "\n", n_prov_logs, n_prov_d, n_prov_b, n_epochs_max);
+           PRIu64 "; the most epochs %" PRIu64 "; the page-sharing phase ran in %" PRIu64 " logs\n", n_prov_logs,
+           n_prov_d, n_prov_b, n_epochs_max, n_shared_logs);
     free(M);
     free(E);
     return n_badlogs ? 1 : 0;
