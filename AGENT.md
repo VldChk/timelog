@@ -108,18 +108,18 @@
 - Publish holds `flush_mu` from its manifest build to the swap; if the manifest moved (a flush published during the merge), it rebases onto the live manifest and builds again, which no flush can overtake, so the merge always lands (F-044). (`core/src/maint/tl_compaction.c:1280`, `core/src/maint/tl_compaction.c:1296`, `core/src/maint/tl_compaction.c:1309`)
 - Compaction publish swap uses seqlock around manifest pointer update. (`core/src/maint/tl_compaction.c:1316`, `core/src/maint/tl_compaction.c:1319`, `core/src/maint/tl_compaction.c:1321`)
 - `tl_compact_one()` publishes once; each rebase adds 1 to `compaction_publish_ebusy` and 1 to `compaction_retries`, so their difference (steps that gave up) stays 0. (`core/src/maint/tl_compaction.c:1310`, `core/src/maint/tl_compaction.c:1446`)
-- Before selection, an unfrozen grid takes the window estimate: it commits under `maint_mu` at once, or after the publish of a switch's cut, and freezes the grid at the warm-up's end. (`core/src/maint/tl_compaction.c:1542`, `core/src/maint/tl_compaction.c:1570`, `core/src/maint/tl_compaction.c:1586`)
+- Before selection, an unfrozen grid takes the window estimate: it commits under `maint_mu` at once, or after the publish of a switch's cut, and freezes the grid at the warm-up's end. (`core/src/maint/tl_compaction.c:1533`, `core/src/maint/tl_compaction.c:1561`, `core/src/maint/tl_compaction.c:1571`, `core/src/maint/tl_compaction.c:1577`)
 - Background maintenance worker runs a flag-based loop under `maint_mu`, drains flush work first, and executes compaction with transient-error backoff and retry flag restoration. (`core/src/tl_timelog.c:1901`, `core/src/tl_timelog.c:1922`, `core/src/tl_timelog.c:1937`, `core/src/tl_timelog.c:1944`, `core/src/tl_timelog.c:1992`, `core/src/tl_timelog.c:2006`, `core/src/tl_timelog.c:2058`, `core/src/tl_timelog.c:2082`)
 
 ## Adaptive Segmentation
-- Every log picks its window during the warm-up, except an explicit `window_size` with `target_records` 0, which keeps it; `target_records` 0 means 65,536. (`core/src/maint/tl_compaction.c:1511`, `core/src/maint/tl_adaptive.h:43`)
+- Every log picks its window during the warm-up, except an explicit `window_size` with `target_records` 0, which keeps it; `target_records` 0 means 65,536. (`core/src/maint/tl_compaction.c:1501`, `core/src/maint/tl_adaptive.h:43`)
 - The picker is the lower median, over a sample of stored timestamps (L0 alone once L1 exists), of the time `target_records` records take to arrive, then bounds and the quantum snap. (`core/src/maint/tl_adaptive.c:103`)
-- An estimate runs at the first compaction, at each doubling of the stored records and once at the warm-up's end; with L1, a change of more than 2x starts an epoch past the last L1 segment that starts at or below the median L0 record. (`core/src/maint/tl_compaction.c:1542`, `core/src/maint/tl_compaction.c:1470`)
-- No estimate runs once `window_grid_frozen` is true. (`core/src/maint/tl_compaction.c:1511`)
+- An estimate runs at the first compaction, at each doubling of the stored records and once at the warm-up's end; with L1, a change of more than 2x starts an epoch past the last L1 segment that starts at or below the median L0 record. (`core/src/maint/tl_compaction.c:1533`, `core/src/maint/tl_compaction.c:1547`, `core/src/maint/tl_compaction.c:1460`)
+- No estimate runs once `window_grid_frozen` is true. (`core/src/maint/tl_compaction.c:1501`)
 
 ## Stats And Validation
 - `tl_stats()` aggregates segment/page/record counts from manifest plus memview, includes tombstone totals across active/sealed/L0, and reads cumulative counters from parent `tl_timelog`. (`core/src/tl_timelog.c:2382`, `core/src/tl_timelog.c:2397`, `core/src/tl_timelog.c:2416`, `core/src/tl_timelog.c:2455`, `core/src/tl_timelog.c:2465`, `core/src/tl_timelog.c:2494`)
-- The window stat is read under `maint_mu` in every mode; the three EWMA stats read 0 since 1.5. (`core/src/tl_timelog.c:2170`)
+- The window stat is read under `maint_mu` in every mode; the three EWMA stats read 0 since 1.5. (`core/src/tl_timelog.c:2216`)
 - `tl_validate()` is a debug-only deep validator and returns `TL_OK` no-op in release builds. (`core/src/tl_timelog.c:2533`, `core/src/tl_timelog.c:2540`)
 
 ## CPython Binding Architecture

@@ -17,8 +17,8 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
 - `target_records`, 0 meaning 65,536
 - the clamp, `min_window` and `max_window`, and the snap, `window_quantum`, validated for every config
 - `alpha`, `hysteresis_pct`, `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and
-  `failure_backoff_pct` are parsed, validated with `target_records` > 0, and ignored since 1.5; the facade warns
-  for each (F-213). No state feeds on flushes: the EWMA and its stats fields, which read 0, went with them.
+  `failure_backoff_pct` are parsed and ignored since 1.5; the facade warns for each (F-213). The binding checks
+  each one's range for every config; the engine checks `alpha` and `hysteresis_pct` only with `target_records` > 0. No state feeds on flushes: the EWMA and its stats fields, which read 0, went with them.
 
 ## Behavior
 

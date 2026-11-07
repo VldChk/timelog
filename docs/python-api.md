@@ -15,7 +15,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
   like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999 (`TL_TS_MAX`
   excepted). If so, pass `time_unit`; passing any unit silences it. The warning changes nothing: the record is
-  stored. It stays armed until it fires, so a leading `append(0, obj)` or an `append(obj)` does not disarm it, and
+  stored. The first such write spends it, even one that `min_ts` then refuses. It stays armed until it fires, so a leading `append(0, obj)` or an `append(obj)` does not disarm it, and
   `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as
   `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing; an
   `extend()` keeps the 1,024-record chunks it committed before, as for any error.
@@ -277,7 +277,7 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   `min_ts`, `mostly_ordered_default`) for dashboards. `adaptive.window` is
   the window of the first estimate or of the newest switch, in every mode
   (one hour in `time_unit` before the first compaction; an explicit
-  `window_size` reads back unchanged). An estimate within 2x of the current
+  `window_size` with `target_records` 0 reads back unchanged). An estimate within 2x of the current
   window, or a switch that finds no gap, leaves it; after a switch into a gap
   below the newest data it reports that gap's window. With epochs, older data
   keeps its own windows, so it is not every L1 segment's window.
