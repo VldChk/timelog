@@ -923,6 +923,13 @@ The project has extensive CI in `.github/workflows/` (15 workflows). Key workflo
   the `pypi` environment's reviewer approves; the TestPyPI dry run, from any branch, has the same gates but the tag
   checks. Required checks and the two rulesets on `main`: `docs/CI_TESTS.md`
 
+Workflow rules (`docs/CI_TESTS.md`, Workflow Rules; WorkflowTests in `demo/tests/test_ci_harnesses.py` check them):
+every `uses:` names a commit SHA and its `# vX.Y.Z`, and `.github/dependabot.yml` proposes weekly updates; the
+release tools are pinned in `.github/release-requirements.txt` and the build backend in
+`.github/build-requirements.txt`; every token reads only (CodeQL's analysis, Coverage and the publish jobs ask for
+their writes at job level); every job has `timeout-minutes`; no workflow has a `schedule:`. A pytest test fails
+after 120 s (`timeout` in `pyproject.toml`), a binding ctest after 300 s.
+
 ### When In Doubt
 
 1. Read the relevant design doc (see table below)
