@@ -168,11 +168,14 @@ callables around): `range(t1, t2)`, `since(t1)`, `until(t2)`, `all()`,
 `point(ts)` / `equal(ts)` (iterators over one timestamp's records).
 
 Timestamp navigation: `min_ts()` / `max_ts()` return the smallest/largest
-visible data timestamp or `None` when empty (`max_ts()` is O(n)). For cheap
+visible data timestamp or `None` when empty. For cheap
 monitoring, `stats()["storage"]["min_ts"]` / `["max_ts"]` bound the stored
 records instead: deletes never widen them, but a deleted record counts until
 a flush or compaction reclaims it. `next_ts(ts)` / `prev_ts(ts)`
 return the nearest strictly-greater / strictly-smaller visible timestamp.
+`max_ts()` and `prev_ts()` search with counts, so their cost grows with the
+logarithm of the gap they cross, not with the size of the log: walking back
+over consecutive timestamps with `prev_ts()` takes one count a step.
 For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`

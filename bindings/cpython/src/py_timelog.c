@@ -3752,8 +3752,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"max_ts", (PyCFunction)PyTimelog_max_ts, METH_NOARGS,
      "max_ts($self, /)\n--\n\n"
-     "Return maximum timestamp in snapshot, or None if empty.\n"
-     "WARNING: O(N) complexity."},
+     "Return maximum timestamp in snapshot, or None if empty."},
 
     {"next_ts", (PyCFunction)(void(*)(void))PyTimelog_next_ts, METH_FASTCALL,
      "next_ts($self, ts, /)\n--\n\n"
@@ -3761,8 +3760,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"prev_ts", (PyCFunction)(void(*)(void))PyTimelog_prev_ts, METH_FASTCALL,
      "prev_ts($self, ts, /)\n--\n\n"
-     "Return previous timestamp strictly less than ts, or None.\n"
-     "WARNING: O(N) complexity."},
+     "Return previous timestamp strictly less than ts, or None."},
 
     {"validate", (PyCFunction)PyTimelog_validate, METH_NOARGS,
      "validate($self, /)\n--\n\n"

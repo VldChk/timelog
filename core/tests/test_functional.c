@@ -2231,6 +2231,237 @@ TEST_DECLARE(func_next_ts_at_ts_max_eof) {
     tl_close(tl);
 }
 
+/* The steps of tl_max_ts and tl_prev_ts: a TL_TEST_HOOKS counter of
+ * tl_timelog.c that F-106's tests read. It counts while f089_visits_start's
+ * switch is on. */
+extern tl_atomic_u64 tl_test_nav_steps;
+
+/* The most counts a backward search may make for a record gap timestamps below
+ * the top of its range: 2 floor(log2(gap + 1)) + 1. */
+static uint64_t f106_count_bound(uint64_t gap) {
+    uint64_t k = 0;
+    for (uint64_t v = gap + 1; v > 1; v >>= 1) {
+        k++;
+    }
+    return 2 * k + 1;
+}
+
+/* The reads of the F-106 cost test, on a snapshot of an f089_l1_log of n
+ * records with [100, 200) deleted and one record at TL_TS_MIN + 1 in the
+ * memtable. *bound gets the most counts the read may make. */
+enum { F106_OPS = 6 };
+static const char* const f106_op_name[F106_OPS] = {
+    "tl_max_ts", "tl_prev_ts(n)", "tl_prev_ts(n / 2)", "tl_prev_ts(200) across the delete of [100, 200)",
+    "tl_prev_ts(0) down to TL_TS_MIN + 1", "100 tl_prev_ts steps back from TL_TS_MAX"};
+
+static bool f106_op(int op, const tl_snapshot_t* snap, tl_ts_t n, uint64_t* bound) {
+    tl_ts_t ts = 0;
+    bool ok = false;
+    *bound = f106_count_bound(0);
+    switch (op) {
+    case 0: ok = tl_max_ts(snap, &ts) == TL_OK && ts == n - 1; break;
+    case 1: ok = tl_prev_ts(snap, n, &ts) == TL_OK && ts == n - 1; break;
+    case 2: ok = tl_prev_ts(snap, n / 2, &ts) == TL_OK && ts == n / 2 - 1; break;
+    case 3:
+        *bound = f106_count_bound(199 - 99);
+        ok = tl_prev_ts(snap, 200, &ts) == TL_OK && ts == 99;
+        break;
+    case 4:
+        *bound = f106_count_bound((uint64_t)TL_TS_MAX - 1);   /* -1 - (TL_TS_MIN + 1) */
+        ok = tl_prev_ts(snap, 0, &ts) == TL_OK && ts == TL_TS_MIN + 1;
+        break;
+    case 5:
+        *bound = 100 * f106_count_bound(0);
+        ts = TL_TS_MAX;
+        ok = true;
+        for (int i = 0; ok && i < 100; i++) {
+            ok = tl_prev_ts(snap, ts, &ts) == TL_OK;
+        }
+        ok = ok && ts == n - 100;
+        break;
+    default: break;
+    }
+    return ok;
+}
+
+/* F-106: tl_max_ts and tl_prev_ts walked every visible record below their
+ * bound, so each step of a walk back from the end cost O(n). They search with
+ * counts now, at most 2 floor(log2(gap + 1)) + 1 a call, where gap is how far
+ * the record lies below the top of the range searched. Each read takes as
+ * many steps at 8,000 records as at 500, within that bound, and visits as many
+ * of their one-record L1 segments. */
+TEST_DECLARE(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records) {
+    static const size_t sizes[2] = {500, 8000};
+    tl_timelog_t* tl[2] = {NULL, NULL};
+    tl_snapshot_t* snap[2] = {NULL, NULL};
+    for (int k = 0; k < 2; k++) {
+        tl[k] = f089_l1_log(sizes[k], false);
+        TEST_ASSERT_MSG(tl[k] != NULL, "trigger not reached: no log of one L1 segment per record");
+        TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl[k], 100, 200));   /* pending */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl[k], TL_TS_MIN + 1, 1));
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl[k], &snap[k]));
+    }
+
+    char msg[240];
+    for (int op = 0; op < F106_OPS; op++) {
+        uint64_t steps[2];
+        uint64_t visits[2];
+        uint64_t bound = 0;
+        for (int k = 0; k < 2; k++) {
+            tl_atomic_store_relaxed_u64(&tl_test_nav_steps, 0);
+            f089_visits_start();
+            bool ok = f106_op(op, snap[k], (tl_ts_t)sizes[k], &bound);
+            visits[k] = f089_visits_stop();
+            steps[k] = tl_atomic_load_relaxed_u64(&tl_test_nav_steps);
+            snprintf(msg, sizeof(msg), "%s gave a wrong result at %zu records", f106_op_name[op], sizes[k]);
+            TEST_ASSERT_MSG(ok, msg);
+            TEST_ASSERT_MSG(steps[k] > 0, "trigger not reached: a backward read took no counted step");
+        }
+        snprintf(msg, sizeof(msg), "F-106: %s took %llu steps at 500 records and %llu at 8,000 (at most %llu)",
+                 f106_op_name[op], (unsigned long long)steps[0], (unsigned long long)steps[1],
+                 (unsigned long long)bound);
+        TEST_ASSERT_MSG(steps[0] <= bound && steps[1] <= bound, msg);
+        snprintf(msg, sizeof(msg), "F-106: %s visited %llu L1 segments at 500 records and %llu at 8,000",
+                 f106_op_name[op], (unsigned long long)visits[0], (unsigned long long)visits[1]);
+        TEST_ASSERT_MSG(visits[0] == visits[1], msg);
+    }
+    for (int k = 0; k < 2; k++) {
+        tl_snapshot_release(snap[k]);
+        tl_close(tl[k]);
+    }
+}
+
+static uint64_t f106_rng;
+
+/* xorshift64: a number in [0, n). */
+static uint64_t f106_rand(uint64_t n) {
+    f106_rng ^= f106_rng << 13;
+    f106_rng ^= f106_rng >> 7;
+    f106_rng ^= f106_rng << 17;
+    return f106_rng % n;
+}
+
+/* F-106: tl_max_ts and tl_prev_ts answer as a walk of the visible records
+ * does, for 2,000 probes per log, on random logs: out-of-order appends,
+ * duplicates, deletes (some over the last records), flushes and compactions
+ * between them, records at TL_TS_MIN + 1 and TL_TS_MAX - 1. Logs 3 and 4
+ * also write at TL_TS_MAX itself, for max_ts's unbounded count; core/U6 (D5)
+ * will reject that write. In logs 1 and 2 max_ts crosses deleted tails. */
+TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
+    enum { LOGS = 4, ROUNDS = 4, OPS = 300, PROBES = 500, MAXV = 4096 };
+    static const tl_ts_t extreme[3] = {TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MAX};
+    static const tl_ts_t edge[6] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MIN + 2, 0, TL_TS_MAX - 1, TL_TS_MAX};
+    static tl_ts_t vis[MAXV];
+    char msg[200];
+    uint64_t reach[8] = {0};   /* rounds that read each state (the message below) */
+    for (uint64_t seed = 1; seed <= LOGS; seed++) {
+        f106_rng = seed * 0x9E3779B97F4A7C15ull;
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.memtable_max_bytes = 4096;   /* seals every few hundred records */
+        cfg.window_size = 256;
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        tl_ts_t t = 1000;                /* the in-order front */
+        for (int round = 0; round < ROUNDS; round++) {
+            for (int op = 0; op < OPS; op++) {
+                uint64_t r = f106_rand(100);
+                tl_status_t st = TL_OK;
+                if (r < 60) {
+                    t += (tl_ts_t)f106_rand(3);                         /* 0: a duplicate */
+                    st = tl_append(tl, t, (tl_handle_t)op + 1);
+                } else if (r < 75) {
+                    st = tl_append(tl, t - (tl_ts_t)f106_rand(600), (tl_handle_t)op + 1);
+                } else if (r < 78) {
+                    st = tl_append(tl, extreme[f106_rand(seed <= 2 ? 2 : 3)], (tl_handle_t)op + 1);
+                } else if (r < 88) {
+                    tl_ts_t a = t - (tl_ts_t)f106_rand(800);
+                    st = tl_delete_range(tl, a, a + 1 + (tl_ts_t)f106_rand(100));
+                } else if (r < 91) {
+                    st = tl_delete_range(tl, t - (tl_ts_t)f106_rand(50), TL_TS_MAX);   /* the last records */
+                } else if (r < 97) {
+                    st = tl_flush(tl);
+                } else {
+                    st = tl_compact(tl);
+                    while (st == TL_OK) {
+                        st = tl_maint_step(tl);
+                    }
+                    st = (st == TL_EOF) ? TL_OK : st;
+                }
+                while (st == TL_EBUSY) {          /* the write is in; make room */
+                    st = tl_flush(tl);
+                }
+                TEST_ASSERT_STATUS(TL_OK, st);
+            }
+            if (round % 2 == 1) {                 /* odd rounds read a deleted tail */
+                TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, t - (tl_ts_t)f106_rand(50), TL_TS_MAX));
+            }
+
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            tl_iter_t* it = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, TL_TS_MIN, &it));
+            size_t nv = 0;
+            tl_record_t rec;
+            while (nv < MAXV && tl_iter_next(it, &rec) == TL_OK) {
+                vis[nv++] = rec.ts;
+            }
+            tl_iter_destroy(it);
+            TEST_ASSERT(nv < MAXV);
+            tl_stats_t s;
+            TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+            reach[0] += s.segments_l0 > 0;
+            reach[1] += s.segments_l1 > 0;
+            reach[2] += s.memtable_sealed_runs > 0;
+            reach[3] += s.memtable_ooo_records > 0;
+            reach[4] += s.tombstone_count > 0;
+            reach[5] += nv > 0 && vis[0] == TL_TS_MIN + 1;
+            reach[6] += nv > 0 && vis[nv - 1] == TL_TS_MAX;
+            reach[7] += nv > 0 && vis[nv - 1] < s.max_ts;   /* the last stored record is deleted */
+
+            tl_ts_t got = 0;
+            tl_status_t st = tl_max_ts(snap, &got);
+            snprintf(msg, sizeof(msg), "F-106: log %llu round %d: tl_max_ts gave %s %lld over %zu records",
+                     (unsigned long long)seed, round, tl_strerror(st), (long long)got, nv);
+            TEST_ASSERT_MSG(nv == 0 ? st == TL_EOF : (st == TL_OK && got == vis[nv - 1]), msg);
+            for (int p = 0; p < PROBES; p++) {
+                uint64_t r = f106_rand(10);
+                tl_ts_t q = t - 1200 + (tl_ts_t)f106_rand(2400);
+                if (r < 4 && nv > 0) {            /* a visible record, or one past it either way */
+                    q = vis[f106_rand(nv)];
+                    uint64_t side = f106_rand(3);
+                    q += (side == 0 && q > TL_TS_MIN) ? -1 : (side == 2 && q < TL_TS_MAX) ? 1 : 0;
+                } else if (r == 4) {
+                    q = edge[f106_rand(6)];
+                }
+                size_t lo = 0;
+                size_t hi = nv;                   /* the visible records below q: vis[0, lo) */
+                while (lo < hi) {
+                    size_t mid = lo + (hi - lo) / 2;
+                    if (vis[mid] < q) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                st = tl_prev_ts(snap, q, &got);
+                snprintf(msg, sizeof(msg), "F-106: log %llu round %d: tl_prev_ts(%lld) gave %s %lld, want %lld",
+                         (unsigned long long)seed, round, (long long)q, tl_strerror(st), (long long)got,
+                         lo == 0 ? -1LL : (long long)vis[lo - 1]);
+                TEST_ASSERT_MSG(lo == 0 ? st == TL_EOF : (st == TL_OK && got == vis[lo - 1]), msg);
+            }
+            tl_snapshot_release(snap);
+        }
+        tl_close(tl);
+    }
+    for (int i = 0; i < 8; i++) {
+        snprintf(msg, sizeof(msg), "trigger not reached: no round read state %d (L0, L1, sealed runs, "
+                 "OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX, a deleted last record)", i);
+        TEST_ASSERT_MSG(reach[i] > 0, msg);
+    }
+}
+
 /*===========================================================================
  * Post-Flush Read Tests
  *===========================================================================*/
@@ -3961,6 +4192,58 @@ TEST_DECLARE(f069_sharing_compaction_enomem_sweep) {
     }
 }
 
+/* F-106 (plan-a-13): tl_max_ts and tl_prev_ts search with counts, and a count
+ * that fails fails the call: it never reads as TL_EOF or as another record.
+ * Each allocation of the call fails in turn, on a fresh snapshot of one log
+ * whose deletes come from two sources, an L0 segment and the memtable, so a
+ * count over them builds a tombstone set. */
+TEST_DECLARE(f106_backward_navigation_returns_a_count_error) {
+    func_targeted_fail_ctx_t fail_ctx = {0};
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.allocator.ctx = &fail_ctx;
+    cfg.allocator.malloc_fn = func_targeted_fail_malloc;
+    cfg.allocator.calloc_fn = func_targeted_fail_calloc;
+    cfg.allocator.realloc_fn = func_targeted_fail_realloc;
+    cfg.allocator.free_fn = func_targeted_fail_free;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 90, 200));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                   /* the records and a delete in L0 */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 95, 200));   /* a delete in the memtable */
+
+    size_t failures = 0;
+    char msg[200];
+    for (int op = 0; op < 2; op++) {
+        const char* name = (op == 0) ? "tl_max_ts" : "tl_prev_ts(150)";
+        bool swept = false;
+        for (size_t k = 1; k < 1000 && !swept; k++) {
+            tl_snapshot_t* snap = NULL;
+            TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+            tl_ts_t ts = -1;
+            fail_ctx.alloc_count = 0;
+            fail_ctx.failed = false;
+            fail_ctx.fail_after_n = k;
+            tl_status_t st = (op == 0) ? tl_max_ts(snap, &ts) : tl_prev_ts(snap, 150, &ts);
+            fail_ctx.fail_after_n = 0;
+            swept = !fail_ctx.failed;   /* k is past the call's last allocation */
+            failures += (st == TL_ENOMEM);
+            tl_snapshot_release(snap);
+            snprintf(msg, sizeof(msg), "F-106: %s with allocation %zu failing gave %s %lld, want TL_ENOMEM or 89",
+                     name, k, tl_strerror(st), (long long)ts);
+            TEST_ASSERT_MSG(st == TL_ENOMEM ? fail_ctx.failed : (st == TL_OK && ts == 89), msg);
+        }
+        snprintf(msg, sizeof(msg), "trigger not reached: the sweep never passed the allocations of %s", name);
+        TEST_ASSERT_MSG(swept, msg);
+    }
+    tl_close(tl);
+    TEST_ASSERT_MSG(failures > 0, "trigger not reached: no allocation failure reached the caller");
+}
+
 /*---------------------------------------------------------------------------
  * Stress Smoke Test (always-on, small scale)
  *---------------------------------------------------------------------------*/
@@ -4578,6 +4861,8 @@ void run_functional_tests(void) {
     RUN_TEST(func_min_max_ts_empty);
     RUN_TEST(func_next_prev_ts_basic);
     RUN_TEST(func_next_ts_at_ts_max_eof);
+    RUN_TEST(f106_backward_navigation_costs_as_much_at_500_as_at_8000_records);
+    RUN_TEST(f106_prev_ts_and_max_ts_match_iteration);
 
     /* Post-flush tests (2 tests) */
     RUN_TEST(func_iter_after_flush);
@@ -4637,6 +4922,7 @@ void run_functional_tests(void) {
     RUN_TEST(f022_failed_delete_changes_nothing);
     RUN_TEST(f069_compaction_enomem_sweep);
     RUN_TEST(f069_sharing_compaction_enomem_sweep);
+    RUN_TEST(f106_backward_navigation_returns_a_count_error);
 
     /* Stress smoke test (small scale, always-on) */
     RUN_TEST(func_smoke_high_volume_append_iterate);
