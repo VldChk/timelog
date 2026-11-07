@@ -141,9 +141,13 @@ tl_status_t tl_adaptive_window(const tl_manifest_t* m, bool l0_only, uint64_t ta
             d[i] = (uint64_t)ts[i + r] - (uint64_t)ts[i];
         }
         tl__sort(d, s, sizeof *d, tl__cmp_u64);
-        double wd = (double)d[(s - 1) / 2] * ((double)target / ((double)r * (double)stride));
-        tl_ts_t x = (wd >= 0x1p63) ? TL_TS_MAX : (wd < 1.0) ? 1 : (tl_ts_t)llround(wd);
-        *w = tl__adaptive_bound(tl__adaptive_snap(tl__adaptive_bound(x, cfg), cfg->window_quantum), cfg);
+        /* A zero median fill time is no estimate (F-235): most sampled records
+         * share their timestamp, so the sample shows no spacing to size by. */
+        if (d[(s - 1) / 2] > 0) {
+            double wd = (double)d[(s - 1) / 2] * ((double)target / ((double)r * (double)stride));
+            tl_ts_t x = (wd >= 0x1p63) ? TL_TS_MAX : (wd < 1.0) ? 1 : (tl_ts_t)llround(wd);
+            *w = tl__adaptive_bound(tl__adaptive_snap(tl__adaptive_bound(x, cfg), cfg->window_quantum), cfg);
+        }
     }
     tl__free(alloc, ts);
     return TL_OK;

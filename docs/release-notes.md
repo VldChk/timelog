@@ -257,7 +257,8 @@ Focus: correctness fixes from the October 2026 review.
   The warning changes nothing; the record is stored (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5
   without a quantum) now shrinks the window to one quantum instead of
-  keeping the current one.
+  keeping the current one. A median fill time of 0, most stored records
+  sharing their timestamp, still keeps it (F-235).
 - Known cost: a single `append()` is slower than in 1.4.0 (each write
   registers its payloads before the engine insert, in the same lock hold; a
   write of more than 4096 payloads registers them before that hold, 4096 at a
@@ -488,8 +489,11 @@ Focus: correctness fixes from the October 2026 review.
   Then the windows freeze. After loading a history, call `flush()` then
   `compact()` before live data: a month of minute bars, then 1,000,000 ticks
   at 1 kHz, keep 19 segments, against 39,567 without the step and 721 for
-  1.4.0's hour. "The default window" in `docs/configuration.md` counts the
-  shapes the default does not fix, each with its lever: a history compacted
+  1.4.0's hour. Records that mostly share one timestamp, such as loads
+  stamped with one date, size no window: the log keeps its window until data
+  with spacing arrives (F-235). "The default window" in
+  `docs/configuration.md` counts the shapes the default does not fix, each
+  with its lever: a history compacted
   with the live data, a history loaded below live data, one record dated
   ahead of a live stream, a burst in the warm-up's last compaction, phases of
   density inside the first estimate, dense data turning sparse after the

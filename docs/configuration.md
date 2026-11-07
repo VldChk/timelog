@@ -105,6 +105,18 @@ starts at or below the median new record. Older data keeps its windows, and
 no record is copied: the one L1 window the epoch starts in is cut short,
 keeping its pages.
 
+Records that share one timestamp size no window. When most of the sample
+shares its timestamp, as in loads stamped with one date or one second that
+hold more than 1.5 to 2 times the target per stamp (at the default, 98,304
+records with 2 stamps, 131,072 with many), the median fill time is 0: that
+estimate commits nothing, the window stays as it was, and the next
+compaction estimates again. Three loads
+of 100,000 records a day apart, each at one ms, then 10,000 records spread
+over the three days: 50 L1 segments (an hour: 72). 1,100,000 records stamped
+at whole seconds, 200,000 per second, then 1,000,000 at 1 kHz: 17. Until data
+with spacing arrives the window is the open-time hour in `time_unit`, so on
+µs or ns data pass `time_unit`.
+
 **After loading a history, call `flush()` then `compact()` before live data.**
 In background mode `compact()` only requests the step: a script that must be
 sure waits until `stats()["storage"]["segments_l1"]` is above 0. The history
