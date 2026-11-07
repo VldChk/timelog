@@ -82,3 +82,7 @@ e8e0cff81 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,
 961d410 F-104  # adaptive-review commit 0: tl_validate checks the watermark across L0 and L1; f104_validate_checks_the_watermark_across_levels fails without it
 0b0fab9 F-104  # adaptive-review commit 1a: the window grid, one epoch; delete debt now divides by each window's own length, which changes it only for the window clipped at TL_TS_MIN (amendment 1). Its revert conflicts with commit 1b, so the F-104 rows cover it
 1206bb7 none  # F-104 (adaptive-review): tl_compact_cut_init and the integer snap tl__adaptive_snap, no caller until the next commit
+fe8899b none  # F-233 (cp7-fix-a): the TL_TEST_HOOKS counter tl_test_filter_drops, one relaxed load per dropped record and nothing else until a test sets tl_test_l1_visits_on; its test is fix 543fca5's
+560ba17 none  # F-089 (cp7-fix-a, cp7-b-8): a count failpoint in py_iter.c compiled only with TL_PY_ITER_TEST_HOOKS (the py_iter test target, never a wheel), and its binding test; row F-089-retry guards the retry
+b7e9dbf none  # F-089 (cp7-fix-a): the same failpoint as _Atomic(int), for the Layer A static check; test-target only
+ee646ca none  # F-233, F-089, F-106, F-102, F-049 (cp7-fix-a): comments in timelog.h, py_timelog.c and py_timelog.h only; docs and the demo's complexity table
