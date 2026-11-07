@@ -1,5 +1,9 @@
 #include "tl_filter.h"
 
+#ifdef TL_TEST_HOOKS
+tl_atomic_u64 tl_test_filter_drops;   /* tl_filter.h: the records the filter drops */
+#endif
+
 /*===========================================================================
  * Lifecycle
  *===========================================================================*/
@@ -59,6 +63,11 @@ tl_status_t tl_filter_iter_next(tl_filter_iter_t* it, tl_record_t* out) {
          * immutable ones. */
         tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&it->tomb_cursor, rec.ts);
         if (tomb_seq > watermark) {
+#ifdef TL_TEST_HOOKS
+            if (tl_atomic_load_relaxed_u32(&tl_test_l1_visits_on)) {
+                tl_atomic_fetch_add_u64(&tl_test_filter_drops, 1, TL_MO_RELAXED);
+            }
+#endif
             if (tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {
                 tl_ts_t next_ts = rec.ts;
                 if (!tl_intervals_cursor_skip_to(&it->tomb_cursor, rec.ts, &next_ts)) {
