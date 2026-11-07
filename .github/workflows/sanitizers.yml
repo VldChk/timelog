@@ -17,16 +17,20 @@ env:
   ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
   UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
 
+permissions:
+  contents: read
+
 jobs:
   sanitizers:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
@@ -106,7 +110,7 @@ jobs:
 
       - name: Upload sanitizer artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sanitizers-failure-logs
           path: |
@@ -122,10 +126,11 @@ jobs:
     # validate_matrix.py's c-tsan leg runs the same build and command locally.
     name: thread-sanitizer-core (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Configure (RelWithDebInfo + ThreadSanitizer, core only)
         run: >
@@ -154,7 +159,7 @@ jobs:
 
       - name: Upload ThreadSanitizer artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-core
           path: ${{ runner.temp }}/tsan-core.log
@@ -162,13 +167,14 @@ jobs:
   thread-sanitizer-subinterpreters:
     name: thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14"
           allow-prereleases: true
@@ -223,7 +229,7 @@ jobs:
 
       - name: Upload ThreadSanitizer artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-subinterpreters
           path: |
@@ -241,13 +247,14 @@ jobs:
     # gate counts reports as the local ft-tsan leg does (F-084, F-175).
     name: thread-sanitizer-freethreaded (ubuntu-latest, 3.14t)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14t"
           allow-prereleases: true
@@ -315,7 +322,7 @@ jobs:
 
       - name: Upload ThreadSanitizer artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-freethreaded
           path: |

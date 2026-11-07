@@ -2198,6 +2198,50 @@ mut("F-228", "core", "killed", (*_PS, "            it->seg_idx = 0;   /* MUTANT:
 mut("F-228-oracle", "oracle", "killed",
     (*_PS, "            it->seg_idx = (uint32_t)tl_manifest_l1_find_first_overlap(it->manifest, t1) + 1;   /* MUTANT */"),
     why="a page-span read skips the first L1 segment that reaches t1: fuzz_ops compares page spans with its model")
+# ---- ci/workflow-hardening (CP9b): no schedule (F-064), path filters (F-074), read-only tokens (F-073), job, pytest
+# and ctest timeouts (F-147), pinned actions and tools (F-062), Dependabot (F-065). The workflows run on GitHub only;
+# WorkflowTests checks what they run.
+_WF = ".github/workflows/"
+mut("F-064", "ci", "killed",
+    (_WF + "codeql.yml", "  pull_request:\n  workflow_dispatch:\n",
+     '  pull_request:\n  schedule:\n    - cron: "0 4 * * 1"\n  workflow_dispatch:\n'),
+    why="CodeQL has a schedule again: 60 days without activity disable it, and then it runs on no trigger "
+        "(test_f064_no_workflow_has_a_schedule)")
+mut("F-074", "ci", "killed", (_WF + "correctness-e2e-main.yml", '      - "CMakeLists.txt"\n', ""),
+    why="a push to main that changes only CMakeLists.txt starts no Correctness E2E run, as the 1.4.0 release commit "
+        "did (test_f074_path_filters_name_every_input_of_their_workflow)")
+mut("F-073", "ci", "killed", (_WF + "tests-pr.yml", "\npermissions:\n  contents: read\n\njobs:\n", "\njobs:\n"),
+    why="tests-pr takes the repository's default token permissions again, write if the setting says so "
+        "(test_f073_every_token_reads_only_but_where_a_job_needs_more)")
+mut("F-147", "ci", "killed",
+    (_WF + "tests-pr.yml", "    runs-on: windows-latest\n    timeout-minutes: 30\n", "    runs-on: windows-latest\n"),
+    why="a hung core-debug-windows job holds its runner for GitHub's six hours "
+        "(test_f147_every_job_stops_before_githubs_six_hours)")
+mut("F-147-pytest", "py", "killed", ("pyproject.toml", "timeout = 120\n", ""),
+    why="no pytest test has a time limit: a hang holds the job (test_f147_a_hung_test_fails_at_its_time_limit)")
+mut("F-147-ctest", "ci", "killed",
+    ("bindings/cpython/CMakeLists.txt",
+     "    set_tests_properties(\n        py_handle_tests py_timelog_tests py_iter_tests py_span_tests py_maint_b5_tests"
+     " py_errors_tests\n        py_module_tests py_module_exec_tests\n        PROPERTIES TIMEOUT 300\n    )\n", ""),
+    why="a hung binding ctest runs until the job's own limit (test_f147_every_binding_ctest_has_a_timeout)")
+_RPY = _WF + "release-pypi.yml"
+mut("F-062", "ci", "killed",
+    (_RPY, "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3",
+     "pypa/gh-action-pypi-publish@release/v1"),
+    why="the job that holds the PyPI token runs whatever release/v1 names when it starts, as 1.4.0's did "
+        "(test_f062_every_action_is_pinned_to_a_commit_with_its_version)")
+mut("F-062-tools", "ci", "killed",
+    (_RPY, "python -m pip install -c .github/release-requirements.txt cibuildwheel",
+     "python -m pip install --upgrade pip cibuildwheel"),
+    why="the release wheels are built by the latest cibuildwheel (test_f062_the_published_files_are_built_with_pinned_tools)")
+mut("F-062-backend", "ci", "killed",
+    (_RPY, "          CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt\n", ""),
+    why="every isolated wheel build takes the latest scikit-build-core, as 1.4.0's took 1.0.3 "
+        "(test_f062_the_published_files_are_built_with_pinned_tools)")
+mut("F-065", "ci", "killed",
+    (".github/dependabot.yml", '  - package-ecosystem: github-actions\n    directory: "/"\n    schedule:\n'
+     '      interval: weekly\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
+    why="nothing proposes an update of the action pins, so they only age (test_f065_dependabot_proposes_updates_for_every_pin)")
 
 # ---- backward-navigation (CP7): tl_max_ts and tl_prev_ts search with counts, not a walk of every record (F-106)
 mut("F-106", "core", "killed",

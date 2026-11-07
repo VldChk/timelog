@@ -802,6 +802,41 @@ Focus: correctness fixes from the October 2026 review.
   that runs on each pull request but Coverage, and the two rulesets, which are
   repository settings. 1.4.0's list left out the ASan and CodeQL jobs, and no
   check was required.
+- CI: CodeQL, Correctness E2E (Main) and Benchmark Methodology (Main) have no
+  weekly schedule any more; they run on pushes to `main` (CodeQL on pull
+  requests too) and on demand. GitHub disables a workflow with a schedule
+  after 60 days without activity, and it had disabled all three since
+  September 2026; enabling them again is a repository setting.
+- CI: the path filters of Benchmark Methodology and Correctness E2E (PR and
+  Main) and of Compatibility Baseline (Main) name `CMakeLists.txt` and
+  `pyproject.toml`, whose version CMake reads; the compatibility one also
+  names `requirements-test.txt`, which it installs. The 1.4.0 release commit
+  changed only such files and started neither main-branch run.
+- CI: every workflow's token reads only (`permissions: contents: read` at
+  the top), and a job that needs more asks for it itself: CodeQL's analysis
+  `security-events: write`, Coverage's Codecov upload and the two publish
+  jobs `id-token: write`. Before, nine workflows took the repository's
+  default permissions, and CodeQL and Coverage granted their writes to every
+  job.
+- Tests and CI: a pytest test still running after 120 s fails and prints its
+  threads' stacks (`timeout = 120` in `pyproject.toml`, through
+  pytest-timeout); a binding `ctest` entry fails after 300 s; every CI job
+  stops after 30 minutes (Benchmark Methodology (Main) after 90, the release
+  wheel builds after 60). Before, a hang held its runner for GitHub's six
+  hours.
+- CI and release: every action runs at a fixed commit. Each `uses:` names a
+  commit SHA and its version (`# v4.4.0`), the commit its tag named on 6
+  November 2026. The tools that build the published files are pinned:
+  cibuildwheel, build and twine in `.github/release-requirements.txt`, and
+  for every isolated build scikit-build-core, cmake and ninja in
+  `.github/build-requirements.txt`. 1.4.0's publish job ran
+  `pypa/gh-action-pypi-publish@release/v1`, a branch, and every build took
+  the latest tools.
+- CI: Dependabot (`.github/dependabot.yml`) opens one grouped pull request a
+  week for the action pins and one for the Python tooling:
+  `requirements-test.txt`, `pyproject.toml` and the two requirements files in
+  `.github`. 1.4.0 had no update automation; Dependabot's alerts and
+  security updates are repository settings.
 
 ## 1.4.0
 

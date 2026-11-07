@@ -354,6 +354,13 @@ if(TIMELOG_BUILD_PY_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
 
+    # F-147: a hung binding test fails after 300 s instead of holding its CI job (the core groups have 600 s).
+    set_tests_properties(
+        py_handle_tests py_timelog_tests py_iter_tests py_span_tests py_maint_b5_tests py_errors_tests
+        py_module_tests py_module_exec_tests
+        PROPERTIES TIMEOUT 300
+    )
+
     # F-080: a compiler warning in binding code fails a strict build. The
     # canary compiles with _timelog's flags; the test passes only when the
     # compiler reports the canary's -Wreturn-type warning as an error.
@@ -367,6 +374,7 @@ if(TIMELOG_BUILD_PY_TESTS)
         )
         set_tests_properties(py_f080_strict_warnings_tests PROPERTIES
             PASS_REGULAR_EXPRESSION "Werror[=,](-W)?return-type"
+            TIMEOUT 300
         )
     endif()
 

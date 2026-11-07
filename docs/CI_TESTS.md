@@ -61,7 +61,8 @@ Compatibility markers:
 2. `--source-mode mixed` never silently degrades to single-source synthetic behavior:
    - With CSV paths: `mixed_csv_syn`.
    - Without CSV paths: `mixed_syn_syn` (primary + alternate synthetic OOO streams).
-3. Nightly correctness CI includes:
+3. Correctness E2E (Main): every push to main touching engine/build inputs, and on demand. Its `nightly` profile
+   includes:
    - synthetic 5% OOO leg
    - synthetic 20% OOO leg
    - mixed synthetic leg (5% primary + 20% alternate)
@@ -107,7 +108,7 @@ Only a job that runs on every pull request is required. A path-filtered workflow
 Benchmark Methodology (PR), reports nothing on a pull request outside its paths, and a required check that never
 reports blocks the merge. Coverage runs on every pull request but is not required, since its upload depends on
 Codecov. GitHub disabled CodeQL for inactivity in September 2026 (F-064): enable a disabled workflow before its
-checks are required.
+checks are required. GitHub disables only a workflow that has a schedule, and no workflow has one since F-064.
 
 Set these checks as required in ruleset B, each after its first green run. A ruleset names a check by the part after
 the slash, with GitHub Actions as its source:
@@ -173,6 +174,28 @@ cases skip; the GIL halves of F-002 and F-003).
 
 See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 
+## Workflow Rules
+
+Every workflow keeps these rules, and the WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one:
+
+1. Every `uses:` names a full commit SHA and its version, `# vX.Y.Z`, one version per action. Dependabot
+   (`.github/dependabot.yml`) proposes their updates once a week in one grouped pull request, and the Python
+   tooling's in another.
+2. The tools that build the published files come from `.github/release-requirements.txt` (`pip install -c`). Every
+   isolated build takes scikit-build-core, cmake and ninja from `.github/build-requirements.txt` (`PIP_CONSTRAINT`).
+   The backend has its own file because on macOS and Windows cibuildwheel installs `build` with its own pins under
+   the same `PIP_CONSTRAINT`, and two pins of one package cannot both hold.
+3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
+   it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
+   tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
+4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
+   pytest test fails after 120 s (`timeout` in `pyproject.toml`, through pytest-timeout), a binding `ctest` entry
+   after 300 s.
+5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
+   disabled workflow runs on no trigger.
+6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
+   requirement files it installs and the scripts it runs.
+
 ## Local Dry-Run Commands
 
 ```bash
@@ -207,9 +230,11 @@ cmake -E env PYTHONPATH="$PWD/python" PYTHON_GIL=0 python demo/ci/run_compat_bas
 
 ## Local Packaging Dry-Run Commands
 
+The tools at CI's versions, and the build backend at its pins, as packaging-pr and the release workflows take them:
+
 ```bash
-python -m pip install --upgrade pip build twine
-python -m build
+python -m pip install -c .github/release-requirements.txt build twine
+PIP_CONSTRAINT=.github/build-requirements.txt python -m build
 python -m twine check dist/*
 
 python -m venv .venv-wheel-smoke
