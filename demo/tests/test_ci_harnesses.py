@@ -645,7 +645,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_f147_every_binding_ctest_has_a_timeout(self) -> None:
         # CI-7: the py_* CTest entries had no TIMEOUT, so a hung binding test held its CI job; the core groups have 600 s
-        text = (REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt"
+        if not cmake.is_file():  # the py-313 leg's demo home copies demo/, .github and pyproject.toml only
+            self.skipTest("no bindings/ in this copy: no binding ctest to time out")
+        text = cmake.read_text(encoding="utf-8")
         tests = set(re.findall(r"add_test\(NAME (py_\w+_tests)\b", text))
         self.assertTrue(tests, "trigger not reached: no binding ctest")
         timed = set()
