@@ -310,7 +310,18 @@ Uses cursor to avoid O(T) lookup per record — amortized O(1).
 The intervals over the range come from two binary searches per component
 (`tl_tombstones_slice`); when one component holds them all, the filter and the
 count read its array in place, else their union is built (`tl_snapshot_tombstones`,
-F-102). Each count deduction takes only the intervals over its own source.
+F-102). Each count deduction over L0, a memrun or the memtable takes only the
+intervals over its own records, and a memtable run checks only its records
+under one (two binary searches per interval). Over L1 a count takes the k
+intervals of its range, each found by binary search in the catalog; one newer
+than every L1 segment takes the segments it covers from `l1_prefix` (F-089).
+The filter passes a run of deleted records with one seek when the delete is
+newer than every source but L1; over L1 it checks the segments the seek would
+pass, and only when some L1 segment is as new as the delete
+(`tl_kmerge_iter_l1_stop`, F-233). A compaction after a delete and before its
+flush (`tl_delete_range` then `tl_compact`, which does not flush) makes L1
+that new: until a later compaction applies the delete, counts step over each
+L1 segment it covers.
 
 ### Compaction Flow
 
@@ -674,16 +685,16 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 | Append (in-order) | O(1) amortized | O(1) |
 | Append (OOO) | O(log H + T/H) amortized: one sort and one tombstone pass per head flush of H records | O(1) |
 | OOO seal | O(H log H) | O(H) |
-| Range query [t1, t2) | O(K log P + K log T + M), plus a copy of the k tombstones in range when two or more components hold some | O(K + k) |
-| Count [t1, t2) | O(K (log P + log T) + k log P) | O(k) when two or more components hold tombstones in range, else O(1) |
-| Point query at T | O(K log P) | O(K) |
-| Last record below a bound (`max_ts`, `prev_ts`) | at most 2 log2(G + 1) + 1 range counts | O(1) |
+| Range query [t1, t2) | O(log L + K log P + K log T + M), plus a copy of the k tombstones in range when two or more components hold some; a seek past deleted records steps over the L1 segments it passes only while one is as new as the delete | O(K + k) |
+| Count [t1, t2) | O(log L + K (log P + log T) + k (log L + K log P)), plus one step per memtable record under a tombstone; while an L1 segment is as new as a tombstone (a compaction ran after it before its flush), one step per L1 segment it covers | O(k) when two or more components hold tombstones in range, else O(1) |
+| Point query at T | O(log L + K log P) | O(K), plus up to 256 matches held; past that it streams them |
+| Last record below a bound (`max_ts`, `prev_ts`) | at most 2 log2(G + 1) + 1 range counts, each costing what a Count does, after an O(K) look at the stored records' bounds | what a Count takes |
 | Delete range | O(log T + k), plus one O(T) shift when the delete lands before pending tombstones | O(T) |
 | Delete debt calc | O(T + W) | O(1) |
 | Flush | O(M log M) | O(M) |
 | Compaction | O(S log K) | O(K + S) |
 
-Where: K = component count, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches (for a read: those in its range), S = segment records, H = OOO head size, W = window count, G = distance from the bound to the answer
+Where: K = component count (all of L1 is one), L = L1 segments, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches (for a read: those in its range), S = segment records, H = OOO head size, W = window count, G = distance from min(bound, largest stored record) to the answer
 
 ### Background Maintenance (Default)
 
