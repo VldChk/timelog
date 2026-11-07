@@ -21,6 +21,7 @@ extern void tl_py_iter_test_reset_failpoints(void);
 extern void tl_py_iter_test_fail_iternext_once(void);
 extern void tl_py_iter_test_fail_next_batch_once(void);
 extern _Atomic(uint64_t) tl_py_iter_test_counts;   /* range counts the iterators ran (F-089) */
+extern volatile int tl_py_iter_fail_count_once;     /* the next such count fails (cp7-b-8) */
 #endif
 
 static PyObject* test_module = NULL;
@@ -1465,6 +1466,44 @@ TEST(f089_iterator_creation_does_not_count)
 #endif
 }
 
+TEST(f089_failed_count_raises_and_is_retried)
+{
+#ifdef TL_PY_ITER_TEST_HOOKS
+    /* cp7-b-8 (F-089): len(it) and repr(it) count on first use, so a failed count, such as TL_ENOMEM with deletes in
+     * two places, raises from them. The next call counts again and gives the right answer. */
+    PyObject* g = Py_BuildValue("{s:O}", "Timelog", test_timelog_type);
+    ASSERT_NOT_NULL(g);
+    ASSERT_EQ(f089_run(g, "log = Timelog(maintenance='disabled')\n"
+                          "for t in range(10):\n"
+                          "    log.append(t, None)\n"
+                          "a, b = log.all(), log.all()\n"), 0);
+    tl_py_iter_fail_count_once = 1;
+    ASSERT_EQ(f089_run(g, "try:\n"
+                          "    len(a)\n"
+                          "except MemoryError:\n"
+                          "    pass\n"
+                          "else:\n"
+                          "    raise AssertionError('len() did not raise the failed count')\n"
+                          "assert len(a) == 10, len(a)\n"), 0);
+    ASSERT_EQ(tl_py_iter_fail_count_once, 0);   /* trigger reached */
+    tl_py_iter_fail_count_once = 1;
+    ASSERT_EQ(f089_run(g, "try:\n"
+                          "    repr(b)\n"
+                          "except MemoryError:\n"
+                          "    pass\n"
+                          "else:\n"
+                          "    raise AssertionError('repr() did not raise the failed count')\n"
+                          "assert 'remaining=10>' in repr(b), repr(b)\n"
+                          "assert len(list(b)) == 10\n"
+                          "a.close()\n"
+                          "log.close()\n"), 0);
+    ASSERT_EQ(tl_py_iter_fail_count_once, 0);
+    Py_DECREF(g);
+#else
+    ASSERT(0);
+#endif
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1536,6 +1575,7 @@ int main(int argc, char* argv[])
     /* Lazy len */
     printf("\n[Lazy len]\n");
     run_f089_iterator_creation_does_not_count();
+    run_f089_failed_count_raises_and_is_retried();
 
     tlpy_clear_test_module();
 

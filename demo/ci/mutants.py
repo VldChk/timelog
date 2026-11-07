@@ -2106,6 +2106,12 @@ mut("F-089-lazy", "py", "killed",
      "    (void)PyObject_Length((PyObject*)pyit);   /* MUTANT: creation counts the range again, as 1.4.0 */\n"
      "    return (PyObject*)pyit;\n"),
     why="every iterator counts its range when it is created (binding ctest f089_iterator_creation_does_not_count)")
+mut("F-089-retry", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "        if (st != TL_OK) {\n            return st;\n        }\n        self->counted = 1;\n",
+     "        if (st != TL_OK) {\n            self->counted = 1;   /* MUTANT: a failed count is never tried again */\n"
+     "            return st;\n        }\n        self->counted = 1;\n"),
+    why="after a failed count len(it) and repr(it) report 0 rows left instead of counting again (cp7-b-8; binding "
+        "ctest f089_failed_count_raises_and_is_retried)")
 mut("F-049-contains", "py", "killed",
     ("python/timelog/__init__.py", "            return next(it, None) is not None   # a record is a (ts, obj) tuple; no count (F-049)",
      "            return len(it) > 0   # MUTANT: 1.4.0 counts the point's matches"),
