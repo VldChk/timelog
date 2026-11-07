@@ -1617,7 +1617,8 @@ class TestProtocols:
         from timelog import Timelog
 
         bases = (0, 10_000, 20_000)                 # L1, L0, memtable
-        with Timelog(maintenance="disabled", busy_policy="flush") as log:
+        # a fixed window: CP6d sizes a default one from the data, and the L1 records would fill three windows
+        with Timelog(maintenance="disabled", busy_policy="flush", window_size=3_600_000) as log:
             for base in bases:
                 log.append(base + 1, None)
                 log.extend([(base + 2, k) for k in range(1000)])
