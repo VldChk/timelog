@@ -1375,6 +1375,50 @@ TEST_DECLARE(f205_one_far_record_never_sets_the_grid) {
     }
 }
 
+/* The L1 segments after cp6d-b-5's shape in a manual default log: 3 loads of
+ * 100,000 records, each at one timestamp a day apart and folded, then n
+ * records spread over the 3 days, folded; 0 on a failure. */
+static uint64_t f235_run(size_t n) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return 0;
+    }
+    tl_handle_t h = 0;
+    tl_status_t st = TL_OK;
+    for (tl_ts_t d = 0; d < 3 && st == TL_OK; d++) {
+        for (int i = 0; i < 100000 && st == TL_OK; i++) {
+            st = f216_add(tl, d * 24 * F104_HOUR, &h);
+        }
+        st = (st == TL_OK && f104_fold(tl) == TL_EOF) ? TL_OK : TL_EINTERNAL;
+    }
+    for (size_t i = 0; i < n && st == TL_OK; i++) {
+        st = f216_add(tl, 1 + (tl_ts_t)(i * (size_t)(72 * F104_HOUR - 1) / n), &h);
+    }
+    uint64_t n_l1 = (st == TL_OK && f104_fold(tl) == TL_EOF) ? tl_manifest_l1_count(tl->manifest) : 0;
+    tl_close(tl);
+    return n_l1;
+}
+
+/* F-235: loads stamped at one timestamp size no window. Their fill times are
+ * 0, so the log keeps its open-time hour, and the records spread over the 3
+ * days later take at most one L1 segment per hour, 72, at n and at 10n. A zero
+ * median gave a one-tick window: one segment per later record. */
+TEST_DECLARE(f235_one_timestamp_loads_keep_the_open_window) {
+    static const size_t N[2] = {1000, 10000};
+    uint64_t n_l1[2];
+    for (int k = 0; k < 2; k++) {
+        n_l1[k] = f235_run(N[k]);
+        TEST_ASSERT_MSG(n_l1[k] > 0, "trigger not reached: the loads did not load and compact");
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "F-235: %llu L1 segments at 1,000 later records, %llu at 10,000 (want at most 72)",
+             (unsigned long long)n_l1[0], (unsigned long long)n_l1[1]);
+    TEST_ASSERT_MSG(n_l1[0] <= 72 && n_l1[1] <= 72, msg);
+}
+
 /*===========================================================================
  * Compaction Due on Pending Tombstones (F-102 item 5, D19)
  *
@@ -3835,6 +3879,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_sparse_data_gets_wide_windows);
     RUN_TEST(f104_small_first_compaction_does_not_set_the_grid);
     RUN_TEST(f205_one_far_record_never_sets_the_grid);
+    RUN_TEST(f235_one_timestamp_loads_keep_the_open_window);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);

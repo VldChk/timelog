@@ -433,9 +433,9 @@ TEST_DECLARE(f032_adapt_e2e_compaction_commits_window) {
     tl_close(tl);
 }
 
-/* Every timestamp equal: every fill time is 0, and the window is one tick,
- * not "no estimate" (the picker's floor, wd < 1 gives 1). */
-TEST_DECLARE(f032_every_timestamp_equal_gives_one_tick) {
+/* F-235: every timestamp equal: every fill time is 0, which sizes nothing, so
+ * the log keeps its open-time window (CP6d gave one tick). */
+TEST_DECLARE(f235_every_timestamp_equal_keeps_the_open_window) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.adaptive.target_records = 4;
@@ -455,8 +455,40 @@ TEST_DECLARE(f032_every_timestamp_equal_gives_one_tick) {
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
     tl_stats_t stats;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    TEST_ASSERT_EQ(1, stats.adaptive_window);
+    TEST_ASSERT_EQ(50000, stats.adaptive_window);
     TEST_ASSERT_EQ_U64(1, stats.segments_l1);
+    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    tl_snapshot_release(snap);
+    tl_close(tl);
+}
+
+/* F-032: a median fill time above 0 but under one tick gives one tick, not "no
+ * estimate". 60,000 records at each of ticks 0, 1 and 2 in a default log: the
+ * median fill time is 1 tick, scaled by 65,536 / 65,538 (the sample's stride
+ * rounds r up), so the window is the floor, one tick, and L1 holds 3 segments. */
+TEST_DECLARE(f032_a_fill_time_under_one_tick_gives_one_tick) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = (size_t)64 << 20;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t t = 0; t < 3; t++) {
+        for (int i = 0; i < 60000; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, t, (tl_handle_t)(uintptr_t)(i + 1)));
+        }
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_EQ(1, stats.adaptive_window);
+    TEST_ASSERT_EQ_U64(3, stats.segments_l1);
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -507,5 +539,6 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_e2e_stats_disabled_shows_window);
     RUN_TEST(adapt_e2e_stats_enabled_window);
     RUN_TEST(f032_adapt_e2e_compaction_commits_window);
-    RUN_TEST(f032_every_timestamp_equal_gives_one_tick);
+    RUN_TEST(f235_every_timestamp_equal_keeps_the_open_window);
+    RUN_TEST(f032_a_fill_time_under_one_tick_gives_one_tick);
 }
