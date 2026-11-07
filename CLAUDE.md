@@ -201,12 +201,31 @@ This minimizes lock contention while ensuring consistency.
 
 ### 9. Window Grid Freeze (C-10)
 
-Once any L1 segment exists, the adaptive window grid is **frozen**:
-- `window_grid_frozen` flag set on first L1 creation
-- Prevents window resizing that would invalidate L1 partitioning
-- Checked in `tl_compact_one()` before applying new window size
-- Without adaptive sizing, the default window (`window_size = 0`) is widened at most once, before the freeze, for
-  sparse L0 records: doubled to one page of records per window, at most 24x (F-104)
+L1 windows come from the window grid (`tl_grid_t`, at most `TL_GRID_MAX` = 48 epochs, each one window size over a
+time range). A log picks its window during a warm-up, then the grid is **frozen** (`tl_compact_one()`):
+- Every log picks except one with an explicit `window_size` and `target_records == 0`, which keeps one epoch for
+  good: `pick = !tl->window_grid_frozen && (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0)`
+- The target is `target_records`, or 65,536 when it is 0: `target = a->target_records ? a->target_records :
+  TL_WINDOW_TARGET`. The window is the lower median fill time of `target` records over a sample of stored
+  timestamps, then `min_window`, `max_window` and `window_quantum` apply (`tl_adaptive_window`)
+- The warm-up lasts W = min(16 x target, max(2^20, target)) stored records, 2^20 at the default:
+  `warm = TL_MIN(w16, TL_MAX(TL_WINDOW_WARMUP, target))`. It estimates at the first compaction, at each doubling
+  of the stored records and once at W: `basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)`
+- While L1 is empty, an estimate replaces the grid: `tl_grid_init(&grid, w, tl->config.window_origin)`
+- With L1, an estimate more than 2x from the epoch that holds the median L0 record, `(x > 2 * y || y > 2 * x)`,
+  starts an epoch `[b, c)` in the L1 gap past `lo`, the last L1 segment that starts at or below that median, up to
+  the next segment `hi` (`tl__switch_epoch`): `tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;` and
+  `tl_ts_t c = (hi == NULL) ? TL_TS_MAX : hi->window_start;`. No gap or a full grid leaves the grid as it is:
+  `(hi != NULL && b >= c) || !tl_grid_split(g, b, c, hi != NULL, w, &ng)`
+- When `lo`'s window reaches past `b`, `(lo->window_end_unbounded || lo->window_end > b)`, the cut re-declares `lo`
+  with its window ending at `b`: the same pages, generation and watermark, published alone before the compaction:
+  `tl_compact_cut_init(&c, tl, cut, cut->max_ts + 1)`, built by `tl_segment_build_l1_pages(..., old->window_start,
+  end, false, old->generation, old->applied_seq, ...)`
+- The estimate at or past W freezes the grid for good: `freeze = total >= warm;` then
+  `tl->window_grid_frozen = true;`
+- L1 segments stay in time order and disjoint through every epoch and cut: the chained L1 source walks them in
+  window order with no heap between segments (`tl_plan.c`: "L1: non-overlapping, sorted by window_start, so one
+  source walks the segments the range overlaps")
 
 ### 10. L1 Validation in Release Mode (H-12, H-14)
 
@@ -715,7 +734,8 @@ After bulk ingestion, switch back to background maintenance for ongoing writes.
 6. L1 selection by record bounds — violates non-overlap (use window bounds)
 7. Ring buffer index via addition — use subtraction-based formula (H-07)
 8. Memview capture without epoch validation — stale data (H-09)
-9. Changing window size after L1 exists — violates grid freeze (C-10)
+9. Changing a window after the grid froze, or starting an epoch outside an L1 gap — violates grid freeze and
+   L1 order (C-10)
 10. Cross-page ordering not checked — sortedness violation (H-13)
 11. Delete debt O(T*W) algorithm — use cursor-based O(T+W) (H-18)
 12. PageSpan hook fires before arming — symmetric arm/fire pattern (H-15)
