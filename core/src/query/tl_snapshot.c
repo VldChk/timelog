@@ -14,6 +14,7 @@
 #ifdef TL_TEST_HOOKS
 tl_atomic_u32 tl_test_tomb_visits_on;   /* tl_tombstone_utils.h: the tombstone intervals a read walks */
 tl_atomic_u64 tl_test_tomb_visits;
+tl_atomic_u64 tl_test_record_checks;     /* tl_tombstone_utils.h: the memtable records a count checks */
 #endif
 
 /*===========================================================================

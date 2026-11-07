@@ -338,6 +338,7 @@ TL_INLINE uint64_t tl__count_visible_sorted_range(
                                                   last == TL_TS_MAX);
     tl_intervals_cursor_t cur;
     TL_TEST_TOMB_VISITS(over.len);   /* the intervals the cursor may walk */
+    TL_TEST_RECORD_CHECKS(hi - lo);  /* the records the loop checks */
     tl_intervals_cursor_init(&cur, over);
 
     uint64_t visible = 0;
