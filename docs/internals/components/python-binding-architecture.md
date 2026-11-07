@@ -25,6 +25,14 @@ Sources:
   attached thread state is the only precondition the binding relies on.
   All mutable extension state is explicitly synchronized — see LLD §5.4
   for the synchronization matrix.
+- Locks: `core_lock` (lifecycle and engine entry, short attached sections),
+  the op token `op_busy` + `op_lock` (held, detached, by the one thread in a
+  long engine call or a write's backpressure wait), `live_lock` (the
+  live-payload table) and `pin_lock` (the open readers of the interval gate),
+  and per-object critical sections. Order: `core_lock` before `op_lock`,
+  `live_lock` or `pin_lock`, which are leaves. No Python runs under any of
+  them, and no thread re-attaches holding one of the four locks. Full rules:
+  LLD §5.4.
 
 ## Iterators and Views
 

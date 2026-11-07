@@ -461,7 +461,10 @@ Before any operation that may execute Python or trigger user callbacks/finalizer
 
 - `core_lock`
 - `live_lock`
+- `pin_lock`
 - any active Python object critical section
+
+The op token is held only while detached, so no Python can run under it.
 
 This rule applies to paths involving:
 
@@ -488,17 +491,17 @@ To avoid ABBA deadlocks, the binding uses this order:
    (a write's registration, F-173; a reader's pin entry, F-152) or alone. A write registers at most 4,096
    payloads per `live_lock` hold; a larger batch registers its payloads before it takes `core_lock`, chunk by
    chunk (F-211)
-4. enter Python object critical sections only for short object-local field access
+4. enter Python object critical sections only for short object-local field access, never while holding a binding lock
 5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
-No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call holds the op token (L1b) instead, and the op token is released before re-attaching. Keep that rule.
+No thread re-attaches owning a binding lock: no section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS` (a long engine call holds the op token, L1b, instead, and releases it before re-attaching), and `live_lock` and `pin_lock` holders never detach. Keep that rule.
 
 ### Synchronization matrix
 
 | Object / state | Protection | Notes |
 |---|---|---|
-| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | No unlocked production reads unless a dedicated atomic mirror is introduced and documented. |
+| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | `tl` and `closed` are atomic mirrors: stored (release) under `core_lock`, loaded (acquire) without it by the unlocked fast paths (`CHECK_CLOSED`, the `closed` property, `close()`'s idempotence check); the engine entries re-check them under `core_lock` (`tl_py_lock_checked`, `tl_py_lock_writable`). |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
 | `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
 | `tl_py_handle_ctx` pin list, blocked lists, `pin_epoch` increments | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
@@ -526,7 +529,7 @@ UNINITIALIZED
 
 Rules:
 - transitions are only made under `core_lock`;
-- `closed` is protected by `core_lock` unless the implementation deliberately introduces a documented atomic mirror;
+- `closed` is written under `core_lock`; it is an atomic mirror, read without the lock only by the fast paths above;
 - any fast-path unlocked `closed` checks must be audited and removed or atomically synchronized.
 
 ## 5.5 Thread-state discipline

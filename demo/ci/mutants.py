@@ -369,6 +369,9 @@ mut("F-145-tracked", "ci", "killed", (LA, '"ls-files", "-z"]', '"ls-files", "-z"
 mut("F-145-gate", "ci", "killed", ("bindings/cpython/src/module.c", "static struct PyModuleDef timelog_module = {",
                                    "static PyObject* g_cache = NULL;\nstatic struct PyModuleDef timelog_module = {"),
     why="a new process-global PyObject* cache in the binding: v1.4.0's gate passes it")
+mut("F-100", "ci", "killed", ("bindings/cpython/include/timelogpy/py_timelog.h",
+                              " *     - pin_lock on the handle context's open readers (the interval gate)\n", ""),
+    why="the binding's list of its synchronization layers leaves out pin_lock again, as v1.4.0's LLD did")
 RC = "demo/ci/run_compat_baseline.py"
 mut("F-058-status", "ci", "killed", (RC, '    if summary["exit_code"] != 0:\n        return "fail"\n', ""),
     why="a compat leg is classified without its process's exit status")

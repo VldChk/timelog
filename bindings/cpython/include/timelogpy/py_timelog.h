@@ -18,6 +18,7 @@
  *     - atomic mirrors for the hot-path closed/tl fields
  *     - per-object Py_BEGIN_CRITICAL_SECTION on mutable extension fields
  *     - live_lock on the handle context's live-handle table
+ *     - pin_lock on the handle context's open readers (the interval gate)
  *     - atomic refcount on the core tl_pagespan_owner
  *     - lock-free retired-stack between maintenance thread and drain
  *
