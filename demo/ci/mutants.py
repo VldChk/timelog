@@ -105,8 +105,8 @@ PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.
 # Core survivors that the oracle suite kills (every survives: row of the core run through it, 10 Oct at 518b77a): their
 # rows live in the oracle suite. bg-never-compacts and M10d also die in fuzz_ops cfg 10, but core/U2's tests kill them
 # deterministically, so their rows stay in the core suite. The other core survivors survived the oracle suite too (12 at
-# 518b77a): adaptive-no-density changes window sizes, not records (no-grid-freeze now dies there too, through
-# diff_model's adaptive logs, cp0-fix-b); S4a and S4b sit in the residual
+# 518b77a): adaptive-no-density changed window sizes, not records (retired in CP6d with the EWMA's last use); S4a and
+# S4b sit in the residual
 # builder, which the API cannot reach (F-041) but the white-box core suite can; S6 needs an explicit compaction to fail
 # with ENOMEM; the oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*). Each now has a
 # core killer (core/U5, core/U10, validators, unit killers); S1 and enomem-wipes-data also have core rows since then.
@@ -114,9 +114,8 @@ ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # 
 
 # ---- R/verify-codex-ci/mut.py (C suite) and pymut.py (the same text against the Python suite) ----------------------
 CODEX = {
-    "adaptive-candidate-identity": [(CMP, "        candidate_window = tl_adaptive_compute_candidate(\n            &tl->adaptive,\n            &tl->config.adaptive,\n            original_window);\n", "        candidate_window = original_window; /* MUTATION */\n")],
-    "adaptive-never-commits": [(CMP, "            tl->effective_window_size = candidate_window;\n", "            /* MUTATION: window never committed */\n")],
-    "adaptive-no-density": [(TL, "    if (st == TL_OK && tl->config.adaptive.target_records > 0) {\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n", "    if (0 && st == TL_OK && tl->config.adaptive.target_records > 0) { /* MUTATION */\n        TL_LOCK_MAINT(tl);\n        tl_adaptive_update_density(&tl->adaptive,\n")],
+    "adaptive-candidate-identity": [(CMP, "            if (pst == TL_OK && w > 0) {\n", "            w = 0; /* MUTATION */\n            if (pst == TL_OK && w > 0) {\n")],
+    "adaptive-never-commits": [(CMP, "        tl->effective_window_size = candidate_window;\n        tl->window_basis = basis;\n", "        /* MUTATION: window never committed */\n        tl->window_basis = basis;\n")],
     "bg-never-compacts": [(TL, "        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&\n", "        if (0 && (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) && /* MUTATION */\n")],
     "bg-never-flushes": [(TL, "        if (work & TL_WORK_FLUSH) {\n            tl_status_t st = TL_EOF;\n", "        if (0 && (work & TL_WORK_FLUSH)) { /* MUTATION */\n            tl_status_t st = TL_EOF;\n")],
     "iter-drops-every-second": [(TL, "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n    if (st == TL_EOF) {\n        it->done = true;\n    }\n    return st;\n", "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n    if (st == TL_OK) { /* MUTATION */\n        tl_record_t skipped;\n        if (tl_filter_iter_next(&it->filter, &skipped) != TL_OK) { it->done = true; }\n    }\n    if (st == TL_EOF) {\n        it->done = true;\n    }\n    return st;\n")],
@@ -125,7 +124,7 @@ CODEX = {
     "flush-fails": [(TL, "tl_status_t tl_flush(tl_timelog_t* tl) {\n", "tl_status_t tl_flush(tl_timelog_t* tl) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "append-fails": [(TL, "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n", "tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
     "compact-always-einternal": [(CMP, "tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {\n    TL_ASSERT(tl != NULL);\n", "tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {\n    TL_ASSERT(tl != NULL);\n    if (tl != NULL) return TL_EINTERNAL; /* MUTATION */\n")],
-    "no-grid-freeze": [(CMP, "                tl->window_grid_frozen = true;\n", "                /* MUTATION: grid never frozen */\n")],
+    "no-grid-freeze": [(CMP, "        if (freeze) {\n            tl->window_grid_frozen = true;\n", "        if (freeze) {\n            /* MUTATION: grid never frozen */\n")],
     "pending-never-cleared": [(TL, "        if (was_explicit && !keep) {\n", "        if (0 && was_explicit && !keep) { /* MUTATION */\n")],
     "enomem-wipes-data": [(TL, "        tl_status_t st = tl_compact_one(tl, &capped);\n\n        /* An explicit request stays armed", "        tl_status_t st = tl_compact_one(tl, &capped);\n        if (st == TL_ENOMEM) { (void)tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX); } /* MUTATION */\n\n        /* An explicit request stays armed")],
     "no-open-log": [(TL, "    TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",", "    if (0) TL_LOG_INFO(\"timelog opened: time_unit=%d, page_bytes=%zu, memtable_bytes=%zu\",")],
@@ -134,11 +133,12 @@ CODEX = {
 # patch 03) and no-periodic-wake (the worker re-evaluates its work on every wake). The obs-* entries only instrument.
 # The two adaptive-window rows are killed by F-032's test since core/U5 (CP2a). The two bg-never-* rows (re-anchored
 # by core/U2) are killed by its background-worker tests; bg-never-flushes also by f003_wait_backpressure_relieved; both
-# by f118_background_worker_liveness. adaptive-no-density and no-grid-freeze: f118_adaptive_grid_freeze (unit killers).
+# by f118_background_worker_liveness. no-grid-freeze: f118_adaptive_grid_freeze (unit killer).
 # adaptive-never-commits, compact-always-einternal, no-grid-freeze and enomem-wipes-data re-anchored by cp5-fix-a
-# (tl_compact_one publishes once, without its attempt loop).
+# (tl_compact_one publishes once, without its attempt loop). CP6d re-anchored the three adaptive rows to the picker's
+# result and the estimate's commit block, and retired adaptive-no-density: the EWMA sets no window since.
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
-               ("adaptive-no-density", "killed"), ("bg-never-compacts", "killed"),
+               ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("flush-fails", "killed"), ("append-fails", "killed"),
                ("compact-always-einternal", "killed"), ("no-grid-freeze", "killed"),
@@ -150,20 +150,19 @@ mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
 # bg-never-flushes to test_f118_for_streaming_worker_flushes_on_its_own (test_api_simplification.py). enomem-wipes-data
 # stays: Python has no allocation hook to fail a compaction with; the core and oracle suites kill it.
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
-               ("adaptive-no-density", "killed"), ("bg-never-compacts", "killed"),
+               ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
                ("delete-wipes-all", "killed"), ("no-grid-freeze", "killed"),
                ("enomem-wipes-data", "survives:F-118")]:
     mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut", threaded=n == "bg-never-compacts")
-# F-032 (core/U5, CP2a): the manual-flush density feed and the one-quantum floor of the quantum snap.
-mut("F-032-flush", "core", "killed", (TL, "        flush_metrics_add(mr, &metrics);\n", ""),
-    why="tl_flush feeds no density sample: a manually flushed log keeps its configured window")
-mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;",
-                                     "    return (snapped > 0) ? (tl_ts_t)snapped : current_window;"),
-    why="a candidate below half a quantum keeps the current window instead of one quantum")
-mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "        return (wi > 0) ? (tl_ts_t)wi : 1;",
-                                        "        return (wi > 0) ? (tl_ts_t)wi : current_window;"),
-    why="without a quantum, a candidate below 0.5 keeps the current window instead of 1")
+# F-032 (core/U5, CP2a): the one-quantum floor of the quantum snap. CP6d moved both rows to the integer snap and the
+# picker's one-tick floor, and retired F-032-flush: the flush's density feed sets no window since.
+mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? snapped : q;",
+                                     "    return (snapped > 0) ? snapped : w;"),
+    why="a window below half a quantum stays below one quantum (f032_snap_small_candidate_is_one_quantum)")
+mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "(wd < 1.0) ? 1 :", "(wd < 1.0) ? 0 :"),
+    why="fill times under one tick give no window, read as no estimate: every timestamp equal keeps the open-time "
+        "window (f032_every_timestamp_equal_gives_one_tick)")
 # core/U3 (CP2a): validate_config; killed by the f113 / f114 / f153 tests in test_api_semantics.c.
 mut("F-113", "core", "killed", (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||\n         a->realloc_fn != NULL || a->free_fn != NULL) &&\n        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
                                 "    if (a->malloc_fn != NULL && a->realloc_fn == NULL) {   /* MUTANT: v1.4.0's rule */"),
@@ -225,7 +224,7 @@ ALGO_M = [
     ("M06b", "core/src/query/tl_submerge.c", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts >= target) {\n            break;\n        }", "        const tl_heap_entry_t* entry = tl_heap_peek(&sm->heap);\n        if (entry->ts > target) {\n            break;\n        }", "delta merge seek pops entries equal to the target", "killed"),
     ("M07", "core/src/storage/tl_page.c", "    page->max_ts = records[count - 1].ts;", "    page->max_ts = records[count > 1 ? count - 2 : 0].ts;", "page max_ts fence from the second-to-last row", "killed"),
     ("M08a", "core/src/query/tl_segment_range.h", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_start_ge(cat, t2);", "    size_t last = t2_unbounded ? tl_page_catalog_count(cat)\n                               : tl_page_catalog_find_first_ge(cat, t2);", "range end page located with the max_ts fence", "killed"),
-    ("M08b", CMP, "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n            }", "                current_wid = rec_wid;\n                tl_window_bounds(current_wid, ctx->window_size, ctx->window_origin,\n                                  &current_window_start, &current_window_end,\n                                  &current_end_unbounded);\n                continue; /* MUTANT */\n            }", "compaction drops the first record of each window", "killed"),
+    ("M08b", CMP, "            tl_grid_window(&ctx->grid, min_entry.ts,\n                           &current_window_start, &current_window_end, &current_end_unbounded);\n        }", "            tl_grid_window(&ctx->grid, min_entry.ts,\n                           &current_window_start, &current_window_end, &current_end_unbounded);\n            continue; /* MUTANT */\n        }", "compaction drops the first record of each window", "killed"),  # re-anchored by CP6d: the grid
     ("M08c", "core/src/storage/tl_manifest.c", "        if (m->l1[mid]->max_ts < t1) {", "        if (m->l1[mid]->max_ts <= t1) {", "L1 search skips a segment whose max_ts == t1", "killed"),
     ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview: a capture a flush overtook is cached and counts the memrun twice (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 87,420 records for 43,729; first in run order: delta_memtable_pop_updates_epoch)", "killed"),
     ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview: a capture a delete overtook is cached and the deleted records come back (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 43,729 records for 43,629)", "killed"),
@@ -267,8 +266,11 @@ mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t sta
     why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
 mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
-mut("F-110", "core", "killed", (CMP, "                span_diff = INT64_MAX;", "                return TL_EOVERFLOW;   /* MUTANT */"),
-    why="stack 03: a window span over 2^63 fails selection; killed by stack 03's test")
+mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left
+    ("core/src/storage/tl_window.c", "            (uint64_t)d >= UINT64_MAX - n) {\n            return UINT64_MAX;",
+     "            (uint64_t)d >= UINT64_MAX - n) {\n            return 0;   /* MUTANT */"),
+    why="stack 03: a window span past 2^64 windows no longer saturates (F-110's own test sees no failure: the cap "
+        "then lets more inputs in); killed by the grid unit test's saturation case (f104_the_grid_maps_and_splits)")
 mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (hi < n && m->l1[hi]->min_ts < t2) {",
@@ -346,8 +348,8 @@ mut("F-093", "py-dbg", "killed", (PYT, "    if (!PyObject_GC_IsTracked((PyObject
 mut("F-030", "core", "killed", (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n", "    /* MUTANT: no fork-child check in tl_close */\n"),
     why="tl_close in a fork child stops, destroys and frees the parent's state")
 # F-026 (core/U5, CP2a): the defect is undefined behaviour and changes no value, so its row runs in core-san.
-mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (remainder >= q / 2 + q % 2) {",
-                                    "    if (remainder >= (q + 1) / 2) {"),
+mut("F-026", "core-san", "killed", ("core/src/maint/tl_adaptive.c", "    if (w % q >= q / 2 + q % 2 && snapped <= TL_TS_MAX - q) {",
+                                    "    if (w % q >= (q + 1) / 2 && snapped <= TL_TS_MAX - q) {"),
     why="half-up threshold overflows at window_quantum = INT64_MAX")
 # F-169's mutant only adds a build warning; since F-080 the binding builds with -Werror, so the failed build is its
 # kill (build_kills).
@@ -680,11 +682,11 @@ mut("bp-wait-never-times-out", "oracle", "killed",
     (TL, "timeout_ms,\n                                                   &tl->maint_running);",
      "UINT32_MAX,   /* MUTANT */\n                                                   &tl->maint_running);"),  # re-anchored after cp2a-a-4
     why="tl_wait_backpressure ignores its timeout and waits until the worker makes room (CP0-B-3)")
-mut("no-grid-freeze-oracle", "oracle", "killed", *CODEX["no-grid-freeze"],
-    why="the window grid never freezes: the adaptive window moves after the first L1 segment, compaction fails")
-_SNAP = ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? (tl_ts_t)snapped : q;")
-mut("snap-no-floor", "oracle", "killed", (*_SNAP, "    return (tl_ts_t)snapped;   /* MUTANT */"),
-    why="the quantum snap returns 0 for a candidate below half a quantum: every compaction then fails (EINVAL)")
+# CP6d retired no-grid-freeze-oracle: a grid that never freezes keeps switching correctly, so the oracle sees no wrong
+# answer (the core and py rows keep its mutant); and moved snap-no-floor to core: a window of 0 reads as no estimate.
+mut("snap-no-floor", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return (snapped > 0) ? snapped : q;",
+                                        "    return snapped;   /* MUTANT */"),
+    why="the quantum snap returns 0 for a window below half a quantum (f032_snap_small_candidate_is_one_quantum)")
 
 # ---- cp2a-fix (CP2a fix-up): F-196 to F-198, cp2a-a-4, and lens c's test gaps (cp2a-c-1 to cp2a-c-7) --------------
 mut("F-042-compact", "core", "killed",
@@ -1261,56 +1263,91 @@ mut("F-045-tombs-oracle", "oracle", "killed",
     (CMP, "                if (iv->max_seq > tl_segment_applied_seq(l1)) {",
      "                if (0 && iv->max_seq > tl_segment_applied_seq(l1)) {   /* MUTANT */"),
     why="an input tombstone selects no L1 segment: the records it deletes come back once the merge consumes it")
-# The default window widened once at the first compaction, at most 24x (F-104, D6). Re-anchored for its commit, which
-# now also commits the widened window: adaptive-never-commits (the window commit is one line for both).
+# The default window from the data (CP6d commit 2): a log without an explicit window_size picks, as one with
+# target_records does. D6's widening, D31's small first compaction and F-205's window count went with it, and their rows
+# (F-104-cap, F-104-evidence, F-104-freeze-oracle, F-104-small-alone, F-104-small-oracle, F-205-stop-oracle) retired; the
+# names F-104, F-104-small and F-205 now plant the same findings in the picker.
+mut("F-216", "core", "killed",
+    (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
+     "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
+    only("f216_the_unit_does_not_change_the_segments"),
+    why="the default window stays one hour in time_unit: hourly data as ns integers takes 20,000 L1 segments "
+        "(f216_the_unit_does_not_change_the_segments)")
+mut("F-216-py", "py", "killed",
+    (CMP, "                (tl->config.window_size == 0 || tl->config.adaptive.target_records > 0);",
+     "                (tl->config.adaptive.target_records > 0);   /* MUTANT: the default keeps one hour in the unit */"),
+    why="the same through bulk_append (test_f216_ns_and_ms_get_the_same_segments)")
+# F-213 (CP6d commit 4): the six adaptive settings that do nothing since 1.5 warn.
+mut("F-213", "py", "killed",
+    (PYF, "_DEAD = (\"alpha\", \"warmup_flushes\", \"stale_flushes\", \"hysteresis_pct\", \"failure_backoff_threshold\",\n"
+          "         \"failure_backoff_pct\")",
+     "_DEAD: tuple[str, ...] = ()   # MUTANT: the dead keys warn nothing"),
+    why="adaptive={'alpha': ...} warns nothing and adaptive_alpha warns only F-124's text "
+        "(test_f213_old_adaptive_settings_warn_and_change_nothing)")
+mut("F-213-iter", "py", "killed",
+    (PYF, "    dead = [key for key in _DEAD if key in group] if isinstance(group, dict) else []",
+     "    dead = [key for key in group if key in _DEAD] if isinstance(group, dict) else []   # MUTANT: iterates it"),
+    why="the dead-key scan iterates the caller's adaptive dict: a thread changing it during the constructor raises "
+        "RuntimeError (test_f213_the_dead_key_scan_never_iterates_the_callers_dict; on 3.14t also "
+        "test_f004_config_dict_mutated_during_construction)")
+# F-216's unit warning (CP6d commit 3): once per log opened without time_unit, above the ms value of 9999-12-31.
+mut("F-216-warn", "py", "killed",
+    (PYT, "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n",
+     "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n"
+     "    return 0;   /* MUTANT: no unit warning */\n"),
+    why="ns timestamps without time_unit never warn (test_f216_ns_timestamps_warn_once_at_the_callers_line)")
+mut("F-216-warn-stream", "py", "killed",
+    (PYT, "        if (tl_py_unit_check(self, ts_ll, 2) < 0) {   /* 2: past the facade's extend */",
+     "        if (0) {   /* MUTANT: the streaming extend never checks */"),
+    why="the facade's extend() never warns (test_f216_ns_timestamps_warn_once_at_the_callers_line[extend_pairs])")
+mut("F-216-warn-tuple", "py", "killed",
+    (PYT, "            if (tl_py_unit_check(self, ts_ll, 1) < 0) {\n                goto error_seq;",
+     "            if (0) {   /* MUTANT: the tuple path never checks */\n                goto error_seq;"),
+    why="_CTimelog.extend(log, list) never warns (test_f216_ns_timestamps_warn_once_at_the_callers_line"
+        "[extend_tuple])")
+mut("F-216-warn-unit", "py", "killed",
+    (PYT, "    atomic_store_explicit(&self->unit_hint, time_unit_set ? 0 : 1, memory_order_relaxed);",
+     "    atomic_store_explicit(&self->unit_hint, 1, memory_order_relaxed);   /* MUTANT: armed with time_unit too */"),
+    why="a log opened with time_unit='ms' warns about ns data (test_f216_no_unit_warning_when_time_unit_was_passed)")
+mut("F-216-warn-sentinel", "py", "killed",
+    (PYT, "#define TL_PY_UNIT_BOUND 253402300799999LL",
+     "#define TL_PY_UNIT_BOUND 100000000000000LL   /* MUTANT: the bound at 10^14 */"),
+    why="ms data up to 9999-12-31 warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
+mut("F-216-warn-max", "py", "killed",
+    (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == TL_TS_MAX ||",
+     "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT: TL_TS_MAX warns */"),
+    why="a TL_TS_MAX sentinel warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
 mut("F-104", "core", "killed",
-    (CMP, "    if (sparse_check) {\n        candidate_window = tl__sparse_window(tl, original_window);\n    }",
-     "    if (sparse_check && 0) {   /* MUTANT: v1.4.0 keeps the one-hour default */\n"
-     "        candidate_window = tl__sparse_window(tl, original_window);\n    }"),
-    why="the default window is never widened: sparse data makes one L1 segment per record "
-        "(f104_sparse_default_window_widens_once)")
-mut("F-104-cap", "core", "killed",
-    (CMP, "#define TL_SPARSE_WINDOW_CAP 24", "#define TL_SPARSE_WINDOW_CAP 1000000   /* MUTANT: no cap */"),
-    why="the widening has no cap (D6): 20,000 hourly records take 8,192-hour windows, and every later delete or late "
-        "record rewrites up to 8,192 hours (f104_sparse_default_window_widens_once)")
-mut("F-104-evidence", "core", "killed",  # re-anchored by cp5-fix-c: the estimate walks the records (F-205)
-    (CMP, "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n",
-     "            if (tl_segment_iter_next(&it, &rec) == TL_OK && rec.ts <= next) {\n"
-     "                rec.ts = TL_MAX(TL_MIN(rec.ts, tl_manifest_l0_get(m, i)->min_ts), from);   /* MUTANT */\n"),
-    why="the widening reads L0 bounds that tombstones widen: dense data with a cutoff takes the 24-hour cap "
-        "(f104_dense_explicit_and_adaptive_keep_their_window)")
-mut("F-104-freeze-oracle", "oracle", "killed",
-    (CMP, "    } else if (!tl->window_grid_frozen && tl->config.window_size == 0) {",
-     "    } else if (tl->config.window_size == 0) {   /* MUTANT */"),
-    why="the default window widens again after the grid froze: an output window overlaps the L1 segments of the old "
-        "grid and compaction fails (diff_model; f104_widening_stops_at_one_page_per_window kills it in core)")
-# ---- cp5-fix-c (CP5 fix-up): the windows the records touch (F-205), a small first compaction (D31), the window in
-# tl_stats (CP5-B-3), and the CP5 tests that pinned nothing (CP5-C-9, CP5-C-4) ----------------------------------------
-_SMALL = (CMP, "        if (n >= 2 && tl__l0_windows(m, w, origin, n) == n) {")
+    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+     "            w = TL_MIN(w, tl_window_default_size(tl->config.time_unit));   /* MUTANT: one hour at most */\n"),
+    only("f104_sparse_data_gets_wide_windows"),
+    why="the picked window is capped at one hour in the unit: daily data keeps one segment per record "
+        "(f104_sparse_data_gets_wide_windows)")
+mut("F-104-small", "core", "killed",
+    (CMP, "                freeze = total >= warm;", "                freeze = true;   /* MUTANT: the first estimate freezes */"),
+    only("f104_small_first_compaction_does_not_set_the_grid"),
+    why="a small first compaction sets the grid for good: 10 records 1 ms apart, then 20,000 hourly ones, make "
+        "20,001 L1 segments (f104_small_first_compaction_does_not_set_the_grid)")
 mut("F-205", "core", "killed",
-    (CMP, "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {",
-     "        next = (found && from != TL_TS_MIN) ? from : next;   /* MUTANT: every window in the span */\n"
-     "        if (!found || tl_window_id_for_ts(next, w, origin, &wid) != TL_OK) {"),
-    why="the estimate counts every window from the oldest record to the newest, the span: one far record makes dense "
-        "data take the 24-hour cap (f205_one_far_record_keeps_the_default_window)")
-mut("F-104-small", "core", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
-    why="a first compaction under a page keeps one hour for good: 10 hourly records compacted first, then 20,000, "
-        "make 20,010 L1 segments (f104_small_first_compaction_widens_when_every_record_is_alone)")
-mut("F-104-small-alone", "core", "killed", (*_SMALL, "        if (n >= 2) {   /* MUTANT */"),
-    why="any first compaction under a page widens to the cap: 100 records within one second freeze 24 hours "
-        "(f104_dense_explicit_and_adaptive_keep_their_window)")
-mut("F-104-small-oracle", "oracle", "killed", (*_SMALL, "        if (0 && n >= 2 && tl__l0_windows(m, w, origin, n) == n) {   /* MUTANT */"),
-    why="the same, reached by diff_model's sparse first phase: a few records alone in their hours keep one hour "
-        "(1 of 40 logs)")
-mut("F-205-stop-oracle", "oracle", "killed",
-    (CMP, "    while (count < stop) {", "    while (count + 1 < stop) {   /* MUTANT */"),
-    why="the window count stops one short, so the first compaction never widens: diff_model's sparse first phase "
-        "freezes one hour (4 of 40 logs)")
-_STATS = (TL, "        out->adaptive_window = tl->effective_window_size;\n        if (tl->config.adaptive.target_records > 0) {\n",
-          "        if (tl->config.adaptive.target_records > 0) {\n"
-          "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n")
+    ("core/src/maint/tl_adaptive.c",
+     "        uint64_t r = TL_MIN(target / stride + (target % stride != 0), (uint64_t)k / 2);",
+     "        uint64_t r = (uint64_t)k - 1;   /* MUTANT: one fill time, the span */"),
+    only("f205_one_far_record_never_sets_the_grid"),
+    why="the window is the span from the oldest record to the newest: one far record sets the grid of a dense log "
+        "(f205_one_far_record_never_sets_the_grid)")
+mut("F-206-straggler", "core", "killed",
+    (CMP, "        if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {",
+     "        if (basis == 0) {   /* MUTANT: one estimate, at the first compaction */"),
+    only("f206_stragglers_cost_no_more_than_an_hour"),
+    why="CP6B-B-2: the backfill's estimate stays for good: the stream's stragglers rewrite its 65,536-hour window, "
+        "more than twice what an explicit hour rewrites (f206_stragglers_cost_no_more_than_an_hour)")
+_STATS = (TL, "        TL_LOCK_MAINT(tl);\n        out->adaptive_window = tl->effective_window_size;\n        TL_UNLOCK_MAINT(tl);\n",
+          "        TL_LOCK_MAINT(tl);\n        if (tl->config.adaptive.target_records > 0) {\n"
+          "            out->adaptive_window = tl->effective_window_size;   /* MUTANT: adaptive sizing only */\n"
+          "        }\n        TL_UNLOCK_MAINT(tl);\n")  # re-anchored by CP6d commit 4: the EWMA fills went
 mut("F-104-stats", "core", "killed", _STATS,
-    why="tl_stats reports the window 0 without adaptive sizing: the widened default cannot be read back "
+    why="tl_stats reports the window 0 without target_records: the picked default cannot be read back "
         "(f104_stats_report_the_effective_window)")
 mut("F-104-stats-py", "py", "killed", _STATS,
     why="the same through stats()['adaptive']['window'] (test_stats_window_shows_the_widened_default)")
@@ -1463,10 +1500,10 @@ mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated ke
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
                               "        \"Timelog(): deprecated keyword(s): \" + \", \".join("),
     why="the 13 deprecated flat keywords warn nothing: -W error runs never find them")
-mut("F-121", "py", "killed", (PYF, "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})",
-                              "        Timelog.__init__(self, **{\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
+mut("F-121", "py", "killed", (PYF, "        self._open({**self._options, **_fold_deprecated(changes, self._options)})",
+                              "        self._open({\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
                               "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
-                              "            **_fold_deprecated(changes)})"),
+                              "            **_fold_deprecated(changes)})"),  # re-anchored by CP6d commit 4: _open
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
@@ -1831,10 +1868,10 @@ mut("F-103", "core", "killed", _KEEP,
     why="every compaction rewrites each window it touches whole: 6 compactions of 2M in-order records in one window "
         "copy 5M records (f103_in_order_compactions_keep_the_window_pages)")
 mut("F-206", "core", "killed", _KEEP, only("f206_backfill_then_dense_rewrites_new_records_only"),
-    why="after a sparse backfill widens the window to 24 hours, an in-order stream rewrites that window at every "
-        "compaction: 14 times the records and the rise of an explicit hour "
+    why="after a backfill freezes the default window at 65,536 minutes, an in-order stream rewrites that window at "
+        "every compaction: 26 times the records and 14 times the rise of an explicit hour "
         "(f206_backfill_then_dense_rewrites_new_records_only, alone: the F-103 tests kill the same mutant first, "
-        "cp6b-c-7)")
+        "cp6b-c-7; its backfill passes the warm-up, or the stream gets its own epoch and the row survives, CP6d)")
 _SHORT = (CMP, "            while (p > 0 && s->catalog.pages[p - 1].count < cap) {",
           "            while (p > 0 && s->catalog.pages[p - 1].count < cap && 0) {   /* MUTANT */")
 mut("F-103-short", "core", "killed", _SHORT,
@@ -2299,6 +2336,107 @@ mut("F-102-union-oracle", "oracle", "killed",
      "    (void)acc;\n    return TL_OK;   /* MUTANT: a second source's deletes are dropped */\n"),
     why="a read keeps the deletes of the first source that holds some: diff_model's logs hold deletes in the "
         "memtable, sealed memruns and L0 at once (37 of 40 logs mismatch)")
+
+# ---- adaptive-review (CP6d): the window from the data, in epochs through the warm-up (F-104, F-205, F-216, F-221,
+# F-222, F-213); the validator's watermark check across L0 and L1 -----------------------------------------------------
+mut("watermark-check", "core", "killed",
+    (TL, "                if (tl_segment_iter_next(&it, &rec) == TL_OK) {\n"
+         "                    return TL_EINTERNAL;   /* an applied delete over a live record */",
+     "                if (0 && tl_segment_iter_next(&it, &rec) == TL_OK) {   /* MUTANT */\n"
+     "                    return TL_EINTERNAL;   /* an applied delete over a live record */"),
+    only("f104_validate_checks_the_watermark_across_levels"),
+    why="tl_validate checks no L0 delete against the L1 segments it overlaps: a cut that took a newer watermark "
+        "would hide a pending delete unseen (f104_validate_checks_the_watermark_across_levels)")
+mut("grid-no-trim", "core", "killed",
+    ("core/src/storage/tl_window.c", "    if (i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {",
+     "    if (0 && i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {   /* MUTANT */"),
+    why="a window over an epoch's end reaches past the next epoch's start: two L1 windows would overlap "
+        "(f104_the_grid_maps_and_splits)")
+mut("debt-epoch-size", "core", "killed",
+    (CMP, "        double ratio = (double)covered / (double)((uint64_t)w_end - (uint64_t)w_start);",
+     "        double ratio = (double)covered / (double)g->e[tl_grid_epoch(g, w_start)].size;   /* MUTANT */"),
+    only("f104_delete_debt_reads_each_window_by_its_own_length"),
+    why="CP6D-1B-1: delete debt divides by the epoch's window size: a delete over a whole epoch-trimmed window reads "
+        "a share of the full size (f104_delete_debt_reads_each_window_by_its_own_length)")
+AD = "core/src/maint/tl_adaptive.c"
+mut("F-221", "core", "killed", (AD, "    double wd = (double)d[(s - 1) / 2] *", "    double wd = (double)d[s - 1] *   /* MUTANT */"),
+    why="the window is the longest fill time, not the median: one record at ts 0 sets a 229-year window "
+        "(f221_one_record_at_ts0_does_not_set_the_adaptive_window)")
+mut("F-222", "core", "killed", (AD, "(wd >= 0x1p63) ? TL_TS_MAX :", "(wd >= 0x1p63) ? 0 :   /* MUTANT */"),
+    why="an estimate past int64 gives no window, and the open-time hour stays (f222_an_estimate_past_int64_saturates)")
+mut("F-104-doubling", "core", "killed",
+    (CMP, "        if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {",
+     "        if (1) {   /* MUTANT: an estimate at every compaction of the warm-up */"),
+    why="the warm-up estimates at every compaction: a denser block below a doubling switches "
+        "(f104_warmup_switches_once_per_doubling)")
+mut("F-213-bounds", "core", "killed",
+    (AD, "    if (cfg->max_window > 0 && w > cfg->max_window) {",
+     "    if (0 && cfg->max_window > 0 && w > cfg->max_window) {   /* MUTANT */"),
+    why="the picked window ignores max_window (f213_target_bounds_and_quantum_shape_the_window)")
+mut("cut-watermark", "core", "killed",
+    (CMP, "false, old->generation, old->applied_seq, &ctx->output_l1[0]);",
+     "false, old->generation, tl->op_seq, &ctx->output_l1[0]);   /* MUTANT */"),
+    why="the cut segment takes the newest watermark: a newer delete still in L0 no longer applies to it, 101 records "
+        "read instead of 98 (f104_a_cut_changes_no_read)")
+mut("cut-watermark-oracle", "oracle", "killed",
+    (CMP, "false, old->generation, old->applied_seq, &ctx->output_l1[0]);",
+     "false, old->generation, tl->op_seq, &ctx->output_l1[0]);   /* MUTANT */"),
+    why="the cut segment takes the newest watermark: diff_model's provisional phase deletes two records of the cut "
+        "window, the merge consumes the delete without applying it, and they come back (CP6d commit 5)")
+mut("picker-moves-oracle", "oracle", "killed",
+    (CMP, "                if (n_l1 == 0) {\n                    candidate_window = w;",
+     "                if (1) {   /* MUTANT: the estimate replaces the grid with L1 too */\n"
+     "                    candidate_window = w;"),
+    why="an estimate replaces the grid while L1 exists: a compaction of the provisional phase builds a window over "
+        "an old one and fails H-14 with TL_EINVAL (CP6d commit 5)")
+mut("cut-generation", "core", "killed",
+    (CMP, "false, old->generation, old->applied_seq, &ctx->output_l1[0]);",
+     "false, tl->next_gen, old->applied_seq, &ctx->output_l1[0]);   /* MUTANT */"),
+    why="the cut segment takes a new generation: a range read flips a tie with a newer L0 record "
+        "(f104_a_cut_changes_no_read)")
+mut("no-resume", "core", "killed",
+    ("core/src/storage/tl_window.c", "    if (resume) {\n        out->e[out->n].start = c;",
+     "    if (0 && resume) {   /* MUTANT */\n        out->e[out->n].start = c;"),
+    why="a switch into the gap below L1 does not resume the old grid at the next segment's window: a late record there "
+        "builds an overlapping window, TL_EINVAL (f104_history_below_live_data_keeps_both_grids)")
+mut("L0-window", "core", "killed",
+    (CMP, "pst = tl_adaptive_window(m, n_l1 > 0, target,", "pst = tl_adaptive_window(m, false, target,   /* MUTANT */"),
+    why="an estimate with L1 samples L1 too (design G): the sparse history sizes the dense epoch "
+        "(f104_an_epoch_is_sized_from_l0)")
+mut("epoch-cap", "core", "killed",
+    ("core/src/storage/tl_window.c", "    if (n > TL_GRID_MAX) {\n        return false;",
+     "    if (0 && n > TL_GRID_MAX) {   /* MUTANT */\n        return false;"),
+    why="a split past TL_GRID_MAX epochs writes past the grid (f104_the_grid_maps_and_splits)")
+mut("head-newest", "core", "killed",
+    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+     "            for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {   /* MUTANT: head, the newest L0 record */\n"
+     "                const tl_segment_t* s0 = tl_manifest_l0_get(m, i);\n"
+     "                if (s0->record_count > 0 && s0->record_max_ts > head) head = s0->record_max_ts;\n"
+     "            }\n"),
+    why="the newest L0 record places the epoch: a far record in L0 puts it past the dense block "
+        "(f104_far_records_do_not_place_the_epoch)")
+mut("picker-enomem", "core", "killed",
+    (AD, "        return TL_ENOMEM;   /* never \"no estimate\"", "        return TL_OK;   /* MUTANT */ /* never \"no estimate\""),
+    why="no sample buffer reads as no estimate: the first compaction builds L1 on the open-time window "
+        "(f104_enomem_in_an_estimating_step_changes_nothing)")
+mut("no-cut", "core", "killed",
+    (CMP, "    if (lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {\n        *cut = tl_segment_acquire(lo);",
+     "    if (0 && lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {   /* MUTANT */\n"
+     "        *cut = tl_segment_acquire(lo);"),
+    only("f104_switch_beside_readers"), threaded=True,
+    why="a switch cuts nothing: the next compaction builds a window over lo's, H-14 refuses it with TL_EINVAL for good, "
+        "and the worker's L0 never drains beside the readers (f104_switch_beside_readers)")
+mut("gap-ts-max", "core-san", "killed",
+    (CMP, "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
+          "        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */\n"
+          "    }\n"
+          "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;\n",
+     "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;   /* MUTANT: formed before the guard */\n"
+     "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
+     "        return false;\n"
+     "    }\n"),
+    why="b is formed before its guard: TL_TS_MAX + 1, a signed overflow UBSan reports (f222_no_switch_past_ts_max)")
 
 
 def killer(out: str, rc: int) -> str:

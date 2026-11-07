@@ -79,3 +79,6 @@ e8e0cff81 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,
 927f321 none  # F-089, F-228 (l1-read-path): the TL_TEST_HOOKS counter tl_test_l1_visits in tl_manifest_l1_get, a relaxed load and nothing else until a test sets tl_test_l1_visits_on; its tests
 89198ca none  # F-106 (backward-navigation): the TL_TEST_HOOKS counter tl_test_nav_steps, one relaxed add per record tl_max_ts and tl_prev_ts read and nothing else; its tests
 62559f8 none  # F-102 (tombstone-slices): the TL_TEST_HOOKS counter tl_test_tomb_visits in the tombstone collection and the count's deduction loops, a relaxed load and nothing else until a test sets tl_test_tomb_visits_on; its tests
+961d410 F-104  # adaptive-review commit 0: tl_validate checks the watermark across L0 and L1; f104_validate_checks_the_watermark_across_levels fails without it
+0b0fab9 F-104  # adaptive-review commit 1a: the window grid, one epoch; delete debt now divides by each window's own length, which changes it only for the window clipped at TL_TS_MIN (amendment 1). Its revert conflicts with commit 1b, so the F-104 rows cover it
+1206bb7 none  # F-104 (adaptive-review): tl_compact_cut_init and the integer snap tl__adaptive_snap, no caller until the next commit

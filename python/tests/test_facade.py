@@ -1433,6 +1433,17 @@ class TestFinalization:
 # =============================================================================
 
 
+def _window_after(log):
+    """20,000 records one tick apart, flushed and compacted: the window (F-213)."""
+    for t in range(20_000):
+        log.append(t, None)
+    log.flush()
+    log.compact()
+    while log.maint_step():
+        pass
+    return log.stats()["adaptive"]["window"]
+
+
 class TestReopenConfig:
     """reopen() and configure() reopen with the previous options, updated by the ones passed."""
 
@@ -1478,14 +1489,11 @@ class TestReopenConfig:
         adaptive["target_records"] = 0                 # the caller reuses its dict
         log.close()
         log.reopen(time_unit="us")
-        log.append(0, None)
-        log.flush()                                    # the engine counts flushes only with adaptive sizing on;
-        assert log.stats()["adaptive"]["flush_count"] > 0   # the window it reports in every mode (F-104)
+        assert _window_after(log) == 1000              # the stored target_records, not the caller's later 0
         log.close()
-        log.reopen(adaptive={"alpha": 0.5})            # no target_records: adaptive sizing off
-        log.append(0, None)
-        log.flush()
-        assert log.stats()["adaptive"]["flush_count"] == 0
+        with pytest.warns(DeprecationWarning):
+            log.reopen(adaptive={"alpha": 0.5})        # replaced whole: no target_records, the default 65,536
+        assert _window_after(log) == 65_536
         log.close()
 
     def test_f121_a_flat_key_changes_one_key_of_the_stored_group(self):
@@ -1493,13 +1501,12 @@ class TestReopenConfig:
         group with {'alpha': ...}, which turned adaptive sizing off (CP3-A-6, CP3-B-6)."""
         from timelog import Timelog
 
-        log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
+        with pytest.warns(DeprecationWarning):
+            log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
         log.close()
         with pytest.warns(DeprecationWarning):
             log.reopen(adaptive_alpha=0.3)
-        log.append(0, None)
-        log.flush()
-        assert log.stats()["adaptive"]["flush_count"] > 0, "adaptive sizing is off: target_records was lost"
+        assert _window_after(log) == 100, "the default window: target_records was lost"
         log.close()
         with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
             log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error

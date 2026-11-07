@@ -177,6 +177,14 @@ typedef struct {
     PyThread_type_lock op_lock;
 
     /**
+     * The unit hint (F-216): 1 while the log, opened without time_unit, has
+     * not warned that a timestamp looks like us or ns (tl_py_unit_check).
+     * Stored under core_lock at every (re)open; read relaxed and cleared by
+     * an exchange on the write paths, without core_lock.
+     */
+    _Atomic(uint8_t) unit_hint;
+
+    /**
      * Config introspection (stored for Python access).
      * Set during init. `time_unit` is read on the append auto-timestamp hot
      * path (tl_py_now_ts) without core_lock, so it is atomic: written with

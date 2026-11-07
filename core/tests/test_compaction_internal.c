@@ -415,8 +415,8 @@ static void residual_case(tl_interval_t tomb, tl_interval_t want) {
     TEST_ASSERT_NOT_NULL(ctx.input_l0);
     ctx.input_l0[0] = seg;
     ctx.input_l0_len = 1;
-    ctx.output_min_wid = 0;
-    ctx.output_max_wid = 0;
+    ctx.output_min_ts = 0;   /* the output: window [0, 100) */
+    ctx.output_max_ts = 0;
     ctx.generation = 1;
 
     TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
@@ -504,8 +504,6 @@ TEST_DECLARE(cint_compaction_respects_input_watermarks) {
     ctx.input_l0_len = 2;
     ctx.input_l1_len = 0;
 
-    ctx.output_min_wid = 0;
-    ctx.output_max_wid = 0;
     ctx.output_min_ts = 0;
     ctx.output_max_ts = 999;
     ctx.generation = 1;
@@ -1051,15 +1049,17 @@ TEST_DECLARE(f045_record_on_a_window_start_selects_its_window) {
 }
 
 /*===========================================================================
- * The Default Window Widened Once for Sparse Data (F-104, D6)
+ * The Default Window From the Data (F-104, F-216, F-205; CP6d)
  *
- * The first compaction of a log with the default window (no window_size, no
- * adaptive sizing) doubles the window until its L0 records average one page
- * per window, up to 24 hours (24x the default); the grid then freezes with
- * it. v1.4.0 kept one hour: sparse data made one L1 segment per record.
+ * A log without an explicit window_size picks its window from its own
+ * timestamps, in ticks, as a log with target_records does: about 65,536
+ * records per window (the default target), through the warm-up of epochs
+ * (section "The Window From the Data" below). v1.4.0 kept one hour in the
+ * unit: sparse data made one L1 segment per record, and ns data written to a
+ * ms log one per 3.6 ms. D6 widened it once, at most 24x.
  *===========================================================================*/
 
-#define F104_HOUR ((tl_ts_t)3600 * 1000)   /* the default window, ms */
+#define F104_HOUR ((tl_ts_t)3600 * 1000)   /* one hour, ms: the window at open */
 
 /* n records `step` apart from `from`, then delete_before(cutoff) unless it is
  * TL_TS_MIN; flushed and compacted to the end. */
@@ -1089,6 +1089,18 @@ static bool f104_load(tl_timelog_t* tl, test_model_t* model, tl_ts_t from, tl_ts
     return st == TL_EOF && tl_manifest_l0_count(tl->manifest) == 0;
 }
 
+/* Flush, then compact to the end: TL_EOF when every step succeeded. */
+static tl_status_t f104_fold(tl_timelog_t* tl) {
+    tl_status_t st = tl_flush(tl);
+    if (st == TL_OK) {
+        st = tl_compact(tl);
+    }
+    while (st == TL_OK) {
+        st = tl_maint_step(tl);
+    }
+    return st;
+}
+
 static tl_ts_t f104_window(tl_timelog_t* tl) {
     tl_mutex_lock(&tl->maint_mu);
     tl_ts_t w = tl->effective_window_size;
@@ -1096,19 +1108,14 @@ static tl_ts_t f104_window(tl_timelog_t* tl) {
     return w;
 }
 
-/* Opens a manual log with the default window, or `window`, or adaptive sizing
- * capped at 2 hours, and loads n records `step` apart from 0. */
-static tl_timelog_t* f104_open_and_load(test_model_t* model, tl_ts_t window, bool adaptive,
-                                        tl_ts_t step, size_t n, tl_ts_t cutoff) {
+/* Opens a manual log with the default window, or `window`, and loads n
+ * records `step` apart from 0. */
+static tl_timelog_t* f104_open_and_load(test_model_t* model, tl_ts_t window, tl_ts_t step, size_t n,
+                                        tl_ts_t cutoff) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     cfg.window_size = window;
-    if (adaptive) {
-        cfg.adaptive.target_records = 4096;
-        cfg.adaptive.max_window = 2 * F104_HOUR;
-        cfg.adaptive.alpha = 1.0;
-    }
     tl_timelog_t* tl = NULL;
     if (tl_open(&cfg, &tl) != TL_OK) {
         return NULL;
@@ -1120,271 +1127,28 @@ static tl_timelog_t* f104_open_and_load(test_model_t* model, tl_ts_t window, boo
     return tl;
 }
 
-/* F-104: 20,000 hourly records under the default window: 834 L1 segments of
- * 24 hours, the cap (doubling alone went on to 8,192 hours). v1.4.0 built
- * 20,000 one-record segments. A later compaction keeps the frozen window. */
-TEST_DECLARE(f104_sparse_default_window_widens_once) {
-    test_model_t model = {malloc(20100 * sizeof(tl_record_t)), 0};
+/* An explicit window_size without target_records never changes: 5,000
+ * hourly records at an explicit hour stay 5,000 segments of one hour, as in
+ * 1.4.0. */
+TEST_DECLARE(f104_an_explicit_window_keeps_its_window) {
+    test_model_t model = {malloc(5000 * sizeof(tl_record_t)), 0};
     TEST_ASSERT_NOT_NULL(model.recs);
-    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 20000, TL_TS_MIN);
-    if (tl == NULL) {
-        free(model.recs);
-        TEST_ASSERT_MSG(0, "trigger not reached: the sparse records did not load and compact");
-    }
+    tl_timelog_t* tl = f104_open_and_load(&model, F104_HOUR, F104_HOUR, 5000, TL_TS_MIN);
+    free(model.recs);
+    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the explicit-window log did not load and compact");
     tl_ts_t w = f104_window(tl);
     uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
-    bool reads = f044_reads_model(tl, &model);
-
-    bool late = f104_load(tl, &model, 20000 * F104_HOUR, F104_HOUR, 100, TL_TS_MIN);
-    tl_ts_t w_after = f104_window(tl);
-    bool reads_after = f044_reads_model(tl, &model);
     tl_close(tl);
-    free(model.recs);
-
-    TEST_ASSERT_EQ(834, (long long)n_l1);
-    TEST_ASSERT_EQ(24 * F104_HOUR, w);
-    TEST_ASSERT_MSG(reads, "the log does not read what was written");
-    TEST_ASSERT_MSG(late, "trigger not reached: the second load did not compact");
-    TEST_ASSERT_EQ(24 * F104_HOUR, w_after);
-    TEST_ASSERT_MSG(reads_after, "the log does not read what was written after the second load");
-}
-
-/* F-104: the doubling stops once the records average one page per window: 4
- * pages of records over just under 8 hours take 2 hours. The grid then
- * freezes there: 5,000 hourly records compacted next keep 2 hours. */
-TEST_DECLARE(f104_widening_stops_at_one_page_per_window) {
-    size_t n = 4 * tl_page_builder_compute_capacity(TL_DEFAULT_TARGET_PAGE_BYTES);
-    test_model_t model = {malloc((n + 5000) * sizeof(tl_record_t)), 0};
-    TEST_ASSERT_NOT_NULL(model.recs);
-    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, 8 * F104_HOUR / (tl_ts_t)n, n, TL_TS_MIN);
-    if (tl == NULL) {
-        free(model.recs);
-        TEST_ASSERT_MSG(0, "trigger not reached: the records did not load and compact");
-    }
-    tl_ts_t w = f104_window(tl);
-    bool late = f104_load(tl, &model, 8 * F104_HOUR, F104_HOUR, 5000, TL_TS_MIN);
-    tl_ts_t w_after = f104_window(tl);
-    bool reads = f044_reads_model(tl, &model);
-    tl_close(tl);
-    free(model.recs);
-
-    TEST_ASSERT_EQ(2 * F104_HOUR, w);
-    TEST_ASSERT_MSG(late, "the sparse load after the freeze did not compact (a window change under L1?)");
-    TEST_ASSERT_EQ(2 * F104_HOUR, w_after);
-    TEST_ASSERT_MSG(reads, "the log does not read what was written");
-}
-
-/* F-104 controls, each keeping its window: dense data (1 kHz) with a cutoff
- * (the evidence is the records, never a tombstone); under a page, 100
- * records within one second and a single record (D31 widens only when every
- * record, two at least, sits alone in its window); an explicit window_size
- * (the default's value: 5,000 hourly records stay 5,000 segments); adaptive
- * sizing (capped here at 2 hours). */
-TEST_DECLARE(f104_dense_explicit_and_adaptive_keep_their_window) {
-    test_model_t model = {malloc(20100 * sizeof(tl_record_t)), 0};
-    TEST_ASSERT_NOT_NULL(model.recs);
-
-    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, 1, 20000, 5000);
-    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the dense records did not load and compact");
-    tl_ts_t w_dense = f104_window(tl);
-    bool reads_dense = f044_reads_model(tl, &model);
-    tl_close(tl);
-
-    model.len = 0;
-    tl = f104_open_and_load(&model, 0, false, 10, 100, TL_TS_MIN);
-    TEST_ASSERT_MSG(tl != NULL && tl_manifest_l1_count(tl->manifest) == 1,
-                    "trigger not reached: the 100 records did not compact into L1");
-    tl_ts_t w_small = f104_window(tl);
-    tl_close(tl);
-
-    model.len = 0;
-    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 1, TL_TS_MIN);
-    TEST_ASSERT_MSG(tl != NULL && tl_manifest_l1_count(tl->manifest) == 1,
-                    "trigger not reached: the single record did not compact into L1");
-    tl_ts_t w_single = f104_window(tl);
-    tl_close(tl);
-
-    model.len = 0;
-    tl = f104_open_and_load(&model, F104_HOUR, false, F104_HOUR, 5000, TL_TS_MIN);
-    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the explicit-window log did not load and compact");
-    tl_ts_t w_explicit = f104_window(tl);
-    uint32_t l1_explicit = tl_manifest_l1_count(tl->manifest);
-    tl_close(tl);
-
-    model.len = 0;
-    tl = f104_open_and_load(&model, 0, true, F104_HOUR, 5000, TL_TS_MIN);
-    TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the adaptive log did not load and compact");
-    tl_ts_t w_adaptive = f104_window(tl);
-    bool reads_adaptive = f044_reads_model(tl, &model);
-    tl_close(tl);
-    free(model.recs);
-
-    TEST_ASSERT_EQ(F104_HOUR, w_dense);
-    TEST_ASSERT_MSG(reads_dense, "the dense log does not read what was written");
-    TEST_ASSERT_EQ(F104_HOUR, w_small);
-    TEST_ASSERT_EQ(F104_HOUR, w_single);
-    TEST_ASSERT_EQ(F104_HOUR, w_explicit);
-    TEST_ASSERT_EQ(5000, (long long)l1_explicit);
-    TEST_ASSERT_MSG(w_adaptive <= 2 * F104_HOUR, "adaptive sizing took the sparse widening");
-    TEST_ASSERT_MSG(reads_adaptive, "the adaptive log does not read what was written");
-}
-
-/* The record count of the L1 segment whose window holds ts, 0 if none. */
-static uint64_t f104_window_records(const tl_timelog_t* tl, tl_ts_t ts) {
-    for (uint32_t i = 0; i < tl_manifest_l1_count(tl->manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l1_get(tl->manifest, i);
-        if (seg->window_start <= ts && (seg->window_end_unbounded || ts < seg->window_end)) {
-            return seg->record_count;
-        }
-    }
-    return 0;
-}
-
-/* F-104 (D6, plan-b-8): backfill, then dense data. 5,000 hourly records widen
- * the window to the cap, 24 hours, and freeze the grid; 20,000 records at
- * 1 kHz written next share one 24-hour window with that day's 8 hourly
- * records, and a 100 ms delete inside it rewrites the whole window. That
- * rewrite, up to 24 times the records of a one-hour window, is the cost the
- * cap bounds. */
-TEST_DECLARE(f104_backfill_then_dense_keeps_the_capped_window) {
-    test_model_t model = {malloc(25100 * sizeof(tl_record_t)), 0};
-    TEST_ASSERT_NOT_NULL(model.recs);
-    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 5000, TL_TS_MIN);
-    if (tl == NULL) {
-        free(model.recs);
-        TEST_ASSERT_MSG(0, "trigger not reached: the backfill did not load and compact");
-    }
-    tl_ts_t w_backfill = f104_window(tl);
-    tl_ts_t dense_from = 5000 * F104_HOUR;   /* day 208, which holds hourly records 4992..4999 */
-    bool dense = f104_load(tl, &model, dense_from, 1, 20000, TL_TS_MIN);
-    tl_ts_t w_dense = f104_window(tl);
-
-    bool deleted = tl_delete_range(tl, dense_from + 100, dense_from + 200) == TL_OK &&
-                   tl_flush(tl) == TL_OK;
-    test_model_delete(&model, dense_from + 100, dense_from + 200);
-    uint64_t window_records = f104_window_records(tl, dense_from);
-    long long n_l1 = f045_compact_once(tl);
-    bool reads = f044_reads_model(tl, &model);
-    tl_close(tl);
-    free(model.recs);
-
-    TEST_ASSERT_EQ(24 * F104_HOUR, w_backfill);
-    TEST_ASSERT_MSG(dense && deleted, "trigger not reached: the dense data or the delete did not land");
-    TEST_ASSERT_EQ(24 * F104_HOUR, w_dense);
-    TEST_ASSERT_EQ(1, n_l1);
-    TEST_ASSERT_EQ_U64(20008, window_records);
-    TEST_ASSERT_MSG(reads, "the log does not read what was written");
-}
-
-/* F-205: one record far from the rest does not widen a dense log's window.
- * One record at ts 0, or 30 days early, then 350,000 records at 100 per
- * second (85 pages in under an hour): the records touch 3 one-hour windows,
- * fewer than their pages, so the window stays one hour and the far record
- * gets a segment of its own. The span from the oldest to the newest record
- * widened the window to 24 and 16 hours. */
-TEST_DECLARE(f205_one_far_record_keeps_the_default_window) {
-    const tl_ts_t t0 = (tl_ts_t)1700000000000;   /* 14 Nov 2023, ms */
-    const tl_ts_t far[2] = {0, t0 - 30 * 24 * F104_HOUR};
-    tl_ts_t w[2] = {0, 0};
-    uint64_t far_records[2] = {0, 0};
-    bool reads[2] = {false, false};
-    test_model_t model = {malloc(350001 * sizeof(tl_record_t)), 0};
-    TEST_ASSERT_NOT_NULL(model.recs);
-    for (int k = 0; k < 2; k++) {
-        tl_config_t cfg;
-        tl_config_init_defaults(&cfg);
-        cfg.maintenance_mode = TL_MAINT_DISABLED;
-        tl_timelog_t* tl = NULL;
-        if (tl_open(&cfg, &tl) != TL_OK) {
-            break;
-        }
-        model.recs[0] = (tl_record_t){far[k], 999999};
-        model.len = 1;
-        if (tl_append(tl, far[k], 999999) == TL_OK && f104_load(tl, &model, t0, 10, 350000, TL_TS_MIN)) {
-            w[k] = f104_window(tl);
-            far_records[k] = f104_window_records(tl, far[k]);
-            reads[k] = f044_reads_model(tl, &model);
-        }
-        tl_close(tl);
-    }
-    free(model.recs);
-    for (int k = 0; k < 2; k++) {
-        TEST_ASSERT_MSG(w[k] > 0, "trigger not reached: the records did not load and compact");
-        TEST_ASSERT_EQ(F104_HOUR, w[k]);
-        TEST_ASSERT_EQ_U64(1, far_records[k]);
-        TEST_ASSERT_MSG(reads[k], "the log does not read what was written");
-    }
+    TEST_ASSERT_EQ(F104_HOUR, w);
+    TEST_ASSERT_EQ(5000, (long long)n_l1);
 }
 
 static tl_stats_t f102_stats(tl_timelog_t* tl);
 
-/* D31 (CP5-B-2): a first compaction with less than a page of records widens,
- * straight to the cap, when every record sits alone in its default window.
- * 10 hourly records compacted first, then 20,000 more: 834 L1 segments of 24
- * hours. A background log flushed 8 times with 50 hourly records: the
- * worker's first compaction (8 L0 segments, 400 records) takes 24 hours, and
- * 20,000 more records make 850 segments. Both kept one hour for good before:
- * 20,010 and 20,400 segments. Liveness polls, up to 10 s each. */
-TEST_DECLARE(f104_small_first_compaction_widens_when_every_record_is_alone) {
-    test_model_t model = {malloc(20010 * sizeof(tl_record_t)), 0};
-    TEST_ASSERT_NOT_NULL(model.recs);
-    tl_timelog_t* tl = f104_open_and_load(&model, 0, false, F104_HOUR, 10, TL_TS_MIN);
-    if (tl == NULL) {
-        free(model.recs);
-        TEST_ASSERT_MSG(0, "trigger not reached: the 10 records did not load and compact");
-    }
-    tl_ts_t w_first = f104_window(tl);
-    bool loaded = f104_load(tl, &model, 10 * F104_HOUR, F104_HOUR, 20000, TL_TS_MIN);
-    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
-    bool reads = f044_reads_model(tl, &model);
-    tl_close(tl);
-    free(model.recs);
-
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);   /* background maintenance */
-    tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-    bool written = true;
-    tl_ts_t ts = 0;
-    for (int f = 0; f < 8 && written; f++) {
-        for (int i = 0; i < 50 && written; i++, ts += F104_HOUR) {
-            written = tl_append(tl, ts, (tl_handle_t)(ts + 1)) == TL_OK;
-        }
-        written = written && tl_flush(tl) == TL_OK;
-    }
-    tl_stats_t s = f102_stats(tl);
-    for (int i = 0; i < 1000 && s.compactions_total == 0; i++) {
-        tl_sleep_ms(10);
-        s = f102_stats(tl);
-    }
-    bool first = written && s.compactions_total > 0;
-    tl_ts_t w_bg = f104_window(tl);
-    for (int i = 0; i < 20000 && written; i++, ts += F104_HOUR) {
-        tl_status_t st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
-        written = st == TL_OK || st == TL_EBUSY;   /* EBUSY: stored */
-    }
-    written = written && tl_flush(tl) == TL_OK && tl_compact(tl) == TL_OK;
-    s = f102_stats(tl);
-    for (int i = 0; i < 1000 && (s.segments_l0 > 0 || s.memtable_sealed_runs > 0); i++) {
-        tl_sleep_ms(10);
-        s = f102_stats(tl);
-    }
-    tl_close(tl);
-
-    TEST_ASSERT_EQ(24 * F104_HOUR, w_first);
-    TEST_ASSERT_MSG(loaded, "trigger not reached: the 20,000 records did not load and compact");
-    TEST_ASSERT_EQ(834, (long long)n_l1);
-    TEST_ASSERT_MSG(reads, "the log does not read what was written");
-    TEST_ASSERT_MSG(first, "trigger not reached: the worker did not compact the 8 flushed segments");
-    TEST_ASSERT_EQ(24 * F104_HOUR, w_bg);
-    TEST_ASSERT_MSG(written && s.segments_l0 == 0, "the background log did not compact the 20,000 records");
-    TEST_ASSERT_EQ_U64(850, s.segments_l1);
-}
-
 /* CP5-B-3: tl_stats() reports the effective window in every mode, so the
- * widened default can be read back: one hour at open, 24 hours once 20,000
- * hourly records compacted. The other adaptive fields stay zero with
- * adaptive sizing off. The widening's first version reported 0. */
+ * picked default can be read back: one hour at open, 65,536 hours once 20,000
+ * hourly records compacted (D6's first version reported 0). The EWMA fields
+ * read 0 in every mode since 1.5 (F-213). */
 TEST_DECLARE(f104_stats_report_the_effective_window) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1396,18 +1160,219 @@ TEST_DECLARE(f104_stats_report_the_effective_window) {
 
     test_model_t model = {malloc(20000 * sizeof(tl_record_t)), 0};
     TEST_ASSERT_NOT_NULL(model.recs);
-    tl = f104_open_and_load(&model, 0, false, F104_HOUR, 20000, TL_TS_MIN);
+    tl = f104_open_and_load(&model, 0, F104_HOUR, 20000, TL_TS_MIN);
     free(model.recs);
     TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the sparse records did not load and compact");
     tl_stats_t s = f102_stats(tl);
     tl_ts_t w = f104_window(tl);
     tl_close(tl);
 
+    /* F-213: the EWMA fields read 0 since 1.5, with target_records too */
+    cfg.adaptive.target_records = 5000;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t t = 0; t < 1000; t++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, t, (tl_handle_t)(t + 1)));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    tl_stats_t s_target = f102_stats(tl);
+    tl_close(tl);
+
     TEST_ASSERT_EQ(F104_HOUR, s_open.adaptive_window);
-    TEST_ASSERT_EQ(24 * F104_HOUR, w);
+    TEST_ASSERT_EQ(65536 * F104_HOUR, w);
     TEST_ASSERT_EQ(w, s.adaptive_window);
     TEST_ASSERT_EQ_U64(0, s.adaptive_flush_count);
     TEST_ASSERT_EQ(0, (long long)s.adaptive_failures);
+    TEST_ASSERT_EQ_U64(0, s_target.adaptive_flush_count);
+    TEST_ASSERT(s_target.adaptive_ewma_density == 0.0);
+}
+
+#define F216_H ((tl_ts_t)3600000)
+#define F216_T0 ((tl_ts_t)1767225600000)   /* 2026-01-01, ms */
+
+/* Append ts to a manual default log, draining every 16,384 appends. */
+static tl_status_t f216_add(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t* h) {
+    tl_status_t st = tl_append(tl, ts, ++*h);
+    st = (st == TL_EBUSY) ? TL_OK : st;   /* EBUSY: stored */
+    if (st == TL_OK && *h % 16384 == 0) {
+        while (st == TL_OK) {
+            st = tl_maint_step(tl);
+        }
+        st = (st == TL_EOF) ? TL_OK : st;
+    }
+    return st;
+}
+
+/* The L1 segments of a shape (0 hourly, 1 one per second, 2 a stream after a
+ * record at ts 0) written as ms data times mul in a manual default log; 0 on
+ * a failure. */
+static uint64_t f216_shape(int shape, tl_ts_t mul) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return 0;
+    }
+    tl_handle_t h = 0;
+    tl_status_t st = TL_OK;
+    if (shape == 0) {
+        for (tl_ts_t i = 0; i < 20000 && st == TL_OK; i++) {
+            st = f216_add(tl, (F216_T0 + i * F216_H) * mul, &h);
+        }
+    } else if (shape == 1) {
+        for (tl_ts_t i = 0; i < 50000 && st == TL_OK; i++) {
+            st = f216_add(tl, (F216_T0 + i * 1000) * mul, &h);
+        }
+    } else {
+        st = f216_add(tl, 0, &h);
+        tl_ts_t t = F216_T0;
+        for (int f = 0; f < 8 && st == TL_OK; f++) {
+            for (int i = 0; i < 1000 && st == TL_OK; i++, t += 10) {
+                st = f216_add(tl, t * mul, &h);
+            }
+            st = (st == TL_OK) ? tl_flush(tl) : st;
+            while (st == TL_OK) {
+                st = tl_maint_step(tl);
+            }
+            st = (st == TL_EOF) ? TL_OK : st;
+        }
+        for (int i = 0; i < 30000 && st == TL_OK; i++, t += 10) {
+            st = f216_add(tl, t * mul, &h);
+        }
+    }
+    uint64_t n_l1 = (st == TL_OK && f104_fold(tl) == TL_EOF) ? tl_manifest_l1_count(tl->manifest) : 0;
+    tl_close(tl);
+    return n_l1;
+}
+
+/* F-216: the same workload as ms, us and ns integers in a default log (the
+ * unit left at ms) ends with L1 counts within 2x of each other: the window
+ * comes from the data, in ticks. Hourly data takes at most 2 segments. The
+ * one-hour default in the unit gave 834 / 20,000 / 20,000 segments for the
+ * hourly series, 7 / 579 / 50,000 one per second. */
+TEST_DECLARE(f216_the_unit_does_not_change_the_segments) {
+    static const tl_ts_t MUL[3] = {1, 1000, 1000000};
+    static const char* NAME[3] = {"hourly", "one per second", "a stream after a record at ts 0"};
+    char msg[200];
+    for (int shape = 0; shape < 3; shape++) {
+        uint64_t n[3];
+        for (int u = 0; u < 3; u++) {
+            n[u] = f216_shape(shape, MUL[u]);
+            TEST_ASSERT_MSG(n[u] > 0, "trigger not reached: a shape did not load and compact");
+        }
+        uint64_t lo = TL_MIN(n[0], TL_MIN(n[1], n[2])), hi = TL_MAX(n[0], TL_MAX(n[1], n[2]));
+        snprintf(msg, sizeof msg, "F-216: %s as ms, us and ns: %llu / %llu / %llu L1 segments (want within 2x)",
+                 NAME[shape], (unsigned long long)n[0], (unsigned long long)n[1], (unsigned long long)n[2]);
+        TEST_ASSERT_MSG(hi <= 2 * lo, msg);
+        TEST_ASSERT_MSG(shape != 0 || hi <= 2, msg);
+    }
+}
+
+/* F-104 (D6's aim, now the picker's): sparse data gets wide windows. 10,000
+ * daily records and 20,000 hourly records each fit one L1 segment (65,536
+ * days, 65,536 hours). The one-hour default made one segment per record; D6's
+ * 24x cap left daily data at 10,000 segments and hourly at 834. */
+TEST_DECLARE(f104_sparse_data_gets_wide_windows) {
+    static const tl_ts_t STEP[2] = {24 * F104_HOUR, F104_HOUR};
+    static const size_t N[2] = {10000, 20000};
+    test_model_t model = {malloc(20000 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    uint32_t n_l1[2] = {0, 0};
+    bool reads[2] = {false, false};
+    for (int k = 0; k < 2; k++) {
+        model.len = 0;
+        tl_timelog_t* tl = f104_open_and_load(&model, 0, STEP[k], N[k], TL_TS_MIN);
+        if (tl != NULL) {
+            n_l1[k] = tl_manifest_l1_count(tl->manifest);
+            reads[k] = f044_reads_model(tl, &model);
+            tl_close(tl);
+        }
+    }
+    free(model.recs);
+    for (int k = 0; k < 2; k++) {
+        TEST_ASSERT_MSG(n_l1[k] > 0, "trigger not reached: the sparse records did not load and compact");
+        TEST_ASSERT_EQ(1, (long long)n_l1[k]);
+        TEST_ASSERT_MSG(reads[k], "the log does not read what was written");
+    }
+}
+
+/* F-104 (D31's aim, now the warm-up's): a small first compaction does not set
+ * the grid. 10 records 1 ms apart compact first (a window of 65,536 ms), then
+ * 20,000 hourly records double the stored records: their estimate starts an
+ * epoch of 65,536 hours past the 10 records, which keep their own. At most 2
+ * L1 segments. One hour kept for good made 20,001. */
+TEST_DECLARE(f104_small_first_compaction_does_not_set_the_grid) {
+    test_model_t model = {malloc(20010 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    tl_timelog_t* tl = f104_open_and_load(&model, 0, 1, 10, TL_TS_MIN);
+    if (tl == NULL) {
+        free(model.recs);
+        TEST_ASSERT_MSG(0, "trigger not reached: the 10 records did not load and compact");
+    }
+    bool loaded = f104_load(tl, &model, 10 * F104_HOUR, F104_HOUR, 20000, TL_TS_MIN);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+    free(model.recs);
+
+    TEST_ASSERT_MSG(loaded, "trigger not reached: the 20,000 records did not load and compact");
+    char msg[160];
+    snprintf(msg, sizeof msg, "F-104: the small first compaction set the grid for the hourly records: %u L1 segments "
+             "(want at most 2)", n_l1);
+    TEST_ASSERT_MSG(n_l1 <= 2, msg);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
+/* The window and the L1 count of n records over one minute plus `far` records
+ * at ts 0 (CP5-V-6's shape: sorted, in 8 contiguous L0 segments, then
+ * compacted), in a manual default log. */
+static bool f205_run(size_t n, int far, tl_ts_t* w, uint64_t* n_l1) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.max_delta_segments = 1000;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return false;
+    }
+    size_t len = n + (size_t)far;
+    tl_status_t st = TL_OK;
+    for (int s = 0; s < 8 && st == TL_OK; s++) {
+        for (size_t i = (size_t)s * len / 8; i < (size_t)(s + 1) * len / 8 && st == TL_OK; i++) {
+            tl_ts_t ts = (i < (size_t)far) ? 0 : 100 * F104_HOUR + (tl_ts_t)((i - (size_t)far) * 60000 / n);
+            st = tl_append(tl, ts, (tl_handle_t)(i + 1));
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+    }
+    st = (st == TL_OK) ? tl_compact(tl) : st;
+    while (st == TL_OK) {
+        st = tl_maint_step(tl);
+    }
+    *w = f104_window(tl);
+    *n_l1 = tl_manifest_l1_count(tl->manifest);
+    tl_close(tl);
+    return st == TL_EOF;
+}
+
+/* F-205 (CP5-V-6): one far record never sets the grid of a dense log. n dense
+ * records over 60 s, plus one at ts 0: the window stays within 2x of the run
+ * without it, and L1 holds at most one more segment, at every n of the CP5
+ * verifier's sweep. D6 widened to 24 hours when the far records numbered at
+ * least the pages (n = 4,100: 1 hour to 24), and the count was not even
+ * monotone in n. */
+TEST_DECLARE(f205_one_far_record_never_sets_the_grid) {
+    static const size_t N[] = {3, 5, 100, 4100, 4616, 7500, 8000, 8200, 20000};
+    char msg[200];
+    for (size_t k = 0; k < sizeof(N) / sizeof(N[0]); k++) {
+        tl_ts_t w0 = 0, w1 = 0;
+        uint64_t l0 = 0, l1 = 0;
+        TEST_ASSERT_MSG(f205_run(N[k], 0, &w0, &l0) && f205_run(N[k], 1, &w1, &l1),
+                        "trigger not reached: a run did not load and compact");
+        snprintf(msg, sizeof msg, "F-205: n = %zu: the window %lld and %llu L1 segments without the far record, "
+                 "%lld and %llu with it", N[k], (long long)w0, (unsigned long long)l0, (long long)w1,
+                 (unsigned long long)l1);
+        TEST_ASSERT_MSG(w1 <= 2 * w0 && w0 <= 2 * w1 && l1 <= l0 + 1, msg);
+    }
 }
 
 /*===========================================================================
@@ -1797,6 +1762,40 @@ TEST_DECLARE(cint_delete_debt_extreme_range) {
     tl_manifest_release(m);
     tl_segment_release(seg);
     tl_close(tl);
+}
+
+/* CP6D-1B-1: delete debt divides a window's deleted ticks by the window's own
+ * length. In a grid of two epochs, epoch 0's window [1,000, 2,000) ends at
+ * epoch 1's start, 1,500; a delete of [1,000, 1,500) covers it whole: debt
+ * 1.0. Divided by the epoch's window size it would read 0.5, as a minute's
+ * window read as a share of a day would undercount its deletes 1,440 times. */
+TEST_DECLARE(f104_delete_debt_reads_each_window_by_its_own_length) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;   /* no worker reads the grid set below */
+    cfg.window_size = 1000;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_grid_t two;
+    TEST_ASSERT(tl_grid_split(&tl->grid, 1500, TL_TS_MAX, false, 10, &two));
+    tl->grid = two;
+
+    tl_interval_t tombs[1] = {{1000, 1500, false, 1}};
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc, NULL, 0, tombs, 1, cfg.target_page_bytes, 1, &seg));
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &tl->alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, seg));
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    double debt = tl_test_compute_delete_debt(tl, m);
+    tl_manifest_release(m);
+    tl_segment_release(seg);
+    tl_close(tl);
+    TEST_ASSERT_MSG(fabs(debt - 1.0) < 1e-12,
+                    "CP6D-1B-1: a delete over a whole epoch-trimmed window reads a debt below 1.0");
 }
 #endif /* TL_TEST_HOOKS */
 
@@ -2573,9 +2572,13 @@ TEST_DECLARE(f103_page_release_orders_reads_before_the_free) {
  * allocator, independent of the C library. One thread only. */
 #define CINT_HDR ((size_t)16)
 static size_t g_cint_live, g_cint_peak;
+static size_t g_cint_allocs, g_cint_fail_at;   /* the g_cint_fail_at-th allocation fails; 0: none */
 
 static void* cint_malloc(void* ctx, size_t n) {
     (void)ctx;
+    if (g_cint_fail_at != 0 && ++g_cint_allocs == g_cint_fail_at) {
+        return NULL;
+    }
     char* b = (char*)malloc(CINT_HDR + n);
     if (b == NULL) {
         return NULL;
@@ -2610,6 +2613,9 @@ static void cint_free(void* ctx, void* p) {
 static void* cint_realloc(void* ctx, void* p, size_t n) {
     if (p == NULL) {
         return cint_malloc(ctx, n);
+    }
+    if (g_cint_fail_at != 0 && ++g_cint_allocs == g_cint_fail_at) {
+        return NULL;
     }
     size_t old;
     memcpy(&old, (char*)p - CINT_HDR, sizeof(old));
@@ -2677,19 +2683,22 @@ TEST_DECLARE(f108_compaction_holds_one_page_of_its_window) {
     TEST_ASSERT_MSG(peak <= 36.0, msg);
 }
 
-/* One F-206 run: 5,000 hourly records flushed and compacted, then 26 hours at
- * 10 per second in order, maintenance every 2,000 appends; the records each
- * compaction rewrote and the largest rise above the live bytes in one
- * maintenance step. */
+/* One F-206 run: 2^20 records a minute apart flushed and compacted, then 26
+ * hours at 10 per second in order, maintenance every 2,000 appends; the window
+ * after the backfill, whether it froze, the records each compaction of the
+ * stream rewrote and the largest rise above the live bytes in one maintenance
+ * step. */
 typedef struct {
     tl_status_t st;
     tl_ts_t     window;
+    bool        frozen;
     uint64_t    compactions;
     uint64_t    rewritten;
     size_t      rise;
 } f206_run_t;
 
 #define F206_HOUR ((tl_ts_t)3600 * 1000)
+#define F206_MINUTE ((tl_ts_t)60 * 1000)
 
 static void f206_maint(tl_timelog_t* tl, f206_run_t* run) {
     for (;;) {
@@ -2712,7 +2721,7 @@ static void f206_maint(tl_timelog_t* tl, f206_run_t* run) {
 }
 
 static f206_run_t f206_run(tl_ts_t window) {
-    f206_run_t run = {TL_OK, 0, 0, 0, 0};
+    f206_run_t run = {TL_OK, 0, false, 0, 0, 0};
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
@@ -2725,17 +2734,19 @@ static f206_run_t f206_run(tl_ts_t window) {
         return run;
     }
     tl_handle_t h = 1;
-    for (tl_ts_t i = 0; i < 5000 && run.st == TL_OK; i++) {
-        run.st = tl_append(tl, i * F206_HOUR, h++);
+    for (tl_ts_t i = 0; i < ((tl_ts_t)1 << 20) && run.st == TL_OK; i++) {
+        tl_status_t st = tl_append(tl, i * F206_MINUTE, h++);
+        run.st = (st == TL_EBUSY) ? tl_flush(tl) : st;
     }
     if (run.st == TL_OK && (run.st = tl_flush(tl)) == TL_OK && (run.st = tl_compact(tl)) == TL_OK) {
         f206_maint(tl, &run);
     }
     run.window = tl->effective_window_size;
+    run.frozen = tl->window_grid_frozen;
     run.compactions = 0;
     run.rewritten = 0;
     run.rise = 0;
-    tl_ts_t t = 5000 * F206_HOUR;
+    tl_ts_t t = ((tl_ts_t)1 << 20) * F206_MINUTE;
     for (int i = 0; i < 26 * 3600 * 10 && run.st == TL_OK; i++, t += 100) {
         tl_status_t st = tl_append(tl, t, h++);
         run.st = (st == TL_EBUSY) ? TL_OK : st;
@@ -2750,25 +2761,27 @@ static f206_run_t f206_run(tl_ts_t window) {
     return run;
 }
 
-/* F-206 (CP5-B-1), F-103: after a sparse backfill widens the default window to
- * 24 hours, an in-order stream into it rewrites O(new records) per compaction,
- * like an explicit one-hour window: its records rewritten and its largest rise
- * above the live bytes in one maintenance step stay within 2x of the one-hour
- * run. The CP5 reviewer's shape, scaled (counts, no timer): 5,000 hourly
- * records, then 26 hours at 10 per second through a 64 KiB memtable. Before
- * shared pages each compaction rewrote the current 24-hour window: about 20
- * times the one-hour run's records and rise. */
+/* F-206 (CP5-B-1), F-103: after a backfill freezes the default window at
+ * 65,536 minutes, an in-order stream into it rewrites O(new records) per
+ * compaction, like an explicit one-hour window: its records rewritten and its
+ * largest rise above the live bytes in one maintenance step stay within 2x of
+ * the one-hour run. The CP5 reviewer's shape, scaled (counts, no timer): 2^20
+ * records a minute apart, the default warm-up, so the grid freezes (CP6d: with
+ * fewer, the stream gets its own epoch and never reaches the wide window), then
+ * 26 hours at 10 per second through a 64 KiB memtable. Without shared pages each
+ * compaction rewrites the stream's window: 26 times the one-hour run's records
+ * and 14 times its rise. */
 TEST_DECLARE(f206_backfill_then_dense_rewrites_new_records_only) {
     f206_run_t wide = f206_run(0);
     f206_run_t hour = f206_run(F206_HOUR);
     TEST_ASSERT_STATUS(TL_OK, wide.st);
     TEST_ASSERT_STATUS(TL_OK, hour.st);
-    TEST_ASSERT_MSG(wide.window == 24 * F206_HOUR && hour.window == F206_HOUR,
-                    "trigger not reached: the backfill did not widen the default window to 24 hours");
+    TEST_ASSERT_MSG(wide.window > 24 * F206_HOUR && wide.frozen && hour.window == F206_HOUR,
+                    "trigger not reached: the backfill did not freeze the default window above 24 hours");
     TEST_ASSERT_MSG(wide.compactions >= 40 && hour.compactions >= 40,
                     "trigger not reached: fewer than 40 compactions of the dense stream");
     char msg[240];
-    snprintf(msg, sizeof msg, "F-206: the 24-hour window rewrote %llu records with a largest rise of %zu bytes; "
+    snprintf(msg, sizeof msg, "F-206: the default window rewrote %llu records with a largest rise of %zu bytes; "
              "the one-hour window %llu and %zu (want within 2x)", (unsigned long long)wide.rewritten, wide.rise,
              (unsigned long long)hour.rewritten, hour.rise);
     TEST_ASSERT_MSG(wide.rewritten <= 2 * hour.rewritten && wide.rise <= 2 * hour.rise, msg);
@@ -2913,6 +2926,869 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
+ * The Window From the Data (CP6d: F-104, F-221, F-222)
+ *
+ * A log with target_records sizes its windows from its own timestamps, in
+ * ticks: the lower median, over a sample of the stored records, of the time a
+ * window's worth of them takes to arrive. During the warm-up (16 windows'
+ * worth of records below a target of 65,536) an estimate runs at the first
+ * compaction, at each doubling of the stored records and once at the
+ * warm-up's end. Once L1 exists it reads L0 alone; a window more than 2x off
+ * the one of the epoch that holds the median L0 record starts an epoch in the
+ * L1 gap past the last L1 segment that starts at or below that record, and
+ * cuts that segment's window to end where the gap starts: the segment is
+ * re-declared over the same pages, so no record moves. Then the grid freezes.
+ *===========================================================================*/
+
+/* A manual log sized from the data, at most max_inputs L0 segments per
+ * compaction (0: no cap). */
+static tl_timelog_t* f104_open_target(uint64_t target, uint32_t max_inputs) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.adaptive.target_records = target;
+    cfg.max_compaction_inputs = max_inputs;
+    tl_timelog_t* tl = NULL;
+    return tl_open(&cfg, &tl) == TL_OK ? tl : NULL;
+}
+
+/* The L1 segment whose window holds ts, NULL if none (single-threaded logs). */
+static const tl_segment_t* f104_l1_at(const tl_timelog_t* tl, tl_ts_t ts) {
+    size_t k = tl_manifest_l1_find_window(tl->manifest, ts);
+    return k < tl_manifest_l1_count(tl->manifest) ? tl_manifest_l1_get(tl->manifest, k) : NULL;
+}
+
+/* The width of the L1 window that holds ts, 0 if none. */
+static tl_ts_t f104_l1_width(const tl_timelog_t* tl, tl_ts_t ts) {
+    const tl_segment_t* seg = f104_l1_at(tl, ts);
+    return seg == NULL ? 0 : seg->window_end - seg->window_start;
+}
+
+/* A hand-built manifest: an L1 segment of 32 records from ts 100 at watermark
+ * 5, and an L0 delete of its first record at seq tomb_seq. */
+static tl_manifest_t* f104_watermark_manifest(tl_timelog_t* tl, tl_seq_t tomb_seq) {
+    tl_record_t r[32];
+    for (int i = 0; i < 32; i++) {
+        r[i] = (tl_record_t){100 + i, (tl_handle_t)(i + 1)};
+    }
+    tl_interval_t tomb = {100, 101, false, tomb_seq};
+    tl_segment_t* l1 = NULL;
+    tl_segment_t* l0 = NULL;
+    tl_manifest_t* m = NULL;
+    tl_status_t st = tl_segment_build_l1(&tl->alloc, r, 32, tl->config.target_page_bytes, 0, 1000, false, 1, 5,
+                                         &l1);
+    if (st == TL_OK) {
+        st = test_segment_build_l0_with_seq(&tl->alloc, NULL, 0, &tomb, 1, tl->config.target_page_bytes, 2,
+                                            tomb_seq, &l0);
+    }
+    if (st == TL_OK) {
+        tl_manifest_builder_t b;
+        tl_manifest_builder_init(&b, &tl->alloc, NULL);
+        st = tl_manifest_builder_add_l1(&b, l1);
+        st = (st == TL_OK) ? tl_manifest_builder_add_l0(&b, l0) : st;
+        st = (st == TL_OK) ? tl_manifest_builder_build(&b, &m) : st;
+        tl_manifest_builder_destroy(&b);
+    }
+    tl_segment_release(l1);
+    tl_segment_release(l0);
+    return st == TL_OK ? m : NULL;
+}
+
+/* F-104 (CP6d, the cut's rule): tl_validate checks every L0 delete against
+ * the L1 segments it overlaps. A delete at or below a segment's watermark was
+ * applied when the segment was built, so it covers none of its records; one
+ * above it is pending, and may. A cut that took a newer watermark would hide
+ * such a delete from the segment's records. */
+TEST_DECLARE(f104_validate_checks_the_watermark_across_levels) {
+    tl_timelog_t* tl = f103_open(1000, 256);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_manifest_t* pending = f104_watermark_manifest(tl, 6);
+    tl_manifest_t* applied = f104_watermark_manifest(tl, 5);
+    tl_status_t got[2] = {TL_EINTERNAL, TL_OK};
+    tl_snapshot_t* snap = NULL;
+    if (pending != NULL && applied != NULL && tl_snapshot_acquire(tl, &snap) == TL_OK) {
+        tl_manifest_t* real = snap->manifest;
+        snap->manifest = pending;
+        got[0] = tl_validate(snap);
+        snap->manifest = applied;
+        got[1] = tl_validate(snap);
+        snap->manifest = real;
+        tl_snapshot_release(snap);
+    }
+    tl_manifest_release(pending);
+    tl_manifest_release(applied);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, got[0]);
+    TEST_ASSERT_MSG(got[1] == TL_EINTERNAL,
+                    "F-104: tl_validate passed an L0 delete at an L1 segment's watermark over one of its records");
+}
+
+/* The handles of the records at ts in read order, through a range read (the
+ * merge path: a point read takes L1 first whatever the generation); -1 if the
+ * read failed. */
+static int f104_ties(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t* h, int cap) {
+    tl_snapshot_t* snap = NULL;
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    int n = -1;
+    if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
+        return -1;
+    }
+    if (tl_iter_range(snap, ts - 500, ts + 500, &it) == TL_OK) {
+        n = 0;
+        while (tl_iter_next(it, &rec) == TL_OK) {
+            if (rec.ts == ts && n < cap) {
+                h[n++] = rec.handle;
+            }
+        }
+        tl_iter_destroy(it);
+    }
+    tl_snapshot_release(snap);
+    return n;
+}
+
+/* True if snap reads exactly n records in order and passes tl_validate. */
+static bool f104_reads_n(tl_snapshot_t* snap, uint64_t n) {
+    tl_iter_t* it = NULL;
+    tl_record_t rec;
+    uint64_t got = 0;
+    tl_ts_t prev = TL_TS_MIN;
+    bool ok = tl_validate(snap) == TL_OK && tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+    while (ok && tl_iter_next(it, &rec) == TL_OK) {
+        ok = rec.ts >= prev;
+        prev = rec.ts;
+        got++;
+    }
+    tl_iter_destroy(it);
+    return ok && got == n;
+}
+
+/* F-104 (CP6d): a window change in the warm-up moves no record and changes no
+ * read. Target 16, one L0 segment per compaction. 40 records 1,000 apart
+ * compact into 3 windows of 16,000; a snapshot is held. Then, each flushed
+ * alone: 60 records 1 tick apart from 40,000; a twin at 39,000 of the newest
+ * L1 segment's last record (a tie, read L1 first since L1 is older); a delete
+ * of [35,000, 38,000), newer than that segment. One step estimates 16 ticks,
+ * starts an epoch at 39,001, re-declares [32,000, 48,000) as [32,000, 39,001)
+ * over the same pages with the same generation and watermark, and compacts
+ * the dense block into 5 windows. A cut with the newest watermark hides the
+ * pending delete (101 records); one with a new generation flips the tie. */
+TEST_DECLARE(f104_a_cut_changes_no_read) {
+    tl_timelog_t* tl = f104_open_target(16, 1);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[128];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t i = 0; i < 40; i++) {
+        f044_append(tl, &model, i * 1000, (tl_handle_t)(i + 1));
+    }
+    bool history = f104_fold(tl) == TL_EOF && tl_manifest_l1_count(tl->manifest) == 3;
+    tl_snapshot_t* held = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &held));
+    const tl_segment_t* old = tl_manifest_l1_get(tl->manifest, tl_manifest_l1_count(tl->manifest) - 1);
+
+    for (tl_ts_t i = 0; i < 60; i++) {
+        f044_append(tl, &model, 40000 + i, (tl_handle_t)(100 + i));
+    }
+    tl_status_t st = tl_flush(tl);
+    f044_append(tl, &model, 39000, 999);
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    st = (st == TL_OK) ? tl_delete_range(tl, 35000, 38000) : st;
+    test_model_delete(&model, 35000, 38000);
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    tl_handle_t tie0[4] = {0, 0, 0, 0};
+    tl_handle_t tie1[4] = {0, 0, 0, 0};
+    int n_tie0 = f104_ties(tl, 39000, tie0, 4);
+
+    st = (st == TL_OK) ? tl_compact(tl) : st;
+    st = (st == TL_OK) ? tl_maint_step(tl) : st;
+    const tl_segment_t* cut = f104_l1_at(tl, 32000);
+    bool switched = cut != NULL && cut->window_start == 32000 && cut->window_end == 39001 &&
+                    f104_l1_width(tl, 40030) == 16;
+    bool same_pages = switched && cut != old && cut->page_count == old->page_count &&
+                      cut->generation == old->generation && cut->applied_seq == old->applied_seq;
+    for (uint32_t p = 0; same_pages && p < cut->page_count; p++) {
+        same_pages = cut->catalog.pages[p].page == old->catalog.pages[p].page;
+    }
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    int n_tie1 = f104_ties(tl, 39000, tie1, 4);
+    bool held_reads = f104_reads_n(held, 40);
+    tl_snapshot_release(held);
+    tl_status_t rest = f104_fold(tl);
+    bool reads_rest = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(history, "trigger not reached: the 40 records did not compact into 3 L1 windows");
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(switched, "trigger not reached: the step did not cut [32,000, 48,000) to [32,000, 39,001) "
+                              "and start an epoch of 16-tick windows");
+    TEST_ASSERT_MSG(same_pages, "F-104: the cut segment does not hold the old pages with the old generation and "
+                                "watermark");
+    TEST_ASSERT_EQ(8, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "F-104: the log does not read what was written after the switch (98 records)");
+    TEST_ASSERT_MSG(n_tie0 == 2 && n_tie1 == 2 && tie0[0] == tie1[0] && tie0[1] == tie1[1],
+                    "F-104: the cut changed the read order of the tie at 39,000");
+    TEST_ASSERT_MSG(held_reads, "F-104: the snapshot held across the switch no longer reads its 40 records");
+    TEST_ASSERT_STATUS(TL_EOF, rest);
+    TEST_ASSERT_MSG(reads_rest, "F-104: the log does not read what was written after the rest");
+}
+
+/* F-104 (CP6d 2.6), the white-box twin of f044_publish_rebases_over_a_flush:
+ * a cut publishes through tl_compact_publish, so it rebases over a flush that
+ * lands between its build and its publish, after one lost compare. The
+ * flushed L0 segment stays, and the newest L1 segment is re-declared as
+ * [2,000, 2,901) over its own pages. No thread: a flush started from
+ * tl_test_publish_hook would wait for the publish (CP5-A-1). */
+TEST_DECLARE(f104_cut_rebases_over_a_flush) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_record_t recs[32];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t ts = 1000; ts < 3000; ts += 100) {
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_EQ(TL_EOF, f104_fold(tl));
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));   /* windows 1 and 2 */
+    tl_segment_t* old = tl_manifest_l1_get(tl->manifest, 1);
+    uintptr_t old_id = (uintptr_t)old;   /* old is freed with the context once the cut is live */
+    const tl_page_t* page0 = old->catalog.pages[0].page;
+
+    tl_compact_ctx_t ctx;
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_cut_init(&ctx, tl, old, old->max_ts + 1));
+    for (tl_ts_t ts = 9000; ts < 9005; ts++) {   /* the application flushes meanwhile */
+        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_MSG(tl->manifest != ctx.base_manifest, "trigger not reached: the flush published nothing");
+    tl_segment_t* flushed = f044_newest_l0(tl);
+
+    uint64_t lost0 = tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy);
+    uint64_t retries0 = tl_atomic_load_relaxed_u64(&tl->compaction_retries);
+    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
+    tl_compact_ctx_destroy(&ctx);
+    TEST_ASSERT_EQ_U64(lost0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy));
+    TEST_ASSERT_EQ_U64(retries0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_retries));
+
+    TEST_ASSERT_EQ(1, (long long)tl_manifest_l0_count(tl->manifest));
+    TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 0));
+    TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));
+    const tl_segment_t* cut = tl_manifest_l1_get(tl->manifest, 1);
+    TEST_ASSERT((uintptr_t)cut != old_id);
+    TEST_ASSERT_EQ(2000, cut->window_start);
+    TEST_ASSERT_EQ(2901, cut->window_end);
+    TEST_ASSERT_PTR_EQ(page0, cut->catalog.pages[0].page);
+    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
+    tl_close(tl);
+}
+
+/* The epoch count of tl's grid. */
+static uint32_t f104_epochs(tl_timelog_t* tl) {
+    tl_ts_t origin, start[TL_GRID_MAX], size[TL_GRID_MAX];
+    return tl_test_grid(tl, &origin, start, size, TL_GRID_MAX);
+}
+
+/* F-104 (CP6d): the warm-up's cadence. Target 64, so the warm-up ends at 16
+ * windows' worth, 1,024 records. 128 records 1,000 apart estimate 64,000 (one
+ * epoch). 100 records 10 apart below a doubling (228 stored) keep the grid;
+ * 100 more past it (328) estimate 640 and switch (two epochs). 700 more at
+ * that density reach the warm-up's end (1,028): within 2x, so the grid stays,
+ * and freezes. Then 1,100 records 1,000 apart double the stored records and
+ * keep it. tl_validate and a model scan follow each step. */
+TEST_DECLARE(f104_warmup_switches_once_per_doubling) {
+    static const struct { tl_ts_t from, step; int n; uint32_t epochs; } STEP[5] = {
+        {0, 1000, 128, 1}, {200000, 10, 100, 1}, {300000, 10, 100, 2}, {400000, 10, 700, 2},
+        {1000000, 1000, 1100, 2}};
+    tl_timelog_t* tl = f104_open_target(64, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    test_model_t model = {malloc(2200 * sizeof(tl_record_t)), 0};
+    TEST_ASSERT_NOT_NULL(model.recs);
+    uint32_t epochs[5] = {0, 0, 0, 0, 0};
+    bool ok[5] = {false, false, false, false, false};
+    tl_handle_t h = 1;
+    for (int k = 0; k < 5; k++) {
+        for (int i = 0; i < STEP[k].n; i++) {
+            f044_append(tl, &model, STEP[k].from + i * STEP[k].step, h++);
+        }
+        ok[k] = f104_fold(tl) == TL_EOF && f044_reads_model(tl, &model);
+        epochs[k] = f104_epochs(tl);
+    }
+    tl_close(tl);
+    free(model.recs);
+    char msg[160];
+    for (int k = 0; k < 5; k++) {
+        snprintf(msg, sizeof msg, "F-104: after step %d the grid holds %u epochs, want %u", k + 1, epochs[k],
+                 STEP[k].epochs);
+        TEST_ASSERT_MSG(ok[k], "the log does not compact or read what was written");
+        TEST_ASSERT_MSG(epochs[k] == STEP[k].epochs, msg);
+    }
+}
+
+/* A reader of f104_switch_beside_readers: each snapshot must pass tl_validate
+ * and read its records in order, never fewer than the one before. */
+static void* f104_reader(void* arg) {
+    f103_reader_t* r = (f103_reader_t*)arg;
+    uint64_t last = 0;
+    while (tl_atomic_load_acquire_u32(r->stop) == 0) {
+        tl_snapshot_t* snap = NULL;
+        if (tl_snapshot_acquire(r->tl, &snap) != TL_OK) {
+            r->bad++;
+            continue;
+        }
+        tl_iter_t* it = NULL;
+        tl_record_t rec;
+        uint64_t n = 0;
+        tl_ts_t prev = TL_TS_MIN;
+        if (tl_validate(snap) == TL_OK && tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK) {
+            while (tl_iter_next(it, &rec) == TL_OK) {
+                r->bad += rec.ts < prev;
+                prev = rec.ts;
+                n++;
+            }
+            tl_iter_destroy(it);
+        } else {
+            r->bad++;
+        }
+        tl_snapshot_release(snap);
+        r->bad += n < last;
+        last = n;
+        r->reads++;
+    }
+    return NULL;
+}
+
+/* F-104 (CP6d, TSan, ASan): a switch and its cut beside readers, on the
+ * background worker. Target 4,096: 3,000 records 10^6 apart compact into one
+ * window; then 100,000 records 1 tick apart past them, flushed every 2,000,
+ * while two readers validate and scan. An estimate past the first doubling
+ * starts an epoch of about 4,096 ticks and cuts the history's window; the
+ * cut may rebase over a flush (f104_cut_rebases_over_a_flush). Then a final
+ * request, and a liveness poll until L0 is empty or a step fails: a switch
+ * that cut nothing fails every later compaction (H-14), and L0 keeps
+ * growing. */
+TEST_DECLARE(f104_switch_beside_readers) {
+    enum { HISTORY = 3000, DENSE = 100000 };
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.adaptive.target_records = 4096;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_status_t st = TL_OK;
+    tl_handle_t h = 0;
+    for (tl_ts_t i = 0; i < HISTORY && st == TL_OK; i++) {
+        st = tl_append(tl, i * 1000000, ++h);
+    }
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    tl_stats_t s = f102_stats(tl);
+    for (int i = 0; i < 10000 && st == TL_OK && s.segments_l1 == 0; i++) {   /* liveness poll */
+        st = tl_compact(tl);
+        tl_sleep_ms(1);
+        s = f102_stats(tl);
+    }
+    bool history = st == TL_OK && s.segments_l1 > 0;
+
+    tl_atomic_u32 stop;
+    tl_atomic_init_u32(&stop, 0);
+    f103_reader_t readers[2] = {{tl, &stop, 0, 0, 0}, {tl, &stop, 0, 0, 0}};
+    tl_thread_t threads[2];
+    int started = 0;
+    while (history && started < 2 &&
+           tl_thread_create(&threads[started], f104_reader, &readers[started]) == TL_OK) {
+        started++;
+    }
+    tl_ts_t t0 = (tl_ts_t)HISTORY * 1000000;
+    for (tl_ts_t i = 0; history && i < DENSE && st == TL_OK; i++) {
+        st = tl_append(tl, t0 + i, ++h);
+        st = (st == TL_EBUSY) ? TL_OK : st;   /* EBUSY: stored */
+        if (st == TL_OK && i % 2000 == 1999) {
+            st = tl_flush(tl);
+        }
+    }
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    tl_atomic_store_release_u32(&stop, 1);
+    for (int i = 0; i < started; i++) {
+        tl_thread_join(&threads[i], NULL);
+    }
+    s = f102_stats(tl);
+    for (int i = 0; i < 10000 && st == TL_OK && s.segments_l0 > 0 && s.maint_failures == 0; i++) {
+        st = tl_compact(tl);   /* liveness poll: the worker drains L0 or fails a step */
+        tl_sleep_ms(1);
+        s = f102_stats(tl);
+    }
+    st = (st == TL_OK) ? tl_maint_stop(tl) : st;
+    s = f102_stats(tl);
+    tl_ts_t dense_width = f104_l1_width(tl, t0 + DENSE / 2);
+    tl_snapshot_t* snap = NULL;
+    bool reads = tl_snapshot_acquire(tl, &snap) == TL_OK && f104_reads_n(snap, HISTORY + DENSE);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(history, "trigger not reached: the history did not compact into L1");
+    TEST_ASSERT_EQ(2, started);
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(readers[0].reads > 0 && readers[1].reads > 0, "trigger not reached: a reader read nothing");
+    TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);
+    TEST_ASSERT_EQ_U64(0, s.maint_failures);
+    TEST_ASSERT_EQ_U64(0, s.segments_l0);
+    TEST_ASSERT_MSG(dense_width > 0 && dense_width < 1000000,
+                    "trigger not reached: no switch, the dense records share the history's window");
+    TEST_ASSERT_MSG(reads, "F-104: the log does not read every record after the switch");
+}
+
+/* F-104 (CP6d): a history loaded below live data keeps both grids. Target 16:
+ * 64 records 1 tick apart at 10^9 compact into 4 windows of 16; then 128
+ * records 10^6 apart from 0, below every L1 segment, double the stored
+ * records: their estimate, 16,000,000, starts epoch 0 below the live data,
+ * aligned at its first window, where the old grid resumes. A late record at
+ * 10^9 + 5 compacts into its own window. Without the resume, its window spans
+ * the live data's segments and the publish fails (H-14). */
+TEST_DECLARE(f104_history_below_live_data_keeps_both_grids) {
+    tl_timelog_t* tl = f104_open_target(16, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[200];
+    test_model_t model = {recs, 0};
+    const tl_ts_t t0 = 1000000000;
+    for (tl_ts_t i = 0; i < 64; i++) {
+        f044_append(tl, &model, t0 + i, (tl_handle_t)(i + 1));
+    }
+    tl_status_t live = f104_fold(tl);
+    for (tl_ts_t i = 0; i < 128; i++) {
+        f044_append(tl, &model, i * 1000000, (tl_handle_t)(100 + i));
+    }
+    tl_status_t below = f104_fold(tl);
+    tl_ts_t below_width = f104_l1_width(tl, 0);
+    f044_append(tl, &model, t0 + 5, 999);
+    tl_status_t late = f104_fold(tl);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, live);
+    TEST_ASSERT_STATUS(TL_EOF, below);
+    TEST_ASSERT_MSG(below_width == 16000000,
+                    "trigger not reached: the history below the live data did not get its own epoch");
+    TEST_ASSERT_STATUS(TL_EOF, late);
+    TEST_ASSERT_EQ(13, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "F-104: the log does not read what was written (193 records)");
+}
+
+/* F-104 (CP6d): once L1 exists, an estimate reads L0 alone, so new data gets a
+ * window of its own. Target 16: 64 records 10^6 apart compact into 4 windows
+ * of 16,000,000; 64 records 1 tick apart past them double the stored records
+ * and land in 5 windows of 16 ticks. Sampling L1 too, the history's fill
+ * times win the median and the dense block shares the history's window. */
+TEST_DECLARE(f104_an_epoch_is_sized_from_l0) {
+    tl_timelog_t* tl = f104_open_target(16, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[160];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t i = 0; i < 64; i++) {
+        f044_append(tl, &model, i * 1000000, (tl_handle_t)(i + 1));
+    }
+    tl_status_t history = f104_fold(tl);
+    tl_ts_t history_width = f104_l1_width(tl, 0);
+    for (tl_ts_t i = 0; i < 64; i++) {
+        f044_append(tl, &model, 64000000 + i, (tl_handle_t)(100 + i));
+    }
+    tl_status_t dense = f104_fold(tl);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    tl_ts_t dense_width = f104_l1_width(tl, 64000030);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, history);
+    TEST_ASSERT_STATUS(TL_EOF, dense);
+    TEST_ASSERT_MSG(dense_width == 16, "trigger not reached: the dense block shares the history's window");
+    TEST_ASSERT_EQ(16000000, history_width);
+    TEST_ASSERT_EQ(9, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
+/* F-104 (CP6d): the epoch starts where the median L0 record lands, so far
+ * records cannot place it. Target 16: 40 records 1,000 apart and one at 10^15
+ * compact into 3 windows of 16,000 and the far record's; then 60 records 1
+ * tick apart from 40,000 and a second far record at 10^15 + 1,000. The
+ * estimate, 16, starts an epoch past the history: 9 L1 segments, the dense
+ * block's in windows of 16. With the newest L0 record as the head, the epoch
+ * starts past the far record and the dense block keeps 16,000 (5 segments).
+ * The EWMA took the first flush's span: a window of 3.9 x 10^14 for all. */
+TEST_DECLARE(f104_far_records_do_not_place_the_epoch) {
+    tl_timelog_t* tl = f104_open_target(16, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[128];
+    test_model_t model = {recs, 0};
+    const tl_ts_t far = 1000000000000000;
+    for (tl_ts_t i = 0; i < 40; i++) {
+        f044_append(tl, &model, i * 1000, (tl_handle_t)(i + 1));
+    }
+    f044_append(tl, &model, far, 100);
+    tl_status_t history = f104_fold(tl);
+    for (tl_ts_t i = 0; i < 60; i++) {
+        f044_append(tl, &model, 40000 + i, (tl_handle_t)(1000 + i));
+    }
+    f044_append(tl, &model, far + 1000, 101);
+    tl_status_t dense = f104_fold(tl);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    tl_ts_t dense_width = f104_l1_width(tl, 40030);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, history);
+    TEST_ASSERT_STATUS(TL_EOF, dense);
+    TEST_ASSERT_EQ(16, dense_width);
+    TEST_ASSERT_EQ(9, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written (102 records)");
+}
+
+/* The L1 windows of tl, as (start, end) pairs; their count. */
+static int f104_windows(const tl_timelog_t* tl, tl_ts_t* w, int cap) {
+    int n = 0;
+    for (uint32_t i = 0; i < tl_manifest_l1_count(tl->manifest) && n + 1 < cap; i++) {
+        w[n++] = tl_manifest_l1_get(tl->manifest, i)->window_start;
+        w[n++] = tl_manifest_l1_get(tl->manifest, i)->window_end;
+    }
+    return n;
+}
+
+/* The setup of an estimating step on a fresh log with the failing allocator:
+ * shape 0, 20,000 hourly records as ns integers, target 65,536 (the default
+ * from commit 2), whose first compaction estimates; shape 1, the switching
+ * step of f104_a_cut_changes_no_read. */
+static tl_timelog_t* f104_enomem_setup(int shape) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.adaptive.target_records = shape == 0 ? 65536 : 16;
+    cfg.max_compaction_inputs = shape == 0 ? 0 : 1;
+    cint_counting(&cfg);
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return NULL;
+    }
+    tl_status_t st = TL_OK;
+    if (shape == 0) {
+        const tl_ts_t hour = (tl_ts_t)3600 * 1000000000;
+        for (tl_ts_t i = 0; i < 20000 && st == TL_OK; i++) {
+            st = tl_append(tl, (tl_ts_t)1700000000 * 1000000000 + i * hour, (tl_handle_t)(i + 1));
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+    } else {
+        for (tl_ts_t i = 0; i < 40 && st == TL_OK; i++) {
+            st = tl_append(tl, i * 1000, (tl_handle_t)(i + 1));
+        }
+        st = (st == TL_OK && f104_fold(tl) == TL_EOF) ? TL_OK : TL_EINTERNAL;
+        for (tl_ts_t i = 0; i < 60 && st == TL_OK; i++) {
+            st = tl_append(tl, 40000 + i, (tl_handle_t)(100 + i));
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        st = (st == TL_OK) ? tl_append(tl, 39000, 999) : st;
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        st = (st == TL_OK) ? tl_delete_range(tl, 35000, 38000) : st;
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+    }
+    st = (st == TL_OK) ? tl_compact(tl) : st;
+    if (st != TL_OK) {
+        tl_close(tl);
+        return NULL;
+    }
+    return tl;
+}
+
+/* True if tl reads n records in order and passes tl_validate. */
+static bool f104_live(tl_timelog_t* tl, uint64_t n) {
+    tl_snapshot_t* snap = NULL;
+    bool ok = tl_snapshot_acquire(tl, &snap) == TL_OK && f104_reads_n(snap, n);
+    tl_snapshot_release(snap);
+    return ok;
+}
+
+/* F-104 (CP6d, F-069): every allocation of an estimating step fails in turn,
+ * on a fresh log each time. The step returns TL_ENOMEM before any commit, cut
+ * or merge, the log reads what it held, and the retry reaches the L1 windows
+ * of the run without a failure: 1 segment for the hourly ns series, 8 for the
+ * switching step. A picker that took a failed sample buffer for "no estimate"
+ * built L1 on the open-time window, 3.6 ms here: 20,000 segments for good. */
+TEST_DECLARE(f104_enomem_in_an_estimating_step_changes_nothing) {
+    static const uint64_t want[2] = {20000, 98};
+    char msg[200];
+    for (int shape = 0; shape < 2; shape++) {
+        tl_ts_t ref[64];
+        tl_timelog_t* tl = f104_enomem_setup(shape);
+        TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the estimating step's setup failed");
+        tl_status_t st = TL_OK;
+        while (st == TL_OK) {
+            st = tl_maint_step(tl);
+        }
+        int n_ref = f104_windows(tl, ref, 64);
+        bool ref_ok = st == TL_EOF && f104_live(tl, want[shape]);
+        tl_close(tl);
+        TEST_ASSERT_MSG(ref_ok, "the run without a failure did not compact or read");
+        TEST_ASSERT_MSG(n_ref == (shape == 0 ? 2 : 16),
+                        shape == 0 ? "the hourly ns series did not compact into one window"
+                                   : "trigger not reached: the step did not switch (8 L1 windows)");
+        size_t k = 1;
+        for (; k < 1000; k++) {
+            tl = f104_enomem_setup(shape);
+            TEST_ASSERT_MSG(tl != NULL, "trigger not reached: the estimating step's setup failed");
+            g_cint_allocs = 0;
+            g_cint_fail_at = k;
+            st = tl_maint_step(tl);
+            g_cint_fail_at = 0;
+            bool failed = g_cint_allocs >= k;
+            bool held = f104_live(tl, want[shape]);
+            tl_status_t end = TL_OK;
+            while (end == TL_OK) {
+                end = tl_maint_step(tl);
+            }
+            tl_ts_t w[64];
+            int n_w = f104_windows(tl, w, 64);
+            bool converged = end == TL_EOF && f104_live(tl, want[shape]) && n_w == n_ref &&
+                             memcmp(w, ref, (size_t)n_w * sizeof(*w)) == 0;
+            tl_close(tl);
+            if (!failed) {
+                break;   /* k is past the step's last allocation */
+            }
+            snprintf(msg, sizeof msg, "shape %d, allocation %zu failed: the step returned %s (want ENOMEM), "
+                     "the log read %s, the retry %s", shape, k, tl_strerror(st), held ? "right" : "wrong",
+                     converged ? "converged" : "did not converge to the run without a failure");
+            TEST_ASSERT_MSG(st == TL_ENOMEM && held && converged, msg);
+        }
+        TEST_ASSERT_MSG(k > 1 && k < 1000, "trigger not reached: the step made no allocation, or too many");
+    }
+}
+
+/* F-221: with adaptive sizing the window came from the first flush alone: one
+ * record at ts 0 before a stream made a 229-year window, one L1 segment that
+ * every compaction rewrites. Target 4,096: the record at 0, 8 flushes of 1,000
+ * records 10 ms apart (each flush compacted), then 20,000 more. The median
+ * fill time ignores the far record: 40,960 ms, 9 segments. The history's own
+ * window is asserted too: with the longest fill time a later estimate still
+ * switches the stream to 40,960, while the history keeps 229 years. */
+TEST_DECLARE(f221_one_record_at_ts0_does_not_set_the_adaptive_window) {
+    tl_timelog_t* tl = f104_open_target(4096, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_status_t st = tl_append(tl, 0, 1);
+    tl_ts_t t = (tl_ts_t)1767225600000;   /* 2026-01-01, ms */
+    tl_handle_t h = 2;
+    for (int f = 0; f < 8 && st == TL_OK; f++) {
+        for (int i = 0; i < 1000 && st == TL_OK; i++, t += 10) {
+            st = tl_append(tl, t, h++);
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        while (st == TL_OK) {
+            st = tl_maint_step(tl);
+        }
+        st = (st == TL_EOF) ? TL_OK : st;
+    }
+    for (int i = 0; i < 20000 && st == TL_OK; i++, t += 10) {
+        st = tl_append(tl, t, h++);
+    }
+    tl_status_t end = (st == TL_OK) ? f104_fold(tl) : st;
+    tl_ts_t w = f104_window(tl);
+    tl_ts_t w_history = f104_l1_width(tl, (tl_ts_t)1767225600000);   /* the first flush's first record */
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f104_live(tl, 28001);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, end);
+    TEST_ASSERT_EQ(40960, w);
+    TEST_ASSERT_EQ(40960, w_history);
+    TEST_ASSERT_EQ(9, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written");
+}
+
+/* F-222: a window past int64 fell back to one hour in the unit. Ns data in an
+ * ms log at target 65,536, the F-221 shape: the EWMA overflowed to 3,600,000
+ * ticks (3.6 ms): 28,001 one-record segments; the picker gives 655.36 s and 2.
+ * Three records spanning int64 saturate the window at TL_TS_MAX. */
+TEST_DECLARE(f222_an_estimate_past_int64_saturates) {
+    tl_timelog_t* tl = f104_open_target(65536, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_status_t st = tl_append(tl, 0, 1);
+    tl_ts_t t = (tl_ts_t)1767225600000;   /* 2026-01-01, ms; written as ns */
+    tl_handle_t h = 2;
+    for (int f = 0; f < 8 && st == TL_OK; f++) {
+        for (int i = 0; i < 1000 && st == TL_OK; i++, t += 10) {
+            st = tl_append(tl, t * 1000000, h++);
+        }
+        st = (st == TL_OK) ? tl_flush(tl) : st;
+        while (st == TL_OK) {
+            st = tl_maint_step(tl);
+        }
+        st = (st == TL_EOF) ? TL_OK : st;
+    }
+    for (int i = 0; i < 20000 && st == TL_OK; i++, t += 10) {
+        st = tl_append(tl, t * 1000000, h++);
+    }
+    tl_status_t end = (st == TL_OK) ? f104_fold(tl) : st;
+    tl_ts_t w_ns = f104_window(tl);
+    uint32_t l1_ns = tl_manifest_l1_count(tl->manifest);
+    tl_close(tl);
+
+    tl = f104_open_target(65536, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    st = tl_append(tl, TL_TS_MIN, 1);
+    st = (st == TL_OK) ? tl_append(tl, 0, 2) : st;
+    st = (st == TL_OK) ? tl_append(tl, TL_TS_MAX, 3) : st;
+    tl_status_t end3 = (st == TL_OK) ? f104_fold(tl) : st;
+    tl_ts_t w3 = f104_window(tl);
+    bool reads3 = f104_live(tl, 3);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, end);
+    TEST_ASSERT_EQ((tl_ts_t)655360000000, w_ns);
+    TEST_ASSERT_EQ(2, (long long)l1_ns);
+    TEST_ASSERT_STATUS(TL_EOF, end3);
+    TEST_ASSERT_EQ(TL_TS_MAX, w3);
+    TEST_ASSERT_MSG(reads3, "the log does not read its three records");
+}
+
+/* F-222 (CP6d): no switch starts past TL_TS_MAX. Target 16: 40 records 1,000
+ * apart compact into 3 windows of 16,000; TL_TS_MAX - 1,000 and TL_TS_MAX into
+ * the top window; then 60 records 1 tick apart from TL_TS_MAX - 999 double the
+ * stored records. Their estimate, 16, is 1,000x off, but the L1 segment below
+ * the head holds TL_TS_MAX: there is no gap past it, and the grid stays. */
+TEST_DECLARE(f222_no_switch_past_ts_max) {
+    tl_timelog_t* tl = f104_open_target(16, 0);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[128];
+    test_model_t model = {recs, 0};
+    for (tl_ts_t i = 0; i < 40; i++) {
+        f044_append(tl, &model, i * 1000, (tl_handle_t)(i + 1));
+    }
+    tl_status_t history = f104_fold(tl);
+    f044_append(tl, &model, TL_TS_MAX - 1000, 100);
+    f044_append(tl, &model, TL_TS_MAX, 101);
+    tl_status_t top = f104_fold(tl);
+    for (tl_ts_t i = 0; i < 60; i++) {
+        f044_append(tl, &model, TL_TS_MAX - 999 + i, (tl_handle_t)(1000 + i));
+    }
+    tl_status_t dense = f104_fold(tl);
+    uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
+    bool reads = f044_reads_model(tl, &model);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_EOF, history);
+    TEST_ASSERT_STATUS(TL_EOF, top);
+    TEST_ASSERT_STATUS(TL_EOF, dense);
+    TEST_ASSERT_EQ(4, (long long)n_l1);
+    TEST_ASSERT_MSG(reads, "the log does not read what was written (102 records)");
+}
+
+/* The window that 20,000 records one tick apart get under adaptive cfg a. */
+static tl_ts_t f213_window(const tl_adaptive_config_t* a) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.adaptive = *a;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return -1;
+    }
+    tl_status_t st = TL_OK;
+    for (tl_ts_t i = 0; i < 20000 && st == TL_OK; i++) {
+        st = tl_append(tl, i, (tl_handle_t)(i + 1));
+    }
+    tl_ts_t w = (st == TL_OK && f104_fold(tl) == TL_EOF) ? f104_window(tl) : -1;
+    tl_close(tl);
+    return w;
+}
+
+/* F-213 (CP6d): what still shapes the window. One record per tick: target
+ * 5,000 gives 5,000; min_window 8,000 gives 8,000; max_window 3,000 gives
+ * 3,000; quantum 3,000 snaps half-up to 6,000. The six settings that do
+ * nothing until 2.0 (alpha, the warm-up, stale and hysteresis settings and the
+ * failure backoff), at extreme values, change nothing: 5,000. */
+TEST_DECLARE(f213_target_bounds_and_quantum_shape_the_window) {
+    tl_adaptive_config_t a = {0};
+    a.target_records = 5000;
+    TEST_ASSERT_EQ(5000, f213_window(&a));
+    a.min_window = 8000;
+    TEST_ASSERT_EQ(8000, f213_window(&a));
+    a.min_window = 0;
+    a.max_window = 3000;
+    TEST_ASSERT_EQ(3000, f213_window(&a));
+    a.max_window = 0;
+    a.window_quantum = 3000;
+    TEST_ASSERT_EQ(6000, f213_window(&a));
+    a.window_quantum = 0;
+    a.alpha = 1.0;
+    a.warmup_flushes = UINT32_MAX;
+    a.stale_flushes = 1;
+    a.hysteresis_pct = 100;
+    a.failure_backoff_threshold = 1;
+    a.failure_backoff_pct = UINT32_MAX;
+    TEST_ASSERT_MSG(f213_window(&a) == 5000, "F-213: a setting that does nothing until 2.0 changed the window");
+}
+
+/* CP6B-B-2's straggler shape: 5,000 hourly records flushed and compacted,
+ * then 720,000 records at 100 per second, every 10,000th up to one hour late,
+ * through a 64 KiB memtable, drained every 20,000 appends. The L1 records the
+ * compactions of the stream rewrote. */
+static tl_status_t f206_stragglers(tl_ts_t window, uint64_t* rewritten) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = window;
+    cfg.memtable_max_bytes = (size_t)64 << 10;
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) {
+        return st;
+    }
+    tl_handle_t h = 0;
+    for (tl_ts_t i = 0; i < 5000 && st == TL_OK; i++) {
+        st = tl_append(tl, i * F206_HOUR, ++h);
+    }
+    st = (st == TL_OK) ? f104_fold(tl) : st;
+    st = (st == TL_EOF) ? TL_OK : st;
+    f206_run_t run = {TL_OK, 0, false, 0, 0, 0};
+    uint64_t r = 88172645463325252ull;
+    const tl_ts_t t0 = 5000 * F206_HOUR;
+    for (tl_ts_t i = 0; i < 720000 && st == TL_OK; i++) {
+        tl_ts_t ts = t0 + i * 10;
+        if (i % 10000 == 9999) {   /* late by up to an hour, never before the stream */
+            r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+            ts -= 1 + (tl_ts_t)(r % TL_MIN((uint64_t)F206_HOUR, (uint64_t)(ts - t0)));
+        }
+        st = tl_append(tl, ts, ++h);
+        st = (st == TL_EBUSY) ? TL_OK : st;
+        if (st == TL_OK && i % 20000 == 19999) {
+            f206_maint(tl, &run);
+            st = run.st;
+        }
+    }
+    if (st == TL_OK && (st = tl_flush(tl)) == TL_OK && (st = tl_compact(tl)) == TL_OK) {
+        f206_maint(tl, &run);
+        st = run.st;
+    }
+    *rewritten = run.rewritten;
+    tl_close(tl);
+    return st;
+}
+
+/* CP6B-B-2: a sparse backfill followed by a 100/s stream with stragglers up to
+ * an hour late. The default window must cost no more than an explicit hour:
+ * at most half the L1 records an hour's run rewrites. D6's 24-hour window cost
+ * 7.8 rewrites per record against 1.6 for the hour; estimating only once (the
+ * backfill's 65,536 hours) about 5.2. */
+TEST_DECLARE(f206_stragglers_cost_no_more_than_an_hour) {
+    uint64_t def = 0, hour = 0;
+    TEST_ASSERT_STATUS(TL_OK, f206_stragglers(0, &def));
+    TEST_ASSERT_STATUS(TL_OK, f206_stragglers(F206_HOUR, &hour));
+    char msg[200];
+    snprintf(msg, sizeof msg, "CP6B-B-2: the default window rewrote %llu L1 records, an explicit hour %llu "
+             "(want at most half)", (unsigned long long)def, (unsigned long long)hour);
+    TEST_ASSERT_MSG(hour > 0, "trigger not reached: the hour's run rewrote nothing");
+    TEST_ASSERT_MSG(2 * def <= hour, msg);
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -2952,14 +3828,13 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f045_applied_tombstone_selects_nothing);
     RUN_TEST(f045_record_on_a_window_start_selects_its_window);
 
-    /* The default window widened once for sparse data (F-104) */
-    RUN_TEST(f104_sparse_default_window_widens_once);
-    RUN_TEST(f104_widening_stops_at_one_page_per_window);
-    RUN_TEST(f104_dense_explicit_and_adaptive_keep_their_window);
-    RUN_TEST(f104_backfill_then_dense_keeps_the_capped_window);
-    RUN_TEST(f205_one_far_record_keeps_the_default_window);
-    RUN_TEST(f104_small_first_compaction_widens_when_every_record_is_alone);
+    /* The default window from the data (F-104, F-216, F-205) */
+    RUN_TEST(f104_an_explicit_window_keeps_its_window);
     RUN_TEST(f104_stats_report_the_effective_window);
+    RUN_TEST(f216_the_unit_does_not_change_the_segments);
+    RUN_TEST(f104_sparse_data_gets_wide_windows);
+    RUN_TEST(f104_small_first_compaction_does_not_set_the_grid);
+    RUN_TEST(f205_one_far_record_never_sets_the_grid);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);
@@ -2982,6 +3857,22 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f103_shared_pages_match_a_full_rewrite);
 #endif
 
+    /* The window from the data (CP6d) */
+    RUN_TEST(f104_validate_checks_the_watermark_across_levels);
+    RUN_TEST(f104_a_cut_changes_no_read);
+    RUN_TEST(f104_cut_rebases_over_a_flush);
+    RUN_TEST(f104_warmup_switches_once_per_doubling);
+    RUN_TEST(f104_switch_beside_readers);
+    RUN_TEST(f104_history_below_live_data_keeps_both_grids);
+    RUN_TEST(f104_an_epoch_is_sized_from_l0);
+    RUN_TEST(f104_far_records_do_not_place_the_epoch);
+    RUN_TEST(f104_enomem_in_an_estimating_step_changes_nothing);
+    RUN_TEST(f221_one_record_at_ts0_does_not_set_the_adaptive_window);
+    RUN_TEST(f222_an_estimate_past_int64_saturates);
+    RUN_TEST(f222_no_switch_past_ts_max);
+    RUN_TEST(f213_target_bounds_and_quantum_shape_the_window);
+    RUN_TEST(f206_stragglers_cost_no_more_than_an_hour);
+
     /* Compaction manual mode tests (1 test) */
     RUN_TEST(cint_manual_mode_explicit_request);
 
@@ -2990,6 +3881,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(cint_delete_debt_unbounded_returns_max);
     /* Delete debt extreme range (1 test) */
     RUN_TEST(cint_delete_debt_extreme_range);
+    RUN_TEST(f104_delete_debt_reads_each_window_by_its_own_length);
     /* A failed publish */
     RUN_TEST(cint_failed_publish_keeps_inputs_and_request);
     RUN_TEST(f118_compaction_drops_only_after_publish);

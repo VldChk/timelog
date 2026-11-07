@@ -47,7 +47,10 @@
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
-#include "storage/tl_window.h"    /* tl_window_id_for_ts, tl_window_bounds */
+#include "storage/tl_window.h"    /* TL_GRID_MAX, tl_grid_t, tl_grid_window */
+
+/* The engine's window grid, under maint_mu (tl_compaction.c; the library always builds with TL_TEST_HOOKS). */
+uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
 
 /*---------------------------------------------------------------------------*/
 /* RNG                                                                        */
@@ -72,10 +75,13 @@ typedef struct {
     tl_config_t cfg;
     tl_ts_t     win;            /* window size for edge generation: the engine's (tl_stats) after each full check */
     tl_ts_t     origin;
+    uint32_t    epochs;         /* the engine's grid after each full check (tl_test_grid): its epochs, their starts */
+    tl_ts_t     grid_origin;    /* and sizes; epoch 0 aligns at grid_origin, every other epoch at its start */
+    tl_ts_t     ep_start[TL_GRID_MAX], ep_size[TL_GRID_MAX];
     int         domain;         /* 0 dense, 1 drift, 2 wide, 3 mix */
     bool        background;
     bool        hold_worker;    /* cfg 14: hold the worker at each quiesce, then tl_wait_backpressure must time out */
-    bool        use_maint_step_flush; /* prefer maint_step over tl_flush (feeds adaptive density) */
+    bool        use_maint_step_flush; /* drain the sealed queue through maint_step rather than tl_flush */
     size_t      max_live;
     unsigned    ooo_pct;        /* OOO rate in drift mode */
     unsigned    p_flush, p_maint; /* permille of ops */
@@ -402,10 +408,15 @@ static tl_ts_t gen_extreme(void) {
     case 8: return TL_TS_MAX - (tl_ts_t)rndn(1000);
     case 9: return G.origin;
     case 10: return sat_add(G.origin, -1);
-    default: { /* window edge */
-        tl_ts_t w = G.win > 0 ? G.win : 1;
+    default: { /* window edge; in a grid of several epochs, one epoch's: its start or its alignment + k windows */
+        tl_ts_t o = G.origin, w = G.win > 0 ? G.win : 1;
+        if (G.epochs > 1) {
+            uint32_t i = (uint32_t)rndn(G.epochs);
+            o = i == 0 ? G.grid_origin : G.ep_start[i];
+            w = G.ep_size[i];
+        }
         tl_ts_t k = (tl_ts_t)rndn(40) - 20;
-        tl_ts_t edge = sat_add(G.origin, (w < (TL_TS_MAX / 64)) ? k * w : (k > 0 ? w : (k < 0 ? -w : 0)));
+        tl_ts_t edge = sat_add(o, (w < (TL_TS_MAX / 64)) ? k * w : (k > 0 ? w : (k < 0 ? -w : 0)));
         return sat_add(edge, (tl_ts_t)rndn(3) - 1);
     }
     }
@@ -461,8 +472,10 @@ static void verify_snapshot(tl_snapshot_t* snap, const tl_record_t* s, size_t n,
     if (rc != TL_OK) die("%s: tl_validate -> %s", tag, tl_strerror(rc));
     READ(rc, tl_stats(snap, &st));
     if (rc != TL_OK) die("%s: tl_stats -> %s", tag, tl_strerror(rc));
-    /* window edges follow the engine's grid: the default window widens at the first compaction (F-104, CP5-C-2) */
+    /* window edges follow the engine's grid: the picked window, whose grid gains epochs during the warm-up (F-104,
+     * CP6d) */
     if (current && st.adaptive_window > 0) G.win = st.adaptive_window;
+    if (current) G.epochs = tl_test_grid(g_tl, &G.grid_origin, G.ep_start, G.ep_size, TL_GRID_MAX);
 
     /* full scan */
     tl_iter_t* it = NULL;
@@ -887,8 +900,7 @@ static void op_delete(void) {
 
 static void op_flush(void) {
     if (G.use_maint_step_flush && !G.background) {
-        /* drain the sealed queue through maint_step (the only path that feeds
-         * adaptive density); only sometimes follow up with tl_flush */
+        /* drain the sealed queue through maint_step; only sometimes follow up with tl_flush */
         oplog("maint_step drain");
         for (int i = 0; i < 16; i++) { if (do_maint_step() != TL_OK) break; }
         if (!chance(30)) return;
@@ -1039,11 +1051,12 @@ static void append_at(tl_ts_t ts) {
 static bool keep_window_setup(size_t cap) {
     compact_all("keep window");
     const tl_record_t* s = oracle_sorted();
-    tl_ts_t w = cur_stats().adaptive_window, ws, we;
-    int64_t wid;
+    tl_grid_t g;   /* a live record's window, from the engine's grid: an adaptive log's has epochs (CP6d) */
+    tl_ts_t start[TL_GRID_MAX], size[TL_GRID_MAX], ws, we;
     bool unb;
-    if (tl_window_id_for_ts(s[rndn(live_n)].ts, w, G.origin, &wid) != TL_OK) return false;
-    tl_window_bounds(wid, w, G.origin, &ws, &we, &unb);
+    g.n = tl_test_grid(g_tl, &g.origin, start, size, TL_GRID_MAX);
+    for (uint32_t i = 0; i < g.n; i++) g.e[i] = (tl_epoch_t){start[i], size[i]};
+    tl_grid_window(&g, s[rndn(live_n)].ts, &ws, &we, &unb);
     size_t i0 = lb(s, live_n, ws), i1 = unb ? live_n : lb(s, live_n, we);
     tl_ts_t top = s[i1 - 1].ts;
     size_t pad = (cap - (i1 - i0) % cap) % cap;   /* then the window's records fill its pages */
@@ -1259,8 +1272,9 @@ int main(int argc, char** argv) {
         full_check(2);
     }
 
-    /* adaptive warm-up: let natural seals + maint_step flushes build density
-     * history before the first compaction freezes the grid */
+    /* adaptive warm-up: natural seals and maint_step flushes put records in
+     * L0 before the main loop, and the compactions they trigger pick the
+     * window from them */
     if (G.warmup_records) {
         unsigned saved = G.fault_pct; G.fault_pct = 0;
         for (unsigned i = 0; i < G.warmup_records; i++) op_append();

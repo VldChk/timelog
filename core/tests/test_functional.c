@@ -3846,58 +3846,45 @@ TEST_DECLARE(func_compact_c10_l1_nonoverlap_preserved) {
     tl_close(tl);
 }
 
-/* Appends ts = base + i * step for i < n. Sealed memruns reach L0 only
- * through tl_maint_step (the worker's flush path, which feeds the adaptive
- * density): drained whenever a write reports a full queue, and at the end. */
+/* Appends ts = base + i * step for i < n, then flushes. */
 static bool f118_feed(tl_timelog_t* tl, tl_ts_t base, tl_ts_t step, int n) {
     for (int i = 0; i < n; i++) {
         tl_status_t st = tl_append(tl, base + (tl_ts_t)i * step, (tl_handle_t)(i + 1));
-        if ((st != TL_OK && st != TL_EBUSY) ||          /* EBUSY: stored */
-            (st == TL_EBUSY && func_drain(tl) != TL_EOF)) {
+        if (st != TL_OK && st != TL_EBUSY) {   /* EBUSY: stored */
             return false;
         }
     }
-    return func_drain(tl) == TL_EOF;
+    return tl_flush(tl) == TL_OK;
 }
 
-/* F-118 (invariant 9, C-10): once an L1 segment exists the adaptive window
- * stays put. Phase A: one density, flushed through tl_maint_step only; the
- * first compaction moves the window off its configured 50000 and creates L1.
- * Phase B: the same range at one record per 15 units instead of 100,
- * compacted again: the density changes, the window must not. A grid that never froze, a candidate never computed,
- * a window never committed and a density never fed each passed the suite. */
+/* F-118 (invariant 9, C-10): once the warm-up ends the adaptive window stays
+ * put. Target 1,000, so the warm-up is 16 windows' worth, 16,000 records.
+ * Phase A: 16,000 records one per 10 units, compacted: the window moves off
+ * its configured 50,000 to about 10,000, and that estimate, at the warm-up's end,
+ * freezes the grid. Phase B: 16,000 records one per 150 units past them double
+ * the stored records: a grid still provisional would start an epoch of
+ * 150,000; the frozen one keeps 10,000. A grid that never froze, an estimate
+ * never made and a window never committed each passed the suite. */
 TEST_DECLARE(f118_adaptive_grid_freeze) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
-    cfg.memtable_max_bytes = 512;
     cfg.window_size = 50000;
-    cfg.adaptive.target_records = 100;
-    cfg.adaptive.min_window = 1000;
-    cfg.adaptive.max_window = 1000000;
-    cfg.adaptive.alpha = 1.0;            /* follow the latest sample */
-    cfg.adaptive.warmup_flushes = 1;
-    cfg.adaptive.hysteresis_pct = 0;
-    cfg.adaptive.window_quantum = 100;
-    cfg.adaptive.stale_flushes = 0;
+    cfg.adaptive.target_records = 1000;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-    TEST_ASSERT(f118_feed(tl, 0, 100, 500));        /* density 1/100: window 10000 */
+    TEST_ASSERT(f118_feed(tl, 0, 10, 16000));
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
     tl_stats_t a = func_stats(tl);
-    TEST_ASSERT(a.adaptive_flush_count > 0);
-    TEST_ASSERT(a.adaptive_ewma_density > 0.0);
-    TEST_ASSERT(a.adaptive_window != 50000);
-    TEST_ASSERT_MSG(a.segments_l1 > 0, "trigger not reached: no L1 segment, the grid is not frozen");
+    TEST_ASSERT_MSG(a.segments_l1 > 0, "trigger not reached: no L1 segment");
+    TEST_ASSERT(a.adaptive_window != 50000);   /* 10,000; the EWMA took 9,999 */
 
-    TEST_ASSERT(f118_feed(tl, 7, 15, 3000));        /* density 1/15: candidate 1500 */
+    TEST_ASSERT(f118_feed(tl, 160000, 150, 16000));
     TEST_ASSERT_STATUS(TL_EOF, func_compact_to_quiescence(tl));
     tl_stats_t b = func_stats(tl);
-    TEST_ASSERT_MSG(b.adaptive_ewma_density > 3.0 * a.adaptive_ewma_density,
-                    "trigger not reached: phase B did not change the density");
     TEST_ASSERT_EQ(a.adaptive_window, b.adaptive_window);
-    TEST_ASSERT_EQ_U64(3500, b.records_estimate);
+    TEST_ASSERT_EQ_U64(32000, b.records_estimate);
 
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));

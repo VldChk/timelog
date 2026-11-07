@@ -326,13 +326,15 @@ static double straggler_compaction(void) {   /* F-045: one late record in the ol
     flush_all(g_tl);
     double t0 = now(); CHECK(tl_compact(g_tl)); drain(g_tl); return (now() - t0) * 1e3;
 }
-static double sparse_ingest(void) {   /* F-104: hourly records under the default window (ms), loaded and compacted */
+static double sparse_ingest_at(tl_ts_t hour) {   /* 100,000 hourly records, the picked window, loaded and compacted */
     tl_config_t cfg = manual(); cfg.memtable_max_bytes = (size_t)16 << 20;
     tl_timelog_t* tl = open_log(&cfg); double t0 = now();
-    for (int i = 0; i < 100000; i++) append(tl, (tl_ts_t)i * 3600000, (tl_handle_t)(i + 1));
+    for (int i = 0; i < 100000; i++) append(tl, (tl_ts_t)i * hour, (tl_handle_t)(i + 1));
     compact_all(tl);
     return (now() - t0) / 100000 * 1e9;
 }
+static double sparse_ingest(void) { return sparse_ingest_at(3600000); }   /* F-104: as ms */
+static double sparse_ingest_ns(void) { return sparse_ingest_at((tl_ts_t)3600000 * 1000000); }   /* F-216: as ns */
 static double tomb_folded_count(void) {   /* F-102: full count after 20000 flushed point deletes and maintenance */
     tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_snapshot_release(sn);
     for (int k = 0; k < 20000; k++) { tl_ts_t ts = (tl_ts_t)(50 * k + 7); CHECK(tl_delete_range(tl, ts, ts + 1)); }
@@ -383,7 +385,7 @@ static double write_amp(void) {   /* F-103: in-order ingest into one window, com
     }
     return maint / 1500000 * 1e9;
 }
-static double backfill_dense(void) {   /* F-206, F-103: 5000 hourly records, then 26 h in order at 20/s into the widened window */
+static double backfill_dense(void) {   /* F-206, F-103: 5000 hourly records, then 26 h in order at 20/s, the picked window */
     tl_config_t cfg = manual(); tl_timelog_t* tl = open_log(&cfg); double maint = 0;
     for (int i = 0; i < 5000; i++) append(tl, (tl_ts_t)i * 3600000, (tl_handle_t)(i + 1));
     compact_all(tl);
@@ -442,6 +444,7 @@ static const bench_t BENCH[] = {
     {"retention_compaction", "F-045", "ms", retention_compaction},
     {"straggler_compaction", "F-045,F-047", "ms", straggler_compaction},
     {"sparse_ingest", "F-104", "ns/record", sparse_ingest},
+    {"sparse_ingest_ns", "F-216", "ns/record", sparse_ingest_ns},
     {"tomb_folded_count", "F-102", "us/op", tomb_folded_count},
     {"compaction_starvation", "F-044", "L0_segments", compaction_starvation},
     {"flush_loop_l0_peak", "F-214", "L0_segments", flush_loop_l0_peak},

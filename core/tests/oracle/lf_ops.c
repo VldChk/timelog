@@ -26,6 +26,7 @@
  */
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
+#include "storage/tl_window.h"   /* TL_GRID_MAX */
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -384,6 +385,12 @@ static void quiesce(void) { /* background mode: one synchronous flush, then let 
     }
 }
 
+uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
+static uint64_t n_logs, n_epoch_logs;   /* the picker's reach under the worker (CP6d), printed at exit */
+static void print_reach(void) {
+    fprintf(stderr, "lf_ops: %" PRIu64 " logs, %" PRIu64 " whose grid gained an epoch\n", n_logs, n_epoch_logs);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     static const size_t MEMT[4] = {480, 2400, 24000, 0}, PAGE[4] = {256, 512, 4096, 0}, SEALED[4] = {1, 2, 4, 0}, MDS[4] = {1, 2, 3, 8};
     static const tl_ts_t WIN[8] = {16, 64, 100, 1000, 4096, (tl_ts_t)1 << 20, (tl_ts_t)1 << 40, 0};
@@ -392,6 +399,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     static const uint32_t WAIT[4] = {0, 1, 2, 5};
     static const tl_ts_t ORIGIN[8] = {0, 0, 0, 0, 137, -1, -5000, 1023};
     if (size < 5) return 0;
+    if (n_logs++ == 0) atexit(print_reach);
     D = data; N = size; P = 0;
     trace = getenv("LF_TRACE") != NULL;
     nlive = 0; hnext = 1; ndeleted = ndropped = 0; owners_opened = owners_released = 0; drop_clock = 0;
@@ -445,6 +453,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     quiesce();
     check(2);
     pagespans(TL_TS_MIN, TL_TS_MAX, false, true);
+    tl_ts_t eo, es[TL_GRID_MAX], ez[TL_GRID_MAX];
+    n_epoch_logs += tl_test_grid(tl, &eo, es, ez, TL_GRID_MAX) > 1;
     tl_close(tl); tl = NULL;
     return 0;
 }

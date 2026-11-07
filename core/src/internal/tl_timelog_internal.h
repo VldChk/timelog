@@ -18,6 +18,7 @@
 #include "../delta/tl_memtable.h"
 #include "../storage/tl_manifest.h"
 #include "../maint/tl_adaptive.h"
+#include "../storage/tl_window.h"
 
 /* Forward declaration to avoid heavy include dependencies. */
 struct tl_memview_shared;
@@ -62,8 +63,8 @@ struct tl_timelog {
      *
      * Both fields are derived from config at open. effective_ooo_budget is
      * immutable for the lifetime of the instance. effective_window_size is
-     * mutable: adaptive segmentation may resize it during compaction
-     * (under maint_mu) until window_grid_frozen latches it in place.
+     * mutable: the window of the first estimate or of the newest switch,
+     * under maint_mu, until window_grid_frozen latches the grid.
      *-----------------------------------------------------------------------*/
     tl_ts_t         effective_window_size;
     size_t          effective_ooo_budget;
@@ -160,25 +161,22 @@ struct tl_timelog {
     tl_atomic_u32     maint_running;
 
     /*-----------------------------------------------------------------------
-     * Adaptive Segmentation State
+     * The Window Grid, under maint_mu (C-10)
      *
-     * Tracks the EWMA of segment density plus a consecutive-failure counter
-     * that the adaptive sizer uses to retune effective_window_size. Owned
-     * solely by the maintenance thread; readers acquire maint_mu.
-     *-----------------------------------------------------------------------*/
-    tl_adaptive_state_t adaptive;
-
-    /*-----------------------------------------------------------------------
-     * Window Grid Freeze
-     *
-     * Once any L1 segment exists, the partitioning of the time domain into
-     * non-overlapping windows is fixed for that L1's bounds; resizing the
-     * window after that point would let new L1 segments overlap their
-     * predecessors. This flag latches that condition: set true either at
-     * open (if the manifest already contains L1 segments) or the first
-     * time compaction promotes a segment to L1. Once true it remains true.
+     * grid: the windows compaction builds L1 in, set at open to one epoch of
+     * effective_window_size. An explicit window_size with target_records 0
+     * keeps that epoch for good. Every other log's grid is provisional
+     * through a warm-up: each estimate commits its window as one epoch while
+     * L1 is empty, or else, when it moves more than 2x, as a new epoch in the
+     * L1 gap past the last L1 segment that starts at or below the median L0
+     * record (the switch, tl_compact_one). window_basis: the records stored
+     * at the last estimate, 0 before the first. The estimate at the warm-up's
+     * end sets window_grid_frozen; once true it remains true, and no epoch
+     * starts.
      *-----------------------------------------------------------------------*/
     bool window_grid_frozen;
+    uint64_t window_basis;
+    tl_grid_t grid;
 
     /*-----------------------------------------------------------------------
      * Delta Layer

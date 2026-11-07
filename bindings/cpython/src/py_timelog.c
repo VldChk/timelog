@@ -290,6 +290,32 @@ static int tl_py_validate_ts(long long v, const char* name)
     return 0;
 }
 
+/* The ms value of 9999-12-31T23:59:59.999, datetime.max: ms data never
+ * passes it; us since 1970 do from 1978 on, ns from 1970-01-03 on. */
+#define TL_PY_UNIT_BOUND 253402300799999LL
+
+/**
+ * F-216: one UserWarning per open log when time_unit was not passed and an
+ * explicit timestamp looks like us or ns since 1970 (TL_TS_MAX, a sentinel,
+ * exempt). Armed until it fires; it changes nothing. Call with no internal
+ * lock held: the warning may run Python code. -1 when it raises (-W error).
+ */
+static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
+{
+    if (ts <= TL_PY_UNIT_BOUND || ts == TL_TS_MAX ||
+        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
+        !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
+        return 0;
+    }
+    int ns = ts >= 100000000000000000LL;
+    return PyErr_WarnFormat(PyExc_UserWarning, stacklevel,
+        "Timelog: timestamp %lld looks like %s since 1970, but time_unit was "
+        "not passed, so the log assumes 'ms'. If so, pass time_unit='%s'. "
+        "Passing any time_unit silences this. The unit sets the append(obj) "
+        "clock, the labels, and the window before the first compaction.",
+        ts, ns ? "nanoseconds" : "microseconds", ns ? "ns" : "us");
+}
+
 /**
  * Coerce a timestamp argument matching the facade _coerce_ts EXACTLY:
  * reject bool -> TypeError("timestamp must be int (bool not allowed)");
@@ -1490,8 +1516,8 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             TL_PY_RAISE_STATUS_FMT(self, TL_EINVAL,
                 "Timelog(): invalid configuration: target_page_bytes, "
                 "memtable_max_bytes and ooo_budget_bytes must be 0 or at least "
-                "256, sealed_max_runs at most 65536; with adaptive enabled "
-                "(target_records > 0), min_window must be <= max_window and "
+                "256, sealed_max_runs at most 65536, adaptive min_window "
+                "<= max_window; with adaptive target_records > 0, "
                 "hysteresis_pct <= 100");
         } else {
             TL_PY_RAISE_STATUS(self, st);
@@ -1523,6 +1549,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
     atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
                           memory_order_release);
+    atomic_store_explicit(&self->unit_hint, time_unit_set ? 0 : 1, memory_order_relaxed);
     atomic_store_explicit(&self->tl, tl, memory_order_release);
     atomic_store_explicit(&self->closed, 0, memory_order_release);
     TL_PY_UNLOCK(self);
@@ -1920,6 +1947,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
 
     long long ts_ll;
     PyObject* obj;
+    int ts_given = 1;   /* not the append(obj) clock: the unit check reads it */
     if (obj_or_ts == NULL) {
         PyErr_SetString(PyExc_TypeError,
             "append() missing required argument 'obj_or_ts'");
@@ -1936,6 +1964,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
             if (tl_py_now_ts(self, &ts_ll) < 0) {
                 return NULL;
             }
+            ts_given = 0;
         }
     } else {                                       /* append(ts, obj) */
         if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */
@@ -1973,6 +2002,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
     /* Preserve the old facade ordering: Python argument binding/coercion and
      * the min_ts guard ran before super().append() observed closed state. */
     CHECK_CLOSED(self);
+
+    if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {
+        return NULL;   /* -W error: nothing stored */
+    }
 
     /* INCREF object (engine-owned reference) */
     Py_INCREF(obj);
@@ -2167,6 +2200,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             objs[i] = obj;
             records[i].ts = (tl_ts_t)ts_ll;
             records[i].handle = tl_py_handle_encode(obj);
+            if (tl_py_unit_check(self, ts_ll, 1) < 0) {
+                goto error_seq;   /* -W error: nothing stored */
+            }
         }
 
         {
@@ -2252,6 +2288,9 @@ error_seq:
         records[n].ts = (tl_ts_t)ts_ll;
         records[n].handle = tl_py_handle_encode(obj);
         n++;
+        if (tl_py_unit_check(self, ts_ll, 2) < 0) {   /* 2: past the facade's extend */
+            goto error_stream;   /* -W error: this chunk stores nothing */
+        }
 
         if (n == chunk_cap) {
             tl_status_t st;
@@ -2592,10 +2631,12 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     }
 
     const int64_t* ts_arr = (const int64_t*)ts_view.buf;
+    int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
         long long ts_ll = (long long)ts_arr[i];
         if (tl_py_validate_ts(ts_ll, "timestamp") < 0 ||
-            (has_floor && ts_ll < floor_v)) {
+            (has_floor && ts_ll < floor_v) ||
+            (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
             if (!PyErr_Occurred()) {
                 PyErr_Format(PyExc_ValueError,
                     "bulk_append() timestamp %lld at index %zd is below "

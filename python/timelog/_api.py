@@ -22,6 +22,7 @@ class AdaptiveConfig(TypedDict, total=False):
     max_window: SupportsIndex
     hysteresis_pct: SupportsIndex
     window_quantum: SupportsIndex
+    # hysteresis_pct and the five below do nothing since 1.5 and warn (F-213); timelog 2.0 removes them.
     alpha: float
     warmup_flushes: SupportsIndex
     stale_flushes: SupportsIndex

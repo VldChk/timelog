@@ -74,6 +74,9 @@ _FLAT = {"compaction_target_bytes": ("compaction", "target_bytes"),
          **{"adaptive_" + k: ("adaptive", k) for k in (
              "target_records", "min_window", "max_window", "hysteresis_pct", "window_quantum", "alpha",
              "warmup_flushes", "stale_flushes", "failure_backoff_threshold", "failure_backoff_pct")}}
+# F-213: the adaptive keys that do nothing since 1.5 (still parsed and validated); timelog 2.0 removes them.
+_DEAD = ("alpha", "warmup_flushes", "stale_flushes", "hysteresis_pct", "failure_backoff_threshold",
+         "failure_backoff_pct")
 
 
 def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
@@ -81,16 +84,22 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
 
     The group is the dict passed in options, else reopen()'s stored one (a flat
     key changes one entry of it), else a new dict. One DeprecationWarning per
-    call, at the caller's line (through presets and reopen() too). The C
-    keywords stay for direct _timelog users until 2.0.
+    call, at the caller's line (through presets and reopen() too), that also
+    names each key of _DEAD passed in adaptive= (F-213). The C keywords stay
+    for direct _timelog users until 2.0.
     """
     flat = [name for name in options if name in _FLAT]
-    if not flat:
+    group = options.get("adaptive")
+    # Look the six up, never iterate the caller's dict: another thread may be changing it (F-004).
+    dead = [key for key in _DEAD if key in group] if isinstance(group, dict) else []
+    if not flat and not dead:
         return options
     import os
     import warnings
     warnings.warn("Timelog(): deprecated keyword(s): " + ", ".join(
-        f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}" for name in flat)
+        [f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}"
+         + (", which does nothing since 1.5" if _FLAT[name][1] in _DEAD else "") for name in flat]
+        + [f"adaptive['{key}'] does nothing since 1.5" for key in dead])
         + "; timelog 2.0 removes them", DeprecationWarning,
         skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
     out = {k: v for k, v in options.items() if k not in _FLAT}
@@ -152,7 +161,13 @@ class Timelog(_CTimelog):
 
     Args (Essential):
         time_unit: Timestamp resolution. One of "s", "ms", "us", "ns".
-            Default: "ms" (milliseconds).
+            Default: "ms" (milliseconds). It sets the clock of
+            append(obj), the labels, and the window before the first
+            compaction (delete debt included); the window after that comes
+            from the data, in ticks of any unit. Without it, a timestamp
+            above 9999-12-31 in ms, which looks like us or ns since 1970,
+            warns once per log (UserWarning, TL_TS_MAX excepted); the
+            record is stored.
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
@@ -194,11 +209,11 @@ class Timelog(_CTimelog):
             compact() then grows read-amplification unbounded. See
             docs/configuration.md for the measured trade-off curve and
             guidance.
-        window_size: L1 window size (0 = one hour in time_unit, widened once
-            at the first compaction, up to 24 hours, when its records touch
-            more windows than they fill pages, or, below a page, when each
-            record, two at least, sits alone in its hour; see
-            docs/configuration.md, "The default window").
+        window_size: L1 window size (0 = sized from the data, about
+            65,536 records per window in ticks of any unit; see
+            docs/configuration.md, "The default window"). A positive value
+            is a fixed window; window_size=3_600_000 on ms data keeps 1.4.0's
+            hour.
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
             compaction. 0.0 = disabled (no delete-debt compaction).
@@ -207,22 +222,24 @@ class Timelog(_CTimelog):
             "max_inputs" (int): Max inputs per compaction (0 = unlimited).
             "max_windows" (int): Max windows per compaction (0 = unlimited).
             Example: ``compaction={"target_bytes": 1048576, "max_inputs": 4}``
-        adaptive: Dict of adaptive segmentation settings, or None to
-            disable (default). When provided, enables adaptive window
-            sizing. Keys:
-            "target_records" (int): Target records per segment. Required
-                to enable adaptive mode (0 = disabled).
+        adaptive: Dict of adaptive segmentation settings, or None (the
+            default picker). Compaction sizes L1 windows from the stored
+            timestamps, in ticks of any unit, unless window_size is set and
+            target_records is 0. Keys:
+            "target_records" (int): Records per window, from the median
+                time that many records take to arrive (0 = 65,536). With an
+                explicit window_size a nonzero target still picks. The
+                window of new data may change until the warm-up ends (16 x
+                target_records stored records, at most max(2**20,
+                target_records)); older data keeps its own.
             "min_window" (int): Minimum window size.
             "max_window" (int): Maximum window size.
-            "hysteresis_pct" (int): Minimum % change to apply.
             "window_quantum" (int): Snap window to multiples (0 = none).
-            "alpha" (float): EWMA smoothing factor [0.0, 1.0].
-            "warmup_flushes" (int): Flushes before adapting.
-            "stale_flushes" (int): Flushes without update = stale
-                (0 = infinite).
-            "failure_backoff_threshold" (int): Failures before backoff.
-            "failure_backoff_pct" (int): % to grow window on backoff.
-            Example: ``adaptive={"target_records": 10000, "alpha": 0.3}``
+            "hysteresis_pct", "alpha", "warmup_flushes", "stale_flushes",
+            "failure_backoff_threshold", "failure_backoff_pct": deprecated,
+                they do nothing since 1.5: validated, then ignored. Each
+                warns with DeprecationWarning; timelog 2.0 removes them.
+            Example: ``adaptive={"target_records": 10000, "max_window": 3_600_000}``
 
     Args (Deprecated -- each call warns with DeprecationWarning and timelog 2.0
     removes them; use the ``adaptive`` and ``compaction`` dicts instead):
@@ -232,22 +249,20 @@ class Timelog(_CTimelog):
         adaptive_target_records: Use ``adaptive={"target_records": ...}``.
         adaptive_min_window: Use ``adaptive={"min_window": ...}``.
         adaptive_max_window: Use ``adaptive={"max_window": ...}``.
-        adaptive_hysteresis_pct: Use ``adaptive={"hysteresis_pct": ...}``.
         adaptive_window_quantum: Use ``adaptive={"window_quantum": ...}``.
-        adaptive_alpha: Use ``adaptive={"alpha": ...}``.
-        adaptive_warmup_flushes: Use ``adaptive={"warmup_flushes": ...}``.
-        adaptive_stale_flushes: Use ``adaptive={"stale_flushes": ...}``.
-        adaptive_failure_backoff_threshold: Use
-            ``adaptive={"failure_backoff_threshold": ...}``.
-        adaptive_failure_backoff_pct: Use
-            ``adaptive={"failure_backoff_pct": ...}``.
+        adaptive_hysteresis_pct, adaptive_alpha, adaptive_warmup_flushes,
+        adaptive_stale_flushes, adaptive_failure_backoff_threshold,
+        adaptive_failure_backoff_pct: do nothing since 1.5, as their
+            ``adaptive`` keys do; drop them.
 
     Zero semantics:
         For most numeric parameters, 0 means "use engine default".
         Exceptions:
         - ``delete_debt_threshold``: 0.0 means disabled.
-        - ``adaptive["target_records"]``: 0 means disabled.
-        - ``adaptive``: None or omitted means disabled.
+        - ``window_size``: 0 means a window sized from the data.
+        - ``adaptive["target_records"]``: 0 means 65,536, not disabled.
+        - ``adaptive``: None or omitted means the default picker, not
+          disabled. Set ``window_size`` for a fixed window.
 
     Raises:
         ValueError: Invalid configuration parameter or unknown dict key.
@@ -262,12 +277,16 @@ class Timelog(_CTimelog):
     __slots__ = ("_extend_skipped", "_mostly_ordered_default", "_options")
 
     def __init__(self, **kwargs: Unpack[TimelogOptions]) -> None:
-        mostly_ordered_default = kwargs.pop("mostly_ordered_default", True)
+        self._open(_fold_deprecated(kwargs))
+
+    def _open(self, folded: Mapping[str, Any]) -> None:
+        """__init__ after the fold; reopen() calls it too, so a call warns once (F-213)."""
+        options = dict(folded)
+        mostly_ordered_default = options.pop("mostly_ordered_default", True)
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
-        min_ts = kwargs.pop("min_ts", None)
+        min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        options = _fold_deprecated(kwargs)
         super().__init__(**options)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
@@ -290,7 +309,7 @@ class Timelog(_CTimelog):
             raise TimelogError("Timelog must be closed to reopen")
         if not hasattr(self, "_options"):   # never opened: Timelog.__new__ only (F-101)
             raise TimelogError("Timelog is closed")
-        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})
+        self._open({**self._options, **_fold_deprecated(changes, self._options)})
 
     def configure(self, **changes: Unpack[TimelogOptions]) -> None:
         """Alias for reopen(); requires a closed log."""

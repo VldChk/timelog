@@ -256,23 +256,28 @@ typedef void (*tl_on_drop_fn)(void* ctx, tl_ts_t ts, tl_handle_t handle);
 
 /**
  * Adaptive segmentation configuration (embedded in tl_config_t).
- * All zeros = disabled. When enabled, dynamically adjusts compaction window
- * sizes based on data density to maintain approximately constant segment sizes.
+ * Compaction sizes L1 windows from the stored timestamps whenever window_size
+ * is 0 or target_records > 0: the lower median of the time target_records
+ * records (0: 65,536) take to arrive, in ticks of any unit, clamped to
+ * [min_window, max_window], snapped to window_quantum, clamped again. Until a
+ * warm-up of min(16 x target, max(2^20, target)) stored records ends, a
+ * window more than 2x off starts a new epoch of the grid for new data (older
+ * data keeps its windows); then the grid freezes. Only target_records, the
+ * bounds and the quantum act. The six others are ignored since 1.5 and
+ * removed in 2.0 (validated only with target_records > 0, as in 1.4.0).
+ * Zeros no longer mean disabled: set window_size for a fixed window.
  */
 typedef struct tl_adaptive_config {
-    uint64_t    target_records;             /**< 0 = disabled, >0 = target records per segment */
-    tl_ts_t     min_window;                 /**< Minimum window size (guardrail) */
-    tl_ts_t     max_window;                 /**< Maximum window size (guardrail) */
-    uint32_t    hysteresis_pct;             /**< Min % change to apply (e.g., 10) */
+    uint64_t    target_records;             /**< records per L1 window; 0 = 65,536 */
+    tl_ts_t     min_window;                 /**< Minimum window size, ticks (0 = none) */
+    tl_ts_t     max_window;                 /**< Maximum window size, ticks (0 = none) */
+    uint32_t    hysteresis_pct;             /**< Ignored since 1.5; removed in 2.0 */
     tl_ts_t     window_quantum;             /**< Snap to multiples (0 = no snapping) */
-    double      alpha;                      /**< EWMA smoothing factor [0.0, 1.0] */
-    uint32_t    warmup_flushes;             /**< Flushes before adapting (a tl_flush() call
-                                                 counts once, the worker and tl_maint_step
-                                                 once per memrun) */
-    uint32_t    stale_flushes;              /**< Flushes without update = stale (0 = infinite);
-                                                 counted as warmup_flushes */
-    uint32_t    failure_backoff_threshold;  /**< Failures before backoff */
-    uint32_t    failure_backoff_pct;        /**< % to grow window on backoff */
+    double      alpha;                      /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    warmup_flushes;             /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    stale_flushes;              /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    failure_backoff_threshold;  /**< Ignored since 1.5; removed in 2.0 */
+    uint32_t    failure_backoff_pct;        /**< Ignored since 1.5; removed in 2.0 */
 } tl_adaptive_config_t;
 
 /** Configuration for tl_open() */
@@ -309,14 +314,13 @@ typedef struct tl_config {
      */
     size_t          max_delta_segments;
 
-    tl_ts_t         window_size;            /* 0 => default window: 1 hour, widened
-                                             * once at the first compaction, to at
-                                             * most 24 hours, while the L0 records
-                                             * touch more windows than they fill
-                                             * pages (under a page: when each sits
-                                             * alone in its hour). Daily or sparser
-                                             * data: pass a week or a month.
-                                             * tl_stats() reports the window in
+    tl_ts_t         window_size;            /* 0 => sized from the data, about
+                                             * 65,536 records per window in ticks
+                                             * of any unit (adaptive below); one
+                                             * hour in time_unit until the first
+                                             * compaction. >0 => a fixed window
+                                             * (with target_records 0). tl_stats()
+                                             * reports the window in
                                              * adaptive_window
                                              * (docs/configuration.md) */
     tl_ts_t         window_origin;          /* default: 0 */
@@ -330,7 +334,8 @@ typedef struct tl_config {
     uint32_t        max_compaction_inputs;  /* optional cap */
     uint32_t        max_compaction_windows; /* default: 0 (unlimited) */
 
-    tl_adaptive_config_t adaptive;          /* Adaptive segmentation (zeros = disabled) */
+    tl_adaptive_config_t adaptive;          /* Adaptive segmentation (zeros: the
+                                             * default picker, see above) */
 
     tl_maint_mode_t maintenance_mode;
 
@@ -829,12 +834,12 @@ typedef struct tl_stats {
     uint64_t compaction_select_no_work;    /* Selections with no L0s */
 
     /* Adaptive segmentation metrics. adaptive_window is filled in every mode
-     * (the default window widens at the first compaction); the other three
-     * only when adaptive.target_records > 0 in config. */
+     * (the window picked from the data, or window_size); the other three
+     * read 0 since 1.5 and are removed in 2.0. */
     tl_ts_t  adaptive_window;          /* Current effective window size */
-    double   adaptive_ewma_density;    /* EWMA density (records per time unit) */
-    uint64_t adaptive_flush_count;     /* Flush count for density tracking */
-    uint32_t adaptive_failures;        /* Consecutive compaction failures */
+    double   adaptive_ewma_density;    /* 0 since 1.5 */
+    uint64_t adaptive_flush_count;     /* 0 since 1.5 */
+    uint32_t adaptive_failures;        /* 0 since 1.5 */
 
     /* Added in 1.5.0 at the end, so older fields keep their offsets; code
      * built against an older header must be rebuilt (the struct grew). */

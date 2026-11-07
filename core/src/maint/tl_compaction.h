@@ -6,6 +6,7 @@
 #include "../internal/tl_intervals.h"
 #include "../storage/tl_segment.h"
 #include "../storage/tl_manifest.h"
+#include "../storage/tl_window.h"
 
 /*===========================================================================
  * Compaction Module
@@ -136,8 +137,7 @@ typedef struct tl_compact_ctx {
     tl_segment_t*       residual_tomb;   /* Tombstone-only L0 for residuals */
 
     /* Configuration (copied from tl) */
-    tl_ts_t             window_size;
-    tl_ts_t             window_origin;
+    tl_grid_t           grid;            /* The windows of this compaction */
     size_t              target_page_bytes;
     uint32_t            generation;
 
@@ -158,11 +158,10 @@ typedef struct tl_compact_ctx {
     size_t              dropped_len;
     size_t              dropped_cap;
 
-    /* Output range (computed from input selection) */
+    /* Output range (computed from input selection): the output windows are
+     * the grid's windows from output_min_ts's to output_max_ts's */
     tl_ts_t             output_min_ts;
     tl_ts_t             output_max_ts;
-    int64_t             output_min_wid;  /* First output window ID */
-    int64_t             output_max_wid;  /* Last output window ID (inclusive) */
 } tl_compact_ctx_t;
 
 /*===========================================================================
@@ -173,7 +172,9 @@ typedef struct tl_compact_ctx {
  * Initialize compaction context.
  * Does NOT select segments - call tl_compact_select() next.
  *
- * @param window_size Effective window size (caller must read under maint_mu)
+ * @param window_size Effective window size (caller must read under maint_mu):
+ *                    ctx->grid becomes one epoch of it; tl_compact_one then
+ *                    sets the log's grid
  */
 void tl_compact_ctx_init(tl_compact_ctx_t* ctx,
                           tl_timelog_t* tl,
@@ -277,6 +278,19 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx);
 tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx);
 
 /**
+ * Initialize ctx as the cut of the L1 segment old (CP6d): its one input is
+ * old, its one output a new L1 segment over old's pages in order, with the
+ * window [old->window_start, end), old's generation and old's applied_seq;
+ * its base, the live manifest. No record is copied. The caller publishes it
+ * with tl_compact_publish, which rebases it over a flush as any compaction,
+ * and destroys ctx whatever this returns.
+ *
+ * @param end  The cut window's end, past old's last record
+ * @return TL_OK, or TL_ENOMEM
+ */
+tl_status_t tl_compact_cut_init(tl_compact_ctx_t* ctx, tl_timelog_t* tl, tl_segment_t* old, tl_ts_t end);
+
+/**
  * Run select -> merge -> publish once. The publish cannot lose to a flush
  * (see tl_compact_publish), so a merge is never thrown away.
  *
@@ -299,6 +313,12 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped);
  */
 double tl_test_compute_delete_debt(const tl_timelog_t* tl,
                                    const tl_manifest_t* m);
+
+/**
+ * Test-only: the log's window grid, under maint_mu. Copies the origin and up
+ * to cap epochs' starts and sizes; returns the epoch count.
+ */
+uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
 #endif
 
 #endif /* TL_COMPACTION_H */

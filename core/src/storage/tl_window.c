@@ -138,3 +138,85 @@ void tl_window_bounds(int64_t window_id, tl_ts_t window_size, tl_ts_t window_ori
         *end_unbounded = false;
     }
 }
+
+/*===========================================================================
+ * The Window Grid
+ *===========================================================================*/
+
+void tl_grid_init(tl_grid_t* g, tl_ts_t size, tl_ts_t origin) {
+    TL_ASSERT(g != NULL);
+    g->n = 1;
+    g->origin = origin;
+    g->e[0].start = TL_TS_MIN;
+    g->e[0].size = size;
+}
+
+uint32_t tl_grid_epoch(const tl_grid_t* g, tl_ts_t ts) {
+    uint32_t i = g->n - 1;
+    while (i > 0 && ts < g->e[i].start) {
+        i--;
+    }
+    return i;
+}
+
+/* The id of ts's window within epoch i. */
+static int64_t tl__grid_id(const tl_grid_t* g, uint32_t i, tl_ts_t ts) {
+    int64_t id = 0;
+    (void)tl_window_id_for_ts(ts, g->e[i].size, (i == 0) ? g->origin : g->e[i].start, &id);
+    return id;
+}
+
+void tl_grid_window(const tl_grid_t* g, tl_ts_t ts, tl_ts_t* start, tl_ts_t* end, bool* unbounded) {
+    uint32_t i = tl_grid_epoch(g, ts);
+    tl_window_bounds(tl__grid_id(g, i, ts), g->e[i].size, (i == 0) ? g->origin : g->e[i].start,
+                     start, end, unbounded);
+    if (i + 1 < g->n && (*unbounded || *end > g->e[i + 1].start)) {
+        *end = g->e[i + 1].start;
+        *unbounded = false;
+    }
+}
+
+uint64_t tl_grid_span(const tl_grid_t* g, tl_ts_t a, tl_ts_t b) {
+    uint64_t n = 0;
+    for (uint32_t i = tl_grid_epoch(g, a);; i++) {
+        bool last = (i + 1 == g->n || b < g->e[i + 1].start);
+        int64_t d = 0;
+        if (tl_sub_overflow_i64(tl__grid_id(g, i, last ? b : g->e[i + 1].start - 1), tl__grid_id(g, i, a), &d) ||
+            (uint64_t)d >= UINT64_MAX - n) {
+            return UINT64_MAX;
+        }
+        n += (uint64_t)d + 1;
+        if (last) {
+            return n;
+        }
+        a = g->e[i + 1].start;
+    }
+}
+
+bool tl_grid_split(const tl_grid_t* g, tl_ts_t b, tl_ts_t c, bool resume, tl_ts_t w, tl_grid_t* out) {
+    TL_ASSERT(out != g);
+    uint32_t below = 0;
+    while (below < g->n && g->e[below].start < b) {
+        below++;
+    }
+    uint32_t held = tl_grid_epoch(g, c);
+    uint32_t n = below + 1 + (resume ? g->n - held : 0);
+    if (n > TL_GRID_MAX) {
+        return false;
+    }
+    out->n = 0;
+    out->origin = (below == 0) ? c : g->origin;
+    for (uint32_t i = 0; i < below; i++) {
+        out->e[out->n++] = g->e[i];
+    }
+    out->e[out->n].start = b;
+    out->e[out->n++].size = w;
+    if (resume) {
+        out->e[out->n].start = c;
+        out->e[out->n++].size = g->e[held].size;
+        for (uint32_t i = held + 1; i < g->n; i++) {
+            out->e[out->n++] = g->e[i];
+        }
+    }
+    return true;
+}

@@ -15,6 +15,7 @@
 #include "storage/tl_manifest.h"
 #include "storage/tl_window.h"
 #include "query/tl_snapshot.h"
+#include "query/tl_segment_iter.h"
 #include "query/tl_plan.h"
 #include "query/tl_merge_iter.h"
 #include "query/tl_filter.h"
@@ -195,6 +196,7 @@ static void normalize_config(tl_timelog_t* tl) {
     /* Derived defaults (depend on base config resolved above). */
     tl->effective_window_size = (cfg->window_size == 0)
         ? tl_window_default_size(cfg->time_unit) : cfg->window_size;
+    tl_grid_init(&tl->grid, tl->effective_window_size, cfg->window_origin);
     tl->effective_ooo_budget = (cfg->ooo_budget_bytes == 0)
         ? cfg->memtable_max_bytes / 10 : cfg->ooo_budget_bytes;
 
@@ -347,11 +349,9 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl->compact_pending = false;
     tl_atomic_init_u32(&tl->maint_running, 0);
     tl_atomic_init_u32(&tl->publish_waiting, 0);
-    tl_adaptive_state_init(&tl->adaptive);
 
-    /* Once any L1 segment exists the window grid must be frozen: L1 segments
-     * partition the time domain into non-overlapping windows, so changing the
-     * window size after the fact would break that partitioning. */
+    /* The grid freezes at the warm-up's end (tl_compact_one); until then a
+     * window change starts an epoch, so L1 keeps its windows (C-10). */
     tl->window_grid_frozen = (tl_manifest_l1_count(tl->manifest) > 0);
 
     if (tl->config.maintenance_mode == TL_MAINT_BACKGROUND) {
@@ -1057,20 +1057,6 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     return TL_EBUSY;
 }
 
-/* Add a memrun's records to the adaptive density sample m. Raw bounds, read
- * before the flush: the post-tombstone counts are not known yet, and the
- * flush may free mr. */
-static void flush_metrics_add(const tl_memrun_t* mr, tl_flush_metrics_t* m) {
-    tl_ts_t lo;
-    tl_ts_t hi;
-    if (!tl__memrun_record_bounds(mr, &lo, &hi)) {
-        return;  /* tombstones only */
-    }
-    m->min_ts = (m->record_count == 0) ? lo : TL_MIN(m->min_ts, lo);
-    m->max_ts = (m->record_count == 0) ? hi : TL_MAX(m->max_ts, hi);
-    m->record_count += (uint64_t)(tl_memrun_run_len(mr) + tl_memrun_ooo_len(mr));
-}
-
 /* Called holding flush_mu before each flush publish: a compaction publish
  * that asked for flush_mu goes first (F-214). flush_mu is not fair: a flusher
  * that took it again before the woken publish ran kept the publish waiting
@@ -1086,8 +1072,7 @@ static void flush_let_publish_first(tl_timelog_t* tl) {
  * tl__flush_one
  *
  * Maintenance-thread entry point: pop the oldest sealed memrun, build an L0
- * segment, publish it, and feed the resulting size into the adaptive window
- * sizer so future segments can be tuned.
+ * segment and publish it.
  *===========================================================================*/
 static tl_status_t tl__flush_one(tl_timelog_t* tl) {
     TL_ASSERT(tl != NULL);
@@ -1105,26 +1090,12 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
         return TL_EOF;
     }
 
-    tl_flush_metrics_t metrics = { 0 };
-    flush_metrics_add(mr, &metrics);
-
     st = flush_one_memrun(tl, mr);
     if (st != TL_OK) {
         tl_memrun_release(mr);
     }
 
     TL_UNLOCK_FLUSH(tl);
-
-    /* Adaptive update runs after dropping flush_mu: it acquires maint_mu,
-     * which sits to the left of flush_mu in the lock order. */
-    if (st == TL_OK && tl->config.adaptive.target_records > 0) {
-        TL_LOCK_MAINT(tl);
-        tl_adaptive_update_density(&tl->adaptive,
-                                   &tl->config.adaptive,
-                                   &metrics);
-        TL_UNLOCK_MAINT(tl);
-    }
-
     return st;
 }
 
@@ -1132,7 +1103,6 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
 
     tl_status_t st;
-    tl_flush_metrics_t metrics = { 0 };  /* one density sample per call */
 
     TL_LOCK_FLUSH(tl);
 
@@ -1193,7 +1163,6 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
             continue;
         }
 
-        flush_metrics_add(mr, &metrics);
         st = flush_one_memrun(tl, mr);
         if (st != TL_OK) {
             tl_memrun_release(mr);
@@ -1203,15 +1172,6 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
     }
 
     TL_UNLOCK_FLUSH(tl);
-
-    /* Feed the adaptive sizer as the worker does, after flush_mu (maint_mu
-     * sits to its left in the lock order). A call that flushed no record
-     * does not count toward warmup_flushes. */
-    if (metrics.record_count > 0 && tl->config.adaptive.target_records > 0) {
-        TL_LOCK_MAINT(tl);
-        tl_adaptive_update_density(&tl->adaptive, &tl->config.adaptive, &metrics);
-        TL_UNLOCK_MAINT(tl);
-    }
 
     /* A user-driven flush publishes L0 segments outside the worker loop, so
      * nudge the worker if that pushed a compaction trigger over threshold.
@@ -2249,17 +2209,11 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->compaction_select_no_work = tl_atomic_load_relaxed_u64(&tl->compaction_select_no_work);
         out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
-        /* The window and the adaptive metrics live behind maint_mu. The
-         * window is the effective one in every mode: the default widens at
-         * the first compaction (F-104). The other adaptive fields stay zero
-         * when adaptive sizing is disabled. */
+        /* The window lives behind maint_mu: the picked one, or window_size,
+         * in every mode (F-104, CP6d). The three EWMA fields read 0 since 1.5
+         * (F-213): the memset above. */
         TL_LOCK_MAINT(tl);
         out->adaptive_window = tl->effective_window_size;
-        if (tl->config.adaptive.target_records > 0) {
-            out->adaptive_ewma_density = tl->adaptive.ewma_density;
-            out->adaptive_flush_count = tl->adaptive.flush_count;
-            out->adaptive_failures = tl->adaptive.consecutive_failures;
-        }
         TL_UNLOCK_MAINT(tl);
     }
 
@@ -2289,6 +2243,34 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
         for (uint32_t p = 0; p + 1 < seg->page_count; p++) {
             if (seg->catalog.pages[p].count != cap) {
                 return TL_EINTERNAL;
+            }
+        }
+    }
+
+    /* An L0 delete at or below an L1 segment's watermark was applied when the
+     * segment was built (tl_segment.h), so it covers none of its records; one
+     * above it is pending. A cut keeps its segment's watermark (CP6d): a newer
+     * one would hide a pending delete from the segment's records. One binary
+     * search per delete, one seek per segment it overlaps. */
+    for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
+        tl_intervals_imm_t tombs = tl_segment_tombstones_imm(tl_manifest_l0_get(manifest, i));
+        for (size_t t = 0; t < tombs.len; t++) {
+            const tl_interval_t* iv = &tombs.data[t];
+            for (size_t k = tl_manifest_l1_find_first_overlap(manifest, iv->start);
+                 k < tl_manifest_l1_count(manifest); k++) {
+                const tl_segment_t* seg = tl_manifest_l1_get(manifest, k);
+                if (!iv->end_unbounded && seg->min_ts >= iv->end) {
+                    break;
+                }
+                if (iv->max_seq > tl_segment_applied_seq(seg)) {
+                    continue;
+                }
+                tl_segment_iter_t it;
+                tl_record_t rec;
+                tl_segment_iter_init(&it, seg, iv->start, iv->end, iv->end_unbounded);
+                if (tl_segment_iter_next(&it, &rec) == TL_OK) {
+                    return TL_EINTERNAL;   /* an applied delete over a live record */
+                }
             }
         }
     }

@@ -12,6 +12,13 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `datetime` timestamp argument raises `TypeError` (a `float`, `datetime.datetime` or `datetime.date` with a hint;
   a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
   the same text, and `extend()` raises the same for a row (see Write API).
+- A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
+  like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999 (`TL_TS_MAX`
+  excepted). If so, pass `time_unit`; passing any unit silences it. The warning changes nothing: the record is
+  stored. It stays armed until it fires, so a leading `append(0, obj)` or an `append(obj)` does not disarm it, and
+  `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as
+  `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing; an
+  `extend()` keeps the 1,024-record chunks it committed before, as for any error.
 
 ## Runtime Support
 
@@ -62,7 +69,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
   not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
   `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
-  as `adaptive_alpha` changes only its key of the stored dict. For a fresh default configuration, create a new
+  as `adaptive_target_records` changes only its key of the stored dict. A `reopen()` warns once for the deprecated
+  settings it passes, not for those the log was opened with. For a fresh default configuration, create a new
   `Timelog()`.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
@@ -259,8 +267,18 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   EVERY `busy_policy` (including `"silent"`); `config` echoes the effective
   instance configuration (`time_unit`, `maintenance`, `busy_policy`,
   `min_ts`, `mostly_ordered_default`) for dashboards. `adaptive.window` is
-  the L1 window in effect in every mode, so a default window widened at the
-  first compaction reads back there.
+  the window of the first estimate or of the newest switch, in every mode
+  (one hour in `time_unit` before the first compaction; an explicit
+  `window_size` reads back unchanged). An estimate within 2x of the current
+  window, or a switch that finds no gap, leaves it; after a switch into a gap
+  below the newest data it reports that gap's window. With epochs, older data
+  keeps its own windows, so it is not every L1 segment's window.
+  `adaptive.ewma_density`, `adaptive.flush_count` and `adaptive.failures`
+  read 0 since 1.5 and are deprecated; 2.0 removes them. So do the six
+  `adaptive` keys that do nothing since 1.5 (`alpha`, `hysteresis_pct`,
+  `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold`,
+  `failure_backoff_pct`): each, in `adaptive=` or as its flat keyword, warns
+  with a `DeprecationWarning` at the caller's line.
   `operational.maintenance_failures` counts failed background flush and
   compaction attempts: the worker retries with backoff (at most about 10
   attempts per second), so a growing value means maintenance is stuck. An

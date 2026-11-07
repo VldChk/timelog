@@ -1,11 +1,14 @@
 """Tests for dict kwargs (adaptive, compaction) and preset constructors."""
 
+import array
+import inspect
 import re
 import time
 import warnings
 
 import pytest
-from timelog import Timelog
+from timelog import Timelog, TimelogError
+from timelog._timelog import Timelog as _CTimelog
 
 # F-124: the 13 deprecated flat keywords -> (group dict, key, a valid value)
 _FLAT_KW = {
@@ -25,31 +28,142 @@ _FLAT_KW = {
 }
 
 
-def _adaptive_on(log):
-    """The engine counts flushes for density only when adaptive sizing is on
-    (the window it reports in every mode, F-104)."""
-    log.append(0, None)
+_HOUR = 3_600_000
+_T0 = 1_767_225_600_000                      # 2026-01-01 in ms
+_NS = 1_700_000_000_000_000_000              # 2023-11-14 in ns since 1970
+_TS_MAX = (1 << 63) - 1
+
+
+def _segments_after(log):
+    """Flush, compact to the end, and return the L1 segment count."""
     log.flush()
-    return log.stats()["adaptive"]["flush_count"] > 0
+    log.compact()
+    while log.maint_step():
+        pass
+    return log.stats()["storage"]["segments_l1"]
+
+
+def _window_after(log):
+    """20,000 records one tick apart, flushed and compacted: the window. 5,000
+    with target_records 5,000, 65,536 by default (F-213: what the adaptive
+    settings still change)."""
+    for t in range(20_000):
+        log.append(t, None)
+    _segments_after(log)
+    return log.stats()["adaptive"]["window"]
 
 
 def test_stats_window_shows_the_widened_default():
-    """CP5-B-3: stats()["adaptive"]["window"] is the effective window in every
-    mode. 20,000 hourly records widen the one-hour default to 24 hours at the
-    first compaction (834 L1 segments); with adaptive sizing off the field
-    read 0, so the widened window could not be read back."""
-    hour = 3_600_000
+    """CP5-B-3, CP6d: stats()["adaptive"]["window"] is the effective window in
+    every mode. 20,000 hourly records in a default log get the window of 65,536
+    of them, 65,536 hours, at the first compaction: 1 L1 segment."""
     with Timelog(maintenance="disabled") as log:
-        assert log.stats()["adaptive"]["window"] == hour
+        assert log.stats()["adaptive"]["window"] == _HOUR
         for i in range(20_000):
-            log.append(i * hour, None)
-        log.flush()
-        log.compact()
-        while log.maint_step():
-            pass
-        s = log.stats()
-        assert s["storage"]["segments_l1"] == 834, "trigger not reached: the window did not widen"
-        assert s["adaptive"]["window"] == 24 * hour
+            log.append(i * _HOUR, None)
+        assert _segments_after(log) == 1, "trigger not reached: the window did not follow the data"
+        assert log.stats()["adaptive"]["window"] == 65_536 * _HOUR
+
+
+def test_f216_ns_and_ms_get_the_same_segments():
+    """F-216: the same hourly series as ms and as ns integers, through
+    bulk_append into a default log (time_unit left at ms), takes the same L1
+    segments: the window comes from the data, in ticks. The one-hour default
+    in the unit gave 834 segments for ms data and 20,000 for ns data."""
+    counts = []
+    for mul in (1, 1_000_000):
+        with Timelog(maintenance="disabled") as log, warnings.catch_warnings():
+            warnings.simplefilter("ignore")   # the unit warning is not under test here
+            ts = array.array("q", [(_T0 + i * _HOUR) * mul for i in range(20_000)])
+            log.bulk_append(ts, [None] * len(ts))
+            counts.append(_segments_after(log))
+    assert max(counts) <= 2 * min(counts), f"F-216: ms and ns data took {counts} L1 segments"
+    assert max(counts) <= 2
+
+
+def _w_append(log): log.append(_NS, None)                       # noqa: E704
+def _w_append_kw(log): log.append(None, ts=_NS)                 # noqa: E704
+def _w_setitem(log): log[_NS] = None                            # noqa: E704
+def _w_extend_pairs(log): log.extend([(_NS, None)])             # noqa: E704
+def _w_extend_lists(log): log.extend([_NS], [None])             # noqa: E704
+def _w_extend_tuple(log): _CTimelog.extend(log, [(_NS, None)])  # noqa: E704
+def _w_bulk(log): log.bulk_append(array.array("q", [_NS]), [None])  # noqa: E704
+
+
+@pytest.mark.parametrize("write", [_w_append, _w_append_kw, _w_setitem, _w_extend_pairs, _w_extend_lists,
+                                   _w_extend_tuple, _w_bulk], ids=lambda f: f.__name__[3:])
+def test_f216_ns_timestamps_warn_once_at_the_callers_line(write):
+    """F-216: a log whose time_unit was not passed warns once, at the caller's
+    line, when a timestamp looks like ns since 1970; the record is stored and
+    a second such write is silent. A closed log raises first and warns not."""
+    line = inspect.getsourcelines(write)[1]
+    with Timelog(maintenance="disabled") as log, warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        write(log)
+        write(log)
+        assert len(log) == 2
+    got = [(w.category, w.filename, w.lineno) for w in rec]
+    assert got == [(UserWarning, __file__, line)], got
+    assert "looks like nanoseconds since 1970" in str(rec[0].message)
+    assert "time_unit='ns'" in str(rec[0].message)
+    log = Timelog(maintenance="disabled")
+    log.close()
+    with warnings.catch_warnings(record=True) as rec, pytest.raises(TimelogError):
+        warnings.simplefilter("always")
+        write(log)
+    assert rec == []
+
+
+def test_f216_no_unit_warning_when_time_unit_was_passed():
+    """F-216: a unit passed explicitly is never second-guessed, and ms data
+    never warns: 253,402,300,799,999 (9999-12-31T23:59:59.999) and TL_TS_MAX,
+    a sentinel, stay silent in a default log."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for unit in ("ms", "ns"):
+            with Timelog(maintenance="disabled", time_unit=unit) as log:
+                log.append(_NS, None)
+        with Timelog(maintenance="disabled") as log:
+            for ts in (_T0, 253_402_300_799_999, _TS_MAX):
+                log.append(ts, None)
+            assert len(log) == 3
+
+
+# F-213: the six adaptive settings that do nothing until 2.0, with a valid value each
+_DEAD = {"alpha": 0.5, "warmup_flushes": 3, "stale_flushes": 2, "hysteresis_pct": 50,
+         "failure_backoff_threshold": 1, "failure_backoff_pct": 50}
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["dict", "flat"])
+@pytest.mark.parametrize("key", sorted(_DEAD))
+def test_f213_old_adaptive_settings_warn_and_change_nothing(key, flat):
+    """F-213: alpha, the warm-up, stale and hysteresis settings and the failure
+    backoff do nothing since 1.5: each warns once at the caller's line, as a
+    flat keyword or a key of adaptive=, and the window stays what it is
+    without it."""
+    with Timelog(maintenance="disabled", adaptive={"target_records": 5000}) as log:
+        want = _window_after(log)
+    kw = ({"adaptive": {"target_records": 5000}, "adaptive_" + key: _DEAD[key]} if flat
+          else {"adaptive": {"target_records": 5000, key: _DEAD[key]}})
+    text = (f"adaptive_{key} -> adaptive={{'{key}': ...}}, which does nothing since 1.5" if flat
+            else f"adaptive['{key}'] does nothing since 1.5")
+    with pytest.warns(DeprecationWarning, match=re.escape(text)) as rec:
+        log = Timelog(maintenance="disabled", **kw)
+    assert [w.filename for w in rec if issubclass(w.category, DeprecationWarning)] == [__file__]
+    with log:
+        assert _window_after(log) == want
+
+
+def test_f213_the_dead_key_scan_never_iterates_the_callers_dict():
+    """F-213, F-004: the facade looks the six keys up in adaptive=; iterating
+    it raised 'dictionary changed size during iteration' when another thread
+    changed the dict during the constructor (free-threaded 3.14t)."""
+    class NoIter(dict):
+        def __iter__(self):
+            raise AssertionError("the caller's adaptive dict was iterated")
+
+    with pytest.warns(DeprecationWarning, match=re.escape("adaptive['alpha'] does nothing since 1.5")):
+        Timelog(maintenance="disabled", adaptive=NoIter(target_records=5000, alpha=0.5)).close()
 
 
 # =============================================================================
@@ -67,8 +181,9 @@ class TestAdaptiveDict:
             assert list(log) == [(1, "a")]
 
     def test_adaptive_dict_all_keys(self):
-        """All 10 adaptive keys are accepted."""
-        with Timelog(adaptive={
+        """All 10 adaptive keys are accepted; the six that do nothing warn (F-213)."""
+        with pytest.warns(DeprecationWarning, match="does nothing since 1.5"), Timelog(
+                maintenance="disabled", adaptive={
             "target_records": 5000,
             "min_window": 100,
             "max_window": 100000,
@@ -80,17 +195,17 @@ class TestAdaptiveDict:
             "failure_backoff_threshold": 5,
             "failure_backoff_pct": 20,
         }) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
     def test_adaptive_none_accepted(self):
-        """adaptive=None is the same as omitting it."""
-        with Timelog(adaptive=None) as log:
-            assert not _adaptive_on(log)
+        """adaptive=None is the same as omitting it: the default picker."""
+        with Timelog(maintenance="disabled", adaptive=None) as log:
+            assert _window_after(log) == 65_536
 
     def test_adaptive_empty_dict(self):
-        """Empty adaptive dict is valid (all defaults: adaptive stays off)."""
-        with Timelog(adaptive={}) as log:
-            assert not _adaptive_on(log)
+        """Empty adaptive dict is valid (all defaults: the default picker)."""
+        with Timelog(maintenance="disabled", adaptive={}) as log:
+            assert _window_after(log) == 65_536
 
     def test_adaptive_unknown_key_rejected(self):
         """Unknown key in adaptive dict raises ValueError."""
@@ -126,8 +241,8 @@ class TestAdaptiveDict:
 
     def test_adaptive_flat_still_works(self):
         """Flat adaptive_* kwargs continue to work (backward compat)."""
-        with pytest.warns(DeprecationWarning), Timelog(adaptive_target_records=5000) as log:
-            assert _adaptive_on(log)
+        with pytest.warns(DeprecationWarning), Timelog(maintenance="disabled", adaptive_target_records=5000) as log:
+            assert _window_after(log) == 5000
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_flat(self, val):
@@ -137,27 +252,21 @@ class TestAdaptiveDict:
 
     @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
     def test_adaptive_alpha_non_finite_rejected_dict(self, val):
-        """adaptive alpha rejects NaN/Inf (dict kwarg)."""
-        with pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
+        """adaptive alpha rejects NaN/Inf (dict kwarg); it does nothing, so it warns first (F-213)."""
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match=r"adaptive\['alpha'\] must be finite"):
             Timelog(adaptive={"alpha": val})
 
     def test_f118_adaptive_window_follows_density_then_freezes(self):
-        """F-118: adaptive sizing works end to end. The worker's flush path
-        (maint_step) samples the density, the first compaction moves the window
-        to target_records / density, and once L1 segments exist the window
-        stays put at another density (invariant 9). A density never sampled,
-        a candidate never computed, a window never committed and a grid never
-        frozen each passed every Python test."""
-        with Timelog(maintenance="disabled", busy_policy="raise", window_size=5000,
-                     memtable_max_bytes=64 * 1024,
-                     adaptive={"target_records": 1000, "min_window": 10,
-                               "max_window": 1_000_000, "warmup_flushes": 1,
-                               "alpha": 1.0}) as log:
-            for t in range(10_000):              # 1 record per unit: 2 seals
+        """F-118, CP6d: adaptive sizing works end to end. The first compaction
+        moves the window to the data's (one record per 10 units, target 1,000:
+        about 10,000), and the estimate at the warm-up's end (16 windows'
+        worth, 16,000 records) freezes the grid: records at another density
+        then keep the window (invariant 9). An estimate never made, a window
+        never committed and a grid never frozen each passed every Python test."""
+        with Timelog(maintenance="disabled", window_size=5000,
+                     adaptive={"target_records": 1000}) as log:
+            for t in range(0, 160_000, 10):
                 log.append(t, t)
-            while log.maint_step():               # flushed by maint_step only
-                pass
-            assert log.stats()["adaptive"]["flush_count"] > 0
             log.flush()
             log.compact()
             while log.maint_step():
@@ -166,14 +275,14 @@ class TestAdaptiveDict:
             assert s["storage"]["segments_l1"] > 0, "trigger not reached: no L1 segment"
             window = s["adaptive"]["window"]
             assert window != 5000                 # moved off the configured window
-            for t in range(10_000, 110_000, 50):  # density 1/50: candidate 50000
+            for t in range(160_000, 2_560_000, 150):  # a provisional grid would take 150,000
                 log.append(t, t)
             log.flush()
             log.compact()
             while log.maint_step():
                 pass
             assert log.stats()["adaptive"]["window"] == window
-            assert len(log) == 12_000
+            assert len(log) == 32_000
 
 
 # =============================================================================
@@ -249,18 +358,20 @@ class TestBothDicts:
     def test_both_dicts_together(self):
         """Both dict kwargs can be used at the same time."""
         with Timelog(
-            adaptive={"target_records": 5000, "alpha": 0.3},
+            maintenance="disabled",
+            adaptive={"target_records": 5000, "max_window": 100_000},
             compaction={"target_bytes": 1048576},
         ) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
     def test_mixed_dict_and_flat(self):
         """Dict for one group, flat kwargs for the other."""
         with pytest.warns(DeprecationWarning), Timelog(
+            maintenance="disabled",
             adaptive={"target_records": 5000},
             compaction_target_bytes=1048576,
         ) as log:
-            assert _adaptive_on(log)
+            assert _window_after(log) == 5000
 
 
 # =============================================================================
@@ -287,6 +398,7 @@ class TestValidation:
         with pytest.raises(ValueError, match=r"adaptive\['target_records'\] must be >= 0"):
             Timelog(adaptive={"target_records": -1})
 
+    @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # hysteresis_pct does nothing (F-213)
     @pytest.mark.parametrize("bad, good, name", [
         ({"target_page_bytes": 255}, {"target_page_bytes": 256}, "target_page_bytes"),
         ({"memtable_max_bytes": 255}, {"memtable_max_bytes": 256}, "memtable_max_bytes"),
@@ -303,6 +415,7 @@ class TestValidation:
             Timelog(maintenance="disabled", **bad)
         Timelog(maintenance="disabled", **good).close()
 
+    @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # six of the keys do nothing (F-213)
     @pytest.mark.parametrize("name", sorted(_FLAT_KW))
     def test_f125_value_errors_use_the_dict_spelling(self, name):
         """1.4.0 named adaptive={'hysteresis_pct': -1} adaptive_hysteresis_pct, a deprecated keyword."""

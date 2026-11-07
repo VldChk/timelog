@@ -277,6 +277,7 @@ def test_f162_config_values_survive_one_allocation_failure():
         assert set(seen) <= allowed, f"{name}: {seen}"
 
 
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
     # minimum of every other numeric option passed its range check unseen and left the default.
