@@ -269,9 +269,10 @@ the automatic trigger as well as an explicit `compact()`; call `flush()` (or `co
 ### Pending deletes trigger compaction
 
 Compaction is also due once the L0 segments hold 4,096 tombstone intervals (a fixed constant, not a knob),
-however few segments hold them. Each read pays for the pending tombstones it meets (the cost of iterator
-creation, `len`, `stats` and `next_ts` grows with their count), and 1.4.0 kept them until `max_delta_segments`
-segments arrived, for good on an idle log. A tombstone counts once it is flushed: a background log flushes deletes one memtable at a time
+however few segments hold them. A read pays for the pending tombstones over its range: a narrow read finds
+them by binary search, but a full count, `len` and `stats` grow with their number. 1.4.0 also scanned each
+source's pending tombstones from the first to start a read, and kept them until `max_delta_segments` segments
+arrived, for good on an idle log. A tombstone counts once it is flushed: a background log flushes deletes one memtable at a time
 (about 32,000 point deletes per MiB of `memtable_max_bytes`), so each such compaction folds a memtable's worth.
 Repeated `cutoff()` / `delete_before()` calls coalesce into one interval and never trigger it.
 

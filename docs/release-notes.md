@@ -145,6 +145,14 @@ Focus: correctness fixes from the October 2026 review.
   counts where it read about 785,000 records. Walking back with `prev_ts()`,
   as the `reversed()` error suggests, now costs one count a step over
   consecutive timestamps.
+- Reads find the pending deletes over their range with a binary search instead
+  of walking all of them. When those deletes sit in one place, such as the
+  memtable, a read uses them where they are and copies nothing. A count
+  deducts from each part of the log only the deletes over its records. With
+  100,000 point deletes pending in the memtable, a narrow count or iterator,
+  `next_ts()` and `since()` do as much work as with 10,000; 1.4.0 walked them
+  from the first and copied those in range. A full count, `len(log)` and
+  `stats()` still pay for each pending delete over the data they count.
 - `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
   `page_spans(t1, None)` (new: `None` is the open end) include a record at
   `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay

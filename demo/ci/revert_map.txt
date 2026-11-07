@@ -78,3 +78,4 @@ dfef446de none  # F-103 (cp6b-fix-a): comment only: tl_compact_publish's swap co
 e8e0cff81 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,h} only, which no build here compiles, so no test here can see it; FIXED-PENDING-CI on the core-debug-windows job. F-036's cross-platform test (5d82f4a) and row F-036 guard the shared contract
 927f321 none  # F-089, F-228 (l1-read-path): the TL_TEST_HOOKS counter tl_test_l1_visits in tl_manifest_l1_get, a relaxed load and nothing else until a test sets tl_test_l1_visits_on; its tests
 89198ca none  # F-106 (backward-navigation): the TL_TEST_HOOKS counter tl_test_nav_steps, one relaxed add per record tl_max_ts and tl_prev_ts read and nothing else; its tests
+62559f8 none  # F-102 (tombstone-slices): the TL_TEST_HOOKS counter tl_test_tomb_visits in the tombstone collection and the count's deduction loops, a relaxed load and nothing else until a test sets tl_test_tomb_visits_on; its tests

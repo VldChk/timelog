@@ -4,6 +4,7 @@
 #include "../internal/tl_defs.h"
 #include "../internal/tl_search.h"
 #include "../internal/tl_intervals.h"
+#include "../internal/tl_tombstone_utils.h"
 #include "../storage/tl_segment.h"
 #include "../delta/tl_memrun.h"
 #include "../delta/tl_memview.h"
@@ -13,9 +14,11 @@
 /*===========================================================================
  * Count Helpers (Shared between tl_snapshot.c and tl_timelog.c)
  *
- * These provide O(S * T * log P) record counting without row-level scanning,
- * intersected with a query range [t1, t2) or [t1, +inf). Full-extent counts
- * (tl_stats) use the same helpers with the unbounded range (TL_TS_MIN, 0, true).
+ * These count records without row-level scanning, intersected with a query
+ * range [t1, t2) or [t1, +inf). Full-extent counts (tl_stats) use the same
+ * helpers with the unbounded range (TL_TS_MIN, 0, true). Each source binary-
+ * searches the tombstone skyline for the deletes over its part of the range
+ * and deducts those only (F-102): O(log T + k log P) for k such deletes.
  *
  * Tombstone deduction uses watermark-aware semantics:
  *   - tomb_seq > source_watermark    tombstone is newer, deduct records
@@ -180,9 +183,13 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
             ? tl_count_records_in_segment_since(seg, eff_lo)
             : tl_count_records_in_segment_range(seg, eff_lo, eff_hi));
 
+    /* Only the deletes over the segment's part of the range (F-102). */
+    tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},
+                                                  eff_lo, eff_hi, eff_hi_unbounded);
     tl_seq_t watermark = tl_segment_applied_seq(seg);
-    for (size_t i = 0; i < tomb_count; i++) {
-        const tl_interval_t* f = &tombs[i];
+    TL_TEST_TOMB_VISITS(over.len);
+    for (size_t i = 0; i < over.len; i++) {
+        const tl_interval_t* f = &over.data[i];
         if (f->max_seq <= watermark) {
             continue;
         }
@@ -208,7 +215,8 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
 
 /* Per-source watermarks (F-021): the in-order run uses the memrun watermark,
  * every OOO run its own (lower) applied_seq. Each sorted source is clipped to
- * its own extent first, so a source the query misses costs O(1) (F-172). */
+ * its own extent first, so a source the query misses costs O(1) (F-172), and
+ * deducts only the deletes over that extent (F-102). */
 TL_INLINE uint64_t tl__visible_sorted_wm(
         const tl_record_t* data, size_t len, tl_seq_t watermark,
         const tl_interval_t* tombs, size_t tomb_count,
@@ -228,8 +236,11 @@ TL_INLINE uint64_t tl__visible_sorted_wm(
     }
     uint64_t gross = tl__count_records_sorted_range(data, len, eff_lo, eff_hi,
                                                     eff_hi_unbounded);
-    for (size_t i = 0; i < tomb_count; i++) {
-        const tl_interval_t* f = &tombs[i];
+    tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},
+                                                  eff_lo, eff_hi, eff_hi_unbounded);
+    TL_TEST_TOMB_VISITS(over.len);
+    for (size_t i = 0; i < over.len; i++) {
+        const tl_interval_t* f = &over.data[i];
         if (f->max_seq <= watermark) {
             continue;
         }
@@ -319,9 +330,15 @@ TL_INLINE uint64_t tl__count_visible_sorted_range(
         return (uint64_t)(hi - lo);
     }
 
-    /* Cursor-based tombstone check; records are in sorted order */
+    /* Cursor-based tombstone check; records are in sorted order. The cursor
+     * walks only the deletes over these records (F-102). */
+    tl_ts_t last = data[hi - 1].ts;
+    tl_intervals_imm_t over = tl_tombstones_slice(skyline, data[lo].ts,
+                                                  (last == TL_TS_MAX) ? 0 : last + 1,
+                                                  last == TL_TS_MAX);
     tl_intervals_cursor_t cur;
-    tl_intervals_cursor_init(&cur, skyline);
+    TL_TEST_TOMB_VISITS(over.len);   /* the intervals the cursor may walk */
+    tl_intervals_cursor_init(&cur, over);
 
     uint64_t visible = 0;
     for (size_t i = lo; i < hi; i++) {

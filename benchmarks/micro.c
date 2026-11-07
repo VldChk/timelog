@@ -177,6 +177,28 @@ static double tomb_iter_10(void) {   /* F-102: narrow iterator creation with 200
     for (int i = 0; i < 2000; i++) { tl_ts_t a = (tl_ts_t)(xs() % 999000); CHECK(tl_iter_range(sn, a, a + 10, &it)); (void)tl_iter_next(it, &r); tl_iter_destroy(it); }
     return (now() - t0) / 2000 * 1e9;
 }
+static double tomb_next_ts(void) {   /* F-102: next_ts with 20000 pending point deletes over L1 data */
+    tl_timelog_t* tl; tl_snapshot_t* sn = million_in_l1(&tl); tl_snapshot_release(sn);
+    for (int k = 0; k < 20000; k++) { tl_ts_t ts = (tl_ts_t)(50 * k + 7); CHECK(tl_delete_range(tl, ts, ts + 1)); }
+    CHECK(tl_snapshot_acquire(tl, &sn)); tl_ts_t o; double t0 = now();
+    for (int i = 0; i < 2000; i++) CHECK(tl_next_ts(sn, (tl_ts_t)(xs() % 999000), &o));
+    return (now() - t0) / 2000 * 1e9;
+}
+static double tomb_count_runs(void) {   /* F-102: full count over narrow runs with 20000 pending point deletes around them */
+    tl_config_t cfg = manual(); cfg.memtable_max_bytes = (size_t)64 << 20; cfg.ooo_budget_bytes = 256;
+    tl_timelog_t* tl = open_log(&cfg);
+    for (int i = 0; i < 10; i++) append(tl, 100 + i, (tl_handle_t)(i + 1));   /* an L0 segment */
+    flush_all(tl);
+    append(tl, 1000000000000LL, 1);
+    for (int i = 0; i < 11; i++) append(tl, 200 + i, (tl_handle_t)(i + 1));   /* late: a sealed memrun */
+    for (int k = 0; k < 20000; k++) CHECK(tl_delete_range(tl, 2 * k + 1, 2 * k + 2));
+    for (int i = 0; i < 10; i++) append(tl, 300 + i, (tl_handle_t)(i + 1));   /* the memtable */
+    tl_snapshot_t* sn; CHECK(tl_snapshot_acquire(tl, &sn)); uint64_t c = 0; double t0 = now();
+    for (int i = 0; i < 2000; i++) CHECK(tl_snapshot_count_range(sn, TL_TS_MIN, 0, 1, &c));
+    double dt = now() - t0;
+    if (c != 22) { fprintf(stderr, "tomb_count_runs: %llu records, want 22\n", (unsigned long long)c); exit(2); }
+    return dt / 2000 * 1e9;
+}
 
 /*---------------------------------------------------------------------------- write path and memory */
 static double ooo_head_rescan(void) {   /* F-046: OOO appends with a tombstone inside the OOO head range */
@@ -404,6 +426,8 @@ static const bench_t BENCH[] = {
     {"delete_wide", "F-048", "ms", delete_wide},
     {"tomb_count_10", "F-102", "ns/op", tomb_count_10},
     {"tomb_iter_10", "F-102", "ns/op", tomb_iter_10},
+    {"tomb_next_ts", "F-102", "ns/op", tomb_next_ts},
+    {"tomb_count_runs", "F-102", "ns/op", tomb_count_runs},
     {"ooo_head_rescan", "F-046", "ns/append", ooo_head_rescan},
     {"ooo_sort", "F-166", "ns/append", ooo_sort},
     {"snapshot_after_write", "F-043", "us/op", snapshot_after_write},
