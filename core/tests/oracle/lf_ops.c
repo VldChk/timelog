@@ -386,9 +386,11 @@ static void quiesce(void) { /* background mode: one synchronous flush, then let 
 }
 
 uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
-static uint64_t n_logs, n_epoch_logs;   /* the picker's reach under the worker (CP6d), printed at exit */
+extern _Atomic uint64_t tl_test_cuts;   /* tl_compaction.h's seam: the cuts published */
+static uint64_t n_logs, n_epoch_logs, n_cut_logs;   /* the picker's reach under the worker (CP6d), printed at exit */
 static void print_reach(void) {
-    fprintf(stderr, "lf_ops: %" PRIu64 " logs, %" PRIu64 " whose grid gained an epoch\n", n_logs, n_epoch_logs);
+    fprintf(stderr, "lf_ops: %" PRIu64 " logs, %" PRIu64 " whose grid gained an epoch, %" PRIu64 " with a cut\n",
+            n_logs, n_epoch_logs, n_cut_logs);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -423,6 +425,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     cfg.maintenance_mode = TL_MAINT_BACKGROUND; cfg.log_level = TL_LOG_NONE;
     cfg.sealed_wait_ms = WAIT[(c2 >> 3) & 3]; cfg.maintenance_wakeup_ms = 1 + ((c2 >> 5) & 3);
     cfg.on_drop_handle = on_drop;
+    uint64_t cuts0 = tl_test_cuts;
     tl_status_t st = tl_open(&cfg, &tl);
     if (st != TL_OK) FAIL("tl_open -> %s (c0=%u c1=%u c2=%u c3=%u)", tl_strerror(st), c0, c1, c2, c3);
     worker_on = true; /* tl_open starts the worker in background mode */
@@ -455,6 +458,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     pagespans(TL_TS_MIN, TL_TS_MAX, false, true);
     tl_ts_t eo, es[TL_GRID_MAX], ez[TL_GRID_MAX];
     n_epoch_logs += tl_test_grid(tl, &eo, es, ez, TL_GRID_MAX) > 1;
-    tl_close(tl); tl = NULL;
+    tl_close(tl); tl = NULL;   /* the worker has stopped: the count is final */
+    n_cut_logs += tl_test_cuts > cuts0;
     return 0;
 }

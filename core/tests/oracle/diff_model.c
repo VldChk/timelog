@@ -601,12 +601,12 @@ int main(int argc, char** argv) {
     signal(SIGALRM, on_signal);
     signal(SIGABRT, on_signal);
     for (uint64_t seed = first; seed < first + n; seed++) one_log(seed);
-    printf("diff_model: seeds [%" PRIu64 ", %" PRIu64 ") logs=%" PRIu64 " mismatching=%" PRIu64 " checks=%" PRIu64
-           " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
-           n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
     printf("diff_model: the provisional phase ran in %" PRIu64 " logs; block D switched in %" PRIu64 ", block B in %"
            PRIu64 "; the most epochs %" PRIu64 "; the page-sharing phase ran in %" PRIu64 " logs\n", n_prov_logs,
            n_prov_d, n_prov_b, n_epochs_max, n_shared_logs);
+    printf("diff_model: seeds [%" PRIu64 ", %" PRIu64 ") logs=%" PRIu64 " mismatching=%" PRIu64 " checks=%" PRIu64
+           " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
+           n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
     free(M);
     free(E);
     return n_badlogs ? 1 : 0;
