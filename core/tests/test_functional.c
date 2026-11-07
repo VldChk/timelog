@@ -1173,11 +1173,14 @@ TEST_DECLARE(f157_unsorted_batch_memory) {
     TEST_ASSERT_EQ_SIZE(0, f157_live);
 }
 
-/* A manual-mode log on the F-157 counting allocator. */
+/* A manual-mode log on the F-157 counting allocator, with a fixed one-hour
+ * window: CP6d sizes a default window from the data, and the F-049 tests'
+ * duplicates at one timestamp then spread over several L1 segments. */
 static tl_timelog_t* f043_open(size_t memtable_max_bytes, size_t sealed_max_runs) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 3600000;
     cfg.memtable_max_bytes = memtable_max_bytes;
     cfg.sealed_max_runs = sealed_max_runs;
     cfg.allocator.malloc_fn = f157_malloc;
@@ -2611,6 +2614,7 @@ TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
             tl_config_init_defaults(&cfg);
             cfg.maintenance_mode = TL_MAINT_DISABLED;
             cfg.memtable_max_bytes = (size_t)64 << 20;
+            cfg.window_size = 1 << 20;   /* fixed: the 1,000 L1 records in one window */
             tl_timelog_t* tl = NULL;
             TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
             for (tl_ts_t ts = 0; ts < 1000; ts++) {
