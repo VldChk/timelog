@@ -1249,9 +1249,10 @@ static void f214_count_flushes_ahead(tl_timelog_t* tl) {
  * one in progress when it asked for flush_mu. flush_mu is not fair, and the
  * flusher took it again before the woken publish ran, so 1f2708a let the
  * publish wait for a run of flushes (thousands on a loaded machine) while L0
- * grew by one segment each. The loop runs until 20 builds had a flush ahead
+ * grew by one segment each. The loop runs until 200 builds had a flush ahead
  * (on one CPU that takes preemptions inside a flush), up to 400,000 flushes.
- * Counts only.
+ * Each such build is one chance for that wait to show: with 20, the mutant
+ * passed 1 run of 3 beside a heavy run (F-234). Counts only.
  *---------------------------------------------------------------------------*/
 TEST_DECLARE(f214_a_waiting_publish_goes_before_the_next_flush) {
     tl_config_t cfg;
@@ -1265,7 +1266,7 @@ TEST_DECLARE(f214_a_waiting_publish_goes_before_the_next_flush) {
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
     uint32_t errors = 0;
     int flushes = 0;
-    for (; flushes < 400000 && tl_atomic_load_relaxed_u64(&g_f214_behind) < 20; flushes++) {
+    for (; flushes < 400000 && tl_atomic_load_relaxed_u64(&g_f214_behind) < 200; flushes++) {
         tl_status_t ast = tl_append(tl, (tl_ts_t)flushes, (tl_handle_t)1);
         tl_status_t fst = tl_flush(tl);
         errors += (ast != TL_OK && ast != TL_EBUSY) || fst != TL_OK;
@@ -1281,7 +1282,7 @@ TEST_DECLARE(f214_a_waiting_publish_goes_before_the_next_flush) {
              "%llu compactions)", (unsigned long long)most, (unsigned long long)behind, flushes,
              (unsigned long long)s.compactions_total);
     TEST_ASSERT_EQ(0, errors);
-    TEST_ASSERT_MSG(behind >= 20, "trigger not reached: fewer than 20 publishes found a flush in progress");
+    TEST_ASSERT_MSG(behind >= 200, "trigger not reached: fewer than 200 publishes found a flush in progress");
     TEST_ASSERT_MSG(most <= 1, msg);
 }
 #endif /* TL_TEST_HOOKS */
