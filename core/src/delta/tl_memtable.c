@@ -904,11 +904,6 @@ bool tl_memtable_has_sealed(const tl_memtable_t* mt) {
     return mt->sealed_len > 0;
 }
 
-bool tl_memtable_is_sealed_full(const tl_memtable_t* mt) {
-    TL_ASSERT(mt != NULL);
-    return mt->sealed_len >= mt->sealed_max_runs;
-}
-
 tl_status_t tl_memtable_peek_oldest(const tl_memtable_t* mt, tl_memrun_t** out) {
     TL_ASSERT(mt != NULL);
     TL_ASSERT(out != NULL);
