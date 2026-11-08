@@ -541,8 +541,9 @@ Py_END_ALLOW_THREADS
 
 ### Handle Lifecycle (Lock-Free Retired Queue)
 
-When compaction drops handles, the `on_drop_handle` callback enqueues them to a
-lock-free Treiber stack (MPSC). The callback does NOT hold the GIL.
+When the engine drops handles (a compaction, a flush or a seal), the `on_drop_handle` callback
+enqueues them to a lock-free Treiber stack (MPSC). It calls no Python C-API: it may run detached
+(the worker, a flush, a backpressure wait) or attached, inside a write that seals (F-029).
 
 ```
 on_drop_handle: malloc node {next, obj, stamp} → push to retired stack (CAS, ACQ_REL)
@@ -611,6 +612,12 @@ The `on_drop_handle` callback has a specific, narrow contract:
 - At a seal, for records a tombstone deleted while still in the memtable: the active run's, and those
   an OOO head flush moved into `pending_drops` (F-046). After `writer_mu` is released, on the thread
   that sealed (a write, `tl_wait_backpressure()` or `tl_flush()`)
+
+**On which thread (F-029):** flush and compaction drops on the worker or the caller of `tl_flush()` /
+`tl_maint_step()`; seal drops on the thread whose call sealed, before that call returns: a writer's
+inside `tl_append*()` / `tl_delete*()`. No lock that readers or writers take is held (a flush keeps
+`flush_mu`). The callback must not call timelog APIs and must not block on a lock any thread may
+hold around its timelog calls; `tl_on_drop_fn` in `timelog.h` is the contract.
 
 **When it does NOT fire:**
 - During tl_close()
