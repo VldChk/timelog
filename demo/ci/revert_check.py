@@ -210,9 +210,11 @@ def revert_and_test(a: argparse.Namespace, tip: str, sha: str, tests: dict) -> d
 
 
 def proven(r: dict) -> bool:
-    """A ratchet row stands for its finding: KILLED, and a threaded row in every one of at least 3 runs."""
+    """A ratchet row stands for its finding: KILLED, or KILLED-OTHER or TIMEOUT when the row accepts that with a reason
+    (F-227), and a threaded row in every one of at least 3 runs."""
     k, _, n = r.get("runs", "0/0").partition("/")
-    return r["result"] == "KILLED" and (not r["threaded"] or int(k) == int(n) >= 3)
+    return (r["result"] == "KILLED" or (r["result"] in ("KILLED-OTHER", "TIMEOUT") and bool(r.get("accept")))
+            ) and (not r["threaded"] or int(k) == int(n) >= 3)
 
 
 def finding_rows(rows: list[dict], fid: str) -> list[dict]:
