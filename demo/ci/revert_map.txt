@@ -97,3 +97,4 @@ ee1d3df none  # F-029 (cp8-docs): comments in timelog.h, py_handle.h, py_handle.
 25f0737 none  # F-041 (core/U6): deletes intervals_coalesce's branch for an unbounded interval in front, which canonical sets never hold (now a TL_ASSERT), and tl_mul_overflow_i64's redundant INT64_MIN case (2,000,000 pairs agree with __builtin_mul_overflow)
 1d8aedf none  # F-111 (core/U6): tl__grow_array's three call sites pass a local void* instead of a punned typed pointer; the same code on every compiler here
 fbd0220 none  # F-041 (core/U6, D24): deletes the memview capture's retry and locked fallback, dead under writer_mu outside their test hook, with sealed_epoch and the hook's two tests
+b8c57d9 none  # F-041 (coordinator): one docstring line of extend() in the facade reflowed, and AGENT.md
