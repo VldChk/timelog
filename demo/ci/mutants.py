@@ -100,6 +100,14 @@ def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", thread
                  "threaded": threaded or suite in THREADED, "build_kills": build_kills})
 
 
+def only(*tests: str) -> tuple:
+    """A row's edit: the core suite's test_timelog runs these tests alone (stress tests in short mode), so they and no
+    other test must kill the row (cp2b-a-7, cp2b-c-2: f039 killed row F-116 first, with its oracle checks deleted)."""
+    return ("core/tests/test_main.c", '    g_test_filter = getenv("TL_TEST_FILTER");\n',
+            f'    g_test_filter = "{",".join(tests)}";  /* MUTANT: these tests alone */\n'
+            '    setenv("TIMELOG_STRESS_TESTS", "1", 1);\n    setenv("TIMELOG_SHORT_STRESS", "1", 1);\n')
+
+
 A, TL, CMP = "core/src/query/tl_count.h", "core/src/tl_timelog.c", "core/src/maint/tl_compaction.c"
 PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.c"
 # Core survivors that the oracle suite kills (every survives: row of the core run through it, 10 Oct at 518b77a): their
@@ -161,8 +169,16 @@ mut("F-032-snap", "core", "killed", ("core/src/maint/tl_adaptive.c", "    return
                                      "    return (snapped > 0) ? snapped : w;"),
     why="a window below half a quantum stays below one quantum (f032_snap_small_candidate_is_one_quantum)")
 mut("F-032-snap-q0", "core", "killed", ("core/src/maint/tl_adaptive.c", "(wd < 1.0) ? 1 :", "(wd < 1.0) ? 0 :"),
-    why="fill times under one tick give no window, read as no estimate: every timestamp equal keeps the open-time "
-        "window (f032_every_timestamp_equal_gives_one_tick)")
+    only("f032_a_fill_time_under_one_tick_gives_one_tick"),
+    why="a median fill time above 0 but under one tick gives no window, read as no estimate: 60,000 records at each of "
+        "3 ticks keep the open-time hour, not one tick (f032_a_fill_time_under_one_tick_gives_one_tick)")
+# F-235 (cp6d-fix-a, coordinator default B): a zero median fill time is no estimate.
+mut("zero-fill", "core", "killed",
+    ("core/src/maint/tl_adaptive.c", "        if (d[(s - 1) / 2] > 0) {", "        if (1) {   /* MUTANT: a zero median gives one tick */"),
+    only("f235_one_timestamp_loads_keep_the_open_window", "f235_every_timestamp_equal_keeps_the_open_window"),
+    why="a zero median fill time gives a one-tick window: loads at one timestamp then give one L1 segment per later "
+        "record, 1,003 and 10,003 (f235_one_timestamp_loads_keep_the_open_window), and 100 equal timestamps take one "
+        "tick, not the open window (f235_every_timestamp_equal_keeps_the_open_window)")
 # core/U3 (CP2a): validate_config; killed by the f113 / f114 / f153 tests in test_api_semantics.c.
 mut("F-113", "core", "killed", (TL, "    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||\n         a->realloc_fn != NULL || a->free_fn != NULL) &&\n        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
                                 "    if (a->malloc_fn != NULL && a->realloc_fn == NULL) {   /* MUTANT: v1.4.0's rule */"),
@@ -263,7 +279,9 @@ mut("F-022", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = (rc !=
 mut("F-023", "core", "killed", ("core/src/storage/tl_window.c", "    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;", "    int64_t diff_;\n    if (tl_sub_overflow_i64(ts, window_origin, &diff_)) {\n        return TL_EOVERFLOW;   /* MUTANT */\n    }\n    *out_id = (r >= origin) ? q : q - 1;\n    return TL_OK;"),
     why="stack 03: window id refuses ts - origin overflow; killed by stack 03's tests")
 mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
-    why="stack 03: the window holding TL_TS_MIN is empty; killed by stack 03's tests")
+    only("f024_compact_record_in_lowest_window"),
+    why="stack 03: the window holding TL_TS_MIN is empty: every compaction of a record there fails, TL_EINVAL "
+        "(f024_compact_record_in_lowest_window, with an explicit hour since cp6d-c-2)")
 mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
 mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left
@@ -837,14 +855,6 @@ mut("F-149-startup", "core-san", "killed", (CM, 'ENVIRONMENT "UBSAN_OPTIONS=halt
     why="ub_canary dies at startup, before its overflow; core_f149_ub_canary must not pass (WILL_FAIL did)")
 
 
-def only(*tests: str) -> tuple:
-    """A row's edit: the core suite's test_timelog runs these tests alone (stress tests in short mode), so they and no
-    other test must kill the row (cp2b-a-7, cp2b-c-2: f039 killed row F-116 first, with its oracle checks deleted)."""
-    return ("core/tests/test_main.c", '    g_test_filter = getenv("TL_TEST_FILTER");\n',
-            f'    g_test_filter = "{",".join(tests)}";  /* MUTANT: these tests alone */\n'
-            '    setenv("TIMELOG_STRESS_TESTS", "1", 1);\n    setenv("TIMELOG_SHORT_STRESS", "1", 1);\n')
-
-
 # F-116: the stress and concurrency tests see what their names say.
 mut("F-116", "core", "killed", next((f, old, new) for n, f, old, new, *_ in ALGO_M if n == "M17"),
     only("f116_oracle_readers_during_maintenance"), threaded=True,
@@ -1293,6 +1303,12 @@ mut("F-213-iter", "py", "killed",
     why="the dead-key scan iterates the caller's adaptive dict: a thread changing it during the constructor raises "
         "RuntimeError (test_f213_the_dead_key_scan_never_iterates_the_callers_dict; on 3.14t also "
         "test_f004_config_dict_mutated_during_construction)")
+mut("F-213-reopen", "py", "killed",
+    (PYF, "        self._open({**self._options, **_fold_deprecated(changes, self._options)})",
+     "        Timelog.__init__(self, **{**self._options, **_fold_deprecated(changes, self._options)})   # MUTANT"),
+    why="cp6d-b-3: reopen() folds the stored options again, so a dead key the log was opened with warns once more: "
+        "reopen() and configure(memtable_max_bytes=...) warn once, reopen(adaptive_alpha=...) twice "
+        "(test_f213_reopen_warns_once_and_arms_the_unit_warning)")
 # F-216's unit warning (CP6d commit 3): once per log opened without time_unit, above the ms value of 9999-12-31.
 mut("F-216-warn", "py", "killed",
     (PYT, "static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)\n{\n",

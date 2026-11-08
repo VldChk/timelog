@@ -1528,7 +1528,8 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
             total += tl_manifest_l1_get(m, i)->record_count;
         }
         tl_status_t pst = TL_OK;
-        /* ponytail: estimates at the first compaction, at each doubling and once at the warm-up's end */
+        /* ponytail: estimates at the first compaction, at each doubling and once at the warm-up's end; after
+         * no estimate (F-235: a zero median), at every compaction, a sample of at most 65,536 and two sorts */
         if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {
             tl_ts_t w = 0;
             tl_ts_t head = 0;
@@ -1566,6 +1567,9 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
         if (cst != TL_OK) {
             return cst;   /* nothing committed: the next compaction estimates again */
         }
+#ifdef TL_TEST_HOOKS
+        tl_atomic_fetch_add_u64(&tl_test_cuts, 1, TL_MO_RELAXED);
+#endif
     }
     if (commit) {
         TL_LOCK_MAINT(tl);
@@ -1616,3 +1620,8 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
     tl_compact_ctx_destroy(&ctx);
     return st;
 }
+
+#ifdef TL_TEST_HOOKS
+/* Cuts published, for the fuzzers' reach lines (CP6d); last, so no line above moves. */
+tl_atomic_u64 tl_test_cuts;
+#endif

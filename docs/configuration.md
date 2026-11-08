@@ -59,11 +59,11 @@ bounds and `hysteresis_pct`) are listed together in one
 | `sealed_max_runs` | 0 (default 4) or 1 to 65,536 |
 | `sealed_wait_ms`, `maintenance_wakeup_ms` | 0 to 4,294,967,295 ms, default 100; `maintenance_wakeup_ms=0` means the default, `sealed_wait_ms=0` busy at once |
 | `max_delta_segments` | 0 (default 8) or any count |
-| `window_size` | 0 (sized from the data, about 65,536 records per window in ticks of any unit: see below) or positive, a fixed window |
-| `window_origin` | any timestamp (default 0). With `adaptive`, it aligns the first estimate's windows; an epoch started later aligns at its start, or at its end when it lies below all L1 data, so later window edges need not fall on the origin (window sizes stay multiples of the quantum) |
+| `window_size` | 0 (sized from the data, about 65,536 records per window in ticks of any unit: see below) or positive, a fixed window when `target_records` is 0 (a nonzero target still picks) |
+| `window_origin` | any timestamp (default 0). It aligns the open-time windows and, when the window is picked (the default, or with `target_records`), the first estimate's; an epoch started later aligns at its start, or at its end when it lies below all L1 data, so later window edges need not fall on the origin (window sizes stay multiples of the quantum) |
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
 | `compaction` caps | 0 (unlimited, the default) or any count |
-| `adaptive` | `target_records`: the records per window (0: 65,536), from the median time that many records take to arrive, in ticks; with an explicit `window_size` a nonzero target still picks. The window of new data may change until the warm-up ends, and older data keeps its own. For every config: no negative window or quantum, `min_window` at most `max_window`. With `target_records` > 0 only: `alpha` 0.0 to 1.0, `hysteresis_pct` at most 100. Those two and `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do nothing since 1.5: each warns (`DeprecationWarning`), and 2.0 removes them |
+| `adaptive` | `target_records`: the records per window (0: 65,536), from the median time that many records take to arrive, in ticks; with an explicit `window_size` a nonzero target still picks. The window of new data may change until the warm-up ends, and older data keeps its own. For every config: no negative window or quantum, `min_window` at most `max_window`, `alpha` finite and 0.0 to 1.0, each count key within its C type. With `target_records` > 0 only: `hysteresis_pct` at most 100 (in C, `alpha` too). Those two and `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do nothing since 1.5: each warns (`DeprecationWarning`), and 2.0 removes them |
 | `drain_batch_limit` | 0 (unlimited, the default) to 4,294,967,295 |
 
 ## Releasing removed payloads: `drain_batch_limit`
@@ -105,6 +105,24 @@ starts at or below the median new record. Older data keeps its windows, and
 no record is copied: the one L1 window the epoch starts in is cut short,
 keeping its pages.
 
+Records that share one timestamp size no window. When most of the sample
+shares its timestamp, as in loads stamped with one date or one second that
+hold more than 1.5 to 2 times the target per stamp (at the default, 98,304
+records with 2 stamps, 131,072 with many), the median fill time is 0: that
+estimate commits nothing, the window stays as it was, and the next
+compaction estimates again. Three loads
+of 100,000 records a day apart, each at one ms, then 10,000 records spread
+over the three days: 50 L1 segments (an hour: 72). 1,100,000 records stamped
+at whole seconds, 200,000 per second, then 1,000,000 at 1 kHz: 17. Until data
+with spacing arrives the window is the open-time hour in `time_unit`, so on
+µs or ns data pass `time_unit`.
+
+The levers below take ticks, like every window bound: an hour is
+`HOUR = 3_600_000` on ms data, `3_600_000_000` on µs and
+`3_600_000_000_000` on ns, and "an hour" means `HOUR`. A literal
+`3_600_000` on µs or ns data is 3.6 s or 3.6 ms, below the 65.5 s window,
+so it changes nothing.
+
 **After loading a history, call `flush()` then `compact()` before live data.**
 In background mode `compact()` only requests the step: a script that must be
 sure waits until `stats()["storage"]["segments_l1"]` is above 0. The history
@@ -121,30 +139,36 @@ segments, the same in ms, µs and ns:
 Without the step, a history shorter than the first compaction (about 350,000
 records in the default flow: eight seals of the 1 MiB memtable) is compacted
 with the live data, and its bars sit alone in the ticks' windows.
-`adaptive={"min_window": 3_600_000}` is the second lever: 721 segments for the
-month.
+`adaptive={"min_window": HOUR}` is the second lever: 721 segments for the
+month, in every unit.
 
 What the picker gives, L1 segments in every unit (1.4.0's hour in
 parentheses, ms / µs / ns where they differ):
 - 10,000 daily records: 1 segment of 65,536 days (10,000).
 - 20,000 hourly records: 1 segment (20,000); hourly data written live, with a
   compaction every few records, 1 as well.
-- 200,000 records one per second: 4 segments of 18.2 hours.
-- 4,000,000 records at 1 kHz: 62 segments of 65.5 s.
+- 200,000 records one per second: 4 segments of 18.2 hours (56 / 55,556 /
+  200,000).
+- 4,000,000 records at 1 kHz: 62 segments of 65.5 s (2 / 1,112 / 1,111,111).
 - A 100/s stream of 728,001 records with one record at ts 0: 13 segments of
-  655 s.
+  655 s (4 / 2,024 / 728,001).
 
 Stragglers after a sparse backfill, at 100 records per second, one in 100,000
 up to 24 hours late: 0.312 records copied per record, against 1.569 for an
 explicit hour. Below about 18 records per second (65,536 per hour) the default
 window passes an hour: at 10 per second it copies 2.732 per record, against
-1.722 for an hour, and `adaptive={"max_window": 3_600_000}` caps it at the
+1.722 for an hour, and `adaptive={"max_window": HOUR}` caps it at the
 hour: 1.722.
 
 Shapes the default does not fix, each with its lever:
 - A history shorter than the first compaction, then live data, in the default
   flow: above, 39,567 segments for a month (45.5 bytes per record; an hour:
   721, 16.6). `flush()` then `compact()`: 19; `min_window` of an hour: 721.
+  The worst history is just under half the first compaction: 170,000 bars
+  give 155,656 segments, about 116 bytes per record (`min_window` of an hour:
+  2,835, about 18). Under the default `busy_policy="raise"` such a bulk load
+  can raise `TimelogBusyError` where an hour raises none: a quarter of bars
+  raised it 1 to 3 times per run, a count that depends on thread timing.
 - A history loaded below live data that does not double the stored records:
   a month of bars after 200,000 ticks lands in the ticks' 65.5 s windows,
   39,570 segments (an hour: 721). `min_window` of an hour: 721.

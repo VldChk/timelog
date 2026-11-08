@@ -166,6 +166,38 @@ def test_f213_the_dead_key_scan_never_iterates_the_callers_dict():
         Timelog(maintenance="disabled", adaptive=NoIter(target_records=5000, alpha=0.5)).close()
 
 
+def _warnings(call):
+    """The categories of every warning call emits."""
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        call()
+    return [w.category for w in rec]
+
+
+def test_f213_reopen_warns_once_and_arms_the_unit_warning():
+    """F-213 (cp6d-b-3): reopen() warns for the deprecated settings it passes,
+    not again for those the log was opened with: reopen() and
+    configure(memtable_max_bytes=...) warn nothing, reopen(adaptive_alpha=...)
+    once. F-216: reopen() arms the unit warning again, so ns data warns once
+    more after it."""
+    with pytest.warns(DeprecationWarning):
+        log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
+    log.close()
+    assert _warnings(log.reopen) == []
+    log.close()
+    assert _warnings(lambda: log.reopen(adaptive_alpha=0.3)) == [DeprecationWarning]
+    log.close()
+    assert _warnings(lambda: log.configure(memtable_max_bytes=1 << 20)) == []
+    log.close()
+
+    log = Timelog(maintenance="disabled")
+    assert _warnings(lambda: (log.append(_NS, None), log.append(_NS, None))) == [UserWarning]
+    log.close()
+    assert _warnings(log.reopen) == []
+    assert _warnings(lambda: (log.append(_NS, None), log.append(_NS, None))) == [UserWarning]
+    log.close()
+
+
 # =============================================================================
 # Category 1: adaptive dict kwarg
 # =============================================================================

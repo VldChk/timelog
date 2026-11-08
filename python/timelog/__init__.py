@@ -212,8 +212,8 @@ class Timelog(_CTimelog):
         window_size: L1 window size (0 = sized from the data, about
             65,536 records per window in ticks of any unit; see
             docs/configuration.md, "The default window"). A positive value
-            is a fixed window; window_size=3_600_000 on ms data keeps 1.4.0's
-            hour.
+            is a fixed window with adaptive target_records 0;
+            window_size=3_600_000 on ms data keeps 1.4.0's hour.
         window_origin: Window origin (default 0).
         delete_debt_threshold: Ratio [0.0, 1.0] to trigger delete-debt
             compaction. 0.0 = disabled (no delete-debt compaction).
@@ -302,7 +302,7 @@ class Timelog(_CTimelog):
         An option not passed keeps its value, min_ts and mostly_ordered_default
         included (min_ts=None clears the floor). adaptive and compaction are
         replaced as a whole: pass the full dict (a deprecated flat keyword, such
-        as adaptive_alpha, changes only its key). For the default
+        as adaptive_target_records, changes only its key). For the default
         configuration, create a new Timelog().
         """
         if not self.closed:

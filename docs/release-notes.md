@@ -254,10 +254,12 @@ Focus: correctness fixes from the October 2026 review.
 - A log opened without `time_unit` warns once (`UserWarning`) when a
   timestamp looks like µs or ns since 1970, above the ms value of
   9999-12-31T23:59:59.999 (`TL_TS_MAX` excepted): if so, pass `time_unit`.
-  The warning changes nothing; the record is stored (F-216).
+  The warning changes nothing; the record is stored. The first such write
+  spends it, even one that `min_ts` then refuses (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5
   without a quantum) now shrinks the window to one quantum instead of
-  keeping the current one.
+  keeping the current one. A median fill time of 0, most stored records
+  sharing their timestamp, still keeps it (F-235).
 - Known cost: a single `append()` is slower than in 1.4.0 (each write
   registers its payloads before the engine insert, in the same lock hold; a
   write of more than 4096 payloads registers them before that hold, 4096 at a
@@ -481,15 +483,21 @@ Focus: correctness fixes from the October 2026 review.
   never sets the window (F-216, F-205). This changes how data is segmented,
   not what a query returns. 10,000 daily records make 1 L1 segment instead of
   10,000, and 20,000 hourly records 1 instead of 20,000, also written live;
-  4,000,000 records at 1 kHz make 62 segments of 65.5 s. 1.4.0 read its hour
+  4,000,000 records at 1 kHz make 62 segments of 65.5 s instead of 2 on ms
+  data, and 200,000 records one per second 4 instead of 56. Settings that count
+  windows count the picked ones: `compaction={"max_windows": N}` caps a step
+  at N windows of about 65,536 records, not N hours. 1.4.0 read its hour
   as 3,600,000 ticks of any unit: 3.6 ms on ns data. Until the warm-up's
   first 2^20 stored records, a window change starts an epoch of windows for
   the newest data; older data keeps its windows, and no record is copied.
   Then the windows freeze. After loading a history, call `flush()` then
   `compact()` before live data: a month of minute bars, then 1,000,000 ticks
   at 1 kHz, keep 19 segments, against 39,567 without the step and 721 for
-  1.4.0's hour. "The default window" in `docs/configuration.md` counts the
-  shapes the default does not fix, each with its lever: a history compacted
+  1.4.0's hour. Records that mostly share one timestamp, such as loads
+  stamped with one date, size no window: the log keeps its window until data
+  with spacing arrives (F-235). "The default window" in
+  `docs/configuration.md` counts the shapes the default does not fix, each
+  with its lever: a history compacted
   with the live data, a history loaded below live data, one record dated
   ahead of a live stream, a burst in the warm-up's last compaction, phases of
   density inside the first estimate, dense data turning sparse after the
@@ -500,9 +508,11 @@ Focus: correctness fixes from the October 2026 review.
 - The adaptive `min_window`, `max_window` and `window_quantum` act on every
   log that picks its window, the default included, so they are checked for
   every configuration: a negative value or `min_window` above `max_window`
-  raises `ValueError` (C: `TL_EINVAL`) also without `target_records`, which
-  1.4.0 ignored. `alpha` and `hysteresis_pct` are checked only with
-  `target_records` set, as in 1.4.0.
+  raises `ValueError` (C: `TL_EINVAL`) also without `target_records`. 1.4.0's
+  engine ignored both there; its binding already refused a negative value,
+  so in Python only `min_window` above `max_window` is new. Python checks
+  `alpha` for every configuration, as 1.4.0 did; the engine checks `alpha`
+  and `hysteresis_pct` only with `target_records` set, as in 1.4.0.
 - `stats()["adaptive"]["window"]` (C: `tl_stats_t.adaptive_window`) reports
   the window in effect in every mode, so the picked default can be read
   back; without adaptive sizing it read 0.
@@ -698,6 +708,8 @@ Focus: correctness fixes from the October 2026 review.
   test job builds Release only.
 - Build: the version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
+- Build: the `adaptive_segmentation_demo` target of `TIMELOG_BUILD_DEMOS` is
+  gone; it waited on `adaptive_flush_count`, which reads 0 since 1.5.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected.

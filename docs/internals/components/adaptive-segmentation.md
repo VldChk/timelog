@@ -17,8 +17,8 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
 - `target_records`, 0 meaning 65,536
 - the clamp, `min_window` and `max_window`, and the snap, `window_quantum`, validated for every config
 - `alpha`, `hysteresis_pct`, `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and
-  `failure_backoff_pct` are parsed, validated with `target_records` > 0, and ignored since 1.5; the facade warns
-  for each (F-213). No state feeds on flushes: the EWMA and its stats fields, which read 0, went with them.
+  `failure_backoff_pct` are parsed and ignored since 1.5; the facade warns for each (F-213). The binding checks
+  each one's range for every config; the engine checks `alpha` and `hysteresis_pct` only with `target_records` > 0. No state feeds on flushes: the EWMA and its stats fields, which read 0, went with them.
 
 ## Behavior
 
@@ -26,8 +26,9 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
 - **The picker**, `tl_adaptive_window()`: every stride-th timestamp of the L0 segments, at most 65,536, sorted; the
   lower median of the fill times `ts[i + r] - ts[i]`, r samples standing for R records, scaled to R. In ticks, so the
   unit never enters. Fill times subtract as uint64; the scale runs in double, saturates at `TL_TS_MAX` past int64
-  (F-222) and gives one tick below one. Then clamp, snap (half up, at least one quantum), clamp. A far record moves
-  one fill time, so it never becomes the window (F-221, F-205). The sample buffer comes from the log's allocator;
+  (F-222) and gives one tick below one. A median of 0, most sampled records sharing their timestamp, is no estimate
+  (F-235): nothing commits, the grid stays, and the next compaction estimates again. Then clamp, snap (half up, at
+  least one quantum), clamp. A far record moves one fill time, so it never becomes the window (F-221, F-205). The sample buffer comes from the log's allocator;
   without it the step returns `TL_ENOMEM` before any commit, cut or merge, and the next step estimates again.
 - **The cadence**: the warm-up is W = min(16R, max(2^20, R)) records in L0 and L1. An estimate runs at the first
   compaction, when the stored records have doubled since the last estimate (`window_basis`), and once when they

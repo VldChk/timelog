@@ -70,11 +70,12 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg);
  * segments of m, and of its L1 segments unless l0_only), sorted, the lower
  * median of the fill times ts[i + r] - ts[i], r samples standing for target
  * records, scaled to target. All in ticks; a far record moves one fill time.
- * Past int64 it saturates at TL_TS_MAX (F-222), below one tick it is one.
- * Then clamped to [min_window, max_window], snapped to the quantum and
- * clamped again, so the bounds win.
+ * Past int64 it saturates at TL_TS_MAX (F-222), below one tick it is one; a
+ * median of 0 is no estimate (F-235). Then clamped to [min_window,
+ * max_window], snapped to the quantum and clamped again, so the bounds win.
  *
- * @param w    Out: the window; 0 when the sample holds fewer than 2 records
+ * @param w    Out: the window; 0, no estimate, when the sample holds fewer
+ *             than 2 records or its median fill time is 0
  * @param mid  Out: the sample's median timestamp, half the sampled records at
  *             or below it (set when *w > 0)
  * @return TL_OK, or TL_ENOMEM when the sample buffer cannot be allocated

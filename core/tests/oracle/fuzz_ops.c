@@ -1175,7 +1175,8 @@ static void setup(int cfg_id, uint64_t seed) {
         c->window_size = 256; c->sealed_wait_ms = (seed % 2) ? 20 : 0; c->maintenance_wakeup_ms = 2;
         c->delete_debt_threshold = (seed % 2) ? 0.1 : 0.0;
         break;
-    case 6: /* shipped defaults (1 MiB memtable, 64 KiB pages, 1h ms window), manual */
+    case 6: /* shipped defaults (1 MiB memtable, 64 KiB pages, the window from the data: an hour in ms until the
+             * first estimate), manual */
         G.domain = 1; G.ooo_pct = 20; G.max_live = 60000; G.wide_div = 64;
         G.p_flush = 2; G.p_maint = 10;
         break;
@@ -1191,14 +1192,15 @@ static void setup(int cfg_id, uint64_t seed) {
         c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 2;
         c->window_size = 128; c->delete_debt_threshold = 0.05; c->sealed_max_runs = 1;
         break;
-    case 10: /* OOO runs + background */
+    case 10: /* OOO runs + background, the default window: the picker beside the worker (cp6d-c-4) */
         c->maintenance_mode = TL_MAINT_BACKGROUND; G.background = true;
         c->memtable_max_bytes = 160 * 1024; c->ooo_budget_bytes = 120 * 1024; c->target_page_bytes = 1024;
-        c->max_delta_segments = 3; c->window_size = 4096; c->maintenance_wakeup_ms = 1;
+        c->max_delta_segments = 3; c->maintenance_wakeup_ms = 1;
         G.ooo_pct = 60; G.domain = 1; G.max_live = 30000;
         G.p_flush = 3; G.p_maint = 10;
         break;
-    case 11: /* minimum pages, wide sealed queue, second-unit default window */
+    case 11: /* minimum pages, wide sealed queue, second unit: the window from the data, an hour in s until the first
+              * estimate */
         c->time_unit = TL_TIME_S;
         c->memtable_max_bytes = 1024; c->target_page_bytes = 256; c->sealed_max_runs = 8;
         c->max_delta_segments = 6; G.domain = 3; G.max_live = 4000;

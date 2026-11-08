@@ -24,6 +24,7 @@
 #include "tl_compaction.h"
 #include "tl_segment.h"
 #include "query/tl_segment_iter.h"
+#include "query/tl_pagespan_iter.h"
 #include "tl_manifest.h"
 #include "tl_snapshot.h"  /* For tl_snapshot_manifest */
 #include "tl_window.h"
@@ -1373,6 +1374,50 @@ TEST_DECLARE(f205_one_far_record_never_sets_the_grid) {
                  (unsigned long long)l1);
         TEST_ASSERT_MSG(w1 <= 2 * w0 && w0 <= 2 * w1 && l1 <= l0 + 1, msg);
     }
+}
+
+/* The L1 segments after cp6d-b-5's shape in a manual default log: 3 loads of
+ * 100,000 records, each at one timestamp a day apart and folded, then n
+ * records spread over the 3 days, folded; 0 on a failure. */
+static uint64_t f235_run(size_t n) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return 0;
+    }
+    tl_handle_t h = 0;
+    tl_status_t st = TL_OK;
+    for (tl_ts_t d = 0; d < 3 && st == TL_OK; d++) {
+        for (int i = 0; i < 100000 && st == TL_OK; i++) {
+            st = f216_add(tl, d * 24 * F104_HOUR, &h);
+        }
+        st = (st == TL_OK && f104_fold(tl) == TL_EOF) ? TL_OK : TL_EINTERNAL;
+    }
+    for (size_t i = 0; i < n && st == TL_OK; i++) {
+        st = f216_add(tl, 1 + (tl_ts_t)(i * (size_t)(72 * F104_HOUR - 1) / n), &h);
+    }
+    uint64_t n_l1 = (st == TL_OK && f104_fold(tl) == TL_EOF) ? tl_manifest_l1_count(tl->manifest) : 0;
+    tl_close(tl);
+    return n_l1;
+}
+
+/* F-235: loads stamped at one timestamp size no window. Their fill times are
+ * 0, so the log keeps its open-time hour, and the records spread over the 3
+ * days later take at most one L1 segment per hour, 72, at n and at 10n. A zero
+ * median gave a one-tick window: one segment per later record. */
+TEST_DECLARE(f235_one_timestamp_loads_keep_the_open_window) {
+    static const size_t N[2] = {1000, 10000};
+    uint64_t n_l1[2];
+    for (int k = 0; k < 2; k++) {
+        n_l1[k] = f235_run(N[k]);
+        TEST_ASSERT_MSG(n_l1[k] > 0, "trigger not reached: the loads did not load and compact");
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "F-235: %llu L1 segments at 1,000 later records, %llu at 10,000 (want at most 72)",
+             (unsigned long long)n_l1[0], (unsigned long long)n_l1[1]);
+    TEST_ASSERT_MSG(n_l1[0] <= 72 && n_l1[1] <= 72, msg);
 }
 
 /*===========================================================================
@@ -3134,6 +3179,186 @@ TEST_DECLARE(f104_a_cut_changes_no_read) {
     TEST_ASSERT_MSG(reads_rest, "F-104: the log does not read what was written after the rest");
 }
 
+/* The model's first record at or after ts (the model is sorted). */
+static size_t f104_lb(const test_model_t* m, tl_ts_t ts) {
+    size_t i = 0;
+    while (i < m->len && m->recs[i].ts < ts) {
+        i++;
+    }
+    return i;
+}
+
+/* Rows of every L1 page in [a, b), or [a, +inf) when unb. */
+static size_t f104_l1_rows(const tl_timelog_t* tl, tl_ts_t a, tl_ts_t b, bool unb) {
+    size_t n = 0;
+    for (uint32_t s = 0; s < tl_manifest_l1_count(tl->manifest); s++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(tl->manifest, s);
+        for (uint32_t p = 0; p < seg->page_count; p++) {
+            const tl_page_t* pg = seg->catalog.pages[p].page;
+            for (uint32_t q = 0; q < pg->count; q++) {
+                n += pg->ts[q] >= a && (unb || pg->ts[q] < b);
+            }
+        }
+    }
+    return n;
+}
+
+/* Every read against the model, over every range between two of E's edge
+ * timestamps and from each to +inf: iteration in order, both count APIs,
+ * page spans of L1 and L0 and of L1 alone (in order), then next_ts, prev_ts
+ * and a point lookup at each edge, and min, max and the stats bounds. All
+ * records are in segments and no delete is pending. NULL if every read
+ * matches, else what the first mismatch read. */
+static const char* f104_cut_reads(tl_timelog_t* tl, test_model_t* m, const tl_ts_t* E, size_t ne) {
+    static char msg[200];
+    qsort(m->recs, m->len, sizeof(tl_record_t), test_record_cmp);
+    tl_snapshot_t* sn = NULL;
+    if (tl_snapshot_acquire(tl, &sn) != TL_OK || tl_validate(sn) != TL_OK) {
+        tl_snapshot_release(sn);
+        return "the snapshot or tl_validate failed";
+    }
+    const char* bad = NULL;
+    for (size_t i = 0; i < ne && bad == NULL; i++) {
+        for (size_t j = i; j <= ne && bad == NULL; j++) {
+            bool unb = j == ne;
+            tl_ts_t a = E[i], b = unb ? TL_TS_MAX : E[j];
+            size_t lo = f104_lb(m, a), want = (unb ? m->len : f104_lb(m, b)) - lo;
+            tl_iter_t* it = NULL;
+            tl_record_t got[256];
+            size_t n = 0;
+            bool ok = (unb ? tl_iter_since(sn, a, &it) : tl_iter_range(sn, a, b, &it)) == TL_OK;
+            while (ok && n < 256 && tl_iter_next(it, &got[n]) == TL_OK) {
+                ok = n == 0 || got[n].ts >= got[n - 1].ts;
+                n++;
+            }
+            tl_iter_destroy(it);
+            qsort(got, n, sizeof got[0], test_record_cmp);
+            ok = ok && n == want && (n == 0 || memcmp(got, &m->recs[lo], n * sizeof got[0]) == 0);
+            uint64_t c = 0;
+            ok = ok && tl_snapshot_count_range(sn, a, unb ? 0 : b, unb, &c) == TL_OK && c == want;
+            ok = ok && (unb || a >= b || (tl_count_range(tl, a, b, &c) == TL_OK && c == want));
+            for (int l1 = 0; l1 < 2 && ok; l1++) {
+                uint32_t fl = (l1 ? (TL_PAGESPAN_SEGMENTS_ONLY | TL_PAGESPAN_INCLUDE_L1) : TL_PAGESPAN_DEFAULT) |
+                              (unb ? TL_PAGESPAN_T2_UNBOUNDED : 0);
+                tl_pagespan_iter_t* pit = NULL;
+                tl_pagespan_view_t v;
+                size_t rows = 0;
+                tl_ts_t last = TL_TS_MIN;
+                tl_status_t st = tl_pagespan_iter_open(tl, a, b, fl, NULL, &pit);
+                while (st == TL_OK && (st = tl_pagespan_iter_next(pit, &v)) == TL_OK) {
+                    for (uint32_t k = 0; k < v.len; k++, rows++) {
+                        ok = ok && v.ts[k] >= a && (unb || v.ts[k] < b) && (!l1 || v.ts[k] >= last);
+                        last = v.ts[k];
+                    }
+                    tl_pagespan_owner_decref(v.owner);
+                }
+                tl_pagespan_iter_close(pit);
+                ok = ok && st == TL_EOF && rows == (l1 ? f104_l1_rows(tl, a, b, unb) : want);
+            }
+            if (!ok) {
+                snprintf(msg, sizeof msg, "a read of [%lld, %lld%s) does not match the model's %zu records",
+                         (long long)a, (long long)b, unb ? " +inf" : "", want);
+                bad = msg;
+            }
+        }
+        tl_ts_t a = E[i], t = 0;
+        size_t lo = f104_lb(m, a), hi = lo;
+        while (hi < m->len && m->recs[hi].ts == a) {
+            hi++;
+        }
+        tl_status_t st = tl_next_ts(sn, a, &t);
+        bool ok = (hi < m->len) ? (st == TL_OK && t == m->recs[hi].ts) : st == TL_EOF;
+        st = tl_prev_ts(sn, a, &t);
+        ok = ok && ((lo > 0) ? (st == TL_OK && t == m->recs[lo - 1].ts) : st == TL_EOF);
+        tl_iter_t* it = NULL;
+        tl_record_t r;
+        size_t n = 0;
+        ok = ok && tl_iter_point(sn, a, &it) == TL_OK;
+        while (ok && tl_iter_next(it, &r) == TL_OK) {
+            n++;
+        }
+        tl_iter_destroy(it);
+        if (bad == NULL && !(ok && n == hi - lo)) {
+            snprintf(msg, sizeof msg, "next_ts, prev_ts or the point lookup at %lld does not match the model",
+                     (long long)a);
+            bad = msg;
+        }
+    }
+    tl_ts_t lo = 0, hi = 0;
+    tl_stats_t s;
+    bool ok = tl_min_ts(sn, &lo) == TL_OK && tl_max_ts(sn, &hi) == TL_OK && tl_stats(sn, &s) == TL_OK &&
+              lo == m->recs[0].ts && hi == m->recs[m->len - 1].ts && s.min_ts == lo && s.max_ts == hi &&
+              s.records_estimate == m->len;
+    tl_snapshot_release(sn);
+    return (bad == NULL && !ok) ? "min_ts, max_ts or the stats bounds do not match the model" : bad;
+}
+
+/* F-104 (CP6d, cp6d-a-2, b-6, c-3): reads across both edges of a cut window,
+ * on CP7's chained L1 source. Target 16, one L0 segment per compaction: 40
+ * records 1,000 apart and 16 from 100,000 make 5 L1 windows of 16,000. Then 64
+ * records 1 tick apart from 40,000 and a tie at 39,000, each flushed alone:
+ * one step cuts [32,000, 48,000) to [32,000, 39,001) and starts an epoch of
+ * 16-tick windows up to 96,000, where the old grid resumes. After that step,
+ * after records at each edge (31,999 to 96,000) and after a delete across the
+ * cut's end, every read over 31 edge timestamps matches the model. A cut one
+ * tick early fails its build, one tick late reads right but misses the
+ * asserted window, so the test checks the cut, its epoch and every
+ * maintenance status. */
+TEST_DECLARE(f104_reads_across_a_cut_window) {
+    static const tl_ts_t E[] = {TL_TS_MIN, -1, 0, 1, 15999, 16000, 31999, 32000, 32001, 38999, 39000, 39001,
+                                39002, 39016, 39017, 39018, 39999, 40000, 40031, 40063, 40064, 40065, 95999, 96000,
+                                96001, 111999, 112000, 112001, 127999, 128000, TL_TS_MAX};
+    static const tl_ts_t EDGE[] = {39000, 39001, 39016, 39017, 95999, 96000, 31999, 32000};
+    const size_t ne = sizeof E / sizeof E[0];
+    tl_timelog_t* tl = f104_open_target(16, 1);
+    TEST_ASSERT_NOT_NULL(tl);
+    tl_record_t recs[256];
+    test_model_t model = {recs, 0};
+    tl_handle_t h = 1;
+    for (tl_ts_t i = 0; i < 40; i++) {
+        f044_append(tl, &model, i * 1000, h++);
+    }
+    for (tl_ts_t i = 0; i < 16; i++) {
+        f044_append(tl, &model, 100000 + i * 1000, h++);
+    }
+    tl_status_t st = f104_fold(tl);
+    bool history = st == TL_EOF && tl_manifest_l1_count(tl->manifest) == 5;
+    for (tl_ts_t i = 0; i < 64; i++) {
+        f044_append(tl, &model, 40000 + i, h++);
+    }
+    st = tl_flush(tl);
+    f044_append(tl, &model, 39000, h++);
+    st = (st == TL_OK) ? tl_flush(tl) : st;
+    st = (st == TL_OK) ? tl_compact(tl) : st;
+    st = (st == TL_OK) ? tl_maint_step(tl) : st;   /* the estimate, the switch, its cut, one L0 segment */
+    const tl_segment_t* cut = f104_l1_at(tl, 32000);
+    tl_ts_t origin = 0, start[4] = {0}, size[4] = {0};
+    uint32_t n_epochs = tl_test_grid(tl, &origin, start, size, 4);
+    bool switched = st == TL_OK && cut != NULL && cut->window_start == 32000 && cut->window_end == 39001 &&
+                    !cut->window_end_unbounded && n_epochs >= 2 && start[1] == 39001 && size[1] == 16 &&
+                    tl_manifest_l0_count(tl->manifest) > 0;
+    const char* step = switched ? f104_cut_reads(tl, &model, E, ne) : NULL;
+    st = switched ? f104_fold(tl) : st;
+    for (size_t i = 0; i < sizeof EDGE / sizeof EDGE[0]; i++) {
+        f044_append(tl, &model, EDGE[i], h++);
+    }
+    st = (st == TL_EOF) ? f104_fold(tl) : st;
+    const char* edges = (st == TL_EOF) ? f104_cut_reads(tl, &model, E, ne) : NULL;
+    st = (st == TL_EOF) ? tl_delete_range(tl, 38999, 39002) : st;
+    test_model_delete(&model, 38999, 39002);
+    st = (st == TL_OK) ? f104_fold(tl) : st;
+    const char* del = (st == TL_EOF) ? f104_cut_reads(tl, &model, E, ne) : NULL;
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(history, "trigger not reached: the 56 records did not compact into 5 L1 windows");
+    TEST_ASSERT_MSG(switched, "trigger not reached: the step did not cut [32,000, 48,000) to [32,000, 39,001) "
+                              "with an epoch of 16-tick windows at 39,001");
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    TEST_ASSERT_MSG(step == NULL, step);
+    TEST_ASSERT_MSG(edges == NULL, edges);
+    TEST_ASSERT_MSG(del == NULL, del);
+}
+
 /* F-104 (CP6d 2.6), the white-box twin of f044_publish_rebases_over_a_flush:
  * a cut publishes through tl_compact_publish, so it rebases over a flush that
  * lands between its build and its publish, after one lost compare. The
@@ -3835,6 +4060,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_sparse_data_gets_wide_windows);
     RUN_TEST(f104_small_first_compaction_does_not_set_the_grid);
     RUN_TEST(f205_one_far_record_never_sets_the_grid);
+    RUN_TEST(f235_one_timestamp_loads_keep_the_open_window);
 
     /* Compaction due on pending tombstones (F-102 item 5) */
     RUN_TEST(f102_tombstones_make_compaction_due);
@@ -3860,6 +4086,7 @@ void run_compaction_internal_tests(void) {
     /* The window from the data (CP6d) */
     RUN_TEST(f104_validate_checks_the_watermark_across_levels);
     RUN_TEST(f104_a_cut_changes_no_read);
+    RUN_TEST(f104_reads_across_a_cut_window);
     RUN_TEST(f104_cut_rebases_over_a_flush);
     RUN_TEST(f104_warmup_switches_once_per_doubling);
     RUN_TEST(f104_switch_beside_readers);
