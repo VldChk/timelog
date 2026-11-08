@@ -441,7 +441,8 @@ class Timelog(_CTimelog):
         Each row is checked as append() checks its arguments (F-019): a bool,
         float, str, None or datetime timestamp raises TypeError, one outside
         int64 OverflowError, a non-pair, a timestamp below min_ts or one at
-        TL_TS_MAX (no record may have it: no delete could reach it) ValueError. A sized input (anything with len(), such as a list; both
+        TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
+        A sized input (anything with len(), such as a list; both
         containers in the two-argument form) is checked whole before the first
         record is stored, so a bad row stores nothing. Any other iterator is
         checked and stored chunk by chunk. The engine commits in chunks of

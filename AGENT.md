@@ -83,7 +83,7 @@
 
 ## Memview Capture And Cache
 - Memview capture copies active run/head/tombs, pins OOO runset and sealed memruns, then computes bounds from records and tombstones. (`core/src/delta/tl_memview.c:404`, `core/src/delta/tl_memview.c:417`, `core/src/delta/tl_memview.c:438`, `core/src/delta/tl_memview.c:432`, `core/src/delta/tl_memview.c:449`, `core/src/delta/tl_memview.c:458`, `core/src/delta/tl_memview.c:464`)
-- Sealed queue copy uses two-phase metadata snapshot + revalidation with bounded retries and lock-held fallback. (`core/src/delta/tl_memview.c:273`, `core/src/delta/tl_memview.c:280`, `core/src/delta/tl_memview.c:305`, `core/src/delta/tl_memview.c:312`, `core/src/delta/tl_memview.c:336`, `core/src/delta/tl_memview.c:343`)
+- Sealed queue copy runs under `writer_mu`, which every seal and pop holds: the pin array is allocated off `memtable_mu` and the memruns pinned under it (D24). (`core/src/delta/tl_memview.c:144`)
 - Shared memview wrapper stores epoch and atomic refcount for cache reuse. (`core/src/delta/tl_memview.h:81`, `core/src/delta/tl_memview.h:82`, `core/src/delta/tl_memview.c:587`, `core/src/delta/tl_memview.c:588`, `core/src/delta/tl_memview.c:605`, `core/src/delta/tl_memview.c:614`)
 
 ## Storage Layer
