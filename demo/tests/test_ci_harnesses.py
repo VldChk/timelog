@@ -1114,6 +1114,23 @@ class MatrixMachineryTests(unittest.TestCase):
             with mock.patch.object(vm, "SRC", src), self.assertRaisesRegex(vm.Fail, "is not the leg's build"):
                 leg.stage("313", src / "build")
 
+    def test_f236_a_fuzz_run_that_only_replays_its_corpus_fails_the_leg(self) -> None:
+        # F-236: the shape of a real log, u-core-u7-full's fuzz.log; a 120 s budget ended at INITED and the leg read PASS
+        replay = "#4320\tINITED cov: 4166 ft: 30062 corp: 1955/989Kb exec/s: 12 rss: 120Mb\n" \
+                 "#4320\tDONE   cov: 4166 ft: 30062 corp: 1955/989Kb lim: 2048 exec/s: 12 rss: 120Mb\n" \
+                 "stat::number_of_executed_units: 4320\n"
+        self.assertEqual(vm.fuzz_new_execs(replay), 0)
+        self.assertEqual(vm.fuzz_new_execs(replay.replace("units: 4320", "units: 5320")), 1000)
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "root" / "logs").mkdir(parents=True)
+            leg = vm.Leg("fuzz", argparse.Namespace(root=Path(td) / "root", fuzz_seconds=None, tier="full", jobs="1"))
+            leg.log.write_text("")
+            with mock.patch.object(vm, "run", return_value=(0, replay)), mock.patch.object(leg, "sh", return_value=0), \
+                    mock.patch.object(leg, "build", return_value=Path(td)), \
+                    mock.patch.object(vm.shutil, "which", return_value="clang"), \
+                    self.assertRaisesRegex(vm.Fail, "replayed its corpus and ran no new input"):
+                vm.leg_fuzz(leg)
+
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:
             return [{"leg": n, "status": s} for n, s in zip(pairs[::2], pairs[1::2])]

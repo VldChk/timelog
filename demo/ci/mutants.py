@@ -2617,6 +2617,12 @@ mut("F-010-d5-batch", "core", "killed",
     only("f010_append_at_ts_max_is_rejected"),
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
+# ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("fuzz-no-new-execs", "ci", "killed",
+    ("demo/ci/validate_matrix.py", "        elif new < 1:\n", "        elif False:   # MUTANT\n"),
+    why="a fuzz run that replayed its corpus and ran no new input passes the leg, as every full tier did before F-236 "
+        "(test_f236_a_fuzz_run_that_only_replays_its_corpus_fails_the_leg)")
+
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
