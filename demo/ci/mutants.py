@@ -2532,16 +2532,13 @@ mut("no-cut", "core", "killed",
     only("f104_switch_beside_readers"), threaded=True,
     why="a switch cuts nothing: the next compaction builds a window over lo's, H-14 refuses it with TL_EINVAL for good, "
         "and the worker's L0 never drains beside the readers (f104_switch_beside_readers)")
-mut("gap-ts-max", "core-san", "killed",
-    (CMP, "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
-          "        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */\n"
-          "    }\n"
-          "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;\n",
-     "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;   /* MUTANT: formed before the guard */\n"
-     "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
-     "        return false;\n"
-     "    }\n"),
-    why="b is formed before its guard: TL_TS_MAX + 1, a signed overflow UBSan reports (f222_no_switch_past_ts_max)")
+# Re-expressed by core/U6 (D5): no record reaches TL_TS_MAX, so b = lo->max_ts + 1 cannot overflow, and the guard
+# stops a switch at TL_TS_MAX, the only gap past a segment that reaches TL_TS_MAX - 1. The mutant is the guard before D5.
+mut("gap-ts-max", "core", "killed",
+    (CMP, "    if (lo != NULL && lo->max_ts >= TL_TS_MAX - 1) {",
+     "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {   /* MUTANT: the guard before D5 */"),
+    only("f222_no_switch_past_ts_max"),
+    why="a switch puts an epoch at TL_TS_MAX, where no record can be: 2 epochs for 1 (f222_no_switch_past_ts_max)")
 
 # ---- core/U6 (CP8): assertion policy and dead paths (F-112, F-037, F-041, F-111, F-034); D5, no record at TL_TS_MAX
 # (F-010's delete side). F-037, F-041 and F-111 have no row: their changes delete or retype code no input reaches, so a
@@ -2560,6 +2557,15 @@ mut("F-034", "core", "killed",
     only("f034_shared_snapshot_iterators"), threaded=True,
     why="the Debug iterator counter loses updates when threads share a snapshot: 'prev > 0' or 'Outstanding "
         "iterators' aborts (f034_shared_snapshot_iterators)")
+mut("F-010-d5", "core", "killed",
+    (TL, "    if (ts == TL_TS_MAX) {\n        return TL_EINVAL;   /* D5",
+     "    if (0 && ts == TL_TS_MAX) {   /* MUTANT */\n        return TL_EINVAL;   /* D5"),
+    only("f010_append_at_ts_max_is_rejected"),
+    why="tl_append stores a record at TL_TS_MAX, which no delete reaches (f010_append_at_ts_max_is_rejected)")
+mut("F-010-d5-batch", "core", "killed",
+    (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
+    only("f010_append_at_ts_max_is_rejected"),
+    why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -2891,8 +2891,8 @@ static tl_status_t f103_twin_append(tl_timelog_t* tl[2], tl_ts_t ts, tl_handle_t
 /* F-103: page sharing changes no result. Two logs get the same operations, one
  * with sharing and one without (the test switch): in-order appends with
  * duplicate timestamps (ties at page edges), late records into the current and
- * older windows, in-order appends below TL_TS_MAX and records at TL_TS_MAX (the
- * unbounded window), deletes of old records (no sharing in their window) and of
+ * older windows, in-order appends below TL_TS_MAX and records at TL_TS_MAX - 1,
+ * the largest stamp a record may have (D5; the unbounded window), deletes of old records (no sharing in their window) and of
  * the newest ones. Before a compaction, when the newest window's segment ends
  * on a full page, a delete of the records past it, all of them since the last
  * compaction, makes the compaction keep that segment as it is (every page
@@ -2924,7 +2924,7 @@ TEST_DECLARE(f103_shared_pages_match_a_full_rewrite) {
         } else if (k < 76) {
             st = f103_twin_append(tl, cur - v % 3000, h);        /* late */
         } else if (k < 80) {
-            top = (top > TL_TS_MAX - 4) ? TL_TS_MAX : top + v % 4;  /* up to TL_TS_MAX, then at it */
+            top = (top > TL_TS_MAX - 5) ? TL_TS_MAX - 1 : top + v % 4;  /* up to TL_TS_MAX - 1, then at it */
             st = f103_twin_append(tl, top, h);
         } else if (k < 87) {
             bool old = k < 84;                                    /* old records, or the newest */
@@ -3859,7 +3859,7 @@ TEST_DECLARE(f222_an_estimate_past_int64_saturates) {
     TEST_ASSERT_NOT_NULL(tl);
     st = tl_append(tl, TL_TS_MIN, 1);
     st = (st == TL_OK) ? tl_append(tl, 0, 2) : st;
-    st = (st == TL_OK) ? tl_append(tl, TL_TS_MAX, 3) : st;
+    st = (st == TL_OK) ? tl_append(tl, TL_TS_MAX - 1, 3) : st;   /* the largest stamp (D5) */
     tl_status_t end3 = (st == TL_OK) ? f104_fold(tl) : st;
     tl_ts_t w3 = f104_window(tl);
     bool reads3 = f104_live(tl, 3);
@@ -3874,10 +3874,11 @@ TEST_DECLARE(f222_an_estimate_past_int64_saturates) {
 }
 
 /* F-222 (CP6d): no switch starts past TL_TS_MAX. Target 16: 40 records 1,000
- * apart compact into 3 windows of 16,000; TL_TS_MAX - 1,000 and TL_TS_MAX into
- * the top window; then 60 records 1 tick apart from TL_TS_MAX - 999 double the
- * stored records. Their estimate, 16, is 1,000x off, but the L1 segment below
- * the head holds TL_TS_MAX: there is no gap past it, and the grid stays. */
+ * apart compact into 3 windows of 16,000; TL_TS_MAX - 1,000 and TL_TS_MAX - 1,
+ * the largest stamp (D5), into the top window; then 60 records 1 tick apart
+ * from TL_TS_MAX - 999 double the stored records. Their estimate, 16, is 1,000x
+ * off, but the L1 segment below the head reaches TL_TS_MAX - 1: the only gap
+ * past it starts at TL_TS_MAX, where no record can be, and the grid stays. */
 TEST_DECLARE(f222_no_switch_past_ts_max) {
     tl_timelog_t* tl = f104_open_target(16, 0);
     TEST_ASSERT_NOT_NULL(tl);
@@ -3888,20 +3889,23 @@ TEST_DECLARE(f222_no_switch_past_ts_max) {
     }
     tl_status_t history = f104_fold(tl);
     f044_append(tl, &model, TL_TS_MAX - 1000, 100);
-    f044_append(tl, &model, TL_TS_MAX, 101);
+    f044_append(tl, &model, TL_TS_MAX - 1, 101);
     tl_status_t top = f104_fold(tl);
+    uint32_t epochs = tl->grid.n;
     for (tl_ts_t i = 0; i < 60; i++) {
         f044_append(tl, &model, TL_TS_MAX - 999 + i, (tl_handle_t)(1000 + i));
     }
     tl_status_t dense = f104_fold(tl);
     uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
     bool reads = f044_reads_model(tl, &model);
+    uint32_t epochs_after = tl->grid.n;
     tl_close(tl);
 
     TEST_ASSERT_STATUS(TL_EOF, history);
     TEST_ASSERT_STATUS(TL_EOF, top);
     TEST_ASSERT_STATUS(TL_EOF, dense);
     TEST_ASSERT_EQ(4, (long long)n_l1);
+    TEST_ASSERT_EQ((long long)epochs, (long long)epochs_after);   /* no epoch at TL_TS_MAX */
     TEST_ASSERT_MSG(reads, "the log does not read what was written (102 records)");
 }
 

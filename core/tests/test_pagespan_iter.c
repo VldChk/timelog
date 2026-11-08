@@ -534,28 +534,29 @@ static int span_rows(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2, uint32_t flags, t
 }
 
 /**
- * F-010: TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf), so the iterator
- * yields records at TL_TS_MAX, which no bounded t2 can include: the last row
- * of an L0 segment and an L1 segment of its own (min_ts == TL_TS_MAX, where
- * the L1 scan stops early for a bounded t2). With the flag t2 is not read;
- * without it t2 = TL_TS_MAX stays exclusive.
+ * F-010: TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf): t2 is not read.
+ * With no record at TL_TS_MAX (D5) it yields what t2 = TL_TS_MAX yields, the
+ * records at TL_TS_MAX - 1 included: the last row of an L0 segment and an L1
+ * segment of its own (where the L1 scan stops early for a bounded t2).
  */
 TEST_DECLARE(f010_pagespan_t2_unbounded_reaches_ts_max) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;   /* fixed: the picker would fit both records in one window */
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
 
-    /* L1: a segment at 0 and one holding only TL_TS_MAX */
+    /* L1: a segment at 0 and one holding only TL_TS_MAX - 1 */
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 0, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 2));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
     while (tl_maint_step(tl) == TL_OK) {}
-    /* L0: a segment whose last row is TL_TS_MAX */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 3));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 4));
+    /* L0: a segment whose last row is TL_TS_MAX - 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 2, 3));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 4));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append(tl, TL_TS_MAX, 5));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
     tl_snapshot_t* snap = NULL;
@@ -565,22 +566,25 @@ TEST_DECLARE(f010_pagespan_t2_unbounded_reaches_ts_max) {
     tl_snapshot_release(snap);
 
     const uint32_t unb = TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED;
-    const tl_ts_t want[4] = {0, TL_TS_MAX, TL_TS_MAX - 1, TL_TS_MAX};  /* L1 by window, then L0 */
-    tl_ts_t rows[8], scratch[8];
-    int bounded = span_rows(tl, 0, TL_TS_MAX, 0, scratch, 8);
+    const tl_ts_t want[4] = {0, TL_TS_MAX - 1, TL_TS_MAX - 2, TL_TS_MAX - 1};  /* L1 by window, then L0 */
+    tl_ts_t rows[8], bounded_rows[8], scratch[8];
+    int bounded = span_rows(tl, 0, TL_TS_MAX, 0, bounded_rows, 8);
     int all = span_rows(tl, 0, TL_TS_MAX, unb, rows, 8);
     int t2_ignored = span_rows(tl, 0, TL_TS_MIN, unb, scratch, 8);
+    int top = span_rows(tl, TL_TS_MAX - 1, TL_TS_MAX, 0, scratch, 8);
     int at_max = span_rows(tl, TL_TS_MAX, TL_TS_MAX, unb, scratch, 8);
     tl_close(tl);
 
     TEST_ASSERT_STATUS(TL_OK, st);
     TEST_ASSERT_MSG(stats.segments_l1 == 2 && stats.segments_l0 == 1,
                     "trigger not reached: want 2 L1 segments and 1 L0 segment");
-    TEST_ASSERT_EQ(2, bounded);     /* [0, TL_TS_MAX): 0 and TL_TS_MAX - 1 */
+    TEST_ASSERT_EQ(4, bounded);     /* [0, TL_TS_MAX) holds every record */
     TEST_ASSERT_EQ(4, all);
     TEST_ASSERT(memcmp(rows, want, sizeof(want)) == 0);
+    TEST_ASSERT(memcmp(bounded_rows, want, sizeof(want)) == 0);
     TEST_ASSERT_EQ(4, t2_ignored);  /* a bounded [0, TL_TS_MIN) would be empty */
-    TEST_ASSERT_EQ(2, at_max);      /* [TL_TS_MAX, +inf) is not empty */
+    TEST_ASSERT_EQ(2, top);         /* [TL_TS_MAX - 1, TL_TS_MAX): both top rows */
+    TEST_ASSERT_EQ(0, at_max);      /* [TL_TS_MAX, +inf) holds nothing */
 }
 
 /*===========================================================================

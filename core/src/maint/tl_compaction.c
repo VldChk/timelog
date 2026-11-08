@@ -1467,8 +1467,8 @@ static bool tl__switch_epoch(const tl_manifest_t* m, tl_ts_t head, tl_ts_t w, tl
     tl_segment_t* lo = (j < n_l1) ? tl_manifest_l1_get(m, j) : NULL;
     const tl_segment_t* hi = (j < n_l1) ? ((j + 1 < n_l1) ? tl_manifest_l1_get(m, j + 1) : NULL)
                                         : tl_manifest_l1_get(m, 0);
-    if (lo != NULL && lo->max_ts == TL_TS_MAX) {
-        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */
+    if (lo != NULL && lo->max_ts >= TL_TS_MAX - 1) {
+        return false;   /* no b at or past TL_TS_MAX, where no record can be (F-222, D5): the grid stays */
     }
     tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;
     tl_ts_t c = (hi == NULL) ? TL_TS_MAX : hi->window_start;

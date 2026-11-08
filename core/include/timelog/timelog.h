@@ -17,16 +17,20 @@
  * - Reads use snapshot isolation; writes require external single-writer coordination
  *
  * Timestamp Range Semantics:
- * - Timestamps span the FULL int64 range: TL_TS_MIN to TL_TS_MAX are valid data values
- * - TL_TS_MAX (INT64_MAX) is NOT a sentinel; records at TL_TS_MAX are fully supported
+ * - A record's timestamp is TL_TS_MIN to TL_TS_MAX - 1: tl_append and
+ *   tl_append_batch refuse TL_TS_MAX with TL_EINVAL, because no half-open
+ *   delete [t1, t2) could reach a record there (t2 <= TL_TS_MAX)
+ * - Query and delete bounds span the FULL int64 range; TL_TS_MAX is a valid
+ *   exclusive end, so [t1, TL_TS_MAX) covers every record from t1 on
  * - All range APIs use half-open intervals [t1, t2) where t1 is inclusive, t2 exclusive
  * - Unbounded queries (since/until) use explicit API functions, not sentinel values
  *
  * Example - querying at timestamp boundaries:
  *   tl_iter_t* it;
- *   tl_iter_equal(snap, TL_TS_MAX, &it);   // All records at INT64_MAX
- *   tl_iter_point(snap, TL_TS_MAX, &it);   // All records at INT64_MAX, as tl_iter_equal
- *   tl_iter_since(snap, TL_TS_MAX, &it);   // Records from INT64_MAX to +inf
+ *   tl_iter_equal(snap, TL_TS_MAX - 1, &it);   // All records at INT64_MAX - 1, the largest stamp
+ *   tl_iter_point(snap, TL_TS_MAX - 1, &it);   // The same, as tl_iter_equal
+ *   tl_iter_equal(snap, TL_TS_MAX, &it);       // Valid, and always empty
+ *   tl_iter_range(snap, t1, TL_TS_MAX, &it);   // Every record from t1 on, as tl_iter_since
  */
 
 #include <stdint.h>
@@ -84,17 +88,12 @@ typedef int64_t  tl_ts_t;
 /**
  * Timestamp boundary constants.
  *
- * IMPORTANT: These are valid data values, NOT sentinels.
- * Records with ts == TL_TS_MAX are fully supported and can be:
- * - Appended via tl_append()
- * - Queried via tl_iter_equal(snap, TL_TS_MAX, &it)
- * - Deleted via tl_delete_range(): use a range ending before TL_TS_MAX.
- *   The public API does NOT expose unbounded delete-to-infinity; that is
- *   reserved for internal maintenance paths.
- *
- * NOTE: The half-open interval [TL_TS_MAX, TL_TS_MAX+1) cannot be expressed
- * in signed int64 arithmetic without overflow. For records at exactly TL_TS_MAX,
- * use either an unbounded tombstone or avoid storing critical data at this boundary.
+ * TL_TS_MIN is a valid record timestamp. TL_TS_MAX is not: the half-open
+ * interval [TL_TS_MAX, TL_TS_MAX+1) cannot be expressed in signed int64, so
+ * no delete could reach such a record, and tl_append / tl_append_batch return
+ * TL_EINVAL for it. TL_TS_MAX - 1 is the largest record timestamp, and every
+ * record lies in [TL_TS_MIN, TL_TS_MAX): tl_delete_range(tl, TL_TS_MIN,
+ * TL_TS_MAX) deletes them all. As a query or delete bound TL_TS_MAX is valid.
  *
  * For unbounded queries, use the explicit API functions:
  * - tl_iter_since(snap, t1, &it)  for [t1, +inf)
@@ -457,20 +456,24 @@ typedef enum tl_append_flags {
     TL_APPEND_HINT_MOSTLY_ORDER  = TL_APPEND_HINT_MOSTLY_IN_ORDER /* alias */
 } tl_append_flags_t;
 
-/** Append a single record. See backpressure/error semantics above. */
+/**
+ * Append a single record. See backpressure/error semantics above.
+ * TL_EINVAL, nothing stored, when ts == TL_TS_MAX (see TL_TS_MAX).
+ */
 TL_API tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle);
 
 /**
  * Append a batch of records atomically (all-or-nothing on failure).
  * A single internal sequence number is assigned to the whole batch.
+ * TL_EINVAL, nothing stored, when any record has ts == TL_TS_MAX.
  * @param flags  Bitwise OR of tl_append_flags_t values
  */
 TL_API tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
                                    size_t n, uint32_t flags);
 
 /**
- * Insert a tombstone covering [t1, t2). Returns TL_EINVAL if t1 >= t2.
- * Cannot express a point-delete at TL_TS_MAX (half-open overflow).
+ * Insert a tombstone covering [t1, t2). Returns TL_EINVAL if t1 > t2; t1 == t2 is a no-op.
+ * [t1, TL_TS_MAX) reaches every record from t1 on: none is stored at TL_TS_MAX.
  */
 TL_API tl_status_t tl_delete_range(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2);
 

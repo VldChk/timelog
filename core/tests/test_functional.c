@@ -413,24 +413,28 @@ TEST_DECLARE(func_iter_point_at_ts_max) {
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
 
-    /* Insert record at INT64_MAX */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX, 1));
+    /* A record at INT64_MAX - 1, the largest stamp (D5) */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX - 1, 1));
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 2));
 
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
-    /* Point lookup at INT64_MAX should work (no overflow) */
+    /* Point lookup at INT64_MAX - 1: the bounded [INT64_MAX - 1, INT64_MAX) */
     tl_iter_t* it = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, INT64_MAX, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, INT64_MAX - 1, &it));
 
     tl_record_t rec;
     TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
-    TEST_ASSERT_EQ(INT64_MAX, rec.ts);
+    TEST_ASSERT_EQ(INT64_MAX - 1, rec.ts);
     TEST_ASSERT_EQ(1, rec.handle);
 
     TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
 
+    /* Point lookup at INT64_MAX works (no overflow) and finds nothing */
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_point(snap, INT64_MAX, &it));
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -717,24 +721,31 @@ TEST_DECLARE(func_count_range_with_ooo) {
 }
 
 TEST_DECLARE(func_count_range_ts_max_boundary) {
-    /* Insert record at TL_TS_MAX, verify no overflow from ts+1. */
+    /* Records at the top, TL_TS_MAX - 1 the largest stamp (D5): no overflow
+     * from ts + 1 in the counts. */
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
 
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 2, 2));
 
     /* Full count: 2 records */
     uint64_t count = 0;
     TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &count));
     TEST_ASSERT_EQ(2, (long long)count);
 
-    /* Range [TL_TS_MAX, TL_TS_MAX+1) expressed as count_range */
+    /* [TL_TS_MAX - 1, +inf) and [TL_TS_MAX - 1, TL_TS_MAX) count the same */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, TL_TS_MAX, 0,
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, TL_TS_MAX - 1, 0,
                                                        true, &count));
     TEST_ASSERT_EQ(1, (long long)count);
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, TL_TS_MAX - 1, TL_TS_MAX,
+                                                       false, &count));
+    TEST_ASSERT_EQ(1, (long long)count);
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range_internal(snap, TL_TS_MAX, 0,
+                                                       true, &count));
+    TEST_ASSERT_EQ(0, (long long)count);
     tl_snapshot_release(snap);
 
     tl_close(tl);
@@ -1642,7 +1653,8 @@ static uint64_t f089_rows(tl_iter_t* it) {
  * fully covered segment by its record_count; point lookups and tombstone
  * collection bound the same loop. All must agree with iteration, which takes
  * none of these shortcuts: ranges that start and end on segment edges, around
- * them and in the gaps, tombstones over L1, a record at TL_TS_MAX. */
+ * them and in the gaps, tombstones over L1, a record at TL_TS_MAX - 1, the
+ * largest stamp (D5), in the top window. */
 TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1657,7 +1669,7 @@ TEST_DECLARE(f089_l1_fast_paths_match_iteration) {
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 5, 1));
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10 * w + 7, 1));
     }
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 99));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 99));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
     tl_status_t st;
@@ -2281,17 +2293,18 @@ static int f049_cmp(const void* a, const void* b) {
 
 /* F-049: up to TL_POINT_EAGER_MAX matches a point lookup holds them all, as
  * 1.4.0 did; one more and it streams. Both give what tl_iter_equal gives, with
- * matches in L1, in L0 and in the memtable, at 7 and at TL_TS_MAX. */
+ * matches in L1, in L0 and in the memtable, at 7 and at TL_TS_MAX - 1, the
+ * largest stamp (D5). */
 TEST_DECLARE(f049_point_lookup_is_eager_up_to_its_cap) {
     for (size_t run = 0; run < 4; run++) {
         size_t n = TL_POINT_EAGER_MAX + run % 2;
-        tl_ts_t ts = (run < 2) ? 7 : TL_TS_MAX;
+        tl_ts_t ts = (run < 2) ? 7 : TL_TS_MAX - 1;
         tl_timelog_t* tl = f043_open((size_t)1 << 20, 4);
         TEST_ASSERT_NOT_NULL(tl);
         for (size_t i = 0; i < n; i++) {
             if (i == n / 3 || i == 2 * n / 3) {   /* a third in L1, a third in L0, the rest in the memtable */
                 TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts - 1, 1));
-                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts < TL_TS_MAX ? ts + 1 : ts - 2, 1));
+                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts < TL_TS_MAX - 1 ? ts + 1 : ts - 2, 1));
                 TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
                 if (i == n / 3) {
                     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
@@ -2600,8 +2613,8 @@ TEST_DECLARE(f102_narrow_reads_copy_no_pending_tombstones) {
  * against the deletes once any delete lay in the count's range, though only the
  * records under a delete can be deleted. 1,000 records in L1 with [10, 20)
  * pending, then n records in the active run: A, no delete among them; B, a
- * point delete among them; C, the run ends at TL_TS_MAX with a record there and
- * [TL_TS_MAX - 3, TL_TS_MAX) deleted. count(all) checked n records, now only
+ * point delete among them; C, the run ends at TL_TS_MAX - 1, the largest
+ * stamp (D5), and [TL_TS_MAX - 3, TL_TS_MAX) deleted. count(all) checked n records, now only
  * those under a delete: as many at 100,000 as at 10,000. */
 TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
     static const tl_ts_t sizes[2] = {10000, 100000};
@@ -2634,9 +2647,8 @@ TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
                 TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, base + n / 2, base + n / 2 + 1));
                 want -= 1;
             } else if (shape == 2) {
-                TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 3));
                 TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MAX - 3, TL_TS_MAX));
-                want -= 2;   /* one record more, three deleted */
+                want -= 3;
             }
             tl_snapshot_t* snap = NULL;
             TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
@@ -2652,9 +2664,9 @@ TEST_DECLARE(f102_counts_check_only_the_memtable_records_under_a_delete) {
             snprintf(msg, sizeof(msg), "F-102: shape %c counted %llu of %llu records at %lld", 'A' + shape,
                      (unsigned long long)c, (unsigned long long)want, (long long)n);
             TEST_ASSERT_MSG(st == TL_OK && c == want, msg);
-            if (shape == 2) {   /* the tail: TL_TS_MAX - 10 .. TL_TS_MAX, three of them deleted */
+            if (shape == 2) {   /* the tail: TL_TS_MAX - 10 .. TL_TS_MAX - 1, three of them deleted */
                 TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 10, 0, 1, &c));
-                TEST_ASSERT_EQ_U64(8, c);
+                TEST_ASSERT_EQ_U64(7, c);
                 TEST_ASSERT_STATUS(TL_OK, tl_snapshot_count_range(snap, TL_TS_MAX - 3, TL_TS_MAX, 0, &c));
                 TEST_ASSERT_EQ_U64(0, c);
             }
@@ -2884,13 +2896,16 @@ TEST_DECLARE(func_next_ts_at_ts_max_eof) {
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
 
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 1));   /* the largest stamp (D5) */
 
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
     tl_ts_t ts = 0;
+    TEST_ASSERT_STATUS(TL_EOF, tl_next_ts(snap, TL_TS_MAX - 1, &ts));
     TEST_ASSERT_STATUS(TL_EOF, tl_next_ts(snap, TL_TS_MAX, &ts));
+    TEST_ASSERT_STATUS(TL_OK, tl_next_ts(snap, TL_TS_MAX - 2, &ts));
+    TEST_ASSERT_EQ(TL_TS_MAX - 1, ts);
 
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -3046,8 +3061,9 @@ static uint64_t f106_rand(uint64_t n) {
  * does, for 2,000 probes per log, on random logs: out-of-order appends,
  * duplicates, deletes (some over the last records), flushes and compactions
  * between them, records at TL_TS_MIN + 1 and TL_TS_MAX - 1. Logs 3 and 4
- * also write at TL_TS_MAX itself, for max_ts's unbounded count; core/U6 (D5)
- * will reject that write. In logs 1 and 2 max_ts crosses deleted tails. */
+ * also try TL_TS_MAX itself, which D5 rejects (TL_EINVAL, nothing stored), so
+ * TL_TS_MAX - 1 is the largest stamp read. In logs 1 and 2 max_ts crosses
+ * deleted tails. */
 TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
     enum { LOGS = 4, ROUNDS = 4, OPS = 300, PROBES = 500, MAXV = 4096 };
     static const tl_ts_t extreme[3] = {TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MAX};
@@ -3075,7 +3091,12 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
                 } else if (r < 75) {
                     st = tl_append(tl, t - (tl_ts_t)f106_rand(600), (tl_handle_t)op + 1);
                 } else if (r < 78) {
-                    st = tl_append(tl, extreme[f106_rand(seed <= 2 ? 2 : 3)], (tl_handle_t)op + 1);
+                    tl_ts_t x = extreme[f106_rand(seed <= 2 ? 2 : 3)];
+                    st = tl_append(tl, x, (tl_handle_t)op + 1);
+                    if (x == TL_TS_MAX) {                 /* D5 */
+                        TEST_ASSERT_STATUS(TL_EINVAL, st);
+                        st = TL_OK;
+                    }
                 } else if (r < 88) {
                     tl_ts_t a = t - (tl_ts_t)f106_rand(800);
                     st = tl_delete_range(tl, a, a + 1 + (tl_ts_t)f106_rand(100));
@@ -3118,7 +3139,7 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
             reach[3] += s.memtable_ooo_records > 0;
             reach[4] += s.tombstone_count > 0;
             reach[5] += nv > 0 && vis[0] == TL_TS_MIN + 1;
-            reach[6] += nv > 0 && vis[nv - 1] == TL_TS_MAX;
+            reach[6] += nv > 0 && vis[nv - 1] == TL_TS_MAX - 1;
             reach[7] += nv > 0 && vis[nv - 1] < s.max_ts;   /* the last stored record is deleted */
 
             tl_ts_t got = 0;
@@ -3158,7 +3179,7 @@ TEST_DECLARE(f106_prev_ts_and_max_ts_match_iteration) {
     }
     for (int i = 0; i < 8; i++) {
         snprintf(msg, sizeof(msg), "trigger not reached: no round read state %d (L0, L1, sealed runs, "
-                 "OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX, a deleted last record)", i);
+                 "OOO records, deletes, TL_TS_MIN + 1, TL_TS_MAX - 1, a deleted last record)", i);
         TEST_ASSERT_MSG(reach[i] > 0, msg);
     }
 }
@@ -3310,24 +3331,28 @@ TEST_DECLARE(func_iter_at_ts_max) {
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
 
-    /* Insert record at INT64_MAX - this is a valid timestamp */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX, 1));
+    /* INT64_MAX - 1 is the largest stamp a record may have (D5) */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX - 1, 1));
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 2));
 
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
-    /* Query should find the INT64_MAX record */
+    /* Query should find the INT64_MAX - 1 record */
     tl_iter_t* it = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, INT64_MAX, &it));
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, INT64_MAX - 1, &it));
 
     tl_record_t rec;
     TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
-    TEST_ASSERT_EQ(INT64_MAX, rec.ts);
+    TEST_ASSERT_EQ(INT64_MAX - 1, rec.ts);
     TEST_ASSERT_EQ(1, rec.handle);
 
     TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
+    tl_iter_destroy(it);
 
+    /* INT64_MAX itself holds nothing */
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, INT64_MAX, &it));
+    TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
     tl_close(tl);
@@ -3394,13 +3419,13 @@ TEST_DECLARE(func_iter_unbounded_range) {
     /* Insert records */
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100, 1));
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 200, 2));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX - 1, 3)); /* Near max */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX, 4));     /* At max */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX - 2, 3)); /* Near max */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, INT64_MAX - 1, 4)); /* The largest stamp (D5) */
 
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
-    /* Unbounded since should get all records including INT64_MAX */
+    /* Unbounded since should get all records including INT64_MAX - 1 */
     tl_iter_t* it = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_iter_since(snap, 100, &it));
 
@@ -4020,7 +4045,7 @@ TEST_DECLARE(func_compact_record_at_ts_max) {
 
     /* Insert records at extreme timestamps */
     tl_append(tl, 100, 1);
-    tl_append(tl, TL_TS_MAX, 999);  /* Maximum timestamp */
+    tl_append(tl, TL_TS_MAX - 1, 999);  /* The largest stamp (D5) */
     tl_flush(tl);
 
     /* Create second L0 */
@@ -4050,10 +4075,10 @@ TEST_DECLARE(func_compact_record_at_ts_max) {
     TEST_ASSERT_STATUS(TL_EOF, tl_iter_next(it, &rec));
     tl_iter_destroy(it);
 
-    /* Query for record at TL_TS_MAX */
-    TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, TL_TS_MAX, &it));
+    /* Query for record at TL_TS_MAX - 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_iter_equal(snap, TL_TS_MAX - 1, &it));
     TEST_ASSERT_STATUS(TL_OK, tl_iter_next(it, &rec));
-    TEST_ASSERT_EQ(TL_TS_MAX, rec.ts);
+    TEST_ASSERT_EQ(TL_TS_MAX - 1, rec.ts);
     TEST_ASSERT_EQ(999, rec.handle);
 
     tl_iter_destroy(it);
@@ -4367,27 +4392,31 @@ TEST_DECLARE(f024_compact_record_in_lowest_window) {
 }
 
 /* F-023: non-zero origin: ts - origin overflowed for a tombstone from
- * TL_TS_MIN (origin > 0) and for a record or tombstone end at TL_TS_MAX
- * (origin < 0), and selection failed with TL_EOVERFLOW. */
+ * TL_TS_MIN (origin > 0) and for a record near TL_TS_MAX (TL_TS_MAX - 1, the
+ * largest stamp, D5) or a tombstone end at TL_TS_MAX (origin < 0), and
+ * selection failed with TL_EOVERFLOW. */
 TEST_DECLARE(f023_compact_nonzero_origin_at_domain_edges) {
     compact_window_rounds(0, 1000, 0, 0.0, 5, 5000, TL_TS_MIN, 100);
-    compact_window_rounds(0, -1000, 0, 0.0, 5, TL_TS_MAX, 0, 0);
+    compact_window_rounds(0, -1000, 0, 0.0, 5, TL_TS_MAX - 1, 0, 0);
     compact_window_rounds(0, -1000, 0, 0.0, 5, 5000, 2000000, TL_TS_MAX);
 }
 
 /* F-153: window_origin needs no bound: the origins at the ends of the int64
  * range compact like any other (v1.4.0 never compacted them). */
 TEST_DECLARE(f153_compact_extreme_window_origin) {
-    compact_window_rounds(0, TL_TS_MAX, 0, 0.0, 5, TL_TS_MAX, TL_TS_MIN, 100);
+    compact_window_rounds(0, TL_TS_MAX, 0, 0.0, 5, TL_TS_MAX - 1, TL_TS_MIN, 100);
     compact_window_rounds(0, TL_TS_MIN, 0, 0.0, 5, TL_TS_MIN, 2000000, TL_TS_MAX);
 }
 
-/* F-027: a top window that starts exactly at TL_TS_MAX, compacted alone: its
+/* F-027: a top window that started exactly at TL_TS_MAX, compacted alone: its
  * L1 segment was not re-selected, and the next compaction failed (TL_EINVAL).
- * An input with a lower timestamp hides it, so no ordinary records here. */
+ * D5 stores no record there any more; the top window a record reaches now ends
+ * exactly at TL_TS_MAX ([TL_TS_MAX - 1, TL_TS_MAX) and [TL_TS_MAX - 1024,
+ * TL_TS_MAX)). An input with a lower timestamp hides it, so no ordinary
+ * records here. */
 TEST_DECLARE(f027_compact_top_window_at_ts_max) {
-    compact_window_rounds(1, 0, 0, 0.0, 0, TL_TS_MAX, 0, 0);
-    compact_window_rounds(1024, 1023, 0, 0.0, 0, TL_TS_MAX, 0, 0);
+    compact_window_rounds(1, 0, 0, 0.0, 0, TL_TS_MAX - 1, 0, 0);
+    compact_window_rounds(1024, 1023, 0, 0.0, 0, TL_TS_MAX - 1, 0, 0);
 }
 
 /* F-110: window size 1 with a window cap: the window-id span of a tombstone

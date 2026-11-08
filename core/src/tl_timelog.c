@@ -682,6 +682,9 @@ static tl_status_t tl__finish_write(tl_timelog_t* tl, tl_status_t insert_st) {
 
 tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {
     TL_CHECK_OPEN(tl);
+    if (ts == TL_TS_MAX) {
+        return TL_EINVAL;   /* D5: no delete could reach it (F-010) */
+    }
 
     TL_LOCK_WRITER(tl);
 
@@ -709,6 +712,11 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
     }
     if (records == NULL) {
         return TL_EINVAL;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (records[i].ts == TL_TS_MAX) {
+            return TL_EINVAL;   /* D5, as tl_append: the batch stores nothing */
+        }
     }
 
     TL_LOCK_WRITER(tl);

@@ -168,6 +168,11 @@ Focus: correctness fixes from the October 2026 review.
   half-open. No delete reaches that record: `del log[t:]`, `del log[:]`,
   `cutoff()` and `delete(t1, t2)` stop below `TL_TS_MAX` (now documented), and
   only `close()` drops it.
+- C API: `tl_append()` and `tl_append_batch()` return `TL_EINVAL` for a
+  record at `TL_TS_MAX` (`INT64_MAX`) and store nothing, the whole batch
+  included, because no half-open delete could ever reach it. `TL_TS_MAX - 1`
+  is the largest record timestamp; `TL_TS_MAX` stays valid as a query or
+  delete bound, so `[t1, TL_TS_MAX)` covers every record from `t1` on.
 - C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
   set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
   `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
