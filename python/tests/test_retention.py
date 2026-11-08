@@ -44,12 +44,12 @@ _RSS = dedent(
 _WINDOW = _RSS + dedent(
     """
     import ctypes
-    ctypes.CDLL(None).mallopt(-3, 1 << 17)   # M_MMAP_THRESHOLD fixed at glibc's default: see the test (F-231)
+    assert ctypes.CDLL(None).mallopt(-3, 1 << 17) == 1   # M_MMAP_THRESHOLD fixed at glibc's default: see the test (F-231)
     pool = [object() for _ in range(3_000_000)]
     rnd = random.Random(3)
     log = Timelog(maintenance="disabled", busy_policy="silent")
     gc.collect()
-    at, ts, window, batch = {}, 0, 100_000, 25_000
+    at20, grown, ts, window, batch = 0, 0, 0, 100_000, 25_000
     for r in range(1, 101):
         start = rnd.randrange(0, len(pool) - batch)
         log.extend([(ts + i, pool[start + i]) for i in range(batch)])
@@ -59,11 +59,15 @@ _WINDOW = _RSS + dedent(
         log.compact()
         while log.maint_step():
             pass
-        if r in (20, 100):
-            at[r] = rss()
+        if r == 20:
+            at20 = rss()
+        elif r > 20:
+            grown = max(grown, rss() - at20)
+            if grown >= 10e6:   # F-095: the mutant peaks at 17 GB by round 49; stop here
+                break
     live = len(log)
     log.close()
-    print(json.dumps({"live": live, "grown": at[100] - at[20]}))
+    print(json.dumps({"live": live, "grown": grown}))
     """
 )
 
@@ -94,11 +98,13 @@ def test_f095_retention_window_over_wandering_payloads_keeps_rss_flat(run_isolat
     The child fixes glibc's mmap threshold (F-231). By default the first freed table raises the threshold, so later
     tables of several MB come from the heap, and a freed one stays resident unless it lies at the heap's top. The
     package's path shifts that layout: RSS moved in steps of about 5 MB, and grew -13.8 to 13.7 MB from round 20 to
-    100 across 7 paths on each leg. With the threshold fixed every freed table goes back: -1.3 to 3.7 MB."""
+    100 across 7 paths on each leg. With the threshold fixed every freed table goes back: -1.3 to 3.7 MB. The child
+    samples every round, since 1.4.0's table peaks between rounds, and stops at the bound: such a table reaches 17 GB by
+    round 49. The highest peak over round 20 was 4.3 MB across the legs, on debug 3.14t."""
     compat_runtime.require_stress_enabled()
     out = run_isolated(_WINDOW, timeout=300)
     assert out["live"] == 100_000, f"trigger not reached: {out['live']} live records, not 100000"
-    assert out["grown"] < 10e6, f"RSS grew {out['grown'] / 1e6:.1f} MB from round 20 to 100 with 100000 live records (F-095)"
+    assert out["grown"] < 10e6, f"RSS peaked {out['grown'] / 1e6:.1f} MB over round 20 with 100000 live records (F-095)"
 
 
 def test_f194_bytes_per_distinct_payload(run_isolated, compat_runtime):
