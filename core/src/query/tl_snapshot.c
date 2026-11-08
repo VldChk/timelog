@@ -264,7 +264,8 @@ tl_status_t tl_snapshot_collect_tombstones(const tl_snapshot_t* snap,
  * Snapshot Count API
  *===========================================================================*/
 
-/* The records of L1 segment seg in skyline interval f; L1 holds no tombstones. */
+/* The records of L1 segment seg in skyline interval f; L1 holds no tombstones,
+ * and f is bounded: no public write makes an unbounded tombstone (F-041). */
 static uint64_t l1_records_in(const tl_segment_t* seg, const tl_interval_t* f) {
     return tl_count_records_in_segment_range(seg, f->start, f->end);
 }
