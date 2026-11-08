@@ -205,8 +205,8 @@ class CorrectnessCheckerCITests(unittest.TestCase):
 
     def test_mixed_synthetic_mode_reports_both_sources(self) -> None:
         """Mixed mode draws each batch from one of two sources. The checker stops on time only, and an unseeded 2 s
-        run made 7 to 12 ops: a source drawn by none of them failed this test in 1 of 3 runs, more under load (F-232).
-        Seed 4 draws the primary source in op 1 and the alternate in op 2, so a run of 2 ops reaches the trigger."""
+        run made 5 to 37 ops: beside 4 busy loops, 7 of 40 runs drew from one source only (F-232). Seed 4 draws the
+        primary source in op 1 and the alternate in op 2, so a run of 2 ops reaches the trigger."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             summary_json = root / "summary.json"

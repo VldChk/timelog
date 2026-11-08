@@ -94,7 +94,7 @@ def test_f095_retention_window_over_wandering_payloads_keeps_rss_flat(run_isolat
     The child fixes glibc's mmap threshold (F-231). By default the first freed table raises the threshold, so later
     tables of several MB come from the heap, and a freed one stays resident unless it lies at the heap's top. The
     package's path shifts that layout: RSS moved in steps of about 5 MB, and grew -13.8 to 13.7 MB from round 20 to
-    100 across 7 paths on each leg. With the threshold fixed every freed table goes back: -1.0 to 3.8 MB."""
+    100 across 7 paths on each leg. With the threshold fixed every freed table goes back: -1.3 to 3.7 MB."""
     compat_runtime.require_stress_enabled()
     out = run_isolated(_WINDOW, timeout=300)
     assert out["live"] == 100_000, f"trigger not reached: {out['live']} live records, not 100000"
