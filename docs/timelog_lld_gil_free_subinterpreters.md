@@ -493,7 +493,7 @@ To avoid ABBA deadlocks, the binding uses this order:
    payloads per `live_lock` hold; a larger batch registers its payloads before it takes `core_lock`, chunk by
    chunk (F-211)
 4. enter Python object critical sections only for short object-local field access, never while holding a binding lock
-5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
+5. release `core_lock`, `live_lock`, `pin_lock` and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
 No thread re-attaches owning a binding lock: no section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS` (a long engine call holds the op token, L1b, instead, and releases it before re-attaching), and `live_lock` and `pin_lock` holders never detach. Keep that rule.
