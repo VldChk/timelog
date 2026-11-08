@@ -208,6 +208,9 @@ time range). A log picks its window during a warm-up, then the grid is **frozen*
 - The target is `target_records`, or 65,536 when it is 0: `target = a->target_records ? a->target_records :
   TL_WINDOW_TARGET`. The window is the lower median fill time of `target` records over a sample of stored
   timestamps, then `min_window`, `max_window` and `window_quantum` apply (`tl_adaptive_window`)
+- A median fill time of 0, most of the sample sharing one timestamp, is no estimate (F-235): the window is formed
+  only `if (d[(s - 1) / 2] > 0) {`, and the caller commits only `if (pst == TL_OK && w > 0) {`, so the grid stays
+  and the next compaction estimates again. A median above 0 but under one tick still gives one tick
 - The warm-up lasts W = min(16 x target, max(2^20, target)) stored records, 2^20 at the default:
   `warm = TL_MIN(w16, TL_MAX(TL_WINDOW_WARMUP, target))`. It estimates at the first compaction, at each doubling
   of the stored records and once at W: `basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)`
