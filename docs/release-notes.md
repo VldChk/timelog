@@ -162,12 +162,15 @@ Focus: correctness fixes from the October 2026 review.
   count of the memtable checks only its records under a pending delete:
   1.4.0 checked every memtable record in the range once any delete lay in
   it.
-- `views()`, `view()` of `all()`, `since(t)` and `point(TL_TS_MAX)`, and
-  `page_spans(t1, None)` (new: `None` is the open end) include a record at
-  `TL_TS_MAX`; 1.4.0 left it out of every span query. Bounded span queries stay
-  half-open. No delete reaches that record: `del log[t:]`, `del log[:]`,
-  `cutoff()` and `delete(t1, t2)` stop below `TL_TS_MAX` (now documented), and
-  only `close()` drops it.
+- Writing at `TL_TS_MAX` (`2**63 - 1`, such as `sys.maxsize`) now raises
+  `ValueError` and stores nothing: `append()`, `log[ts] = obj`, `extend()` (an
+  invalid timestamp, so a list stores nothing) and `bulk_append()` (its whole
+  batch). Such a record could never be deleted: in 1.4.0 `del log[:]`,
+  `cutoff()` and `delete(t1, t2)` all stopped below it, only `close()` dropped
+  it, and `views()` and `view()` left it out. `TL_TS_MAX - 1` is the largest
+  record timestamp; every delete and span query now reaches every record.
+  `page_spans(t1, None)` (new: `None` is the open end) gives what
+  `page_spans(t1, TL_TS_MAX)` gives.
 - C API: `tl_append()` and `tl_append_batch()` return `TL_EINVAL` for a
   record at `TL_TS_MAX` (`INT64_MAX`) and store nothing, the whole batch
   included, because no half-open delete could ever reach it. `TL_TS_MAX - 1`
@@ -258,7 +261,7 @@ Focus: correctness fixes from the October 2026 review.
   anything.
 - A log opened without `time_unit` warns once (`UserWarning`) when a
   timestamp looks like µs or ns since 1970, above the ms value of
-  9999-12-31T23:59:59.999 (`TL_TS_MAX` excepted): if so, pass `time_unit`.
+  9999-12-31T23:59:59.999: if so, pass `time_unit`.
   The warning changes nothing; the record is stored. The first such write
   spends it, even one that `min_ts` then refuses (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5

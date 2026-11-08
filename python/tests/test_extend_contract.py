@@ -106,7 +106,6 @@ def outcome(call):
 
 
 # Each kind of timestamp with what append() does with it under min_ts=100: None stores it, else the exception type.
-# TL_TS_MAX is checked for parity only: append() stores it until core/U6 lands D5, then raises.
 KINDS = [
     pytest.param(500, None, id="int"),
     pytest.param(np.int64(500) if np else None, None, id="numpy-int64",
@@ -119,7 +118,7 @@ KINDS = [
     pytest.param(2**63, OverflowError, id="above-int64"),
     pytest.param(-(2**63) - 1, OverflowError, id="below-int64"),
     pytest.param(50, ValueError, id="below-min_ts"),
-    pytest.param(2**63 - 1, "parity", id="TL_TS_MAX"),
+    pytest.param(2**63 - 1, ValueError, id="TL_TS_MAX"),   # D5: no record at TL_TS_MAX
 ]
 
 
@@ -132,8 +131,7 @@ class TestLikeAppend:
         a = Timelog(min_ts=100, maintenance="disabled")
         b = Timelog(min_ts=100, maintenance="disabled")
         got = outcome(lambda: a.append(value, "x"))
-        if expected != "parity":
-            assert got is expected, "trigger not reached: append() did not do what this kind expects"
+        assert got is expected, "trigger not reached: append() did not do what this kind expects"
         args = {"list": ([(200, "ok"), (value, "x")],), "iterator": (iter([(200, "ok"), (value, "x")]),),
                 "two-argument": ([200, value], ["ok", "x"])}[shape]
         assert outcome(lambda: b.extend(*args)) is got
@@ -141,13 +139,16 @@ class TestLikeAppend:
         a.close()
         b.close()
 
+    @pytest.mark.parametrize("bad,error,match", [(1.5, TypeError, "not float"),
+                                                 (2**63 - 1, ValueError, "is TL_TS_MAX")],   # D5
+                             ids=["float", "TL_TS_MAX"])
     @pytest.mark.parametrize("shape", ["list", "two-argument"])
-    def test_f019_one_bad_row_in_a_list_stores_nothing(self, shape):
+    def test_f019_one_bad_row_in_a_list_stores_nothing(self, shape, bad, error, match):
         log = Timelog(maintenance="disabled")
-        batch = rows(5000) + [(1.5, "bad")] + rows(5000, start=10_000)
+        batch = rows(5000) + [(bad, "bad")] + rows(5000, start=10_000)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with pytest.raises(TypeError, match="not float"):
+            with pytest.raises(error, match=match):
                 if shape == "list":
                     log.extend(batch)
                 else:

@@ -13,9 +13,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
   the same text, and `extend()` raises the same for a row (see Write API).
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
-  like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999 (`TL_TS_MAX`
-  excepted). If so, pass `time_unit`; passing any unit silences it. The warning changes nothing: the record is
-  stored. The first such write spends it, even one that `min_ts` then refuses. It stays armed until it fires, so a leading `append(0, obj)` or an `append(obj)` does not disarm it, and
+  like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999. If so, pass
+  `time_unit`; passing any unit silences it. The warning changes nothing: the record is stored. The first such write
+  spends it, even one that `min_ts` then refuses. It stays armed until it fires, so a leading `append(0, obj)` or an
+  `append(obj)` does not disarm it, and
   `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as
   `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing; an
   `extend()` keeps the 1,024-record chunks it committed before, as for any error.
@@ -112,12 +113,18 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `log[ts] = obj`
 
 `Contract`
+- A record's timestamp is `TL_TS_MIN` to `TL_TS_MAX - 1`. Every write refuses `TL_TS_MAX` (`2**63 - 1`,
+  `sys.maxsize` on 64-bit builds) with `ValueError` and stores nothing, because no half-open delete could reach
+  such a record; `extend()` treats it as an invalid timestamp (a sized input stores nothing, the deprecated
+  `insert_on_error=True` skips it) and `bulk_append()` stores no row of its batch. As a query or delete bound
+  `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
-  `OverflowError`, a row that is not a `(ts, obj)` pair or a timestamp below the `min_ts` floor `ValueError`. A
+  `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
+  `ValueError`. A
   sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
   before the first record is stored, so a bad row stores nothing. Any other iterator is checked and stored chunk by
   chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
@@ -228,11 +235,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`
 - Point delete at `TL_TS_MAX` is not representable as `[ts, ts+1)` and raises `ValueError`.
-- No delete reaches a record at `TL_TS_MAX`: every delete is a half-open
-  range (`timelog.h`), so `del log[t:]` deletes `[t, TL_TS_MAX)` and
-  `del log[:]` `[TL_TS_MIN, TL_TS_MAX)`, and the record stays, as it does
-  after `cutoff(ts)` and `delete(t1, t2)`. Only `close()` drops it; there is
-  no unbounded delete.
+- Every delete reaches every record in its range: no record is stored at
+  `TL_TS_MAX` (see Write API), so `del log[t:]`, which deletes
+  `[t, TL_TS_MAX)`, and `del log[:]`, `[TL_TS_MIN, TL_TS_MAX)`, leave no
+  record behind.
 - Deletes are logical and immediate for readers; physical memory reclaim
   happens via compaction (see `docs/operations.md`, "Space Reclaim After
   Deletes").
@@ -321,9 +327,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`
 - Bounds behave exactly like `log[t1:t2]` slicing: `None` = open end,
-  half-open `[t1, t2)`, reversed bounds yield an empty result. A record at
-  `TL_TS_MAX` is exported only when `t2` is `None` (no bounded `t2` can
-  include it).
+  half-open `[t1, t2)`, reversed bounds yield an empty result.
+  `t2=TL_TS_MAX` exports every record from `t1` on, as `t2=None` does.
 - Both exports are snapshot-isolated and hold a reader pin for their whole
   duration: a concurrent `close()` raises until the export finishes.
 - `to_dict` collapses duplicate timestamps to ONE value (the last in
@@ -351,10 +356,10 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `TimelogIter.view()`: the spans of the iterator's own range
 
 `Contract`
-- A record at `TL_TS_MAX` is in `views()` (no bounds), in `page_spans(t1, None)`
-  and in `view()` of `all()`, `since(t)`, `log[t:]` and `point(TL_TS_MAX)`.
-  Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)
-  are half-open, so no bounded `t2` includes it.
+- Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)
+  are half-open; with no record at `TL_TS_MAX`, `t2=TL_TS_MAX` gives what
+  `views()`, `page_spans(t1, None)` and `view()` of `all()` and `since(t)`
+  give.
 - `PageSpan.end_ts` (alias `last_ts`) is the span's last timestamp, inclusive, unlike the half-open ranges
   everywhere else: a one-record span has `start_ts == end_ts`.
 

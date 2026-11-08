@@ -506,7 +506,7 @@ class CsvRollingSource:
                 self.cycle_max_raw = ts_raw
             self.rows_in_cycle += 1
             ts = ts_raw + self.global_offset
-            if ts < TL_TS_MIN or ts > TL_TS_MAX:
+            if ts < TL_TS_MIN or ts >= TL_TS_MAX:   # no record at TL_TS_MAX (D5)
                 continue
             self.rows_emitted_in_cycle += 1
             return SourceRecord(
@@ -1208,10 +1208,11 @@ class CorrectnessRunner:
     def _make_stored_rows(self, src_records: list[SourceRecord]) -> list[StoredRow]:
         out: list[StoredRow] = []
         for src in src_records:
-            ts = _coerce_ts(self._bounded_ts(src.ts))
+            # TL_TS_MAX - 1 is the largest record timestamp (D5)
+            ts = _coerce_ts(min(self._bounded_ts(src.ts), TL_TS_MAX - 1))
             forced_ts = self._choose_reinsert_ts()
             if forced_ts is not None:
-                ts = _coerce_ts(self._bounded_ts(forced_ts))
+                ts = _coerce_ts(min(self._bounded_ts(forced_ts), TL_TS_MAX - 1))
             rid = self.next_rid
             self.next_rid += 1
             payload = self._diversify_payload(src.payload, src.src)
@@ -2005,8 +2006,8 @@ class CorrectnessRunner:
         rnd = self.shadow_fast.random_live_ts(self.rng)
         if rnd is not None:
             ts_candidates.append(rnd)
-        if self.shadow_fast.count_point(TL_TS_MAX) > 0:
-            ts_candidates.append(TL_TS_MAX)
+        if self.shadow_fast.count_point(TL_TS_MAX - 1) > 0:
+            ts_candidates.append(TL_TS_MAX - 1)
         if not ts_candidates:
             return
 
@@ -2392,13 +2393,13 @@ class CorrectnessRunner:
         self.inserts += 1
         self._verify_point(TL_TS_MIN, "boundary_tl_ts_min")
 
-        # TL_TS_MAX (seed once; point-delete at TL_TS_MAX is intentionally unsupported)
+        # TL_TS_MAX - 1, the largest record timestamp (D5; seed once)
         if not self.boundary_max_seeded:
             rid_max = self.next_rid
             self.next_rid += 1
             row_max = StoredRow(
                 rid=rid_max,
-                ts=TL_TS_MAX,
+                ts=TL_TS_MAX - 1,
                 obj={"__cc_schema": 1, "rid": rid_max, "src": "boundary", "cycle": 0,
                      "payload_digest": _payload_digest("tl_ts_max"), "payload": "tl_ts_max"},
                 payload_digest=_payload_digest("tl_ts_max"),
@@ -2414,7 +2415,31 @@ class CorrectnessRunner:
             self._oracle_insert([row_max])
             self.inserts += 1
             self.boundary_max_seeded = True
-        self._verify_point(TL_TS_MAX, "boundary_tl_ts_max")
+        self._verify_point(TL_TS_MAX - 1, "boundary_tl_ts_max")
+        self._verify_point(TL_TS_MAX, "boundary_tl_ts_max_empty")
+
+        stored = False   # D5: no record at TL_TS_MAX: append raises ValueError and stores nothing
+        try:
+            self.log.append(TL_TS_MAX, {"__cc_schema": 1, "rid": -1, "src": "boundary", "payload": "tl_ts_max"})
+            stored = True
+        except ValueError:
+            pass
+        except Exception as exc:
+            self._register_runtime_issue(
+                kind="BOUNDARY_CONTRACT",
+                title="unexpected exception on append(TL_TS_MAX)",
+                evidence={"exception": repr(exc)},
+                severity="MEDIUM",
+                status=ISSUE_STATUS_CONFIRMED,
+            )
+        if stored:
+            self._register_runtime_issue(
+                kind="BOUNDARY_CONTRACT",
+                title="append(TL_TS_MAX) did not raise ValueError",
+                evidence={},
+                severity="HIGH",
+                status=ISSUE_STATUS_CONFIRMED,
+            )
 
         raised = False
         try:
