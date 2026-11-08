@@ -351,6 +351,7 @@ if(TIMELOG_BUILD_CORE_TESTS)
         core/tests/test_api_semantics.c
         core/tests/test_snapshot_lifetime.c
         core/tests/test_invariants.c
+        core/tests/test_alloc_sweep.c
         # Concurrency and stress tests
         core/tests/test_concurrency.c
         core/tests/test_stress.c
@@ -389,7 +390,7 @@ if(TIMELOG_BUILD_CORE_TESTS)
     set(TIMELOG_TEST_GROUPS
         internal_sync internal_data storage delta compaction pagespan
         adaptive functional api_semantics snapshot_lifetime invariants
-        concurrency stress
+        alloc_sweep concurrency stress
     )
     foreach(_tl_group IN LISTS TIMELOG_TEST_GROUPS)
         set(_tl_env "TL_TEST_GROUPS=${_tl_group}")

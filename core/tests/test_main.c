@@ -246,6 +246,7 @@ extern void run_functional_tests(void);
 extern void run_api_semantics_tests(void);
 extern void run_snapshot_lifetime_tests(void);
 extern void run_invariants_tests(void);
+extern void run_alloc_sweep_tests(void);
 extern void run_concurrency_tests(void);
 extern void run_stress_tests(void);
 
@@ -278,6 +279,7 @@ static const test_suite_t k_test_suites[] = {
     { "api_semantics",     "[Functional] API Semantics",       run_api_semantics_tests },
     { "snapshot_lifetime", "[Functional] Snapshot Lifetime",   run_snapshot_lifetime_tests },
     { "invariants",        "[Functional] Invariants",          run_invariants_tests },
+    { "alloc_sweep",       "[Functional] Allocation Sweep",    run_alloc_sweep_tests },
     { "concurrency",       "[Concurrency] Thread Safety",      run_concurrency_tests },
     { "stress",            "[Stress] Load Testing",            run_stress_tests },
 };

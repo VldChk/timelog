@@ -4391,6 +4391,119 @@ TEST_DECLARE(f024_compact_record_in_lowest_window) {
     compact_window_rounds(3600000, 0, 0, 0.0, 5, TL_TS_MIN, 0, 0);
 }
 
+/* The reads at the bottom of the domain: the log holds a record at TL_TS_MIN
+ * (want_min, handle 1), at TL_TS_MIN + 1 (want_next) and one at 10. */
+static void f087_ts_min_reads(tl_timelog_t* tl, bool want_min, bool want_next) {
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_ts_t min = 0, below = 0, prev = 0, next = 0;
+    tl_status_t min_st = tl_min_ts(snap, &min);
+    tl_status_t below_st = tl_prev_ts(snap, TL_TS_MIN, &below);
+    tl_status_t prev_st = tl_prev_ts(snap, TL_TS_MIN + 1, &prev);
+    tl_status_t next_st = tl_next_ts(snap, TL_TS_MIN, &next);
+
+    /* [TL_TS_MIN, TL_TS_MIN) is empty, [TL_TS_MIN, TL_TS_MIN + 1) the record there. */
+    tl_iter_t* it = NULL;
+    tl_record_t rec = {0, 0};
+    tl_status_t empty_st = tl_iter_until(snap, TL_TS_MIN, &it);
+    if (empty_st == TL_OK) {
+        empty_st = tl_iter_next(it, &rec);
+        tl_iter_destroy(it);
+    }
+    tl_status_t until_st = tl_iter_until(snap, TL_TS_MIN + 1, &it);
+    tl_status_t first_st = TL_EOF, end_st = TL_EOF;
+    if (until_st == TL_OK) {
+        first_st = tl_iter_next(it, &rec);
+        end_st = (first_st == TL_OK) ? tl_iter_next(it, &(tl_record_t){0, 0}) : first_st;
+        tl_iter_destroy(it);
+    }
+    uint64_t count = 0;
+    tl_status_t count_st = tl_snapshot_count_range(snap, TL_TS_MIN, TL_TS_MIN + 1, false, &count);
+    tl_status_t valid_st = tl_validate(snap);
+    tl_snapshot_release(snap);
+
+    TEST_ASSERT_STATUS(TL_OK, min_st);
+    TEST_ASSERT_EQ(want_min ? TL_TS_MIN : want_next ? TL_TS_MIN + 1 : 10, min);
+    TEST_ASSERT_STATUS(TL_EOF, below_st);          /* nothing below the domain */
+    TEST_ASSERT_STATUS(want_min ? TL_OK : TL_EOF, prev_st);
+    if (want_min) {
+        TEST_ASSERT_EQ(TL_TS_MIN, prev);
+    }
+    TEST_ASSERT_STATUS(TL_OK, next_st);
+    TEST_ASSERT_EQ(want_next ? TL_TS_MIN + 1 : 10, next);
+    TEST_ASSERT_STATUS(TL_EOF, empty_st);
+    TEST_ASSERT_STATUS(TL_OK, until_st);
+    TEST_ASSERT_STATUS(want_min ? TL_OK : TL_EOF, first_st);
+    if (want_min) {
+        TEST_ASSERT_EQ(TL_TS_MIN, rec.ts);
+        TEST_ASSERT_EQ_U64(1, rec.handle);
+    }
+    TEST_ASSERT_STATUS(TL_EOF, end_st);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64(want_min ? 1 : 0, count);
+    TEST_ASSERT_STATUS(TL_OK, valid_st);
+}
+
+/* Flushes, then compacts until no work is due. */
+static void f087_ts_min_compact(tl_timelog_t* tl) {
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    tl_status_t st;
+    while ((st = tl_maint_step(tl)) == TL_OK) {}
+    TEST_ASSERT_STATUS(TL_EOF, st);
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 >= 1 && s.segments_l0 == 0 && s.tombstone_count == 0,
+                    "trigger not reached: the data is not in L1, or a tombstone is left");
+}
+
+/* F-087 (TL_TS_MIN through the public API; the first record numpy's NaT stores):
+ * a record at TL_TS_MIN appended, flushed, compacted and read back through
+ * tl_prev_ts and tl_iter_until, then deleted by [TL_TS_MIN, x): first pending
+ * (the tombstone hides it), then physically. An explicit window: the bottom
+ * window is the shape under test (f024's rounds pin the compaction itself). */
+static void f087_ts_min_end_to_end(tl_ts_t window_origin) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 3600000;
+    cfg.window_origin = window_origin;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MIN, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MIN + 1, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10, 3));
+    f087_ts_min_reads(tl, true, true);       /* in the memtable */
+    f087_ts_min_compact(tl);
+    f087_ts_min_reads(tl, true, true);       /* in L1 */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, TL_TS_MIN));   /* empty: a no-op */
+    f087_ts_min_reads(tl, true, true);
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MIN, TL_TS_MIN + 1));
+    f087_ts_min_reads(tl, false, true);      /* pending: only the record at TL_TS_MIN goes */
+    f087_ts_min_compact(tl);
+    f087_ts_min_reads(tl, false, true);      /* physically gone */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, 5));
+    f087_ts_min_reads(tl, false, false);
+    f087_ts_min_compact(tl);
+    f087_ts_min_reads(tl, false, false);
+
+    uint64_t count = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &count));
+    TEST_ASSERT_EQ_U64(1, count);
+    tl_close(tl);
+}
+
+TEST_DECLARE(f087_ts_min_end_to_end_origin_zero) {
+    f087_ts_min_end_to_end(0);
+}
+
+TEST_DECLARE(f087_ts_min_end_to_end_origin_1000) {
+    f087_ts_min_end_to_end(1000);
+}
+
 /* F-023: non-zero origin: ts - origin overflowed for a tombstone from
  * TL_TS_MIN (origin > 0) and for a record near TL_TS_MAX (TL_TS_MAX - 1, the
  * largest stamp, D5) or a tombstone end at TL_TS_MAX (origin < 0), and
@@ -5639,6 +5752,8 @@ void run_functional_tests(void) {
     RUN_TEST(f118_adaptive_grid_freeze);
     RUN_TEST(f118_compact_l1_selection_by_window);
     RUN_TEST(f024_compact_record_in_lowest_window);
+    RUN_TEST(f087_ts_min_end_to_end_origin_zero);
+    RUN_TEST(f087_ts_min_end_to_end_origin_1000);
     RUN_TEST(f023_compact_nonzero_origin_at_domain_edges);
     RUN_TEST(f153_compact_extreme_window_origin);
     RUN_TEST(f027_compact_top_window_at_ts_max);
