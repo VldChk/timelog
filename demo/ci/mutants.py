@@ -2623,6 +2623,11 @@ mut("F-041-mul", "core", "killed",
     only("ds_math_overflow_i64"),
     why="the multiply's check misses -1 * INT64_MIN, whose result does not fit, once its redundant INT64_MIN case is "
         "gone (ds_math_overflow_i64)")
+mut("F-010-d5-parse", "py", "killed",
+    (PYT, "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||\n        tl_py_validate_record_ts(*ts) < 0) {\n",
+     "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0) {   /* MUTANT */\n"),
+    why="the raw type's extend stops naming TL_TS_MAX: the engine's TL_EINVAL refuses the record with a bare invalid "
+        "argument (test_f010_raw_extend_names_the_limit_at_ts_max)")
 mut("F-100-shape", "ci", "killed",
     ("demo/ci/check_docs_consistency.py", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t|PyMutex|pthread_mutex_t)\\s*\\**\\s*"
                           r"(\\w+(?:\\s*,\\s*\\**\\s*\\w+)*)\\s*;", re.MULTILINE)
