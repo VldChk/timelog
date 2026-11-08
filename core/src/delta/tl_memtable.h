@@ -75,12 +75,6 @@ struct tl_memtable {
     size_t          sealed_head;      /* Ring buffer head (oldest index) */
     size_t          sealed_len;       /* Current queue length */
     size_t          sealed_max_runs;  /* Fixed capacity (from config) */
-    /*
-     * sealed_epoch is protected by memtable_mu only.
-     * Updated atomically when sealed queue changes (seal, pop).
-     * Used for flush synchronization and memview cache invalidation.
-     */
-    uint64_t        sealed_epoch;     /* Monotonic counter for queue changes */
 
     /*-----------------------------------------------------------------------
      * Configuration (immutable after init)
@@ -253,9 +247,9 @@ bool tl_memtable_ooo_budget_exceeded(const tl_memtable_t* mt);
  *
  * Failure-safe: every error path that runs before the memrun is published
  * leaves the active buffers untouched, so the caller may retry without losing
- * data. The queue-full check is performed twice (before any allocation and
- * again at publish time) to translate contention into TL_EBUSY without
- * wasting work.
+ * data. The queue-full check runs once, before any allocation: only sealers
+ * grow the queue and they all hold writer_mu, so the room it found holds at
+ * publish time, where TL_VERIFY checks it (F-037).
  *
  * Ownership: caller owns *out_dropped and must free with tl__free(mt->alloc, ...).
  * *out_dropped is NULL exactly when no records were dropped. Pass NULL outputs

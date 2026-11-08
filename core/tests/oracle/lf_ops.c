@@ -18,7 +18,8 @@
  * with the worker stopped).
  * Each input ends with a flush and the worker's compaction to quiescence (no L0, no tombstone),
  * which must converge. Window origins, window sizes 1 and 7 (the top window), records at
- * TL_TS_MIN / TL_TS_MAX and open-ended deletes are all in the input domain (the review's fences
+ * TL_TS_MIN and TL_TS_MAX - 1, writes at TL_TS_MAX (refused, D5) and open-ended deletes are all in
+ * the input domain (the review's fences
  * around F-023, F-024, F-025, F-027, F-110 are gone). Runs are not deterministic (worker timing):
  * an artifact may need several replays. Build with ASan+UBSan or with TSan (matrix leg `fuzz`).
  * lf_seeds/ keeps the inputs that failed on v1.4.0 and on one-fix knock-outs; the leg reads them
@@ -319,6 +320,11 @@ static void accepted(const char* what, tl_status_t st) { /* OK and EBUSY both me
 
 static void append1(tl_ts_t ts) {
     if (hnext >= MAXH) return;
+    if (ts == TL_TS_MAX) { /* D5: no record at TL_TS_MAX, nothing stored */
+        tl_status_t st = tl_append(tl, ts, 0);
+        if (st != TL_EINVAL) FAIL("tl_append at TL_TS_MAX -> %s, want TL_EINVAL (D5)", tl_strerror(st));
+        return;
+    }
     LOCK();
     uint64_t h = hnext++;
     hst[h] = H_LIVE; hts[h] = ts; live[nlive].ts = ts; live[nlive].h = h; nlive++;

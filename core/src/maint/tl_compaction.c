@@ -709,13 +709,11 @@ static tl_status_t tl__grow_array(tl_alloc_ctx_t* alloc,
  * Grows the array geometrically (2x) when needed.
  */
 static tl_status_t tl__ensure_output_capacity(tl_compact_ctx_t* ctx) {
-    return tl__grow_array(ctx->alloc,
-                          (void**)&ctx->output_l1,
-                          &ctx->output_l1_cap,
-                          ctx->output_l1_len + 1,
-                          sizeof(tl_segment_t*),
-                          16,
-                          true);
+    void* arr = ctx->output_l1;   /* a real void*, not the typed pointer punned (F-111) */
+    tl_status_t st = tl__grow_array(ctx->alloc, &arr, &ctx->output_l1_cap,
+                                    ctx->output_l1_len + 1, sizeof(tl_segment_t*), 16, true);
+    ctx->output_l1 = (tl_segment_t**)arr;
+    return st;
 }
 
 /**
@@ -725,13 +723,10 @@ static tl_status_t tl__ensure_output_capacity(tl_compact_ctx_t* ctx) {
 static tl_status_t tl__push_dropped_record(tl_compact_ctx_t* ctx,
                                             tl_ts_t ts,
                                             tl_handle_t handle) {
-    tl_status_t st = tl__grow_array(ctx->alloc,
-                                    (void**)&ctx->dropped_records,
-                                    &ctx->dropped_cap,
-                                    ctx->dropped_len + 1,
-                                    sizeof(tl_record_t),
-                                    64,
-                                    false);
+    void* arr = ctx->dropped_records;   /* F-111 */
+    tl_status_t st = tl__grow_array(ctx->alloc, &arr, &ctx->dropped_cap,
+                                    ctx->dropped_len + 1, sizeof(tl_record_t), 64, false);
+    ctx->dropped_records = (tl_record_t*)arr;
     if (st != TL_OK) {
         return st;
     }
@@ -813,8 +808,11 @@ typedef struct {
 
 /* Make room for n page pointers. */
 static tl_status_t tl__out_reserve(tl_compact_ctx_t* ctx, tl__out_t* out, size_t n) {
-    return tl__grow_array(ctx->alloc, (void**)&out->pages, &out->pages_cap, n,
-                          sizeof(tl_page_t*), 16, false);
+    void* arr = out->pages;   /* F-111 */
+    tl_status_t st = tl__grow_array(ctx->alloc, &arr, &out->pages_cap, n,
+                                    sizeof(tl_page_t*), 16, false);
+    out->pages = (tl_page_t**)arr;
+    return st;
 }
 
 /* Build a page from the buffered records. */
@@ -1469,8 +1467,8 @@ static bool tl__switch_epoch(const tl_manifest_t* m, tl_ts_t head, tl_ts_t w, tl
     tl_segment_t* lo = (j < n_l1) ? tl_manifest_l1_get(m, j) : NULL;
     const tl_segment_t* hi = (j < n_l1) ? ((j + 1 < n_l1) ? tl_manifest_l1_get(m, j + 1) : NULL)
                                         : tl_manifest_l1_get(m, 0);
-    if (lo != NULL && lo->max_ts == TL_TS_MAX) {
-        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */
+    if (lo != NULL && lo->max_ts >= TL_TS_MAX - 1) {
+        return false;   /* no b at or past TL_TS_MAX, where no record can be (F-222, D5): the grid stays */
     }
     tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;
     tl_ts_t c = (hi == NULL) ? TL_TS_MAX : hi->window_start;

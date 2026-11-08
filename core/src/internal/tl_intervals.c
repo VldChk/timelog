@@ -43,20 +43,11 @@ static void intervals_coalesce(tl_intervals_t* iv) {
         }
 
         tl_interval_t* prev = &iv->data[write - 1];
-        if (prev->end_unbounded) {
-            if (prev->max_seq == cur->max_seq) {
-                continue;
-            }
-            if (cur->start <= prev->start) {
-                iv->data[write - 1] = *cur;
-                continue;
-            }
-            prev->end_unbounded = false;
-            prev->end = cur->start;
-        }
-
-        if (!prev->end_unbounded &&
-            prev->max_seq == cur->max_seq &&
+        /* Only clip and clip_lower call this, on the set's own sorted,
+         * disjoint intervals, where an unbounded one can only be last
+         * (F-041: the branch for one in front truncated coverage). */
+        TL_ASSERT(!prev->end_unbounded);
+        if (prev->max_seq == cur->max_seq &&
             prev->end >= cur->start) {
             if (cur->end_unbounded) {
                 prev->end_unbounded = true;

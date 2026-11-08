@@ -290,19 +290,39 @@ static int tl_py_validate_ts(long long v, const char* name)
     return 0;
 }
 
+/**
+ * A record's timestamp: in int64 and below TL_TS_MAX (D5). No half-open delete
+ * reaches a record at TL_TS_MAX, so tl_append refuses it; this raises first, with
+ * a message that names the limit. Query bounds keep tl_py_validate_ts.
+ */
+static int tl_py_validate_record_ts(long long v)
+{
+    if (tl_py_validate_ts(v, "timestamp") < 0) {
+        return -1;
+    }
+    if (v == TL_TS_MAX) {
+        PyErr_Format(PyExc_ValueError,
+            "timestamp %lld is TL_TS_MAX, which no record may have: no delete "
+            "could reach it; the largest record timestamp is %lld",
+            v, (long long)TL_TS_MAX - 1);
+        return -1;
+    }
+    return 0;
+}
+
 /* The ms value of 9999-12-31T23:59:59.999, datetime.max: ms data never
  * passes it; us since 1970 do from 1978 on, ns from 1970-01-03 on. */
 #define TL_PY_UNIT_BOUND 253402300799999LL
 
 /**
  * F-216: one UserWarning per open log when time_unit was not passed and an
- * explicit timestamp looks like us or ns since 1970 (TL_TS_MAX, a sentinel,
- * exempt). Armed until it fires; it changes nothing. Call with no internal
- * lock held: the warning may run Python code. -1 when it raises (-W error).
+ * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
+ * changes nothing. Call with no internal lock held: the warning may run Python
+ * code. -1 when it raises (-W error).
  */
 static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
-    if (ts <= TL_PY_UNIT_BOUND || ts == TL_TS_MAX ||
+    if (ts <= TL_PY_UNIT_BOUND ||
         !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
         !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
         return 0;
@@ -1994,8 +2014,8 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         }
     }
 
-    /* Validate timestamp range (defense-in-depth) */
-    if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
+    /* int64 (defense-in-depth) and below TL_TS_MAX (D5) */
+    if (tl_py_validate_record_ts(ts_ll) < 0) {
         return NULL;
     }
 
@@ -2137,7 +2157,7 @@ tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
         return -1;
     }
     if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||
-        tl_py_validate_ts(*ts, "timestamp") < 0) {
+        tl_py_validate_record_ts(*ts) < 0) {
         Py_DECREF(pair);
         return -1;
     }
@@ -2634,7 +2654,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
         long long ts_ll = (long long)ts_arr[i];
-        if (tl_py_validate_ts(ts_ll, "timestamp") < 0 ||
+        if (tl_py_validate_record_ts(ts_ll) < 0 ||
             (has_floor && ts_ll < floor_v) ||
             (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
             if (!PyErr_Occurred()) {
@@ -3454,8 +3474,8 @@ static PyObject* PyTimelog_point(PyTimelog* self, PyObject *const *args, Py_ssiz
  * read-only memoryview via the buffer protocol.
  *
  * @param t1   Range start (inclusive)
- * @param t2   Range end (exclusive), or None for [t1, +inf), which includes
- *             TL_TS_MAX (no bounded t2 can, F-010)
+ * @param t2   Range end (exclusive), or None for [t1, +inf), the same rows as
+ *             t2 = TL_TS_MAX: no record is stored there (D5)
  * @param kind "segment" (currently supported value)
  * @return PageSpanIter iterator
  */
@@ -3812,7 +3832,7 @@ static PyMethodDef PyTimelog_methods[] = {
     {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
      "page_spans($self, t1, t2, kind='segment')\n--\n\n"
      "Return an iterator yielding PageSpan objects for [t1, t2), or for\n"
-     "[t1, +inf) when t2 is None (the only way to reach TL_TS_MAX).\n"
+     "[t1, +inf) when t2 is None (as t2=TL_TS_MAX: no record is stored there).\n"
      "Each PageSpan exposes a contiguous slice of page timestamps\n"
      "as a read-only memoryview (zero-copy). Use for bulk timestamp\n"
      "access without per-record Python object allocation.\n\n"

@@ -19,8 +19,9 @@
  * Oracle model: a delete removes every record that exists at the time of the
  * delete and lies in [t1, t2). Records appended later are unaffected. This is
  * exactly the "record visible iff no tombstone with seq > record seq covers
- * it" model, evaluated eagerly. Counts must be exact; every timestamp from
- * TL_TS_MIN to TL_TS_MAX and every window origin is legal (the review's
+ * it" model, evaluated eagerly. Counts must be exact; every record timestamp
+ * from TL_TS_MIN to TL_TS_MAX - 1 (D5 refuses TL_TS_MAX) and every window
+ * origin is legal (the review's
  * fences around F-021, F-022, F-023, F-024, F-027 are gone).
  *
  * Usage: fuzz_ops <cfg_id 0..14> <seed> <n_ops> [fault_pct]
@@ -177,7 +178,6 @@ static uint64_t n_read_enomem;
 /* Oracle                                                                     */
 /*---------------------------------------------------------------------------*/
 static tl_record_t* live; static size_t live_n, live_cap;
-static size_t n_tsmax_live;   /* live records at TL_TS_MAX (undeletable via the public API) */
 static tl_record_t* srt;  static size_t srt_cap; static bool srt_valid;
 
 /* handle bookkeeping (drop-callback contract) */
@@ -259,7 +259,6 @@ static void live_push(tl_ts_t ts, tl_handle_t h) {
         if (!live) abort();
     }
     live[live_n].ts = ts; live[live_n].handle = h; live_n++;
-    if (ts == TL_TS_MAX) n_tsmax_live++;
     srt_valid = false;
 }
 
@@ -380,13 +379,11 @@ static tl_scan_decision_t scan_cb(void* c, const tl_record_t* r) {
 /*---------------------------------------------------------------------------*/
 static tl_ts_t g_now, g_dense_base; static uint64_t g_dense_span;
 
-/* Records at TL_TS_MAX cannot be deleted through the public API (no range can
- * cover them), so cap how many the harness creates or the live set would grow
- * past max_live and the run would degenerate into shrink-deletes. */
-#define TSMAX_CAP 48
+/* D5: no record may be stored at TL_TS_MAX; the generators' TL_TS_MAX becomes
+ * TL_TS_MAX - 1, the largest stamp. op_append and op_batch try TL_TS_MAX on
+ * their own and expect TL_EINVAL. */
 static tl_ts_t clamp_rec(tl_ts_t ts) {
-    if (ts == TL_TS_MAX && n_tsmax_live >= TSMAX_CAP) ts = TL_TS_MAX - 1 - (tl_ts_t)rndn(3);
-    return ts;
+    return ts == TL_TS_MAX ? TL_TS_MAX - 1 : ts;
 }
 
 static tl_ts_t sat_add(tl_ts_t a, tl_ts_t b) {
@@ -774,14 +771,17 @@ static void after_write(tl_status_t st) {
 }
 
 static void op_append(void) {
-    tl_ts_t ts = gen_ts();
+    tl_ts_t ts = chance(2) ? TL_TS_MAX : gen_ts();
     tl_handle_t h = new_handle(ts);
     oplog("append ts=%" PRId64 " h=%" PRIu64, ts, h);
     arm();
     tl_status_t st = tl_append(g_tl, ts, h);
     bool fired = fault_fired(); disarm();
     n_append++;
-    if (st == TL_OK || st == TL_EBUSY) {
+    if (ts == TL_TS_MAX) {                     /* D5: refused, nothing stored */
+        if (st != TL_EINVAL) die("tl_append at TL_TS_MAX -> %s, want TL_EINVAL (D5)", tl_strerror(st));
+        forget_handle(h);
+    } else if (st == TL_OK || st == TL_EBUSY) {
         live_push(ts, h);
         process_drops();
         after_write(st);
@@ -796,12 +796,11 @@ static void op_batch(void) {
     size_t n = 1 + (size_t)rndn(chance(10) ? 2500 : 120);
     bool sorted = chance(50);
     int mode = G.domain == 3 ? (int)rndn(2) : G.domain;
-    size_t tsmax_in_batch = 0;
     for (size_t i = 0; i < n; i++) {
-        tl_ts_t ts = clamp_rec(chance(3) ? gen_extreme() : gen_ts_mode(mode));
-        if (ts == TL_TS_MAX && n_tsmax_live + (++tsmax_in_batch) > TSMAX_CAP) ts = TL_TS_MAX - 1;
-        batch_buf[i].ts = ts;
+        batch_buf[i].ts = clamp_rec(chance(3) ? gen_extreme() : gen_ts_mode(mode));
     }
+    bool tsmax = chance(2);                    /* D5: one record at TL_TS_MAX refuses the whole batch */
+    if (tsmax) batch_buf[rndn(n)].ts = TL_TS_MAX;
     if (sorted) qsort(batch_buf, n, sizeof(batch_buf[0]), cmp_rec);
     for (size_t i = 0; i < n; i++) batch_buf[i].handle = new_handle(batch_buf[i].ts);
     oplog("append_batch n=%zu sorted=%d first=%" PRId64 " last=%" PRId64, n, sorted, batch_buf[0].ts, batch_buf[n - 1].ts);
@@ -809,7 +808,10 @@ static void op_batch(void) {
     tl_status_t st = tl_append_batch(g_tl, batch_buf, n, chance(50) ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0);
     bool fired = fault_fired(); disarm();
     n_batch++;
-    if (st == TL_OK || st == TL_EBUSY) {
+    if (tsmax) {
+        if (st != TL_EINVAL) die("tl_append_batch with a record at TL_TS_MAX -> %s, want TL_EINVAL (D5)", tl_strerror(st));
+        for (size_t i = 0; i < n; i++) forget_handle(batch_buf[i].handle);
+    } else if (st == TL_OK || st == TL_EBUSY) {
         for (size_t i = 0; i < n; i++) live_push(batch_buf[i].ts, batch_buf[i].handle);
         process_drops();
         after_write(st);
@@ -1047,7 +1049,7 @@ static void append_at(tl_ts_t ts) {
 /* F-103 (cp6b-a-4): the compaction that keeps a window's segment as it is. op_keep_window's setup, no fault armed:
  * with all of L0 compacted, the records of a live record's window are topped up to full pages past its newest
  * record and compacted; then 3 records past them are flushed and deleted. False when the window has no room past
- * its newest record (the newest window often holds TL_TS_MAX). */
+ * its newest record (the newest window often holds TL_TS_MAX - 1). */
 static bool keep_window_setup(size_t cap) {
     compact_all("keep window");
     const tl_record_t* s = oracle_sorted();
@@ -1184,7 +1186,8 @@ static void setup(int cfg_id, uint64_t seed) {
         c->memtable_max_bytes = 4 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 2;
         c->window_size = (tl_ts_t)1 << 62; G.domain = (int)(seed % 2) ? 2 : 3;
         break;
-    case 8: /* window_size = 1: one L1 segment per distinct timestamp; the top window is [TL_TS_MAX, +inf) (F-027) */
+    case 8: /* window_size = 1: one L1 segment per distinct timestamp; the top window a record reaches is
+             * [TL_TS_MAX - 1, TL_TS_MAX) (F-027, D5) */
         c->memtable_max_bytes = 3 * 1024; c->target_page_bytes = 256; c->max_delta_segments = 3;
         c->window_size = 1; G.domain = 0; G.max_live = 3000;
         break;

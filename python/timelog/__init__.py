@@ -166,8 +166,7 @@ class Timelog(_CTimelog):
             compaction (delete debt included); the window after that comes
             from the data, in ticks of any unit. Without it, a timestamp
             above 9999-12-31 in ms, which looks like us or ns since 1970,
-            warns once per log (UserWarning, TL_TS_MAX excepted); the
-            record is stored.
+            warns once per log (UserWarning); the record is stored.
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
@@ -363,8 +362,9 @@ class Timelog(_CTimelog):
 
         A row is checked as append() checks its arguments (F-019): a non-pair
         or a timestamp below the min_ts floor raises ValueError, and an invalid
-        timestamp (whatever _coerce_ts rejects) raises its TypeError or
-        OverflowError, unless the deprecated insert_on_error=True skips it.
+        timestamp raises: whatever _coerce_ts rejects its TypeError or
+        OverflowError, TL_TS_MAX, which no record may have (D5), ValueError,
+        unless the deprecated insert_on_error=True skips it.
         Skips are counted and warned once in the finally, so a call that
         aborts later still reports them (F-128).
 
@@ -381,12 +381,18 @@ class Timelog(_CTimelog):
                     ts, obj = row
                 except (TypeError, ValueError) as exc:
                     raise ValueError("extend() expects (ts, obj) pairs") from exc
-                if type(ts) is not int or not lo <= ts <= TL_TS_MAX:
+                if type(ts) is not int or not lo <= ts < TL_TS_MAX:
                     try:
                         ts = _coerce_ts(ts)
                     except (TypeError, OverflowError):
                         if not insert_on_error:
                             raise
+                        skipped += 1
+                        continue
+                    if ts == TL_TS_MAX:   # append()'s error (D5), before a chunk is stored
+                        if not insert_on_error:
+                            raise ValueError(f"timestamp {ts} is TL_TS_MAX, which no record may have: no delete "
+                                             f"could reach it; the largest record timestamp is {TL_TS_MAX - 1}")
                         skipped += 1
                         continue
                     if ts < lo:
@@ -434,8 +440,8 @@ class Timelog(_CTimelog):
 
         Each row is checked as append() checks its arguments (F-019): a bool,
         float, str, None or datetime timestamp raises TypeError, one outside
-        int64 OverflowError, a non-pair or a timestamp below min_ts
-        ValueError. A sized input (anything with len(), such as a list; both
+        int64 OverflowError, a non-pair, a timestamp below min_ts or one at
+        TL_TS_MAX (no record may have it: no delete could reach it) ValueError. A sized input (anything with len(), such as a list; both
         containers in the two-argument form) is checked whole before the first
         record is stored, so a bad row stores nothing. Any other iterator is
         checked and stored chunk by chunk. The engine commits in chunks of
@@ -712,9 +718,10 @@ class Timelog(_CTimelog):
               kind: str = "segment") -> PageSpanIter:
         """Return a PageSpanIter for zero-copy timestamp access.
 
-        Call with no args for all records (``TL_TS_MAX`` included), or
-        ``views(t1, t2)`` for [t1, t2), which cannot include ``TL_TS_MAX``;
-        ``page_spans(t1, None)`` is the open-ended form.
+        Call with no args for all records, or ``views(t1, t2)`` for
+        [t1, t2); ``views(t1, TL_TS_MAX)`` reaches every record from t1 on,
+        as no record is stored at ``TL_TS_MAX``, and so does the open-ended
+        ``page_spans(t1, None)``.
         Reflects physical storage spans, not tombstone-filtered rows.
 
         Raises:
@@ -773,8 +780,8 @@ class Timelog(_CTimelog):
         value raises its original exception with the failing row index
         attached as a note. Shape-compatible with ``bulk_append``.
 
-        Bounds behave exactly like ``log[t1:t2]`` slicing; a record at
-        ``TL_TS_MAX`` is included only when ``t2`` is None. Empty ranges
+        Bounds behave exactly like ``log[t1:t2]`` slicing; ``t2=TL_TS_MAX``
+        reaches every record, as ``t2=None`` does. Empty ranges
         return empty arrays. Snapshot-isolated; holds a reader pin for the
         duration (``close()`` raises until it finishes). Duplicate
         timestamps are all exported (multimap). numpy is imported lazily —

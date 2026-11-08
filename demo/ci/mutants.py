@@ -976,12 +976,8 @@ mut("F-010", "core", "killed", (_PSI, "    bool t2_unbounded = (flags & TL_PAGES
                                 "    bool t2_unbounded = false;   /* MUTANT */"),
     why="the span iterator ignores TL_PAGESPAN_T2_UNBOUNDED, so no span query reaches TL_TS_MAX "
         "(f010_pagespan_t2_unbounded_reaches_ts_max)")
-mut("F-010-py", "py", "killed",
-    ("bindings/cpython/src/py_span_iter.c",
-     "    uint32_t flags = TL_PAGESPAN_DEFAULT | (t2_unbounded ? TL_PAGESPAN_T2_UNBOUNDED : 0);",
-     "    uint32_t flags = TL_PAGESPAN_DEFAULT; (void)t2_unbounded;   /* MUTANT */"),
-    why="the binding drops the open end: views(), all().view() and page_spans(t1, None) leave out TL_TS_MAX "
-        "(test_f010_unbounded_span_queries_include_ts_max)")
+# F-010-py retired by core/U6 (D5): with no record at TL_TS_MAX, the binding dropping the open end passes
+# t2 = TL_TS_MAX, which yields the same rows: an equivalent mutant.
 # The oracle reaches the flag: fuzz_ops' pagespan check runs [a, +inf) with t2 = a after each [a, b) (plan-c-6).
 mut("F-010-oracle", "oracle", "killed", (_PSI, "                if (!it->t2_unbounded && seg->min_ts >= it->t2) {",
                                          "                if (seg->min_ts >= it->t2) {   /* MUTANT */"),
@@ -1100,7 +1096,10 @@ mut("F-007", "py", "killed", (PYF, "            super().extend(iter(tuple(pairs)
 mut("F-007-note", "py", "killed", (PYT, "    if (committed > 0) {\n        /* PEP 678 note",
                                    "    if (0 && committed > 0) {   /* MUTANT */\n        /* PEP 678 note"),
     why="an error that stops extend() after a commit does not say how many records were committed")
-mut("F-019", "py", "killed", (PYF, "                        if not insert_on_error:\n",  # re-expressed by extend-like-append
+# F-019: re-expressed by extend-like-append, re-anchored by core/U6 (D5 added a second "if not insert_on_error:")
+mut("F-019", "py", "killed", (PYF, "                    except (TypeError, OverflowError):\n"
+                                   "                        if not insert_on_error:\n",
+                              "                    except (TypeError, OverflowError):\n"
                               "                        if insert_on_error is False:   # MUTANT: the default skips again\n"),
     why="a default extend() skips a row whose timestamp append() rejects (owner D2; "
         "test_f019_extend_raises_what_append_raises)")
@@ -1332,10 +1331,7 @@ mut("F-216-warn-sentinel", "py", "killed",
     (PYT, "#define TL_PY_UNIT_BOUND 253402300799999LL",
      "#define TL_PY_UNIT_BOUND 100000000000000LL   /* MUTANT: the bound at 10^14 */"),
     why="ms data up to 9999-12-31 warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
-mut("F-216-warn-max", "py", "killed",
-    (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == TL_TS_MAX ||",
-     "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT: TL_TS_MAX warns */"),
-    why="a TL_TS_MAX sentinel warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
+# F-216-warn-max retired by core/U6 (D5): a write at TL_TS_MAX raises before the unit check, so its exemption went.
 mut("F-104", "core", "killed",
     (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
      "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
@@ -2532,16 +2528,50 @@ mut("no-cut", "core", "killed",
     only("f104_switch_beside_readers"), threaded=True,
     why="a switch cuts nothing: the next compaction builds a window over lo's, H-14 refuses it with TL_EINVAL for good, "
         "and the worker's L0 never drains beside the readers (f104_switch_beside_readers)")
-mut("gap-ts-max", "core-san", "killed",
-    (CMP, "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
-          "        return false;   /* no b past TL_TS_MAX (F-222): the grid stays */\n"
-          "    }\n"
-          "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;\n",
-     "    tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;   /* MUTANT: formed before the guard */\n"
-     "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {\n"
-     "        return false;\n"
-     "    }\n"),
-    why="b is formed before its guard: TL_TS_MAX + 1, a signed overflow UBSan reports (f222_no_switch_past_ts_max)")
+# Re-expressed by core/U6 (D5): no record reaches TL_TS_MAX, so b = lo->max_ts + 1 cannot overflow, and the guard
+# stops a switch at TL_TS_MAX, the only gap past a segment that reaches TL_TS_MAX - 1. The mutant: the pre-D5 guard.
+mut("gap-ts-max", "core", "killed",
+    (CMP, "    if (lo != NULL && lo->max_ts >= TL_TS_MAX - 1) {",
+     "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {   /* MUTANT: the guard before D5 */"),
+    only("f222_no_switch_past_ts_max"),
+    why="a switch puts an epoch at TL_TS_MAX, where no record can be: 2 epochs for 1 (f222_no_switch_past_ts_max)")
+
+# ---- core/U6 (CP8): assertion policy and dead paths (F-112, F-037, F-041, F-111, F-034); D5, no record at TL_TS_MAX
+# (F-010's delete side). F-037, F-041 and F-111 have no row: their changes delete or retype code no input reaches, so a
+# mutant that restores it is equivalent.
+mut("F-112", "core", "killed",
+    (A, "        gross = (dec <= gross) ? (gross - dec) : 0;\n    }\n\n    return gross;",
+     "        TL_ASSERT(dec <= gross);   /* MUTANT: an assert before the fallback */\n"
+     "        gross = (dec <= gross) ? (gross - dec) : 0;\n    }\n\n    return gross;"),
+    only("f112_count_segment_overlapping_tombstones_clamps"),
+    why="an assert before the segment count's clamp: Debug aborts, and release drops the clamp, 2^64 - 10 for 0 "
+        "(f112_count_segment_overlapping_tombstones_clamps)")
+mut("F-034", "core", "killed",
+    ("core/src/query/tl_snapshot.c", "    tl_atomic_fetch_add_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
+     "    tl_atomic_store_relaxed_u32(&snap->iter_count,   /* MUTANT: a load and a store, as 1.4.0's ++ */\n"
+     "                                tl_atomic_load_relaxed_u32(&snap->iter_count) + 1);"),
+    only("f034_shared_snapshot_iterators"), threaded=True,
+    why="the Debug iterator counter loses updates when threads share a snapshot: 'prev > 0' or 'Outstanding "
+        "iterators' aborts (f034_shared_snapshot_iterators)")
+mut("F-010-d5", "core", "killed",
+    (TL, "    if (ts == TL_TS_MAX) {\n        return TL_EINVAL;   /* D5",
+     "    if (0 && ts == TL_TS_MAX) {   /* MUTANT */\n        return TL_EINVAL;   /* D5"),
+    only("f010_append_at_ts_max_is_rejected"),
+    why="tl_append stores a record at TL_TS_MAX, which no delete reaches (f010_append_at_ts_max_is_rejected)")
+mut("F-010-d5-py", "py", "killed",
+    (PYT, "    if (v == TL_TS_MAX) {\n        PyErr_Format(PyExc_ValueError,",
+     "    if (0 && v == TL_TS_MAX) {   /* MUTANT */\n        PyErr_Format(PyExc_ValueError,"),
+    why="the binding leaves TL_TS_MAX to the core's TL_EINVAL: append() raises 'invalid argument', which does not "
+        "name the limit (test_f010_deletes_reach_every_record, test_f010_writes_at_ts_max_raise_and_store_nothing)")
+mut("F-010-d5-facade", "py", "killed",
+    ("python/timelog/__init__.py", "                    if ts == TL_TS_MAX:   # append()'s error (D5)",
+     "                    if False:   # MUTANT"),
+    why="extend()'s check of a list lets TL_TS_MAX through to the engine's chunks: 4,096 records of the list are "
+        "stored before the row raises (test_f019_one_bad_row_in_a_list_stores_nothing[list-TL_TS_MAX])")
+mut("F-010-d5-batch", "core", "killed",
+    (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
+    only("f010_append_at_ts_max_is_rejected"),
+    why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 
 def killer(out: str, rc: int) -> str:

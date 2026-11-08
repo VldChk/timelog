@@ -545,14 +545,17 @@ class TestSlicing:
 
 
     def test_point_max_timestamp_len_matches_equal(self):
-        """len(log.point(TL_TS_MAX)) handles max timestamp without range overflow."""
+        """len(log.point(TL_TS_MAX)) handles max timestamp without range overflow; TL_TS_MAX - 1 is the largest
+        stamp a record may have (D5)."""
         from timelog import Timelog
         from timelog._api import TL_TS_MAX
 
-        with Timelog() as log:
-            log.append(TL_TS_MAX, "max")
-            assert len(log.point(TL_TS_MAX)) == 1
-            assert len(log.equal(TL_TS_MAX)) == 1
+        with Timelog(time_unit="ms") as log:
+            log.append(TL_TS_MAX - 1, "max")
+            assert len(log.point(TL_TS_MAX - 1)) == 1
+            assert len(log.equal(TL_TS_MAX - 1)) == 1
+            assert len(log.point(TL_TS_MAX)) == 0
+            assert len(log.equal(TL_TS_MAX)) == 0
 
     def test_int_key_returns_list(self):
         """log[t] returns list of objects at that timestamp."""
@@ -723,8 +726,9 @@ class TestIntegration:
 
     @pytest.mark.parametrize("level", ["l0", "l1"])
     def test_f010_unbounded_span_queries_include_ts_max(self, level):
-        """views(), all()/since()/point(TL_TS_MAX).view() and page_spans(t1, None) include a record at TL_TS_MAX
-        (1.4.0 left it out); bounded span queries stay half-open, so no bounded t2 includes it."""
+        """views(), all()/since()/point(TL_TS_MAX - 1).view() and page_spans(t1, None) include a record at
+        TL_TS_MAX - 1, the largest stamp (D5), alone in the top L1 window too; with nothing at TL_TS_MAX a bounded
+        t2 = TL_TS_MAX gives the same rows."""
         from timelog import Timelog
         from timelog._api import TL_TS_MAX
 
@@ -736,39 +740,74 @@ class TestIntegration:
             with it:
                 return rows(it.view())
 
-        with Timelog(maintenance="disabled") as log:
+        top = TL_TS_MAX - 1
+        with Timelog(maintenance="disabled", window_size=1000, time_unit="ms") as log:
             log.append(0, "zero")
-            log.append(TL_TS_MAX, "max")
+            log.append(top, "max")
             log.flush()
-            if level == "l1":  # the TL_TS_MAX record alone in the top L1 window
+            if level == "l1":  # the top record alone in the top L1 window
                 log.compact()
                 while log.maint_step():
                     pass
             storage = log.stats()["storage"]
             assert (storage["segments_l0"], storage["segments_l1"]) == {"l0": (1, 0), "l1": (0, 2)}[level], \
                 "trigger not reached"
-            assert rows(log.views()) == [0, TL_TS_MAX]
-            assert view(log.all()) == view(log.since(0)) == [0, TL_TS_MAX]
-            assert view(log.point(TL_TS_MAX)) == [TL_TS_MAX]
-            assert rows(log.page_spans(0, None)) == [0, TL_TS_MAX]
-            assert view(log.range(0, TL_TS_MAX)) == rows(log.views(0, TL_TS_MAX)) == [0]
+            assert rows(log.views()) == rows(log.views(0, TL_TS_MAX)) == [0, top]
+            assert view(log.all()) == view(log.since(0)) == view(log.range(0, TL_TS_MAX)) == [0, top]
+            assert view(log.point(top)) == [top]
+            assert view(log.point(TL_TS_MAX)) == []
+            assert rows(log.page_spans(0, None)) == rows(log.page_spans(0, TL_TS_MAX)) == [0, top]
 
-    def test_f010_no_public_delete_reaches_ts_max(self):
-        """Documented limit (docs/python-api.md, Delete API): every delete is half-open, so none removes a record
-        at TL_TS_MAX."""
+    def test_f010_deletes_reach_every_record(self):
+        """D5 (F-010's delete side): no record is stored at TL_TS_MAX, so every half-open delete can reach every
+        record. 1.4.0 stored one there, and only close() dropped it."""
         from timelog import Timelog
         from timelog._api import TL_TS_MAX
 
-        with Timelog(maintenance="disabled") as log:
+        def fill(log):
             log.append(0, "zero")
-            log.append(TL_TS_MAX, "max")
-            del log[:]
-            del log[0:]
-            log.cutoff(TL_TS_MAX)
-            log.delete(0, TL_TS_MAX)
+            log.append(TL_TS_MAX - 1, "top")
+            with pytest.raises(ValueError, match="TL_TS_MAX"):
+                log.append(TL_TS_MAX, "max")
+            assert len(log) == 2
+
+        with Timelog(maintenance="disabled", time_unit="ms") as log:
+            for delete in (lambda: log.__delitem__(slice(None)), lambda: log.__delitem__(slice(0, None)),
+                           lambda: log.cutoff(TL_TS_MAX), lambda: log.delete(0, TL_TS_MAX)):
+                fill(log)
+                delete()
+                assert list(log) == []
             with pytest.raises(ValueError, match="TL_TS_MAX"):
                 log.delete(TL_TS_MAX)
-            assert list(log) == [(TL_TS_MAX, "max")]
+
+    def test_f010_writes_at_ts_max_raise_and_store_nothing(self):
+        """D5: append(), log[ts] = obj, extend() and bulk_append() refuse TL_TS_MAX (sys.maxsize on 64-bit) with a
+        ValueError that names the limit; a query bound of TL_TS_MAX stays valid and reaches every record."""
+        import array
+        import sys
+        import warnings
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX, TL_TS_MIN
+
+        assert sys.maxsize == TL_TS_MAX or sys.maxsize < 2**32
+        with Timelog(maintenance="disabled", time_unit="ms") as log:
+            log.append(TL_TS_MAX - 1, "top")
+            writes = [lambda: log.append(TL_TS_MAX, "x"), lambda: log.append("x", ts=TL_TS_MAX),
+                      lambda: log.__setitem__(TL_TS_MAX, "x"),
+                      lambda: log.extend([(1, "a"), (TL_TS_MAX, "x")]),
+                      lambda: log.extend(iter([(1, "a"), (TL_TS_MAX, "x")])),
+                      lambda: log.extend([1, TL_TS_MAX], ["a", "x"]),
+                      lambda: log.bulk_append(array.array("q", [1, TL_TS_MAX, 2]), ["a", "x", "b"])]
+            for write in writes:
+                with pytest.raises(ValueError, match=r"TL_TS_MAX, which no record may have.*9223372036854775806"):
+                    write()
+            assert list(log) == [(TL_TS_MAX - 1, "top")]
+            with warnings.catch_warnings(record=True) as caught:   # the deprecated skip treats it as invalid
+                warnings.simplefilter("always")
+                log.extend([(1, "a"), (TL_TS_MAX, "x"), (2, "b")], insert_on_error=True)
+            assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
+            assert [t for t, _ in log] == [1, 2, TL_TS_MAX - 1]
+            assert [t for t, _ in log.range(TL_TS_MIN, TL_TS_MAX)] == [1, 2, TL_TS_MAX - 1]
 
     def test_runtime_error_matches_reexported_exception(self):
         """Runtime TL_ESTATE translation still uses the facade TimelogError."""

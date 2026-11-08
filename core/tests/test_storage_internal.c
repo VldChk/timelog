@@ -25,6 +25,7 @@
 #include "tl_segment.h"
 #include "tl_manifest.h"
 #include "tl_segment_range.h"
+#include "tl_count.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -2456,11 +2457,40 @@ TEST_DECLARE(storage_manifest_validate_correct) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-112: the segment count clamps at 0 when deductions exceed the gross count
+ * (a non-canonical list: two identical deletes over all ten records). Before,
+ * a TL_ASSERT came first: Debug aborted, Release could drop the clamp and wrap. */
+TEST_DECLARE(f112_count_segment_overlapping_tombstones_clamps) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+
+    tl_record_t records[10];
+    for (int i = 0; i < 10; i++) {
+        records[i].ts = (tl_ts_t)i;
+        records[i].handle = (tl_handle_t)(i + 1);
+    }
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, records, 10, NULL, 0,
+                                                   TL_DEFAULT_TARGET_PAGE_BYTES, 1, &seg));
+    TEST_ASSERT(tl_segment_applied_seq(seg) < 5);
+
+    const tl_interval_t tombs[2] = {
+        {.start = 0, .end = 10, .end_unbounded = false, .max_seq = 5},
+        {.start = 0, .end = 10, .end_unbounded = false, .max_seq = 5},
+    };
+    TEST_ASSERT_EQ(0, tl__visible_records_in_segment_range(seg, tombs, 2, 0, 10, false));
+    TEST_ASSERT_EQ(0, tl__visible_records_in_segment_range(seg, tombs, 2, TL_TS_MIN, 0, true));
+
+    tl_segment_release(seg);
+    tl__alloc_destroy(&alloc);
+}
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
 
 void run_storage_internal_tests(void) {
+    RUN_TEST(f112_count_segment_overlapping_tombstones_clamps);
     /* Window mapping tests */
     RUN_TEST(storage_window_default_size);
     RUN_TEST(storage_window_default_size_unknown_enum);

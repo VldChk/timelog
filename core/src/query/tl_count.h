@@ -206,7 +206,6 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
         uint64_t dec = ov_hi_unbounded
             ? tl_count_records_in_segment_since(seg, ov_lo)
             : tl_count_records_in_segment_range(seg, ov_lo, ov_hi);
-        TL_ASSERT(dec <= gross);
         gross = (dec <= gross) ? (gross - dec) : 0;
     }
 

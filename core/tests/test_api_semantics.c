@@ -428,6 +428,45 @@ TEST_DECLARE(api_write_append_batch) {
     tl_close(tl);
 }
 
+/* F-010, D5: no record is stored at TL_TS_MAX, so a range [t1, t2) with
+ * t2 <= TL_TS_MAX can cover every record and every delete can reach it.
+ * tl_append and tl_append_batch refuse such a record with TL_EINVAL, and a
+ * batch that holds one, anywhere, stores nothing. */
+TEST_DECLARE(f010_append_at_ts_max_is_rejected) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 5, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 2));   /* the largest valid stamp */
+
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append(tl, TL_TS_MAX, 3));
+    const tl_record_t mid[3] = {{10, 4}, {TL_TS_MAX, 5}, {20, 6}};      /* out of order */
+    const tl_record_t last[3] = {{30, 7}, {40, 8}, {TL_TS_MAX, 9}};     /* sorted */
+    const tl_record_t only[1] = {{TL_TS_MAX, 10}};
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append_batch(tl, mid, 3, 0));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append_batch(tl, last, 3, TL_APPEND_HINT_MOSTLY_IN_ORDER));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append_batch(tl, only, 1, 0));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    uint64_t n = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &n));
+    TEST_ASSERT_EQ_U64(2, n);
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_ts_t max_ts = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_max_ts(snap, &max_ts));
+    TEST_ASSERT_EQ(TL_TS_MAX - 1, max_ts);
+    tl_snapshot_release(snap);
+
+    /* Every stored record is below TL_TS_MAX, so a bounded delete takes all. */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MIN, TL_TS_MAX));
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &n));
+    TEST_ASSERT_EQ_U64(0, n);
+    tl_close(tl);
+}
+
 TEST_DECLARE(api_write_delete_range) {
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
@@ -1501,6 +1540,7 @@ void run_api_semantics_tests(void) {
     /* Write path API (6 tests) */
     RUN_TEST(api_write_append_single);
     RUN_TEST(api_write_append_batch);
+    RUN_TEST(f010_append_at_ts_max_is_rejected);
     RUN_TEST(api_write_delete_range);
     RUN_TEST(api_write_delete_before);
     RUN_TEST(api_write_flush);

@@ -184,18 +184,16 @@ TEST_DECLARE(inv_validate_multiple_flushes) {
 
 TEST_DECLARE(inv_validate_record_at_ts_max) {
     /*
-     * A segment with a single record at TL_TS_MAX must validate correctly.
+     * A segment with a single record at the top must validate correctly.
      * This catches the bug where (required_min != TL_TS_MAX) was used as
-     * a sentinel for "has content".
-     *
-     * Per spec: "TL_TS_MAX (INT64_MAX) is NOT a sentinel; records at TL_TS_MAX
-     * are fully supported."
+     * a sentinel for "has content". TL_TS_MAX - 1 is the largest stamp a
+     * record may have (D5); the write at TL_TS_MAX is refused.
      */
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
 
-    /* Insert record at TL_TS_MAX (the maximum valid timestamp) */
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX, 1));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append(tl, TL_TS_MAX, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 1));
 
     /* Flush to create L0 segment */
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
@@ -203,15 +201,15 @@ TEST_DECLARE(inv_validate_record_at_ts_max) {
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
-    /* Must validate successfully - the record at TL_TS_MAX is valid content */
+    /* Must validate successfully - the record at the top is valid content */
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
 
     /* Verify stats show the record */
     tl_stats_t stats;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    TEST_ASSERT(stats.records_estimate >= 1);  /* At least 1 record */
-    TEST_ASSERT_EQ(TL_TS_MAX, stats.min_ts);
-    TEST_ASSERT_EQ(TL_TS_MAX, stats.max_ts);
+    TEST_ASSERT_EQ(1, (long long)stats.records_estimate);
+    TEST_ASSERT_EQ(TL_TS_MAX - 1, stats.min_ts);
+    TEST_ASSERT_EQ(TL_TS_MAX - 1, stats.max_ts);
 
     tl_snapshot_release(snap);
     tl_close(tl);

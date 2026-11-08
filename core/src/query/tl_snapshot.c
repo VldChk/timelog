@@ -58,15 +58,19 @@ static void snap_compute_bounds(tl_snapshot_t* snap) {
  *===========================================================================*/
 
 #ifdef TL_DEBUG
+/* Atomic: threads may share one snapshot (F-034). Relaxed is enough, the
+ * counter orders nothing; the release check runs after the caller's own
+ * synchronisation with every thread that used the snapshot. */
 void tl_snapshot_iter_created(tl_snapshot_t* snap) {
     TL_ASSERT(snap != NULL);
-    snap->iter_count++;
+    tl_atomic_fetch_add_u32(&snap->iter_count, 1, TL_MO_RELAXED);
 }
 
 void tl_snapshot_iter_destroyed(tl_snapshot_t* snap) {
     TL_ASSERT(snap != NULL);
-    TL_ASSERT(snap->iter_count > 0);
-    snap->iter_count--;
+    uint32_t prev = tl_atomic_fetch_sub_u32(&snap->iter_count, 1, TL_MO_RELAXED);
+    TL_ASSERT(prev > 0);
+    (void)prev;
 }
 #endif
 
@@ -163,7 +167,7 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
     snap->parent = tl;
 
 #ifdef TL_DEBUG
-    snap->iter_count = 0;
+    tl_atomic_init_u32(&snap->iter_count, 0);
     tl_atomic_fetch_add_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);
 #endif
 
@@ -177,7 +181,8 @@ void tl_snapshot_release_internal(tl_snapshot_t* snap) {
     }
 
 #ifdef TL_DEBUG
-    TL_ASSERT(snap->iter_count == 0 && "Outstanding iterators on snapshot release");
+    TL_ASSERT(tl_atomic_load_relaxed_u32(&snap->iter_count) == 0 &&
+              "Outstanding iterators on snapshot release");
     if (snap->parent != NULL) {
         tl_atomic_fetch_sub_u32(&((struct tl_timelog*)snap->parent)->snapshot_count, 1, TL_MO_RELAXED);
     }

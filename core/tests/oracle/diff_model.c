@@ -147,7 +147,16 @@ static tl_ts_t sample(bool low) { /* min (max) of 8 random live timestamps: a th
     for (int i = 0; i < 8; i++) { tl_ts_t x = M[rn(mn)].ts; t = (low ? x < t : x > t) ? x : t; }
     return t;
 }
-static void append(tl_ts_t ts, tl_handle_t h) { if (stored(tl_append(tl, ts, h), "tl_append")) m_add(ts, h); }
+/* D5: a write at TL_TS_MAX is refused and stores nothing; TL_TS_MAX - 1, the largest stamp, takes its place, so
+ * the top window keeps its records. */
+static void append(tl_ts_t ts, tl_handle_t h) {
+    if (ts == TL_TS_MAX) {
+        tl_status_t st = tl_append(tl, ts, h);
+        if (st != TL_EINVAL) bad("tl_append at TL_TS_MAX -> %s, want TL_EINVAL (D5)", tl_strerror(st));
+        ts = TL_TS_MAX - 1;
+    }
+    if (stored(tl_append(tl, ts, h), "tl_append")) m_add(ts, h);
+}
 
 /* Comparison of the engine's records E[0..en) with the model slice M[i0..i1). */
 static void expect(const char* what, tl_ts_t a, tl_ts_t b, size_t i0, size_t i1) {

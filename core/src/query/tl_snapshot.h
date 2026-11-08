@@ -50,7 +50,7 @@ struct tl_snapshot {
     tl_alloc_ctx_t* alloc;           /* Allocator (borrowed) */
 
 #ifdef TL_DEBUG
-    uint32_t        iter_count;      /* Outstanding iterator count (debug) */
+    tl_atomic_u32   iter_count;      /* Outstanding iterator count (debug, F-034) */
 #endif
 };
 

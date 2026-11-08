@@ -12,13 +12,6 @@
 volatile int tl_test_kmerge_force_error_count = 0;
 #endif
 
-/* MSVC C4702: LTCG proves the defensive enum fallbacks below are
- * unreachable. They are kept for safety against future enum additions. */
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable: 4702)
-#endif
-
 /** Advance a source iterator and get the next record. */
 static tl_status_t source_next(tl_iter_source_t* src, tl_record_t* out,
                                tl_seq_t* out_watermark) {
@@ -41,12 +34,8 @@ static tl_status_t source_next(tl_iter_source_t* src, tl_record_t* out,
         }
         return st;
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_next(&src->iter.delta, out, out_watermark);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return TL_EINVAL;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_next(&src->iter.delta, out, out_watermark);
 }
 
 /** Check if a source is done. */
@@ -54,12 +43,8 @@ static bool source_done(const tl_iter_source_t* src) {
     if (src->kind == TL_ITER_SEGMENT) {
         return tl_segment_iter_done(&src->iter.segment);
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_done(&src->iter.delta);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return true;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_done(&src->iter.delta);
 }
 
 /** Seek a source to target timestamp (forward-only). */
@@ -78,17 +63,9 @@ static tl_status_t source_seek(tl_iter_source_t* src, tl_ts_t target) {
         }
         return TL_OK;
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_seek(&src->iter.delta, target);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return TL_EINVAL;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_seek(&src->iter.delta, target);
 }
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
 /** Prime a source with next() and push initial entry onto heap. */
 static tl_status_t push_initial_entry(tl_heap_t* h,

@@ -116,17 +116,19 @@ def test_f216_ns_timestamps_warn_once_at_the_callers_line(write):
 
 def test_f216_no_unit_warning_when_time_unit_was_passed():
     """F-216: a unit passed explicitly is never second-guessed, and ms data
-    never warns: 253,402,300,799,999 (9999-12-31T23:59:59.999) and TL_TS_MAX,
-    a sentinel, stay silent in a default log."""
+    never warns: 253,402,300,799,999 (9999-12-31T23:59:59.999) stays silent in
+    a default log. TL_TS_MAX, which 1.4 took as a sentinel, raises (D5)."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         for unit in ("ms", "ns"):
             with Timelog(maintenance="disabled", time_unit=unit) as log:
                 log.append(_NS, None)
         with Timelog(maintenance="disabled") as log:
-            for ts in (_T0, 253_402_300_799_999, _TS_MAX):
+            for ts in (_T0, 253_402_300_799_999):
                 log.append(ts, None)
-            assert len(log) == 3
+            with pytest.raises(ValueError, match="TL_TS_MAX"):
+                log.append(_TS_MAX, None)
+            assert len(log) == 2
 
 
 # F-213: the six adaptive settings that do nothing until 2.0, with a valid value each
