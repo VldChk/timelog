@@ -420,8 +420,8 @@ void tl_close(tl_timelog_t* tl) {
 #endif
 
     /* Contract: on_drop_handle fires only for tombstone-driven physical
-     * deletes during flush/compaction. Records still present at close are NOT
-     * surfaced; the binding layer must track its own owned references. */
+     * deletes, at a seal, flush or compaction (F-029). Records still present at
+     * close are NOT surfaced; the binding layer must track its own references. */
     if (tl->manifest != NULL) {
         tl_manifest_release(tl->manifest);
         tl->manifest = NULL;
