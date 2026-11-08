@@ -43,6 +43,8 @@ _RSS = dedent(
 
 _WINDOW = _RSS + dedent(
     """
+    import ctypes
+    ctypes.CDLL(None).mallopt(-3, 1 << 17)   # M_MMAP_THRESHOLD fixed at glibc's default: see the test (F-231)
     pool = [object() for _ in range(3_000_000)]
     rnd = random.Random(3)
     log = Timelog(maintenance="disabled", busy_policy="silent")
@@ -87,7 +89,12 @@ def test_f095_retention_window_over_wandering_payloads_keeps_rss_flat(run_isolat
     slice each round (review e6b). The payload table was keyed by address and doubled whenever dropped slots filled it,
     and kept every replaced table until close(): RSS grew by 101 MB from round 20 to round 100 (1.4.0: by 76 MB from
     round 10), with the live window constant all along. Rebuilt from the live count and freed at once, the table keeps
-    the window's size: RSS stays flat once the window is full."""
+    the window's size: RSS stays flat once the window is full.
+
+    The child fixes glibc's mmap threshold (F-231). By default the first freed table raises the threshold, so later
+    tables of several MB come from the heap, and a freed one stays resident unless it lies at the heap's top. The
+    package's path shifts that layout: RSS moved in steps of about 5 MB, and grew -13.8 to 13.7 MB from round 20 to
+    100 across 7 paths on each leg. With the threshold fixed every freed table goes back: -1.0 to 3.8 MB."""
     compat_runtime.require_stress_enabled()
     out = run_isolated(_WINDOW, timeout=300)
     assert out["live"] == 100_000, f"trigger not reached: {out['live']} live records, not 100000"
