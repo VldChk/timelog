@@ -418,7 +418,8 @@ runs only after it is released.
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
 
 Purpose:
-- lock-free retired object queue from maintenance thread to Python-attached drainer.
+- lock-free retired object queue from the engine threads that drop records (`on_drop_handle`: the worker, a
+  `flush()` or `maint_step()` caller, or a writer whose write seals the memtable) to the Python-attached drainer.
 
 Keep:
 - Treiber stack structure;
@@ -503,7 +504,7 @@ No thread re-attaches owning a binding lock: no section holds `core_lock` across
 |---|---|---|
 | `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | `tl` and `closed` are atomic mirrors: stored (release) under `core_lock`, loaded (acquire) without it by the unlocked fast paths (`CHECK_CLOSED`, the `closed` property, `close()`'s idempotence check); the engine entries re-check them under `core_lock` (`tl_py_lock_checked`, `tl_py_lock_writable`). |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
-| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
+| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Safe on any engine thread that drops records; no Python C API allowed. |
 | `tl_py_handle_ctx` pin list, blocked lists, `pin_epoch` increments | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
 | `tl_py_handle_ctx.pending`, `ready_head`, `ready_tail` | the drainer's (`drain_guard`) | Written only by the drain that holds `drain_guard`; `pending` and `ready_head` are atomic so the drain's fast path can peek. |
 | `PyTimelog.op_busy`, `op_lock` (the op token, L1b) | `core_lock` | Taken under `core_lock`; the holder gives it back without it (`op_busy` is atomic). Readers never look at it. |
@@ -553,7 +554,9 @@ This is the most sensitive part of the migration.
 
 ### Current invariant worth preserving
 
-- `on_drop_handle()` runs on maintenance thread and must never call Python C API.
+- `on_drop_handle()` runs on whichever engine thread drops records: the worker, the caller of `flush()` or
+  `maint_step()`, or a writer whose write seals the memtable (inside the write call, after the engine's locks
+  are released). It must never call Python C API: it is a lock-free push.
 - decref/finalizer execution happens only in a Python-attached drain path.
 - the interval gate keeps a retired object while an open reader stamped between its insert and its removal is alive (F-152; replaced "drain only when no pin is open").
 

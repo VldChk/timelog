@@ -15,8 +15,9 @@
  * - Track live handles (multiset) to release all objects on close()
  *
  * Thread safety:
- * - on_drop callback: called from flush/maintenance publisher thread, NO GIL,
- *   NO Python C-API
+ * - on_drop callback: called on any engine thread that drops records (the
+ *   worker, a flush() or maint_step() caller, or the writer inside a write
+ *   that seals), with no thread state assumed: NO Python C-API
  * - drain: called on the owning interpreter with an attached Python thread state
  * - pins: a list of live pins (stamped by pin_epoch) under pin_lock, plus an
  *   atomic count of open readers that close() and reopen() consult
@@ -147,7 +148,7 @@ typedef struct tl_py_handle_ctx {
 
     /**
      * Lock-free MPSC stack of retired objects awaiting DECREF.
-     * Producers: flush or maintenance thread (on_drop callback)
+     * Producers: any engine thread that drops records (on_drop callback)
      * Consumer: Python thread (drain function)
      */
     _Atomic(tl_py_drop_node_t*) retired_head;
@@ -168,7 +169,7 @@ typedef struct tl_py_handle_ctx {
 
     /**
      * Metrics: total objects retired (enqueued by on_drop).
-     * Written by flush or maintenance thread, read by Python thread.
+     * Written by the on_drop callback's threads, read by Python thread.
      */
     _Atomic(uint64_t) retired_count;
 
@@ -373,7 +374,8 @@ uint64_t tl_py_pins_count(const tl_py_handle_ctx_t* ctx);
 /*===========================================================================
  * On-Drop Callback
  *
- * Called from flush/maintenance thread when records are physically reclaimed.
+ * Called on any engine thread that physically removes records: the worker,
+ * a flush() or maint_step() caller, or the writer inside a write that seals.
  * Does NOT acquire GIL or call Python C-API. Enqueues to lock-free stack.
  *===========================================================================*/
 

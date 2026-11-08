@@ -729,14 +729,17 @@ uint64_t tl_py_pins_count(const tl_py_handle_ctx_t* ctx)
  * On-Drop Callback Implementation
  *
  * CRITICAL CONSTRAINTS:
- * - Called from any thread invoking flush or compaction (NOT necessarily a Python thread)
- * - Does NOT hold the GIL
+ * - Called on any engine thread that drops records: the worker, a flush() or
+ *   maint_step() caller, or the writer inside a write that seals the
+ *   memtable (NOT necessarily a Python thread)
+ * - Runs attached (a write: the writer's thread state, and its core_lock)
+ *   or detached (worker, flush, backpressure wait): depends on neither
  * - Must NOT call any Python C-API functions
  * - Must NOT call back into Timelog APIs
  * - Must NOT block for extended periods
  *
  * Note: This is NOT async-signal-safe (uses malloc). It is only safe to
- * call from Timelog's flush or maintenance thread context.
+ * call from the engine's drop paths above.
  *
  * Implementation uses Treiber stack (lock-free LIFO):
  * 1. Allocate node with libc malloc (NOT Python allocator)
@@ -755,7 +758,7 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
 
     tl_py_handle_ctx_t* ctx = (tl_py_handle_ctx_t*)on_drop_ctx;
 
-    /* libc malloc -- no GIL held, cannot use Python allocators. */
+    /* libc malloc -- the thread may be detached: no Python allocator. */
     tl_py_drop_node_t* node = (tl_py_drop_node_t*)malloc(sizeof(*node));
     if (node == NULL) {
         /* Leak the object rather than risk UAF without GIL. */

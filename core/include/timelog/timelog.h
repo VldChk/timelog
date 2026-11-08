@@ -234,15 +234,25 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
 /**
  * Handle drop callback -- "retire" notification for physically deleted records.
  *
- * Invoked after successful manifest publish when compaction or flush physically
- * removes a record covered by a tombstone. NOT called during tl_close(),
- * logical tombstone insertion, or segment release.
+ * Invoked for each record covered by a tombstone that the engine physically
+ * removes:
+ *  - by a flush or a compaction: after the publish that removes the record,
+ *    on the maintenance worker or on the thread calling tl_flush() or
+ *    tl_maint_step();
+ *  - by a seal of the memtable, for memtable records a tombstone deleted: on
+ *    the thread whose call sealed it (tl_append*(), tl_delete*(),
+ *    tl_wait_backpressure() or tl_flush()), before that call returns. No
+ *    manifest publish is involved.
+ * NOT called during tl_close(), logical tombstone insertion, or segment release.
  *
  * WARNING: Existing snapshots may still reference the handle. Do NOT free
  * the payload immediately. Use epoch-based reclamation or reference counting.
  *
- * Threading: May be called from the maintenance worker or any thread that
- * invokes tl_flush()/tl_maint_step(). Must not call back into timelog APIs.
+ * Threading: runs outside the locks the engine's readers and writers take (a
+ * flush still holds its own flush lock). Must not call back into timelog
+ * APIs, and must not block on a lock that any thread may hold around its
+ * timelog calls: a write that seals runs it on the writer's own thread,
+ * inside tl_append*() or tl_delete*().
  *
  * Lifetime: Caller retains ownership of handles not covered by tombstones.
  * At tl_close(), remaining records are NOT reported via this callback;

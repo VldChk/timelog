@@ -33,6 +33,9 @@ Sources:
   `live_lock` or `pin_lock`, which are leaves. No Python runs under any of
   them, and no thread re-attaches holding one of the four locks. Full rules:
   LLD §5.4.
+- The engine's `on_drop_handle` (a lock-free push to the retired stack) runs
+  on whichever engine thread drops records, a writer's included; the drain
+  that releases the payloads runs on an attached Python thread.
 
 ## Iterators and Views
 

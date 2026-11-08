@@ -20,7 +20,8 @@
  *     - live_lock on the handle context's live-handle table
  *     - pin_lock on the handle context's open readers (the interval gate)
  *     - atomic refcount on the core tl_pagespan_owner
- *     - lock-free retired-stack between maintenance thread and drain
+ *     - lock-free retired-stack between the engine threads that drop
+ *       records (on_drop_handle) and the drain
  *
  *   Thread states required, not the GIL: Python C-API access requires an
  *   attached thread state on the owning interpreter. The binding detaches
