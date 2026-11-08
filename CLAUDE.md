@@ -130,6 +130,10 @@ This enables binary search within pages.
 - `[t1, t2)` means "t1 is included, t2 is excluded"
 - Empty range: `t1 >= t2`
 - Point query at T: `[T, T+1)`
+- **No record is stored at `TL_TS_MAX` (D5)**: `tl_append` and `tl_append_batch` return `TL_EINVAL` for one (a
+  batch stores nothing), and every binding and facade write raises `ValueError` first. `TL_TS_MAX - 1` is the
+  largest record timestamp, so every `t + 1` of a record is representable and `[t1, TL_TS_MAX)` covers every
+  record from `t1` on: every delete can reach every record. `TL_TS_MAX` stays valid as a query or delete bound
 
 ### 5. Tombstone Canonicalization
 
@@ -188,16 +192,13 @@ size_t idx = (sealed_head + offset) % cap;  // DON'T USE
 ```
 FIFO order is maintained during memview capture by iterating `offset` from 0 to `sealed_len-1`.
 
-### 8. Two-Phase Copy for Memview (H-09)
+### 8. Memview Capture Under writer_mu (H-09, D24)
 
-Memview capture uses epoch-based change detection with bounded retries:
-```
-Phase 1: Read sealed queue state (under memtable_mu)
-Phase 2: Acquire memruns and validate epoch unchanged
-If epoch changed: retry (max 3 times)
-If still changing: fallback to locked allocation
-```
-This minimizes lock contention while ensuring consistency.
+Memview capture runs only under `writer_mu` (`tl_snapshot_acquire_internal`), and every seal and every pop of
+the sealed queue holds `writer_mu` too, so the queue cannot change during a capture. `copy_sealed_memruns`
+allocates the pin array off `memtable_mu`, then pins the memruns oldest first under it (`TL_ASSERT(mt->sealed_len
+== len)`). The epoch-validated retry and its locked fallback (H-09) were dead outside a test hook and are gone
+(D24), with `sealed_epoch`. A capture path that does not hold `writer_mu` would need them back.
 
 ### 9. Window Grid Freeze (C-10)
 
@@ -219,7 +220,8 @@ time range). A log picks its window during a warm-up, then the grid is **frozen*
   starts an epoch `[b, c)` in the L1 gap past `lo`, the last L1 segment that starts at or below that median, up to
   the next segment `hi` (`tl__switch_epoch`): `tl_ts_t b = (lo == NULL) ? TL_TS_MIN : lo->max_ts + 1;` and
   `tl_ts_t c = (hi == NULL) ? TL_TS_MAX : hi->window_start;`. No gap or a full grid leaves the grid as it is:
-  `(hi != NULL && b >= c) || !tl_grid_split(g, b, c, hi != NULL, w, &ng)`
+  `(hi != NULL && b >= c) || !tl_grid_split(g, b, c, hi != NULL, w, &ng)`, and so does a `lo` that reaches the
+  largest record timestamp, `lo->max_ts >= TL_TS_MAX - 1` (D5: the only gap past it starts at `TL_TS_MAX`)
 - When `lo`'s window reaches past `b`, `(lo->window_end_unbounded || lo->window_end > b)`, the cut re-declares `lo`
   with its window ending at `b`: the same pages, generation and watermark, published alone before the compaction:
   `tl_compact_cut_init(&c, tl, cut, cut->max_ts + 1)`, built by `tl_segment_build_l1_pages(..., old->window_start,
@@ -754,7 +756,7 @@ After bulk ingestion, switch back to background maintenance for ongoing writes.
 5. Using `malloc()` directly — breaks custom allocator
 6. L1 selection by record bounds — violates non-overlap (use window bounds)
 7. Ring buffer index via addition — use subtraction-based formula (H-07)
-8. Memview capture without epoch validation — stale data (H-09)
+8. Memview capture without `writer_mu` — the sealed queue can change under it (H-09, D24)
 9. Changing a window after the grid froze, or starting an epoch outside an L1 gap — violates grid freeze and
    L1 order (C-10)
 10. Cross-page ordering not checked — sortedness violation (H-13)
@@ -816,7 +818,8 @@ All critical and high-priority issues have been resolved:
 **Key improvements:**
 - **Option B OOO Mini-LSM**: O(1) ingestion for out-of-order records
 - **Ring buffer sealed queue**: Overflow-safe arithmetic (H-07)
-- **Two-phase memview capture**: Epoch-based validation (H-09)
+- **Memview capture under writer_mu**: the sealed queue cannot change during a capture (H-09; the
+  two-phase retry was deleted as dead code, D24)
 - **Window grid freeze**: Prevents L1 partitioning violation (C-10)
 - **Release-mode L1 validation**: Catches corruption early (H-12, H-14)
 - **O(T+W) delete debt**: Linear cursor-based algorithm (H-18)
