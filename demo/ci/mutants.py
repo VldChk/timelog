@@ -2618,6 +2618,11 @@ mut("F-010-d5-batch", "core", "killed",
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 # ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("F-041-mul", "core", "killed",
+    ("core/src/internal/tl_math.h", "            if (a < INT64_MAX / b) {\n", "            if (a != -1 && a < INT64_MAX / b) {   /* MUTANT */\n"),
+    only("ds_math_overflow_i64"),
+    why="the multiply's check misses -1 * INT64_MIN, whose result does not fit, once its redundant INT64_MIN case is "
+        "gone (ds_math_overflow_i64)")
 mut("F-100-shape", "ci", "killed",
     ("demo/ci/check_docs_consistency.py", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t|PyMutex|pthread_mutex_t)\\s*\\**\\s*"
                           r"(\\w+(?:\\s*,\\s*\\**\\s*\\w+)*)\\s*;", re.MULTILINE)

@@ -160,6 +160,11 @@ TEST_DECLARE(ds_math_overflow_i64) {
     TEST_ASSERT(tl_mul_overflow_i64(INT64_MIN, -1, &out));
     TEST_ASSERT(!tl_mul_overflow_i64(0, INT64_MIN, &out));
     TEST_ASSERT_EQ(0, out);
+    /* Both negative, INT64_MIN as an operand: the overflow test's last case alone (F-041) */
+    TEST_ASSERT(tl_mul_overflow_i64(-1, INT64_MIN, &out));
+    TEST_ASSERT(tl_mul_overflow_i64(INT64_MIN, INT64_MIN, &out));
+    TEST_ASSERT(tl_mul_overflow_i64(-2, INT64_MIN, &out));
+    TEST_ASSERT(tl_mul_overflow_i64(INT64_MIN, -2, &out));
 }
 
 TEST_DECLARE(ds_recvec_clear_and_reuse) {
