@@ -915,7 +915,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")
-    ap.add_argument("--fuzz-seconds", type=int, help="libFuzzer budget per flavour, 8 new executions a second (default 120, rigor 1800)")
+    ap.add_argument("--fuzz-seconds", type=int,
+                    help="libFuzzer budget per flavour, 8 new executions a second (default 120, rigor 1800)")
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=JOBS)
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")
