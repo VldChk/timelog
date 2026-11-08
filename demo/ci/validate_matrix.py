@@ -44,7 +44,7 @@ FULL += ["py-314t-hooks", "py-313-hooks"]
 FT_KEYS = {"314t", "dbgft"}
 # Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
-LAB_ALL = 112
+LAB_ALL = 126
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
 # An sdist's top level (F-081): what builds and tests the package, as pyproject.toml's sdist.exclude keeps it, and the
 # backend's PKG-INFO

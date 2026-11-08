@@ -2590,6 +2590,9 @@ mut("F-010-d5-batch", "core", "killed",
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 mut("F-075", "ci", "killed", (".github/workflows/coverage.yml", "--xml native.xml --fail-under-line ", "--xml native.xml --print-summary "),
     why="the native coverage job has no ratchet any more; killed by test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet")
+mut("F-087-lab-drain", "ci", "killed",
+    ("lab/harness.py", "            if not self.log.maint_step():\n                break\n", "            break\n"),
+    why="the lab's compact() only arms a request in manual mode and never compacts (test_f087_the_lab_really_compacts_in_manual_mode)")
 
 
 def killer(out: str, rc: int) -> str:

@@ -947,8 +947,53 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
         self.assertEqual(vm.lab_count("  TOTAL: 106 passed, 0 failed, 6 skipped (of 112) | 2858 cases", 112),
                          "the lab skipped 6 of its 112 scenarios")  # cp0-v-9: hypothesis or numpy missing
-        self.assertEqual(vm.LAB_ALL, 112)
+        self.assertEqual(vm.LAB_ALL, 126)
         self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
+
+    def test_f087_the_lab_really_compacts_in_manual_mode(self) -> None:
+        # CRITIC-1: compact() only arms a request in manual mode and the lab never called maint_step: 2,551 instances,
+        # 0 compactions. Its compact() drains, and fails when L0 segments were not compacted or the drain does not settle.
+        if not (REPO_ROOT / "lab" / "harness.py").is_file():
+            self.skipTest("no lab/ in this copy")
+
+        class Log:
+            maintenance_mode = "disabled"
+
+            def __init__(self, steps=2, l0=1, grows=1, l0_after=0):
+                self.steps, self.l0, self.grows, self.l0_after, self.compactions = steps, l0, grows, l0_after, 0
+
+            def compact(self):
+                pass
+
+            def maint_step(self):
+                if self.steps == 0:
+                    return False
+                self.steps -= 1
+                self.compactions += self.grows
+                self.l0 = self.l0_after
+                return True
+
+            def stats(self):
+                return {"storage": {"segments_l0": self.l0}, "operational": {"compactions_total": self.compactions}}
+
+        stub = mock.Mock(Timelog=Log, TimelogBusyError=type("TimelogBusyError", (Exception,), {}))
+        with mock.patch.dict(sys.modules, {"timelog": stub}), mock.patch.object(sys, "path",
+                                                                                [str(REPO_ROOT / "lab"), *sys.path]):
+            sys.modules.pop("harness", None)
+            sys.modules.pop("oracle", None)
+            import harness
+            good = harness.Differential()
+            good.compact()
+            self.assertEqual((good.log.steps, good.log.compactions), (0, 2), "the drain ran to the end")
+            for why, kw in [("compacted nothing", dict(grows=0)), ("left 1 L0", dict(l0_after=1)),
+                            ("still has work", dict(steps=harness.MAX_MAINT_STEPS + 1))]:
+                with self.subTest(why=why), self.assertRaisesRegex(harness.Divergence, why):
+                    harness.Differential(**kw).compact()
+            harness.Differential(l0=0, steps=0, grows=0).compact()  # nothing in L0: nothing to compact
+            background = harness.Differential(steps=1)
+            background.log.maintenance_mode = "background"
+            background.compact()
+            self.assertEqual(background.log.steps, 1, "the worker does the work there")
 
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"
