@@ -41,10 +41,6 @@ option(TIMELOG_STRICT_WARNINGS
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
 option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)
-if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)
-    message(FATAL_ERROR "TIMELOG_BUILD_SHARED=ON needs -DTIMELOG_BUILD_CORE_TESTS=OFF: "
-        "the core tests call internal functions that the shared library does not export.")
-endif()
 
 # A top-level build defaults to Release and to sanitized Debug builds, except
 # with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that

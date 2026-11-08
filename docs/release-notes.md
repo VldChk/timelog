@@ -383,8 +383,8 @@ Focus: correctness fixes from the October 2026 review.
   sets `TIMELOG_SANITIZER` as a normal variable before `add_subdirectory()`
   gets it from the first configure on (CMake 3.21 or later; before, the
   first configure ignored it and the next one used it).
-- C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
-  `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
+- C library: `-DTIMELOG_BUILD_SHARED=ON` builds with the core tests on, which
+  link their own static copy (1.4.0 failed at link), and the shared
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
