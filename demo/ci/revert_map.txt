@@ -90,3 +90,5 @@ c032b07 none  # F-233, F-089, F-106, F-102, F-049 (cp7-fix-a): comments in timel
 2910c4a none  # F-089, F-102 (cp7-fix-a): comments in timelog.h and the compact() docstring in py_timelog.c only; docs
 33aa27f none  # F-213, F-216, F-221 (cp6d-fix-a): comments in tl_window.h, timelog.h and tl_timelog.c and two facade docstrings only
 8d0ff5d none  # F-104 (cp6d-fix-a): the TL_TEST_HOOKS counter tl_test_cuts, one relaxed add per published cut and nothing else; lf_ops reads it
+ee1d3df none  # F-029 (cp8-docs): comments in timelog.h, py_handle.h, py_handle.c and py_timelog.h only; docs
+0868efa none  # F-029 (coordinator): tl_close's comment in tl_timelog.c only
