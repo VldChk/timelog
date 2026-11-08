@@ -21,6 +21,7 @@ import collections.abc
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -492,3 +493,17 @@ def test_f143_payload_del_reenters_the_log_during_release():
     proc = subprocess.run([sys.executable, "-c", _REENTRANT_DEL_SCRIPT], capture_output=True,
                           text=True, timeout=60, check=False)
     assert (proc.returncode, proc.stdout.strip()) == (0, "ok"), proc.stdout + proc.stderr[-2000:]
+
+
+def test_f040_the_extension_carries_no_test_seams():
+    """F-040: the extension links libtimelog, not the tests' timelog_hooks. nm
+    reads a build tree's module; a wheel's stripped module has no symbols."""
+    nm = shutil.which("nm")
+    if nm is None:
+        pytest.skip("no nm")
+    p = subprocess.run([nm, _timelog.__file__], capture_output=True, text=True)
+    if "no symbols" in p.stderr:
+        pytest.skip("a stripped module: the build tree's run checks it")
+    assert p.returncode == 0, p.stderr
+    seams = sorted(set(re.findall(r" [A-Za-z] (tl_+test_\w+)$", p.stdout, re.M)))
+    assert not seams, f"the extension carries the test seams {', '.join(seams)} (F-040)"

@@ -2618,6 +2618,11 @@ mut("F-010-d5-batch", "core", "killed",
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 # ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("F-040-ext", "py", "killed",
+    ("bindings/cpython/CMakeLists.txt", "target_link_libraries(_timelog PRIVATE timelog)\n",
+     "target_link_libraries(_timelog PRIVATE timelog_hooks)   # MUTANT\n"),
+    why="the extension links the tests' library and carries its 15 tl_test_ symbols, where the consumer suite's check "
+        "of libtimelog.a cannot see them (test_f040_the_extension_carries_no_test_seams)")
 mut("F-216-warn-top", "py", "killed",
     (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||\n", "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT */\n"),
     why="the sentinel D5 advises, TL_TS_MAX - 1, warns and spends the warning, so -W error refuses it and a real ns "
