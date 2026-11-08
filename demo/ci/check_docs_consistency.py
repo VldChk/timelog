@@ -5,6 +5,7 @@ Checks:
 1) Markdown links inside docs/ resolve.
 2) Core API symbols referenced by docs baseline exist in timelog.h.
 3) Python facade symbols referenced by docs baseline exist in python/timelog/__init__.py.
+4) Every lock the binding declares is named where its locks are described (F-100).
 """
 
 from __future__ import annotations
@@ -246,6 +247,34 @@ def _check_binding_methods(repo_root: Path) -> list[str]:
     return errors
 
 
+LOCK_DECL_RE = re.compile(r"^\s*(?:PyThread_type_lock|tl_py_mutex_t)\s+(\w+)\s*;", re.MULTILINE)
+# Where the binding's locks are described: (file, start marker, end marker).
+LOCK_DOCS = [
+    ("docs/timelog_lld_gil_free_subinterpreters.md", "\n## 5.4 ", "\n## 5.5 "),
+    ("bindings/cpython/include/timelogpy/py_timelog.h", "internal synchronization layers", "\n *\n"),
+    ("CLAUDE.md", "**Internal locks**", "**Hard invariant**"),
+]
+
+
+def _check_binding_locks(repo_root: Path) -> list[str]:
+    """F-100: v1.4.0's LLD lock inventory and order left out pin_lock; a lock added later must not drift the same way."""
+    headers = sorted((repo_root / "bindings/cpython/include/timelogpy").glob("*.h"))
+    locks = sorted({name for h in headers
+                    for name in LOCK_DECL_RE.findall(_strip_c_comments(h.read_text(encoding="utf-8")))})
+    if not locks:
+        return ["No binding lock declarations found in bindings/cpython/include/timelogpy"]
+    errors: list[str] = []
+    for rel, start, end in LOCK_DOCS:
+        text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
+        if start not in text:
+            errors.append(f"Lock description not found: {rel} has no {start.strip()!r}")
+            continue
+        section = text.split(start, 1)[1].split(end, 1)[0]
+        errors += [f"Binding lock {name} is not named in {rel} ({start.strip()!r})"
+                   for name in locks if not re.search(rf"\b{name}\b", section)]
+    return errors
+
+
 def _run_self_check() -> int:
     good = '''
     static PyMethodDef PyTimelog_methods[] = {
@@ -385,6 +414,7 @@ def main() -> int:
     issues.extend(_check_c_symbols(repo_root))
     issues.extend(_check_python_symbols(repo_root))
     issues.extend(_check_binding_methods(repo_root))
+    issues.extend(_check_binding_locks(repo_root))
 
     if issues:
         print("Docs consistency check failed:")

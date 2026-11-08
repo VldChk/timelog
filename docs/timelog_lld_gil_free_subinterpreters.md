@@ -418,7 +418,8 @@ runs only after it is released.
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
 
 Purpose:
-- lock-free retired object queue from maintenance thread to Python-attached drainer.
+- lock-free retired object queue from the engine threads that drop records (`on_drop_handle`: the worker, a
+  `flush()` or `maint_step()` caller, or a writer whose write seals the memtable) to the Python-attached drainer.
 
 Keep:
 - Treiber stack structure;
@@ -461,7 +462,10 @@ Before any operation that may execute Python or trigger user callbacks/finalizer
 
 - `core_lock`
 - `live_lock`
+- `pin_lock`
 - any active Python object critical section
+
+The op token is held only while detached, so no Python can run under it.
 
 This rule applies to paths involving:
 
@@ -488,19 +492,19 @@ To avoid ABBA deadlocks, the binding uses this order:
    (a write's registration, F-173; a reader's pin entry, F-152) or alone. A write registers at most 4,096
    payloads per `live_lock` hold; a larger batch registers its payloads before it takes `core_lock`, chunk by
    chunk (F-211)
-4. enter Python object critical sections only for short object-local field access
-5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
+4. enter Python object critical sections only for short object-local field access, never while holding a binding lock
+5. release `core_lock`, `live_lock`, `pin_lock` and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
-No section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS`: a long engine call holds the op token (L1b) instead, and the op token is released before re-attaching. Keep that rule.
+No thread re-attaches owning a binding lock: no section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS` (a long engine call holds the op token, L1b, instead, and releases it before re-attaching), and `live_lock` and `pin_lock` holders never detach. Keep that rule.
 
 ### Synchronization matrix
 
 | Object / state | Protection | Notes |
 |---|---|---|
-| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | No unlocked production reads unless a dedicated atomic mirror is introduced and documented. |
+| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | `tl` and `closed` are atomic mirrors: stored (release) under `core_lock`, loaded (acquire) without it by the unlocked fast paths (`CHECK_CLOSED`, the `closed` property, `close()`'s idempotence check); the engine entries re-check them under `core_lock` (`tl_py_lock_checked`, `tl_py_lock_writable`). |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
-| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
+| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Safe on any engine thread that drops records; no Python C API allowed. |
 | `tl_py_handle_ctx` pin list, blocked lists, `pin_epoch` increments | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
 | `tl_py_handle_ctx.pending`, `ready_head`, `ready_tail` | the drainer's (`drain_guard`) | Written only by the drain that holds `drain_guard`; `pending` and `ready_head` are atomic so the drain's fast path can peek. |
 | `PyTimelog.op_busy`, `op_lock` (the op token, L1b) | `core_lock` | Taken under `core_lock`; the holder gives it back without it (`op_busy` is atomic). Readers never look at it. |
@@ -526,7 +530,7 @@ UNINITIALIZED
 
 Rules:
 - transitions are only made under `core_lock`;
-- `closed` is protected by `core_lock` unless the implementation deliberately introduces a documented atomic mirror;
+- `closed` is written under `core_lock`; it is an atomic mirror, read without the lock only by the fast paths above;
 - any fast-path unlocked `closed` checks must be audited and removed or atomically synchronized.
 
 ## 5.5 Thread-state discipline
@@ -550,7 +554,9 @@ This is the most sensitive part of the migration.
 
 ### Current invariant worth preserving
 
-- `on_drop_handle()` runs on maintenance thread and must never call Python C API.
+- `on_drop_handle()` runs on whichever engine thread drops records: the worker, the caller of `flush()` or
+  `maint_step()`, or a writer whose write seals the memtable (inside the write call, after the engine's locks
+  are released). It must never call Python C API: it is a lock-free push.
 - decref/finalizer execution happens only in a Python-attached drain path.
 - the interval gate keeps a retired object while an open reader stamped between its insert and its removal is alive (F-152; replaced "drain only when no pin is open").
 

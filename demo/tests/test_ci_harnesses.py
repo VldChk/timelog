@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CI = REPO_ROOT / "demo" / "ci"
 sys.path.insert(0, str(CI))
 
+import check_docs_consistency as docs_check  # noqa: E402
 import check_layer_a_static as layer_a  # noqa: E402
 import run_compat_baseline as compat  # noqa: E402
 
@@ -144,6 +145,14 @@ class LayerAStaticCheckTests(unittest.TestCase):
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             rc = layer_a.main()
         self.assertEqual(rc, 0, err.getvalue())
+
+
+class DocsConsistencyTests(unittest.TestCase):
+    def test_f100_every_binding_lock_is_named_where_the_locks_are_described(self) -> None:
+        if not (REPO_ROOT / "bindings").is_dir():
+            self.skipTest("no binding sources (the matrix runs demo/tests in a copy without them); the static leg "
+                          "runs the check on the live tree")
+        self.assertEqual(docs_check._check_binding_locks(REPO_ROOT), [])
 
 
 @contextlib.contextmanager
