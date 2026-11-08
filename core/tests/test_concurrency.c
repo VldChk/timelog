@@ -844,8 +844,6 @@ TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
 typedef struct {
     tl_snapshot_t* snap;
     tl_atomic_u32  ready;
-    tl_atomic_u32  live;       /* iterators open right now, across threads */
-    tl_atomic_u32  overlap;    /* 1 once two threads held iterators together */
     tl_atomic_u32  errors;
 } f034_ctx_t;
 
@@ -861,10 +859,6 @@ static void* f034_iter_thread(void* arg) {
             tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
             break;
         }
-        if (tl_atomic_fetch_add_u32(&c->live, 1, TL_MO_RELAXED) > 0) {
-            tl_atomic_store_relaxed_u32(&c->overlap, 1);
-        }
-        tl_atomic_fetch_sub_u32(&c->live, 1, TL_MO_RELAXED);
         tl_iter_destroy(it);
     }
     return NULL;
@@ -881,8 +875,6 @@ TEST_DECLARE(f034_shared_snapshot_iterators) {
     f034_ctx_t c;
     memset(&c, 0, sizeof(c));
     tl_atomic_init_u32(&c.ready, 0);
-    tl_atomic_init_u32(&c.live, 0);
-    tl_atomic_init_u32(&c.overlap, 0);
     tl_atomic_init_u32(&c.errors, 0);
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &c.snap));
 
@@ -902,8 +894,6 @@ TEST_DECLARE(f034_shared_snapshot_iterators) {
 
     TEST_ASSERT(started == 4);
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
-    TEST_ASSERT_MSG(tl_atomic_load_relaxed_u32(&c.overlap) == 1,
-                    "trigger not reached: no two threads held iterators together");
 }
 
 /*===========================================================================

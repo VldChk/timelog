@@ -2562,13 +2562,19 @@ mut("F-112", "core", "killed",
     only("f112_count_segment_overlapping_tombstones_clamps"),
     why="an assert before the segment count's clamp: Debug aborts, and release drops the clamp, 2^64 - 10 for 0 "
         "(f112_count_segment_overlapping_tombstones_clamps)")
-mut("F-034", "core", "killed",
+mut("F-034-tsan", "core-tsan", "killed",
+    ("CMakeLists.txt", "    add_compile_definitions(_POSIX_C_SOURCE=200809L)\n",
+     "    add_compile_definitions(_POSIX_C_SOURCE=200809L)\n    add_compile_definitions(TL_DEBUG=1)   # MUTANT: the Debug counter, for TSan\n"),
+    ("core/src/query/tl_snapshot.h", "    tl_atomic_u32   iter_count; ", "    uint32_t        iter_count; "),
     ("core/src/query/tl_snapshot.c", "    tl_atomic_fetch_add_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
-     "    tl_atomic_store_relaxed_u32(&snap->iter_count,   /* MUTANT: a load and a store, as 1.4.0's ++ */\n"
-     "                                tl_atomic_load_relaxed_u32(&snap->iter_count) + 1);"),
-    only("f034_shared_snapshot_iterators"), threaded=True,
-    why="the Debug iterator counter loses updates when threads share a snapshot: 'prev > 0' or 'Outstanding "
-        "iterators' aborts (f034_shared_snapshot_iterators)")
+     "    snap->iter_count++;   /* MUTANT: 1.4.0's plain counter */"),
+    ("core/src/query/tl_snapshot.c", "uint32_t prev = tl_atomic_fetch_sub_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
+     "uint32_t prev = snap->iter_count--;"),
+    ("core/src/query/tl_snapshot.c", "tl_atomic_init_u32(&snap->iter_count, 0);", "snap->iter_count = 0;"),
+    ("core/src/query/tl_snapshot.c", "tl_atomic_load_relaxed_u32(&snap->iter_count) == 0", "snap->iter_count == 0"),
+    why="the Debug iterator counter is a plain uint32_t again: threads sharing a snapshot race on it, and TSan reports "
+        "the race in tl_snapshot_iter_created or _destroyed, on any CPU count (f034_shared_snapshot_iterators, the "
+        "group core_group_concurrency). Replaces row F-034, whose kill by assert was luck")
 mut("F-010-d5", "core", "killed",
     (TL, "    if (ts == TL_TS_MAX) {\n        return TL_EINVAL;   /* D5",
      "    if (0 && ts == TL_TS_MAX) {   /* MUTANT */\n        return TL_EINVAL;   /* D5"),
