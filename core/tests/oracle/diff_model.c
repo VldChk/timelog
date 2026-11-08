@@ -552,7 +552,7 @@ static void one_log(uint64_t seed) {
         unsigned k = (unsigned)rn(1000);
         if (op == phase_end) { quiet = !quiet; phase_end = op + 300 + (size_t)rn(2500); }
         if (quiet && k >= p_app && k < p_app + 58) k = 0;
-        if (op == covering_at) del(TL_TS_MIN, TL_TS_MAX);   /* everything but records at TL_TS_MAX */
+        if (op == covering_at) del(TL_TS_MIN, TL_TS_MAX);   /* everything: no record is at TL_TS_MAX (D5) */
         if (k < p_app) {
             tl_ts_t t;
             if (rn(20) == 0) t = last;                     /* duplicate timestamp */

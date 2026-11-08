@@ -991,7 +991,7 @@ _PSI = "core/src/query/tl_pagespan_iter.c"
 mut("F-010", "core", "killed", (_PSI, "    bool t2_unbounded = (flags & TL_PAGESPAN_T2_UNBOUNDED) != 0;",
                                 "    bool t2_unbounded = false;   /* MUTANT */"),
     why="the iterator reads t2 when told not to; no record at TL_TS_MAX is involved any more "
-        "(f010_pagespan_t2_unbounded_reaches_ts_max)")
+        "(f010_pagespan_t2_unbounded_does_not_read_t2)")
 # F-010-py retired by core/U6 (D5): with no record at TL_TS_MAX, the binding dropping the open end passes
 # t2 = TL_TS_MAX, which yields the same rows: an equivalent mutant.
 # The oracle reaches the flag: fuzz_ops' pagespan check runs [a, +inf) with t2 = a after each [a, b) (plan-c-6).
