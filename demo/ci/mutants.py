@@ -2588,6 +2588,8 @@ mut("F-010-d5-batch", "core", "killed",
     (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
     only("f010_append_at_ts_max_is_rejected"),
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
+mut("F-075", "ci", "killed", (".github/workflows/coverage.yml", "--xml native.xml --fail-under-line ", "--xml native.xml --print-summary "),
+    why="the native coverage job has no ratchet any more; killed by test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet")
 
 
 def killer(out: str, rc: int) -> str:

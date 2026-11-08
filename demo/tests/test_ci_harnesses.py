@@ -608,6 +608,7 @@ class WorkflowTests(unittest.TestCase):
         # caller gives, contents: read.
         more = {("codeql.yml", "analyze"): {"actions: read", "contents: read", "security-events: write"},
                 ("coverage.yml", "coverage"): {"contents: read", "id-token: write"},
+                ("coverage.yml", "native"): {"contents: read", "id-token: write"},
                 ("release-pypi.yml", "publish-pypi"): {"contents: read", "id-token: write"},
                 ("release-testpypi.yml", "publish-testpypi"): {"contents: read", "id-token: write"}}
         files = sorted(WORKFLOWS.glob("*.yml"))
@@ -622,6 +623,24 @@ class WorkflowTests(unittest.TestCase):
                     grants = {f"{k}: {v}" for k, v in re.findall(r"^      ([\w-]+): ([\w-]+)", block.group(1), re.M)
                               } if block else set()
                     self.assertLessEqual(grants, more.get((path.name, key), {"contents: read"}), key)
+
+    def test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet(self) -> None:
+        # CODEX-CI-20, COORD-19: coverage.yml measured 2 Python files and none of the C. The native job builds with gcov,
+        # runs the core groups, the binding ctests and pytest, and fails under the ratchet, which only rises.
+        jobs = _jobs("coverage.yml")
+        self.assertIn("flags: python-facade", jobs["coverage"])
+        job = jobs.get("native", "")
+        self.assertTrue(job, "no native coverage job")
+        for want in ("-DCMAKE_BUILD_TYPE=Debug", "-DTIMELOG_SANITIZER=none", "--coverage -fprofile-update=atomic",
+                     "-L core_group", "'^py_.*_tests$'", "pytest python/tests", "--filter core/src",
+                     "--filter bindings/cpython/src", "--merge-mode-functions=separate", "GITHUB_STEP_SUMMARY",
+                     "flags: native"):
+            with self.subTest(want=want):
+                self.assertIn(want, job)
+        self.assertRegex(job, r"\bgcovr==\d", "a tool at its latest")
+        ratchet = re.search(r"--fail-under-line (\d+)", job)
+        self.assertTrue(ratchet, "no ratchet")
+        self.assertGreaterEqual(int(ratchet.group(1)), 90, "the ratchet only rises (91 at CP9a)")
 
     def test_f064_no_workflow_has_a_schedule(self) -> None:
         # COORD-2: GitHub disables a workflow that has a schedule after 60 days without repository activity, and a

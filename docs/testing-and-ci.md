@@ -20,6 +20,11 @@
   `.github/workflows/compatibility-baseline-main.yml`
 - Correctness E2E workflows: `.github/workflows/correctness-e2e-*.yml`
 - Methodology benchmark workflows: `.github/workflows/benchmark-methodology-*.yml`
+- Coverage workflow: `.github/workflows/coverage.yml`. Its `coverage` job measures
+  the Python facade. Its `native` job measures `core/src` and
+  `bindings/cpython/src` with gcov and gcovr over the core groups, the binding
+  tests and pytest, and fails under its ratchet, `--fail-under-line`: line
+  coverage at CP9a, 92.27 %, minus 1 point. Raise the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`
