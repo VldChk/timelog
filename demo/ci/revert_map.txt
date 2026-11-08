@@ -103,3 +103,4 @@ cf30c61 none  # F-117 item 1 (core/U7): tl__log's printf format attribute, a com
 ccd2419 none  # F-117 item 3 (core/U7): the allocator note in timelog.h, a comment only
 997fade none  # F-117 item 7 (core/U7): deletes macros no source uses and the pagespan iterator's closed flag, set only on the line before the free, so no valid read saw it true
 24e49ed none  # F-117 item 7 (core/U7, D20): deletes TL_UNREACHABLE, which no source uses, and the MSVC <intrin.h> include, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job
+43cb13e none  # F-040 (cp8-fix-a, cp8-b-5, D20): /wd4130 in the MSVC flags and the Windows Debug job's target, which no build here compiles; FIXED-PENDING-CI on the core-debug-windows job. Reverted alone if that run is red
