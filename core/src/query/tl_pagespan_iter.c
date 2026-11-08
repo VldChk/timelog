@@ -82,8 +82,6 @@ struct tl_pagespan_iter {
     const tl_segment_t*     current_seg;    /* Current segment (NULL if none) */
     uint32_t                page_idx;       /* Current page index in segment */
     uint32_t                page_end;       /* End page index (exclusive) */
-
-    bool                    closed;     /* True after close() called */
 };
 
 /*===========================================================================
@@ -371,7 +369,6 @@ tl_status_t tl_pagespan_iter_open(
     it->t2 = t2;
     it->t2_unbounded = t2_unbounded;
     it->flags = flags;
-    it->closed = false;
     it->manifest = tl_snapshot_manifest(snap);
 
     it->seg_idx = 0;
@@ -410,7 +407,7 @@ tl_status_t tl_pagespan_iter_next(
 
     memset(out_view, 0, sizeof(*out_view));
 
-    if (it->closed || it->phase == PHASE_DONE) {
+    if (it->phase == PHASE_DONE) {
         return TL_EOF;
     }
 
@@ -466,11 +463,9 @@ tl_status_t tl_pagespan_iter_next(
 }
 
 void tl_pagespan_iter_close(tl_pagespan_iter_t* it) {
-    if (it == NULL || it->closed) {
+    if (it == NULL) {
         return;
     }
-
-    it->closed = true;
 
     /* Same allocator-lifetime contract as owner_destroy(): the release
      * hook fired by owner_decref may free the allocator that owns this

@@ -241,7 +241,7 @@ if(TIMELOG_BUILD_PY_TESTS)
         if(arg_NO_CORE_LINK)
             target_link_libraries(${arg_NAME} PRIVATE ${Python3_LIBRARIES})
         else()
-            target_link_libraries(${arg_NAME} PRIVATE timelog ${Python3_LIBRARIES})
+            target_link_libraries(${arg_NAME} PRIVATE timelog_hooks ${Python3_LIBRARIES})
         endif()
 
         timelog_copy_python_runtime(${arg_NAME})

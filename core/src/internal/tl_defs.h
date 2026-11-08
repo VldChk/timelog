@@ -145,12 +145,6 @@ typedef struct tl_maint_state   tl_maint_state_t;
 #define TL_MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define TL_MAX(a, b) (((a) > (b)) ? (a) : (b))
 
-/* Array element count */
-#define TL_ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
-
-/* Pointer alignment check */
-#define TL_IS_ALIGNED(ptr, align) (((uintptr_t)(ptr) & ((align) - 1)) == 0)
-
 /* Round up to power of 2 alignment */
 #define TL_ALIGN_UP(x, align) (((x) + ((align) - 1)) & ~((align) - 1))
 

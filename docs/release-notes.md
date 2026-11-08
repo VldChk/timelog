@@ -385,6 +385,9 @@ Focus: correctness fixes from the October 2026 review.
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.
+- C library and wheels: `libtimelog.a` and the extension no longer carry the
+  test seams, the `tl_test_*` failpoints and counters; 1.4.0 compiled them
+  into every build. Only the test programs' copy of the library has them.
 - GCC and Clang Release builds add `_FORTIFY_SOURCE=2` only when the
   compiler, the flags and a parent project's compile definitions and options
   leave the level below 2, so a higher level is kept: 3 by default on Ubuntu's
