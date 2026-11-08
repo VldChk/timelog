@@ -130,7 +130,7 @@ size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts) {
         return m->n_l1;
     }
     const tl_segment_t* seg = m->l1[lo - 1];
-    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;
+    return (ts < seg->window_end) ? lo - 1 : m->n_l1;
 }
 
 /*===========================================================================

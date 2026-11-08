@@ -86,28 +86,6 @@ TL_INLINE uint64_t tl__count_records_sorted_range(
  * Memrun Record Counting
  *---------------------------------------------------------------------------*/
 
-/** Count records in memrun within [t1, t2). Sums run + OOO runs. */
-TL_INLINE uint64_t tl__count_records_in_memrun_range(
-        const tl_memrun_t* mr,
-        tl_ts_t t1,
-        tl_ts_t t2,
-        bool t2_unbounded) {
-    uint64_t total = 0;
-    total += tl__count_records_sorted_range(tl_memrun_run_data(mr),
-                                            tl_memrun_run_len(mr),
-                                            t1, t2, t2_unbounded);
-
-    size_t run_count = tl_memrun_ooo_run_count(mr);
-    for (size_t i = 0; i < run_count; i++) {
-        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);
-        total += tl__count_records_sorted_range(tl_ooorun_records(run),
-                                                tl_ooorun_len(run),
-                                                t1, t2, t2_unbounded);
-    }
-
-    return total;
-}
-
 /** Compute record bounds for a memrun. Returns false if empty. */
 TL_INLINE bool tl__memrun_record_bounds(const tl_memrun_t* mr,
                                                 tl_ts_t* out_min,
@@ -163,29 +141,24 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
 
     tl_ts_t src_start = tl_segment_record_min_ts(seg);
     tl_ts_t src_end = tl_segment_record_max_ts(seg);
-    bool src_end_unbounded = (src_end == TL_TS_MAX);
-    tl_ts_t src_end_exclusive = src_end_unbounded ? 0 : (src_end + 1);
 
-    /* Intersect query range with source extent */
+    /* Intersect query range with source extent: bounded, since no stored
+     * record is at TL_TS_MAX (D5). */
     tl_ts_t eff_lo = 0, eff_hi = 0;
-    bool eff_hi_unbounded = false;
     if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
-                                     src_start, src_end_exclusive, src_end_unbounded,
-                                     &eff_lo, &eff_hi, &eff_hi_unbounded)) {
+                                     src_start, src_end + 1, false,
+                                     &eff_lo, &eff_hi, NULL)) {
         return 0;
     }
 
     /* Segment fully inside the query range: use its cached total, touch no pages. */
-    bool covers_all = (eff_lo <= src_start) &&
-                      (eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));
+    bool covers_all = (eff_lo <= src_start) && (eff_hi > src_end);
     uint64_t gross = covers_all ? seg->record_count
-        : (eff_hi_unbounded
-            ? tl_count_records_in_segment_since(seg, eff_lo)
-            : tl_count_records_in_segment_range(seg, eff_lo, eff_hi));
+        : tl_count_records_in_segment_range(seg, eff_lo, eff_hi);
 
     /* Only the deletes over the segment's part of the range (F-102). */
     tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},
-                                                  eff_lo, eff_hi, eff_hi_unbounded);
+                                                  eff_lo, eff_hi, false);
     tl_seq_t watermark = tl_segment_applied_seq(seg);
     TL_TEST_TOMB_VISITS(over.len);
     for (size_t i = 0; i < over.len; i++) {
@@ -196,16 +169,13 @@ TL_INLINE uint64_t tl__visible_records_in_segment_range(
 
         /* Triple-intersect: effective range and tombstone */
         tl_ts_t ov_lo = 0, ov_hi = 0;
-        bool ov_hi_unbounded = false;
-        if (!tl__range_overlap_half_open(eff_lo, eff_hi, eff_hi_unbounded,
+        if (!tl__range_overlap_half_open(eff_lo, eff_hi, false,
                                          f->start, f->end, f->end_unbounded,
-                                         &ov_lo, &ov_hi, &ov_hi_unbounded)) {
+                                         &ov_lo, &ov_hi, NULL)) {
             continue;
         }
 
-        uint64_t dec = ov_hi_unbounded
-            ? tl_count_records_in_segment_since(seg, ov_lo)
-            : tl_count_records_in_segment_range(seg, ov_lo, ov_hi);
+        uint64_t dec = tl_count_records_in_segment_range(seg, ov_lo, ov_hi);
         gross = (dec <= gross) ? (gross - dec) : 0;
     }
 
@@ -223,20 +193,16 @@ TL_INLINE uint64_t tl__visible_sorted_wm(
     if (data == NULL || len == 0) {
         return 0;
     }
-    tl_ts_t src_max = data[len - 1].ts;
-    bool src_end_unbounded = (src_max == TL_TS_MAX);
+    /* Bounded, since no stored record is at TL_TS_MAX (D5). */
     tl_ts_t eff_lo = 0, eff_hi = 0;
-    bool eff_hi_unbounded = false;
     if (!tl__range_overlap_half_open(t1, t2, t2_unbounded,
-                                     data[0].ts, src_end_unbounded ? 0 : src_max + 1,
-                                     src_end_unbounded,
-                                     &eff_lo, &eff_hi, &eff_hi_unbounded)) {
+                                     data[0].ts, data[len - 1].ts + 1, false,
+                                     &eff_lo, &eff_hi, NULL)) {
         return 0;
     }
-    uint64_t gross = tl__count_records_sorted_range(data, len, eff_lo, eff_hi,
-                                                    eff_hi_unbounded);
+    uint64_t gross = tl__count_records_sorted_range(data, len, eff_lo, eff_hi, false);
     tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},
-                                                  eff_lo, eff_hi, eff_hi_unbounded);
+                                                  eff_lo, eff_hi, false);
     TL_TEST_TOMB_VISITS(over.len);
     for (size_t i = 0; i < over.len; i++) {
         const tl_interval_t* f = &over.data[i];
@@ -244,14 +210,12 @@ TL_INLINE uint64_t tl__visible_sorted_wm(
             continue;
         }
         tl_ts_t ov_lo = 0, ov_hi = 0;
-        bool ov_hi_unbounded = false;
-        if (!tl__range_overlap_half_open(eff_lo, eff_hi, eff_hi_unbounded,
+        if (!tl__range_overlap_half_open(eff_lo, eff_hi, false,
                                          f->start, f->end, f->end_unbounded,
-                                         &ov_lo, &ov_hi, &ov_hi_unbounded)) {
+                                         &ov_lo, &ov_hi, NULL)) {
             continue;
         }
-        uint64_t dec = tl__count_records_sorted_range(data, len, ov_lo, ov_hi,
-                                                      ov_hi_unbounded);
+        uint64_t dec = tl__count_records_sorted_range(data, len, ov_lo, ov_hi, false);
         gross = (dec <= gross) ? (gross - dec) : 0;
     }
     return gross;
@@ -332,10 +296,7 @@ TL_INLINE uint64_t tl__count_visible_sorted_range(
      * over these records come from the slice (F-102); the skyline is
      * disjoint, so each record lies under one interval at most, and two
      * binary searches find the records under each. */
-    tl_ts_t last = data[hi - 1].ts;
-    tl_intervals_imm_t over = tl_tombstones_slice(skyline, data[lo].ts,
-                                                  (last == TL_TS_MAX) ? 0 : last + 1,
-                                                  last == TL_TS_MAX);
+    tl_intervals_imm_t over = tl_tombstones_slice(skyline, data[lo].ts, data[hi - 1].ts + 1, false);
     TL_TEST_TOMB_VISITS(over.len);
     uint64_t visible = (uint64_t)(hi - lo);
     for (size_t k = 0; k < over.len; k++) {

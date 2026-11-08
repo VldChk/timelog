@@ -990,12 +990,10 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
 
     tl_ts_t min_ts = tl_memrun_min_ts(mr);
     tl_ts_t max_ts = tl_memrun_max_ts(mr);
-    tl_ts_t t2 = 0;
-    bool t2_unbounded = false;
-    tl__range_end_from_inclusive_max(max_ts, &t2, &t2_unbounded);
+    tl_ts_t t2 = max_ts + 1;   /* D5: no record, and no bounded delete, at TL_TS_MAX */
 
     st = tl_snapshot_collect_tombstones(snap, &tombs,
-                                        min_ts, t2, t2_unbounded);
+                                        min_ts, t2, false);
     if (st != TL_OK) {
         tl_intervals_destroy(&tombs);
         tl_snapshot_release_internal(snap);
@@ -1003,11 +1001,7 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     }
 
     if (!tl_intervals_is_empty(&tombs)) {
-        if (t2_unbounded) {
-            tl_intervals_clip_lower(&tombs, min_ts);
-        } else {
-            tl_intervals_clip(&tombs, min_ts, t2);
-        }
+        tl_intervals_clip(&tombs, min_ts, t2);
     }
 
     /* Segment construction runs entirely off-lock; only the final manifest

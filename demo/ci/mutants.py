@@ -214,7 +214,7 @@ mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) ||
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 # Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
 _FIND_WINDOW = ("core/src/storage/tl_manifest.c",
-                "    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;")
+                "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;")
 mut("S7b", "core", "killed", (*_FIND_WINDOW, "    return (ts >= seg->min_ts && ts <= seg->max_ts) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="an input record's L1 segment found by its records' range, not its window (guide pitfall 6); "
         "f118_compact_l1_selection_by_window")
@@ -282,14 +282,14 @@ mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t sta
     only("f024_compact_record_in_lowest_window"),
     why="stack 03: the window holding TL_TS_MIN is empty: every compaction of a record there fails, TL_EINVAL "
         "(f024_compact_record_in_lowest_window, with an explicit hour since cp6d-c-2)")
-mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
-    why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
+# F-027 retired by cp8-fix-a (D5, cp8-c-12): its mutant, a find_window without the unbounded term, is now the code. No
+# stored record reaches TL_TS_MAX, so an unbounded window's end, TL_TS_MAX, holds every stored ts.
 mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left
     ("core/src/storage/tl_window.c", "            (uint64_t)d >= UINT64_MAX - n) {\n            return UINT64_MAX;",
      "            (uint64_t)d >= UINT64_MAX - n) {\n            return 0;   /* MUTANT */"),
     why="stack 03: a window span past 2^64 windows no longer saturates (F-110's own test sees no failure: the cap "
         "then lets more inputs in); killed by the grid unit test's saturation case (f104_the_grid_maps_and_splits)")
-mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
+mut("F-089-covers", "core", "killed", (A, "(eff_lo <= src_start) && (eff_hi > src_end);", "(eff_lo <= src_start) && (eff_hi >= src_end);"),
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (hi < n && m->l1[hi]->min_ts < t2) {",
                                          "        if (0 && hi < n && m->l1[hi]->min_ts < t2) {   /* MUTANT */"),
@@ -990,15 +990,15 @@ mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_Non
 _PSI = "core/src/query/tl_pagespan_iter.c"
 mut("F-010", "core", "killed", (_PSI, "    bool t2_unbounded = (flags & TL_PAGESPAN_T2_UNBOUNDED) != 0;",
                                 "    bool t2_unbounded = false;   /* MUTANT */"),
-    why="the span iterator ignores TL_PAGESPAN_T2_UNBOUNDED, so no span query reaches TL_TS_MAX "
+    why="the iterator reads t2 when told not to; no record at TL_TS_MAX is involved any more "
         "(f010_pagespan_t2_unbounded_reaches_ts_max)")
 # F-010-py retired by core/U6 (D5): with no record at TL_TS_MAX, the binding dropping the open end passes
 # t2 = TL_TS_MAX, which yields the same rows: an equivalent mutant.
 # The oracle reaches the flag: fuzz_ops' pagespan check runs [a, +inf) with t2 = a after each [a, b) (plan-c-6).
 mut("F-010-oracle", "oracle", "killed", (_PSI, "                if (!it->t2_unbounded && seg->min_ts >= it->t2) {",
                                          "                if (seg->min_ts >= it->t2) {   /* MUTANT */"),
-    why="an unbounded range stops the L1 scan at t2: the L1 segments from t2 on, the top one at TL_TS_MAX among "
-        "them, are left out (fuzz_ops: pagespan [a, +inf), t2 unread)")
+    why="the L1 scan stops at t2, leaving later segments out; no record at TL_TS_MAX is involved any more "
+        "(fuzz_ops: pagespan [a, +inf), t2 unread)")
 
 # ---- bind/U7 (CP4): pin_lock and live_lock wait attached (F-167); the dead try-lock (F-101 item 1) ----------------
 _SPIN = "#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)\n#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)\n"
@@ -2458,7 +2458,7 @@ mut("F-102-borrow", "core", "killed",
         "next_ts every delete past its timestamp (f102_narrow_reads_copy_no_pending_tombstones)")
 mut("F-102-deduct", "core", "killed",
     (A, "    tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},\n"
-        "                                                  eff_lo, eff_hi, eff_hi_unbounded);\n"
+        "                                                  eff_lo, eff_hi, false);\n"
         "    tl_seq_t watermark = tl_segment_applied_seq(seg);",
      "    tl_intervals_imm_t over = {tombs, tomb_count};   /* MUTANT: every delete of the range */\n"
      "    tl_seq_t watermark = tl_segment_applied_seq(seg);"), _F102V,
