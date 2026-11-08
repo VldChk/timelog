@@ -204,6 +204,9 @@ class CorrectnessCheckerCITests(unittest.TestCase):
         self.assertIn("--mixed-alt-ooo-rate must be between 0.0 and 1.0", proc2.stderr + proc2.stdout)
 
     def test_mixed_synthetic_mode_reports_both_sources(self) -> None:
+        """Mixed mode draws each batch from one of two sources. The checker stops on time only, and an unseeded 2 s
+        run made 7 to 12 ops: a source drawn by none of them failed this test in 1 of 3 runs, more under load (F-232).
+        Seed 4 draws the primary source in op 1 and the alternate in op 2, so a run of 2 ops reaches the trigger."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             summary_json = root / "summary.json"
@@ -227,10 +230,14 @@ class CorrectnessCheckerCITests(unittest.TestCase):
                 str(summary_json),
                 "--run-id",
                 "cc_test_mixed_syn",
+                "--seed",
+                "4",
             ]
             proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
             self.assertIn(proc.returncode, (0, 2))
             payload = json.loads(summary_json.read_text(encoding="utf-8"))
+            ops = payload["stats"]["ops"]
+            self.assertGreaterEqual(ops, 2, f"trigger not reached: {ops} ops in 2 s, seed 4 draws both sources by op 2")
             self.assertEqual(payload.get("source_contract"), "mixed_syn_syn")
             counters = payload.get("source_counters", {})
             self.assertGreater(counters.get("hft_syn_primary", 0), 0)
