@@ -153,6 +153,23 @@ class DocsConsistencyTests(unittest.TestCase):
             self.skipTest("no binding sources (the matrix runs demo/tests in a copy without them); the static leg "
                           "runs the check on the live tree")
         self.assertEqual(docs_check._check_binding_locks(REPO_ROOT), [])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in ("bindings/cpython/include", "bindings/cpython/src"):
+                shutil.copytree(REPO_ROOT / rel, root / rel)
+            for rel, _, _ in docs_check.LOCK_DOCS:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / rel, root / rel)
+            self.assertEqual(docs_check._check_binding_locks(root), [])
+            header = root / "bindings/cpython/include/timelogpy/py_timelog.h"
+            pristine = header.read_text()
+            header.write_text(pristine.replace("    PyThread_type_lock core_lock;\n",
+                                               "    PyThread_type_lock core_lock;\n    PyMutex x_lock;\n"))
+            self.assertIn("Binding lock x_lock is not named", " ".join(docs_check._check_binding_locks(root)))
+            header.write_text(pristine)
+            lld = root / "docs/timelog_lld_gil_free_subinterpreters.md"
+            lld.write_text(lld.read_text().replace("\n## 5.5 ", "\n## 5.5.0 "))
+            self.assertIn("Lock description has no end", " ".join(docs_check._check_binding_locks(root)))
 
 
 @contextlib.contextmanager

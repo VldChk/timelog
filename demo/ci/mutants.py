@@ -2618,6 +2618,13 @@ mut("F-010-d5-batch", "core", "killed",
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 # ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("F-100-shape", "ci", "killed",
+    ("demo/ci/check_docs_consistency.py", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t|PyMutex|pthread_mutex_t)\\s*\\**\\s*"
+                          r"(\\w+(?:\\s*,\\s*\\**\\s*\\w+)*)\\s*;", re.MULTILINE)
+""", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t)\\s+(\\w+)\\s*;", re.MULTILINE)   # MUTANT
+"""),
+    why="the lock check reads two declaration shapes again: a new PyMutex field goes unnamed in the lock docs "
+        "(test_f100_every_binding_lock_is_named_where_the_locks_are_described)")
 mut("F-040-ext", "py", "killed",
     ("bindings/cpython/CMakeLists.txt", "target_link_libraries(_timelog PRIVATE timelog)\n",
      "target_link_libraries(_timelog PRIVATE timelog_hooks)   # MUTANT\n"),
