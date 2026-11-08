@@ -35,7 +35,6 @@ tl_status_t tl_memtable_init(tl_memtable_t* mt,
     mt->sealed_head = 0;
     mt->sealed_len = 0;
     mt->sealed_max_runs = sealed_max_runs;
-    mt->sealed_epoch = 0;
 
     mt->memtable_max_bytes = memtable_max_bytes;
     mt->ooo_budget_bytes = ooo_budget_bytes;
@@ -88,7 +87,6 @@ void tl_memtable_destroy(tl_memtable_t* mt) {
     }
     mt->sealed_len = 0;
     mt->sealed_head = 0;
-    mt->sealed_epoch = 0;
 
     tl_rcbuf_release(mt->run);
     tl_rcbuf_release(mt->run_seqs);
@@ -854,7 +852,6 @@ tl_status_t tl_memtable_seal_ex(tl_memtable_t* mt, tl_mutex_t* mu, tl_cond_t* co
     size_t idx = tl_memtable_sealed_index(mt, mt->sealed_len);
     mt->sealed[idx] = mr;
     mt->sealed_len++;
-    mt->sealed_epoch++;
     TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);
 
     mt->last_inorder_ts = TL_TS_MIN;
@@ -945,7 +942,6 @@ void tl_memtable_pop_oldest(tl_memtable_t* mt, tl_cond_t* cond) {
     if (mt->sealed_len == 0) {
         mt->sealed_head = 0;
     }
-    mt->sealed_epoch++;
 
     tl_memrun_release(mr);
 

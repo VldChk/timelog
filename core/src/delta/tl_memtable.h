@@ -75,12 +75,6 @@ struct tl_memtable {
     size_t          sealed_head;      /* Ring buffer head (oldest index) */
     size_t          sealed_len;       /* Current queue length */
     size_t          sealed_max_runs;  /* Fixed capacity (from config) */
-    /*
-     * sealed_epoch is protected by memtable_mu only.
-     * Updated atomically when sealed queue changes (seal, pop).
-     * Used for flush synchronization and memview cache invalidation.
-     */
-    uint64_t        sealed_epoch;     /* Monotonic counter for queue changes */
 
     /*-----------------------------------------------------------------------
      * Configuration (immutable after init)

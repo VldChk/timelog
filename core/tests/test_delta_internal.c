@@ -36,8 +36,6 @@
 #include <stdlib.h>
 
 #ifdef TL_TEST_HOOKS
-extern volatile int tl_test_memview_force_retry_count;
-extern volatile int tl_test_memview_used_fallback;
 extern volatile int tl_test_kmerge_force_error_count;
 #endif
 
@@ -1415,8 +1413,6 @@ TEST_DECLARE(delta_memview_captures_head_sorted_and_pins_runs) {
     tl_memtable_destroy(&mt);
     tl_mutex_destroy(&mu);
     tl__alloc_destroy(&alloc);
-
-    tl_test_memview_used_fallback = 0;
 }
 
 TEST_DECLARE(delta_memview_captures_concurrent_pins) {
@@ -1489,59 +1485,6 @@ TEST_DECLARE(delta_memview_copy_sealed_ring_order) {
     tl_mutex_destroy(&mu);
     tl__alloc_destroy(&alloc);
 }
-
-#ifdef TL_TEST_HOOKS
-TEST_DECLARE(delta_memview_copy_sealed_no_alloc_under_lock) {
-    tl_alloc_ctx_t alloc;
-    tl__alloc_init(&alloc, NULL);
-
-    tl_memtable_t mt;
-    tl_mutex_t mu;
-    tl_mutex_init(&mu);
-
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1024, 256, 2));
-    seal_one_memrun(&mt, &mu, 10);
-
-    tl_test_memview_force_retry_count = 0;
-    tl_test_memview_used_fallback = 0;
-
-    tl_memview_t mv;
-    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
-    TEST_ASSERT_EQ(0, tl_test_memview_used_fallback);
-
-    tl_memview_destroy(&mv);
-    tl_memtable_destroy(&mt);
-    tl_mutex_destroy(&mu);
-    tl__alloc_destroy(&alloc);
-}
-
-TEST_DECLARE(delta_memview_copy_sealed_retry_fallback) {
-    tl_alloc_ctx_t alloc;
-    tl__alloc_init(&alloc, NULL);
-
-    tl_memtable_t mt;
-    tl_mutex_t mu;
-    tl_mutex_init(&mu);
-
-    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 1024, 256, 2));
-    seal_one_memrun(&mt, &mu, 10);
-
-    tl_test_memview_force_retry_count = 5;
-    tl_test_memview_used_fallback = 0;
-
-    tl_memview_t mv;
-    TEST_ASSERT_STATUS(TL_OK, tl_memview_capture(&mv, &mt, &mu, &alloc));
-    TEST_ASSERT_EQ(1, tl_memview_sealed_len(&mv));
-    TEST_ASSERT_EQ(1, tl_test_memview_used_fallback);
-
-    tl_memview_destroy(&mv);
-    tl_memtable_destroy(&mt);
-    tl_mutex_destroy(&mu);
-    tl__alloc_destroy(&alloc);
-
-    tl_test_memview_force_retry_count = 0;
-}
-#endif
 
 TEST_DECLARE(delta_memview_capture_alloc_failure) {
     tl_alloc_ctx_t alloc;
@@ -3807,10 +3750,6 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memview_captures_head_sorted_and_pins_runs);
     RUN_TEST(delta_memview_captures_concurrent_pins);
     RUN_TEST(delta_memview_copy_sealed_ring_order);
-#ifdef TL_TEST_HOOKS
-    RUN_TEST(delta_memview_copy_sealed_no_alloc_under_lock);
-    RUN_TEST(delta_memview_copy_sealed_retry_fallback);
-#endif
     RUN_TEST(delta_memview_capture_alloc_failure);
     RUN_TEST(delta_memtable_insert_tombstone);
     RUN_TEST(delta_memtable_insert_tombstone_empty);

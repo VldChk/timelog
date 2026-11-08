@@ -6,13 +6,6 @@
 #include "../internal/tl_recvec.h"
 #include <string.h>
 
-/* Test hooks let unit tests force the capture path into its retry/fallback
- * branches that are otherwise hard to reach under normal scheduling. */
-#ifdef TL_TEST_HOOKS
-volatile int tl_test_memview_force_retry_count = 0;
-volatile int tl_test_memview_used_fallback = 0;
-#endif
-
 /*===========================================================================
  * Internal Helpers
  *===========================================================================*/
@@ -142,96 +135,37 @@ static void* dup_array(tl_alloc_ctx_t* alloc,
 }
 
 /*
- * Copy and pin the sealed memrun array using an epoch-validated two-phase
- * approach (H-09): snapshot the queue metadata under the lock, drop the lock
- * to allocate, then re-acquire and verify the queue is unchanged before
- * pinning. If the queue mutated under us we retry; after max_retries failed
- * attempts the final pass does both the allocation and the pin under the
- * lock, which is always correct and immune to livelock from a thrashing
- * producer but holds the lock longer.
+ * Pin the sealed memruns, oldest first. The caller holds writer_mu, which
+ * every seal and pop holds too, so the queue cannot change during the
+ * capture: the array is allocated off memtable_mu and the memruns pinned
+ * under it (D24: the epoch-validated retry and its locked fallback were
+ * dead code outside a test hook).
  */
 static tl_status_t copy_sealed_memruns(tl_memview_t* mv,
                                         const tl_memtable_t* mt,
                                         tl_mutex_t* memtable_mu) {
-    const int max_retries = 3;
-
-    /* Attempts 0..max_retries-1 allocate off-lock; the pass at max_retries is
-     * the under-lock fallback, which always succeeds or fails definitively,
-     * so the loop can only exit via return. */
-    for (int attempt = 0; ; attempt++) {
-        bool alloc_under_lock = (attempt >= max_retries);
-
-#ifdef TL_TEST_HOOKS
-        if (alloc_under_lock) {
-            tl_test_memview_used_fallback = 1;
-        }
-#endif
-
-        TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-        size_t len = mt->sealed_len;
-        size_t head = mt->sealed_head;
-        uint64_t epoch = mt->sealed_epoch;
-        if (len == 0) {
-            mv->sealed = NULL;
-            mv->sealed_len = 0;
-            TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            return TL_OK;
-        }
-
-        if (!alloc_under_lock) {
-            TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-        }
-
-        if (tl__alloc_would_overflow(len, sizeof(tl_memrun_t*))) {
-            if (alloc_under_lock) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            }
-            return TL_EOVERFLOW;
-        }
-
-        tl_memrun_t** sealed = (tl_memrun_t**)tl__malloc(mv->alloc,
-                                                          len * sizeof(tl_memrun_t*));
-        if (sealed == NULL) {
-            if (alloc_under_lock) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            }
-            return TL_ENOMEM;
-        }
-
-        if (!alloc_under_lock) {
-            /* Validate the snapshot is still current. Any change to length,
-             * head, or epoch means a seal/pop happened while the lock was
-             * released and the pointers we are about to read could now be
-             * stale. */
-            TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            if (mt->sealed_len != len ||
-                mt->sealed_head != head ||
-                mt->sealed_epoch != epoch) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-                tl__free(mv->alloc, sealed);
-                continue;
-            }
-
-#ifdef TL_TEST_HOOKS
-            if (tl_test_memview_force_retry_count > 0) {
-                tl_test_memview_force_retry_count--;
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-                tl__free(mv->alloc, sealed);
-                continue;
-            }
-#endif
-        }
-
-        for (size_t i = 0; i < len; i++) {
-            tl_memrun_t* mr = tl_memtable_sealed_at(mt, i);
-            sealed[i] = tl_memrun_acquire(mr);
-        }
-        TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-
-        mv->sealed = sealed;
-        mv->sealed_len = len;
+    size_t len = mt->sealed_len;
+    if (len == 0) {
         return TL_OK;
     }
+    if (tl__alloc_would_overflow(len, sizeof(tl_memrun_t*))) {
+        return TL_EOVERFLOW;
+    }
+    tl_memrun_t** sealed = (tl_memrun_t**)tl__malloc(mv->alloc, len * sizeof(tl_memrun_t*));
+    if (sealed == NULL) {
+        return TL_ENOMEM;
+    }
+
+    TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
+    TL_ASSERT(mt->sealed_len == len);
+    for (size_t i = 0; i < len; i++) {
+        sealed[i] = tl_memrun_acquire(tl_memtable_sealed_at(mt, i));
+    }
+    TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
+
+    mv->sealed = sealed;
+    mv->sealed_len = len;
+    return TL_OK;
 }
 
 /*===========================================================================
@@ -293,8 +227,7 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
         mv->active_tombs_len = mt->tombs_len;
     }
 
-    /* Sealed memruns live behind memtable_mu; the helper acquires it as part
-     * of its epoch-validated capture protocol. */
+    /* Sealed memruns live behind memtable_mu; the helper pins them under it. */
     status = copy_sealed_memruns(mv, mt, memtable_mu);
     if (status != TL_OK) {
         goto fail;
