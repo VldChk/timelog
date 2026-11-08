@@ -80,6 +80,7 @@ if(MSVC)
         ${_timelog_msvc_warn_flags}
         /wd4100                 # Unreferenced formal parameter (allow)
         /wd4127                 # Conditional expression is constant (assert macros, while(1))
+        /wd4130                 # Logical operation on a string literal's address (TL_ASSERT(x && "text"))
         /wd4189                 # Local variable initialized but not referenced
         /wd4200                 # Zero-sized array (flexible array member)
         /experimental:c11atomics # <stdatomic.h> backend for tl_atomic.h (D1);

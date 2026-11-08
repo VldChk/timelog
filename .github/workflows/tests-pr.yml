@@ -249,7 +249,7 @@ jobs:
           -DTIMELOG_BUILD_PY_TESTS=OFF
 
       - name: Build the core tests
-        run: cmake --build build --target test_timelog --config Debug -j 2
+        run: cmake --build build --target timelog test_timelog --config Debug -j 2
 
       - name: Run pure C tests by group
         run: ctest --test-dir build -C Debug -L core_group -j 4 --output-on-failure --no-tests=error
