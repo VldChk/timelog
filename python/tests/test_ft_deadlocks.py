@@ -496,7 +496,8 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
     chunks of 4096, so pin_lock's longest hold during the close does not grow with the blocked payloads. CP1's exit
     moved its blocked list node by node under pin_lock: about 2 ms of holder CPU per 1M payloads, 95-154x the hold for
     10k (lock_probes.py hold_exit), while other readers waited for it spinning and a stop-the-world waited for them.
-    A hold is the holder's CPU time (Timelog._lock_stats())."""
+    Counted with the test build's Timelog._lock_stats(): the close hands all n back in one retired-stack push. The
+    longest hold, the holder's CPU time, is only printed: CPU time cannot decide a test (F-171 row, cp9a)."""
     _require_hooks(compat_runtime)
     import array
 
@@ -511,16 +512,14 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
         pending = log.retired_queue_len
         log._lock_stats(True)
         reader.close()                              # the exit, and its drain: n payloads gated again and released
-        hold, left = log._lock_stats(True)["pin_lock"][1], log.retired_queue_len
+        st, left = log._lock_stats(True), log.retired_queue_len
         log.close()
         assert pending == n and left == 0, f"trigger not reached: {pending} of {n} blocked, {left} left after the close"
-        return hold
+        assert st["pushes"] == 1, f"closing a reader that blocks {n} payloads took {st['pushes']} retired-stack pushes"
+        return st["pin_lock"][1]
 
-    # 100x the payloads, the shortest of 3 closes per size: other processes' memory traffic now and then stretches one
-    # 4096-node hold of a big close past 10x (lock_probes.py HOLD); CP1's O(blocked) exit is ~100x in every close.
-    small, big = (min(close_hold(n) for _ in range(3)) for n in (5_000, 500_000))
-    assert big < 10 * small, (f"closing a reader that blocks 500k payloads holds pin_lock {big / small:.1f}x as long "
-                              f"as one that blocks 5k ({big / 1e3:.0f} us of CPU)")
+    small, big = (close_hold(n) for n in (5_000, 500_000))
+    print(f"longest pin_lock hold: {big / small:.1f}x for 100x the blocked payloads ({big / 1e3:.0f} us of CPU)")
 
 
 @pytest.mark.freethreading
