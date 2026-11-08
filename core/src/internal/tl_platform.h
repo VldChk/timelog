@@ -28,12 +28,10 @@
         #define TL_INLINE        static __forceinline
     #endif
     #define TL_ASSUME(x)     __assume(x)
-    #define TL_UNREACHABLE() __assume(0)
     #define TL_THREAD_LOCAL  __declspec(thread)
 #else
     #define TL_INLINE        static inline __attribute__((always_inline))
     #define TL_ASSUME(x)     do { if (!(x)) __builtin_unreachable(); } while(0)
-    #define TL_UNREACHABLE() __builtin_unreachable()
     #define TL_THREAD_LOCAL  _Thread_local
 #endif
 
@@ -133,14 +131,6 @@
 #else
     #include <stdlib.h>
     #define TL_VERIFY(cond) do { if (!(cond)) abort(); } while(0)
-#endif
-
-/*===========================================================================
- * MSVC Intrinsics
- *===========================================================================*/
-
-#if defined(TL_COMPILER_MSVC)
-    #include <intrin.h>
 #endif
 
 #endif /* TL_PLATFORM_H */
