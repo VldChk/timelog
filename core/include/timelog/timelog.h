@@ -210,8 +210,8 @@ typedef enum tl_log_level {
  * All or nothing: leave every function NULL to use libc, or set malloc_fn,
  * realloc_fn and free_fn (calloc_fn is optional; without it, calloc is
  * malloc + memset). tl_open() rejects any other combination with TL_EINVAL.
- * The engine's internal sorts call libc qsort, which may allocate memory of
- * its own outside this allocator.
+ * The engine's sorts call no libc qsort: their scratch memory comes from this
+ * allocator. The Python binding installs none, so its logs use libc.
  *
  * Allocator callbacks may run on writer, reader, or maintenance threads and
  * some internal paths call them while holding timelog mutexes. Implementations
