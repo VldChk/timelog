@@ -50,6 +50,34 @@ Current release support gates:
 - packaging smoke for regular and free-threaded wheel families, and the
   hardening of every Linux wheel (full RELRO, stack protector, FORTIFY).
 
+## Local Validation Matrix
+
+`demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
+sanitizer. A release's "validation matrix green" means its full tier, on the commit
+the note names.
+
+```bash
+python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static
+python3 demo/ci/validate_matrix.py --root DIR --tier full             # every leg
+python3 demo/ci/validate_matrix.py --root DIR --legs c-tsan,py-313    # the legs you name
+```
+
+Interpreters come from the `TL_PY_<KEY>` variables (`312`, `313`, `314`, `314T`, `DBG`,
+`DBGFT`, `TSANFT`). A leg whose prerequisite is missing is SKIP, with its reason in the
+summary, and the full tier then exits 3: a skip is not green.
+
+The `lab-313` and `lab-314t` legs and half of `ft-tsan-full` run `lab/`, a private
+differential and property suite that only the maintainer's checkout holds. No CI
+workflow runs it. In a checkout without it the two legs SKIP and `ft-tsan-full` says so
+in its notes. `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch that may be pushed:
+the history of `TIP` with `lab/` filtered out of every commit, and the commit IDs in
+`demo/ci/revert_map.txt` and `revert_deferred.txt` rewritten to the new ones. It pushes
+nothing.
+
+The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
+`python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
+children, whose tests then fail "trigger not reached": delete it.
+
 ## Demo/Verifier Runtime Behavior
 
 1. `demo/timelog_demo.py` bootstrap:

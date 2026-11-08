@@ -46,6 +46,7 @@ FT_KEYS = {"314t", "dbgft"}
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
 LAB_ALL = 126
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
+NO_LAB = "no tracked lab/ in the tree: it stays private, and demo/ci/strip_lab.py filters it out of what is pushed"
 # An sdist's top level (F-081): what builds and tests the package, as pyproject.toml's sdist.exclude keeps it, and the
 # backend's PKG-INFO
 SDIST_TOP = ["CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "bindings", "core", "pyproject.toml", "python"]
@@ -467,6 +468,21 @@ def leg_ft_tsan(L: Leg) -> None:
         raise Fail(f"pytest rc={rc}, {n} TSan findings")
 
 
+def ft_tsan_lab(L: Leg, py: str, pkg: Path, env: dict, rep: Path, wrap) -> tuple[int, str]:
+    """ft-tsan-full's lab half: (rc, why the scenario count is short). A checkout without the private lab has no such
+    half: the note says so, and the rest of the leg still judges."""
+    if not tracked(["lab/run_lab.py"]):
+        L.notes.append(f"lab: {NO_LAB}")
+        return 0, ""
+    home = private_home(L.a.root / "labhome-tsanft", pkg, ["lab"])
+    # ponytail: the two concurrent domains only: the whole lab under an instrumented interpreter takes over 30 minutes
+    doms = [a for d in LAB_CONCURRENT for a in ("--domain", d)]
+    rc = L.sh(wrap([py, home / "lab" / "run_lab.py", *doms, "--report", rep / "lab.md"]),
+              env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800)
+    L.notes.append("lab: " + L.tail(r"TOTAL:"))
+    return rc, lab_count(L.tail(r"TOTAL:"), sum(LAB_CONCURRENT.values()))
+
+
 def leg_ft_tsan_full(L: Leg) -> None:
     """The whole suite and the lab's concurrent domains on a TSan-built free-threaded CPython (TL_PY_TSANFT):
     unlike ft-tsan, TSan sees the interpreter's own locks, GC and refcounting."""
@@ -486,13 +502,8 @@ def leg_ft_tsan_full(L: Leg) -> None:
     rc = L.sh(wrap([py, *PYTEST, "--timeout=1800", "python/tests",
                     "-m", "not stress and not timing"]), env=env, timeout=7200)
     L.notes.append(L.tail(r"(passed|failed|error)"))
-    home = private_home(L.a.root / "labhome-tsanft", pkg, ["lab"])
-    # ponytail: the two concurrent domains only: the whole lab under an instrumented interpreter takes over 30 minutes
-    doms = [a for d in LAB_CONCURRENT for a in ("--domain", d)]
-    rc = L.sh(wrap([py, home / "lab" / "run_lab.py", *doms, "--report", rep / "lab.md"]),
-              env={**env, "TIMELOG_LAB_SCALE": "1"}, timeout=1800) or rc
-    L.notes.append("lab: " + L.tail(r"TOTAL:"))
-    short = lab_count(L.tail(r"TOTAL:"), sum(LAB_CONCURRENT.values()))
+    lab_rc, short = ft_tsan_lab(L, py, pkg, env, rep, wrap)
+    rc = lab_rc or rc
     n = tsan_count(L, rep, stock=False)
     if rc or n or short:
         raise Fail(f"rc={rc}, {n} TSan findings" + (f"; {short}" if short else ""))
@@ -500,7 +511,7 @@ def leg_ft_tsan_full(L: Leg) -> None:
 
 def leg_lab(L: Leg, key: str) -> None:
     if not tracked(["lab/run_lab.py"]):
-        raise Skip("no tracked lab/ in the tree")
+        raise Skip(NO_LAB)
     py = interp(key)
     pkg = L.stage(key, L.build(f"py-{key}", "Release", py=py))
     home = private_home(L.a.root / f"labhome-{key}", pkg, ["lab"])  # the lab puts <parent>/python first

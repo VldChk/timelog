@@ -995,6 +995,91 @@ class MatrixMachineryTests(unittest.TestCase):
             background.compact()
             self.assertEqual(background.log.steps, 1, "the worker does the work there")
 
+    def test_f150_no_workflow_names_the_lab(self) -> None:
+        # Owner decision 1: lab/ stays private, so no workflow can run it, and none may promise it.
+        files = sorted(WORKFLOWS.glob("*.yml"))
+        self.assertTrue(files, "trigger not reached: no workflow to scan")
+        self.assertEqual([p.name for p in files if re.search(r"\blab\b|run_lab", p.read_text(encoding="utf-8"))], [])
+
+    def test_f150_the_lab_legs_say_why_without_a_lab(self) -> None:
+        # What strip_lab.py makes must still run: the lab legs skip and ft-tsan-full's lab half is a note, with the reason.
+        with mock.patch.object(vm, "tracked", return_value=[]):
+            with self.assertRaisesRegex(vm.Skip, "no tracked lab/"):
+                vm.leg_lab(mock.Mock(), "313")
+            leg = mock.Mock(notes=[])
+            self.assertEqual(vm.ft_tsan_lab(leg, "py", Path("pkg"), {}, Path("rep"), lambda c: c), (0, ""))
+            leg.sh.assert_not_called()
+            self.assertRegex(leg.notes[0], "no tracked lab/")
+
+    def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
+        # Owner decision 1 promised this script. A history with lab/ from its second commit, a commit that changes lab/
+        # alone, a side branch merged in, and maps that name the commits.
+        map_file, deferred = "demo/ci/revert_map.txt", "demo/ci/revert_deferred.txt"
+        with tempfile.TemporaryDirectory() as td:
+            ident = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+                     "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", td, *args], check=True, capture_output=True, text=True,
+                                      env={**os.environ, **ident}).stdout.strip()
+
+            def commit(message: str, files: dict[str, str]) -> str:
+                for name, body in files.items():
+                    path = Path(td) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(body)
+                git("add", "-A")
+                git("commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            old = commit("before the lab", {"a": "1\n", map_file: "", deferred: ""})
+            with_lab = commit("the lab and a fix", {"a": "2\n", "lab/run.py": "x\n"})
+            lab_only = commit("the lab alone", {"lab/run.py": "y\n"})
+            git("switch", "-q", "-c", "side", old)
+            side = commit("side", {"b": "1\n"})
+            git("switch", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+            fixed = commit("a fix", {"a": "3\n"})
+            tip = commit("the maps", {
+                map_file: (f"# on {fixed[:7]}\n{old[:7]} F-1\n{with_lab[:9]} F-2  # and {fixed[:7]}\n{lab_only[:7]} none\n"
+                           f"{side[:7]} F-3\n{fixed} F-4\n"),
+                deferred: f"F-9 ci see {fixed[:7]}\n"})
+            git("tag", "kept", tip)
+
+            def strip() -> subprocess.CompletedProcess:
+                return subprocess.run([sys.executable, str(CI / "strip_lab.py"), tip, "pushable", "--repo", td],
+                                      capture_output=True, text=True, env={**os.environ, **ident})
+
+            done = strip()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            before = git("rev-parse", "pushable")
+            self.assertEqual(strip().returncode, 2, "a branch that exists stays as it is")
+            self.assertEqual(git("rev-parse", "pushable"), before)
+            self.assertEqual((git("rev-parse", "main"), git("rev-parse", "kept")), (tip, tip), "no other ref moves")
+            self.assertEqual(git("rev-list", "--full-history", "pushable", "--", "lab"), "")
+            for c in git("rev-list", "pushable").split():
+                self.assertEqual(git("ls-tree", c, "lab"), "", c)
+            self.assertEqual(git("diff", "--name-only", tip, "pushable", "--", ":!lab", f":!{map_file}", f":!{deferred}"), "")
+            subjects = git("log", "--format=%s", "pushable").splitlines()
+            self.assertNotIn("the lab alone", subjects)
+            self.assertIn("the lab and a fix", subjects)
+            self.assertIn("merge side", subjects)
+            for keeps in (old, side):  # older commits, and a side branch without lab/, keep their IDs
+                git("merge-base", "--is-ancestor", keeps, "pushable")
+            new = git("show", f"pushable:{map_file}")
+            self.assertNotIn(lab_only[:7], new, "the line of a dropped commit goes")
+            self.assertNotIn(with_lab[:9], new)
+            self.assertNotIn(fixed[:7], new)
+            self.assertNotIn(fixed[:7], git("show", f"pushable:{deferred}"))
+            ids = [ln.split()[0] for ln in new.splitlines() if not ln.startswith("#")]
+            self.assertEqual(len(ids), 4)
+            for token in ids:
+                git("merge-base", "--is-ancestor", token, "pushable")
+            same = ("log", "-1", "--format=%an %ae %ad %cn %ce %cd %B", "--date=raw")
+            self.assertEqual(git(*same, "pushable~1"), git(*same, tip), "a commit's bytes but its tree and parents")
+            self.assertIn("revert map", git("log", "-1", "--format=%s", "pushable"))
+
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"
         if not run_lab.is_file():

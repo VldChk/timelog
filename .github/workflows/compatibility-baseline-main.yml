@@ -44,7 +44,7 @@ jobs:
           # Layer B is supported (Py_mod_gil = Py_MOD_GIL_NOT_USED). The
           # freethreading leg runs the Py_mod_gil-honored import check and
           # the LLD §7.5-7.9 stress suite. Every leg runs the stress tests at
-          # full depth (F-083); no CI leg is a soak: the long soak is the local lab.
+          # full depth (F-083); no CI leg is a soak: the long soak runs locally.
           - leg-label: freethreading-3.14t-ubuntu
             os: ubuntu-latest
             python-version: "3.14t"
