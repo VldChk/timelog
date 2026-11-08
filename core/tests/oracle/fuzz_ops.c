@@ -64,6 +64,12 @@ static uint64_t rnd(void) {
     return z ^ (z >> 31);
 }
 static uint64_t rndn(uint64_t n) { return n ? rnd() % n : 0; }
+/* A seed's generator state, mixed (F-215): rnd() only adds the golden ratio to its state, so without the mix seed s + 1
+ * is seed s one draw later. */
+static uint64_t seed_state(int cfg_id, uint64_t seed) {
+    g_rng = seed * 0x9E3779B97F4A7C15ULL + (uint64_t)cfg_id * 1000003ULL + 1;
+    return rnd();
+}
 static bool chance(unsigned pct) { return rndn(100) < pct; }
 
 /*---------------------------------------------------------------------------*/
@@ -1128,7 +1134,11 @@ static void quiesce_check(void) {
 static void setup(int cfg_id, uint64_t seed) {
     memset(&G, 0, sizeof G);
     G.cfg_id = cfg_id; G.seed = seed;
-    g_rng = seed * 0x9E3779B97F4A7C15ULL + (uint64_t)cfg_id * 1000003ULL + 1;
+    /* How many draws seed s is from seed s + 1 (the inverse of the golden ratio divides their distance): no run may
+     * reach the other's stream (F-215). */
+    uint64_t draws = (seed_state(cfg_id, seed + 1) - seed_state(cfg_id, seed)) * 0xF1DE83E19937733DULL;
+    if (draws < (1ULL << 40) || -draws < (1ULL << 40)) die("seeds %" PRIu64 " and +1 are %" PRIu64 " draws apart", seed, draws);
+    g_rng = seed_state(cfg_id, seed);
     tl_config_t* c = &G.cfg;
     tl_config_init_defaults(c);
     c->maintenance_mode = TL_MAINT_DISABLED;
