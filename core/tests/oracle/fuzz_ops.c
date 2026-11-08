@@ -50,7 +50,7 @@
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
 #include "storage/tl_window.h"    /* TL_GRID_MAX, tl_grid_t, tl_grid_window */
 
-/* The engine's window grid, under maint_mu (tl_compaction.c; the library always builds with TL_TEST_HOOKS). */
+/* The engine's window grid, under maint_mu (tl_compaction.c; the tests' library timelog_hooks has TL_TEST_HOOKS). */
 uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
 
 /*---------------------------------------------------------------------------*/

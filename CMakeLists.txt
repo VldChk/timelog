@@ -273,6 +273,13 @@ endif()
 add_library(timelog ${TIMELOG_LIB_TYPE} ${TIMELOG_SOURCES})
 set_target_properties(timelog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# The tests' copy of the library (F-040): the same sources with the test seams
+# of TL_TEST_HOOKS (failpoints, counters, the tl_test_* functions). The core
+# tests, the binding's C tests and the oracles link it; libtimelog and the
+# extension never carry the seams. Built only for a target that links it.
+add_library(timelog_hooks STATIC EXCLUDE_FROM_ALL ${TIMELOG_SOURCES})
+target_compile_definitions(timelog_hooks PRIVATE TL_TEST_HOOKS)
+
 # Fat LTO objects (machine code next to the LTO bytecode) let an installed or
 # embedded libtimelog.a link without the compiler's LTO plugin, from GCC and
 # Clang 17+ alike (F-156). Only the static archive needs them: a wheel
@@ -285,18 +292,24 @@ if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)
     endif()
 endif()
 
-target_include_directories(timelog
-    PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/core/include>
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/storage
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/delta
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/query
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/maint
-)
-
-# Enable test hooks for deterministic failpoint testing (Phase 9)
-# This exposes tl_test_force_ebusy_count in tl_compaction.c
-target_compile_definitions(timelog PRIVATE TL_TEST_HOOKS)
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+endif()
+foreach(_tl_lib IN ITEMS timelog timelog_hooks)
+    target_include_directories(${_tl_lib}
+        PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/core/include>
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/storage
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/delta
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/query
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/maint
+    )
+    # Link pthread on POSIX systems. Adaptive code uses llround; export libm so
+    # all timelog consumers link cleanly on Unix.
+    if(NOT WIN32)
+        target_link_libraries(${_tl_lib} PUBLIC m PRIVATE Threads::Threads)
+    endif()
+endforeach()
 
 # Export/import macros for shared builds. The soname carries MAJOR.MINOR: a
 # minor release may change the C ABI (1.5.0 appends maint_failures to
@@ -310,14 +323,6 @@ if(TIMELOG_BUILD_SHARED)
         VERSION ${PROJECT_VERSION}
         SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     )
-endif()
-
-# Link pthread on POSIX systems
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    # Adaptive code uses llround; export libm so all timelog consumers link cleanly on Unix.
-    target_link_libraries(timelog PUBLIC m)
-    target_link_libraries(timelog PRIVATE Threads::Threads)
 endif()
 
 # =============================================================================
@@ -352,7 +357,7 @@ if(TIMELOG_BUILD_CORE_TESTS)
     )
 
     add_executable(test_timelog ${TEST_SOURCES})
-    target_link_libraries(test_timelog PRIVATE timelog)
+    target_link_libraries(test_timelog PRIVATE timelog_hooks)
     target_include_directories(test_timelog
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/storage
@@ -470,7 +475,7 @@ if(NOT WIN32)
     endif()
     foreach(_tl_oracle IN LISTS _tl_oracles)
         add_executable(oracle_${_tl_oracle} EXCLUDE_FROM_ALL core/tests/oracle/${_tl_oracle}.c)
-        target_link_libraries(oracle_${_tl_oracle} PRIVATE timelog Threads::Threads)
+        target_link_libraries(oracle_${_tl_oracle} PRIVATE timelog_hooks Threads::Threads)
         target_include_directories(oracle_${_tl_oracle} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
     endforeach()
     if(TARGET oracle_lf_ops)

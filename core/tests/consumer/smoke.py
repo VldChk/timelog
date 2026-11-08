@@ -19,7 +19,8 @@ cache would hide a changed default).
            is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read from the link command)
   mingw    a top-level MinGW Debug configure (clang for x86_64-w64-windows-gnu, which sets CMake's MINGW) defaults
            to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here)
-  install  the core component installs libtimelog.a, and it links without GCC's LTO plugin (clang -fno-lto)
+  install  the core component installs libtimelog.a, without the test seams (TL_TEST_HOOKS' tl_test_* symbols,
+           F-040), and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
            build type keeps none (CMakeLists.txt here checks both at configure)
   clang_embed  a Clang Release parent links the embedded libtimelog.a (fat LTO objects), and so does gcc (F-204)
@@ -159,6 +160,8 @@ def install() -> None:
     tl = fresh("tl")
     sh("cmake", "--install", build, "--component", "core", "--prefix", tl)
     need((tl / "lib" / "libtimelog.a").is_file(), "cmake --install --component core installs no libtimelog.a")
+    seams = sorted(set(re.findall(r" [A-Za-z] (tl_+test_\w+)$", sh("nm", tl / "lib" / "libtimelog.a"), re.M)))
+    need(not seams, f"the installed libtimelog.a carries the test seams {', '.join(seams)} (F-040)")
     if not clang:
         print("SKIP: the clang -fno-lto link of the installed archive (clang not found)")
         return

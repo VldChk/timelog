@@ -912,6 +912,13 @@ mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARG
 mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
     why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "
         "sanitized_install")
+# ---- core/U7 (CP8): API and build hygiene (F-040, F-115, F-117) -------------------------------------------------------
+mut("F-040", "consumer", "killed",
+    (CM, "target_compile_definitions(timelog_hooks PRIVATE TL_TEST_HOOKS)\n",
+     "target_compile_definitions(timelog_hooks PRIVATE TL_TEST_HOOKS)\n"
+     "target_compile_definitions(timelog PRIVATE TL_TEST_HOOKS)   # MUTANT: 1.4.0's seams in every build\n"),
+    why="the shipped library carries the test seams again, failpoints and counters in every build and wheel, as in "
+        "1.4.0; check install")
 # The stress scans compare handles too (F-116, cp2b-v-5): each read record carries its neighbour's handle.
 _ITER_NEXT = "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n"
 _NEIGHBOUR = (TL, _ITER_NEXT,
