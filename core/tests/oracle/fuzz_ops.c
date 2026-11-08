@@ -739,7 +739,7 @@ static tl_status_t do_flush(void) {
     bool fired = fault_fired(); disarm();
     n_flush++;
     if (st == TL_ENOMEM && fired) n_enomem++;
-    else if (st != TL_OK && !(st == TL_EBUSY && G.background))   /* the worker can win every publish retry */
+    else if (st != TL_OK)
         die("tl_flush -> %s (fault injected=%d)", tl_strerror(st), fired);
     process_drops();
     return st;
@@ -971,7 +971,7 @@ static void converge_background(void) {
         if (in_mem == 0 && stt.segments_l0 == 0 && stt.tombstone_count == 0) break;
         if (in_mem > 0 || (stt.tombstone_count > 0 && stt.segments_l0 == 0)) {
             tl_status_t st = tl_flush(g_tl);
-            if (st != TL_OK && st != TL_EBUSY) die("quiesce tl_flush -> %s", tl_strerror(st));
+            if (st != TL_OK) die("quiesce tl_flush -> %s", tl_strerror(st));
         }
         if (tl_compact(g_tl) != TL_OK) die("quiesce tl_compact failed");
         uint64_t left = in_mem + stt.segments_l0 + stt.tombstone_count;
@@ -1003,7 +1003,7 @@ static bool held_worker_wait(void) {
     tl_status_t st = tl_delete_range(g_tl, t1, t1 + 1);
     if (st != TL_OK && st != TL_EBUSY) die("held worker: delete_range -> %s", tl_strerror(st));
     oracle_delete(t1, t1 + 1);
-    if ((st = tl_flush(g_tl)) != TL_OK && st != TL_EBUSY) die("held worker: tl_flush -> %s", tl_strerror(st));
+    if ((st = tl_flush(g_tl)) != TL_OK) die("held worker: tl_flush -> %s", tl_strerror(st));
     process_drops();
     tl_compact(g_tl);
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 30;
