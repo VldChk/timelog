@@ -957,6 +957,65 @@ static tl_ts_t api_fill_sealed(tl_timelog_t* tl, uint64_t runs) {
     return ts;
 }
 
+/* F-136: TL_EBUSY from a write means the write is applied: each write below
+ * finds the sealed queue full, returns TL_EBUSY and takes effect, exactly once;
+ * the relief is a flush, not a retry. */
+TEST_DECLARE(f136_ebusy_means_committed) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 480;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 0;
+
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    static tl_record_t recs[1100];
+    test_model_t model = { recs, 0 };
+    tl_snapshot_t* snap = NULL;
+
+    tl_status_t st = TL_OK;
+    tl_ts_t ts = 0;
+    while (st == TL_OK && ts < 1000) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+        model.recs[model.len++] = (tl_record_t){ ts, (tl_handle_t)(ts + 1) };
+        ts++;
+    }
+    TEST_ASSERT_MSG(st == TL_EBUSY, "trigger not reached: the sealed queue never filled");
+
+    /* One more append, one batch, then the two deletes: all still busy. */
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    model.recs[model.len++] = (tl_record_t){ ts, (tl_handle_t)(ts + 1) };
+    ts++;
+    tl_record_t batch[3];
+    for (int i = 0; i < 3; i++) {
+        batch[i] = (tl_record_t){ ts, (tl_handle_t)(ts + 1) };
+        model.recs[model.len++] = batch[i];
+        ts++;
+    }
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_append_batch(tl, batch, 3, 0));
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_delete_range(tl, 5, 10));
+    test_model_delete(&model, 5, 10);
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_delete_before(tl, 3));
+    test_model_delete(&model, TL_TS_MIN, 3);
+
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    bool matches = test_model_matches(&model, snap);
+    tl_ts_t last = 0;
+    tl_status_t last_st = tl_max_ts(snap, &last);
+    tl_snapshot_release(snap);
+    TEST_ASSERT_MSG(matches, "a busy write is not stored as written");
+    TEST_ASSERT_STATUS(TL_OK, last_st);
+    TEST_ASSERT_EQ(ts - 1, last);       /* the last timestamp is readable */
+
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    matches = test_model_matches(&model, snap);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    TEST_ASSERT_MSG(matches, "the flush that relieved the queue changed the records");
+}
+
 #ifdef TL_TEST_HOOKS
 extern tl_atomic_u32 tl_test_flush_fail_status;    /* tl_timelog.c */
 extern volatile int tl_test_force_ebusy_count;     /* tl_compaction.c */
@@ -1564,6 +1623,9 @@ void run_api_semantics_tests(void) {
 #ifdef __linux__
     RUN_TEST(f154_thread_create_failure_is_logged);
 #endif
+
+    /* TL_EBUSY contract of the write calls */
+    RUN_TEST(f136_ebusy_means_committed);
 
     /* Maintenance errors and stop latency */
 #ifdef TL_TEST_HOOKS

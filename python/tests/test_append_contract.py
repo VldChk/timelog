@@ -330,13 +330,53 @@ class TestRawExtendItemParse:
 
 
 class TestExtendBackpressure:
-    def test_f091_busy_extend_commits_the_whole_batch(self):
-        # Tiny memtable, 1-slot sealed queue, no wait: a later chunk of the
-        # stream finds the queue full (TL_EBUSY = committed + backpressure).
+    @pytest.mark.parametrize("policy", ["raise", "flush", "silent"])
+    @pytest.mark.parametrize("shape", ["list", "generator", "insert_on_error=False"])
+    def test_f136_extend_under_backpressure_commits_every_row_once(self, policy, shape):
+        # Tiny memtable, 1-slot sealed queue, no wait, no worker: a later chunk of
+        # the stream finds the queue full (TL_EBUSY = committed + backpressure).
+        tl = timelog.Timelog(maintenance="disabled", busy_policy=policy,
+                             memtable_max_bytes=4096, sealed_max_runs=1,
+                             sealed_wait_ms=0)
+        rows = [(i, str(i)) for i in range(3000)]
+        busy = 0
+        try:
+            if shape == "list":
+                tl.extend(rows)
+            elif shape == "generator":
+                tl.extend(r for r in rows)
+            else:
+                with pytest.warns(DeprecationWarning, match="insert_on_error"):
+                    tl.extend(rows, insert_on_error=False)
+        except timelog.TimelogBusyError as exc:
+            assert "All records were committed" in str(exc)
+            busy += 1
+        assert tl.busy_events > 0, "trigger not reached: no chunk found the queue full"
+        assert busy == (1 if policy == "raise" else 0)
+        assert list(tl) == rows   # every row, once, whatever the policy
+        tl.close()
+
+    def test_f136_append_and_delete_that_raise_keep_their_effect(self):
         tl = timelog.Timelog(maintenance="disabled", busy_policy="raise",
                              memtable_max_bytes=4096, sealed_max_runs=1,
                              sealed_wait_ms=0)
-        with pytest.raises(timelog.TimelogBusyError, match="All records were committed"):
-            tl.extend([(i, i) for i in range(3000)])
-        assert len(tl) == 3000   # the rows after the busy chunk were not dropped
+        rows = []
+        with pytest.raises(timelog.TimelogBusyError):
+            for i in range(100_000):
+                rows.append((i, str(i)))    # before the call: the row that raises is stored too
+                tl.append(i, str(i))
+        assert len(rows) < 100_000, "trigger not reached: the sealed queue never filled"
+        assert list(tl) == rows
+
+        with pytest.raises(timelog.TimelogBusyError):
+            tl.delete(5, 10)
+        rows = rows[:5] + rows[10:]
+        assert list(tl) == rows
+        with pytest.raises(timelog.TimelogBusyError):
+            tl.cutoff(3)
+        rows = rows[3:]
+        assert list(tl) == rows
+
+        tl.flush()                          # the relief the message names: nothing was retried
+        assert list(tl) == rows
         tl.close()

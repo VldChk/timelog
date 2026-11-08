@@ -622,10 +622,12 @@ mut("F-135-error-type", "py", "killed",
 # The two bp-wait rows: f136_write_waits_for_the_worker (test_concurrency.c), deterministic although threaded: the
 # worker is parked by a gated allocator until the write has counted its wait.
 mut("bp-wait-skipped", "core", "killed", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+    only("f136_write_waits_for_the_worker"), threaded=True,
     why="background backpressure never waits for the worker (re-anchored after F-031 and F-003)")
 mut("bp-wait-keeps-writer_mu", "core", "killed",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
+    only("f136_write_waits_for_the_worker"), threaded=True,
     why="backpressure wait holds writer_mu (COORD-21): the worker's publish blocks until the write times out")
 _BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        tl->config.sealed_wait_ms == 0) {"
 mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
@@ -2588,7 +2590,28 @@ mut("F-010-d5-batch", "core", "killed",
     (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
     only("f010_append_at_ts_max_is_rejected"),
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
-
+# ---- cp9a-contract (CP9a): the contract tests of F-136 (TL_EBUSY means applied) and F-087
+_F136_API = only("f136_ebusy_means_committed")
+_BUSY_EARLY = "    if (tl_memtable_should_seal(&tl->memtable)) {   /* MUTANT */\n        TL_UNLOCK_WRITER(tl);\n        return TL_EBUSY;\n    }\n"
+for _n, _a in [("append", "    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);\n"),
+               ("batch", "    tl_status_t insert_st = tl_memtable_insert_batch(&tl->memtable, records, n,\n"),
+               ("delete", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);\n")]:
+    mut(f"F-136-busy-{_n}-not-applied", "core", "killed", (TL, _a, _BUSY_EARLY + _a), _F136_API,
+        why=f"a {_n} that finds the sealed queue full returns TL_EBUSY without taking effect (f136_ebusy_means_committed)")
+mut("F-136-wait-timeout-ok", "core", "killed",
+    (TL, "    if (!have_space) {\n        return TL_EBUSY;\n    }\n\n    seal_st = try_seal_once", "    if (!have_space) {\n        return TL_OK;   /* MUTANT */\n    }\n\n    seal_st = try_seal_once"),
+    only("f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a write whose in-write wait timed out reports TL_OK: the caller never learns of the backpressure "
+        "(f136_write_wait_times_out_busy_and_stored)")
+mut("F-136-raising-row-rolled-back", "py", "killed",
+    (PYT, "        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */\n",
+     "        (void)tl_delete_range(self->tl, ts, ts + 1);   /* MUTANT: the row that raises is rolled back */\n"),
+    why="append() rolls back the row that raises TimelogBusyError (ebusy_raise_triggers_exception, binding ctest)")
+mut("F-136-extend-busy-rolled-back", "py", "killed",
+    (PYT, "    if (st == TL_OK || st == TL_EBUSY) {\n        /* The payloads were registered before the engine call",
+     "    if (st == TL_OK || (st == TL_EBUSY && atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE)) {   /* MUTANT */\n        /* The payloads were registered before the engine call"),
+    why="extend() under flush or silent treats a busy chunk as failed: it raises and loses rows "
+        "(test_f136_extend_under_backpressure_commits_every_row_once[...-flush], [...-silent])")
 
 def killer(out: str, rc: int) -> str:
     """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
