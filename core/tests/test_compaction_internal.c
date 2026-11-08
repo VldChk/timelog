@@ -3765,6 +3765,7 @@ TEST_DECLARE(f104_enomem_in_an_estimating_step_changes_nothing) {
             st = tl_maint_step(tl);
             g_cint_fail_at = 0;
             bool failed = g_cint_allocs >= k;
+            tl_status_t later_flush = tl_flush(tl);   /* a failed publish leaves no request up (F-214) */
             bool held = f104_live(tl, want[shape]);
             tl_status_t end = TL_OK;
             while (end == TL_OK) {
@@ -3781,7 +3782,7 @@ TEST_DECLARE(f104_enomem_in_an_estimating_step_changes_nothing) {
             snprintf(msg, sizeof msg, "shape %d, allocation %zu failed: the step returned %s (want ENOMEM), "
                      "the log read %s, the retry %s", shape, k, tl_strerror(st), held ? "right" : "wrong",
                      converged ? "converged" : "did not converge to the run without a failure");
-            TEST_ASSERT_MSG(st == TL_ENOMEM && held && converged, msg);
+            TEST_ASSERT_MSG(st == TL_ENOMEM && held && converged && later_flush == TL_OK, msg);
         }
         TEST_ASSERT_MSG(k > 1 && k < 1000, "trigger not reached: the step made no allocation, or too many");
     }

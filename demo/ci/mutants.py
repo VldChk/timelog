@@ -2016,9 +2016,31 @@ mut("F-225", "ci", "killed",
 mut("F-214", "core", "killed",
     (TL, "    while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {",
      "    while (0 && tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {   /* MUTANT */"),
-    only("f214_a_waiting_publish_goes_before_the_next_flush"), threaded=True,
+    only("f214_a_waiting_publish_goes_before_the_next_flush", "f214_a_drain_of_many_memruns_lets_the_publish_go_first"),
+    threaded=True,
     why="a flush no longer lets a waiting compaction publish go first: next to a tight flush loop, flush_mu's "
-        "unfairness lets hundreds of flushes publish ahead of it (f214_a_waiting_publish_goes_before_the_next_flush)")
+        "unfairness lets hundreds of flushes publish ahead of it, and on one CPU a drain publishes every memrun ahead "
+        "of it (f214_a_waiting_publish_goes_before_the_next_flush, f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
+mut("F-214-per-memrun", "core", "killed",
+    (TL, "    for (;;) {\n        flush_let_publish_first(tl);\n        tl_record_t* seal_dropped = NULL;",
+     "    flush_let_publish_first(tl);   /* MUTANT: once per tl_flush */\n    for (;;) {\n"
+     "        tl_record_t* seal_dropped = NULL;"),
+    only("f214_a_drain_of_many_memruns_lets_the_publish_go_first"), threaded=True,
+    why="a flush waits once per tl_flush, not before each memrun: a publish that asks in mid-drain waits for the whole "
+        "drain (f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
+mut("F-214-broadcast", "core", "killed",
+    (CMP, "    tl_cond_broadcast(&tl->publish_done);", "    tl_cond_signal(&tl->publish_done);   /* MUTANT */"),
+    only("f214_a_publish_wakes_every_flush_that_waits"),
+    why="a publish wakes one waiting flush: the other waits for good, and the 300 s test watchdog ends the run, the cost "
+        "of this kill (f214_a_publish_wakes_every_flush_that_waits)")
+mut("F-214-failed-build", "core", "killed",
+    (CMP, "        if (st != TL_OK) {\n            publish_unlock_flush(tl);\n            return st;\n        }\n"
+          "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
+     "        if (st != TL_OK) {\n            TL_UNLOCK_FLUSH(tl);   /* MUTANT: the request stays up */\n"
+     "            return st;\n        }\n#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {"),
+    only("f104_enomem_in_an_estimating_step_changes_nothing"),
+    why="a failed build leaves the publish's request up: every later flush waits for good, and the 300 s test watchdog "
+        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_changes_nothing)")
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
 # cache drops (CP6A-A-3, C-5), the oracle and seq-pin rows (C-4), the TSan handoff (C-3) -----------------------------
 mut("F-043-tombs-oracle", "oracle", "killed", _IVS,
