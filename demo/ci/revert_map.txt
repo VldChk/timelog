@@ -92,3 +92,8 @@ c032b07 none  # F-233, F-089, F-106, F-102, F-049 (cp7-fix-a): comments in timel
 8d0ff5d none  # F-104 (cp6d-fix-a): the TL_TEST_HOOKS counter tl_test_cuts, one relaxed add per published cut and nothing else; lf_ops reads it
 ee1d3df none  # F-029 (cp8-docs): comments in timelog.h, py_handle.h, py_handle.c and py_timelog.h only; docs
 0868efa none  # F-029 (coordinator): tl_close's comment in tl_timelog.c only
+09d3e50 none  # F-112 (core/U6, D20): deletes the MSVC C4702 pragma push/pop in tl_merge_iter.c, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job. Fix 652fd90 and row F-112 guard the code it surrounded
+9473430 none  # F-037 (core/U6): the seal's unreachable queue-full re-check becomes TL_VERIFY; no input reaches it (only sealers grow the queue, all under writer_mu, after their own room check)
+25f0737 none  # F-041 (core/U6): deletes intervals_coalesce's branch for an unbounded interval in front, which canonical sets never hold (now a TL_ASSERT), and tl_mul_overflow_i64's redundant INT64_MIN case (2,000,000 pairs agree with __builtin_mul_overflow)
+1d8aedf none  # F-111 (core/U6): tl__grow_array's three call sites pass a local void* instead of a punned typed pointer; the same code on every compiler here
+fbd0220 none  # F-041 (core/U6, D24): deletes the memview capture's retry and locked fallback, dead under writer_mu outside their test hook, with sealed_epoch and the hook's two tests
