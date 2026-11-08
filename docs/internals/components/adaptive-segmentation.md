@@ -40,7 +40,8 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
 - **The switch**: with L1, the estimate is compared with the window of the epoch that holds head, the sample's
   median timestamp, so a few far records in L0 cannot place the epoch. More than 2x apart, it switches: lo is the
   last L1 segment that starts at or below head, hi the next. The new epoch covers [b, c): b past lo's last record
-  (`TL_TS_MIN` without lo, and no switch when lo holds `TL_TS_MAX`), c at hi's window, where the old grid resumes
+  (`TL_TS_MIN` without lo, and no switch when lo reaches `TL_TS_MAX - 1`, the largest record timestamp: D5 stores
+  nothing past it), c at hi's window, where the old grid resumes
   (`tl_grid_split`), open-ended without hi; a new epoch 0 aligns at c. No gap (b at or past c), or a grid past 48
   epochs: no switch; the estimate still commits its basis and its freeze.
 - **The cut**: when lo's window reaches past b, `tl_compact_cut_init()` re-declares lo with the window [lo's start,
