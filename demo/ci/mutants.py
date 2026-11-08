@@ -2618,6 +2618,10 @@ mut("F-010-d5-batch", "core", "killed",
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
 
 # ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("F-216-warn-top", "py", "killed",
+    (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||\n", "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT */\n"),
+    why="the sentinel D5 advises, TL_TS_MAX - 1, warns and spends the warning, so -W error refuses it and a real ns "
+        "write goes unwarned (test_f216_the_sentinel_at_ts_max_minus_1_does_not_spend_the_warning)")
 mut("fuzz-no-new-execs", "ci", "killed",
     ("demo/ci/validate_matrix.py", "        elif new < 1:\n", "        elif False:   # MUTANT\n"),
     why="a fuzz run that replayed its corpus and ran no new input passes the leg, as every full tier did before F-236 "

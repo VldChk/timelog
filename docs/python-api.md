@@ -14,7 +14,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   the same text, and `extend()` raises the same for a row (see Write API).
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
   like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999. If so, pass
-  `time_unit`; passing any unit silences it. The warning changes nothing: the record is stored. The first such write
+  `time_unit`; passing any unit silences it. `TL_TS_MAX - 1`, the far future sentinel, is exempt. The warning changes
+  nothing: the record is stored. The first such write
   spends it, even one that `min_ts` then refuses. It stays armed until it fires, so a leading `append(0, obj)` or an
   `append(obj)` does not disarm it, and
   `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as

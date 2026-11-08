@@ -167,6 +167,7 @@ class Timelog(_CTimelog):
             from the data, in ticks of any unit. Without it, a timestamp
             above 9999-12-31 in ms, which looks like us or ns since 1970,
             warns once per log (UserWarning); the record is stored.
+            TL_TS_MAX - 1, the far future sentinel, is exempt.
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that

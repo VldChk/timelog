@@ -261,7 +261,9 @@ Focus: correctness fixes from the October 2026 review.
   anything.
 - A log opened without `time_unit` warns once (`UserWarning`) when a
   timestamp looks like µs or ns since 1970, above the ms value of
-  9999-12-31T23:59:59.999: if so, pass `time_unit`.
+  9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
+  future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
+  spends the warning.
   The warning changes nothing; the record is stored. The first such write
   spends it, even one that `min_ts` then refuses (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5

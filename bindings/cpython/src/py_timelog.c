@@ -317,12 +317,14 @@ static int tl_py_validate_record_ts(long long v)
 /**
  * F-216: one UserWarning per open log when time_unit was not passed and an
  * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
- * changes nothing. Call with no internal lock held: the warning may run Python
- * code. -1 when it raises (-W error).
+ * changes nothing. TL_TS_MAX - 1 is the far future sentinel that the ValueError
+ * of TL_TS_MAX advises, not a unit mistake, so it neither warns nor spends the
+ * warning. Call with no internal lock held: the warning may run Python code.
+ * -1 when it raises (-W error).
  */
 static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
-    if (ts <= TL_PY_UNIT_BOUND ||
+    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||
         !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
         !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
         return 0;

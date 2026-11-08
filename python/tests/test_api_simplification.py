@@ -131,6 +131,26 @@ def test_f216_no_unit_warning_when_time_unit_was_passed():
             assert len(log) == 2
 
 
+def test_f216_the_sentinel_at_ts_max_minus_1_does_not_spend_the_warning():
+    """F-216, D5: the ValueError of TL_TS_MAX advises TL_TS_MAX - 1 as the far
+    future sentinel. It stays silent under -W error, a later real ns write still
+    warns, and the value below it is not exempt."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        log = Timelog(maintenance="disabled")
+        log.append(_TS_MAX - 1, "far future")
+        assert len(log) == 1
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        log.append(_NS, None)
+        assert len(rec) == 1 and "nanoseconds" in str(rec[0].message)
+        log.close()
+    with warnings.catch_warnings(record=True) as rec, Timelog(maintenance="disabled") as log:
+        warnings.simplefilter("always")
+        log.append(_TS_MAX - 2, None)
+    assert len(rec) == 1
+
+
 # F-213: the six adaptive settings that do nothing until 2.0, with a valid value each
 _DEAD = {"alpha": 0.5, "warmup_flushes": 3, "stale_flushes": 2, "hysteresis_pct": 50,
          "failure_backoff_threshold": 1, "failure_backoff_pct": 50}
