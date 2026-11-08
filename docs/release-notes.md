@@ -99,9 +99,10 @@ Focus: correctness fixes from the October 2026 review.
   snapshot still reads it at the seal; 1.4.0 kept the doubled buffer of
   single appends: 24 bytes per row at a power-of-two `memtable_max_bytes`
   (every preset's), up to 32 at other sizes and after large batches.
-- Compaction works with records or deletes at the edges of the timestamp
-  range (`NaT`, `TL_TS_MIN`, `TL_TS_MAX`) and with a non-zero
-  `window_origin`; 1.4.0 raised from `maint_step()` and stopped compacting.
+- Compaction works with records at the edges of the timestamp range (`NaT`,
+  `TL_TS_MIN`, `TL_TS_MAX - 1`), with deletes up to `TL_TS_MAX`, and with a
+  non-zero `window_origin`; 1.4.0 raised from `maint_step()` and stopped
+  compacting.
 - An open reader no longer holds back payloads written after it opened; it
   delays only payloads inserted before it and removed after it (see
   `docs/operations.md`).

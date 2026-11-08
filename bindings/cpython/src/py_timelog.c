@@ -3342,13 +3342,11 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     pyit->closed = 0;
 
     /* The normalized range of view(), len() and repr, one switch per mode.
-     * range_unbounded marks [range_t1, +inf), TL_TS_MAX included: since(),
-     * all() and point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count
-     * ignores. RANGE(t1, TS_MAX) stays bounded and excludes TS_MAX (the
-     * half-open invariant), so never derive the flag from range_t2: the two
-     * differ by one record at the boundary. view() spans include TS_MAX
-     * exactly when the iterator does (F-010). len() counts this range in the
-     * pinned snapshot on first use, never here (F-089). */
+     * range_unbounded marks [range_t1, +inf): since(), all() and
+     * point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count ignores.
+     * RANGE(t1, TS_MAX) stays bounded (the half-open invariant); no record is
+     * at TL_TS_MAX (D5), so the two read the same records. len() counts this
+     * range in the pinned snapshot on first use, never here (F-089). */
     switch (mode) {
         case ITER_MODE_RANGE:
             pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;
@@ -3697,7 +3695,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "append(obj) | append(obj, ts=X) | append(ts, obj) -> None\n\n"
      "Append a record. With one positional arg and no ts, the timestamp is\n"
      "taken from the wall clock (scaled by time_unit). 'ts' may be given as a\n"
-     "keyword; the 2-positional form is (ts, obj).\n\n"
+     "keyword; the 2-positional form is (ts, obj).\n"
+     "A ts of TL_TS_MAX raises ValueError; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
     {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
@@ -3721,7 +3720,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "Single all-or-nothing batch append. mostly_ordered=None uses the\n"
      "instance's mostly_ordered_default; the flag is accepted for\n"
      "compatibility and currently ignored (sortedness is always verified).\n"
-     "Respects min_ts.\n\n"
+     "Respects min_ts. A timestamp of TL_TS_MAX raises ValueError and stores\n"
+     "nothing; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry."},
 
     {"delete_range", (PyCFunction)(void(*)(void))PyTimelog_delete_range, METH_FASTCALL,

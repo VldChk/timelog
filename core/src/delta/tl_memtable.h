@@ -18,7 +18,9 @@
  *
  * Thread Safety:
  * - Writer operations (insert, delete, seal) require external writer_mu
- * - Sealed queue operations require tl_timelog.memtable_mu (external)
+ * - Sealed queue operations require tl_timelog.memtable_mu (external); a
+ *   memview capture reads sealed_len under writer_mu alone, which every seal
+ *   and pop holds too (D24)
  * - The memtable does NOT own its lock; tl_timelog_t provides it
  *
  * Lock ordering:
@@ -66,7 +68,8 @@ struct tl_memtable {
     size_t          active_bytes_est; /* Estimated bytes (run + ooo + tombs) */
 
     /*-----------------------------------------------------------------------
-     * Sealed Queue (protected by tl_timelog.memtable_mu externally)
+     * Sealed Queue (protected by tl_timelog.memtable_mu externally; a memview
+     * capture reads sealed_len under writer_mu alone, D24)
      *
      * IMPORTANT: sealed[] is preallocated to sealed_max_runs at init.
      * No realloc ever occurs on the seal path.

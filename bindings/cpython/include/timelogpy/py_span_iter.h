@@ -102,7 +102,7 @@ int TlPyPageSpanIter_Check(PyObject* op, const tl_py_module_state_t* st);
  * @param timelog PyTimelog instance
  * @param t1      Range start (inclusive)
  * @param t2      Range end (exclusive; ignored when t2_unbounded)
- * @param t2_unbounded  Nonzero: the range is [t1, +inf), TL_TS_MAX included
+ * @param t2_unbounded  Nonzero: the range is [t1, +inf)
  * @param kind    "segment" (currently supported value)
  * @return New PageSpanIter object, or NULL on error with exception set
  */
