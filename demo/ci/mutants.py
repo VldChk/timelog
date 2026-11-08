@@ -919,6 +919,11 @@ mut("F-040", "consumer", "killed",
      "target_compile_definitions(timelog PRIVATE TL_TEST_HOOKS)   # MUTANT: 1.4.0's seams in every build\n"),
     why="the shipped library carries the test seams again, failpoints and counters in every build and wheel, as in "
         "1.4.0; check install")
+mut("F-115", "core", "killed",
+    ("core/src/maint/tl_adaptive.c", "static tl_ts_t tl__adaptive_bound(", "tl_ts_t tl__adaptive_bound("),
+    build_kills="no previous prototype for tl__adaptive_bound",
+    why="a helper without a prototype gets external linkage, as 1.4.0's five tl__adaptive_* did: the core target's "
+        "-Wmissing-prototypes gate fails the build")
 # The stress scans compare handles too (F-116, cp2b-v-5): each read record carries its neighbour's handle.
 _ITER_NEXT = "    tl_status_t st = tl_filter_iter_next(&it->filter, out);\n"
 _NEIGHBOUR = (TL, _ITER_NEXT,

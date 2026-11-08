@@ -72,6 +72,10 @@ extern "C" {
 
 /*===========================================================================
  * Forward declarations (opaque types)
+ *
+ * A const tl_timelog_t* or const tl_snapshot_t* parameter is logically const:
+ * the call changes no record, but may still take locks and update internal
+ * counters and caches.
  *===========================================================================*/
 
 typedef struct tl_timelog  tl_timelog_t;

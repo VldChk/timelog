@@ -304,6 +304,10 @@ foreach(_tl_lib IN ITEMS timelog timelog_hooks)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/query
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src/maint
     )
+    if(NOT MSVC)
+        # A function with external linkage has its prototype in a header (F-115)
+        target_compile_options(${_tl_lib} PRIVATE -Wmissing-prototypes)
+    endif()
     # Link pthread on POSIX systems. Adaptive code uses llround; export libm so
     # all timelog consumers link cleanly on Unix.
     if(NOT WIN32)
