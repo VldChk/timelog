@@ -1096,8 +1096,9 @@ mut("F-007", "py", "killed", (PYF, "            super().extend(iter(tuple(pairs)
 mut("F-007-note", "py", "killed", (PYT, "    if (committed > 0) {\n        /* PEP 678 note",
                                    "    if (0 && committed > 0) {   /* MUTANT */\n        /* PEP 678 note"),
     why="an error that stops extend() after a commit does not say how many records were committed")
-mut("F-019", "py", "killed", (PYF, "                    except (TypeError, OverflowError):\n"   # re-anchored by core/U6
-                                   "                        if not insert_on_error:\n",  # re-expressed by extend-like-append
+# F-019: re-expressed by extend-like-append, re-anchored by core/U6 (D5 added a second "if not insert_on_error:")
+mut("F-019", "py", "killed", (PYF, "                    except (TypeError, OverflowError):\n"
+                                   "                        if not insert_on_error:\n",
                               "                    except (TypeError, OverflowError):\n"
                               "                        if insert_on_error is False:   # MUTANT: the default skips again\n"),
     why="a default extend() skips a row whose timestamp append() rejects (owner D2; "
@@ -2528,7 +2529,7 @@ mut("no-cut", "core", "killed",
     why="a switch cuts nothing: the next compaction builds a window over lo's, H-14 refuses it with TL_EINVAL for good, "
         "and the worker's L0 never drains beside the readers (f104_switch_beside_readers)")
 # Re-expressed by core/U6 (D5): no record reaches TL_TS_MAX, so b = lo->max_ts + 1 cannot overflow, and the guard
-# stops a switch at TL_TS_MAX, the only gap past a segment that reaches TL_TS_MAX - 1. The mutant is the guard before D5.
+# stops a switch at TL_TS_MAX, the only gap past a segment that reaches TL_TS_MAX - 1. The mutant: the pre-D5 guard.
 mut("gap-ts-max", "core", "killed",
     (CMP, "    if (lo != NULL && lo->max_ts >= TL_TS_MAX - 1) {",
      "    if (lo != NULL && lo->max_ts == TL_TS_MAX) {   /* MUTANT: the guard before D5 */"),
@@ -2561,12 +2562,12 @@ mut("F-010-d5-py", "py", "killed",
     (PYT, "    if (v == TL_TS_MAX) {\n        PyErr_Format(PyExc_ValueError,",
      "    if (0 && v == TL_TS_MAX) {   /* MUTANT */\n        PyErr_Format(PyExc_ValueError,"),
     why="the binding leaves TL_TS_MAX to the core's TL_EINVAL: append() raises 'invalid argument', which does not "
-        "name the limit (test_f010_writes_at_ts_max_raise_and_store_nothing)")
+        "name the limit (test_f010_deletes_reach_every_record, test_f010_writes_at_ts_max_raise_and_store_nothing)")
 mut("F-010-d5-facade", "py", "killed",
     ("python/timelog/__init__.py", "                    if ts == TL_TS_MAX:   # append()'s error (D5)",
      "                    if False:   # MUTANT"),
     why="extend()'s check of a list lets TL_TS_MAX through to the engine's chunks: 4,096 records of the list are "
-        "stored before the row raises (test_f019_one_bad_row_in_a_list_stores_nothing[TL_TS_MAX-list])")
+        "stored before the row raises (test_f019_one_bad_row_in_a_list_stores_nothing[list-TL_TS_MAX])")
 mut("F-010-d5-batch", "core", "killed",
     (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
     only("f010_append_at_ts_max_is_rejected"),
