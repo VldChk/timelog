@@ -1076,11 +1076,13 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     return TL_EBUSY;
 }
 
-/* Called holding flush_mu before each flush publish: a compaction publish
- * that asked for flush_mu goes first (F-214). flush_mu is not fair: a flusher
- * that took it again before the woken publish ran kept the publish waiting
- * for thousands of flushes while L0 grew. The wait gives flush_mu up, so the
- * caller reads its state (the memrun to flush) after it. */
+/* Called holding flush_mu before each memrun of a tl_flush(): a compaction
+ * publish that asked for flush_mu goes first (F-214). flush_mu is not fair: a
+ * flusher that took it again before the woken publish ran kept the publish
+ * waiting for thousands of flushes while L0 grew. The wait gives flush_mu up,
+ * so the caller reads its state (the memrun to flush) after it. tl__flush_one
+ * needs no wait: the worker publishes on its own thread, and the contract
+ * serializes tl_maint_step with the other maintenance calls. */
 static void flush_let_publish_first(tl_timelog_t* tl) {
     while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {
         tl_cond_wait(&tl->publish_done, &tl->flush_mu);
@@ -1097,7 +1099,6 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
     TL_ASSERT(tl != NULL);
 
     TL_LOCK_FLUSH(tl);
-    flush_let_publish_first(tl);
 
     tl_memrun_t* mr = NULL;
     TL_LOCK_MEMTABLE(tl);

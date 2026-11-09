@@ -66,7 +66,7 @@ and tuning guidance.
   takes `writer_mu` only to compare the manifest pointer and swap it inside the `view_seq` window.
 - A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
   rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
-  adds. In turn a compaction publish waits for the memrun a flush is publishing, and no longer (F-214): a flush
+  adds. In turn a compaction publish waits for the memrun a flush is publishing, and no longer (F-214): a `tl_flush()`
   that holds `flush_mu` and finds a compaction publish waiting for it lets that publish go first, before its next
   memrun (a `tl_flush()` drain publishes one per sealed memrun). So at most one flush publishes between a publish's
   request for `flush_mu` and its swap, however tight a `tl_flush()` loop runs. `flush_mu` itself is not fair:
@@ -89,9 +89,10 @@ and tuning guidance.
   `tl_test_force_ebusy_count` makes a publish return `TL_EBUSY`.
 - The hand-off (F-214) blocks, it does not spin: the publish raises `publish_waiting` right before it locks
   `flush_mu`, and lowers it and broadcasts `publish_done` under `flush_mu` after the swap (or a failed build).
-  `tl_flush()`, before each memrun, and `tl__flush_one()` call `flush_let_publish_first()` holding `flush_mu`: it
-  waits on `publish_done` while the count is nonzero, which gives `flush_mu` up, so they read the memrun to flush
-  after it. The lock order does not change: the waiting publish needs only `flush_mu`.
+  `tl_flush()`, before each memrun, calls `flush_let_publish_first()` holding `flush_mu`: it waits on `publish_done`
+  while the count is nonzero, which gives `flush_mu` up, so it reads the memrun to flush after it. `tl__flush_one()`
+  does not wait: the worker publishes on its own thread, and the contract serializes `tl_maint_step()` with the other
+  maintenance calls. The lock order does not change: the waiting publish needs only `flush_mu`.
 
 ## Grid Freeze
 
