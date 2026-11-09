@@ -22,7 +22,7 @@ Timelog is a native-C, in-memory, time-indexed multimap for Python.
   records.
 
 `Positioning`
-- Timelog's wedge is **amortized O(1) memtable-layer out-of-order append under bounded maintenance contention** and **snapshot-safe concurrent reads over live Python objects**: appends stay cheap even when timestamps arrive out of order, and independent threads read consistent snapshots while writes proceed.
+- Timelog's wedge is **cheap out-of-order append at the memtable layer (its cost is in `docs/performance.md`)** and **snapshot-safe concurrent reads over live Python objects**: appends stay cheap even when timestamps arrive out of order, and independent threads read consistent snapshots while writes proceed.
 - Late records are cheap to append, not to compact: a compaction copies a window from the page of its earliest new record on, so late records spread over a window cost what they did in 1.4.0, a cost that grows with the records per window ([Configuration, In-memory cost note](configuration.md#in-memory-cost-note-rum)).
 - It is *not positioned as* the fastest static range-query index. Range scans are fast, but the differentiator is out-of-order ingestion plus concurrency over Python objects — not winning every static benchmark.
 

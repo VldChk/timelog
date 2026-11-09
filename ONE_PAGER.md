@@ -33,12 +33,12 @@ The goal is predictable query behavior without turning ingestion into a write‑
 ## Performance / Complexity Positioning (Scoped Claims)
 These are the intended, defensible claims (not marketing promises):
 
-- **Append / batch append:** amortized **O(1)** per record on the memtable path, with bounded contention from maintenance.  
-- **Delete range:** inserts a tombstone interval into an interval structure; cost is typically **logarithmic + local merge work**, nearly constant time.  
-- **Point lookup:** near **O(log N)** when read fan‑out is bounded (practically: log + duplicates).  
-- **Range query:** seek cost plus scan; near **O(log N + M)** with bounded fan‑out, where **M** is results returned.
+- **Append / batch append:** amortized **O(1)** per in-order record on the memtable path. An out-of-order record adds its share of one sort, and of one pass over the memtable's deletes, per head chunk.
+- **Delete range:** inserts a tombstone interval into a sorted array: **O(log T + k)** for T pending intervals, k of them touched, plus one **O(T)** shift when the delete lands before pending ones.
+- **Point lookup:** one binary search in the L1 segment that can hold the timestamp, and one in every L0 segment and memtable run that can. It grows with those sources, not only with the data.
+- **Range query:** one seek per source, then **O(M log K)** for **M** results over **K** sources.
 
-(Where “bounded fan‑out” is the key assumption: flush/compaction exist largely to keep it true.)
+Flush and compaction exist largely to keep **K** small. `docs/performance.md` holds every cost, with its terms and conditions.
 
 ## Where It Fits
 Timelog is a good fit when you want timestamp slicing as a primitive inside Python:

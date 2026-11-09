@@ -6,16 +6,18 @@ fast path in the v1.3 release.
 ## Method
 
 - Harness shape: source-tree release build, 200,000 records, median of 5 repeats,
-  ns/record.
+  ns/record. That harness was not tracked; `demo/bench_api.py` measures the same three
+  paths, with an `array('q')` for the timestamps.
 - Source tree: branch `release/v1.3`, tree at `adc9c6f` (contains the bulk_append
   implementation commit `6f9ca8f`; benchmark run on the working tree at that commit,
   which predates the later alignment-guard branch — one extra predictable branch
   per call, no re-run warranted).
-- Host: AMD Ryzen AI 7 PRO 350, Linux, pinned to core 2 via `taskset`.
+- Host: AMD Ryzen AI 7 PRO 350, Linux, pinned to core 2 via `taskset`. Core 2 is that
+  machine's choice, not a recommendation: pick a quiet core of your own.
 - Python: CPython 3.13.12 (GCC 13.3.0), release build of `_timelog`
   (no sanitizers), staged extension `python/timelog/_timelog.cpython-313-x86_64-linux-gnu.so`.
 
-## Results (2026-06-11)
+## Results (2026-06-11, measured on the v1.3 tree above)
 
 | Path | ns/record | Relative |
 |------|-----------|----------|

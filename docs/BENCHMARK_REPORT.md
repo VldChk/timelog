@@ -6,6 +6,7 @@
 **Date:** 2026-01-17
 **Dataset:** `tiny_order_book_mostly_ordered_clean.csv` (100K records)
 **Platform:** Windows 10, Python 3.13, AMD64
+**Provenance:** published 2026-01-18 in `55a4a00` (V0.5). The run recorded no commit, CPU model or pinned core. The tests are the scenarios of `demo/timelog_demo.py`.
 
 ---
 
@@ -15,7 +16,7 @@ This report presents benchmark results for Timelog, an LSM-style time-indexed st
 
 Measured throughput ranges:
 - End-to-end ingest: 35–42K records/sec (includes CSV parsing)
-- Core C engine: 8M records/sec (isolated measurement)
+- Core C engine: 8M records/sec (A0's Timelog-only part, v0.4.5; stale, do not quote: measure it with `timelog_native_benchmark`, see `docs/performance.md`)
 - Iterator queries: 600K–1M records/sec
 - PageSpan access: 100–300M timestamps/sec
 
@@ -46,6 +47,8 @@ Scaling tests confirm O(N) or O(N log N) behaviour with no quadratic patterns de
 ## Notation
 
 ### Complexity Variables
+
+These variables and patterns describe v0.4.5, where each L1 segment was a component of its own. `docs/performance.md` states what the operations cost today.
 
 | Symbol | Definition | Typical Range |
 |--------|------------|---------------|
@@ -85,7 +88,7 @@ Scaling tests confirm O(N) or O(N log N) behaviour with no quadratic patterns de
 | Python-bound | 30–50K/sec | CSV parsing, object allocation |
 | Iterator-bound | 500K–1M/sec | Python iteration, pickle |
 | Zero-copy | 10–300M/sec | Buffer access |
-| Core engine | 5–10M/sec | C implementation |
+| Core engine | 5–10M/sec (v0.4.5, stale) | C implementation |
 
 ---
 
@@ -194,9 +197,9 @@ Tombstone operations and filtering.
 
 | Test | Records | Wall(s) | RPS | Complexity | Notes |
 |------|--------:|--------:|----:|------------|-------|
-| D1 | 50,000 | 1.290 | 38.8K | O(N) + O(log T) | `delete_range()` with verification |
-| D2 | 50,000 | 1.402 | 35.7K | O(N) + O(log T) | `delete_before()` TTL-style |
-| D3 | 10,000 | 0.274 | 36.5K | O(N) + O(log T) | Point query on deleted timestamp |
+| D1 | 50,000 | 1.290 | 38.8K | O(N) + O(T) | `delete_range()` with verification |
+| D2 | 50,000 | 1.402 | 35.7K | O(N) + O(T) | `delete_before()` TTL-style |
+| D3 | 10,000 | 0.274 | 36.5K | O(N) + O(T) | Point query on deleted timestamp |
 | D4 | 50,000 | 1.393 | 35.9K | O(N) + O(K·log P + M) | Range query after deletion |
 
 **Note:** Measurements include data loading. Tombstone insertion was not O(log T) at the time of
@@ -352,7 +355,7 @@ Production-like scenarios with latency analysis.
 | Operation | Throughput | Limiting Factor |
 |-----------|------------|-----------------|
 | PageSpan timestamps | 100–300M/s | Buffer access |
-| Core engine | 8M/s | C implementation |
+| Core engine | 8M/s (v0.4.5, stale) | C implementation |
 | Iterator + unpickle | 500K–1M/s | Python overhead |
 | End-to-end ingest | 35–45K/s | CSV parsing |
 
@@ -438,9 +441,9 @@ Multiple simple queries (C1, H3) outperform single-pass with per-record computat
 | C6 | 100,000 | 0.205 | 489K | O(K·log P + M) |
 | C7 | 100,000 | 0.137 | 729K | O(K·log P + M) |
 | C8 | 35,877 | 0.086 | 418K | O(K·log P + M) |
-| D1 | 50,000 | 1.290 | 38.8K | O(N) + O(log T) |
-| D2 | 50,000 | 1.402 | 35.7K | O(N) + O(log T) |
-| D3 | 10,000 | 0.274 | 36.5K | O(N) + O(log T) |
+| D1 | 50,000 | 1.290 | 38.8K | O(N) + O(T) |
+| D2 | 50,000 | 1.402 | 35.7K | O(N) + O(T) |
+| D3 | 10,000 | 0.274 | 36.5K | O(N) + O(T) |
 | D4 | 50,000 | 1.393 | 35.9K | O(N) + O(K·log P + M) |
 | E1 | 50,000 | 1.340 | 37.3K | O(N) + O(M·log M) |
 | E2 | 50,000 | 1.758 | 28.4K | O(N) + O(S·log S) |
