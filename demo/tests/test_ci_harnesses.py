@@ -2193,6 +2193,14 @@ class MatrixMachineryTests(unittest.TestCase):
             self.assertIn("is pending", _verdict(ab, f"py_append F-173 1.40 {sign}\n", 1.30), sign)
         self.assertTrue(_verdict(ab, "py_append F-173 1.40 owner-2026-10-26\n", 1.30).startswith("accepted"))
 
+    def test_f184_a_noisy_row_above_its_gate_is_a_regression(self) -> None:
+        ab = _ab(self)
+        # cp11-d-3: a spread of 0.10 or more left every ratio ungated, 8 times included; the gate here is 1.25
+        a = [92.5, 100.0, 107.5]   # spread 0.15
+        row = lambda k: {"name": "count_sealed_ooo", "a": a, "b": [x * k for x in a], "skip_a": "", "skip_b": ""}  # noqa: E731
+        self.assertEqual(ab.judge(row(8.0), {}), "REGRESSION")
+        self.assertEqual(ab.judge(row(1.2), {}), "NOISY (not gated)")
+
     def test_f173_py_append_is_held_to_the_owners_110_ceiling(self) -> None:
         ab = _ab(self)
         # D29 with CP4-C-8 (owner, 26 Oct): a signed 1.10 ceiling against v1.4.0
