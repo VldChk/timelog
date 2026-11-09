@@ -34,7 +34,9 @@ Use it when you want a local Python object index optimized for:
 - concurrent snapshot readers over live Python objects,
 - zero-copy timestamp views for analytics-style scans.
 
-For one thread, records in order and one payload object per record, two plain lists are the better tool: see
+For one thread, records in order and one payload object per record, two plain lists are the better tool: at 1,000,000
+records they append 3.1 times faster and read a range 4.2 times faster. Timelog leads when records arrive out of order
+and readers need a time-ordered view during ingest: 114 times at 1,000,000 records with a read every 100 writes. See
 [Compared with plain Python structures](https://github.com/VldChk/timelog/blob/main/docs/performance.md#compared-with-plain-python-structures).
 
 ## Installation
@@ -238,32 +240,35 @@ records.
 
 ## Performance at a Glance
 
-Measured on v1.3.0, same-harness A/B against the v1.2.0 wheel, Linux x86_64,
-pinned CPU, CPython `3.13.12`, median of 5, published 2026-06-13 (provenance and
-limits: `docs/performance.md`):
+Measured on v1.5.0, same-harness A/B against v1.4.0 with `demo/bench_api.py`, AMD Ryzen AI 7 PRO 350, power-saver
+profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, commit `28d6c90`, five interleaved runs per side
+(provenance, the 3.14t ratios and the limits: `docs/performance.md`):
 
-| Operation | v1.2.0 | v1.3.0 | Change |
-|---|---:|---:|---:|
-| `append(obj)` | 513.9 ns | 117.1 ns | 4.39x faster |
-| `append(ts, obj)` | 352.1 ns | 103.9 ns | 3.39x faster |
-| `append(obj, ts=...)` | 364.7 ns | 109.6 ns | 3.33x faster |
-| `point(ts)` | 457.1 ns | 337.1 ns | 1.36x faster |
-| `equal(ts)` | 548.8 ns | 429.3 ns | 1.28x faster |
-| `next_ts(ts)` | 393.8 ns | 299.8 ns | 1.31x faster |
-| `range(t1, t2)` | 575.9 ns | 458.0 ns | 1.26x faster |
-| `delete_range(t1, t2)` | 18,059.6 ns | 13,289.3 ns | 1.36x faster |
-| `delete_before(ts)` | 109.7 ns | 80.8 ns | 1.36x faster |
+| Operation | Unit | v1.4.0 | v1.5.0 | Change |
+|---|---|---:|---:|---:|
+| `append(obj)` | ns per call | 287.1 | 314.8 | 1.10x slower |
+| `append(ts, obj)` | ns per call | 261.0 | 283.6 | 1.09x slower |
+| `append(obj, ts=...)` | ns per call | 277.0 | 298.9 | 1.08x slower |
+| `point(ts)`, random keys | ns per iterator, no record read | 745.0 | 622.7 | 1.20x faster |
+| `equal(ts)`, random keys | ns per iterator, no record read | 779.5 | 696.3 | 1.12x faster |
+| `next_ts(ts)`, random keys | ns per call | 682.1 | 699.8 | 1.03x slower |
+| `range(t1, t2)`, random keys | ns per iterator, no record read | 823.0 | 734.9 | 1.12x faster |
+| `delete_range(t1, t2)`, first 100,000 | ns per call | 25,868.8 | 327.6 | 79x faster |
+| `delete_before(ts)` | ns per call | 176.6 | 209.0 | 1.18x slower |
 
-New v1.3 ingest fast path:
+The `append` rows hold with another log alive in the process. As the first log in a process, v1.5.0 is faster:
+0.85 times v1.4.0 by `benchmarks/ab.py`'s `py_append`.
 
-- `bulk_append(np.int64 array, list)`: **113.3 ns/record** on a 200k-record
-  measured batch (v1.3 tree, `docs/benchmarks/bulk_append.md`).
-- In that benchmark, `bulk_append` was **2.23x** faster than a post-v1.3
-  per-record append loop and **3.51x** faster than `extend(zip(...))`.
+Batch writes, on the same run:
 
-Search-path optimization:
+- `bulk_append(array('q'), list)`: **101.9 ns/record** on 200,000 records, 1.51x faster than v1.4.0
+  (`docs/benchmarks/bulk_append.md`).
+- `bulk_append` is **2.78x** faster than an `append(ts, obj)` loop and **2.75x** faster than `extend(zip(...))`.
+- `extend(zip(...))` is 1.63x faster than v1.4.0.
 
-- Size-gated branchless lower/upper-bound search measured **1.9x-5.0x faster**
+Search-path optimization, `core/tests/bench_search_lower_bound.c` on the same machine:
+
+- Size-gated branchless lower/upper-bound search measured **1.9x-4.9x faster**
   at gated sizes up to 262,144 records, and falls back to the neutral path for
   very large arrays where it no longer wins.
 
