@@ -290,6 +290,7 @@ class TestVersion:
         assert {"Typing :: Typed", "Programming Language :: Python :: Implementation :: CPython"} <= set(classifiers)
         assert [c for c in classifiers if c.startswith("Programming Language :: Python :: Free Threading :: ")]
         assert {"Documentation", "Changelog"} <= {u.split(",")[0] for u in meta.get_all("Project-URL", [])}
+        assert "time series" in meta.get("Keywords", "")  # cp9b-b-11: PyPI's search reads them
 
 
 # =============================================================================

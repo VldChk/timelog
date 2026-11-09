@@ -657,7 +657,7 @@ def leg_mutation(L: Leg) -> None:
 def leg_perf(L: Leg) -> None:
     """benchmarks/test_ab.py (the gate's own tests, no timing), then benchmarks/ab.py on 3.13 and on 3.14t: this
     checkout against --perf-base (a tree or a git ref such as a checkpoint tag), or one ref against another with
-    --perf-base A..B (the 1.4.1 run: --perf-base v1.4.0..cp-1 --perf-reps 15). Run it alone (--legs perf) on quiet
+    --perf-base A..B (the release's run: --perf-base v1.4.0..TIP --perf-reps 15). Run it alone (--legs perf) on quiet
     cores: parallel legs make the numbers noisy (PLAN 4a: one isolated run, in CP11)."""
     rc = L.sh([sys.executable, SRC / "benchmarks" / "test_ab.py"])
     L.notes.append("gate tests: " + L.tail(r"^Ran \d+ tests?"))
@@ -742,6 +742,7 @@ def leg_pkg(L: Leg) -> None:
     shutil.copytree(SRC / "python" / "tests", tests / "python" / "tests",
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(SRC / "pyproject.toml", tests)  # pytest's markers; tests that read the version find it two levels up
+    shutil.copy2(SRC / "README.md", tests)  # test_f053 runs its examples against this install; the sdist ships the file
     for key, art in (("313", sdist), ("314t", wheel)):
         vpy = venv(f"test-{key}", pys[key], f"{proj['project']['name']}[test] @ {art.as_uri()}")
         env = {"PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}

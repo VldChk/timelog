@@ -3208,6 +3208,19 @@ mut("F-057", "py", "killed", ("demo/bench_api.py", "    print(provenance(a))\n",
     why="the API harness prints numbers with no commit, CPU, core or command, as the published tables were "
         "(test_f057_every_row_and_the_provenance_line)")
 
+# ---- rel/1.5.0 (CP10): the upgrade notes run, against the doc and against the code --------------------------------------
+mut("rel150-upgrade-doc", "py", "killed",
+    ("docs/release-notes.md", 'log.extend([(1, "a"), (int(2.5), "b")])\n', 'log.extend([(1, "a"), (2.5, "b")])\n'),
+    kills="test_rel150_the_upgrade_steps_run",
+    why="the upgrade block's fixed list is not fixed: the release notes tell a reader a step that raises")
+mut("rel150-upgrade-code", "py", "killed",
+    (PYF, "        self._open({**self._options, **_fold_deprecated(changes, self._options)})",
+     "        self._open({\"min_ts\": self._options[\"min_ts\"],   # MUTANT: 1.4.0\n"
+     "            \"mostly_ordered_default\": self._options[\"mostly_ordered_default\"],\n"
+     "            **_fold_deprecated(changes)})"),
+    kills="test_rel150_the_upgrade_steps_run",
+    why="configure() resets what it was not passed, as in 1.4.0: the upgrade notes' step says it keeps it")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

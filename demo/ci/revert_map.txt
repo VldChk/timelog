@@ -118,3 +118,5 @@ a93cf5e8c none  # cp9b-a-8, a-9, a-13, a-14, c-15: a mkdir, Dependabot's cooldow
 1d706bd none  # F-051, F-056, F-142 (contract-text): comments in timelog.h and CMakeLists.txt, two docstrings in the facade
 f1924336f none  # F-017, F-129, F-016: docs, tests, and the facade's docstrings; no behaviour change
 c1c326883 none  # F-017: docs only, the retry table's rows
+a7d75cd none  # rel/1.5.0: the version number and the keywords in pyproject.toml; no behaviour to revert
+7e66907 none  # F-051 (rel/1.5.0): a comment in timelog.h

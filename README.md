@@ -51,6 +51,8 @@ Or with `uv`:
 uv add timelog-lib
 ```
 
+`to_numpy()` needs numpy, an optional dependency: `pip install "timelog-lib[numpy]"`.
+
 Distribution name is `timelog-lib`, import namespace stays `timelog`:
 
 ```python
@@ -67,8 +69,9 @@ from timelog import Timelog
 - Platforms: 64-bit Linux (x86-64 and aarch64, glibc), macOS (x86-64 and
   arm64) and Windows x64. Not supported: 32-bit x86, and targets without
   native 64-bit atomics (mips32, ppc32, riscv32). Linux aarch64 and Intel macOS
-  wheels pass the Python test suite under emulation only: QEMU on x86-64, and
-  Rosetta. No CI job runs on native Linux aarch64 hardware.
+  wheels pass the Python test suite under emulation: QEMU on x86-64, and
+  Rosetta. `tests-pr.yml` also builds and runs every suite natively on Linux
+  arm64, for 3.13 and 3.14t.
 - The C library builds as a static archive by default,
   `-DTIMELOG_BUILD_SHARED=ON` as a shared library. The
   shared library's soname carries the minor version
@@ -94,7 +97,7 @@ Isolated subinterpreters and free-threaded CPython are supported. Auto-timestamp
 `append(obj)` runs in C, `bulk_append()` ingests typed timestamp buffers directly,
 and `to_numpy()` and `to_dict()` export a range. The
 [release notes](https://github.com/VldChk/timelog/blob/main/docs/release-notes.md)
-say what each release changed.
+say what each release changed, and what an upgrade asks of you.
 
 ## Quickstart: Streaming
 

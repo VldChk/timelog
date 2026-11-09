@@ -121,8 +121,10 @@ typedef struct tl_record {
  * Error code semantics:
  * - TL_OK:        Operation succeeded
  * - TL_EOF:       End of iteration, or no work to do (not an error)
- * - TL_EINVAL:    Invalid argument (NULL pointer, invalid range t1>=t2,
- *                 invalid config value, out-of-bounds index)
+ * - TL_EINVAL:    Invalid argument (NULL pointer, a delete with t1 > t2,
+ *                 invalid config value, out-of-bounds index). A read of
+ *                 t1 >= t2 is empty and a delete of t1 == t2 does nothing:
+ *                 both return TL_OK
  * - TL_ESTATE:    Invalid state (e.g., wrong maint mode)
  * - TL_EBUSY:     Resource temporarily busy. Context-dependent:
  *                 - Write APIs (tl_append*, tl_delete*): Write WAS accepted,
