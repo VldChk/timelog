@@ -137,11 +137,14 @@
 
 ## Process Exit Behavior
 
-- Exiting the interpreter with live (un-closed) instances is supported and
-  SILENT: the process is terminating and the OS reclaims all memory.
-- A warning is printed to stderr at exit only for genuine anomalies: a
-  PageSpan/memoryview export still pinned, or undrained deferred releases.
-  Release exported buffers (or call `close()`) before exit to clear it.
+- Exiting the interpreter is always SILENT, also with live (un-closed) instances,
+  a `PageSpan` or memoryview still exported, or deferred releases not yet drained:
+  the process is terminating and the OS reclaims all memory.
+- The stderr line `timelog: handle context destroyed outside interpreter
+  finalization ...` has another cause: while the interpreter keeps running, a log's
+  last internal reference went away on a thread not attached to the log's
+  interpreter, or with a reader pin still held. Its payloads then leak. Call
+  `close()` for deterministic release.
 
 ## fork()
 
