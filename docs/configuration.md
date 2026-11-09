@@ -267,7 +267,8 @@ METHOD reports the smallest timestamp currently visible in the data.)
 - `for_streaming`: background + flush busy policy.
 - `for_bulk_ingest`: disabled maintenance + larger memtable.
 - `for_low_latency`: `busy_policy="raise"` with no wait + small memtable: every write must handle
-  `TimelogBusyError`.
+  `TimelogBusyError`. It leaves `drain_batch_limit` at 0, so one call can free every payload a compaction retired: set
+  it to bound that pause.
 
 ## Zero Semantics
 

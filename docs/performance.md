@@ -153,7 +153,8 @@ oldest records, a `deque` or a head offset is cheaper.
 
 ## Complexity
 
-This table is the one statement of what each operation costs; the other pages point here. It describes the current
+This table is the one statement of what each data operation costs; the other pages point here. `views()`,
+`page_spans()`, the exports, `validate()`, `close()` and `len(it)` have no row. It describes the current
 code and states shapes, not speed. The numbers are in the tables above, with their conditions.
 
 The terms:
@@ -176,9 +177,9 @@ The terms:
 | Operation | Time | Extra space |
 |---|---|---|
 | Snapshot, taken by every read call | O(H) + O(sealed memruns) + O(out-of-order runs) under the writer lock, then O(H log H) off it to sort the head copy. O(1) when the memtable has not changed since the last capture | O(H) |
-| `append`, in order | O(1) amortized | 24 B per record |
-| `append`, out of order | O(log H + T_m / H) amortized: every H records a head flush sorts the head and passes the memtable's tombstones once | 24 B per record |
-| `extend`, `bulk_append` | O(batch): one pass checks the order and one copies, then each out-of-order record costs as above | 24 B per record |
+| `append`, in order | O(1) amortized | 24 B per record charged to the memtable, up to 48 B while the buffers double |
+| `append`, out of order | O(log H + T_m / H) amortized: every H records a head flush sorts the head and passes the memtable's tombstones once | The same |
+| `extend`, `bulk_append` | O(batch): one pass checks the order and one copies, then each out-of-order record costs as above | The same, and up to 73 B per record at the peak of an unsorted batch. Python adds 24 B per record for `bulk_append` and up to 97 B for `extend` (`docs/python-api.md`) for the call |
 | Seal, when the memtable is full | O(H log H) to sort the head, plus O(n + T_m) when tombstones are pending | O(n) when it copies survivors a reader shares |
 | `delete_range`, `delete_before` | O(log T_m + k), plus one O(T_m) shift when the delete lands before pending intervals. Under a reader, a delete that does not start at or past the end of the last pending interval first copies them, O(T_m), under the writer lock | 32 B per interval |
 | `range`, `since`, `until`, `all`, `equal`, iteration | O(log S + K (log P + log T)) to open, plus O(k) per source that holds tombstones in the range when two or more do; then O((M + D) log K + k) to read | O(K + k) |
@@ -187,11 +188,14 @@ The terms:
 | `max_ts`, `prev_ts` | O(K) for the stored bounds, then at most 2 log2(G + 1) + 1 counts | what a count takes |
 | `len()`, `stats()`, range counts | O(log S + K (log P + log T)) to start, plus O(log S + K log P) per interval in the range, plus one step per memtable record under one | O(k) when two or more sources hold tombstones in the range, else O(1) |
 | Flush, per memrun | O(R log r) to merge, O(T) per source that holds tombstones to gather them, O(S + L0 segments) to build the new manifest | O(R), and the records it drops |
-| Compaction step | Selection: O(S), plus O(log S + log P) per window an input touches, O(log S) per input tombstone and one step per L1 segment it covers. Merge: O(I^2 log P) to find the pages it keeps, O(R log I), O(T) per source that holds tombstones. Publish: O(S + L0 segments) | O(S + I + T), one page of output, and the records it drops |
+| Compaction step | Selection: O(S), plus O(log S + log P) per window an input touches, O(log S) per input tombstone and one step per L1 segment it covers. Merge: O(I^2 log P) to find the pages it keeps, O(R log I), O(T) per source that holds tombstones. Publish: O(S + L0 segments). During the window warm-up, O(S + L0 segments) per step to sum the records, and at each estimate a sample of at most 65,536 timestamps and two sorts: at the first compaction, at each doubling up to the warm-up's end, and at every compaction while the median gap stays 0 | O(R) for the new pages, held beside the inputs until the publish; O(S + I + T); one page of merge buffer; and the records it drops |
 | Delete debt, when `delete_debt_threshold` is set | O(L0 segments holding tombstones x T + W) | O(T) |
 
 Conditions that change a row:
 
+- Every Python read or write ends with a drain. With the default `drain_batch_limit=0` it frees every payload maintenance
+  retired, O(retired), and runs their destructors on the caller's thread; `drain_batch_limit=N` bounds it
+  (`docs/configuration.md`).
 - Append through Python adds one payload-table update per record, O(1) amortized. Growing the table is O(live distinct
   payloads).
 - A reader that holds the in-order buffer makes the next growth copy it, O(n) under the writer lock. Doubling keeps

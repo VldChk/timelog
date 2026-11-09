@@ -932,7 +932,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### Docs and project
 
 - `AGENT.md` is gone; `CLAUDE.md` is the guide for agents.
-- `docs/performance.md` has one Complexity table for every operation,
+- `docs/performance.md` has one Complexity table for the data operations,
   with its terms and conditions, and the other pages point to it. Each
   published benchmark table now states the release it was measured on and
   what its run did not record. `demo/bench_api.py` is the tracked harness

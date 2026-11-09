@@ -289,7 +289,7 @@ Methodology and context:
 - `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`
 - `docs/BENCHMARK_REPORT.md`
 
-Every operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
+Each data operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
 
 - in-order append is amortized O(1); an out-of-order record adds its share of one sort per head chunk,
 - point and range reads cost one search per source, and maintenance keeps the sources few,
