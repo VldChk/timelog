@@ -19,8 +19,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
   like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999. If so, pass
   `time_unit`; passing any unit silences it. `TL_TS_MAX - 1`, the far future sentinel, is exempt. The warning changes
-  nothing: the record is stored. The first such write
-  spends it, even one that `min_ts` then refuses. It stays armed until it fires, so a leading `append(0, obj)` or an
+  nothing: the record is stored. The first such
+  timestamp spends it, unless `min_ts` refuses it; an earlier row of a `bulk_append()` or of an iterator's `extend()`
+  spends it even when a later row is refused and the call stores nothing. It stays armed until it fires, so a leading `append(0, obj)` or an
   `append(obj)` does not disarm it, and
   `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as
   `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing; an
@@ -35,8 +36,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   mutable state with per-object critical sections, an explicit live_lock, and
   atomic refcounts on the engine/handle contexts and the core pagespan owner.
 - The public buffer/analytics surface is intentionally narrow: `bulk_append()`
-  consumes contiguous native-endian int64 timestamp buffers, and
-  `PageSpan.timestamps` exposes a read-only memoryview.
+  consumes contiguous native-endian int64 timestamp buffers,
+  `PageSpan.timestamps` exposes a read-only memoryview, and `to_numpy()` copies
+  a range out as two arrays.
 
 ## Threads
 
@@ -50,7 +52,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
   no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
-  larger batch registers its payloads before it takes the log's lock.
+  larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
+  with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
+  other Python thread runs until it returns. To keep readers moving, load in smaller batches. `extend()` inserts 1,024
+  records at a time.
 - On free-threaded 3.14t, short reads on one log take turns: each read takes the log's lock briefly to take its
   snapshot (`point()`, `ts in log`, `log[ts]`, a slice, `len(log)`, `min_ts()`), so threads that make many short
   reads on one instance run at about the speed of one thread. Iterating an iterator that already exists runs in
@@ -207,6 +212,9 @@ above it adds nothing; each count costs what `len()` of its range does.
 For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `Contract`
+- Records at one timestamp come in no promised order: not append order, and `log[ts][-1]` is not the newest. Store a
+  sequence in the payload if you need one.
+- `log[-1]` is the records at timestamp -1, not the last record, and a slice step other than 1 raises `ValueError`.
 - Slices return SINGLE-USE iterators: a second `list(it)` yields `[]`.
   `len(it)` reports remaining rows without consuming them (and counts down
   as you iterate). It counts them in the iterator's snapshot on the first
@@ -292,7 +300,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   `stop_maintenance()` (and `close()`) waits for the step in flight, not for
   the sealed queue (from another thread, also for a write's backpressure wait:
   see Threads); pending sealed data stays readable and is flushed by `flush()`
-  or the next `start_maintenance()`.
+  or the next `start_maintenance()`. A log opened with `maintenance="disabled"` cannot start a worker
+  (`TimelogError`), and `reopen()` starts empty. To load and then run in the background, open a background log, call
+  `stop_maintenance()`, load, then `start_maintenance()`.
 - `maintenance_mode` (property) — `"background"` or `"disabled"`.
 
 ## Introspection

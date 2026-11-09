@@ -357,8 +357,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   timestamp looks like µs or ns since 1970, above the ms value of
   9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
   future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
-  spends the warning. The warning changes nothing; the record is stored. The first such write
-  spends it, even one that `min_ts` then refuses (F-216).
+  spends the warning. The warning changes nothing; the record is stored. The first such
+  timestamp spends it, unless `min_ts` refuses it (F-216).
 - The adaptive settings `alpha`, `hysteresis_pct`, `warmup_flushes`,
   `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do
   nothing since 1.5: each, as a key of `adaptive=` or as its flat keyword,

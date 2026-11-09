@@ -52,8 +52,9 @@ Timelog is a good fit when you want timestamp slicing as a primitive inside Pyth
 - **In‑memory only**: no durable storage layer and no SQL/query language.  
 - Not positioned as a distributed TSDB; it is an embedded engine.  
 - Write concurrency is intentionally constrained (single writer) to keep the core simple and fast.
-- NumPy support is limited to timestamp buffers accepted by `bulk_append()` and
-  read-only memoryviews from `PageSpan.timestamps`; Timelog is not a vectorized
+- NumPy support is limited to timestamp buffers accepted by `bulk_append()`,
+  read-only memoryviews from `PageSpan.timestamps` and the arrays `to_numpy()`
+  copies out; Timelog is not a vectorized
   payload analytics engine.
 
 ## Quality and Delivery Confidence
