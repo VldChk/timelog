@@ -3076,6 +3076,13 @@ mut("F-087-stop-drops-next", "core", "killed",
     only("f042_stop_returns_after_step_in_flight"),
     why="a worker stopped in the flush drain loses the memrun it would flush next; the start and stop race kills this 12 to 19 times of 20, so f042 names it")
 
+# ---- cp9a-fix-a: extend's chunk that the engine refuses (F-136) ----------------------------------------------------------
+for _s in ("py-hooks", "py-ft-hooks"):
+    mut("F-136-extend-chunk-no-raise", _s, "killed",
+        (PYT, "    (void)TL_PY_RAISE_STATUS(self, st);\n    return -1;\n}\n\n/*\n * Parse one extend() item", "    return -1;   /* MUTANT */\n}\n\n/*\n * Parse one extend() item"),
+        why="a chunk the engine refuses returns NULL with no exception: SystemError, as in 1.4.0 "
+            "(test_f136_a_chunk_the_engine_refuses_raises_and_keeps_the_chunks_before_it)", threaded=True)
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
