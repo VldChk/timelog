@@ -1140,10 +1140,11 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.fuzz_new_execs(replay.replace("units: 4320", "units: 5320")), 1000)
         with tempfile.TemporaryDirectory() as td:
             (Path(td) / "root" / "logs").mkdir(parents=True)
+            (Path(td) / "core" / "tests" / "oracle" / "lf_seeds").mkdir(parents=True)   # the matrix copy has no core/
             leg = vm.Leg("fuzz", argparse.Namespace(root=Path(td) / "root", fuzz_seconds=None, tier="full", jobs="1"))
             leg.log.write_text("")
-            with mock.patch.object(vm, "run", return_value=(0, replay)), mock.patch.object(leg, "sh", return_value=0), \
-                    mock.patch.object(leg, "build", return_value=Path(td)), \
+            with mock.patch.object(vm, "SRC", Path(td)), mock.patch.object(vm, "run", return_value=(0, replay)), \
+                    mock.patch.object(leg, "sh", return_value=0), mock.patch.object(leg, "build", return_value=Path(td)), \
                     mock.patch.object(vm.shutil, "which", return_value="clang"), \
                     self.assertRaisesRegex(vm.Fail, "replayed its corpus and ran no new input"):
                 vm.leg_fuzz(leg)
