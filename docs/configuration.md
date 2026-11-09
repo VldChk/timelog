@@ -13,7 +13,8 @@ Sources of truth:
 - In background mode, maintenance worker is auto-started by open.
 - Each background instance owns one OS thread that wakes every
   `maintenance_wakeup_ms` (default 100 ms) even when idle: 2,000 idle logs are
-  2,000 threads and measured 15 % of one core. For many logs use
+  2,000 threads and measured 21 % of one core (v1.5.0, CPython 3.13, a 2 GHz
+  cap, cores 12 and 14; v1.4.0 read 20 %). For many logs use
   `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a larger
   `maintenance_wakeup_ms`. When the OS refuses the thread (thread limit),
   opening a background log, `start_maintenance()` and `with log:` raise
@@ -152,8 +153,8 @@ with the live data, and its bars sit alone in the ticks' windows.
 `adaptive={"min_window": HOUR}` is the second lever: 721 segments for the
 month, in every unit.
 
-What the picker gives, L1 segments in every unit (1.4.0's hour in
-parentheses, ms / µs / ns where they differ):
+What the picker gives, counted on v1.5.0, L1 segments in every unit (1.4.0's
+hour in parentheses, ms / µs / ns where they differ):
 - 10,000 daily records: 1 segment of 65,536 days (10,000).
 - 20,000 hourly records: 1 segment (20,000); hourly data written live, with a
   compaction every few records, 1 as well.
@@ -166,19 +167,20 @@ parentheses, ms / µs / ns where they differ):
 Stragglers after a sparse backfill, at 100 records per second, one in 100,000
 up to 24 hours late: 0.312 records copied per record, against 1.569 for an
 explicit hour. Below about 18 records per second (65,536 per hour) the default
-window passes an hour: at 10 per second it copies 2.732 per record, against
-1.722 for an hour, and `adaptive={"max_window": HOUR}` caps it at the
-hour: 1.722.
+window passes an hour: at 10 per second, with a 64 KiB memtable, it copies 2.734
+per record, against 1.719 for an hour, and `adaptive={"max_window": HOUR}` caps
+it at the hour: 1.719.
 
-Shapes the default does not fix, each with its lever:
+Shapes the default does not fix, each with its lever, counted on v1.5.0:
 - A history shorter than the first compaction, then live data, in the default
-  flow: above, 39,567 segments for a month (45.5 bytes per record; an hour:
+  flow: above, 39,567 segments for a month (45.8 bytes per record; an hour:
   721, 16.6). `flush()` then `compact()`: 19; `min_window` of an hour: 721.
   The worst history is just under half the first compaction: 170,000 bars
   give 155,656 segments, about 116 bytes per record (`min_window` of an hour:
   2,835, about 18). Under the default `busy_policy="raise"` such a bulk load
   can raise `TimelogBusyError` where an hour raises none: a quarter of bars
-  raised it 1 to 3 times per run, a count that depends on thread timing.
+  raised it up to once per run on a quiet machine and up to 3 times on a loaded
+  one, a count that depends on thread timing.
 - A history loaded below live data that does not double the stored records:
   a month of bars after 200,000 ticks lands in the ticks' 65.5 s windows,
   39,570 segments (an hour: 721). `min_window` of an hour: 721.
@@ -194,9 +196,9 @@ Shapes the default does not fix, each with its lever:
   65,536 records at a time (frequent `flush()` or `compact()` calls, or manual
   maintenance): that burst sizes every later window, 15,275 segments after
   1,000,000 more records at one per second, against 32 without it (an hour:
-  278). `min_window` at the stream's window, or `window_size`.
+  570). `min_window` at the stream's window, or `window_size`.
 - Phases of density inside the first estimate, one median for all of them:
-  14,531 segments, 21.7 bytes per record (an hour: 265, 16.1). `min_window` of
+  14,531 segments, 21.8 bytes per record (an hour: 265, 16.1). `min_window` of
   an hour: 265.
 - Dense data turning sparse after the warm-up: 525,616 segments, as an hour's
   525,601. Two logs; `window_size` is no lever.
@@ -234,7 +236,7 @@ stored:
 - `maintenance="disabled"`: no worker drains the sealed queue. At the default
   sizes every write raises from about record 218,000 until a `flush()`. That is
   in-order data; out-of-order data gets there sooner, random order by about
-  record 30,000.
+  record 30,000 (counted on v1.5.0: 218,454 and 30,429).
 - `for_low_latency()`: `sealed_wait_ms=0`, so every write raises while the sealed
   queue is full. The one worker flushes nothing while it compacts, so the queue
   fills when a compaction outlasts the writer's next `sealed_max_runs` memtables,
@@ -323,10 +325,10 @@ This is the case the default protects against.
 ### Guidance
 
 The write-amp and compaction-CPU figures below were measured on v1.2.0. Since compaction keeps pages, in-order
-data copies about the same at any trigger: 400,000 records at one per ms into a one-hour window rewrite 0.015, 0.004
-and 0 L1 records per record at triggers 2, 8 and 32 (2.185, 0.874 and 0 without page sharing). With 1 % of them
-late at random over the history they still rewrite 2.185, 0.874 and 0: the trade-off below now concerns out-of-order
-and late data.
+data copies about the same at any trigger, as counted on v1.5.0: 400,000 records at one per ms into a one-hour window
+rewrite 0.015, 0.004 and 0 L1 records per record at triggers 2, 8 and 32 (2.185, 0.874 and 0 on 1.4.0, which shares no
+pages). With 1 % of them late at random over the history they still rewrite 2.185, 0.874 and 0: the trade-off below now
+concerns out-of-order and late data.
 
 - **Default (8)** — balanced and safe for unknown / mixed workloads. Under adversarial out-of-order overlap
   it already delivers the compacted ~600 ns reads (a lower trigger gains nothing there), and it rewrites far
@@ -405,7 +407,7 @@ deletes, not `max_delta_segments`.
 
 Because Timelog is in-memory, compaction write-amplification is CPU + transient RAM (memcpy) — not disk I/O,
 fsync, or flash wear — which is *cheaper* than a disk LSM and why the default is comparatively relaxed. It is
-**not free**, though. What one compaction copies, per window that gets new records:
+**not free**, though. What one compaction copies, per window that gets new records, the figures counted on v1.5.0:
 - the new records, plus the window's records from the first page a new record can land in to the window's end. The
   full pages before it are kept as they are, shared by the old and the new segment (1.4.0 copied the whole window
   every time: 30 copies per record for 20M in-order records in one window). An in-order stream copies its new
@@ -419,9 +421,10 @@ fsync, or flash wear — which is *cheaper* than a disk LSM and why the default 
 
 While it merges, a compaction's memory rises above the live data by the pages it writes, about the records it
 copies, and at most one page of records more; its inputs, kept pages included, are live data already. 400,000
-in-order records compacted into a window of 4M rise by 6.6 MB (16.5 bytes per new record; 204.7 MB without page
-sharing), with one late record in the middle of the window by 38.6 MB, and a full rewrite of one dense window of 1M
-random-order records peaks at 32 bytes per record, 16 of them live (1.4.0: 49). The pages it does not keep are freed
+in-order records compacted into a window of 4M rise by 6.6 MB (16.5 bytes per new record; 196.4 MB on 1.4.0, which
+shares no pages), with one late record in the middle of the window by 38.6 MB, and a full rewrite of one dense window of
+1M random-order records peaks at 32 bytes per record, 16 of them live (1.4.0: 74, 25 of them kept from the unsorted batch
+that loaded the records). The pages it does not keep are freed
 after the publish, once no snapshot holds them. A flush holds about three times the memtable run it flushes (its
 sorted records and their pages), bounded by `memtable_max_bytes` or the largest batch, not by the size of the log. The merge also costs CPU and cache pressure, and a very low trigger (2) compacts the
 most often — the 75.0 write-amp / 57.9 ms above.

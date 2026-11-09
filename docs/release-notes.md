@@ -9,10 +9,18 @@ of you. Deeper behavior contracts live in `docs/python-api.md`, `docs/configurat
 Focus: the correctness, concurrency and performance fixes from the October 2026
 review of 1.4.0.
 
-Validation matrix green: the full tier of `demo/ci/validate_matrix.py` on private
-commit `TBD at CP11`. The pushed commit, `TBD at CP11`, is its twin: their trees
-differ only in `lab/` and the two maps (`docs/testing-and-ci.md`). The performance
-results are `TBD at CP11`.
+Validation matrix green: the full tier of `demo/ci/validate_matrix.py` ran on a
+private commit. This tag's commit is its twin: their trees differ only in `lab/`
+and the two maps (`docs/testing-and-ci.md`).
+
+Performance against 1.4.0, on one machine (tables, conditions and the comparison
+with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
+`extend()` of an iterator 1.63 times and a point lookup 1.20 times. A run of deletes
+no longer grows with the deletes pending: 79 times faster over 100,000 of them.
+Point lookups and counts no longer grow with the L1 segments. A full collection with
+1M dicts in a log now costs about what it costs with a list. A single `append()` is
+8 to 11 % slower with another log in the process and 11 to 15 % faster as the first,
+and `delete_before()` is 11 to 18 % slower.
 
 ### Upgrading from 1.4.0
 
@@ -97,8 +105,11 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   the rest.
 - `inspect.signature(Timelog)` shows `(**kwargs: Unpack[TimelogOptions])`. To do: read the option names from the keys
   of `TimelogOptions`.
-- A single `append()` costs more than in 1.4.0, because it registers its payload in the same lock hold as the engine
-  insert; batch writes less so. To do: on a hot path that holds rows anyway, use `extend()` or `bulk_append()`.
+- A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
+  its payload in the same lock hold as the engine insert. As the first log in a process it costs 11 to 15 % less: its
+  smaller payload table takes fewer page faults (`docs/performance.md`). Batch writes cost less in both cases:
+  `bulk_append()` 1.51 times, `extend()` of an iterator 1.63 times. To do: on a hot path that holds rows anyway, use
+  `bulk_append()`.
 
 ```python
 import warnings
@@ -293,10 +304,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `on_drop_handle` callbacks still fire at the next seal. 1.4.0 skipped that
   flush and rescanned the whole buffer on every append until the memtable
   sealed, quadratic in the appends (worst under `Timelog.for_bulk_ingest()`).
-- Known cost: a single `append()` is slower than in 1.4.0 (each write
-  registers its payloads before the engine insert, in the same lock hold; a
-  write of more than 4096 payloads registers them before that hold, 4096 at a
-  time); batch writes less so.
+- Known cost: while another log is alive in the process, a single `append()`
+  is 8 to 11 % slower than in 1.4.0 (each write registers its payloads before
+  the engine insert, in the same lock hold; a write of more than 4096 payloads
+  registers them before that hold, 4096 at a time). As the first log in a
+  process it is 11 to 15 % faster, under the signed ceiling of 1.10 in
+  `benchmarks/accepted.txt`, since its smaller payload table takes fewer page
+  faults. `bulk_append()` is 1.51 times faster on 3.13 and 1.38 on 3.14t.
 
 #### L1 windows
 
@@ -415,8 +429,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   as in 1.4.0), and so does random-order data. A delete or a cutoff over a window's records
   still rewrites the window. A compaction also builds its pages as it merges
   instead of collecting each window first: one dense window of 1M
-  random-order records peaks at 32 bytes per record instead of 49. Results
-  are unchanged.
+  random-order records peaks at 32 bytes per record instead of 49 (74 in all
+  on 1.4.0, which also kept 25 from the unsorted batch that loaded them).
+  Results are unchanged.
 - A compaction that removes and re-adds many L1 segments (a delete or a load
   of late records across many sparse windows) now validates its manifest in
   O(n log n) of the segment count instead of O(n^2), with an in-tree heap sort
@@ -455,7 +470,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   unflushed memtable holds out-of-order records.
 - Point lookups and narrow counts no longer scan every L1 segment: they find
   the segments of their range by a search over L1's windows, so their cost no
-  longer grows with the number of L1 segments.
+  longer grows with the number of L1 segments. At 83,334 L1 segments and 1M
+  records, through the C API at a 2 GHz cap, a point lookup takes 0.95 us against
+  147 to 171 us in 1.4.0, 154 to 179 times faster, and a point count 0.83 us
+  against 809 us, about 970 times.
 - Creating an iterator (a slice, `point()`, `iter(log)`, `since()`) no longer
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
   same result. 1.4.0 counted on every creation, which grew with the L1
@@ -522,7 +540,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   stored, and only the payload table's entries. 1.4.0 walked every slot of a
   hash table and visited the payloads in address-hash order, which CPython
   3.14 pays for heavily: a full collection walked them in an order with no
-  locality, unlike the same dicts in a list.
+  locality, unlike the same dicts in a list. With 1M dicts bulk-loaded into a
+  log, a full collection now takes 1.13 times what a list takes on 3.14 (31 ms
+  against 28), where 1.4.0 took 25.7 times (762 ms against 30). On 3.13 it is
+  1.12 times, at a spread of 0.14 (1.4.0: 5.1), and on 3.14t 1.21 times (1.4.0:
+  2.1).
 - `close()` releases the payloads without allocating memory. 1.4.0 needed 8
   bytes per record for it and, when that allocation failed, kept every
   payload alive without a warning.
