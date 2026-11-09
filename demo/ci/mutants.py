@@ -3091,6 +3091,11 @@ mut("F-171-exit-walk", "py-ft-hooks", "killed",
     threaded=True, why="a closing reader walks its blocked list under pin_lock to find the tail, then pushes once "
                        "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads)")
 
+# ---- cp9a-fix-a: the oracle's seeded runs on GitHub (F-087) ----------------------------------------------------------------
+mut("F-087-oracle-step", "ci", "killed", (".github/workflows/tests-pr.yml", '          "$d"/oracle_fuzz_ops 0 2 4000 30\n', ""),
+    why="a seeded oracle run leaves the Linux test job: GitHub stops seeing the faults' defects "
+        "(test_f087_the_linux_test_job_runs_the_seeded_oracle)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

@@ -1957,5 +1957,23 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertIn("above the accepted ceiling 1.1 ", _verdict(ab, text, 1.15, after_cp4))
 
 
+@unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")  # import mutants needs fcntl and sched_getaffinity
+class SeededOracleStepTests(unittest.TestCase):
+    def test_f087_the_linux_test_job_runs_the_seeded_oracle(self) -> None:
+        # cp9a-a-7: 41 of the ratchet's 44 oracle rows have no row in another suite. The targets are EXCLUDE_FROM_ALL, so
+        # the step builds them, as the ratchet's oracle suite does, and runs that suite's seeded runs and no other.
+        import mutants
+
+        step = next((s for s in _parsed(WORKFLOWS / "tests-pr.yml")["jobs"]["test"]["steps"] if s["name"] == "Seeded oracle"), {})
+        # both Linux 3.13 legs, x64 and arm64: these runs have no worker, so no timing can fail them on either
+        self.assertEqual(step.get("if"), "(success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.13'")
+        run = step.get("run", "")
+        self.assertIn(mutants.ORACLE_CFLAGS, run)
+        self.assertIn("--target oracle_diff_model oracle_fuzz_ops", run)
+        self.assertEqual(sorted(re.findall(r'"\$d"/(oracle_\w+ [\d ]+)', run)),
+                         sorted(" ".join(map(str, c)) for c in mutants.ORACLE_RUNS
+                                if re.match(mutants.ORACLE_SEEDED, f"{c[0]}:{c[1]}:")))
+
+
 if __name__ == "__main__":
     unittest.main()
