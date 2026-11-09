@@ -3118,6 +3118,11 @@ mut("F-140", "py", "killed",
      "    if (!TL_PY_IS_FINALIZING() && tl_py_attached_to_interp(ctx) &&  /* MUTANT */\n        tl_py_pins_count(ctx) == 0) {\n        (void)tl_py_drain_retired(ctx, 1);"),
     why="interpreter exit prints the handle context's warning, as docs/operations.md used to promise")
 
+# ---- guide-and-complexity (CP10): the API micro-benchmark behind docs/performance.md (F-057) -------------------------
+mut("F-057", "py", "killed", ("demo/bench_api.py", "    print(provenance(a))\n", ""),
+    why="the API harness prints numbers with no commit, CPU, core or command, as the published tables were "
+        "(test_f057_every_row_and_the_provenance_line)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
