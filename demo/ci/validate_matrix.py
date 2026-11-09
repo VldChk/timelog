@@ -742,6 +742,7 @@ def leg_pkg(L: Leg) -> None:
     shutil.copytree(SRC / "python" / "tests", tests / "python" / "tests",
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(SRC / "pyproject.toml", tests)  # pytest's markers; tests that read the version find it two levels up
+    shutil.copy2(SRC / "README.md", tests)  # test_f053 runs its examples against this install; the sdist ships the file
     for key, art in (("313", sdist), ("314t", wheel)):
         vpy = venv(f"test-{key}", pys[key], f"{proj['project']['name']}[test] @ {art.as_uri()}")
         env = {"PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
