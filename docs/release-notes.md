@@ -46,7 +46,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `extend()` of a list or tuple stores nothing when a row is bad. To do: drop any code that skips the rows 1.4.0
   had committed before it retries; send the corrected input whole. An iterator still commits chunk by chunk, and the
   exception's note counts what stands. `extend()` takes its inputs positionally only. A list is held for the call, up
-  to about 97 bytes a row (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
+  to about 97 bytes a row, 128 on 3.14t (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
 - `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once. To do: drop any
   code that resends the rest of the input after a busy error. A resend now duplicates records.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
