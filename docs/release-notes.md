@@ -15,14 +15,18 @@ and the two maps (`docs/testing-and-ci.md`).
 
 Performance against 1.4.0, on one machine (tables, conditions and the comparison
 with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
-`extend()` of an iterator 1.63 times and a point lookup 1.20 times. A run of deletes
-no longer grows with the deletes pending: 79 times faster over 100,000 of them.
-Point lookups and counts no longer grow with the L1 segments. A full collection with
-1M dicts in a log now costs about what it costs with a list. A single `append()` is
-8 to 11 % slower with another log in the process. While a log's payload table grows
+`extend()` of an iterator 1.63 times and creating a point iterator 1.15 to 1.23
+times. A run of deletes in time order no longer grows with the deletes pending: 79
+times faster over 100,000 of them. A delete that lands before pending ones still
+shifts them. Point lookups and counts no longer grow with the L1 segments. A full
+collection with 1M dicts in a log now costs about what it costs with a list. A single
+`append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
 into memory the process has not used, it is 11 to 15 % faster, since that table takes
 fewer page faults. On a log at a steady size an append does about 2 % more work than
-in 1.4.0. `delete_before()` is 11 to 18 % slower.
+in 1.4.0. Other calls are slower than in 1.4.0. `delete_before()` is 11 to 18 %
+slower, `len()` and `stats()` 5 to 11 %, and `next_ts()` up to 4 %. A count over
+sealed memruns that hold out-of-order runs is 10 to 20 % slower, where 1.4.0 counted
+wrong. The maintenance of a dense stream after a sparse history is 6 to 8 % slower.
 
 ### Upgrading from 1.4.0
 
