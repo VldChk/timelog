@@ -16,7 +16,8 @@
 - Background mode: worker auto-starts at open.
 - Each background instance owns one OS thread, which wakes every
   `maintenance_wakeup_ms` (default 100 ms, 10 times per second) even when the
-  log is idle; 2,000 idle logs measured 15 % of one core. For many logs use
+  log is idle; 2,000 idle logs measured 21 % of one core (v1.5.0, CPython 3.13,
+  a 2 GHz cap). For many logs use
   `maintenance="disabled"` with periodic `flush()` / `maint_step()`, or a
   larger `maintenance_wakeup_ms`. When the OS refuses the thread (a process or
   container thread limit), opening a background log, `start_maintenance()` or
@@ -69,7 +70,8 @@
   pages a compaction kept are shared with the live log, so they cost nothing
   extra: a snapshot taken after the first of ten compactions of 400,000
   in-order records into one window keeps 16.04 bytes per stored record at the
-  end, against 16.02 once it is released (17.62 without page sharing). Close
+  end, against 16.02 once it is released (counted on v1.5.0; 17.62 on 1.4.0,
+  which shares no pages). Close
   long-lived readers to free the replaced pages. The allocator keeps that
   memory for reuse, so RSS need not fall.
 
@@ -133,8 +135,8 @@
   or a string used as an event code) carries the time of its first insert,
   so its references are released only once no reader opened since that
   first insert is alive. While such a reader stays open, every removed record
-  of that object keeps a pending entry of 32 bytes (64-bit glibc, measured by
-  `benchmarks/micro.py py_retained_bytes`; `retired_queue_len`), without
+  of that object keeps a pending entry of 32 bytes (64-bit glibc, measured on
+  v1.5.0 by `benchmarks/micro.py py_retained_bytes`; `retired_queue_len`), without
   bound. Objects the interpreter made immortal (`None`, `True`, `False`,
   ints from -5 to 256, the empty string and tuple; on free-threaded 3.14t also
   interned strings and code constants) need no release and go at once.
