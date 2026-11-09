@@ -3254,6 +3254,9 @@ mut("F-131-signature", "py", "killed",
 mut("F-230", "py", "killed",
     ("python/timelog/__init__.py", """raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc""", "raise"),
     why="to_numpy() without numpy does not name the extra (test_f230_to_numpy_without_numpy_names_the_extra)")
+mut("F-054-tag", "ci", "killed",
+    (".github/workflows/release-pypi.yml", """if entry.split("\\n")[0] != project_version or "TBD" in entry:""", "if False:"),
+    why="a tag publishes with TBD or no entry in the release notes (test_f054_a_tag_needs_its_release_notes)")
 
 
 def failures(out: str, rc: int) -> list[str]:

@@ -165,7 +165,8 @@ The release relies on these GitHub settings, which no file holds:
 ## Release Operator Commands
 
 1. On a branch, set the new version in `pyproject.toml` and name it in the release notes' heading: rename `Unreleased`
-   to it, or drop the heading's `(unreleased, ...)` mark.
+   to it, or drop the heading's `(unreleased, ...)` mark. The tag's first job fails while the top entry's heading is
+   not exactly `## <version>`, or while it holds `TBD`.
    To rehearse, dispatch `Release (TestPyPI)` on that branch, then check
    `pip install -i https://test.pypi.org/simple timelog-lib`. A second rehearsal at one version fails at upload.
 2. Open a pull request and merge it once its required checks pass.

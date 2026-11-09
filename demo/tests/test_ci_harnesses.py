@@ -766,6 +766,21 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"/VldChk/timelog/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
 
+    def test_f054_a_tag_needs_its_release_notes(self) -> None:
+        step = _steps(_jobs("release-pypi.yml")["verify-tag-version"])["Verify tag matches pyproject version"]
+        script = textwrap.dedent(step.split("<<'PY'\n")[1].split("PY\n")[0])
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "docs").mkdir()
+            (Path(td) / "pyproject.toml").write_text('[project]\nversion = "1.6.0"\n', encoding="utf-8")
+            for heading, body, ok in (("1.6.0", "done", True), ("1.5.0", "done", False),
+                                      ("1.6.0 (unreleased)", "done", False), ("1.6.0", "`TBD at CP11`", False)):
+                with self.subTest(heading=heading, body=body):
+                    (Path(td) / "docs/release-notes.md").write_text(f"# Notes\n\n## {heading}\n\n{body}\n\n## 1.0.0\n\nTBD\n",
+                                                                    encoding="utf-8")
+                    p = subprocess.run([sys.executable, "-c", script], cwd=td, capture_output=True, text=True,
+                                       env={**os.environ, "GITHUB_REF_NAME": "v1.6.0"})
+                    self.assertEqual(p.returncode == 0, ok, p.stderr)
+
     def test_f061_a_tag_publishes_only_from_main(self) -> None:
         # COORD-4, SEC-2: a v* tag on any commit published; the run compared the tag with the version and nothing else.
         # The step's own script runs here on a main of two commits and on a commit off main.
