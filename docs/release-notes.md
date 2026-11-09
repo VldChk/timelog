@@ -109,14 +109,14 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
   the rest.
-- `inspect.signature(Timelog)` shows `(**kwargs: Unpack[TimelogOptions])`. To do: read the option names from the keys
-  of `TimelogOptions`.
+- `inspect.signature(Timelog)` shows `(**kwargs: 'Unpack[TimelogOptions]') -> 'None'`. To do: read the option names
+  from the keys of `TimelogOptions`.
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
   has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
   faults on either version, and there an append does about 2 % more work (`docs/performance.md`). Batch writes cost
-  less: `bulk_append()` 1.51 times, `extend()` of an iterator 1.63 times. To do: on a hot path that holds rows anyway, use
-  `bulk_append()`.
+  less: `bulk_append()` 1.51 times, `extend()` of an iterator 1.63 times. To do: on a hot path that holds rows
+  anyway, use `bulk_append()`.
 
 ```python
 import warnings
@@ -319,7 +319,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   since that table takes fewer page faults. That is the case
   `benchmarks/accepted.txt` signs at a ceiling of 1.10. A log at a steady size
   takes no page faults on either version, and there an append runs about 80
-  more instructions in the extension, about 2 % of the call. `bulk_append()` is 1.51 times faster on 3.13 and 1.38 on 3.14t.
+  more instructions in the extension, about 2 % of the call. `bulk_append()`
+  is 1.51 times faster on 3.13 and 1.38 on 3.14t.
 
 #### L1 windows
 
@@ -849,7 +850,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `Timelog(**cfg)` with an inferred dict fails mypy: annotate the value as
   `TimelogOptions` or the `Literal`, or `cast` it.
   `inspect.signature(Timelog)` and `help()` show
-  `(**kwargs: Unpack[TimelogOptions])`, where 1.4.0 named
+  `(**kwargs: 'Unpack[TimelogOptions]') -> 'None'`, where 1.4.0 named
   `(*, min_ts=None, mostly_ordered_default=True, **kwargs)`; the keywords are
   the keys of `TimelogOptions` and are listed in the class docstring.
 
