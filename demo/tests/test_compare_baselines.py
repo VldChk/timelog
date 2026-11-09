@@ -16,8 +16,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "demo"))
 
-import compare_baselines as compare  # noqa: E402
-
 ENV = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}  # the harness imports what is on the path; so do its cells
 
 
@@ -35,6 +33,8 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess:
 
 class CompareBaselinesTests(unittest.TestCase):
     def test_f151_the_documented_smoke_command_measures_every_cell(self) -> None:
+        import compare_baselines as compare
+
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "results.json"
             p = run([*documented("--smoke"), "--json", str(path)])
@@ -56,6 +56,8 @@ class CompareBaselinesTests(unittest.TestCase):
             self.assertIn(f"| `{workload}` | ", p.stdout)
 
     def test_f151_a_cell_runs_with_one_shared_payload(self) -> None:
+        import compare_baselines as compare
+
         for workload in ("append", "bulk", "tail", "memory"):
             for structure in ("lists", "timelog"):
                 with self.subTest(workload=workload, structure=structure):
