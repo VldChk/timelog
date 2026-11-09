@@ -657,11 +657,15 @@ TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
  * Convenience functions for finding min/max timestamps and navigating between
  * adjacent timestamps. These are intended for diagnostic/debugging use cases.
  *
- * **Performance note**: Forward navigation (tl_min_ts, tl_next_ts) is efficient
- * at O(K log P). Backward navigation (tl_max_ts, tl_prev_ts) searches with
- * exact counts, O(log G) of them, where G is the gap it crosses (see each).
+ * **Performance note**: Forward navigation (tl_min_ts, tl_next_ts) opens an
+ * iterator and reads its first visible record: O(log S + K (log P + log T))
+ * with no deleted record ahead (see each). Backward navigation (tl_max_ts,
+ * tl_prev_ts) searches with exact counts, O(log G) of them, where G is the gap
+ * it crosses (see each).
  *
- * Where: K = component count, P = pages/component, N = total visible records.
+ * Where: S = L1 segments, K = other sources (each L0 segment, each run of the
+ * memtable and of a sealed memrun), P = pages per source, T = pending tombstone
+ * intervals, N = total visible records. docs/performance.md has every cost.
  *===========================================================================*/
 
 /**
@@ -674,8 +678,8 @@ TL_API tl_status_t tl_snapshot_count_range(const tl_snapshot_t* snap,
  *         TL_EINVAL  snap or out is NULL
  *         TL_ENOMEM  Iterator allocation failed
  *
- * Complexity: O(K log P) typical - creates iterator and fetches first record.
- * Pending tombstone intervals cost a binary search per source that holds
+ * Complexity: O(log S + K log P) typical - creates iterator and fetches first
+ * record. Pending tombstone intervals cost a binary search per source that holds
  * some; when two or more sources do, the iterator also copies their union
  * (F-102). If tombstones delete early records, the function must scan past
  * them to find the first VISIBLE record, degrading to O(N) in tombstone-heavy
@@ -714,7 +718,7 @@ TL_API tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out);
  *         TL_EINVAL  snap or out is NULL
  *         TL_ENOMEM  Iterator allocation failed
  *
- * Complexity: O(K log P) typical - creates iterator at ts+1 and fetches first.
+ * Complexity: O(log S + K log P) typical - creates iterator at ts+1 and fetches first.
  * Pending tombstone intervals cost a binary search per source that holds
  * some; when two or more sources hold some past ts, the iterator also copies
  * the union of those (F-102). If tombstones delete records after ts, the

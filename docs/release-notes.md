@@ -712,6 +712,11 @@ Focus: correctness fixes from the October 2026 review.
 ### For contributors
 
 - `AGENT.md` is gone; `CLAUDE.md` is the guide for agents.
+- Docs: `docs/performance.md` has one Complexity table for every operation,
+  with its terms and conditions, and the other pages point to it. Each
+  published benchmark table now states the release it was measured on and
+  what its run did not record. `demo/bench_api.py` is the tracked harness
+  behind those tables: it prints both key orders and its own provenance line.
 - `python/tests/test_docs_examples.py` runs the README and getting-started
   examples, and fails when `docs/python-api.md` or `docs/configuration.md` leaves
   out a public name, a `stats()` key or a constructor option.

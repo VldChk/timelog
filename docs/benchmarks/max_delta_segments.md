@@ -5,6 +5,8 @@ It is a directional benchmark snapshot, not a contractual performance guarantee.
 
 ## Method
 
+- Provenance: measured on `e7e7efb` (v1.2.0), published 2026-06-11 in `d1ab318`. The run recorded no CPU model or
+  pinned core, and its driver was not tracked, so these numbers stay a labelled snapshot of that release.
 - Driver shape: subprocess-isolated compaction benchmark, three paired seeds per cell.
 - Runtime: CPython 3.13.12 source-tree build.
 - Rows: 400,000 for the three-workload matrix.

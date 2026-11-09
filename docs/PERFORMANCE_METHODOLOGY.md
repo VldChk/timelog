@@ -130,7 +130,7 @@ Validation:
 - run `M=0`/tiny windows to estimate seek term
 - run varied `M` windows to estimate scan term
 - model `latency = a + b*log2(N) + c*M + d*M*log2(K)`
-- with bounded `K`, expect near `O(log N + M)` behavior
+- with `K` fixed, `log2(K)` is a constant factor on `M`; `docs/performance.md` states the cost of each operation
 
 ## 8. Experiment Matrix
 
@@ -161,6 +161,12 @@ The harness (`demo/timelog_benchmark.py`) reports p95, p99 and the bootstrap con
 samples up; with fewer they are `null` in the JSON and `-` in the report. The `full` profile follows this protocol
 (3 warm-ups, 10 runs). The `pr` profile is a smoke run (1 warm-up, 3 runs): it checks the correctness and complexity
 gates and reports medians, with no statistical claims.
+
+Two smaller harnesses keep their own protocol:
+- `demo/bench_api.py`, the API micro-benchmark behind the tables of `docs/performance.md`: 3 warm-ups and 10 runs by
+  default, median and MAD of the runs, with its provenance line.
+- `core/tests/bench_search_lower_bound.c`: the best of 7 runs per size, not a median. It is advisory: it warns on a
+  slowdown past 5% and fails only on a wrong answer.
 
 ## 10. Regression Gates
 

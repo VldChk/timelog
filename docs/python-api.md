@@ -181,7 +181,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `at(ts)` -> alias for exact timestamp lookup
 - `ts in log` -> True if any record exists at exactly `ts`: it takes the first record of `point(ts)` and counts
   nothing. The lookup is a binary search in each source that can hold `ts` (one L1 segment, every L0 segment and
-  memtable run), so its cost grows with the L0 segments; it is not O(log n) overall
+  memtable run), so its cost grows with the L0 segments; it is not O(log n) overall (`docs/performance.md`)
 - `__iter__()` -> full iterator
 - `len(log)` -> exact visible count, deletes applied (one snapshot per call; O(log S) over the S L1 segments plus
   O(K) over the memtable's runs and the L0 segments, and more for the pending deletes over the counted data: see

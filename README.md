@@ -235,8 +235,9 @@ records.
 
 ## Performance at a Glance
 
-Same-harness v1.3 A/B against the v1.2.0 wheel, Linux x86_64, pinned CPU,
-CPython `3.13.12`, median of 5:
+Measured on v1.3.0, same-harness A/B against the v1.2.0 wheel, Linux x86_64,
+pinned CPU, CPython `3.13.12`, median of 5, published 2026-06-13 (provenance and
+limits: `docs/performance.md`):
 
 | Operation | v1.2.0 | v1.3.0 | Change |
 |---|---:|---:|---:|
@@ -253,7 +254,7 @@ CPython `3.13.12`, median of 5:
 New v1.3 ingest fast path:
 
 - `bulk_append(np.int64 array, list)`: **113.3 ns/record** on a 200k-record
-  measured batch.
+  measured batch (v1.3 tree, `docs/benchmarks/bulk_append.md`).
 - In that benchmark, `bulk_append` was **2.23x** faster than a post-v1.3
   per-record append loop and **3.51x** faster than `extend(zip(...))`.
 
@@ -263,8 +264,9 @@ Search-path optimization:
   at gated sizes up to 262,144 records, and falls back to the neutral path for
   very large arrays where it no longer wins.
 
-Historical scale snapshot (`2026-02-15`, Linux x86_64, CPython `3.13.12`,
-dataset `11,550,000` rows):
+Historical scale snapshot (V0.9.3, `2026-02-15`, Linux x86_64, CPython `3.13.12`,
+the 1 GB dataset `order_book_1GB_7pct_ooo_clean.csv`, `11,550,000` rows, 7% out of
+order; a smaller dataset gives different numbers, `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`):
 
 - Batch ingest (`A2`): `191,105` records/sec.
 - Full scan (`B4`): `18,088,679` records/sec.
@@ -284,11 +286,12 @@ Methodology and context:
 - `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`
 - `docs/BENCHMARK_REPORT.md`
 
-Complexity claims should be interpreted with stated assumptions. In practice:
+Every operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
 
-- append path is amortized O(1) at memtable layer,
-- point/range behavior approaches logarithmic seek + linear output scan when source fan-out is bounded by maintenance,
-- delete cost depends on tombstone interval state.
+- in-order append is amortized O(1); an out-of-order record adds its share of one sort per head chunk,
+- point and range reads cost one search per source, and maintenance keeps the sources few,
+- a delete costs O(log T + k) for T pending tombstone intervals, k of them touched, plus one O(T) shift when it lands
+  before pending ones.
 
 ## Documentation
 

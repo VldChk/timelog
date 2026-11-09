@@ -98,13 +98,15 @@ struct tl_timelog {
      * and would deadlock against the worker thread.
      *-----------------------------------------------------------------------*/
 
-    /* Serialises manifest publication and snapshot capture. The critical
-     * section is intentionally short: publishers build off-lock and only
-     * swap pointers here, and a capture shares the run and the tombstones,
-     * copying only the OOO head (F-043): one chunk while the opportunistic
-     * head flush runs. At the run limit with a full sealed queue that flush
-     * and the seal are refused, and the head grows with every OOO write
-     * (stored, TL_EBUSY) until a seal succeeds: a capture copies all of it. */
+    /* Serialises the writes, manifest publication and snapshot capture.
+     * Publishers build off-lock and only swap pointers here. A capture shares
+     * the run and the tombstones, copying only the OOO head (F-043): one chunk
+     * while the opportunistic head flush runs. A write holds it for its insert,
+     * which can sort one head chunk (a head flush), and for a seal, which sorts
+     * the head and copies what a reader shares (CLAUDE.md invariant 6). At the
+     * run limit with a full sealed queue the head flush and the seal are
+     * refused, and the head grows with every OOO write (stored, TL_EBUSY) until
+     * a seal succeeds: a capture copies all of it. */
     tl_mutex_t      writer_mu;
 
     /* Serialises the manifest publishers: a flush's build and publish (one
@@ -206,9 +208,9 @@ struct tl_timelog {
      * Storage Layer
      *
      * The manifest pointer is the engine's atomic publication root.
-     * Every flush and compaction swaps it under writer_mu and inside a
-     * seqlock write window so readers see either the pre-publish or
-     * post-publish state, never an intermediate.
+     * Every flush and compaction swaps it under writer_mu, which a snapshot
+     * capture holds too, so readers see either the pre-publish or post-publish
+     * state, never an intermediate.
      *-----------------------------------------------------------------------*/
     tl_manifest_t*  manifest;
     uint32_t        next_gen;       /* Monotonic generation handed to new segments. */

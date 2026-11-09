@@ -3203,6 +3203,11 @@ mut("F-131-fence", "py", "killed",
     why="the doc checks read the words after a fence inside out: prose counts as named and a real span as missing "
         "(test_f131_a_fence_does_not_invert_the_spans_after_it)")
 
+# ---- guide-and-complexity (CP10): the API micro-benchmark behind docs/performance.md (F-057) -------------------------
+mut("F-057", "py", "killed", ("demo/bench_api.py", "    print(provenance(a))\n", ""),
+    why="the API harness prints numbers with no commit, CPU, core or command, as the published tables were "
+        "(test_f057_every_row_and_the_provenance_line)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

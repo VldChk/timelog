@@ -55,7 +55,7 @@ typedef uint64_t tl_seq_t;
  * can exceed that crossover under bulk-ingest config; above this gate we
  * conservatively fall back to the old branchy form. 2^18 = 262144 keeps the
  * branchless path on default-config searches (default page ~4090 records,
- * default memtable ~65536 records) while avoiding known large-array slowdowns. */
+ * default memtable ~43,690 records) while avoiding known large-array slowdowns. */
 #define TL_LOWER_BOUND_BRANCHLESS_MAX     ((size_t)1 << 18)  /* 262144 */
 
 /* OOO run sizing (internal defaults) */
