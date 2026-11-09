@@ -131,7 +131,9 @@ Provenance: AMD Ryzen AI 7 PRO 350, Linux x86_64, power-saver profile with a 2 G
 `sortedcontainers` 2.4.0, 2026-11-09, v1.5.0 at commit `28d6c90`. The harness's own line, its paths shortened: `harness
 commit 28d6c90, timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12, Linux x86_64, CPU AMD Ryzen AI
 7 PRO 350 w/ Radeon 860M, pinned core 12,14, date 2026-11-09, command python3 demo/compare_baselines.py --json ...,
-1000000 records, the minimum of 3 runs`. These figures hold on CPython 3.13.
+1000000 records, the minimum of 3 runs`. These figures hold on CPython 3.13. One run per cell on 3.14.3t gives the same
+winner on every row at other ratios: two lists lead `append` 2.2 times and `range` 4.4 times, and timelog leads `live`
+209 times.
 
 Cells marked * spread 0.10 or more over their three runs. Five more runs of each give: `random`/`timelog` 837 to 875,
 `tail`/`array` 1,835 to 2,088, `scan`/`array` 64 to 71, `scan`/`timelog-views` 66 to 72. All other cells spread
@@ -150,7 +152,7 @@ What each row says, at this size:
 | `point` | Read the records at one timestamp | Level: timelog takes 0.90 of the lists' time. | Both sides are binary searches. |
 | `range` | Read the objects of 100 rows | Two lists lead the iterator 4.2 times and `next_batch()` 3.9 times. `views()` trails them 1.25 times. | An iterator crosses from C to Python once per row. |
 | `scan` | Visit one row in a Python loop | Two lists lead the iterator 2.1 times and `views()` 1.3 times. `next_batch()` trails the iterator 2.0 times. | `next_batch()` builds every pair of its batch before the loop reads one. |
-| `retention` | Cut the oldest 0.5 %, then `len()` | `cutoff()` beats an eager delete 55 times on the time of the call, and `lists-offset` beats `cutoff()` 4.6 times. | `cutoff()` adds one tombstone and compaction frees the records later: the work is deferred, not saved. `reclaim_cpu_us_per_cut` in the JSON holds that cost: 1,165 us per cut for `timelog` and 935 for `timelog-manual`, more than the eager delete's 552. |
+| `retention` | Cut the oldest 0.5 %, then `len()` | `cutoff()` beats an eager delete 55 times on the time of the call, and `lists-offset` beats `cutoff()` 4.6 times. | `cutoff()` adds one tombstone and compaction frees the records later: the work is deferred, not saved. `reclaim_cpu_us_per_cut` in the JSON holds that cost: about 1,200 us per cut for `timelog` (1,129 to 1,254 over five more runs) and 935 for `timelog-manual`, more than the eager delete's 552. |
 | `sliding` | One record of a steady window: append, cut every 0.5 %, `len()` | `lists-offset` is 5.1 times cheaper and `deque` 3.0 times. | They drop references. Timelog also pays for the flushes and compactions that free the records. |
 | `memory` | Resident bytes per record when the store owns all of them | `timelog` holds 0.91 of two lists, the manual log 1.00, and `array` 0.50 of two lists. With one shared payload, 64 for two lists, 22 for `timelog` and 16 for `array`. | The binding keeps one live-handle entry per distinct payload. v1.4.0's `timelog` held 169 here. |
 
@@ -257,7 +259,8 @@ list holds about half the memory. For retention that only drops the oldest recor
 ### What this does not show
 
 - One thread only. Plain lists have no thread safety, snapshots or background maintenance, and no row prices them.
-- One interpreter and one machine: CPython 3.13 at a 2 GHz cap. Absolute times are that state's, so read the ratios.
+- One machine at a 2 GHz cap, and three runs per cell on CPython 3.13 only. Absolute times are that state's, so read the
+  ratios.
 - One payload per record is timelog's worst case, since each distinct object takes a live-handle entry.
   `--payload shared` runs the other end.
 - Reads run after `flush()` and a finished compaction, a log's best read state. A log with rows in the memtable or in
