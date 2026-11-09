@@ -2969,6 +2969,11 @@ mut("F-yaml-duplicate-key", "ci", "killed",
      "      - name: x\n        run: echo\n"),
     why=f"a duplicate job key: GitHub rejects the file, and a plain YAML load keeps the last one ({_GATING})")
 # D20: the commit of the row below reverts alone, so new rows of this block go above this line.
+mut("F-062-image", "ci", "killed",
+    (_RPY, "          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
+     "  # latest floats, and it runs privileged\n", ""),
+    why="the release's QEMU runs whatever binfmt:latest names, privileged, where the wheels are built (cp9b-a-5; "
+        "test_f062_the_binfmt_image_is_pinned_by_digest)")
 
 
 def failures(out: str, rc: int) -> list[str]:

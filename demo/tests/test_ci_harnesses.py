@@ -634,6 +634,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(bad, [], "a tag or a branch resolves when the job runs; a pin needs its # vX.Y.Z")
         self.assertEqual({a: sorted(p) for a, p in pins.items() if len(p) > 1}, {}, "one action at two versions")
 
+    def test_f062_the_binfmt_image_is_pinned_by_digest(self) -> None:
+        # cp9b-a-5, b-7: setup-qemu-action's default is tonistiigi/binfmt:latest, run privileged where wheels are built
+        images = [s["with"].get("image", "") for path in sorted(WORKFLOWS.glob("*.yml"))
+                  for _, _, s in _steps_of(_parsed(path)) if "setup-qemu-action" in s.get("uses", "")]
+        self.assertEqual(len(images), 3, "trigger not reached: packaging-pr and the two release workflows")
+        self.assertEqual(len(set(images)), 1, images)
+        self.assertRegex(images[0], r"^docker\.io/tonistiigi/binfmt@sha256:[0-9a-f]{64}$")
+
     def test_f062_the_published_files_are_built_with_pinned_tools(self) -> None:
         # CODEX-CI-3: the jobs that build the published files installed cibuildwheel, build and twine at their latest
         # versions, and every isolated build took the latest scikit-build-core (1.4.0's wheels: 1.0.3). The backend's
@@ -643,7 +651,7 @@ class WorkflowTests(unittest.TestCase):
         pins = {p.name: set(re.findall(r"^([\w-]+)==\S+$", p.read_text(encoding="utf-8"), re.M)) if p.is_file() else set()
                 for p in (tools, backend)}
         self.assertEqual(sorted(pins[tools.name]), ["build", "cibuildwheel", "twine"])
-        self.assertEqual(sorted(pins[backend.name]), ["cmake", "ninja", "scikit-build-core"])
+        self.assertEqual(sorted(pins[backend.name]), ["cmake", "ninja", "pathspec", "scikit-build-core"])
         builds = 0
         for workflow in ("packaging-pr.yml", "release-pypi.yml", "release-testpypi.yml"):
             for _, _, step in _steps_of(_parsed(WORKFLOWS / workflow)):

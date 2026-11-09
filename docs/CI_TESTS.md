@@ -184,9 +184,11 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
    (`.github/dependabot.yml`) proposes their updates once a week in one grouped pull request, and the Python
    tooling's in another.
 2. The tools that build the published files come from `.github/release-requirements.txt` (`pip install -c`). Every
-   isolated build takes scikit-build-core, cmake and ninja from `.github/build-requirements.txt` (`PIP_CONSTRAINT`).
-   The backend has its own file because on macOS and Windows cibuildwheel installs `build` with its own pins under
-   the same `PIP_CONSTRAINT`, and two pins of one package cannot both hold.
+   isolated build of a published file takes scikit-build-core, pathspec, cmake and ninja from
+   `.github/build-requirements.txt` (`PIP_CONSTRAINT`). The backend has its own file because on macOS and Windows
+   cibuildwheel installs `build` with its own pins under the same `PIP_CONSTRAINT`, and two pins of one package cannot
+   both hold. Each `Sdist install + tests` step builds with the latest backend, and those files are never published.
+   `setup-qemu-action` names the binfmt image by digest; Dependabot cannot move it, so it moves by hand.
 3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
    it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
