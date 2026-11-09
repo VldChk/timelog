@@ -39,6 +39,7 @@ cmake --build build --target timelog_e2e_build -j 2
 For Python tests:
 
 ```bash
+python -m pip install -r requirements-test.txt
 cmake -E env PYTHONPATH="$PWD/python" python -m pytest python/tests -q
 ```
 
@@ -95,6 +96,8 @@ log.close()
 For timestamp-heavy scans, flush first and use `views()`:
 
 ```python
+from timelog import Timelog
+
 log = Timelog()
 for ts in range(1_000):
     log.append(ts, {"value": ts})

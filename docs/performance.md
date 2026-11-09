@@ -71,7 +71,8 @@ tool. Timelog pays off when records keep arriving out of order and readers need 
 when readers need a consistent view next to a writer.
 
 This section gives no figures yet. The only figures so far were measured on v1.4.0, and several of their causes have
-changed since. `demo/compare_baselines.py` is the measurement:
+changed since. `demo/compare_baselines.py` is the measurement. It imports the `timelog` on `sys.path`: an installed
+package or, after a source build, `PYTHONPATH=python`:
 
 ```bash
 python demo/compare_baselines.py --smoke
@@ -82,8 +83,7 @@ python demo/compare_baselines.py --check results.json
 `--smoke` runs 2,000 records once per cell, to show that every cell works; its timings mean nothing. The default runs
 1,000,000 records three times per cell and keeps the minimum. `--check` fails when a cell is missing, failed or has no
 number; only `sortedkeylist` cells may skip, and `memory` cells where `/proc/self/statm` does not exist. Each cell runs
-in its own process and fails if it stored or read the wrong number of rows. The script imports the `timelog` on
-`sys.path`: an installed package, or a staged build on `PYTHONPATH`.
+in its own process and fails if it stored or read the wrong number of rows.
 
 The structures:
 
@@ -195,7 +195,9 @@ Conditions that change a row:
 
 - Every Python read or write ends with a drain. With the default `drain_batch_limit=0` it frees every payload maintenance
   retired, O(retired), and runs their destructors on the caller's thread; `drain_batch_limit=N` bounds it
-  (`docs/configuration.md`).
+  (`docs/configuration.md`). On free-threaded 3.14t, CPython runs an object's destructor on the thread that created it, if that thread is still
+  alive, the next time that thread runs Python code. A creator blocked in `join()` runs none until it wakes, so
+  `retired_queue_len` can read 0 before they run, and N bounds what one call releases, not whose thread pauses.
 - Append through Python adds one payload-table update per record, O(1) amortized. Growing the table is O(live distinct
   payloads).
 - A reader that holds the in-order buffer makes the next growth copy it, O(n) under the writer lock. Doubling keeps
