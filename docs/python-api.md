@@ -51,6 +51,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A reader never waits for another thread's long call (`flush()`, `compact()`, `maint_step()`,
   `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
   no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
+- A Ctrl-C while `flush()`, `compact()`, `maint_step()` or `stop_maintenance()` runs in the engine raises
+  `KeyboardInterrupt` from the call; the payloads it freed wait for the next call. One that lands while a payload's
+  `__del__` runs is printed and lost, as in any Python destructor.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
