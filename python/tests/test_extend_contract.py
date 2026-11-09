@@ -118,7 +118,7 @@ def outcome(call):
 # Each kind of timestamp with what append() does with it under min_ts=100: None stores it, else the exception type.
 KINDS = [
     pytest.param(500, None, id="int"),
-    pytest.param(np.int64(500) if np else None, None, id="numpy-int64",
+    pytest.param(np.int64(100) if np else None, None, id="numpy-int64",   # the floor itself: a converted row
                  marks=pytest.mark.skipif(np is None, reason="numpy is not installed: no numpy.int64 to pass")),
     pytest.param(True, TypeError, id="bool"),
     pytest.param(1.5, TypeError, id="float"),
