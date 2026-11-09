@@ -221,8 +221,11 @@ TEST(on_drop_enqueues)
 
 TEST(drain_reentrancy_guard)
 {
+    /* A limited drain leaves claimed nodes in pending; each payload's dealloc
+     * drains again, nested in the outer drain. Only the guard keeps the nested
+     * call off the outer call's lists: without it a node is freed twice. */
     tl_py_handle_ctx_t ctx;
-    tl_py_handle_ctx_init(&ctx, 0);
+    tl_py_handle_ctx_init(&ctx, 1);
 
     if (PyType_Ready(&Reentrant_Type) < 0) {
         PyErr_Print();
@@ -230,16 +233,20 @@ TEST(drain_reentrancy_guard)
         return;
     }
 
-    ReentrantObj* obj = (ReentrantObj*)Reentrant_Type.tp_alloc(&Reentrant_Type, 0);
-    ASSERT(obj != NULL);
-    obj->ctx = &ctx;
+    enum { N = 5000 };   /* more than one gate chunk of 4096 */
+    for (int i = 0; i < N; i++) {
+        ReentrantObj* obj = (ReentrantObj*)Reentrant_Type.tp_alloc(&Reentrant_Type, 0);
+        ASSERT(obj != NULL);
+        obj->ctx = &ctx;
+        /* the sole reference is the engine-owned ref */
+        tl_py_on_drop_handle(&ctx, 1000 + i, tl_py_handle_encode((PyObject*)obj));
+    }
 
-    /* Use the sole reference as the engine-owned ref */
-    tl_handle_t h = tl_py_handle_encode((PyObject*)obj);
-    tl_py_on_drop_handle(&ctx, 1000, h);
-
-    size_t drained = tl_py_drain_retired(&ctx, 0);
-    ASSERT_EQ(drained, 1);
+    size_t drained = 0;
+    for (int i = 0; i < N; i++) {
+        drained += tl_py_drain_retired(&ctx, 0);   /* one per call */
+    }
+    ASSERT_EQ(drained, N);
     ASSERT_EQ(tl_py_retired_queue_len(&ctx), 0);
 
     tl_py_handle_ctx_destroy(&ctx);
