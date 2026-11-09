@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fnmatch
 import io
 import itertools
 import json
@@ -260,6 +259,32 @@ def _on(workflow: str) -> str:
     return m.group(1) if m else ""
 
 
+def _parsed(path: Path) -> dict:
+    """A workflow file as GitHub reads it, each scalar a string, a duplicate key an error. PyYAML is in
+    requirements-test.txt: where it is missing these tests error, they never skip."""
+    import yaml
+
+    class Loader(yaml.BaseLoader):
+        def construct_mapping(self, node, deep=False):
+            keys = [self.construct_object(k, deep=True) for k, _ in node.value]
+            if len(keys) != len(set(keys)):
+                raise yaml.YAMLError(f"{path.name}: a duplicate key among {keys}")
+            return super().construct_mapping(node, deep)
+
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=Loader)
+
+
+def _github_glob(pattern: str, path: str) -> bool:
+    """GitHub's path filter: * stops at a slash, ** does not."""
+    return re.fullmatch("".join({"**": ".*", "*": "[^/]*"}.get(t, re.escape(t)) for t in re.findall(r"\*\*|\*|[^*]+", pattern)),
+                        path) is not None
+
+
+def _steps_of(wf: dict):
+    """Each (job key, job, step) of a parsed workflow."""
+    return [(key, job, step) for key, job in wf["jobs"].items() for step in job.get("steps", [])]
+
+
 def _check_names(workflow: str) -> list[str]:
     """The check names a workflow's jobs report: each job's name, its matrix expanded; a job with no name reports its
     key, followed by its matrix values."""
@@ -373,13 +398,6 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertIn("        env:\n          PYTHONPATH: python\n", _steps(job)[name])
 
-    def test_f076_the_benchmark_workflows_install_numpy(self) -> None:
-        # cp9b-b-2: neither did, so F4 and F5 read nothing in CI and passed with 0 records
-        for workflow in ("benchmark-methodology-pr.yml", "benchmark-methodology-main.yml"):
-            with self.subTest(workflow=workflow):
-                steps = next(iter(_jobs(workflow).values()))
-                self.assertIn("python -m pip install numpy==2.5.3\n", _steps(steps)["Install numpy"])
-
     def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
         # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes
         for workflow, job, out in (("packaging-pr.yml", "packaging-pr", "dist"),
@@ -434,6 +452,7 @@ class WorkflowTests(unittest.TestCase):
         steps = _steps(test)
         self.assertIn("sysconfig.get_config_var('Py_GIL_DISABLED') == 1",
                       steps.get("Verify the free-threaded build (3.14t only)", ""))
+        self.assertIn("if: matrix.python-version == '3.14t'\n", steps.get("Verify the free-threaded build (3.14t only)", ""))
         for name, part in (("Run pure C tests by group", "ctest --test-dir build -C Release -L core_group"),
                            ("Run C-level CPython binding tests", "-R '^py_.*_tests$'"),
                            ("Run Python facade tests", "python -m pytest python/tests"),
@@ -456,7 +475,7 @@ class WorkflowTests(unittest.TestCase):
         # F-093: every deallocation aborted on a Py_DEBUG CPython 3.14, and no CI job used a debug interpreter
         job = _jobs("tests-pr.yml").get("py-debug", "")
         self.assertRegex(job, r"uses: deadsnakes/action@[0-9a-f]{40} ", "no debug interpreter, or a mutable ref")
-        for part in ("          debug: true\n", "assert hasattr(sys, 'gettotalrefcount')",
+        for part in ("          debug: true\n", "assert hasattr(sys, 'gettotalrefcount'), ",
                      "-DCMAKE_BUILD_TYPE=Debug -DTIMELOG_SANITIZER=none", "python -m pytest python/tests"):
             with self.subTest(part=part):
                 self.assertIn(part, job)
@@ -505,7 +524,7 @@ class WorkflowTests(unittest.TestCase):
         text = readme.read_text(encoding="utf-8")
         for workflow in ("tests-pr.yml", "packaging-pr.yml"):
             with self.subTest(workflow=workflow):
-                self.assertIn(f"/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
+                self.assertIn(f"/VldChk/timelog/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
 
     def test_f061_a_tag_publishes_only_from_main(self) -> None:
         # COORD-4, SEC-2: a v* tag on any commit published; the run compared the tag with the version and nothing else.
@@ -600,7 +619,11 @@ class WorkflowTests(unittest.TestCase):
         # job ran pypa/gh-action-pypi-publish@release/v1. A workflow of this repository (./) runs at the caller's commit.
         bad, pins = [], {}
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            for ref, comment in re.findall(r"^\s*(?:- )?uses: (\S+)(.*)$", path.read_text(encoding="utf-8"), re.M):
+            wf, text = _parsed(path), path.read_text(encoding="utf-8")
+            uses = [j["uses"] for j in wf["jobs"].values() if "uses" in j] + [s["uses"] for _, _, s in _steps_of(wf) if "uses" in s]
+            lines = re.findall(r"^\s*(?:- )?uses: (\S+)(.*)$", text, re.M)
+            self.assertEqual(sorted(uses), sorted(r for r, _ in lines), f"{path.name}: a uses: in another spelling")
+            for ref, comment in lines:
                 pin = re.fullmatch(r"([\w.-]+/[\w.-]+)(?:/[\w./-]+)?@([0-9a-f]{40})", ref)
                 version = re.fullmatch(r" # (v\d+\.\d+\.\d+)", comment)
                 if pin and version:
@@ -623,41 +646,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(pins[backend.name]), ["cmake", "ninja", "scikit-build-core"])
         builds = 0
         for workflow in ("packaging-pr.yml", "release-pypi.yml", "release-testpypi.yml"):
-            for key, job in _jobs(workflow).items():
-                for name, step in _steps(job).items():
-                    with self.subTest(workflow=workflow, step=name):
-                        for line in re.findall(r"pip install .*", step):
-                            if re.search(r"\b(?:build|twine|cibuildwheel)\b", line):
-                                self.assertIn("-c .github/release-requirements.txt", line, "a tool at its latest")
-                        if "python -m build" in step:
-                            builds += 1
-                            self.assertIn("PIP_CONSTRAINT: .github/build-requirements.txt\n", step)
-                        if "python -m cibuildwheel" in step:
-                            builds += 1
-                            self.assertIn("CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt\n", step)
+            for _, _, step in _steps_of(_parsed(WORKFLOWS / workflow)):
+                with self.subTest(workflow=workflow, step=step.get("name")):
+                    run, env = re.sub(r"\\\n\s*", " ", step.get("run", "")), step.get("env", {})
+                    for line in run.splitlines():
+                        if re.search(r"\b(?:pip|pipx|uv|uvx)\b", line) and re.search(r"\b(?:build|twine|cibuildwheel)\b", line):
+                            self.assertIn("-c .github/release-requirements.txt", line, "a tool at its latest")
+                    if "python -m build" in run:
+                        builds += 1
+                        self.assertEqual(env.get("PIP_CONSTRAINT"), ".github/build-requirements.txt")
+                    if "python -m cibuildwheel" in run:
+                        builds += 1
+                        self.assertEqual(env.get("CIBW_ENVIRONMENT"), "PIP_CONSTRAINT=.github/build-requirements.txt")
         self.assertEqual(builds, 6, "trigger not reached: an sdist and a wheel step in each of the three workflows")
 
     def test_f073_every_token_reads_only_but_where_a_job_needs_more(self) -> None:
         # CODEX-CI-17: nine workflows took the repository's default token permissions, and benchmark-methodology-main's
         # job held contents and pull-requests write. A called workflow (tests-pr, sanitizers) gets no more than its
         # caller gives, contents: read.
-        more = {("codeql.yml", "analyze"): {"actions: read", "contents: read", "security-events: write"},
-                ("coverage.yml", "coverage"): {"contents: read", "id-token: write"},
-                ("coverage.yml", "native"): {"contents: read", "id-token: write"},
-                ("release-pypi.yml", "publish-pypi"): {"contents: read", "id-token: write"},
-                ("release-testpypi.yml", "publish-testpypi"): {"contents: read", "id-token: write"}}
-        files = sorted(WORKFLOWS.glob("*.yml"))
-        self.assertTrue(files, "trigger not reached: no workflow to scan")
-        for path in files:
+        more = {("codeql.yml", "analyze"): {"actions": "read", "contents": "read", "security-events": "write"},
+                ("coverage.yml", "coverage"): {"contents": "read", "id-token": "write"},
+                ("coverage.yml", "native"): {"contents": "read", "id-token": "write"},
+                ("release-pypi.yml", "publish-pypi"): {"contents": "read", "id-token": "write"},
+                ("release-testpypi.yml", "publish-testpypi"): {"contents": "read", "id-token": "write"}}
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            wf = _parsed(path)
             with self.subTest(workflow=path.name):
-                top = re.search(r"^permissions:\n((?:  .*\n)+)", path.read_text(encoding="utf-8"), re.M)
-                self.assertEqual(top.group(1) if top else "the repository's default", "  contents: read\n")
-                for key, job in _jobs(path.name).items():
-                    self.assertNotRegex(job, r"(?m)^    permissions: \S", f"{key}: read-all or write-all")
-                    block = re.search(r"^    permissions:\n((?:      .*\n)+)", job, re.M)
-                    grants = {f"{k}: {v}" for k, v in re.findall(r"^      ([\w-]+): ([\w-]+)", block.group(1), re.M)
-                              } if block else set()
-                    self.assertLessEqual(grants, more.get((path.name, key), {"contents: read"}), key)
+                self.assertEqual(wf.get("permissions"), {"contents": "read"})
+                for key, job in wf["jobs"].items():  # a string is read-all or write-all
+                    self.assertEqual(job.get("permissions", {}), more.get((path.name, key), job.get("permissions", {})), key)
+                    if (path.name, key) not in more:
+                        self.assertIn(job.get("permissions", {}), ({}, {"contents": "read"}), key)
 
     def test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet(self) -> None:
         # CODEX-CI-20, COORD-19: coverage.yml measured 2 Python files and none of the C. The native job builds with gcov,
@@ -680,31 +699,25 @@ class WorkflowTests(unittest.TestCase):
     def test_f064_no_workflow_has_a_schedule(self) -> None:
         # COORD-2: GitHub disables a workflow that has a schedule after 60 days without repository activity, and a
         # disabled workflow runs on no trigger: CodeQL, Correctness E2E (Main) and Benchmark Methodology (Main) stopped
-        files = sorted(WORKFLOWS.glob("*.yml"))
-        self.assertTrue(files, "trigger not reached: no workflow to scan")
-        self.assertEqual([p.name for p in files if re.search(r"(?m)^\s*schedule:", p.read_text(encoding="utf-8"))], [])
+        self.assertEqual([p.name for p in sorted(WORKFLOWS.glob("*.yml")) if "schedule" in _parsed(p)["on"]], [])
         for workflow in ("codeql.yml", "correctness-e2e-main.yml", "benchmark-methodology-main.yml"):
             with self.subTest(workflow=workflow):  # what still starts them
-                self.assertIn("  push:\n    branches: [main]\n", _on(workflow))
-                self.assertIn("  workflow_dispatch:\n", _on(workflow))
+                on = _parsed(WORKFLOWS / workflow)["on"]
+                self.assertEqual(on["push"]["branches"], ["main"])
+                self.assertIn("workflow_dispatch", on)
 
     def test_f147_every_job_stops_before_githubs_six_hours(self) -> None:
         # CI-7: no job had timeout-minutes, so a hang held a runner for six hours. A job that calls a workflow takes
         # none (GitHub refuses it there): the called workflow's jobs carry their own.
         longer = {("benchmark-methodology-main.yml", "methodology-main"): 90,  # 41 min, the last green runs
                   ("release-pypi.yml", "build-wheels"): 60, ("release-testpypi.yml", "build-wheels"): 60}  # 19 min
-        jobs = 0
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            for key, job in _jobs(path.name).items():
+            for key, job in _parsed(path)["jobs"].items():
                 with self.subTest(workflow=path.name, job=key):
-                    if re.search(r"(?m)^    uses: ", job):
+                    if "uses" in job:
                         self.assertNotIn("timeout-minutes", job)
-                        continue
-                    jobs += 1
-                    m = re.search(r"(?m)^    timeout-minutes: (\d+)$", job)
-                    self.assertTrue(m, "the job runs until GitHub's six hours")
-                    self.assertLessEqual(int(m.group(1)), longer.get((path.name, key), 30))
-        self.assertTrue(jobs, "trigger not reached: no job to check")
+                    else:
+                        self.assertLessEqual(int(job.get("timeout-minutes", 10**6)), longer.get((path.name, key), 30))
 
     def test_f147_every_binding_ctest_has_a_timeout(self) -> None:
         # CI-7: the py_* CTest entries had no TIMEOUT, so a hung binding test held its CI job; the core groups have 600 s
@@ -725,19 +738,87 @@ class WorkflowTests(unittest.TestCase):
     def test_f074_path_filters_name_every_input_of_their_workflow(self) -> None:
         # CODEX-CI-19: the release commit changed only CMakeLists.txt and pyproject.toml (the version CMake reads), and
         # neither Benchmark Methodology (Main) nor Correctness E2E (Main) started on it. A filtered workflow's inputs:
-        # the build files, its own file, the requirement files it installs and the scripts it runs.
+        # the build files, the engine it builds, its own file, the requirement files it installs and the scripts it runs.
         filtered = 0
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text(encoding="utf-8")
-            inputs = {"CMakeLists.txt", "pyproject.toml", f".github/workflows/{path.name}",
-                      *re.findall(r"-r (\S+)", text), *re.findall(r"\bpython (?:-m pytest )?((?:[\w-]+/)+[\w-]+\.py)\b", text)}
-            for block in re.findall(r"^    paths:\n((?:      - .*\n)+)", _on(path.name), re.M):
-                filtered += 1
-                globs = [g.strip("'\"") for g in re.findall(r"^      - (.*)$", block, re.M)]
-                for name in sorted(inputs):
-                    with self.subTest(workflow=path.name, input=name):
-                        self.assertTrue(any(fnmatch.fnmatchcase(name, g) for g in globs), "a change to it starts no run")
+            inputs = {"CMakeLists.txt", "pyproject.toml", "core/src/tl_timelog.c", "bindings/cpython/src/module.c",
+                      "python/timelog/__init__.py", f".github/workflows/{path.name}", *re.findall(r"-r (\S+)", text),
+                      *re.findall(r"\bpython3? (?:-m pytest )?((?:[\w-]+/)+[\w-]+\.py)\b", text)}
+            for trigger in _parsed(path)["on"].values():
+                if isinstance(trigger, dict):
+                    self.assertNotIn("paths-ignore", trigger, path.name)
+                    globs = trigger.get("paths", ())
+                    filtered += bool(globs)
+                    self.assertEqual([g for g in globs if g.startswith("!")], [], f"{path.name}: a negation")
+                    for name in sorted(inputs) if globs else ():
+                        with self.subTest(workflow=path.name, input=name):
+                            self.assertTrue(any(_github_glob(g, name) for g in globs), "a change to it starts no run")
         self.assertTrue(filtered, "trigger not reached: no path filter to check")
+
+    def test_every_workflow_parses_and_no_job_or_step_can_stop_gating(self) -> None:
+        # cp9b-c-3 to -9: these tests read one spelling of each file. Here: GitHub's reading. A .yaml file also runs, and
+        # a composite action holds uses: of its own. A job with an if: can skip, and a required check that skips passes.
+        self.assertFalse((REPO_ROOT / ".github" / "actions").exists(), "a composite action no test here reads")
+        lint = [s["run"] for _, _, s in _steps_of(_parsed(WORKFLOWS / "docs-check.yml")) if s["name"] == "Run actionlint"]
+        self.assertEqual(lint, ["python -m pip install actionlint-py==1.7.12.25\nactionlint -shellcheck= -pyflakes=\n"])
+        files = sorted(WORKFLOWS.iterdir())
+        self.assertTrue(files, "trigger not reached: no workflow to read")
+        for path in files:
+            with self.subTest(workflow=path.name):
+                self.assertEqual(path.suffix, ".yml", "GitHub runs it, and these tests read .yml")
+                wf = _parsed(path)
+                for key, job in wf["jobs"].items():
+                    self.assertFalse({"if", "continue-on-error"} & set(job), key)
+                    needs = job.get("needs", [])
+                    self.assertLessEqual(set([needs] if isinstance(needs, str) else needs), set(wf["jobs"]), key)
+                for key, _, step in _steps_of(wf):
+                    self.assertIn("name", step, f"{key}: a nameless step, in a log and to these tests")
+                    self.assertNotIn("continue-on-error", step, key)
+                    run = step.get("run", "")
+                    if "set +e" in run:  # the suite's status, not tee's, nor a fixed one
+                        self.assertRegex(run, r'exit_code=\$\{PIPESTATUS\[0\]\}[\s\S]*\bexit "?\$exit_code"?\s*$|exit "\$\{PIPESTATUS\[0\]\}"\s*$', step["name"])
+                    if re.search(r"(?m)^\s*(?:setarch -R )?ctest\b", run):
+                        self.assertIn("--no-tests=error", run, step["name"])
+                        self.assertNotRegex(run, r"\s-E\s", step["name"])
+
+    def test_f148_a_push_to_main_starts_every_check_in_full(self) -> None:
+        for workflow in ("tests-pr.yml", "packaging-pr.yml", "docs-check.yml", "sanitizers.yml", "coverage.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(_parsed(WORKFLOWS / workflow)["on"]["push"], {"branches": ["main"]})
+
+    def test_f061_nothing_opens_the_release_gate(self) -> None:
+        # cp9b-a-4, cp9b-c-7: the other F-061 tests guard the lines, this one the gate: only the publish job uploads, it
+        # needs every check, it holds its environment (the reviewer), and no job or ancestry step can be switched off.
+        for workflow, publish, env, on in (("release-pypi.yml", "publish-pypi", "pypi", {"push": {"tags": ["v*"]}}),
+                                           ("release-testpypi.yml", "publish-testpypi", "testpypi", {"workflow_dispatch": ""})):
+            with self.subTest(workflow=workflow):
+                wf = _parsed(WORKFLOWS / workflow)
+                self.assertEqual(wf["on"], on)
+                job = wf["jobs"][publish]
+                self.assertEqual(job.get("environment", {}).get("name"), env)
+                uploads = [k for k, _, s in _steps_of(wf)
+                           if "pypi-publish" in s.get("uses", "") or re.search(r"twine\s+upload", s.get("run", ""))]
+                self.assertEqual(uploads, [publish])
+        steps = {s["name"]: s for _, _, s in _steps_of(_parsed(WORKFLOWS / "release-pypi.yml"))}
+        self.assertNotIn("if", steps["Verify the tag is on main"])
+
+    def test_f076_f077_the_benchmark_workflows_measure_with_numpy_and_open_no_pull_request(self) -> None:
+        # cp9b-b-2: neither installed numpy, so F4 and F5 read nothing in CI and passed with 0 records
+        for workflow in ("benchmark-methodology-pr.yml", "benchmark-methodology-main.yml"):
+            with self.subTest(workflow=workflow):
+                wf = _parsed(WORKFLOWS / workflow)
+                runs = "\n".join(s.get("run", "") for _, _, s in _steps_of(wf))
+                self.assertIn("python -m pip install numpy==2.5.3\n", runs + "\n")
+                self.assertIn("--no-tracemalloc", runs)
+                self.assertEqual([s["uses"] for _, _, s in _steps_of(wf) if "create-pull-request" in s.get("uses", "")], [])
+
+    def test_f086_f065_the_repository_files_stay(self) -> None:
+        for name, there in (("SECURITY.md", True), ("clang_tidy_wrapper", False)):
+            if (REPO_ROOT / "CMakeLists.txt").is_file():  # the py-313 leg's demo home holds neither
+                self.assertEqual((REPO_ROOT / name).exists(), there, name)
+        cfg = _parsed(REPO_ROOT / ".github" / "dependabot.yml")
+        self.assertEqual([u["package-ecosystem"] for u in cfg["updates"] if u.get("open-pull-requests-limit") == "0"], [])
 
     def test_f065_dependabot_proposes_updates_for_every_pin(self) -> None:
         # COORD-5, CODEX-CI-18: no update automation, so the pins of F-062 could only age. Weekly, grouped: the actions,

@@ -177,7 +177,8 @@ See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 
 ## Workflow Rules
 
-Every workflow keeps these rules, and the WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one:
+Every workflow keeps these rules. The WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one on the parsed
+YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionlint against GitHub's own schema:
 
 1. Every `uses:` names a full commit SHA and its version, `# vX.Y.Z`, one version per action. Dependabot
    (`.github/dependabot.yml`) proposes their updates once a week in one grouped pull request, and the Python
