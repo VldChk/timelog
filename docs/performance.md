@@ -2,7 +2,7 @@
 
 Primary methodology: `docs/PERFORMANCE_METHODOLOGY.md`.
 
-## Current Release Snapshot (v1.3.0)
+## Measured on v1.3.0
 
 v1.3 builds on the v1.2 subinterpreter/free-threaded runtime work and focuses
 on reducing Python/C boundary overhead:

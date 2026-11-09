@@ -44,6 +44,10 @@ Sources of truth:
   passed both ways raises `ValueError`.
 - `drain_batch_limit` — payload objects of removed records one call releases
   (Python only; see "Releasing removed payloads" below)
+- `maintenance_wakeup_ms` — how often the background worker wakes when no work
+  has woken it (default 100 ms; see Key Runtime Modes)
+- `mostly_ordered_default` — the default of `extend(mostly_ordered=...)`; a hint,
+  currently ignored by the engine (Python only)
 
 Valid values, checked when the log opens (anything else raises `ValueError`,
 or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
@@ -320,9 +324,11 @@ Raising `max_delta_segments` above the number of L0 segments your workload ever 
 - an explicit `compact()` call, which requests compaction regardless of the knob.
 
 The genuine trap is therefore a **delete-free workload that relies solely on the automatic trigger and never
-calls `compact()`** — there, L0 (and read-amplification) grow unbounded. In the benchmark, setting
-`max_delta_segments = 32` against a workload that only ever produced 16 L0 segments compacted *zero* times →
-5.3× slower reads. In manual mode (`maintenance="disabled"`) nothing runs between calls: `maint_step()` runs
+calls `compact()`**. While it stays below the trigger, L0 is never merged and every read pays for each L0 segment.
+The backlog does not grow without bound: the flush that reaches `max_delta_segments` segments makes compaction due.
+In the benchmark, setting `max_delta_segments = 32` against a workload that only ever produced 16 L0 segments
+compacted *zero* times → 5.3× slower reads. In manual mode (`maintenance="disabled"`) nothing runs between calls, so
+L0 grows by one segment per flush, without bound, until a `maint_step()`: `maint_step()` runs
 the automatic trigger as well as an explicit `compact()`; call `flush()` (or `compact()`) and drive
 `maint_step()` until it returns `False`. With compaction caps that takes one step per capped compaction.
 

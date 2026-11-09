@@ -8,6 +8,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Exceptions: `TimelogError`, `TimelogBusyError`
 - Iterator/span types: `TimelogIter`, `PageSpan`, `PageSpanIter`, `PageSpanObjectsView`
 - Constants: `TL_TS_MIN` and `TL_TS_MAX`, the int64 timestamp bounds
+- Type aliases: `Record` is `tuple[int, object]`, `RecordIter` is `Iterator[Record]`, `RecordBatch` is `list[Record]`
+- `timelog.__version__`: the version string the extension was built from
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
   `datetime` timestamp argument raises `TypeError` (a `float`, `datetime.datetime` or `datetime.date` with a hint;
   a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
@@ -110,7 +112,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `append(ts, obj)`
 - `extend([(ts, obj), ...], mostly_ordered=...)`
 - `extend(timestamps, objects, mostly_ordered=...)`
-- `bulk_append(timestamps, objects, mostly_ordered=None)`
+- `bulk_append(timestamps, objects, *, mostly_ordered=None)`
 - `log[ts] = obj`
 
 `Contract`
@@ -120,6 +122,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `insert_on_error=True` skips it) and `bulk_append()` stores no row of its batch. As a query or delete bound
   `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
+- `append(obj)` stamps the record with the Unix-epoch UTC wall clock, in the log's `time_unit`. That clock can step
+  backwards, which the engine treats as out-of-order input.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
@@ -140,9 +144,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   The free-threaded 3.14t build holds up to twice as much. An iterator holds no row beyond the chunk being
   stored.
 - `insert_on_error` is deprecated: passing it warns with `DeprecationWarning`, and timelog 2.0 removes it with
-  `extend_skipped`. Until then `insert_on_error=True` keeps the 1.4 default: a row with an invalid timestamp is
-  skipped, counted in `extend_skipped` and reported by one `RuntimeWarning` per call at the caller's line (a
-  non-pair or a timestamp below `min_ts` still raises). `insert_on_error=False` is the default behaviour.
+  `extend_skipped`. Until then `insert_on_error=True` keeps the 1.4 default: a row whose timestamp is not an integer,
+  is a `bool`, lies outside int64 or is `TL_TS_MAX` is skipped, counted in `extend_skipped` and reported by one
+  `RuntimeWarning` per call at the caller's line (a non-pair or a timestamp below `min_ts` still raises).
+  `insert_on_error=False` is the default behaviour.
 - `extend(timestamps, objects)` rejects a `str` or `bytes` objects container with `TypeError`, as
   `bulk_append()` does.
 - `mostly_ordered` (and the instance-level `mostly_ordered_default`) is
@@ -226,6 +231,12 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   that rewrites each window they touch (`docs/configuration.md`, "Pending
   deletes trigger compaction").
 
+`TimelogIter`, what slices and the named query methods return:
+- `next_batch(n)` -> a list of up to `n` `(ts, obj)` pairs, `[]` once exhausted or closed; `n < 0` raises `ValueError`.
+- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed.
+- `close()` releases its snapshot and may be called again. `closed` is `True` once closed or exhausted.
+- `with log.range(t1, t2) as it:` closes it at the end of the block.
+
 ## Delete API
 
 - `cutoff(ts)` -> delete before `ts`
@@ -233,8 +244,12 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `delete(t1, t2)` -> delete range `[t1, t2)`
 - `del log[ts]`
 - `del log[t1:t2]`
+- `delete_before(ts)`, `delete_range(t1, t2)`: the binding's names of `cutoff(ts)` and `delete(t1, t2)`; both work
+  without a warning (see Deprecation Candidates)
 
 `Contract`
+- `t1 == t2` is an empty range: a no-op, no tombstone. `t1 > t2` raises `ValueError`; reads differ, as
+  `log[100:10]` is an empty iterator.
 - Point delete at `TL_TS_MAX` is not representable as `[ts, ts+1)` and raises `ValueError`.
 - Every delete reaches every record in its range: no record is stored at
   `TL_TS_MAX` (see Write API), so `del log[t:]`, which deletes
@@ -303,6 +318,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   (O(N), with the GIL released while it walks) and raises `TimelogError` on a
   violation. It holds a reader pin meanwhile, so a concurrent `close()`
   raises.
+- `closed` (property) -> `True` after `close()`. `time_unit` (property) -> `"s"`, `"ms"`, `"us"` or `"ns"`.
+  `busy_policy` (property) -> `"raise"`, `"silent"` or `"flush"`. All three still read after `close()`.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records with invalid timestamps that `extend(..., insert_on_error=True)`
@@ -320,6 +337,19 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   into the log releases those no open reader can still yield: all of them by
   default, at most `drain_batch_limit` per call when the constructor got one
   (0, the default, is unlimited; see `docs/configuration.md`).
+
+`stats()` keys, as read from one snapshot; the `operational` and `compaction_selection` counters run since open:
+- `storage`: `segments_l0`, `segments_l1`, `pages_total`, `records_estimate` (the visible records, deletes applied),
+  `min_ts`, `max_ts`, `tombstone_count` (pending tombstone intervals).
+- `memtable`: `active_records`, `ooo_records` (in the out-of-order buffer), `sealed_runs` (sealed, awaiting flush).
+- `operational`: `seals_total`, `ooo_budget_hits` (times the out-of-order budget ran out), `backpressure_waits`
+  (waits for sealed-queue room), `flushes_total`, `compactions_total`, `compaction_publish_ebusy` and
+  `compaction_retries` (both count compaction publishes that found a newer flush and built again on it),
+  `maintenance_failures`, `busy_events`, `extend_skipped`.
+- `compaction_selection`: `select_calls`, `select_l0_inputs`, `select_l1_inputs`, `select_no_work` (selections with
+  no L0 segment).
+- `adaptive`: `window`, `ewma_density`, `flush_count`, `failures`.
+- `config`: `time_unit`, `maintenance`, `busy_policy`, `min_ts`, `mostly_ordered_default`.
 
 ## Export API
 
@@ -348,12 +378,13 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   note (PEP 678). The output is shape-compatible with `bulk_append`
   (values come back converted, not as the original objects).
 - numpy is an optional dependency, imported lazily by `to_numpy` only;
-  `to_dict` works without it.
+  `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package.
 
 ## Zero-Copy Views
 
-- `views(t1=None, t2=None, kind="segment")`
-- `page_spans(t1, t2, kind="segment")`: `t2=None` is the open end `[t1, +inf)`
+- `views(t1=None, t2=None, *, kind="segment")`: both bounds or neither; one alone raises `ValueError`, and so does
+  `t1 > t2`
+- `page_spans(t1, t2, kind="segment")`: `t2=None` is the open end `[t1, +inf)`; `t1 > t2` raises `ValueError`
 - `TimelogIter.view()`: the spans of the iterator's own range
 
 `Contract`
@@ -361,8 +392,15 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   are half-open; with no record at `TL_TS_MAX`, `t2=TL_TS_MAX` gives what
   `views()`, `page_spans(t1, None)` and `view()` of `all()` and `since(t)`
   give.
-- `PageSpan.end_ts` (alias `last_ts`) is the span's last timestamp, inclusive, unlike the half-open ranges
-  everywhere else: a one-record span has `start_ts == end_ts`.
+- `PageSpan.start_ts` is the span's first timestamp. `PageSpan.end_ts` (alias `last_ts`) is its last timestamp,
+  inclusive, unlike the half-open ranges everywhere else: a one-record span has `start_ts == end_ts`.
+- `PageSpan.timestamps` is a read-only memoryview of the span's `len(span)` int64 timestamps (format `q`), no copy;
+  `copy_timestamps()` returns them as a new list.
+- `PageSpan.objects()` returns a `PageSpanObjectsView` of the payloads: `len()`, an integer index, iteration, and
+  `copy()` for a new list.
+- `PageSpan.close()` may be called again; `closed` reads `True` after it. It raises `BufferError` while a memoryview
+  of `timestamps` is alive: release that first, or take it with `with span.timestamps as ts:`.
+- A `PageSpan` and a `PageSpanIter` close at the end of a `with` block. `PageSpanIter` has `close()` and `closed` too.
 
 `Implementation note`
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.

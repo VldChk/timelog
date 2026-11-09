@@ -121,7 +121,8 @@ Build matrix is defined in `pyproject.toml` under `[tool.cibuildwheel]`.
 1. Regular CPython: `cp312`, `cp313`, `cp314` on Linux, macOS, and Windows.
 2. Free-threaded CPython: `cp314t` on Linux (`manylinux_x86_64`,
    `manylinux_aarch64`) only until macOS/Windows cp314t runners are required CI.
-3. Skip: `cp313t`, `pp*`, `*-musllinux_*`
+3. The `build` selector names only the targets above, so `cp313t` and PyPy never build; `skip = "*-musllinux_*"`
+   drops musl.
 4. Linux arches: `x86_64`, `aarch64`
 5. macOS arches: `x86_64`, `arm64`
 6. Windows arch: `AMD64`

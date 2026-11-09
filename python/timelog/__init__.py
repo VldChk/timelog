@@ -173,7 +173,8 @@ class Timelog(_CTimelog):
         min_ts: If provided, sets a persistent lower-bound guard that
             rejects inserts below this timestamp (raises ValueError).
         mostly_ordered_default: Default value for extend(mostly_ordered=...).
-            If None is passed to extend(), this value is used.
+            If None is passed to extend(), this value is used. A hint;
+            currently ignored by the engine.
 
     Args (Tuning):
         busy_policy: How to handle write backpressure (TL_EBUSY) for
@@ -206,9 +207,9 @@ class Timelog(_CTimelog):
             your workload accumulates stops the automatic L0-count trigger
             only: 4,096 flushed tombstone intervals, delete_debt_threshold and
             compact() still compact -- a delete-free workload that never calls
-            compact() then grows read-amplification unbounded. See
-            docs/configuration.md for the measured trade-off curve and
-            guidance.
+            compact() then keeps up to that many L0 segments unmerged, and every
+            read pays for each. See docs/configuration.md for the measured
+            trade-off curve and guidance.
         window_size: L1 window size (0 = sized from the data, about
             65,536 records per window in ticks of any unit; see
             docs/configuration.md, "The default window"). A positive value

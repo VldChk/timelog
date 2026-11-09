@@ -106,7 +106,7 @@ else()
     if(TIMELOG_SANITIZER STREQUAL "thread" AND
        CMAKE_C_COMPILER_ID STREQUAL "GNU")
         # GCC reports C11 fences as unsupported by TSan. Keep the diagnostic
-        # visible without making the advisory TSan build uncompilable.
+        # visible without making the TSan build uncompilable.
         list(APPEND _timelog_gcc_warn_flags -Wno-error=tsan)
     endif()
 

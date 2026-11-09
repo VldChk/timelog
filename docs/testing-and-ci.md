@@ -27,6 +27,7 @@
   coverage at CP9a, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
   the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
+- Security analysis: `.github/workflows/codeql.yml` and `.github/workflows/dependency-review.yml`
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`
 

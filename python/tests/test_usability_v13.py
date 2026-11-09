@@ -576,6 +576,39 @@ class TestExitSilenceWithRetiredQueue:
         assert proc.returncode == 0
         assert proc.stderr.strip() == "", f"retention-exit printed: {proc.stderr!r}"
 
+    @pytest.mark.parametrize("child, reached", [
+        ("""
+from timelog import Timelog
+log = Timelog(maintenance="disabled")
+log.extend([(i, object()) for i in range(1000)])
+log.flush()
+span = next(iter(log.views()))
+mv = span.timestamps
+try:
+    span.close()
+except BufferError:
+    print("reached")
+""", "an export still pinned"),
+        ("""
+from timelog import Timelog
+log = Timelog(maintenance="disabled")
+log.extend([(i, object()) for i in range(1000)])
+reader = iter(log)
+log.cutoff(500)
+log.flush()
+if log.retired_queue_len > 0:
+    print("reached")
+""", "deferred releases not drained"),
+    ], ids=["live_span_export", "undrained_releases"])
+    def test_f140_exit_with_pins_and_undrained_releases_is_silent(self, child, reached):
+        # docs/operations.md: exit is always silent, whatever is still pinned or undrained.
+        proc = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True,
+            env=_subprocess_env(), timeout=60, cwd=REPO_ROOT)
+        assert "reached" in proc.stdout, f"trigger not reached: {reached}: {proc.stdout!r} {proc.stderr!r}"
+        assert proc.returncode == 0
+        assert proc.stderr.strip() == "", f"exit printed: {proc.stderr!r}"
+
 
 class TestTeachingErrorsParity:
     def test_append_float_ts_teaches(self):

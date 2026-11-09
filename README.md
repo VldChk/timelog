@@ -4,7 +4,7 @@ In-memory, LSM-inspired, time-indexed multimap for Python.
 
 Timelog stores many Python objects per timestamp, supports out-of-order ingest,
 and answers timestamp/range queries from a native C17 engine through a CPython
-extension. Current package version: **1.3.0**.
+extension.
 
 [![License](https://img.shields.io/github/license/VldChk/timelog)](LICENSE)
 [![PyPI version](https://img.shields.io/pypi/v/timelog-lib.svg)](https://pypi.org/project/timelog-lib/)
@@ -85,18 +85,13 @@ The Python API remains single-writer at the instance level: writes and lifecycle
 operations must be externally serialized. Independent snapshot readers can run
 concurrently.
 
-## What Changed in 1.2 and 1.3
+## Highlights
 
-`1.2.0` rebuilt the CPython runtime boundary: `_timelog` now uses
-multi-phase module initialization, module-local exceptions and heap types,
-per-interpreter-safe state recovery, and explicit synchronization for the
-supported free-threaded wheel family.
-
-`1.3.0` keeps that runtime contract and focuses on the hot user paths:
-auto-timestamp `append(obj)` moved from Python into C, common positional
-methods use lower-overhead dispatch, `bulk_append()` ingests typed timestamp
-buffers directly, and core lower/upper-bound searches use a measured
-size-gated branchless path.
+Isolated subinterpreters and free-threaded CPython are supported. Auto-timestamp
+`append(obj)` runs in C, `bulk_append()` ingests typed timestamp buffers directly,
+and `to_numpy()` and `to_dict()` export a range. The
+[release notes](https://github.com/VldChk/timelog/blob/main/docs/release-notes.md)
+say what each release changed.
 
 ## Quickstart: Streaming
 
