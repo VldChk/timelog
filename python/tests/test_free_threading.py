@@ -273,6 +273,8 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
     test_f005_a_reopen_inside_another_is_refused.
     """
     compat_runtime.require_free_threaded_build()  # with a GIL two reopen() calls never overlap
+    if rounds == 3000 and compat_runtime.short_stress:  # 89 to 151 s under QEMU: the wheel test's 120 s limit (cp9b-a-3)
+        pytest.skip("full depth runs natively; TIMELOG_SHORT_STRESS keeps the three 300-round rows")
 
     script = dedent(
         """
