@@ -40,11 +40,12 @@ message it expects, and a failed build that prints it is the kill; any other mut
 error. Each row names its killer (F-227): "kills", a regex searched in the names failures() reads from a run (pytest -rfE ids,
 C test names, binding C test names, ctest entries, an oracle run's name, else a crash's assertion or the last line),
 from the KILLS table, else from only(...), else the test names in why=, else the tests that carry the row's finding ID.
-A run gets a status: KILLED when a named test fails; KILLED-OTHER when only others fail (pytest -x and the oracle stop
-at the first failure, so such a run is repeated without stopping before it says so); TIMEOUT when that failure is a
-timeout (a test whose child outlived its bound, the C watchdog, ctest's or pytest-timeout's limit, the driver's cutoff);
-SURVIVED when nothing fails. KILLED-OTHER and TIMEOUT fail the run unless the row accepts them with a reason ("accept",
-from the ACCEPT table). A row's status is the worst of its runs. pytest runs with --capture=sys, so a crash's message
+A run gets a status: KILLED when a named test fails; KILLED-OTHER when only others fail, timed out or not (pytest -x and
+the oracle stop at the first failure, so such a run is repeated without stopping before it says so); TIMEOUT when a named
+test fails by the words TimeoutExpired, hung or outlived its own, the C watchdog or ctest's or pytest-timeout's limit, or
+the driver cut the run off (a child's own faulthandler dump reads KILLED: the test says deadlock or crash); SURVIVED when
+nothing fails. KILLED-OTHER and TIMEOUT fail the run unless the row accepts them ("accept", the ACCEPT table): a row with
+a killer only its hang, a row with none (a control) any failure. A row's status is the worst of its runs. pytest runs with --capture=sys, so a crash's message
 reaches the log.
 Kills must hold up: a kill of a row expected to survive counts only if a second run kills too (one flaky test anywhere
 in a suite killed such rows), and a failed pristine run is retried once before the suite is an ERROR. Threaded rows
@@ -114,12 +115,11 @@ KILLS = {
         "M15b": "f068_count_ooo_runs_with_tombstones", "M18": "ds_intervals_contains_basic",
         "M20": "f118_floor_div_matches_floor_oracle", "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
         "flush-seal-uncounted": "f050_flush_counts_seal", "bp-wait-skipped": "f136_write_waits_for_the_worker",
-        "bp-wait-keeps-writer_mu": "f136_write_waits_for_the_worker", "F-027": "f045_manifest_l1_find_window",
+        "bp-wait-keeps-writer_mu": "f136_write_waits_for_the_worker",
         "F-178": "cint_needed_at_threshold", "F-166-tiebreak": "ds_recvec_sort_with_seqs_tie_breaker",
         "F-043-grow": "f043_shared_splice_matches_cell_model"},
     "core-san": {"F-060-env": "core_group_stress", "F-159-frame-pointers": "core_group_snapshot_lifetime",
                  "F-055": "core_group_snapshot_lifetime"},
-    "core-tsan": {"F-059": "core_group_", "F-043-tsan-shared": "core_group_", "F-043-tsan-release": "core_group_"},
     "oracle": {"S8": "oracle_fuzz_ops:14:", "bp-wait-never-times-out": "oracle_fuzz_ops:14:"},
     "py": {"adaptive-candidate-identity": "test_stats_window_shows_the_widened_default",
            "adaptive-never-commits": "test_stats_window_shows_the_widened_default",
@@ -127,7 +127,7 @@ KILLS = {
            "bg-never-compacts": "TestMaintenanceTriggers", "bg-never-flushes": "f028_failing_flush_reaches_python",
            "F-152": "f171_cursor_restarts_on_rising_stamps", "F-152-never-blocks": "drain_blocked_by_pins",
            "kw-window-origin": "f137_every_kwarg_reaches_the_engine", "kw-ooo-budget": "f137_every_kwarg_reaches_the_engine",
-           "F-130": "extension_import_smoke"},
+           "F-130": "extension_import_smoke", "F-136-raising-row-rolled-back": "ebusy_raise_triggers_exception"},
     "py-dbg": {"F-093": "PyObject_CallFinalizerFromDealloc"},
     "py-ft": {"gil-used": "test_import_does_not_enable_gil"},
     "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached"},
@@ -138,7 +138,7 @@ KILLS = {
         "F-156-fat-lto-clang": "embed-clang", "F-156-fat-lto": "clang -fno-lto",
         "F-156-install-config": "a sanitized Debug build installs.*--config Release",
         "F-156-install": "installs no libtimelog.a", "F-156-install-sanitized": "a sanitized Debug build installs",
-        "F-156-parent-variable": "embed-var", "F-156-shared-guard": "shared-tests", "F-156-soname": "soname",
+        "F-156-parent-variable": "embed-var", "F-156-soname": "soname",
         "F-160-mingw": "MinGW", "F-202-genex": "--coverage", "F-202-last": "_FORTIFY_SOURCE=1",
         "F-202-link": "--coverage", "F-202": "toolchain default", "F-202-parent": "a clang parent",
         "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects"},
@@ -881,7 +881,7 @@ mut("F-060-env", "core-san", "killed", (CM, "_tl_env TIMELOG_STRESS_TESTS=1 TIME
 # F-059 (tsan-gates, CP2b): an ordering bug x86 hides from every other suite; the C suite under TSan (CI's
 # thread-sanitizer-core job, the c-tsan leg) reports the free of a memview another thread still reads.
 mut("F-059", "core-tsan", "killed", ("core/src/internal/tl_refcount.h", "(refcnt_ptr), 1, TL_MO_ACQ_REL)",
-                                     "(refcnt_ptr), 1, TL_MO_RELAXED)"),
+                                     "(refcnt_ptr), 1, TL_MO_RELAXED)"), only("conc_snapshot_stability_during_flush"),
     why="a relaxed refcount release: the last releaser frees memory another releaser's writes have not reached")
 mut("F-178", "core", "killed",
     ("core/tests/test_compaction_internal.c", "    cfg.maintenance_mode = TL_MAINT_DISABLED;\n    cfg.max_delta_segments = 2;",
@@ -1090,7 +1090,7 @@ mut("F-101-trylock", "py", "killed", (PYC, _SPIN, _SPIN + "static inline int tl_
                                       "/* MUTANT: the dead helper */\n{\n    uint8_t expected = _Py_UNLOCKED;\n"
                                       "    if (!_Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED)) {\n"
                                       "        return 0;\n    }\n    return 1;\n}\n"),
-    build_kills="has no member named",  # GCC quotes the names with the locale's quote marks
+    build_kills="has no member named '_bits'",  # GCC quotes the names with the locale's quote marks
     why="the dead try-lock that pokes PyMutex._bits is back (it no longer compiles: no PyMutex)")
 
 # ---- bind/U8 (CP4): the op token (F-002), one core_lock hold per write (F-173), the backpressure wait outside
@@ -2157,13 +2157,13 @@ mut("F-043-grow-oracle", "oracle", "killed",
 _RCB = "core/src/internal/tl_rcbuf.h"
 mut("F-043-tsan-shared", "core-tsan", "killed",
     (_RCB, "    return tl_atomic_load_u32(&b->refcnt, TL_MO_ACQUIRE) > 1;\n",
-     "    return tl_atomic_load_u32(&b->refcnt, TL_MO_RELAXED) > 1;   /* MUTANT */\n"),
+     "    return tl_atomic_load_u32(&b->refcnt, TL_MO_RELAXED) > 1;   /* MUTANT */\n"), only("f043_tsan_handoff_of_shared_buffers"),
     why="the writer's sharing check is relaxed: a reader's reads no longer happen before the in-place growth that "
         "follows its release (f043_tsan_handoff_of_shared_buffers, step 1)")
 mut("F-043-tsan-release", "core-tsan", "killed",
     (_RCB, "        TL_REFCOUNT_RELEASE(&b->refcnt, tl__free(b->alloc, b),\n"
            "                            \"rcbuf double-release: refcnt was 0 before decrement\");\n",
-     "        if (tl_atomic_fetch_sub_u32(&b->refcnt, 1, TL_MO_RELAXED) == 1) { tl__free(b->alloc, b); }   /* MUTANT */\n"),
+     "        if (tl_atomic_fetch_sub_u32(&b->refcnt, 1, TL_MO_RELAXED) == 1) { tl__free(b->alloc, b); }   /* MUTANT */\n"), only("f043_tsan_handoff_of_shared_buffers"),
     why="a reader's release of a shared buffer is relaxed: the same edge is lost (f043_tsan_handoff_of_shared_buffers, "
         "step 1)")
 mut("F-043-cache-batch", "core", "killed",
@@ -2829,8 +2829,7 @@ mut("F-150-strip-keeps-ids", "ci", "killed", ("demo/ci/strip_lab.py", 'lambda m:
 # ---- cp9a-ratchet: the ratchet's own verdict (F-227), the oracle's seeds (F-215) and its flush check ------------------
 _F227 = "test_f227_a_row_counts_as_killed_only_by_the_test_it_names"
 mut("F-227", "ci", "killed",
-    (MU, '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
-     '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED", name   # MUTANT\n'),
+    (MU, '            return "KILLED-OTHER", name\n', '            return "KILLED", name   # MUTANT\n'),
     why=f"a row counts as killed when any test fails: F-014 stood on a type checker's test ({_F227})")
 mut("F-227-rerun", "ci", "killed", (MU, "        if kills and not hit and rc != 124 and self.name in STOPS:\n", "        if False:   # MUTANT\n"),
     why=f"pytest -x stops at another test's failure and the row reads KILLED-OTHER though its test fails too ({_F227})")
@@ -2838,10 +2837,10 @@ mut("F-227-timeout", "ci", "killed",
     (MU, '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
      '        return "KILLED" if hit else "KILLED-OTHER", name   # MUTANT\n'),
     why=f"a test that timed out counts as a test that asserted ({_F227})")
-mut("F-227-gate", "ci", "killed", (MU, 'r["result"] in ("KILLED-OTHER", "TIMEOUT") and bool(r["accept"]))\n', 'r["result"] in ("KILLED-OTHER", "TIMEOUT"))\n'),
+mut("F-227-gate", "ci", "killed", (MU, '(bool(r["accept"]) and (r["result"] == "TIMEOUT" or not r.get("kills")))\n', '(r["result"] == "TIMEOUT" or not r.get("kills"))\n'),
     why="a kill by another test passes the leg with no reason (test_f227_a_kill_by_another_test_or_a_timeout_fails_the_"
         "leg_unless_the_row_accepts_it)")
-mut("F-227-proven", "ci", "killed", (RC, ' and bool(r.get("accept")))', ")"),
+mut("F-227-proven", "ci", "killed", (RC, '(bool(r.get("accept")) and (r["result"] == "TIMEOUT" or not r.get("kills")))', '(r["result"] == "TIMEOUT" or not r.get("kills"))'),
     why="revert_check covers a finding with a row killed by another test (test_f227_a_kill_by_another_test_or_a_timeout_"
         "fails_the_leg_unless_the_row_accepts_it)")
 mut("F-227-names", "ci", "killed", (MU, '"no-open-log": "api_custom_logger",\n', "\n"),
@@ -2987,6 +2986,15 @@ mut("F-062-image", "ci", "killed",
     why="the release's QEMU runs whatever binfmt:latest names, privileged, where the wheels are built (cp9b-a-5; "
         "test_f062_the_binfmt_image_is_pinned_by_digest)")
 
+# ---- cp9a-fix-a: the ratchet's verdict on a failed build and a cut-off oracle run (F-227) ------------------------------
+mut("F-227-build-text", "ci", "killed",
+    (MU, 'text = unquote("\\n".join(re.findall(r"^(?:\\S+:\\d+:\\d+: )?(?:fatal )?error: .*", log.read_text(errors="replace"), re.M)))' + "\n",
+     'text = unquote(log.read_text(errors="replace"))   # MUTANT\n'),
+    why="a failed build reads KILLED by words in the row's why= or the source a compiler echoes (test_f187_kills_must_hold_up)")
+mut("F-227-oracle-hung", "ci", "killed",
+    (MU, """{' - hung' if rc in (124, -9) else ''}\\n")""" + "\n", '\\n")   # MUTANT\n'),
+    why="an oracle run that was cut off reads as a seeded failure, KILLED (test_f227_an_oracle_run_cut_off_reads_as_a_timeout)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
@@ -3013,12 +3021,13 @@ def failures(out: str, rc: int) -> list[str]:
 
 
 def row_ok(r: dict) -> bool:
-    """A row met its expectation; only its reason lets a kill by another test or a timeout stand for it."""
+    """A row met its expectation (F-227)."""
     if r["result"] in ("SKIP", "NOANCHOR"):
         return True
     if r["expect"] != "killed":
         return r["result"] == "SURVIVED"
-    return r["result"] == "KILLED" or (r["result"] in ("KILLED-OTHER", "TIMEOUT") and bool(r["accept"]))
+    # accept: a named test's hang, or any failure of a row with no killer (a control); never another test's failure
+    return r["result"] == "KILLED" or (bool(r["accept"]) and (r["result"] == "TIMEOUT" or not r.get("kills")))
 
 
 class Suite:
@@ -3100,7 +3109,7 @@ class Suite:
                 rc = run([self.bd / c[0], *c[1:]], log, timeout=to)[0]
                 if rc:
                     with open(log, "a") as f:
-                        f.write(f"\nFAILED {':'.join(map(str, c))}\n")
+                        f.write(f"\nFAILED {':'.join(map(str, c))}{' - hung' if rc in (124, -9) else ''}\n")
                     failed = failed or rc
                     if stop:
                         break
@@ -3152,6 +3161,8 @@ class Suite:
             rc = self.test(log, stop=False)
             hit = named()[1] if rc else ""
         name = hit or first
+        if kills and not hit and rc != 124:  # another test's failure, timed out or not, says nothing about this row
+            return "KILLED-OTHER", name
         return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name
 
     def run(self, rows: list[dict], files: list[str]) -> None:
@@ -3192,7 +3203,8 @@ class Suite:
                     orig.setdefault(rel, p.read_text())
                     p.write_text(p.read_text().replace(old, new))
                 if self.build(log):
-                    text = unquote(log.read_text(errors="replace"))
+                    # the compiler's own errors: not the row's why= above them, nor the source lines they echo
+                    text = unquote("\n".join(re.findall(r"^(?:\S+:\d+:\d+: )?(?:fatal )?error: .*", log.read_text(errors="replace"), re.M)))
                     expected = r["build_kills"] and unquote(r["build_kills"]) in text
                     r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:

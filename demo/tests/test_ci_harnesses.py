@@ -1516,7 +1516,9 @@ class MatrixMachineryTests(unittest.TestCase):
                     Fake(a, kills).run([r], [])
                     self.assertEqual((r["result"], r.get("runs")), want)
             for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: \u2018X\u2019 redefined [-Werror]\n", "KILLED"),
-                          ("error: unknown type name\n", "ERROR")):  # GCC 13's quotes, then GCC 15's (4 Nov)
+                              ("a.c:1:2: error: \u2018X\u2019 redefined [-Werror]\n", "KILLED"),
+                              ('   1 | int x; /* "X" redefined */\na.c:1:2: error: expected\n', "ERROR"),  # echoed source
+                              ("error: unknown type name\n", "ERROR")):  # GCC 13's quotes, then GCC 15's (4 Nov)
                 with self.subTest(build=out):  # cp0-a-13: a build_kills row needs its own compiler message
                     r = row("killed", build_kills='"X" redefined')
                     Fake(a, [False], build_out=out).run([r], [])
@@ -1552,6 +1554,8 @@ class MatrixMachineryTests(unittest.TestCase):
             ("py", [(124, "$ pytest\nTIMEOUT after 600s\n")],
              ("TIMEOUT", "rc=124: TIMEOUT after 600s (timeout)"), [True]),  # the driver cut the run off: no second one
             ("core", [(1, "  Running: f120_y ... FAILED\n    t.c:1: no\n")], ("KILLED-OTHER", "f120_y"), [True]),  # no -x
+            ("py", [(1, other[:-1] + " - subprocess.TimeoutExpired\n"), (0, "")],
+             ("KILLED-OTHER", "python/tests/t.py::test_f120_y[pyright] (timeout)"), [True, False]),  # another test's timeout
             ("core", [(124, "  Running: f227_x ... TIMEOUT: the test ran past the per-test watchdog\n")],
              ("TIMEOUT", "f227_x (timeout)"), [True]),
             ("core", [(124, "  Running: f227_x ... FAILED\n  Running: f120_y ... TIMEOUT: the test ran past\n")],
@@ -1569,17 +1573,29 @@ class MatrixMachineryTests(unittest.TestCase):
                     self.assertEqual(s.attempt(log, "test_f227|f227|oracle_fuzz_ops"), want)
                     self.assertEqual(s.stops, stops)
 
+    def test_f227_an_oracle_run_cut_off_reads_as_a_timeout(self) -> None:
+        import mutants
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "run", lambda *a, **k: (-9, "")):
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            log = Path(td) / "row.log"
+            log.write_text("")
+            self.assertEqual(mutants.Suite("oracle", a).attempt(log, mutants.ORACLE_SEEDED),
+                             ("TIMEOUT", "oracle_diff_model:1:40 (timeout)"))
+
     def test_f227_a_kill_by_another_test_or_a_timeout_fails_the_leg_unless_the_row_accepts_it(self) -> None:
         import mutants
         import revert_check as rc
 
-        def row(result: str, accept: str = "", expect: str = "killed", threaded: bool = False, runs: str = "1/1") -> dict:
+        def row(result: str, accept: str = "", expect: str = "killed", threaded: bool = False, runs: str = "1/1",
+                kills: str = "f001") -> dict:
             return {"name": "F-001", "suite": "core", "expect": expect, "result": result, "accept": accept,
-                    "threaded": threaded, "runs": runs}
+                    "threaded": threaded, "runs": runs, "kills": kills}
 
         for r, ok, proven in ((row("KILLED"), True, True), (row("KILLED-OTHER"), False, False),
                               (row("TIMEOUT"), False, False), (row("SURVIVED"), False, False),
-                              (row("KILLED-OTHER", "a control"), True, True), (row("TIMEOUT", "the hang"), True, True),
+                              (row("KILLED-OTHER", "a control", kills=""), True, True), (row("TIMEOUT", "the hang"), True, True),
+                              (row("KILLED-OTHER", "the hang"), False, False),  # another test's failure, accepted row
                               (row("SURVIVED", "a control"), False, False),
                               (row("TIMEOUT", "the hang", threaded=True), True, False),  # no 3 of 3
                               (row("SKIP"), True, False), (row("NOANCHOR"), True, False)):

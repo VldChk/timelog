@@ -84,12 +84,14 @@ Each row names the test that must kill it (`kills`: a regex read from its `only(
 the script's `KILLS` table). A run reports:
 
 - `KILLED`: a named test fails.
-- `KILLED-OTHER`: only other tests fail. A suite that stops at its first failure runs again to the end first.
-- `TIMEOUT`: the failure is a timeout: a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or pytest-timeout's
-  limit, or the driver's cutoff.
+- `KILLED-OTHER`: only other tests fail, timed out or not. A suite that stops at its first failure runs again to the
+  end first.
+- `TIMEOUT`: a named test fails by a timeout (a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or
+  pytest-timeout's limit), or the driver cut the run off.
 - `SURVIVED`: nothing fails.
 
-`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table).
+`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table): a
+row with a killer can accept only its own hang, and a row with none, a control, any failure.
 The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`) and takes about two hours on 8 CPUs;
 no CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
 
