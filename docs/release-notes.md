@@ -44,15 +44,17 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - Private and raw names went. To do: read `min_ts_floor`, not `Timelog._min_ts`; call `page_spans`, not the raw
   `_timelog.Timelog.views`; pass the raw type's constructor arguments and its `extend`'s `mostly_ordered` by keyword.
 - Failures that 1.4.0 hid now raise. `maint_step()` raises when its flush fails, and `validate()` raises
-  `TimelogError` on a broken invariant, where 1.4.0's wheels returned `None` without checking. To do: catch
-  `MemoryError` around a `maint_step()` loop that must survive it, and call again: it is transient.
+  `TimelogError` on a broken invariant, where 1.4.0's wheels returned `None` without checking. A refused maintenance
+  thread raises `TimelogError`, not `SystemError`. To do: catch `MemoryError` around a `maint_step()` loop that must
+  survive it, and call again: it is transient.
 - A `fork()` child inherits a log it cannot run: `start_maintenance()` raises `TimelogError` there. To do: open a new
   log in the child.
 - Pickling a log or a reader raises `TypeError` at `pickle.dumps()` on every protocol. To do: export the records
   with `to_dict()`, `to_numpy()` or `list(log)`.
 - Type checkers read the facade now: a `str` variable passed as `time_unit`, `maintenance` or `busy_policy` fails mypy
-  and pyright, and `Timelog(**cfg)` with an inferred dict fails mypy. To do: annotate it as `TimelogOptions` or the
-  `Literal`, or `cast` it.
+  and pyright, `Timelog(**cfg)` with an inferred dict fails mypy, and the legacy `append()` keywords `obj_or_ts` and
+  `obj_or_none` fail both, though they still run. To do: annotate the value as `TimelogOptions` or the `Literal`, or
+  `cast` it, and pass `append()`'s arguments by position.
 - Deprecated names warn with `DeprecationWarning` at your line, so `-W error` stops there, and timelog 2.0 removes
   them. To do: replace `insert_on_error` and `extend_skipped` by converting timestamps first; replace the 13 flat
   keywords (`adaptive_<key>`, `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`) by
@@ -80,7 +82,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `flush()` and `maint_step()` no longer raise `TimelogBusyError` for a publish conflict (F-044). To do: delete such
   a handler around them.
 - Some `stats()` keys changed meaning. `seals_total` counts `flush()`'s own seal; `backpressure_waits` counts real
-  waits; `storage.min_ts` and `storage.max_ts` bound the stored records, so a new `Timelog(min_ts=X)` reports `None`;
+  waits; `storage.min_ts` and `storage.max_ts` bound the stored records, so a new `Timelog(min_ts=X)` reports `None`
+  and a `tombstone_count` of 0;
   `compaction_selection.select_l1_inputs` counts only the L1 segments a compaction replaces;
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
@@ -177,8 +180,11 @@ hourly.close()
   Clang, and a vendored copy needs `pyproject.toml` beside `CMakeLists.txt`. To do: pass `-DTIMELOG_BUILD_DEMOS=ON` for
   the native benchmark; turn strict warnings off if your compiler warns in the binding; vendor the file.
 - `cmake --install --component core` refuses a sanitized build. To do: install from a Release build.
-- A source build needs scikit-build-core 0.11 or later, which pip fetches. To do: nothing, unless you pin build
-  requirements yourself.
+- A project that embeds timelog with `add_subdirectory()` keeps its own build type and gets no sanitizer. To do: set
+  `CMAKE_BUILD_TYPE` in the parent if it relied on timelog forcing `Release`.
+- A source build needs scikit-build-core 0.11 or later, which pip fetches. To do: raise it if you pin build
+  requirements yourself. The sdist holds only what builds and tests the package: take `docs/` and `demo/` from a
+  checkout.
 
 Memview capture now always holds `writer_mu` (D24): the retry and the locked fallback that 1.4.0 carried are gone,
 since every capture held that lock already. No call, status or result changes, so this one needs nothing from you.
