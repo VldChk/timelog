@@ -472,7 +472,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   the segments of their range by a search over L1's windows, so their cost no
   longer grows with the number of L1 segments. At 83,334 L1 segments and 1M
   records, through the C API at a 2 GHz cap, a point lookup takes 0.95 us against
-  149 to 171 us in 1.4.0, 156 to 178 times faster, and a point count 0.83 us
+  147 to 171 us in 1.4.0, 154 to 179 times faster, and a point count 0.83 us
   against 809 us, about 970 times.
 - Creating an iterator (a slice, `point()`, `iter(log)`, `since()`) no longer
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
