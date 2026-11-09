@@ -114,6 +114,16 @@ def test_f216_ns_timestamps_warn_once_at_the_callers_line(write):
     assert rec == []
 
 
+def test_f216_a_refused_timestamp_does_not_spend_the_warning():
+    with Timelog(maintenance="disabled", min_ts=2 * _NS) as log, warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError):
+            log.append(_NS, None)
+        assert rec == []
+        log.append(2 * _NS, None)
+        assert [w.category for w in rec] == [UserWarning]
+
+
 def test_f216_no_unit_warning_when_time_unit_was_passed():
     """F-216: a unit passed explicitly is never second-guessed, and ms data
     never warns: 253,402,300,799,999 (9999-12-31T23:59:59.999) stays silent in
