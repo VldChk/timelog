@@ -47,6 +47,12 @@ def test_f053_getting_started_examples_run():
     assert namespace.get("first") == 0, "trigger not reached: the views() example met no span"
 
 
+@needs_docs
+def test_rel150_the_upgrade_steps_run():
+    """The 1.5.0 entry's upgrade block does what its lines say; 1.4.0 fails its first print."""
+    assert "hourly" in run_examples(DOCS / "release-notes.md"), "trigger not reached: the block stopped early"
+
+
 def test_f131_a_fence_does_not_invert_the_spans_after_it(tmp_path):
     page = tmp_path / "page.md"
     page.write_text("```python\nin_a_block = 1\n```\nprose `span` prose\n", encoding="utf-8")
