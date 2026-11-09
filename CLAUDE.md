@@ -621,11 +621,13 @@ The `on_drop_handle` callback has a specific, narrow contract:
 **On which thread (F-029):** flush and compaction drops on the worker or the caller of `tl_flush()` /
 `tl_maint_step()`; seal drops on the thread whose call sealed, before that call returns: a writer's
 inside `tl_append*()` / `tl_delete*()`. No lock that readers or writers take is held (a flush keeps
-`flush_mu`). The callback must not call timelog APIs and must not block on a lock any thread may
-hold around its timelog calls; `tl_on_drop_fn` in `timelog.h` is the contract.
+`flush_mu`). Two threads may run it at once, a writer's seal and the worker's flush or compaction, so
+it must be thread-safe. The callback must not call timelog APIs and must not block on a lock any thread
+may hold around its timelog calls; `tl_on_drop_fn` in `timelog.h` is the contract.
 
 **When it does NOT fire:**
-- During tl_close()
+- For tl_close() itself: it reports no record, but it joins a running worker, whose step in progress may
+  fire drops until the join ends
 - When segments are released
 - For records not covered by tombstones
 
