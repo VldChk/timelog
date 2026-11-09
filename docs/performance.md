@@ -55,6 +55,85 @@ These numbers are same-machine evidence for the v1.3 release work. They are
 not a hardware-independent guarantee and should not be mixed with historical
 1GB workload numbers below.
 
+## Compared with plain Python structures
+
+For one thread, records in order and one payload object per record, two plain lists with `bisect` are the better
+tool. Timelog pays off when records keep arriving out of order and readers need a time-ordered view during ingest, or
+when readers need a consistent view next to a writer.
+
+This section gives no figures yet. The only figures so far were measured on v1.4.0, and several of their causes have
+changed since. `demo/compare_baselines.py` is the measurement:
+
+```bash
+python demo/compare_baselines.py --smoke
+python demo/compare_baselines.py --json results.json
+python demo/compare_baselines.py --check results.json
+```
+
+`--smoke` runs 2,000 records once per cell, to show that every cell works; its timings mean nothing. The default runs
+1,000,000 records three times per cell and keeps the minimum. `--check` fails when a cell is missing, failed or has no
+number; only `sortedkeylist` cells may skip, and `memory` cells where `/proc/self/statm` does not exist. Each cell runs
+in its own process and fails if it stored or read the wrong number of rows. The script imports the `timelog` on
+`sys.path`: an installed package, or a staged build on `PYTHONPATH`.
+
+The structures:
+
+- `lists`: two parallel lists and `bisect`.
+- `array`: an `array('q')` of timestamps, a list of payloads and `bisect`.
+- `sortedkeylist`: a `SortedKeyList` of `(ts, obj)` pairs, when `sortedcontainers` is installed.
+- `lists-sort-once`: a list of pairs, sorted once when ingest ends.
+- `lists-offset`: two lists with a head offset, trimmed when half of each is dead.
+- `deque`: a `collections.deque` of pairs.
+- `timelog`: `Timelog(busy_policy="silent")`, the default background maintenance with backpressure that does not raise.
+- `timelog-manual`: `Timelog(maintenance="disabled", busy_policy="flush")`.
+- `timelog-batch`: the manual log, read with `next_batch()`.
+- `timelog-views`: the manual log, read with `views()`.
+
+The workloads, with what the October 2026 review found on v1.4.0. It ran 1,000,000 records on CPython 3.14, with one
+thread and one payload object per record, on a loaded machine:
+
+| Workload | One unit | Found on v1.4.0 | Why, and what has changed |
+|---|---|---|---|
+| `append` | One `append` per record, in order | Two lists led. | A list stores a pointer. `append()` also registers the payload in the binding's live-handle table and inserts into the engine. With one shared payload the gap was small. |
+| `bulk` | One record of a sorted load in one call | Two lists led, and no preset closed the gap. | `list.extend` copies pointers. `bulk_append()` registers every payload. |
+| `late` | One `append`, with 5 % of the records up to 1,000 positions late | Two lists led. | A late record moves only a short tail of the list. |
+| `random` | One `append`, in random order | Timelog led a list kept sorted by far. It led `lists-sort-once` narrowly at this size and trailed it at small sizes. | Each insert into a sorted list moves every element behind it, so the cost per record grows with the list. `lists-sort-once` has no sorted view until ingest ends. |
+| `tail` | Append one record, read the newest 100 | Two lists led, by more than on any other row they led. | Each read after a write copied the active memtable. A snapshot now shares that buffer and copies only the out-of-order head (F-043), so this row should move most. |
+| `point` | Read the records at one timestamp | Level, on a compacted log. | Both sides are binary searches. |
+| `range` | Read the objects of 100 rows | Two lists led the iterator. `views()` was level with them, and `next_batch()` lay between. | An iterator crosses from C to Python once per row. |
+| `scan` | Visit one row in a Python loop | Two lists led the iterator. `views()` came close. `next_batch()` trailed the iterator. | `next_batch()` builds every pair of its batch before the loop reads one. |
+| `retention` | Cut the oldest 0.5 %, then `len()` | On the time of the call, `cutoff()` beat an eager delete once the store was large, and `lists-offset` beat `cutoff()`. | `cutoff()` adds one tombstone and compaction frees the records later: the work is deferred, not saved. `reclaim_cpu_us_per_cut` in the JSON holds that cost. |
+| `sliding` | One record of a steady window: append, cut every 0.5 %, `len()` | `deque` and `lists-offset` were far cheaper. | They drop references. Timelog also pays for the flushes and compactions that free the records. |
+| `memory` | Resident bytes per record when the store owns all of them | Two lists held less than timelog, and `array` less still. With one shared payload, timelog held less than two lists. | The binding keeps one live-handle entry per distinct payload. That table has since shrunk (F-095), and timelog and two lists now hold about the same; `array` still holds less. |
+
+`sortedkeylist` was the slowest of the three on point lookups, retention and mildly late data, and the fastest on
+scans.
+
+### When timelog is the right tool
+
+- Records arrive out of order continuously, and readers need a time-ordered view during ingest.
+- One thread writes while others read by time and need a consistent snapshot. Plain lists offer no snapshot. This
+  benchmark does not measure this case; see [Threads](python-api.md#threads).
+
+It is not the right tool for one thread, records in order and one payload object per record. Lists then write faster
+and read ranges at least as fast, and an `array('q')` with a list holds less memory. For retention that only drops the
+oldest records, a `deque` or a head offset is cheaper.
+
+### What this does not show
+
+- One thread only. Plain lists have no thread safety, snapshots or background maintenance, and no row prices them.
+- One size. `list.insert` and `del ts[:i]` cost more as a list grows, so the rows that use them change with
+  `--records`.
+- One payload per record is timelog's worst case, since each distinct object takes a live-handle entry.
+  `--payload shared` runs the other end.
+- Reads run after `flush()` and a finished compaction, a log's best read state. A log with rows in the memtable or in
+  L0 merges more sources.
+- Ingest times stop when the loop ends. `settled_ns_per_record` in the JSON holds the flush and compaction after it.
+- Faster reads through `views()` hold only for flushed data with no pending deletes: `views()` skips the memtable and
+  does not filter deletes. See [Zero-Copy Views](python-api.md#zero-copy-views).
+- On a loaded machine runs differ enough that a small ratio means nothing. Read the large ratios.
+- `to_numpy()`, `PageSpan` export, free-threaded scaling and concurrent readers are not measured.
+
 ## Measurement Policy
 
 `Contract`

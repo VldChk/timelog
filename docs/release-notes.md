@@ -711,6 +711,8 @@ Focus: correctness fixes from the October 2026 review.
 - `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch to push: `TIP`'s history
   with the private `lab/` filtered out and the revert maps' commit IDs rewritten.
   The matrix's lab legs skip with that reason in a checkout without `lab/`.
+- `demo/compare_baselines.py` compares timelog with plain lists, `array`, `deque` and
+  `SortedKeyList`; `docs/performance.md` says when timelog is and is not the right tool (F-151).
 - CI: `coverage.yml`'s new `native` job measures the C code (gcov, gcovr) over
   the core groups, the binding tests and pytest, and fails under a ratchet of
   92 % of lines.
