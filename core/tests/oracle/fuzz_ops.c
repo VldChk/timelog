@@ -64,6 +64,12 @@ static uint64_t rnd(void) {
     return z ^ (z >> 31);
 }
 static uint64_t rndn(uint64_t n) { return n ? rnd() % n : 0; }
+/* A seed's generator state, mixed (F-215): rnd() only adds the golden ratio to its state, so without the mix seed s + 1
+ * is seed s one draw later. */
+static uint64_t seed_state(int cfg_id, uint64_t seed) {
+    g_rng = seed * 0x9E3779B97F4A7C15ULL + (uint64_t)cfg_id * 1000003ULL + 1;
+    return rnd();
+}
 static bool chance(unsigned pct) { return rndn(100) < pct; }
 
 /*---------------------------------------------------------------------------*/
@@ -733,7 +739,7 @@ static tl_status_t do_flush(void) {
     bool fired = fault_fired(); disarm();
     n_flush++;
     if (st == TL_ENOMEM && fired) n_enomem++;
-    else if (st != TL_OK && !(st == TL_EBUSY && G.background))   /* the worker can win every publish retry */
+    else if (st != TL_OK)
         die("tl_flush -> %s (fault injected=%d)", tl_strerror(st), fired);
     process_drops();
     return st;
@@ -965,7 +971,7 @@ static void converge_background(void) {
         if (in_mem == 0 && stt.segments_l0 == 0 && stt.tombstone_count == 0) break;
         if (in_mem > 0 || (stt.tombstone_count > 0 && stt.segments_l0 == 0)) {
             tl_status_t st = tl_flush(g_tl);
-            if (st != TL_OK && st != TL_EBUSY) die("quiesce tl_flush -> %s", tl_strerror(st));
+            if (st != TL_OK) die("quiesce tl_flush -> %s", tl_strerror(st));
         }
         if (tl_compact(g_tl) != TL_OK) die("quiesce tl_compact failed");
         uint64_t left = in_mem + stt.segments_l0 + stt.tombstone_count;
@@ -997,7 +1003,7 @@ static bool held_worker_wait(void) {
     tl_status_t st = tl_delete_range(g_tl, t1, t1 + 1);
     if (st != TL_OK && st != TL_EBUSY) die("held worker: delete_range -> %s", tl_strerror(st));
     oracle_delete(t1, t1 + 1);
-    if ((st = tl_flush(g_tl)) != TL_OK && st != TL_EBUSY) die("held worker: tl_flush -> %s", tl_strerror(st));
+    if ((st = tl_flush(g_tl)) != TL_OK) die("held worker: tl_flush -> %s", tl_strerror(st));
     process_drops();
     tl_compact(g_tl);
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 30;
@@ -1128,7 +1134,11 @@ static void quiesce_check(void) {
 static void setup(int cfg_id, uint64_t seed) {
     memset(&G, 0, sizeof G);
     G.cfg_id = cfg_id; G.seed = seed;
-    g_rng = seed * 0x9E3779B97F4A7C15ULL + (uint64_t)cfg_id * 1000003ULL + 1;
+    /* How many draws seed s is from seed s + 1 (the inverse of the golden ratio divides their distance): no run may
+     * reach the other's stream (F-215). */
+    uint64_t draws = (seed_state(cfg_id, seed + 1) - seed_state(cfg_id, seed)) * 0xF1DE83E19937733DULL;
+    if (draws < (1ULL << 40) || -draws < (1ULL << 40)) die("seeds %" PRIu64 " and +1 are %" PRIu64 " draws apart", seed, draws);
+    g_rng = seed_state(cfg_id, seed);
     tl_config_t* c = &G.cfg;
     tl_config_init_defaults(c);
     c->maintenance_mode = TL_MAINT_DISABLED;

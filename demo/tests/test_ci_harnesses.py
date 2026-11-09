@@ -1333,7 +1333,12 @@ class MatrixMachineryTests(unittest.TestCase):
         }
         for out, want in outputs.items():
             with self.subTest(want=want):
-                self.assertEqual(mutants.killer(out, 1), want)
+                self.assertEqual(mutants.failures(out, 1)[0], want)
+        self.assertEqual(mutants.failures("  Running: f1_a ... FAILED\n    t.c:1: no\n  Running: f1_b ... PASSED\n"
+                                          "  Running: f1_c ... ==9==ERROR: AddressSanitizer: SEGV\n", 1),
+                         ["f1_a", "f1_c"])  # the first failed test, not a later crash (CP6A-C-6)
+        self.assertEqual(mutants.failures("  f137_a... FAIL\n    Expected 0\nPASS\n  b... PASS\n  f095_c... ", 1),
+                         ["f137_a", "f095_c"])  # a binding test run: the harness's stray PASS, then a death in f095_c
 
     def test_f187_kills_must_hold_up(self) -> None:
         import mutants
@@ -1353,13 +1358,13 @@ class MatrixMachineryTests(unittest.TestCase):
                     return 1
                 return 0
 
-            def attempt(self, log: Path) -> tuple[bool, str]:
+            def attempt(self, log: Path, kills: str = ".") -> tuple[str, str]:
                 k = next(self.kills)
-                return k, "test_x" if k else ""
+                return "KILLED" if k else "", "test_x" if k else ""
 
         def row(expect: str, threaded: bool = False, build_kills: str = "") -> dict:
             return {"name": "r", "suite": "core", "expect": expect, "edits": (), "why": "", "threaded": threaded,
-                    "build_kills": build_kills}
+                    "build_kills": build_kills, "kills": ".", "accept": ""}
 
         cases = [  # row, pristine + row outcomes, (result, runs)
             (row("survives:F-1"), [False, True, False], ("SURVIVED", "1/2")),  # a flaky kill does not count (cp0-c-4)
@@ -1382,6 +1387,110 @@ class MatrixMachineryTests(unittest.TestCase):
                     r = row("killed", build_kills='"X" redefined')
                     Fake(a, [False], build_out=out).run([r], [])
                     self.assertEqual(r["result"], want)
+
+    def test_f227_a_row_counts_as_killed_only_by_the_test_it_names(self) -> None:
+        import mutants
+
+        class Scripted(mutants.Suite):  # Suite.attempt over scripted test runs
+            def __init__(self, name: str, a: argparse.Namespace, runs: list[tuple[int, str]]) -> None:
+                super().__init__(name, a)
+                self.runs, self.stops = iter(runs), []
+
+            def test(self, log: Path, stop: bool = True) -> int:
+                self.stops.append(stop)
+                rc, out = next(self.runs)
+                with open(log, "a") as f:
+                    f.write(out)
+                return rc
+
+        named, other = "FAILED python/tests/t.py::test_f227_x\n", "FAILED python/tests/t.py::test_f120_y[pyright]\n"
+        hung = "FAILED python/tests/t.py::test_f227_x - subprocess.TimeoutExpired: Command 'c' timed out after 30 seconds\n"
+        cases = [  # suite, test runs, (status, killer), the runs' stop flags
+            ("py", [(1, named)], ("KILLED", "python/tests/t.py::test_f227_x"), [True]),
+            ("py", [(1, other), (1, other + named)], ("KILLED", "python/tests/t.py::test_f227_x"), [True, False]),
+            ("py", [(1, other), (1, other)], ("KILLED-OTHER", "python/tests/t.py::test_f120_y[pyright]"), [True, False]),
+            ("py", [(0, "")], ("", ""), [True]),
+            ("py", [(1, hung)], ("TIMEOUT", "python/tests/t.py::test_f227_x (timeout)"), [True]),  # the test's own wait
+            ("py", [(1, named[:-1] + " - Failed: the child hung: still running after 300 s\n")],
+             ("TIMEOUT", "python/tests/t.py::test_f227_x (timeout)"), [True]),
+            ("py", [(1, named[:-1] + " - Failed: the child outlived its own faulthandler bound\n")],
+             ("TIMEOUT", "python/tests/t.py::test_f227_x (timeout)"), [True]),
+            ("py", [(124, "$ pytest\nTIMEOUT after 600s\n")],
+             ("TIMEOUT", "rc=124: TIMEOUT after 600s (timeout)"), [True]),  # the driver cut the run off: no second one
+            ("core", [(1, "  Running: f120_y ... FAILED\n    t.c:1: no\n")], ("KILLED-OTHER", "f120_y"), [True]),  # no -x
+            ("core", [(124, "  Running: f227_x ... TIMEOUT: the test ran past the per-test watchdog\n")],
+             ("TIMEOUT", "f227_x (timeout)"), [True]),
+            ("core", [(124, "  Running: f227_x ... FAILED\n  Running: f120_y ... TIMEOUT: the test ran past\n")],
+             ("KILLED", "f227_x"), [True]),  # it asserted: a later test's hang does not change that
+            ("oracle", [(1, "MISMATCH\nFAILED oracle_diff_model:1:40\n"),
+                        (1, "FAILED oracle_diff_model:1:40\nFAILED oracle_fuzz_ops:9:1:4000\n")],
+             ("KILLED", "oracle_fuzz_ops:9:1:4000"), [True, False]),  # a later run of the suite
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            for suite, runs, want, stops in cases:
+                with self.subTest(suite=suite, runs=runs):
+                    log, s = Path(td) / "row.log", Scripted(suite, a, runs)
+                    log.write_text("")
+                    self.assertEqual(s.attempt(log, "test_f227|f227|oracle_fuzz_ops"), want)
+                    self.assertEqual(s.stops, stops)
+
+    def test_f227_a_kill_by_another_test_or_a_timeout_fails_the_leg_unless_the_row_accepts_it(self) -> None:
+        import mutants
+        import revert_check as rc
+
+        def row(result: str, accept: str = "", expect: str = "killed", threaded: bool = False, runs: str = "1/1") -> dict:
+            return {"name": "F-001", "suite": "core", "expect": expect, "result": result, "accept": accept,
+                    "threaded": threaded, "runs": runs}
+
+        for r, ok, proven in ((row("KILLED"), True, True), (row("KILLED-OTHER"), False, False),
+                              (row("TIMEOUT"), False, False), (row("SURVIVED"), False, False),
+                              (row("KILLED-OTHER", "a control"), True, True), (row("TIMEOUT", "the hang"), True, True),
+                              (row("SURVIVED", "a control"), False, False),
+                              (row("TIMEOUT", "the hang", threaded=True), True, False),  # no 3 of 3
+                              (row("SKIP"), True, False), (row("NOANCHOR"), True, False)):
+            with self.subTest(r=r):
+                self.assertEqual(mutants.row_ok(r), ok)
+                self.assertEqual(rc.proven(r), proven)
+        self.assertTrue(mutants.row_ok(row("SURVIVED", expect="survives:F-1")))
+        self.assertFalse(mutants.row_ok(row("KILLED", expect="survives:F-1")))
+
+        class Fake(mutants.Suite):  # the row logic of Suite.run, with scripted attempts
+            def __init__(self, a: argparse.Namespace, kills: list[str]) -> None:
+                super().__init__("core", a)
+                self.kills = iter(["", *kills])
+
+            def setup(self, files: list[str]) -> None:
+                pass
+
+            def build(self, log: Path) -> int:
+                return 0
+
+            def attempt(self, log: Path, kills: str = ".") -> tuple[str, str]:
+                k = next(self.kills)
+                return k, "test_x" if k else ""
+
+        with tempfile.TemporaryDirectory() as td:
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            (Path(td) / "logs").mkdir()
+            for kills, want in ((["KILLED"] * 3, ("KILLED", "3/3")), (["KILLED", "KILLED-OTHER", "KILLED"], ("KILLED-OTHER", "3/3")),
+                                (["KILLED", "TIMEOUT", "KILLED-OTHER"], ("TIMEOUT", "3/3")),
+                                (["KILLED", "", "KILLED"], ("SURVIVED", "2/3"))):
+                with self.subTest(kills=kills):
+                    r = {"name": "r", "suite": "core", "expect": "killed", "edits": (), "why": "", "threaded": True,
+                         "build_kills": "", "kills": "x", "accept": ""}
+                    Fake(a, kills).run([r], [])
+                    self.assertEqual((r["result"], r["runs"]), want)
+
+    def test_f227_every_row_names_its_killer(self) -> None:
+        import mutants
+        rows = [r for r in mutants.ROWS if r["expect"] == "killed" and not r["build_kills"]]
+        self.assertEqual([r["name"] for r in rows if not r["kills"] and not r["accept"]], [])
+        self.assertEqual(mutants.named_tests("F-123", (only_edit := mutants.only("f1_a", "f1_b"),), "test_f9_z"), "f1_a|f1_b")
+        self.assertIn("f1_a,f1_b", only_edit[2])
+        self.assertEqual(mutants.named_tests("F-123", (), "x (test_f9_z, f808_y's)"), "test_f9_z|f808_y")
+        self.assertEqual(mutants.named_tests("F-123-more", (), "no test here"), "f123")
+        self.assertEqual(mutants.named_tests("M01", (), "no test here"), "")
 
     def test_f038_is_open_stays_deleted(self) -> None:
         if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)

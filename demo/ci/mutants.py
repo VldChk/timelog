@@ -37,17 +37,23 @@ per row:
           linked with clang -fno-lto, then Debug and no-build-type parents that embed timelog)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
 message it expects, and a failed build that prints it is the kill; any other mutant that does not build is a harness
-error. Each kill records its killer: the first failing test (pytest -rfE, the C runner's failure line, a ctest
-failure, the test frame of a crash or timeout dump), else the exit status and last line. pytest runs with
---capture=sys, so a crash's message reaches the log.
+error. Each row names its killer (F-227): "kills", a regex searched in the names failures() reads from a run (pytest -rfE ids,
+C test names, binding C test names, ctest entries, an oracle run's name, else a crash's assertion or the last line),
+from the KILLS table, else from only(...), else the test names in why=, else the tests that carry the row's finding ID.
+A run gets a status: KILLED when a named test fails; KILLED-OTHER when only others fail (pytest -x and the oracle stop
+at the first failure, so such a run is repeated without stopping before it says so); TIMEOUT when that failure is a
+timeout (a test whose child outlived its bound, the C watchdog, ctest's or pytest-timeout's limit, the driver's cutoff);
+SURVIVED when nothing fails. KILLED-OTHER and TIMEOUT fail the run unless the row accepts them with a reason ("accept",
+from the ACCEPT table). A row's status is the worst of its runs. pytest runs with --capture=sys, so a crash's message
+reaches the log.
 Kills must hold up: a kill of a row expected to survive counts only if a second run kills too (one flaky test anywhere
 in a suite killed such rows), and a failed pristine run is retried once before the suite is an ERROR. Threaded rows
 (suites py-ft and py-dbg, and rows marked threaded=True because their killer depends on thread timing) that expect
-"killed" run three times and are KILLED only when all three kill (PLAN 4: threaded 3 of 3; revert_check.py takes no
-less as coverage). --repeat N runs every selected row N times, KILLED only when all N kill. Hangs end through
+"killed" run three times and count as killed only when all three kill (PLAN 4: threaded 3 of 3; revert_check.py takes no
+less as coverage). --repeat N runs every selected row N times, killed only when all N kill. Hangs end through
 pytest-timeout (120 s per test); a whole test command is cut off only at 3x its suite's pristine run (at least 600 s),
-which counts as a kill.
-Exit 0: every row as expected; 1: a row differs; 2: harness error (a pristine suite fails twice, an anchor does not
+which counts as a TIMEOUT.
+Exit 0: every row as expected (KILLED, or an accepted KILLED-OTHER or TIMEOUT); 1: a row differs; 2: harness error (a pristine suite fails twice, an anchor does not
 occur exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE and the --only rows, for
 revert_check.py --ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run).
 """
@@ -84,6 +90,67 @@ ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
+TIMED_OUT = " (timeout)"  # the end of a failure's name, when it ended by a timeout
+STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle"}  # stop at the first failure
+# An oracle row dies in a seeded run. Configurations 10 and 14 run the worker, so timing can fail them: only rows that
+# name them may die there.
+ORACLE_SEEDED = r"oracle_diff_model|oracle_fuzz_ops:(?!10:|14:)"
+# F-227: the rows whose killer no name in the row gives, or whose why= names a test that does not kill them. First
+# generated from the kills of the full ratchet at e20a535 and read row by row. A row in no table takes named_tests().
+KILLS = {
+    "core": {
+        "adaptive-candidate-identity": "f118_adaptive_grid_freeze", "adaptive-never-commits": "f118_adaptive_grid_freeze",
+        "no-grid-freeze": "f118_adaptive_grid_freeze",
+        "bg-never-compacts": "f118_background_worker_liveness", "bg-never-flushes": "f118_background_worker_liveness",
+        "pending-never-cleared": "cint_failed_publish_keeps_inputs_and_request", "no-open-log": "api_custom_logger",
+        "S4c": "cint_residual_tombstones", "M01": "blq_", "M02": "f045_record_on_a_window_start_selects_its_window",
+        "M03": "blq_record_lower_differential", "M04a": "f089_l1_reads_with_pending_deletes_match_a_model",
+        "M04b": "f068_count_ooo_runs_with_tombstones", "M04c": "f021_count_sealed_memrun_per_run_watermark",
+        "M05x": "f046_head_flush_drops_into_sink", "M06": "func_count_matches_iter_scan",
+        "M07": "storage_page_builder_single_page", "M08a": "pagespan_single_page_partial_range",
+        "M08b": "f044_publish_rebases_over_a_flush", "M08c": "storage_manifest_l1_find_first_overlap_sparse",
+        "M10a": "f118_compaction_drops_only_after_publish", "M10d": "f118_compaction_drops_only_after_publish",
+        "M11": "ds_heap_tie_break_by_component", "M15a": "f089_l1_fast_paths_match_iteration",
+        "M15b": "f068_count_ooo_runs_with_tombstones", "M18": "ds_intervals_contains_basic",
+        "M20": "f118_floor_div_matches_floor_oracle", "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
+        "flush-seal-uncounted": "f050_flush_counts_seal", "bp-wait-skipped": "f136_write_waits_for_the_worker",
+        "bp-wait-keeps-writer_mu": "f136_write_waits_for_the_worker", "F-027": "f045_manifest_l1_find_window",
+        "F-178": "cint_needed_at_threshold", "F-166-tiebreak": "ds_recvec_sort_with_seqs_tie_breaker",
+        "F-043-grow": "f043_shared_splice_matches_cell_model"},
+    "core-san": {"F-060-env": "core_group_stress", "F-159-frame-pointers": "core_group_snapshot_lifetime",
+                 "F-055": "core_group_snapshot_lifetime"},
+    "core-tsan": {"F-059": "core_group_", "F-043-tsan-shared": "core_group_", "F-043-tsan-release": "core_group_"},
+    "oracle": {"S8": "oracle_fuzz_ops:14:", "bp-wait-never-times-out": "oracle_fuzz_ops:14:"},
+    "py": {"adaptive-candidate-identity": "test_stats_window_shows_the_widened_default",
+           "adaptive-never-commits": "test_stats_window_shows_the_widened_default",
+           "no-grid-freeze": "test_f118_adaptive_window_follows_density_then_freezes",
+           "bg-never-compacts": "TestMaintenanceTriggers", "bg-never-flushes": "f028_failing_flush_reaches_python",
+           "F-152": "f171_cursor_restarts_on_rising_stamps", "F-152-never-blocks": "drain_blocked_by_pins",
+           "kw-window-origin": "f137_every_kwarg_reaches_the_engine", "kw-ooo-budget": "f137_every_kwarg_reaches_the_engine",
+           "F-130": "extension_import_smoke"},
+    "py-dbg": {"F-093": "PyObject_CallFinalizerFromDealloc"},
+    "py-ft": {"gil-used": "test_import_does_not_enable_gil"},
+    "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached"},
+    "py-tsanft": {"F-177": "ThreadSanitizer: reported"},
+    "ci": {"F-001-guard": "test_f145_live_tree_is_clean"},
+    "consumer": {  # the script stops at its first failed check: its message names the check
+        "F-040": "carries the test seams", "F-156-embed-build-type": "embed-var", "F-156-embed-sanitizer": "fortify4",
+        "F-156-fat-lto-clang": "embed-clang", "F-156-fat-lto": "clang -fno-lto",
+        "F-156-install-config": "a sanitized Debug build installs.*--config Release",
+        "F-156-install": "installs no libtimelog.a", "F-156-install-sanitized": "a sanitized Debug build installs",
+        "F-156-parent-variable": "embed-var", "F-156-shared-guard": "shared-tests", "F-156-soname": "soname",
+        "F-160-mingw": "MinGW", "F-202-genex": "--coverage", "F-202-last": "_FORTIFY_SOURCE=1",
+        "F-202-link": "--coverage", "F-202": "toolchain default", "F-202-parent": "a clang parent",
+        "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects"},
+}
+_CONTROL = "a control of the harness: any failing test shows that it sees a broken engine"
+ACCEPT = {("core", "iter-drops-every-second"): _CONTROL, ("core", "delete-wipes-all"): _CONTROL,
+          ("core", "flush-fails"): _CONTROL, ("core", "append-fails"): _CONTROL,
+          ("core", "compact-always-einternal"): _CONTROL, ("py", "iter-drops-every-second"): _CONTROL,
+          ("py", "delete-wipes-all"): _CONTROL,
+          ("py-ft-hooks", "F-167"): "the defect is the hang: the teardown hook waits for a lock a frozen daemon keeps",
+          ("py-ft-hooks", "F-002-reattach"): "the defect is the hang: the teardown close() waits for a token a frozen "
+                                             "daemon keeps"}
 
 
 def unquote(s: str) -> str:
@@ -92,12 +159,26 @@ def unquote(s: str) -> str:
     return s.translate(str.maketrans("", "", "'\"\u2018\u2019"))
 
 
+def named_tests(name: str, edits: tuple, why: str) -> str:
+    """The killer of a row without a KILLS entry: only(...)'s tests, else the test names in why=, else the tests that
+    carry its finding ID (the name revert_check.py finds them by)."""
+    for _, _, new in edits:
+        if m := re.search(r'g_test_filter = "([^"]+)"', new):
+            return m.group(1).replace(",", "|")
+    m = re.match(r"F-(\d{3})", name)
+    return "|".join(re.findall(r"\b(?:test_\w+|core_f\d{3}\w*|f\d{3}\w*)\b(?!\.(?:py|c|h)\b)", why)) or (f"f{m.group(1)}" if m else "")
+
+
 def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", threaded: bool = False,
-        build_kills: str = "") -> None:
+        build_kills: str = "", kills: str = "", accept: str = "") -> None:
     """One row: edits = (file, anchor, replacement), each anchor exactly once in the pristine tree; build_kills: the
-    compiler message of a mutant whose failed build is its kill."""
+    compiler message of a mutant whose failed build is its kill; kills: the regex of the tests that kill it, when
+    named_tests() cannot read them; accept: why it may die by another test or a timeout."""
     ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
-                 "threaded": threaded or suite in THREADED, "build_kills": build_kills})
+                 "threaded": threaded or suite in THREADED, "build_kills": build_kills,
+                 "kills": kills or KILLS.get(suite, {}).get(name) or
+                 (ORACLE_SEEDED if suite == "oracle" else named_tests(name, edits, why)),
+                 "accept": accept or ACCEPT.get((suite, name), "")})
 
 
 def only(*tests: str) -> tuple:
@@ -156,12 +237,12 @@ mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
     why="F-069: a failed compaction wipes the data; killed by f069_compaction_enomem_sweep")
 # The Python suite: the adaptive rows and no-grid-freeze die to test_f118_adaptive_window_follows_density_then_freezes,
 # bg-never-flushes to test_f118_for_streaming_worker_flushes_on_its_own (test_api_simplification.py). enomem-wipes-data
-# stays: Python has no allocation hook to fail a compaction with; the core and oracle suites kill it.
+# has no Python row since CP9a (F-118): the mutant fires on a compaction's TL_ENOMEM and Python has no allocation hook to
+# fail one with, so for this suite it is equivalent; the core and oracle suites inject the fault and kill it.
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
-               ("delete-wipes-all", "killed"), ("no-grid-freeze", "killed"),
-               ("enomem-wipes-data", "survives:F-118")]:
+               ("delete-wipes-all", "killed"), ("no-grid-freeze", "killed")]:
     mut(n, "py", exp, *CODEX[n], why="verify-codex-ci pymut", threaded=n == "bg-never-compacts")
 # F-032 (core/U5, CP2a): the one-quantum floor of the quantum snap. CP6d moved both rows to the integer snap and the
 # picker's one-tick floor, and retired F-032-flush: the flush's density feed sets no window since.
@@ -461,19 +542,17 @@ mut("F-186-mutation-skips", "ci", "killed",
     why="the mutation leg passes with ratchet rows skipped (cp0-a-10)")
 MU = "demo/ci/mutants.py"
 mut("F-187-any-kill", "ci", "killed",
-    (MU, '                    r["result"] = "KILLED" if all(k for k, _ in runs) else "SURVIVED"\n',
-     '                    r["result"] = "KILLED" if any(k for k, _ in runs) else "SURVIVED"\n'),
+    (MU, '"KILLED") if all(kills) else "SURVIVED"\n', '"KILLED") if any(kills) else "SURVIVED"\n'),
     why="one kill in any run counts: a threaded killer decays to 1 in 3 unseen (cp0-c-3)")
 mut("F-187-no-retry", "ci", "killed",
-    (MU, "                        runs.append(self.attempt(log))  # a surprising kill must reproduce\n",
+    (MU, '                        runs.append(self.attempt(log, "."))  # a surprising kill must reproduce\n',
      "                        pass\n"),
     why="one flaky test anywhere kills a row expected to survive (cp0-c-4)")
 RC = "demo/ci/revert_check.py"
 mut("F-181-deferral", "ci", "killed", (RC, "        if g not in FULL and not named:\n", "        if False:\n"),
     why="a deferral passes whatever check it names (F-038's grep ran in no leg)")
 mut("F-181-threaded", "ci", "killed",
-    (RC, '    return r["result"] == "KILLED" and (not r["threaded"] or int(k) == int(n) >= 3)\n',
-     '    return r["result"] == "KILLED"\n'),
+    (RC, ' and (not r["threaded"] or int(k) == int(n) >= 3)\n', "\n"),
     why="a threaded ratchet row killed once covers its finding (PLAN 4: 3 of 3)")
 mut("F-181-only", "ci", "killed", (RC, '    if data.get("only") != []:\n', "    if False:\n"),
     why="the summary of an --only run covers findings whose other rows never ran")
@@ -1441,7 +1520,7 @@ mut("F-171-exit", "py-ft-hooks", "killed",
      "    for (tl_py_drop_node_t* n_ = pin->blocked; n_ != NULL; ) {   /* MUTANT: CP1's exit, node by node */\n"
      "        tl_py_drop_node_t* next_ = n_->next;\n        tl_py_retired_push(ctx, n_, n_);\n        n_ = next_;\n    }"),
     why="a closing reader moves its blocked payloads one by one under pin_lock, O(blocked) "
-        "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads compares the holds)")
+        "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads counts the retired-stack pushes)")
 
 # ---- cp2b-fix-a (CP2b fix-up, part a): the CI gates, the harness scripts and the E2E checker ------------------------
 # The TSan counter and CI's gate (F-084: cp2b-a-9, -6, -12): the f084 tests in demo/tests/test_ci_harnesses.py.
@@ -2748,24 +2827,68 @@ mut("F-150-strip-keeps-ids", "ci", "killed", ("demo/ci/strip_lab.py", 'lambda m:
     why="strip_lab.py leaves the old commit IDs in the revert map (test_f150_strip_lab_filters_the_history_and_the_maps)")
 
 
-def killer(out: str, rc: int) -> str:
-    """What a failed suite run names first: a pytest FAILED, ERROR or SUBFAILED id (-rfE), the first test of the C
-    runner's "Failed tests:" recap, a ctest failure, the test frame of a crash or timeout dump; else the test the C
-    runner died in (its last "Running:" line, when it printed no results), a C or CPython assertion or a sanitizer error
-    (a crash in a dealloc after the test frame is gone); else the exit status and the last line."""
-    for pat in (r"^(?:FAILED|ERROR) (\S+)", r"^SUBFAILED.*? (\S+::\S+)", r"^Failed tests:\s*\n\s*- (\w+)",
-                r"^\s*\d+ - (\S+) \(", r'File "[^"]*/(test_\w+\.py)", line \d+,? in (test_\w+)'):
-        m = re.search(pat, out, re.M)
-        if m:
-            return "::".join(m.groups())[:160]
-    running = re.findall(r"Running: (\S+) \.\.\. ", out)
-    if running and "Test Results:" not in out:  # a test prints between "..." and PASSED: only a death names the last
-        return running[-1]
-    m = re.search(r"^(.*(?:ASSERT FAILED|: Assertion .* failed|ERROR: \w+Sanitizer).*)$", out, re.M)
-    if m:
-        return m.group(1)[:160]
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("$ ")]
-    return f"rc={rc}" + (f": {lines[-1][:160]}" if lines else "")
+# ---- cp9a-ratchet: the ratchet's own verdict (F-227), the oracle's seeds (F-215) and its flush check ------------------
+_F227 = "test_f227_a_row_counts_as_killed_only_by_the_test_it_names"
+mut("F-227", "ci", "killed",
+    (MU, '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
+     '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED", name   # MUTANT\n'),
+    why=f"a row counts as killed when any test fails: F-014 stood on a type checker's test ({_F227})")
+mut("F-227-rerun", "ci", "killed", (MU, "        if kills and not hit and rc != 124 and self.name in STOPS:\n", "        if False:   # MUTANT\n"),
+    why=f"pytest -x stops at another test's failure and the row reads KILLED-OTHER though its test fails too ({_F227})")
+mut("F-227-timeout", "ci", "killed",
+    (MU, '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
+     '        return "KILLED" if hit else "KILLED-OTHER", name   # MUTANT\n'),
+    why=f"a test that timed out counts as a test that asserted ({_F227})")
+mut("F-227-gate", "ci", "killed", (MU, 'r["result"] in ("KILLED-OTHER", "TIMEOUT") and bool(r["accept"]))\n', 'r["result"] in ("KILLED-OTHER", "TIMEOUT"))\n'),
+    why="a kill by another test passes the leg with no reason (test_f227_a_kill_by_another_test_or_a_timeout_fails_the_"
+        "leg_unless_the_row_accepts_it)")
+mut("F-227-proven", "ci", "killed", (RC, ' and bool(r.get("accept")))', ")"),
+    why="revert_check covers a finding with a row killed by another test (test_f227_a_kill_by_another_test_or_a_timeout_"
+        "fails_the_leg_unless_the_row_accepts_it)")
+mut("F-227-names", "ci", "killed", (MU, '"no-open-log": "api_custom_logger",\n', "\n"),
+    why="a row names no killer and nothing says so before the leg runs (test_f227_every_row_names_its_killer)")
+mut("F-215", "oracle", "killed", ("core/tests/oracle/fuzz_ops.c", "    return rnd();\n}\n", "    return g_rng;   /* MUTANT */\n}\n"),
+    why="fuzz_ops seed s + 1 replays seed s one draw later: setup() refuses seeds so few draws apart")
+mut("F-044-flush-busy-oracle", "oracle", "killed",
+    (TL, "        tl__maint_request_compact(tl);\n    }\n    return TL_OK;\n}\n\n/*====",
+     "        tl__maint_request_compact(tl);\n    }\n    return tl->config.maintenance_mode == TL_MAINT_BACKGROUND ? TL_EBUSY : "
+     "TL_OK;   /* MUTANT */\n}\n\n/*===="),
+    kills="oracle_fuzz_ops:10:",
+    why="tl_flush returns TL_EBUSY with the worker running: fuzz_ops took that as allowed until CP9a, though no flush "
+        "returns it since F-044")
+
+
+def failures(out: str, rc: int) -> list[str]:
+    """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
+    own FAILED line), the C runner's tests that printed no PASSED (they failed or died), the binding C tests' FAIL and
+    the name with no result, ctest failures, the test frames of a crash or a pytest-timeout dump. With none of them: a C
+    or CPython assertion or a sanitizer error (a crash in a dealloc after the test frame is gone), else the exit status
+    and the last line. A name that a timeout ended ends with TIMED_OUT."""
+    found = [n + TIMED_OUT * bool(re.search("TimeoutExpired|hung|outlived its own", why))
+             for n, why in re.findall(r"^(?:FAILED|ERROR) (\S+)(.*)", out, re.M)]
+    found += re.findall(r"^SUBFAILED.*? (\S+::\S+)", out, re.M)
+    found += [n + TIMED_OUT * ("TIMEOUT" in body)
+              for n, body in re.findall(r"Running: (\S+) \.\.\. (.*?)(?=  Running: |\Z)", out, re.S) if "PASSED" not in body]
+    found += [n for n, word in re.findall(r"^ +(\w+)\.\.\.(?:(?!\.\.\. ).)*?(PASS|FAIL|\Z)", out, re.M | re.S)
+              if word != "PASS"]
+    found += [n + TIMED_OUT * (how == "Timeout") for n, how in re.findall(r"^\s*\d+ - (\S+) \(([^)]*)\)", out, re.M)]
+    hang = bool(re.search(r"^\+{3,} Timeout \+{3,}", out, re.M))
+    found += ["::".join(m) + TIMED_OUT * hang
+              for m in re.findall(r'File "[^"]*/(test_\w+\.py)", line \d+,? in (test_\w+)', out)]
+    if not found:
+        m = re.search(r"^(.*(?:ASSERT FAILED|: Assertion .* failed|ERROR: \w+Sanitizer).*)$", out, re.M)
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("$ ")]
+        found = [(m.group(1) if m else f"rc={rc}" + (f": {lines[-1]}" if lines else "")) + TIMED_OUT * (rc == 124)]
+    return found
+
+
+def row_ok(r: dict) -> bool:
+    """A row met its expectation; only its reason lets a kill by another test or a timeout stand for it."""
+    if r["result"] in ("SKIP", "NOANCHOR"):
+        return True
+    if r["expect"] != "killed":
+        return r["result"] == "SURVIVED"
+    return r["result"] == "KILLED" or (r["result"] in ("KILLED-OTHER", "TIMEOUT") and bool(r["accept"]))
 
 
 class Suite:
@@ -2829,7 +2952,8 @@ class Suite:
         return run(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
                    timeout=1800)[0]
 
-    def test(self, log: Path) -> int:
+    def test(self, log: Path, stop: bool = True) -> int:
+        """Run the suite, up to its first failure when stop (pytest -x, ctest before pytest, the oracle's runs)."""
         to = self.timeout
         if self.name == "core":
             return run([self.bd / "test_timelog"], log, timeout=to)[0]
@@ -2840,8 +2964,17 @@ class Suite:
         if self.name == "py-san":
             return run(nopreload(["ctest", "--test-dir", self.bd, "-R", "^py_handle_tests$", "--output-on-failure",
                                   "--no-tests=error", "--timeout", "300"]), log, env=self.env, timeout=to)[0]
-        if self.name == "oracle":  # first failing run ends the row: a kill
-            return next((rc for c in ORACLE_RUNS if (rc := run([self.bd / c[0], *c[1:]], log, timeout=to)[0])), 0)
+        failed = 0
+        if self.name == "oracle":
+            for c in ORACLE_RUNS:
+                rc = run([self.bd / c[0], *c[1:]], log, timeout=to)[0]
+                if rc:
+                    with open(log, "a") as f:
+                        f.write(f"\nFAILED {':'.join(map(str, c))}\n")
+                    failed = failed or rc
+                    if stop:
+                        break
+            return failed
         pytest = [self.py, "-m", "pytest", "-q", "-rfE", "--capture=sys", "-p", "no:cacheprovider"]
         if self.name == "ci":
             return run([*pytest, "demo/tests/test_ci_harnesses.py"], log, env={"PYTHONDONTWRITEBYTECODE": "1"},
@@ -2849,10 +2982,12 @@ class Suite:
         if self.name == "consumer":  # the tests-pr step's script
             smoke = self.tree / "core" / "tests" / "consumer" / "smoke.py"
             return run([sys.executable, smoke, self.bd, self.dir / "smoke"], log, timeout=to)[0]
-        if self.name == "py" and run(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", 300], log,
-                                     timeout=to)[0]:
-            return 1
-        env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1"}
+        if self.name == "py":
+            failed = run(["ctest", "--test-dir", self.bd, "--output-on-failure", "--timeout", 300], log, timeout=to)[0]
+            if failed and stop:
+                return failed
+        env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1",
+               "COLUMNS": "300"}  # -rfE keeps a failure's reason: TimeoutExpired
         if self.name == "py-tsanft":  # exitcode=0: a counted report (below) fails the run even when pytest passes
             env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
@@ -2861,19 +2996,33 @@ class Suite:
                 "py-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
-            rc, out = run(self.wrap([*pytest, "-x", "--timeout=120", "--timeout-method=thread", *tests]), log,
+            rc, out = run(self.wrap([*pytest, *["-x"] * stop, "--timeout=120", "--timeout-method=thread", *tests]), log,
                           env=env, cwd=self.tree, timeout=to)
-            if rc:  # --timeout-method=thread: ends C deadlocks
+            failed = failed or rc
+            if rc and stop:  # --timeout-method=thread: ends C deadlocks
                 return rc
             if self.name == "py-tsanft" and tsan_findings([out], stock=False)[0]:  # --capture=sys: reports in out
                 return 66
-        return 0
+        return failed
 
-    def attempt(self, log: Path) -> tuple[bool, str]:
-        """One run of the suite: (killed, its killer)."""
+    def attempt(self, log: Path, kills: str = ".") -> tuple[str, str]:
+        """One run of the suite: its status ('' when nothing failed) and the failure that gives it. A suite that stopped
+        at another test's failure runs again to the end: the named test may fail too."""
+        def named() -> tuple[str, str]:  # (the first failure, the first that kills names) in what the run logged
+            names = failures(log.read_bytes()[start:].decode(errors="replace"), rc)
+            return names[0], next((n for n in names if kills and re.search(kills, n)), "")
+
         start = log.stat().st_size
         rc = self.test(log)
-        return rc != 0, killer(log.read_bytes()[start:].decode(errors="replace"), rc) if rc else ""
+        if not rc:
+            return "", ""
+        first, hit = named()
+        if kills and not hit and rc != 124 and self.name in STOPS:
+            start = log.stat().st_size
+            rc = self.test(log, stop=False)
+            hit = named()[1] if rc else ""
+        name = hit or first
+        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"
@@ -2918,12 +3067,14 @@ class Suite:
                     r["result"], r["killer"] = ("KILLED", f"build: {r['build_kills']}") if expected else ("ERROR", "")
                 else:
                     n = max(self.a.repeat, 3 if r["threaded"] and r["expect"] == "killed" else 1)
-                    runs = [self.attempt(log) for _ in range(n)]
+                    named = r["kills"] if r["expect"] == "killed" else "."  # any kill surprises a row expected to survive
+                    runs = [self.attempt(log, named) for _ in range(n)]
                     if n == 1 and runs[0][0] and r["expect"] != "killed":
-                        runs.append(self.attempt(log))  # a surprising kill must reproduce
-                    r["runs"] = f"{sum(k for k, _ in runs)}/{len(runs)}"
-                    r["result"] = "KILLED" if all(k for k, _ in runs) else "SURVIVED"
-                    r["killer"] = next((w for k, w in runs if k), "")
+                        runs.append(self.attempt(log, "."))  # a surprising kill must reproduce
+                    kills = [k for k, _ in runs]
+                    r["runs"] = f"{sum(map(bool, kills))}/{len(runs)}"
+                    r["result"] = next((s for s in ("TIMEOUT", "KILLED-OTHER") if s in kills), "KILLED") if all(kills) else "SURVIVED"
+                    r["killer"] = (dict(runs).get(r["result"]) or next((w for k, w in runs if k), ""))[:160]
             finally:
                 for rel, text in orig.items():  # rewrite, never copy back: a fresh mtime forces the rebuild
                     (self.tree / rel).write_text(text)
@@ -2974,12 +3125,12 @@ def main() -> int:
         for f in [ex.submit(Suite(s, a).run, rs, files) for s, rs in by_suite.items()]:
             f.result()
     for r in rows:
-        r["ok"] = (r["result"] == "KILLED") == (r["expect"] == "killed") if r["result"] in ("KILLED", "SURVIVED") \
-            else r["result"] in ("SKIP", "NOANCHOR")
+        r["ok"] = row_ok(r)
         r.pop("edits")
     n = lambda *res: sum(r["result"] in res for r in rows)  # noqa: E731
-    differ = [r for r in rows if r["result"] in ("KILLED", "SURVIVED") and not r["ok"]]
-    line = (f"mutants: {len(rows)} rows, {n('KILLED')} killed + {n('SURVIVED')} survived, "
+    differ = [r for r in rows if r["result"] in ("KILLED", "KILLED-OTHER", "TIMEOUT", "SURVIVED") and not r["ok"]]
+    line = (f"mutants: {len(rows)} rows, {n('KILLED')} killed + {n('KILLED-OTHER')} killed by another test + "
+            f"{n('TIMEOUT')} timed out + {n('SURVIVED')} survived, "
             f"{len(rows) - len(differ) - n('ERROR', 'SKIP', 'NOANCHOR')} as expected, {len(differ)} differ, "
             f"{n('ERROR')} errors, {n('SKIP')} skipped, {n('NOANCHOR')} unanchored, {round(time.monotonic() - t0)} s")
     head = subprocess.run(["git", "-C", a.src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -2991,7 +3142,8 @@ def main() -> int:
     md = [f"# Mutation ratchet: {a.src} at {head[:9]}{'+dirty' if dirty else ''}", "", line, "",
           "| Row | Suite | Expect | Result | Kills | OK | s | First kill | Mutant |", "|" + "---|" * 9]
     md += [f"| {r['name']} | {r['suite']} | {r['expect']} | {r['result']} | {r.get('runs', '')} | "
-           f"{'yes' if r['ok'] else '**NO**'} | {r.get('seconds', '')} | {r.get('killer', '').replace('|', '/')} | {r['why']} |"
+           f"{('yes, accepted: ' + r['accept'] if r['accept'] and r['result'] != 'KILLED' else 'yes') if r['ok'] else '**NO**'} | "
+           f"{r.get('seconds', '')} | {r.get('killer', '').replace('|', '/')} | {r['why']} |"
            for r in rows]
     (a.work / "mutants.md").write_text("\n".join(md) + "\n")
     for r in differ:

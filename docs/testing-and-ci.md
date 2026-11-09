@@ -77,6 +77,21 @@ nothing.
 The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
 `python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
 children, whose tests then fail "trigger not reached": delete it.
+## Mutation Ratchet
+
+`demo/ci/mutants.py` plants one known defect per row in a private copy of the tree, rebuilds, and runs the row's suite.
+Each row names the test that must kill it (`kills`: a regex read from its `only(...)`, its `why=`, its finding ID, or
+the script's `KILLS` table). A run reports:
+
+- `KILLED`: a named test fails.
+- `KILLED-OTHER`: only other tests fail. A suite that stops at its first failure runs again to the end first.
+- `TIMEOUT`: the failure is a timeout: a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or pytest-timeout's
+  limit, or the driver's cutoff.
+- `SURVIVED`: nothing fails.
+
+`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table).
+The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`) and takes about two hours on 8 CPUs;
+no CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
 
 ## Demo/Verifier Runtime Behavior
 
