@@ -2733,6 +2733,19 @@ mut("fuzz-no-new-execs", "ci", "killed",
     ("demo/ci/validate_matrix.py", "        elif new < 1:\n", "        elif False:   # MUTANT\n"),
     why="a fuzz run that replayed its corpus and ran no new input passes the leg, as every full tier did before F-236 "
         "(test_f236_a_fuzz_run_that_only_replays_its_corpus_fails_the_leg)")
+mut("F-075", "ci", "killed", (".github/workflows/coverage.yml", "--xml native.xml --fail-under-line ", "--xml native.xml --print-summary "),
+    why="the native coverage job has no ratchet any more; killed by test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet")
+mut("F-087-lab-drain", "ci", "killed",
+    ("lab/harness.py", "            if not self.log.maint_step():\n                break\n", "            break\n"),
+    why="the lab's compact() only arms a request in manual mode and never compacts (test_f087_the_lab_really_compacts_in_manual_mode)")
+mut("F-150-ci-names-lab", "ci", "killed", (".github/workflows/compatibility-baseline-pr.yml", "the long soak runs locally.", "the long soak is the local lab."),
+    why="a workflow names the private lab (test_f150_no_workflow_names_the_lab)")
+mut("F-150-no-lab-skip", "ci", "killed", (VM, "    if not tracked([\"lab/run_lab.py\"]):\n        L.notes.append(f\"lab: {NO_LAB}\")\n        return 0, \"\"\n", ""),
+    why="ft-tsan-full fails in a checkout without the lab instead of noting it (test_f150_the_lab_legs_say_why_without_a_lab)")
+mut("F-150-strip-keeps-lab", "ci", "killed", ("demo/ci/strip_lab.py", 'kept = [e for e in entries if e.split(b"\\t", 1)[1] != LAB.encode()]', "kept = entries"),
+    why="strip_lab.py leaves lab/ in the history (test_f150_strip_lab_filters_the_history_and_the_maps)")
+mut("F-150-strip-keeps-ids", "ci", "killed", ("demo/ci/strip_lab.py", 'lambda m: new_id(m.group()) or m.group()', "lambda m: m.group()"),
+    why="strip_lab.py leaves the old commit IDs in the revert map (test_f150_strip_lab_filters_the_history_and_the_maps)")
 
 
 def killer(out: str, rc: int) -> str:
@@ -2940,6 +2953,8 @@ def main() -> int:
     rows = [dict(r) for r in ROWS if not only or r["name"] in only]
     files = subprocess.run(["git", "-C", a.src, "ls-files", "-z"], capture_output=True, text=True,
                            check=True).stdout.split("\0")
+    if not any(f.startswith("lab/") for f in files):  # the private lab is not in this tree (strip_lab.py): nothing to plant
+        rows = [r for r in rows if not any(rel.startswith("lab/") for rel, _, _ in r["edits"])]
     bad = []
     for r in rows:  # every anchor exactly once, checked on the pristine tree before anything is built
         counts = [(a.src / rel).read_text().count(old) if (a.src / rel).is_file() else 0 for rel, old, _ in r["edits"]]

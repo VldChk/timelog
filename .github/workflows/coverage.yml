@@ -73,3 +73,64 @@ jobs:
           files: coverage.xml
           flags: python-facade
           fail_ci_if_error: true
+
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write  # Codecov's OIDC upload
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies and gcovr
+        run: python -m pip install --upgrade pip -r requirements-test.txt gcovr==8.8
+
+      # -fprofile-update=atomic: the threaded tests raise the same counters, and plain updates lose counts
+      - name: Configure (Debug, gcov, no sanitizer)
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          -DTIMELOG_SANITIZER=none
+          -DTIMELOG_BUILD_PYTHON=ON
+          -DTIMELOG_BUILD_PY_TESTS=ON
+          -DTIMELOG_BUILD_DEMOS=OFF
+          "-DCMAKE_C_FLAGS=--coverage -fprofile-update=atomic"
+          -DCMAKE_EXE_LINKER_FLAGS=--coverage
+          -DCMAKE_SHARED_LINKER_FLAGS=--coverage
+          -DCMAKE_MODULE_LINKER_FLAGS=--coverage
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Run the core groups and the binding tests
+        run: |
+          ctest --test-dir build -L core_group -j 4 --output-on-failure --no-tests=error
+          ctest --test-dir build -R '^py_.*_tests$' --output-on-failure --no-tests=error
+
+      - name: Run pytest against the instrumented extension
+        run: PYTHONPATH="$PWD/python" python -m pytest python/tests -q -m "not timing"
+
+      # The ratchet: line coverage as measured at CP9a minus 1 point; raise it as tests are added.
+      # separate: module.c defines timelog_maybe_fail twice, one for each side of TL_PY_MODULE_TEST_HOOKS.
+      - name: Report native coverage and check the ratchet
+        shell: bash
+        run: |
+          gcovr --root . --filter core/src --filter bindings/cpython/src \
+            --merge-mode-functions=separate \
+            --txt-summary --xml native.xml --fail-under-line 91 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          use_oidc: true
+          files: native.xml
+          flags: native
+          fail_ci_if_error: true

@@ -103,7 +103,7 @@ jobs:
           # Bound the free-threaded stress/freethreading harnesses so the
           # smoke run stays fast. The TSan free-threaded job and the compat
           # freethreading leg run the full counts; no CI leg is a soak: the
-          # long soak is the local lab (lab/).
+          # long soak runs locally.
           TIMELOG_SHORT_STRESS: "1"
         run: |
           if [ "${{ matrix.wheel_tag }}" = "cp314t" ]; then

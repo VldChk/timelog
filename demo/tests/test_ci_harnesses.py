@@ -625,6 +625,7 @@ class WorkflowTests(unittest.TestCase):
         # caller gives, contents: read.
         more = {("codeql.yml", "analyze"): {"actions: read", "contents: read", "security-events: write"},
                 ("coverage.yml", "coverage"): {"contents: read", "id-token: write"},
+                ("coverage.yml", "native"): {"contents: read", "id-token: write"},
                 ("release-pypi.yml", "publish-pypi"): {"contents: read", "id-token: write"},
                 ("release-testpypi.yml", "publish-testpypi"): {"contents: read", "id-token: write"}}
         files = sorted(WORKFLOWS.glob("*.yml"))
@@ -639,6 +640,24 @@ class WorkflowTests(unittest.TestCase):
                     grants = {f"{k}: {v}" for k, v in re.findall(r"^      ([\w-]+): ([\w-]+)", block.group(1), re.M)
                               } if block else set()
                     self.assertLessEqual(grants, more.get((path.name, key), {"contents: read"}), key)
+
+    def test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet(self) -> None:
+        # CODEX-CI-20, COORD-19: coverage.yml measured 2 Python files and none of the C. The native job builds with gcov,
+        # runs the core groups, the binding ctests and pytest, and fails under the ratchet, which only rises.
+        jobs = _jobs("coverage.yml")
+        self.assertIn("flags: python-facade", jobs["coverage"])
+        job = jobs.get("native", "")
+        self.assertTrue(job, "no native coverage job")
+        for want in ("-DCMAKE_BUILD_TYPE=Debug", "-DTIMELOG_SANITIZER=none", "--coverage -fprofile-update=atomic",
+                     "-L core_group", "'^py_.*_tests$'", "pytest python/tests", "--filter core/src",
+                     "--filter bindings/cpython/src", "--merge-mode-functions=separate", "GITHUB_STEP_SUMMARY",
+                     "flags: native"):
+            with self.subTest(want=want):
+                self.assertIn(want, job)
+        self.assertRegex(job, r"\bgcovr==\d", "a tool at its latest")
+        ratchet = re.search(r"--fail-under-line (\d+)", job)
+        self.assertTrue(ratchet, "no ratchet")
+        self.assertGreaterEqual(int(ratchet.group(1)), 90, "the ratchet only rises (91 at CP9a)")
 
     def test_f064_no_workflow_has_a_schedule(self) -> None:
         # COORD-2: GitHub disables a workflow that has a schedule after 60 days without repository activity, and a
@@ -945,8 +964,138 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.lab_count("", 14), "the lab ran no scenarios, not 14")
         self.assertEqual(vm.lab_count("  TOTAL: 106 passed, 0 failed, 6 skipped (of 112) | 2858 cases", 112),
                          "the lab skipped 6 of its 112 scenarios")  # cp0-v-9: hypothesis or numpy missing
-        self.assertEqual(vm.LAB_ALL, 112)
+        self.assertEqual(vm.LAB_ALL, 126)
         self.assertEqual(sum(vm.LAB_CONCURRENT.values()), 14)
+
+    def test_f087_the_lab_really_compacts_in_manual_mode(self) -> None:
+        # CRITIC-1: compact() only arms a request in manual mode and the lab never called maint_step: 2,551 instances,
+        # 0 compactions. Its compact() drains, and fails when L0 segments were not compacted or the drain does not settle.
+        if not (REPO_ROOT / "lab" / "harness.py").is_file():
+            self.skipTest("no lab/ in this copy")
+
+        class Log:
+            maintenance_mode = "disabled"
+
+            def __init__(self, steps=2, l0=1, grows=1, l0_after=0):
+                self.steps, self.l0, self.grows, self.l0_after, self.compactions = steps, l0, grows, l0_after, 0
+
+            def compact(self):
+                pass
+
+            def maint_step(self):
+                if self.steps == 0:
+                    return False
+                self.steps -= 1
+                self.compactions += self.grows
+                self.l0 = self.l0_after
+                return True
+
+            def stats(self):
+                return {"storage": {"segments_l0": self.l0}, "operational": {"compactions_total": self.compactions}}
+
+        stub = mock.Mock(Timelog=Log, TimelogBusyError=type("TimelogBusyError", (Exception,), {}))
+        with mock.patch.dict(sys.modules, {"timelog": stub}), mock.patch.object(sys, "path",
+                                                                                [str(REPO_ROOT / "lab"), *sys.path]):
+            sys.modules.pop("harness", None)
+            sys.modules.pop("oracle", None)
+            import harness
+            good = harness.Differential()
+            good.compact()
+            self.assertEqual((good.log.steps, good.log.compactions), (0, 2), "the drain ran to the end")
+            for why, kw in [("compacted nothing", dict(grows=0)), ("left 1 L0", dict(l0_after=1)),
+                            ("still has work", dict(steps=harness.MAX_MAINT_STEPS + 1))]:
+                with self.subTest(why=why), self.assertRaisesRegex(harness.Divergence, why):
+                    harness.Differential(**kw).compact()
+            harness.Differential(l0=0, steps=0, grows=0).compact()  # nothing in L0: nothing to compact
+            background = harness.Differential(steps=1)
+            background.log.maintenance_mode = "background"
+            background.compact()
+            self.assertEqual(background.log.steps, 1, "the worker does the work there")
+
+    def test_f150_no_workflow_names_the_lab(self) -> None:
+        # Owner decision 1: lab/ stays private, so no workflow can run it, and none may promise it.
+        files = sorted(WORKFLOWS.glob("*.yml"))
+        self.assertTrue(files, "trigger not reached: no workflow to scan")
+        self.assertEqual([p.name for p in files if re.search(r"\blab\b|run_lab", p.read_text(encoding="utf-8"))], [])
+
+    def test_f150_the_lab_legs_say_why_without_a_lab(self) -> None:
+        # What strip_lab.py makes must still run: the lab legs skip and ft-tsan-full's lab half is a note, with the reason.
+        with mock.patch.object(vm, "tracked", return_value=[]):
+            with self.assertRaisesRegex(vm.Skip, "no tracked lab/"):
+                vm.leg_lab(mock.Mock(), "313")
+            leg = mock.Mock(notes=[])
+            self.assertEqual(vm.ft_tsan_lab(leg, "py", Path("pkg"), {}, Path("rep"), lambda c: c), (0, ""))
+            leg.sh.assert_not_called()
+            self.assertRegex(leg.notes[0], "no tracked lab/")
+
+    def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
+        # Owner decision 1 promised this script. A history with lab/ from its second commit, a commit that changes lab/
+        # alone, a side branch merged in, and maps that name the commits.
+        map_file, deferred = "demo/ci/revert_map.txt", "demo/ci/revert_deferred.txt"
+        with tempfile.TemporaryDirectory() as td:
+            ident = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+                     "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", td, *args], check=True, capture_output=True, text=True,
+                                      env={**os.environ, **ident}).stdout.strip()
+
+            def commit(message: str, files: dict[str, str]) -> str:
+                for name, body in files.items():
+                    path = Path(td) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(body)
+                git("add", "-A")
+                git("commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            old = commit("before the lab", {"a": "1\n", map_file: "", deferred: ""})
+            with_lab = commit("the lab and a fix", {"a": "2\n", "lab/run.py": "x\n"})
+            lab_only = commit("the lab alone", {"lab/run.py": "y\n"})
+            git("switch", "-q", "-c", "side", old)
+            side = commit("side", {"b": "1\n"})
+            git("switch", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+            fixed = commit("a fix", {"a": "3\n"})
+            tip = commit("the maps", {
+                map_file: (f"# on {fixed[:7]}\n{old[:7]} F-1\n{with_lab[:9]} F-2  # and {fixed[:7]}\n{lab_only[:7]} none\n"
+                           f"{side[:7]} F-3\n{fixed} F-4\n"),
+                deferred: f"F-9 ci see {fixed[:7]}\n"})
+            git("tag", "kept", tip)
+
+            def strip() -> subprocess.CompletedProcess:
+                return subprocess.run([sys.executable, str(CI / "strip_lab.py"), tip, "pushable", "--repo", td],
+                                      capture_output=True, text=True, env={**os.environ, **ident})
+
+            done = strip()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            before = git("rev-parse", "pushable")
+            self.assertEqual(strip().returncode, 2, "a branch that exists stays as it is")
+            self.assertEqual(git("rev-parse", "pushable"), before)
+            self.assertEqual((git("rev-parse", "main"), git("rev-parse", "kept")), (tip, tip), "no other ref moves")
+            self.assertEqual(git("rev-list", "--full-history", "pushable", "--", "lab"), "")
+            for c in git("rev-list", "pushable").split():
+                self.assertEqual(git("ls-tree", c, "lab"), "", c)
+            self.assertEqual(git("diff", "--name-only", tip, "pushable", "--", ":!lab", f":!{map_file}", f":!{deferred}"), "")
+            subjects = git("log", "--format=%s", "pushable").splitlines()
+            self.assertNotIn("the lab alone", subjects)
+            self.assertIn("the lab and a fix", subjects)
+            self.assertIn("merge side", subjects)
+            for keeps in (old, side):  # older commits, and a side branch without lab/, keep their IDs
+                git("merge-base", "--is-ancestor", keeps, "pushable")
+            new = git("show", f"pushable:{map_file}")
+            self.assertNotIn(lab_only[:7], new, "the line of a dropped commit goes")
+            self.assertNotIn(with_lab[:9], new)
+            self.assertNotIn(fixed[:7], new)
+            self.assertNotIn(fixed[:7], git("show", f"pushable:{deferred}"))
+            ids = [ln.split()[0] for ln in new.splitlines() if not ln.startswith("#")]
+            self.assertEqual(len(ids), 4)
+            for token in ids:
+                git("merge-base", "--is-ancestor", token, "pushable")
+            same = ("log", "-1", "--format=%an %ae %ad %cn %ce %cd %B", "--date=raw")
+            self.assertEqual(git(*same, "pushable~1"), git(*same, tip), "a commit's bytes but its tree and parents")
+            self.assertIn("revert map", git("log", "-1", "--format=%s", "pushable"))
 
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"

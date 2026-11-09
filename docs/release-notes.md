@@ -708,6 +708,12 @@ Focus: correctness fixes from the October 2026 review.
 
 ### For contributors
 
+- `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch to push: `TIP`'s history
+  with the private `lab/` filtered out and the revert maps' commit IDs rewritten.
+  The matrix's lab legs skip with that reason in a checkout without `lab/`.
+- CI: `coverage.yml`'s new `native` job measures the C code (gcov, gcovr) over
+  the core groups, the binding tests and pytest, and fails under a ratchet of
+  91 % of lines.
 - CI: a `typing` job in `tests-pr.yml` runs ruff, mypy `--strict` and pyright
   (pinned) on `python/timelog`, type-checks the clients in
   `python/tests/typing` (`client_ok.py` must pass; every line of
