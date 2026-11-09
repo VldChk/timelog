@@ -1746,6 +1746,8 @@ class MatrixMachineryTests(unittest.TestCase):
             self.assertIn("FAILED " + ":".join(map(str, mutants.ORACLE_RUNS[-1])), log.read_text())
 
     def test_f227_every_killer_matches_a_test_in_the_tree(self) -> None:
+        if not (REPO_ROOT / "CMakeLists.txt").is_file():
+            self.skipTest("no CMakeLists.txt in this copy")  # py-313's demo home; suites ci and py and GitHub's job hold the tree
         import mutants
         tests = [REPO_ROOT / "CMakeLists.txt", REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt"]
         for where in ("python/tests", "demo/tests", "core/tests", "bindings/cpython/tests"):  # no git: suite py runs this in a plain copy
