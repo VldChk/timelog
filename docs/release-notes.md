@@ -99,9 +99,10 @@ Focus: correctness fixes from the October 2026 review.
   snapshot still reads it at the seal; 1.4.0 kept the doubled buffer of
   single appends: 24 bytes per row at a power-of-two `memtable_max_bytes`
   (every preset's), up to 32 at other sizes and after large batches.
-- Compaction works with records or deletes at the edges of the timestamp
-  range (`NaT`, `TL_TS_MIN`, `TL_TS_MAX`) and with a non-zero
-  `window_origin`; 1.4.0 raised from `maint_step()` and stopped compacting.
+- Compaction works with records at the edges of the timestamp range (`NaT`,
+  `TL_TS_MIN`, `TL_TS_MAX - 1`), with deletes up to `TL_TS_MAX`, and with a
+  non-zero `window_origin`; 1.4.0 raised from `maint_step()` and stopped
+  compacting.
 - An open reader no longer holds back payloads written after it opened; it
   delays only payloads inserted before it and removed after it (see
   `docs/operations.md`).
@@ -261,7 +262,9 @@ Focus: correctness fixes from the October 2026 review.
   anything.
 - A log opened without `time_unit` warns once (`UserWarning`) when a
   timestamp looks like µs or ns since 1970, above the ms value of
-  9999-12-31T23:59:59.999: if so, pass `time_unit`.
+  9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
+  future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
+  spends the warning.
   The warning changes nothing; the record is stored. The first such write
   spends it, even one that `min_ts` then refuses (F-216).
 - A computed adaptive window below half a `window_quantum` (below 0.5
@@ -380,8 +383,8 @@ Focus: correctness fixes from the October 2026 review.
   sets `TIMELOG_SANITIZER` as a normal variable before `add_subdirectory()`
   gets it from the first configure on (CMake 3.21 or later; before, the
   first configure ignored it and the next one used it).
-- C library: `-DTIMELOG_BUILD_SHARED=ON` stops at configure unless
-  `-DTIMELOG_BUILD_CORE_TESTS=OFF` (1.4.0 failed at link), and the shared
+- C library: `-DTIMELOG_BUILD_SHARED=ON` builds with the core tests on, which
+  link their own static copy (1.4.0 failed at link), and the shared
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
   unversioned `libtimelog.so`). C programs linked against the 1.4.0 shared
   library must be rebuilt.

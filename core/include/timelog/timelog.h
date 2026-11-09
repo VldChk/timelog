@@ -246,16 +246,19 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  *    the thread whose call sealed it (tl_append*(), tl_delete*(),
  *    tl_wait_backpressure() or tl_flush()), before that call returns. No
  *    manifest publish is involved.
- * NOT called during tl_close(), logical tombstone insertion, or segment release.
+ * Not called for logical tombstone insertion or segment release. tl_close itself
+ * reports no record, but it joins a running worker, whose step in progress may
+ * fire drops until the join ends.
  *
  * WARNING: Existing snapshots may still reference the handle. Do NOT free
  * the payload immediately. Use epoch-based reclamation or reference counting.
  *
- * Threading: runs outside the locks the engine's readers and writers take (a
- * flush still holds its own flush lock). Must not call back into timelog
- * APIs, and must not block on a lock that any thread may hold around its
- * timelog calls: a write that seals runs it on the writer's own thread,
- * inside tl_append*() or tl_delete*().
+ * Threading: two threads may run it at once, a writer's seal and the worker's
+ * flush or compaction, so it must be thread-safe. It runs outside the locks the
+ * engine's readers and writers take (a flush still holds its own flush lock).
+ * Must not call back into timelog APIs, and must not block on a lock that any
+ * thread may hold around its timelog calls: a write that seals runs it on the
+ * writer's own thread, inside tl_append*() or tl_delete*().
  *
  * Lifetime: Caller retains ownership of handles not covered by tombstones.
  * At tl_close(), remaining records are NOT reported via this callback;

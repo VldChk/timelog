@@ -9,7 +9,7 @@ import warnings
 
 import pytest
 
-from timelog import Timelog, TimelogBusyError, TimelogError
+from timelog import Timelog, TimelogBusyError, TimelogError, _timelog
 
 try:
     import numpy as np
@@ -22,6 +22,16 @@ NOTE = ("extend(): {} record(s) from this iterable were committed before this er
 
 def rows(n, start=100):
     return [(start + i, i) for i in range(n)]
+
+
+@pytest.mark.parametrize("row", [(2**63 - 1, "x"), [2**63 - 1, "x"]], ids=["tuple", "list"])
+def test_f010_raw_extend_names_the_limit_at_ts_max(row):
+    """D5: the facade raises first, so only the raw type's extend reaches its own check; the engine's TL_EINVAL would
+    refuse the record too, without naming the limit."""
+    log = _timelog.Timelog(maintenance="disabled")
+    with pytest.raises(ValueError, match="TL_TS_MAX"):
+        log.extend([(1, "a"), row])
+    log.close()
 
 
 class TestValidateFirst:

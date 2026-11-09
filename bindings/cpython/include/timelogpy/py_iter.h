@@ -80,7 +80,7 @@ typedef struct {
      * Query range bounds for view(), len() and repr().
      * Normalized at creation time so view() can create a PageSpanIter
      * covering the same range regardless of original factory method.
-     * range_unbounded: the range is [range_t1, +inf), TL_TS_MAX included
+     * range_unbounded: the range is [range_t1, +inf)
      * (all(), since(), point(TL_TS_MAX)); range_t2 is then TL_TS_MAX.
      */
     tl_ts_t range_t1;

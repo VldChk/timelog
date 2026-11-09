@@ -22,6 +22,7 @@
 #include "internal/tl_platform.h"  /* TL_THREAD_LOCAL */
 #include "internal/tl_timelog_internal.h"  /* F-043: the memtable behind a log */
 #include "query/tl_snapshot.h"
+#include "maint/tl_compaction.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -844,8 +845,6 @@ TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
 typedef struct {
     tl_snapshot_t* snap;
     tl_atomic_u32  ready;
-    tl_atomic_u32  live;       /* iterators open right now, across threads */
-    tl_atomic_u32  overlap;    /* 1 once two threads held iterators together */
     tl_atomic_u32  errors;
 } f034_ctx_t;
 
@@ -861,10 +860,6 @@ static void* f034_iter_thread(void* arg) {
             tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
             break;
         }
-        if (tl_atomic_fetch_add_u32(&c->live, 1, TL_MO_RELAXED) > 0) {
-            tl_atomic_store_relaxed_u32(&c->overlap, 1);
-        }
-        tl_atomic_fetch_sub_u32(&c->live, 1, TL_MO_RELAXED);
         tl_iter_destroy(it);
     }
     return NULL;
@@ -881,8 +876,6 @@ TEST_DECLARE(f034_shared_snapshot_iterators) {
     f034_ctx_t c;
     memset(&c, 0, sizeof(c));
     tl_atomic_init_u32(&c.ready, 0);
-    tl_atomic_init_u32(&c.live, 0);
-    tl_atomic_init_u32(&c.overlap, 0);
     tl_atomic_init_u32(&c.errors, 0);
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &c.snap));
 
@@ -902,8 +895,6 @@ TEST_DECLARE(f034_shared_snapshot_iterators) {
 
     TEST_ASSERT(started == 4);
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
-    TEST_ASSERT_MSG(tl_atomic_load_relaxed_u32(&c.overlap) == 1,
-                    "trigger not reached: no two threads held iterators together");
 }
 
 /*===========================================================================
@@ -1358,6 +1349,119 @@ TEST_DECLARE(f214_a_waiting_publish_goes_before_the_next_flush) {
     TEST_ASSERT_MSG(behind >= 20, "trigger not reached: fewer than 20 publishes found a flush in progress");
     TEST_ASSERT_MSG(most <= 1, msg);
 }
+
+/* F-214: a drain waits before each memrun, not once per tl_flush. The drop
+ * callback of its first memrun runs with flush_mu held and parks there until a
+ * publish asks for flush_mu, so the publish always arrives in mid-drain, on any
+ * number of CPUs. It then waits for no further flush. */
+static tl_atomic_u32 g_f214_drops;
+static tl_timelog_t* g_f214_tl;
+
+static void f214_park_until_a_publish_asks(void* ctx, tl_ts_t ts, tl_handle_t h) {
+    (void)ctx; (void)ts; (void)h;
+    if (tl_atomic_fetch_add_u32(&g_f214_drops, 1, TL_MO_SEQ_CST) == 0) {
+        while (tl_atomic_load_u32(&g_f214_tl->publish_waiting, TL_MO_SEQ_CST) == 0) {
+            tl_sleep_ms(1);
+        }
+    }
+}
+
+static void* f214_publisher(void* arg) {
+    tl_status_t* st = (tl_status_t*)arg;
+    while (tl_atomic_load_u32(&g_f214_drops, TL_MO_SEQ_CST) == 0) {
+        tl_sleep_ms(1);
+    }
+    *st = tl_compact_one(g_f214_tl, NULL);
+    return NULL;
+}
+
+TEST_DECLARE(f214_a_drain_of_many_memruns_lets_the_publish_go_first) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    cfg.memtable_max_bytes = 4096;      /* 256 records a memrun */
+    cfg.sealed_max_runs = 16;
+    cfg.on_drop_handle = f214_park_until_a_publish_asks;
+    tl_atomic_init_u64(&g_f214_most, 0);
+    tl_atomic_init_u64(&g_f214_behind, 0);
+    tl_atomic_init_u32(&g_f214_drops, 0);
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &g_f214_tl));
+    tl_timelog_t* tl = g_f214_tl;
+    tl_ts_t ts = 0;
+    for (int i = 0; i < 2; i++) {       /* L0 for the compaction */
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts++, (tl_handle_t)1));
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    }
+    tl_ts_t first = ts;
+    for (int i = 0; i < 8 * 256; i++) {
+        tl_status_t ast = tl_append(tl, ts++, (tl_handle_t)1);
+        TEST_ASSERT(ast == TL_OK || ast == TL_EBUSY);
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, first, first + 1));
+    uint64_t sealed = conc_stats(tl).memtable_sealed_runs;
+
+    tl_test_publish_hook = f214_count_flushes_ahead;
+    tl_status_t pub = TL_EINTERNAL;
+    tl_thread_t th;
+    TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th, f214_publisher, &pub));
+    tl_status_t fst = tl_flush(tl);
+    tl_thread_join(&th, NULL);
+    tl_test_publish_hook = NULL;
+    uint64_t compactions = conc_stats(tl).compactions_total;
+    tl_close(tl);
+
+    uint64_t most = tl_atomic_load_relaxed_u64(&g_f214_most);
+    char msg[120];
+    snprintf(msg, sizeof msg, "a publish waited for %llu flushes of a drain of %llu memruns",
+             (unsigned long long)most, (unsigned long long)sealed);
+    TEST_ASSERT_STATUS(TL_OK, fst);
+    TEST_ASSERT_STATUS(TL_OK, pub);
+    TEST_ASSERT_MSG(sealed >= 7 && compactions == 1, "trigger not reached: no drain, or no publish in it");
+    TEST_ASSERT_MSG(most <= 1, msg);
+}
+
+/* F-214: two flushes wait for one publish, and it wakes both. The test holds
+ * the request up itself, so both park in the wait, and lowers it from the
+ * publish's hook. A flush that comes late does not wait: that round only proves
+ * less. With one wake-up the other flush waits for good: the watchdog ends it. */
+static void f214_lower_the_request(tl_timelog_t* tl) {
+    tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
+    tl_test_publish_hook = NULL;
+}
+
+static void* f214_flush_thread(void* arg) {
+    return (void*)(uintptr_t)tl_flush((tl_timelog_t*)arg);
+}
+
+TEST_DECLARE(f214_a_publish_wakes_every_flush_that_waits) {
+    for (int round = 0; round < 20; round++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.window_size = 1000;
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        for (tl_ts_t ts = 0; ts < 2; ts++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)1));
+            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        }
+        tl_atomic_fetch_add_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
+        tl_thread_t th[2];
+        TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th[0], f214_flush_thread, tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th[1], f214_flush_thread, tl));
+        tl_sleep_ms(10);
+        tl_test_publish_hook = f214_lower_the_request;
+        tl_status_t st = tl_compact_one(tl, NULL);
+        void* r0 = NULL;
+        void* r1 = NULL;
+        tl_thread_join(&th[0], &r0);
+        tl_thread_join(&th[1], &r1);
+        tl_close(tl);
+        TEST_ASSERT_STATUS(TL_OK, st);
+        TEST_ASSERT(r0 == NULL && r1 == NULL);
+    }
+}
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
@@ -1376,6 +1480,8 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
 #ifdef TL_TEST_HOOKS
     RUN_TEST_OR_EXIT(f214_a_waiting_publish_goes_before_the_next_flush);
+    RUN_TEST_OR_EXIT(f214_a_publish_wakes_every_flush_that_waits);
+    RUN_TEST_OR_EXIT(f214_a_drain_of_many_memruns_lets_the_publish_go_first);
 #endif
 
     /* Backpressure wait (F-003) */

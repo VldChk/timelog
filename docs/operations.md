@@ -175,9 +175,10 @@
 1. Retrying writes after busy: can duplicate records.
 2. Assuming flush makes data survive close: Timelog is in-memory; close
    discards all data.
-3. Writing at `TL_TS_MAX` (`sys.maxsize`) as a "far future" sentinel: it
-   raises `ValueError`, since no delete could reach such a record; use
-   `TL_TS_MAX - 1` or a real timestamp.
+3. Writing at `TL_TS_MAX` (`sys.maxsize`) as a far future sentinel raises
+   `ValueError`, since no delete could reach such a record. Use `TL_TS_MAX - 1`,
+   which the unit warning ignores. It is a record like any other: `del log[:]`
+   and `cutoff(TL_TS_MAX)` remove it, and `cutoff(TL_TS_MAX - 1)` keeps it.
 4. Treating physical `views()` output as tombstone-filtered logical results.
 5. Expecting deletes alone to shrink memory: reclaim requires compaction over the
    deleted windows (see "Space Reclaim After Deletes").

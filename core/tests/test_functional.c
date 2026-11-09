@@ -4026,10 +4026,10 @@ TEST_DECLARE(func_compact_multiple_rounds) {
  *---------------------------------------------------------------------------*/
 
 /**
- * Test compaction handles records at TL_TS_MAX correctly.
+ * Test compaction handles a record at TL_TS_MAX - 1, the largest stamp (D5).
  *
  * This tests the fix for dynamic output array growth and window jumping:
- * - Records at TL_TS_MAX and ts=100 span a huge window ID range
+ * - Records at TL_TS_MAX - 1 and ts=100 span a huge window ID range
  * - Without dynamic growth, pre-allocation would fail (trillions of pointers)
  * - Without window jumping, iterating window-by-window would hang forever
  *

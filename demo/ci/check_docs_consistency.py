@@ -247,7 +247,9 @@ def _check_binding_methods(repo_root: Path) -> list[str]:
     return errors
 
 
-LOCK_DECL_RE = re.compile(r"^\s*(?:PyThread_type_lock|tl_py_mutex_t)\s+(\w+)\s*;", re.MULTILINE)
+# A field or variable that is a lock or points to one, one or several names; an alias with an initializer is not a lock.
+LOCK_DECL_RE = re.compile(r"^\s*(?:PyThread_type_lock|tl_py_mutex_t|PyMutex|pthread_mutex_t)\s*\**\s*"
+                          r"(\w+(?:\s*,\s*\**\s*\w+)*)\s*;", re.MULTILINE)
 # Where the binding's locks are described: (file, start marker, end marker).
 LOCK_DOCS = [
     ("docs/timelog_lld_gil_free_subinterpreters.md", "\n## 5.4 ", "\n## 5.5 "),
@@ -258,18 +260,24 @@ LOCK_DOCS = [
 
 def _check_binding_locks(repo_root: Path) -> list[str]:
     """F-100: v1.4.0's LLD lock inventory and order left out pin_lock; a lock added later must not drift the same way."""
-    headers = sorted((repo_root / "bindings/cpython/include/timelogpy").glob("*.h"))
-    locks = sorted({name for h in headers
-                    for name in LOCK_DECL_RE.findall(_strip_c_comments(h.read_text(encoding="utf-8")))})
+    sources = [*(repo_root / "bindings/cpython/include/timelogpy").glob("*.h"),
+               *(repo_root / "bindings/cpython/src").glob("*.c")]
+    locks = sorted({name.strip(" *") for f in sources
+                    for names in LOCK_DECL_RE.findall(_strip_c_comments(f.read_text(encoding="utf-8")))
+                    for name in names.split(",")})
     if not locks:
-        return ["No binding lock declarations found in bindings/cpython/include/timelogpy"]
+        return ["No binding lock declarations found in bindings/cpython/include/timelogpy and src"]
     errors: list[str] = []
     for rel, start, end in LOCK_DOCS:
         text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
         if start not in text:
             errors.append(f"Lock description not found: {rel} has no {start.strip()!r}")
             continue
-        section = text.split(start, 1)[1].split(end, 1)[0]
+        section = text.split(start, 1)[1]
+        if end not in section:
+            errors.append(f"Lock description has no end: {rel} has no {end.strip() or end!r} after {start.strip()!r}")
+            continue
+        section = section.split(end, 1)[0]
         errors += [f"Binding lock {name} is not named in {rel} ({start.strip()!r})"
                    for name in locks if not re.search(rf"\b{name}\b", section)]
     return errors

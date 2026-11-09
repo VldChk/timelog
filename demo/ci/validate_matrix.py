@@ -782,15 +782,25 @@ def leg_oracle(L: Leg) -> None:
         raise Fail(f"{len(bad)} oracle runs failed")
 
 
+def fuzz_new_execs(out: str) -> int:
+    """The executions of a libFuzzer run after its corpus replay, read from its output (F-236)."""
+    inited = re.search(r"^#(\d+)\s+INITED", out, re.M)
+    total = re.search(r"^stat::number_of_executed_units:\s*(\d+)", out, re.M)
+    return int(total[1]) - int(inited[1]) if inited and total else 0
+
+
 def leg_fuzz(L: Leg) -> None:
     """libFuzzer on core/tests/oracle/lf_ops.c (background worker): ASan+UBSan, then TSan. One corpus for every root,
     <root>/../fuzz-corpus, grows from run to run; the inputs that found defects (core/tests/oracle/lf_seeds) are
-    replayed first."""
+    replayed first. The budget counts executions after the replay, 8 per budget second: libFuzzer's -max_total_time
+    starts with the process, so a replay longer than it fuzzed nothing (F-236), and a slow machine now takes longer, not
+    less. A run that replayed and ran no new input fails."""
     cc = shutil.which("clang-18") or shutil.which("clang")
     if not cc:
         raise Skip("clang not found")
     secs = L.a.fuzz_seconds or (1800 if L.a.tier == "rigor" else 120)
-    # ponytail: the corpus only grows; once replaying it eats the time budget, minimize it (lf_ops -merge=1 NEW OLD)
+    # ponytail: the corpus only grows and each flavour replays it whole; when the ASan replay passes 10 minutes, merge
+    # it again (lf_ops -merge=1 NEW OLD)
     corpus, seeds = L.a.root.parent / "fuzz-corpus", SRC / "core" / "tests" / "oracle" / "lf_seeds"
     corpus.mkdir(parents=True, exist_ok=True)
     bad = []
@@ -807,16 +817,21 @@ def leg_fuzz(L: Leg) -> None:
         art = L.a.root / "fuzz" / f"artifacts-{flavour}"
         shutil.rmtree(art, ignore_errors=True)
         art.mkdir(parents=True)
+        # -runs counts the replay too: every file, the empty input and one more
+        replay = len(list(corpus.iterdir())) + len(list(seeds.iterdir())) + 2
         # long inputs from the start: 60 s reach more coverage than the default slow length ramp
-        rc = L.sh(wrap([bd / "oracle_lf_ops", f"-max_total_time={secs}", "-max_len=2048", "-len_control=0",
-                        "-timeout=120", "-rss_limit_mb=4000", "-seed=1", f"-artifact_prefix={art}/",
-                        "-print_final_stats=1", corpus, seeds]),  # new inputs go to the first directory
-                  env=env, timeout=secs + 900)
+        rc, out = run(wrap([bd / "oracle_lf_ops", f"-runs={replay + 8 * secs}", "-max_len=2048", "-len_control=0",
+                            "-timeout=120", "-rss_limit_mb=4000", "-seed=1", f"-artifact_prefix={art}/",
+                            "-print_final_stats=1", corpus, seeds]),  # new inputs go to the first directory
+                      L.log, env, timeout=secs * 3 + 900)
         found = sorted(f for f in art.iterdir() if not f.name.startswith("slow-unit-"))  # slow = machine load
-        L.notes.append(f"{flavour} {secs}s: {L.tail(r'stat::number_of_executed_units').split(':')[-1].strip()} "
-                       f"execs, artifacts {len(found)}")
+        new = fuzz_new_execs(out)
+        L.notes.append(f"{flavour}: {L.tail(r'stat::number_of_executed_units').split(':')[-1].strip()} execs, {new} "
+                       f"after the replay, artifacts {len(found)}")
         if rc or found:
             bad.append(f"{flavour} rc={rc} {L.tail(r'LF-FAIL|ERROR:|runtime error')} {found[0] if found else ''}")
+        elif new < 1:
+            bad.append(f"{flavour}: replayed its corpus and ran no new input")
     L.notes.append(f"corpus {len(list(corpus.iterdir()))} inputs in {corpus}, {L.tail(r'INFO: seed corpus:')}")
     if bad:
         raise Fail("; ".join(bad))
@@ -900,7 +915,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")
     ap.add_argument("--tier", choices=["quick", "full", "rigor"], default="quick")
-    ap.add_argument("--fuzz-seconds", type=int, help="libFuzzer time per flavour (default 120, rigor 1800)")
+    ap.add_argument("--fuzz-seconds", type=int,
+                    help="libFuzzer budget per flavour, 8 new executions a second (default 120, rigor 1800)")
     ap.add_argument("--legs", default="", help="comma list; default: the tier's legs")
     ap.add_argument("--jobs", default=JOBS)
     ap.add_argument("--parallel", type=int, default=3, help="legs run at once")

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, SupportsIndex, TypedDict, cast
 if TYPE_CHECKING:
     from timelog import Timelog, TimelogIter
 
-# Sentinel timestamps matching C TL_TS_MIN / TL_TS_MAX
+# The int64 bounds, as C's TL_TS_MIN / TL_TS_MAX; TL_TS_MAX bounds a query or a delete, no record has it (D5)
 TL_TS_MIN = -(2**63)      # INT64_MIN
 TL_TS_MAX = 2**63 - 1     # INT64_MAX
 

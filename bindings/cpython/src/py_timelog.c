@@ -317,12 +317,14 @@ static int tl_py_validate_record_ts(long long v)
 /**
  * F-216: one UserWarning per open log when time_unit was not passed and an
  * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
- * changes nothing. Call with no internal lock held: the warning may run Python
- * code. -1 when it raises (-W error).
+ * changes nothing. TL_TS_MAX - 1 is the far future sentinel that the ValueError
+ * of TL_TS_MAX advises, not a unit mistake, so it neither warns nor spends the
+ * warning. Call with no internal lock held: the warning may run Python code.
+ * -1 when it raises (-W error).
  */
 static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
-    if (ts <= TL_PY_UNIT_BOUND ||
+    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||
         !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
         !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
         return 0;
@@ -3340,13 +3342,11 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     pyit->closed = 0;
 
     /* The normalized range of view(), len() and repr, one switch per mode.
-     * range_unbounded marks [range_t1, +inf), TL_TS_MAX included: since(),
-     * all() and point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count
-     * ignores. RANGE(t1, TS_MAX) stays bounded and excludes TS_MAX (the
-     * half-open invariant), so never derive the flag from range_t2: the two
-     * differ by one record at the boundary. view() spans include TS_MAX
-     * exactly when the iterator does (F-010). len() counts this range in the
-     * pinned snapshot on first use, never here (F-089). */
+     * range_unbounded marks [range_t1, +inf): since(), all() and
+     * point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count ignores.
+     * RANGE(t1, TS_MAX) stays bounded (the half-open invariant); no record is
+     * at TL_TS_MAX (D5), so the two read the same records. len() counts this
+     * range in the pinned snapshot on first use, never here (F-089). */
     switch (mode) {
         case ITER_MODE_RANGE:
             pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;
@@ -3695,7 +3695,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "append(obj) | append(obj, ts=X) | append(ts, obj) -> None\n\n"
      "Append a record. With one positional arg and no ts, the timestamp is\n"
      "taken from the wall clock (scaled by time_unit). 'ts' may be given as a\n"
-     "keyword; the 2-positional form is (ts, obj).\n\n"
+     "keyword; the 2-positional form is (ts, obj).\n"
+     "A ts of TL_TS_MAX raises ValueError; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
     {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
@@ -3719,7 +3720,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "Single all-or-nothing batch append. mostly_ordered=None uses the\n"
      "instance's mostly_ordered_default; the flag is accepted for\n"
      "compatibility and currently ignored (sortedness is always verified).\n"
-     "Respects min_ts.\n\n"
+     "Respects min_ts. A timestamp of TL_TS_MAX raises ValueError and stores\n"
+     "nothing; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry."},
 
     {"delete_range", (PyCFunction)(void(*)(void))PyTimelog_delete_range, METH_FASTCALL,

@@ -185,9 +185,9 @@ TEST_DECLARE(inv_validate_multiple_flushes) {
 TEST_DECLARE(inv_validate_record_at_ts_max) {
     /*
      * A segment with a single record at the top must validate correctly.
-     * This catches the bug where (required_min != TL_TS_MAX) was used as
-     * a sentinel for "has content". TL_TS_MAX - 1 is the largest stamp a
-     * record may have (D5); the write at TL_TS_MAX is refused.
+     * TL_TS_MAX - 1 is the largest stamp a record may have (D5); the write at
+     * TL_TS_MAX is refused. So no record looks like the sentinel of the old
+     * bug, (required_min != TL_TS_MAX) for "has content", any more.
      */
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));

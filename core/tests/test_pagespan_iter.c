@@ -539,7 +539,7 @@ static int span_rows(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2, uint32_t flags, t
  * records at TL_TS_MAX - 1 included: the last row of an L0 segment and an L1
  * segment of its own (where the L1 scan stops early for a bounded t2).
  */
-TEST_DECLARE(f010_pagespan_t2_unbounded_reaches_ts_max) {
+TEST_DECLARE(f010_pagespan_t2_unbounded_does_not_read_t2) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
@@ -1000,7 +1000,7 @@ void run_pagespan_iter_tests(void) {
     RUN_TEST(pagespan_range_no_overlap_returns_eof);
 
     /* Unbounded Upper End */
-    RUN_TEST(f010_pagespan_t2_unbounded_reaches_ts_max);
+    RUN_TEST(f010_pagespan_t2_unbounded_does_not_read_t2);
 
     /* Owner Refcounting */
     RUN_TEST(pagespan_owner_refcount_incremented_per_view);

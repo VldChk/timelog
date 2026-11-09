@@ -214,7 +214,7 @@ mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) ||
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 # Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
 _FIND_WINDOW = ("core/src/storage/tl_manifest.c",
-                "    return (seg->window_end_unbounded || ts < seg->window_end) ? lo - 1 : m->n_l1;")
+                "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;")
 mut("S7b", "core", "killed", (*_FIND_WINDOW, "    return (ts >= seg->min_ts && ts <= seg->max_ts) ? lo - 1 : m->n_l1;   /* MUTANT */"),
     why="an input record's L1 segment found by its records' range, not its window (guide pitfall 6); "
         "f118_compact_l1_selection_by_window")
@@ -282,14 +282,14 @@ mut("F-024", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t sta
     only("f024_compact_record_in_lowest_window"),
     why="stack 03: the window holding TL_TS_MIN is empty: every compaction of a record there fails, TL_EINVAL "
         "(f024_compact_record_in_lowest_window, with an explicit hour since cp6d-c-2)")
-mut("F-027", "core", "killed", (*_FIND_WINDOW, "    return (ts < seg->window_end) ? lo - 1 : m->n_l1;   /* MUTANT */"),
-    why="stack 03: an unbounded L1 window ends at TL_TS_MAX (re-anchored by F-045 in tl_manifest_l1_find_window)")
+# F-027 retired by cp8-fix-a (D5, cp8-c-12): its mutant, a find_window without the unbounded term, is now the code. No
+# stored record reaches TL_TS_MAX, so an unbounded window's end, TL_TS_MAX, holds every stored ts.
 mut("F-110", "core", "killed",  # re-anchored by CP6d: the span saturates in tl_grid_span, no selection error is left
     ("core/src/storage/tl_window.c", "            (uint64_t)d >= UINT64_MAX - n) {\n            return UINT64_MAX;",
      "            (uint64_t)d >= UINT64_MAX - n) {\n            return 0;   /* MUTANT */"),
     why="stack 03: a window span past 2^64 windows no longer saturates (F-110's own test sees no failure: the cap "
         "then lets more inputs in); killed by the grid unit test's saturation case (f104_the_grid_maps_and_splits)")
-mut("F-089-covers", "core", "killed", (A, "(eff_hi_unbounded || (!src_end_unbounded && eff_hi > src_end));", "(eff_hi_unbounded || (!src_end_unbounded && eff_hi >= src_end));"),
+mut("F-089-covers", "core", "killed", (A, "(eff_lo <= src_start) && (eff_hi > src_end);", "(eff_lo <= src_start) && (eff_hi >= src_end);"),
     why="stack 04: covered-segment fast path takes a range ending at max_ts")
 mut("F-089-l1stop", "core", "killed", ("core/src/query/tl_snapshot.c", "        if (hi < n && m->l1[hi]->min_ts < t2) {",
                                          "        if (0 && hi < n && m->l1[hi]->min_ts < t2) {   /* MUTANT */"),
@@ -881,9 +881,8 @@ mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer
 mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
     why="CMP0126 OLD: a parent's normal TIMELOG_SANITIZER is dropped on the first configure (cp2b-a-3); check "
         "parent_variable")
-mut("F-156-shared-guard", "consumer", "killed",
-    (CM, "if(TIMELOG_BUILD_SHARED AND TIMELOG_BUILD_CORE_TESTS)\n", "if(FALSE)   # MUTANT\n"),
-    why="SHARED with the core tests passes configure and fails at link (v1.4.0, cp2b-b-10); check shared")
+# F-156-shared-guard retired by cp8-fix-a (cp8-b-10): since F-040 the core tests link timelog_hooks, not libtimelog, so
+# a SHARED build with them builds and passes, and the guard is gone.
 mut("F-156-soname", "consumer", "killed",
     (CM, "        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}\n", ""),
     why="the shared library's soname is unversioned again (cp2a-a-5, cp2b-b-10); check shared")
@@ -990,15 +989,15 @@ mut("F-123", "py", "killed", (PYT, "        if (ts_kw != NULL && ts_kw != Py_Non
 _PSI = "core/src/query/tl_pagespan_iter.c"
 mut("F-010", "core", "killed", (_PSI, "    bool t2_unbounded = (flags & TL_PAGESPAN_T2_UNBOUNDED) != 0;",
                                 "    bool t2_unbounded = false;   /* MUTANT */"),
-    why="the span iterator ignores TL_PAGESPAN_T2_UNBOUNDED, so no span query reaches TL_TS_MAX "
-        "(f010_pagespan_t2_unbounded_reaches_ts_max)")
+    why="the iterator reads t2 when told not to; no record at TL_TS_MAX is involved any more "
+        "(f010_pagespan_t2_unbounded_does_not_read_t2)")
 # F-010-py retired by core/U6 (D5): with no record at TL_TS_MAX, the binding dropping the open end passes
 # t2 = TL_TS_MAX, which yields the same rows: an equivalent mutant.
 # The oracle reaches the flag: fuzz_ops' pagespan check runs [a, +inf) with t2 = a after each [a, b) (plan-c-6).
 mut("F-010-oracle", "oracle", "killed", (_PSI, "                if (!it->t2_unbounded && seg->min_ts >= it->t2) {",
                                          "                if (seg->min_ts >= it->t2) {   /* MUTANT */"),
-    why="an unbounded range stops the L1 scan at t2: the L1 segments from t2 on, the top one at TL_TS_MAX among "
-        "them, are left out (fuzz_ops: pagespan [a, +inf), t2 unread)")
+    why="the L1 scan stops at t2, leaving later segments out; no record at TL_TS_MAX is involved any more "
+        "(fuzz_ops: pagespan [a, +inf), t2 unread)")
 
 # ---- bind/U7 (CP4): pin_lock and live_lock wait attached (F-167); the dead try-lock (F-101 item 1) ----------------
 _SPIN = "#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)\n#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)\n"
@@ -2016,9 +2015,31 @@ mut("F-225", "ci", "killed",
 mut("F-214", "core", "killed",
     (TL, "    while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {",
      "    while (0 && tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {   /* MUTANT */"),
-    only("f214_a_waiting_publish_goes_before_the_next_flush"), threaded=True,
+    only("f214_a_waiting_publish_goes_before_the_next_flush", "f214_a_drain_of_many_memruns_lets_the_publish_go_first"),
+    threaded=True,
     why="a flush no longer lets a waiting compaction publish go first: next to a tight flush loop, flush_mu's "
-        "unfairness lets hundreds of flushes publish ahead of it (f214_a_waiting_publish_goes_before_the_next_flush)")
+        "unfairness lets hundreds of flushes publish ahead of it, and on one CPU a drain publishes every memrun ahead "
+        "of it (f214_a_waiting_publish_goes_before_the_next_flush, f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
+mut("F-214-per-memrun", "core", "killed",
+    (TL, "    for (;;) {\n        flush_let_publish_first(tl);\n        tl_record_t* seal_dropped = NULL;",
+     "    flush_let_publish_first(tl);   /* MUTANT: once per tl_flush */\n    for (;;) {\n"
+     "        tl_record_t* seal_dropped = NULL;"),
+    only("f214_a_drain_of_many_memruns_lets_the_publish_go_first"), threaded=True,
+    why="a flush waits once per tl_flush, not before each memrun: a publish that asks in mid-drain waits for the whole "
+        "drain (f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
+mut("F-214-broadcast", "core", "killed",
+    (CMP, "    tl_cond_broadcast(&tl->publish_done);", "    tl_cond_signal(&tl->publish_done);   /* MUTANT */"),
+    only("f214_a_publish_wakes_every_flush_that_waits"),
+    why="a publish wakes one waiting flush: the other waits for good, and the 300 s test watchdog ends the run, the cost "
+        "of this kill (f214_a_publish_wakes_every_flush_that_waits)")
+mut("F-214-failed-build", "core", "killed",
+    (CMP, "        if (st != TL_OK) {\n            publish_unlock_flush(tl);\n            return st;\n        }\n"
+          "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
+     "        if (st != TL_OK) {\n            TL_UNLOCK_FLUSH(tl);   /* MUTANT: the request stays up */\n"
+     "            return st;\n        }\n#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {"),
+    only("f104_enomem_in_an_estimating_step_changes_nothing"),
+    why="a failed build leaves the publish's request up: every later flush waits for good, and the 300 s test watchdog "
+        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_changes_nothing)")
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
 # cache drops (CP6A-A-3, C-5), the oracle and seq-pin rows (C-4), the TSan handoff (C-3) -----------------------------
 mut("F-043-tombs-oracle", "oracle", "killed", _IVS,
@@ -2436,7 +2457,7 @@ mut("F-102-borrow", "core", "killed",
         "next_ts every delete past its timestamp (f102_narrow_reads_copy_no_pending_tombstones)")
 mut("F-102-deduct", "core", "killed",
     (A, "    tl_intervals_imm_t over = tl_tombstones_slice((tl_intervals_imm_t){tombs, tomb_count},\n"
-        "                                                  eff_lo, eff_hi, eff_hi_unbounded);\n"
+        "                                                  eff_lo, eff_hi, false);\n"
         "    tl_seq_t watermark = tl_segment_applied_seq(seg);",
      "    tl_intervals_imm_t over = {tombs, tomb_count};   /* MUTANT: every delete of the range */\n"
      "    tl_seq_t watermark = tl_segment_applied_seq(seg);"), _F102V,
@@ -2562,13 +2583,19 @@ mut("F-112", "core", "killed",
     only("f112_count_segment_overlapping_tombstones_clamps"),
     why="an assert before the segment count's clamp: Debug aborts, and release drops the clamp, 2^64 - 10 for 0 "
         "(f112_count_segment_overlapping_tombstones_clamps)")
-mut("F-034", "core", "killed",
+mut("F-034-tsan", "core-tsan", "killed",
+    ("CMakeLists.txt", "    add_compile_definitions(_POSIX_C_SOURCE=200809L)\n",
+     "    add_compile_definitions(_POSIX_C_SOURCE=200809L)\n    add_compile_definitions(TL_DEBUG=1)   # MUTANT: the Debug counter, for TSan\n"),
+    ("core/src/query/tl_snapshot.h", "    tl_atomic_u32   iter_count; ", "    uint32_t        iter_count; "),
     ("core/src/query/tl_snapshot.c", "    tl_atomic_fetch_add_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
-     "    tl_atomic_store_relaxed_u32(&snap->iter_count,   /* MUTANT: a load and a store, as 1.4.0's ++ */\n"
-     "                                tl_atomic_load_relaxed_u32(&snap->iter_count) + 1);"),
-    only("f034_shared_snapshot_iterators"), threaded=True,
-    why="the Debug iterator counter loses updates when threads share a snapshot: 'prev > 0' or 'Outstanding "
-        "iterators' aborts (f034_shared_snapshot_iterators)")
+     "    snap->iter_count++;   /* MUTANT: 1.4.0's plain counter */"),
+    ("core/src/query/tl_snapshot.c", "uint32_t prev = tl_atomic_fetch_sub_u32(&snap->iter_count, 1, TL_MO_RELAXED);",
+     "uint32_t prev = snap->iter_count--;"),
+    ("core/src/query/tl_snapshot.c", "tl_atomic_init_u32(&snap->iter_count, 0);", "snap->iter_count = 0;"),
+    ("core/src/query/tl_snapshot.c", "tl_atomic_load_relaxed_u32(&snap->iter_count) == 0", "snap->iter_count == 0"),
+    why="the Debug iterator counter is a plain uint32_t again: threads sharing a snapshot race on it, and TSan reports "
+        "the race in tl_snapshot_iter_created or _destroyed, on any CPU count (f034_shared_snapshot_iterators, the "
+        "group core_group_concurrency). Replaces row F-034, whose kill by assert was luck")
 mut("F-010-d5", "core", "killed",
     (TL, "    if (ts == TL_TS_MAX) {\n        return TL_EINVAL;   /* D5",
      "    if (0 && ts == TL_TS_MAX) {   /* MUTANT */\n        return TL_EINVAL;   /* D5"),
@@ -2588,6 +2615,38 @@ mut("F-010-d5-batch", "core", "killed",
     (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
     only("f010_append_at_ts_max_is_rejected"),
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
+
+# ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
+mut("F-041-mul", "core", "killed",
+    ("core/src/internal/tl_math.h", "            if (a < INT64_MAX / b) {\n", "            if (a != -1 && a < INT64_MAX / b) {   /* MUTANT */\n"),
+    only("ds_math_overflow_i64"),
+    why="the multiply's check misses -1 * INT64_MIN, whose result does not fit, once its redundant INT64_MIN case is "
+        "gone (ds_math_overflow_i64)")
+mut("F-010-d5-parse", "py", "killed",
+    (PYT, "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||\n        tl_py_validate_record_ts(*ts) < 0) {\n",
+     "    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0) {   /* MUTANT */\n"),
+    why="the raw type's extend stops naming TL_TS_MAX: the engine's TL_EINVAL refuses the record with a bare invalid "
+        "argument (test_f010_raw_extend_names_the_limit_at_ts_max)")
+mut("F-100-shape", "ci", "killed",
+    ("demo/ci/check_docs_consistency.py", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t|PyMutex|pthread_mutex_t)\\s*\\**\\s*"
+                          r"(\\w+(?:\\s*,\\s*\\**\\s*\\w+)*)\\s*;", re.MULTILINE)
+""", """LOCK_DECL_RE = re.compile(r"^\\s*(?:PyThread_type_lock|tl_py_mutex_t)\\s+(\\w+)\\s*;", re.MULTILINE)   # MUTANT
+"""),
+    why="the lock check reads two declaration shapes again: a new PyMutex field goes unnamed in the lock docs "
+        "(test_f100_every_binding_lock_is_named_where_the_locks_are_described)")
+mut("F-040-ext", "py", "killed",
+    ("bindings/cpython/CMakeLists.txt", "target_link_libraries(_timelog PRIVATE timelog)\n",
+     "target_link_libraries(_timelog PRIVATE timelog_hooks)   # MUTANT\n"),
+    why="the extension links the tests' library and carries its 15 tl_test_ symbols, where the consumer suite's check "
+        "of libtimelog.a cannot see them (test_f040_the_extension_carries_no_test_seams)")
+mut("F-216-warn-top", "py", "killed",
+    (PYT, "    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||\n", "    if (ts <= TL_PY_UNIT_BOUND ||   /* MUTANT */\n"),
+    why="the sentinel D5 advises, TL_TS_MAX - 1, warns and spends the warning, so -W error refuses it and a real ns "
+        "write goes unwarned (test_f216_the_sentinel_at_ts_max_minus_1_does_not_spend_the_warning)")
+mut("fuzz-no-new-execs", "ci", "killed",
+    ("demo/ci/validate_matrix.py", "        elif new < 1:\n", "        elif False:   # MUTANT\n"),
+    why="a fuzz run that replayed its corpus and ran no new input passes the leg, as every full tier did before F-236 "
+        "(test_f236_a_fuzz_run_that_only_replays_its_corpus_fails_the_leg)")
 
 
 def killer(out: str, rc: int) -> str:

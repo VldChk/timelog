@@ -95,9 +95,9 @@ typedef struct tl_memview_shared {
 /**
  * Capture memview from memtable.
  *
- * LOCKING: Caller must hold writer_mu (for seqlock validation and active
- * state access). This function acquires memtable_mu internally for sealed
- * queue access.
+ * LOCKING: Caller must hold writer_mu (for active state access and the sealed
+ * queue's length, which every seal and pop changes under it). This function
+ * acquires memtable_mu internally to pin the sealed memruns.
  *
  * Lock ordering: writer_mu -> memtable_mu
  *

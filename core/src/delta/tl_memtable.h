@@ -18,7 +18,9 @@
  *
  * Thread Safety:
  * - Writer operations (insert, delete, seal) require external writer_mu
- * - Sealed queue operations require tl_timelog.memtable_mu (external)
+ * - Sealed queue operations require tl_timelog.memtable_mu (external); a
+ *   memview capture reads sealed_len under writer_mu alone, which every seal
+ *   and pop holds too (D24)
  * - The memtable does NOT own its lock; tl_timelog_t provides it
  *
  * Lock ordering:
@@ -66,7 +68,8 @@ struct tl_memtable {
     size_t          active_bytes_est; /* Estimated bytes (run + ooo + tombs) */
 
     /*-----------------------------------------------------------------------
-     * Sealed Queue (protected by tl_timelog.memtable_mu externally)
+     * Sealed Queue (protected by tl_timelog.memtable_mu externally; a memview
+     * capture reads sealed_len under writer_mu alone, D24)
      *
      * IMPORTANT: sealed[] is preallocated to sealed_max_runs at init.
      * No realloc ever occurs on the seal path.
@@ -282,11 +285,6 @@ bool tl_memtable_is_active_empty(const tl_memtable_t* mt);
 bool tl_memtable_has_sealed(const tl_memtable_t* mt);
 
 /**
- * Check if sealed queue is full.
- */
-bool tl_memtable_is_sealed_full(const tl_memtable_t* mt);
-
-/**
  * Peek and pin the oldest sealed memrun (for flush).
  *
  * Increments refcnt of the returned memrun. Caller MUST call
@@ -328,10 +326,6 @@ TL_INLINE size_t tl_memtable_sealed_index(const tl_memtable_t* mt, size_t offset
 
     size_t cap = mt->sealed_max_runs;
     size_t head = mt->sealed_head;
-
-    if (cap == 0) {
-        return 0;
-    }
 
     if (offset >= cap) {
         offset %= cap;

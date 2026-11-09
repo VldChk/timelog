@@ -9,7 +9,7 @@
 - POSIX builds define `_POSIX_C_SOURCE=200809L`. (`CMakeLists.txt:54`, `CMakeLists.txt:56`)
 - Core sources are explicitly organized by phase (`internal`, `storage`, `delta`, `query`, `maint`, `adaptive`) in `TIMELOG_SOURCES`. (`CMakeLists.txt:75`, `CMakeLists.txt:89`, `CMakeLists.txt:94`, `CMakeLists.txt:100`, `CMakeLists.txt:112`, `CMakeLists.txt:114`)
 - The main library target is `timelog`, with public headers from `core/include` and private internal include paths for source submodules. (`CMakeLists.txt:123`, `CMakeLists.txt:126`, `CMakeLists.txt:127`, `CMakeLists.txt:131`)
-- Core and test binaries compile with `TL_TEST_HOOKS`. (`CMakeLists.txt:299`, `CMakeLists.txt:365`)
+- The test binaries link `timelog_hooks`, the same sources with `TL_TEST_HOOKS`; `libtimelog` and the extension never define it.
 - A C test executable `test_timelog` is built and registered as `timelog_tests`. (`CMakeLists.txt:181`, `CMakeLists.txt:210`)
 - Test source inventory covers internal, functional, invariants, concurrency/stress, pagespan, and adaptive tests. (`CMakeLists.txt:161`, `CMakeLists.txt:167`, `CMakeLists.txt:171`, `CMakeLists.txt:173`, `CMakeLists.txt:176`, `CMakeLists.txt:178`)
 

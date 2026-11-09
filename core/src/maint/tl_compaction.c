@@ -836,8 +836,8 @@ static tl_status_t tl__out_page(tl_compact_ctx_t* ctx, tl__out_t* out) {
  *
  * When end_unbounded is true, tl_grid_window() sets window_end to
  * TL_TS_MAX. That value is passed through to segment build unchanged:
- * every record with ts < TL_TS_MAX belongs to the window, and
- * TL_TS_MAX itself is the maximum representable timestamp.
+ * every record with ts < TL_TS_MAX belongs to the window, and no
+ * record is at TL_TS_MAX itself (D5).
  */
 static tl_status_t tl__flush_window(tl_compact_ctx_t* ctx, tl__out_t* out,
                                      size_t* keep, size_t* l1,
@@ -1196,7 +1196,7 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         /* Window advance: jump directly to the window containing this
          * record, emitting the current window's segment first. Skipping
          * over empty intermediate windows keeps work O(records) instead of
-         * O(window span): a TL_TS_MAX record at a 1-hour default window
+         * O(window span): a TL_TS_MAX - 1 record at a 1-hour default window
          * size spans trillions of windows. The window is recomputed only
          * when ts crosses out of the current window's end bound: the
          * windows tile the time line in order, so its window lies past. */

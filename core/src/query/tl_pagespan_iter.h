@@ -105,7 +105,8 @@ typedef struct tl_pagespan_owner_hooks {
  * - TL_PAGESPAN_VISIBLE_ONLY is reserved; setting it returns TL_EINVAL
  *   until tombstone-aware filtering is implemented.
  * - TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf) and t2 is not
- *   read: TL_TS_MAX is a legal timestamp, so no bounded t2 reaches it.
+ *   read. No record is at TL_TS_MAX (D5), so t2 = TL_TS_MAX gives the same
+ *   records.
  *   Pass it with the others (TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED):
  *   alone it lacks SEGMENTS_ONLY and returns TL_EINVAL.
  * - flags == 0 is normalised to TL_PAGESPAN_DEFAULT.

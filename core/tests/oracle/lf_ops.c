@@ -18,7 +18,7 @@
  * with the worker stopped).
  * Each input ends with a flush and the worker's compaction to quiescence (no L0, no tombstone),
  * which must converge. Window origins, window sizes 1 and 7 (the top window), records at
- * TL_TS_MIN and TL_TS_MAX - 1, writes at TL_TS_MAX (refused, D5) and open-ended deletes are all in
+ * TL_TS_MIN and TL_TS_MAX - 1, writes at TL_TS_MAX (refused, D5, then stored one lower) and open-ended deletes are all in
  * the input domain (the review's fences
  * around F-023, F-024, F-025, F-027, F-110 are gone). Runs are not deterministic (worker timing):
  * an artifact may need several replays. Build with ASan+UBSan or with TSan (matrix leg `fuzz`).
@@ -320,10 +320,10 @@ static void accepted(const char* what, tl_status_t st) { /* OK and EBUSY both me
 
 static void append1(tl_ts_t ts) {
     if (hnext >= MAXH) return;
-    if (ts == TL_TS_MAX) { /* D5: no record at TL_TS_MAX, nothing stored */
+    if (ts == TL_TS_MAX) { /* D5: refused, nothing stored; TL_TS_MAX - 1, the largest stamp, takes its place */
         tl_status_t st = tl_append(tl, ts, 0);
         if (st != TL_EINVAL) FAIL("tl_append at TL_TS_MAX -> %s, want TL_EINVAL (D5)", tl_strerror(st));
-        return;
+        ts = TL_TS_MAX - 1;
     }
     LOCK();
     uint64_t h = hnext++;
@@ -419,7 +419,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     cfg.sealed_max_runs = SEALED[(c0 >> 4) & 3]; cfg.max_delta_segments = MDS[(c0 >> 6) & 3];
     cfg.window_size = WIN[c1 & 7]; cfg.ooo_budget_bytes = OOO[(c1 >> 3) & 3];
     cfg.window_origin = ORIGIN[c3 & 7];
-    if ((c3 >> 3) & 1) cfg.window_size = ((c3 >> 4) & 1) ? 7 : 1; /* (TL_TS_MAX - origin) % 7 == 0 for origin 0 */
+    if ((c3 >> 3) & 1) cfg.window_size = ((c3 >> 4) & 1) ? 7 : 1; /* (TL_TS_MAX - origin) % 7 == 0 for origin 0: the top window's end is TL_TS_MAX, bounded */
     cfg.delete_debt_threshold = DEBT[(c1 >> 5) & 3];
     if (c1 & 0x80) { cfg.max_compaction_inputs = 2; cfg.max_compaction_windows = 3; cfg.compaction_target_bytes = 4096; }
     if (c2 & 3) {
@@ -443,7 +443,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         else if (op < 15) batch();
         else if (op < 17) { tl_ts_t a = gen_ts(); del(a, a + 1 + (u8() % 40), false); }
         else if (op == 17) { tl_ts_t a = gen_ts(); del(a, a + 1 + (tl_ts_t)(u16() % DOM), false); }
-        else if (op == 18) { if (nlive) { tl_ts_t a = live[u16() % nlive].ts; if (a < TL_TS_MAX) del(a, a + 1, false); } }
+        else if (op == 18) { if (nlive) { tl_ts_t a = live[u16() % nlive].ts; del(a, a + 1, false); } }
         else if (op == 19) del(0, gen_ts(), true);
         else if (op == 20) del(gen_ts(), TL_TS_MAX, false);
         else if (op == 21) { static const tl_ts_t EXT[4] = {TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MAX - 1, TL_TS_MAX};

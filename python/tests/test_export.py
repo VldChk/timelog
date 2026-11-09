@@ -211,8 +211,7 @@ def test_to_numpy_tombstone_filtering(log):
 def test_to_numpy_ts_extremes(log):
     log[TL_TS_MIN] = 1.0
     log[0] = 2.0
-    with pytest.warns(UserWarning, match="looks like nanoseconds"):   # F-216: no time_unit passed
-        log[TL_TS_MAX - 1] = 3.0                     # the largest stamp (D5)
+    log[TL_TS_MAX - 1] = 3.0                         # the largest stamp (D5), exempt from the unit warning (F-216)
     ts, vals = log.to_numpy()
     np.testing.assert_array_equal(ts, [TL_TS_MIN, 0, TL_TS_MAX - 1])
     ts, _ = log.to_numpy(t2=TL_TS_MAX)               # a bounded t2 = TL_TS_MAX reaches every record

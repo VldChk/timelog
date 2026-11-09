@@ -10,9 +10,11 @@
  * unbounded form [t1, +inf).
  *
  * Infinity is encoded by a separate boolean flag (t2_unbounded) rather than
- * a sentinel value: INT64_MAX / TL_TS_MAX are legal timestamps, not magic
- * numbers. When the flag is true the t2 field carries no meaning and must
- * not be read — every predicate below checks t2_unbounded first.
+ * a sentinel value: TL_TS_MAX is a legal exclusive bound, not a magic number.
+ * No stored record is at TL_TS_MAX (D5), so [t1, TL_TS_MAX) and [t1, +inf)
+ * hold the same records. When the flag is true the t2 field carries no
+ * meaning and must not be read — every predicate below checks t2_unbounded
+ * first.
  *===========================================================================*/
 
 /**

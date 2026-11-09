@@ -725,7 +725,7 @@ class TestIntegration:
                 assert isinstance(spans_iter, PageSpanIter)
 
     @pytest.mark.parametrize("level", ["l0", "l1"])
-    def test_f010_unbounded_span_queries_include_ts_max(self, level):
+    def test_f010_unbounded_span_queries_include_the_largest_stamp(self, level):
         """views(), all()/since()/point(TL_TS_MAX - 1).view() and page_spans(t1, None) include a record at
         TL_TS_MAX - 1, the largest stamp (D5), alone in the top L1 window too; with nothing at TL_TS_MAX a bounded
         t2 = TL_TS_MAX gives the same rows."""

@@ -1089,9 +1089,6 @@ TEST_DECLARE(storage_segment_count_records_in_range_no_scan) {
     /* [55, 325) -> ts = 60..320 => 27 records */
     TEST_ASSERT_EQ(27, tl_count_records_in_segment_range(seg, 55, 325));
 
-    /* [355, +inf) -> ts = 360,370,380,390 => 4 records */
-    TEST_ASSERT_EQ(4, tl_count_records_in_segment_since(seg, 355));
-
     /* Empty/degenerate range */
     TEST_ASSERT_EQ(0, tl_count_records_in_segment_range(seg, 100, 100));
 
@@ -1649,7 +1646,7 @@ TEST_DECLARE(f045_manifest_l1_find_window) {
     TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 200));  /* the gap */
     TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 299));
     TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, 300));
-    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, TL_TS_MAX));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, TL_TS_MAX - 1));
 
     tl_manifest_release(m);
     tl_segment_release(s1);

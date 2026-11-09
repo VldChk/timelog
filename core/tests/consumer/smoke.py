@@ -15,8 +15,8 @@ cache would hide a changed default).
            sanitizer references)
   parent_variable  a parent's normal variable TIMELOG_SANITIZER reaches timelog on the first configure (CMP0126,
            cp2b-a-3; CMakeLists.txt here checks what timelog's directory sees)
-  shared   TIMELOG_BUILD_SHARED=ON stops at configure while the core tests are on, and the shared library's soname
-           is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read from the link command)
+  shared   the shared library's soname is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read
+           from the link command)
   mingw    a top-level MinGW Debug configure (clang for x86_64-w64-windows-gnu, which sets CMake's MINGW) defaults
            to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here)
   install  the core component installs libtimelog.a, without the test seams (TL_TEST_HOOKS' tl_test_* symbols,
@@ -131,10 +131,6 @@ def parent_variable() -> None:
 
 
 def shared() -> None:
-    out = sh("cmake", "-S", root, "-B", fresh("shared-tests"), "-DTIMELOG_BUILD_SHARED=ON",
-             "-DTIMELOG_BUILD_PYTHON=OFF", fail=True)
-    need("needs -DTIMELOG_BUILD_CORE_TESTS=OFF" in " ".join(out.split()),
-         "a SHARED build with the core tests passes configure (cp2b-b-10)")
     d = fresh("shared")
     sh("cmake", "-S", root, "-B", d, "-G", "Unix Makefiles", "-DCMAKE_BUILD_TYPE=Release", "-DTIMELOG_BUILD_SHARED=ON",
        *OFF)

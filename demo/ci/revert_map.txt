@@ -95,7 +95,7 @@ ee1d3df none  # F-029 (cp8-docs): comments in timelog.h, py_handle.h, py_handle.
 09d3e50 none  # F-112 (core/U6, D20): deletes the MSVC C4702 pragma push/pop in tl_merge_iter.c, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job. Fix 652fd90 and row F-112 guard the code it surrounded
 9473430 none  # F-037 (core/U6): the seal's unreachable queue-full re-check becomes TL_VERIFY; no input reaches it (only sealers grow the queue, all under writer_mu, after their own room check)
 25f0737 none  # F-041 (core/U6): deletes intervals_coalesce's branch for an unbounded interval in front, which canonical sets never hold (now a TL_ASSERT), and tl_mul_overflow_i64's redundant INT64_MIN case (2,000,000 pairs agree with __builtin_mul_overflow)
-1d8aedf none  # F-111 (core/U6): tl__grow_array's three call sites pass a local void* instead of a punned typed pointer; the same code on every compiler here
+1d8aedf none  # F-111 (core/U6): tl__grow_array's three call sites pass a local void* instead of a punned typed pointer; no behaviour change
 fbd0220 none  # F-041 (core/U6, D24): deletes the memview capture's retry and locked fallback, dead under writer_mu outside their test hook, with sealed_epoch and the hook's two tests
 b8c57d9 none  # F-041 (coordinator): one docstring line of extend() in the facade reflowed, and AGENT.md
 5f7a996 none  # F-115 (core/U7): -Wmissing-prototypes on the core targets and one comment sentence in timelog.h; 71e5e6c was already clean, so the compiled code is the same; row F-115 holds the gate
@@ -103,3 +103,9 @@ cf30c61 none  # F-117 item 1 (core/U7): tl__log's printf format attribute, a com
 ccd2419 none  # F-117 item 3 (core/U7): the allocator note in timelog.h, a comment only
 997fade none  # F-117 item 7 (core/U7): deletes macros no source uses and the pagespan iterator's closed flag, set only on the line before the free, so no valid read saw it true
 24e49ed none  # F-117 item 7 (core/U7, D20): deletes TL_UNREACHABLE, which no source uses, and the MSVC <intrin.h> include, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job
+43cb13e none  # F-040 (cp8-fix-a, cp8-b-5, D20): /wd4130 in the MSVC flags and the Windows Debug job's target, which no build here compiles; FIXED-PENDING-CI on the core-debug-windows job. Reverted alone if that run is red
+3ff8d86 none  # F-029 (cp8-fix-a): tl_on_drop_fn's comment in timelog.h only
+d083140 none  # F-010, F-027 (cp8-fix-a, D5): deletes tl_count_records_in_segment_since, the counts' source-unbounded terms, flush_one_memrun's clip_lower arm and find_window's unbounded term, none reachable with no stored record at TL_TS_MAX, and tl__count_records_in_memrun_range, which has no caller; diff_model on 1,000 logs and fuzz_ops clean
+e60ba36 none  # F-041, F-112 (cp8-fix-a): deletes tl_memtable_is_sealed_full, which has no caller, and sealed_index's cap == 0 fallback, unreachable since normalize_config maps 0 to the default
+ed5caf9 none  # F-010 (cp8-fix-a): comments, the append and bulk_append docstrings, _api.py's comment; the demo's guard and docs are not shipped code
+5c53406 none  # F-010 (cp8-fix-a): one comment in tl_snapshot.c
