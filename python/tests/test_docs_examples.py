@@ -3,6 +3,7 @@
 from array import array
 from pathlib import Path
 import contextlib
+import inspect
 import io
 import re
 import time
@@ -38,9 +39,8 @@ def run_examples(path: Path) -> dict:
 
 
 def code_words(path: Path) -> set[str]:
-    """The words in the file's `code spans`. A fence line goes first: its odd backticks would pair the rest inside out."""
-    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)
-    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`]+)`", text))))
+    """The words in the file's `code spans`. A span ends with its line, so a fence or a stray backtick inverts nothing."""
+    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`\n]+)`", path.read_text(encoding="utf-8")))))
 
 
 def test_f053_readme_examples_run():
@@ -62,7 +62,7 @@ def test_rel150_the_upgrade_steps_run():  # 2.0 removes what this block shows: t
 
 def test_f131_a_fence_does_not_invert_the_spans_after_it(tmp_path):
     page = tmp_path / "page.md"
-    page.write_text("```python\nin_a_block = 1\n```\nprose `span` prose\n", encoding="utf-8")
+    page.write_text("- item:\n\n   ```python\n   in_a_block = 1\n   ```\n\na ` stray\n\nprose `span` prose\n", encoding="utf-8")
     assert code_words(page) == {"span"}
 
 
@@ -83,6 +83,24 @@ def test_f131_configuration_doc_mentions_constructor_options():
     options = {k for k in TimelogOptions.__annotations__ if not k.startswith("adaptive_")}
     assert "drain_batch_limit" in options and "maintenance_wakeup_ms" in options, "trigger not reached"
     assert sorted(options - code_words(DOCS / "configuration.md")) == []
+
+
+@needs_docs
+def test_f131_documented_signatures_are_the_real_ones():
+    """A bullet that gives defaults is the signature. append and extend list overloads: test_f131_documented_call_forms calls them."""
+    seen = set()
+    for name, args in re.findall(r"^- `(\w+)\(([^`]*=[^`]*)\)`", (DOCS / "python-api.md").read_text(encoding="utf-8"), re.M):
+        if name in ("append", "extend"):
+            continue
+        real, star = [], False
+        for p in list(inspect.signature(getattr(Timelog, name)).parameters.values())[1:]:
+            if p.kind is p.KEYWORD_ONLY and not star:
+                real.append("*")
+                star = True
+            real.append(p.name if p.default is p.empty else f"{p.name}={p.default!r}")
+        assert args.replace('"', "'") == ", ".join(real), name
+        seen.add(name)
+    assert seen == {"bulk_append", "to_dict", "to_numpy", "views", "page_spans"}, "trigger not reached"
 
 
 def test_f131_documented_call_forms():

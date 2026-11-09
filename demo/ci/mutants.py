@@ -3206,8 +3206,7 @@ mut("F-082", "py", "killed",
     kills="py_f082_harness_tests",
     why="a binding test prints PASS after its assertion failed, as in v1.4.0 (py_f082_harness_tests)")
 mut("F-131-fence", "py", "killed",
-    ("python/tests/test_docs_examples.py", """    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)\n""",
-     """    text = path.read_text(encoding="utf-8")   # MUTANT\n"""),
+    ("python/tests/test_docs_examples.py", """re.findall(r"`([^`\\n]+)`", path""", """re.findall(r"`([^`]+)`", path"""),
     why="the doc checks read the words after a fence inside out: prose counts as named and a real span as missing "
         "(test_f131_a_fence_does_not_invert_the_spans_after_it)")
 
@@ -3249,6 +3248,9 @@ mut("F-151-late", "py", "killed",
 mut("F-053-exact", "py", "killed",
     ("README.md", "print(log[10])             # ['B']", "print(log[10])             # [(10, 'B')]"),
     why="an example's stated output is only found somewhere in the block's output (test_f053_readme_examples_run)")
+mut("F-131-signature", "py", "killed",
+    ("docs/python-api.md", """`views(t1=None, t2=None, *, kind="segment")`""", """`views(t1=None, t2=None, kind="segment")`"""),
+    why="F-131's wrong signature comes back to the page (test_f131_documented_signatures_are_the_real_ones)")
 
 
 def failures(out: str, rc: int) -> list[str]:
