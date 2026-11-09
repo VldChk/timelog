@@ -183,7 +183,7 @@ class Timelog(_CTimelog):
             "silent": Silently continue (record inserted).
             "flush": Auto-flush then continue (record inserted).
             Note: since 1.5 flush() and maint_step() no longer raise
-            TimelogBusyError for a publish conflict (F-044); busy_policy
+            TimelogBusyError for a publish conflict; busy_policy
             covers writes only.
             Under "raise", with maintenance="disabled" (no worker drains the
             queue) or for_low_latency() (no wait), a plain append loop can
@@ -447,7 +447,7 @@ class Timelog(_CTimelog):
             extend([(ts, obj), ...])       # pairs: a list, tuple or any iterable
             extend(timestamps, objects)    # two parallel containers
 
-        Each row is checked as append() checks its arguments (F-019): a bool,
+        Each row is checked as append() checks its arguments: a bool,
         float, str, None or datetime timestamp raises TypeError, one outside
         int64 OverflowError, a non-pair, a timestamp below min_ts or one at
         TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
@@ -595,7 +595,7 @@ class Timelog(_CTimelog):
     if not TYPE_CHECKING:   # type checkers keep the stub's str: only a log never opened has no unit
         @property
         def time_unit(self):
-            """The timestamp unit, "s", "ms", "us" or "ns"; None for a Timelog.__new__ object never opened (F-101)."""
+            """The timestamp unit, "s", "ms", "us" or "ns"; None for a Timelog.__new__ object never opened."""
             return super().time_unit if hasattr(self, "_options") else None
 
     def stats(self) -> dict[str, Any]:

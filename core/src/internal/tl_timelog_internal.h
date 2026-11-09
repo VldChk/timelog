@@ -102,8 +102,9 @@ struct tl_timelog {
      * Publishers build off-lock and only swap pointers here. A capture shares
      * the run and the tombstones, copying only the OOO head (F-043): one chunk
      * while the opportunistic head flush runs. A write holds it for its insert,
-     * which can sort one head chunk (a head flush), and for a seal, which sorts
-     * the head and copies what a reader shares (CLAUDE.md invariant 6). At the
+     * which can sort one head chunk (a head flush) or a batch's whole
+     * out-of-order share, and for a seal, which sorts the head and copies what a
+     * reader shares (CLAUDE.md invariant 6). At the
      * run limit with a full sealed queue the head flush and the seal are
      * refused, and the head grows with every OOO write (stored, TL_EBUSY) until
      * a seal succeeds: a capture copies all of it. */

@@ -3746,7 +3746,7 @@ static PyMethodDef PyTimelog_methods[] = {
      "flush($self, /)\n--\n\n"
      "Synchronously flush memtable to L0 segments.\n"
      "Since 1.5 it does not raise TimelogBusyError: flushes and compactions\n"
-     "publish in turn (F-044)."},
+     "publish in turn."},
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
      "compact($self, /)\n--\n\n"
