@@ -6,6 +6,7 @@ Checks:
 2) Core API symbols referenced by docs baseline exist in timelog.h.
 3) Python facade symbols referenced by docs baseline exist in python/timelog/__init__.py.
 4) Every lock the binding declares is named where its locks are described (F-100).
+5) The comparison on the performance page names what demo/compare_baselines.py measures, and the README links it (F-151).
 """
 
 from __future__ import annotations
@@ -283,6 +284,39 @@ def _check_binding_locks(repo_root: Path) -> list[str]:
     return errors
 
 
+COMPARISON_PAGE = "docs/performance.md"
+COMPARISON_HEADING = "## Compared with plain Python structures"
+COMPARISON_LINK = "docs/performance.md#compared-with-plain-python-structures"
+COMPARISON_HARNESS = "demo/compare_baselines.py"
+
+
+def _check_comparison(repo_root: Path) -> list[str]:
+    """F-151: one table row per workload the harness measures and one bullet per structure, no more and no fewer."""
+    harness = repo_root / COMPARISON_HARNESS
+    if not harness.is_file():
+        return [f"Missing required file: {COMPARISON_HARNESS}"]
+    tree = ast.parse(harness.read_text(encoding="utf-8"))
+    workloads = next((ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                      and getattr(node.targets[0], "id", "") == "WORKLOADS"), None)
+    if not workloads:
+        return [f"No WORKLOADS table in {COMPARISON_HARNESS}"]
+    page = (repo_root / COMPARISON_PAGE).read_text(encoding="utf-8", errors="replace")
+    if COMPARISON_HEADING not in page:
+        return [f"{COMPARISON_PAGE} has no section {COMPARISON_HEADING!r}"]
+    section = page.split(COMPARISON_HEADING, 1)[1].split("\n## ", 1)[0]
+    errors: list[str] = []
+    for kind, pattern, want in (("workload", r"^\| `([\w-]+)` \|", set(workloads)),
+                                ("structure", r"^- `([\w-]+)`: ", {s for _, ss in workloads.values() for s in ss})):
+        got = set(re.findall(pattern, section, re.M))
+        errors += [f"{COMPARISON_PAGE}: the section lacks {kind} {name}, which {COMPARISON_HARNESS} measures"
+                   for name in sorted(want - got)]
+        errors += [f"{COMPARISON_PAGE}: the section names {kind} {name}, which {COMPARISON_HARNESS} does not measure"
+                   for name in sorted(got - want)]
+    if COMPARISON_LINK not in (repo_root / "README.md").read_text(encoding="utf-8", errors="replace"):
+        errors.append(f"README.md does not link {COMPARISON_LINK}")
+    return errors
+
+
 def _run_self_check() -> int:
     good = '''
     static PyMethodDef PyTimelog_methods[] = {
@@ -423,6 +457,7 @@ def main() -> int:
     issues.extend(_check_python_symbols(repo_root))
     issues.extend(_check_binding_methods(repo_root))
     issues.extend(_check_binding_locks(repo_root))
+    issues.extend(_check_comparison(repo_root))
 
     if issues:
         print("Docs consistency check failed:")

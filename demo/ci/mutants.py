@@ -3117,6 +3117,28 @@ mut("F-140", "py", "killed",
     (PYH, "    if (tl_py_attached_to_interp(ctx) &&\n        tl_py_pins_count(ctx) == 0) {\n        (void)tl_py_drain_retired(ctx, 1);",
      "    if (!TL_PY_IS_FINALIZING() && tl_py_attached_to_interp(ctx) &&  /* MUTANT */\n        tl_py_pins_count(ctx) == 0) {\n        (void)tl_py_drain_retired(ctx, 1);"),
     why="interpreter exit prints the handle context's warning, as docs/operations.md used to promise")
+# ---- comparison-docs: the comparison with plain structures (F-151) -----------------------------------------------------
+_CB = "demo/compare_baselines.py"
+mut("F-151", "py", "killed", (_CB, "rows += len([r[1] for r in store[a:a + 1000]])", "rows += len([r[1] for r in store[a:a]])"),
+    why="timelog's range cell reads nothing: a row of the comparison would publish the time of no work "
+        "(test_f151_the_documented_smoke_command_measures_every_cell)")
+mut("F-151-count", "ci", "killed", (_CB, '    if result["answer"] != result["expected"]:\n', "    if False:\n"),
+    why="a cell that counted wrong still gives a number (test_f151_a_cell_that_counted_wrong_has_no_number)")
+mut("F-151-failed-cell", "ci", "killed", (_CB, "    return 1 if failed else 0\n", "    return 0\n"),
+    why="a run with a failed cell exits 0 and CI's smoke stays green "
+        "(test_f151_a_failed_cell_fails_the_run_and_stays_in_the_file)")
+mut("F-151-check", "ci", "killed", (_CB, '                problems.append(f"{name}: missing")\n', "                pass\n"),
+    why="the check takes a results file that lost a cell (test_f151_the_check_refuses_a_file_that_lost_a_cell_or_a_number)")
+mut("F-151-workflow", "ci", "killed",
+    (".github/workflows/benchmark-methodology-pr.yml",
+     "          python demo/compare_baselines.py --check demo/benchmark_runs/compare_baselines_${{ runner.os }}.json\n", ""),
+    why="CI no longer checks the smoke's file (test_f151_the_methodology_pr_measures_the_comparison_and_checks_its_file)")
+mut("F-151-docs", "ci", "killed", ("docs/performance.md", "| `late` | One `append`, with 5 % of the records up to 1,000 positions late |",
+                                   "| late | One `append`, with 5 % of the records up to 1,000 positions late |"),
+    why="the page drops a workload the harness measures (test_f151_the_docs_check_holds_the_section_to_the_harness)")
+mut("F-151-docs-main", "ci", "killed",
+    ("demo/ci/check_docs_consistency.py", "    issues.extend(_check_comparison(repo_root))\n", ""),
+    why="the docs gate stops asking for the comparison (test_f151_the_docs_check_holds_the_section_to_the_harness)")
 
 
 def failures(out: str, rc: int) -> list[str]:

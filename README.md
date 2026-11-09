@@ -34,6 +34,9 @@ Use it when you want a local Python object index optimized for:
 - concurrent snapshot readers over live Python objects,
 - zero-copy timestamp views for analytics-style scans.
 
+For one thread, records in order and one payload object per record, two plain lists are the better tool: see
+[Compared with plain Python structures](https://github.com/VldChk/timelog/blob/main/docs/performance.md#compared-with-plain-python-structures).
+
 ## Installation
 
 Install from PyPI:

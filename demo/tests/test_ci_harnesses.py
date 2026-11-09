@@ -25,6 +25,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI = REPO_ROOT / "demo" / "ci"
 sys.path.insert(0, str(CI))
+sys.path.insert(1, str(REPO_ROOT / "demo"))
 
 import check_docs_consistency as docs_check  # noqa: E402
 import check_layer_a_static as layer_a  # noqa: E402
@@ -147,6 +148,105 @@ class LayerAStaticCheckTests(unittest.TestCase):
 
 
 class DocsConsistencyTests(unittest.TestCase):
+    def test_f151_the_docs_check_holds_the_section_to_the_harness(self) -> None:
+        self.assertEqual(docs_check._check_comparison(REPO_ROOT), [])
+        harness = (REPO_ROOT / docs_check.COMPARISON_HARNESS).read_text(encoding="utf-8")
+        page = (REPO_ROOT / docs_check.COMPARISON_PAGE).read_text(encoding="utf-8")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        row = next(ln for ln in page.splitlines() if ln.startswith("| `late` |"))
+        bullet = next(ln for ln in page.splitlines() if ln.startswith("- `deque`: "))
+        heading = docs_check.COMPARISON_HEADING
+        for what, h, p, r, message in (
+                ("no section", harness, page.replace(heading, "## Elsewhere"), readme, "has no section"),
+                ("a row gone", harness, page.replace(row + "\n", ""), readme, "lacks workload late"),
+                ("a row too many", harness, page.replace(row, row + "\n" + row.replace("late", "extra")), readme,
+                 "names workload extra"),
+                ("a bullet gone", harness, page.replace(bullet + "\n", ""), readme, "lacks structure deque"),
+                ("a workload too many", harness.replace('    "late": (', '    "newer": ("ns", ("lists",)),\n    "late": ('),
+                 page, readme, "lacks workload newer"),
+                ("a structure gone", harness.replace('"deque", ', ""), page, readme, "names structure deque"),
+                ("no link", harness, page, readme.replace(docs_check.COMPARISON_LINK, "docs/performance.md"),
+                 "does not link"),
+                ("no table", harness.replace("WORKLOADS = {", "OTHER = {"), page, readme, "No WORKLOADS table")):
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                for rel, text in ((docs_check.COMPARISON_HARNESS, h), (docs_check.COMPARISON_PAGE, p), ("README.md", r)):
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / rel).write_text(text, encoding="utf-8")
+                self.assertIn(message, " ".join(docs_check._check_comparison(root)))
+        with tempfile.TemporaryDirectory() as td:  # the check runs in the gate: a tree without the harness fails it
+            out = subprocess.run([sys.executable, CI / "check_docs_consistency.py", "--repo-root", td],
+                                 capture_output=True, text=True).stdout
+            self.assertIn(f"Missing required file: {docs_check.COMPARISON_HARNESS}", out)
+
+    def test_f151_the_check_refuses_a_file_that_lost_a_cell_or_a_number(self) -> None:
+        import compare_baselines as compare
+
+        def results() -> dict:
+            cells = [{"workload": w, "structure": s, "unit": unit, "status": "ok", "runs": [2.0, 1.0], "value": 1.0}
+                     for w, (unit, structures) in compare.WORKLOADS.items() for s in structures]
+            return {"schema": compare.SCHEMA, "records": 2000, "repeat": 2, "payload": "distinct", "python": "3",
+                    "platform": "x", "timelog": "1", "cells": cells}
+
+        def where(doc: dict, workload: str, structure: str) -> dict:
+            return next(c for c in doc["cells"] if (c["workload"], c["structure"]) == (workload, structure))
+
+        self.assertEqual(compare.check(results()), [])
+        allowed = results()
+        where(allowed, "append", "sortedkeylist").update(status="skipped", reason="not installed", runs=[])
+        where(allowed, "memory", "timelog").update(status="skipped", reason="no /proc", runs=[])
+        where(allowed, "memory", "lists").update(value=0.0, runs=[0.0])  # a small delta at smoke size
+        self.assertEqual(compare.check(allowed), [])
+        for what, spoil, message in (
+                ("a cell lost", lambda d: d["cells"].remove(where(d, "range", "timelog")), "range/timelog: missing"),
+                ("a cell failed", lambda d: where(d, "tail", "lists").update(status="failed", reason="boom"), "boom"),
+                ("timelog skipped", lambda d: where(d, "point", "timelog").update(status="skipped", reason="why"),
+                 "point/timelog: skipped"),
+                ("a skip with no reason", lambda d: where(d, "append", "sortedkeylist").update(status="skipped"),
+                 "append/sortedkeylist: skipped"),
+                ("no time", lambda d: where(d, "append", "lists").update(value=0.0, runs=[0.0]), "append/lists: value"),
+                ("no runs", lambda d: where(d, "scan", "lists").update(runs=[]), "scan/lists"),
+                ("not the minimum", lambda d: where(d, "scan", "array").update(value=2.0), "scan/array"),
+                ("a unit changed", lambda d: where(d, "bulk", "lists").update(unit="us"), "bulk/lists"),
+                ("a cell too many", lambda d: d["cells"].append({"workload": "new", "structure": "lists"}),
+                 "new/lists: not a cell"),
+                ("an old schema", lambda d: d.update(schema=0), "schema is 0"),
+                ("no version", lambda d: d.update(timelog=""), "no timelog")):
+            with self.subTest(what=what):
+                doc = results()
+                spoil(doc)
+                self.assertIn(message, " ".join(compare.check(doc)))
+
+    def test_f151_a_failed_cell_fails_the_run_and_stays_in_the_file(self) -> None:
+        import compare_baselines as compare
+
+        def cell(workload: str, structure: str, records: int, payload: str) -> dict:
+            self.assertEqual((records, payload), (compare.SMOKE_RECORDS, "distinct"))
+            if (workload, structure) == ("range", "timelog"):
+                return {"failed": "range/timelog: counted 0, expected 4000"}
+            return {"skipped": "not installed"} if structure == "sortedkeylist" else {"value": 1.5, "extra": {}}
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(compare, "run_cell", cell), \
+                mock.patch.object(compare, "version", lambda: "1"), contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            path = Path(td) / "r.json"
+            self.assertEqual(compare.main(["--smoke", "--json", str(path)]), 1)
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("counted 0, expected 4000", err.getvalue())
+        self.assertIn("| `range` | ns per range | 1.5 | 1.5 | skipped | failed | 1.5 |", out.getvalue())
+        self.assertEqual([c["reason"] for c in doc["cells"] if c["status"] == "failed"],
+                         ["range/timelog: counted 0, expected 4000"])
+        self.assertEqual(compare.check(doc), ["range/timelog: failed: range/timelog: counted 0, expected 4000"])
+
+    def test_f151_a_cell_that_counted_wrong_has_no_number(self) -> None:
+        import compare_baselines as compare
+
+        kept = compare.measured("range", "timelog", compare.done(2.0, 4, 400, 400))
+        self.assertEqual(kept, {"value": 0.5e9, "extra": {}})
+        self.assertEqual(compare.measured("retention", "lists", compare.done(2.0, 4, 1, 1))["value"], 0.5e6)
+        with self.assertRaisesRegex(SystemExit, "range/timelog: counted 0, expected 400"):
+            compare.measured("range", "timelog", compare.done(2.0, 4, 0, 400))
+
     def test_f100_every_binding_lock_is_named_where_the_locks_are_described(self) -> None:
         if not (REPO_ROOT / "bindings").is_dir():
             self.skipTest("no binding sources (the matrix runs demo/tests in a copy without them); the static leg "
@@ -832,6 +932,21 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("python -m pip install numpy==2.5.3\n", runs + "\n")
                 self.assertIn("--no-tracemalloc", runs)
                 self.assertEqual([s["uses"] for _, _, s in _steps_of(wf) if "create-pull-request" in s.get("uses", "")], [])
+
+    def test_f151_the_methodology_pr_measures_the_comparison_and_checks_its_file(self) -> None:
+        steps = _parsed(WORKFLOWS / "benchmark-methodology-pr.yml")["jobs"]["methodology-pr"]["steps"]
+        names = [s.get("name") for s in steps]
+        step = steps[names.index("Run the comparison with plain Python structures")]
+        result = "demo/benchmark_runs/compare_baselines_${{ runner.os }}.json"
+        self.assertEqual(step["run"], f"python demo/compare_baselines.py --smoke --json {result}\n"
+                                      f"python demo/compare_baselines.py --check {result}\n")
+        self.assertEqual(step["env"]["PYTHONPATH"], "${{ github.workspace }}/python")  # the staged build
+        self.assertEqual(step["shell"], "bash")  # -eo pipefail: the smoke's status counts, not only the check's
+        self.assertLess(names.index("Build e2e targets"), names.index(step["name"]))
+        self.assertIn("python -m pip install sortedcontainers==2.4.0",
+                      [s.get("run", "").strip() for s in steps], "without it the SortedKeyList cells only skip")
+        upload = next(s for s in steps if s.get("name") == "Upload benchmark artifacts")
+        self.assertIn(result, upload["with"]["path"])
 
     def test_f086_f065_the_repository_files_stay(self) -> None:
         for name, there in (("SECURITY.md", True), ("clang_tidy_wrapper", False)):
