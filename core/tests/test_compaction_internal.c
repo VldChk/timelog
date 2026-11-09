@@ -1324,10 +1324,10 @@ TEST_DECLARE(f104_small_first_compaction_does_not_set_the_grid) {
     TEST_ASSERT_MSG(reads, "the log does not read what was written");
 }
 
-/* The window and the L1 count of n records over one minute plus `far` records
+/* The window and the L1 count of n records over one minute plus `far_rows` records
  * at ts 0 (CP5-V-6's shape: sorted, in 8 contiguous L0 segments, then
  * compacted), in a manual default log. */
-static bool f205_run(size_t n, int far, tl_ts_t* w, uint64_t* n_l1) {
+static bool f205_run(size_t n, int far_rows, tl_ts_t* w, uint64_t* n_l1) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
@@ -1336,11 +1336,11 @@ static bool f205_run(size_t n, int far, tl_ts_t* w, uint64_t* n_l1) {
     if (tl_open(&cfg, &tl) != TL_OK) {
         return false;
     }
-    size_t len = n + (size_t)far;
+    size_t len = n + (size_t)far_rows;
     tl_status_t st = TL_OK;
     for (int s = 0; s < 8 && st == TL_OK; s++) {
         for (size_t i = (size_t)s * len / 8; i < (size_t)(s + 1) * len / 8 && st == TL_OK; i++) {
-            tl_ts_t ts = (i < (size_t)far) ? 0 : 100 * F104_HOUR + (tl_ts_t)((i - (size_t)far) * 60000 / n);
+            tl_ts_t ts = (i < (size_t)far_rows) ? 0 : 100 * F104_HOUR + (tl_ts_t)((i - (size_t)far_rows) * 60000 / n);
             st = tl_append(tl, ts, (tl_handle_t)(i + 1));
         }
         st = (st == TL_OK) ? tl_flush(tl) : st;
@@ -3647,16 +3647,16 @@ TEST_DECLARE(f104_far_records_do_not_place_the_epoch) {
     TEST_ASSERT_NOT_NULL(tl);
     tl_record_t recs[128];
     test_model_t model = {recs, 0};
-    const tl_ts_t far = 1000000000000000;
+    const tl_ts_t far_ts = 1000000000000000;
     for (tl_ts_t i = 0; i < 40; i++) {
         f044_append(tl, &model, i * 1000, (tl_handle_t)(i + 1));
     }
-    f044_append(tl, &model, far, 100);
+    f044_append(tl, &model, far_ts, 100);
     tl_status_t history = f104_fold(tl);
     for (tl_ts_t i = 0; i < 60; i++) {
         f044_append(tl, &model, 40000 + i, (tl_handle_t)(1000 + i));
     }
-    f044_append(tl, &model, far + 1000, 101);
+    f044_append(tl, &model, far_ts + 1000, 101);
     tl_status_t dense = f104_fold(tl);
     uint32_t n_l1 = tl_manifest_l1_count(tl->manifest);
     tl_ts_t dense_width = f104_l1_width(tl, 40030);
