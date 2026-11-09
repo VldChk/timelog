@@ -18,7 +18,7 @@
  * The same data layout is exposed mutably (with coalescing insert) and as
  * an immutable view; the mutable form is used while building tombstones in
  * the memtable, the immutable form is what gets attached to sealed runs
- * and on-disk segments and what the read path scans.
+ * and segments and what the read path scans.
  *
  * Not thread-safe; callers serialise access externally.
  *===========================================================================*/
