@@ -508,6 +508,33 @@ static bool script_reads(sweep_t* s) {
            sweep_nav(s, 50) && sweep_nav(s, 250) && sweep_nav(s, 0) && sweep_nav(s, 1000);
 }
 
+/* A reader holds a snapshot across the writes, so the active run and the
+ * tombstones are shared with it: deletes copy the interval set, and the seal
+ * that runs into them builds a buffer of what it keeps. Failed or not, no
+ * record is lost, and the held view does not change. */
+static bool script_held_reader(sweep_t* s) {
+    g_fi.setup = true;
+    bool ok = true;
+    for (tl_ts_t i = 0; ok && i < 30; i++) {
+        ok = sweep_append(s, i * 5);
+    }
+    ok = ok && sweep_delete(s, 1000, 1010);
+    g_fi.setup = false;
+    tl_snapshot_t* held = NULL;
+    uint64_t seen = 0, later = 0;
+    SWEEP_CHECK(ok && tl_snapshot_acquire(s->tl, &held) == TL_OK && tl_snapshot_count_range(held, TL_TS_MIN, 0, true, &seen) == TL_OK,
+                "no snapshot to hold");
+    ok = sweep_delete(s, 10, 30) && sweep_delete(s, 40, 45) && sweep_flush(s);   /* a shared run, part of it deleted */
+    for (tl_ts_t i = 30; ok && i < 70; i++) {       /* then through a seal */
+        ok = sweep_append(s, i * 5);
+    }
+    ok = ok && sweep_flush(s);
+    tl_status_t later_st = tl_snapshot_count_range(held, TL_TS_MIN, 0, true, &later);
+    tl_snapshot_release(held);
+    SWEEP_CHECK(!ok || (later_st == TL_OK && later == seen), "the held snapshot saw %" PRIu64 " records, then %" PRIu64, seen, later);
+    return ok;
+}
+
 /*---------------------------------------------------------------------------
  * The sweep
  *---------------------------------------------------------------------------*/
@@ -625,6 +652,10 @@ TEST_DECLARE(f087_sweep_reads) {
     sweep("the reads", script_reads, SWEEP_MEMTABLE_BYTES, 10);
 }
 
+TEST_DECLARE(f087_sweep_held_reader) {
+    sweep("writes under a held reader", script_held_reader, SWEEP_MEMTABLE_BYTES, 10);
+}
+
 void run_alloc_sweep_tests(void) {
     RUN_TEST(f087_sweep_open);
     RUN_TEST(f087_sweep_append);
@@ -632,4 +663,5 @@ void run_alloc_sweep_tests(void) {
     RUN_TEST(f087_sweep_flush);
     RUN_TEST(f087_sweep_compact);
     RUN_TEST(f087_sweep_reads);
+    RUN_TEST(f087_sweep_held_reader);
 }

@@ -3029,6 +3029,53 @@ mut("F-075-floor", "ci", "killed", (_COV, "--fail-under-line 92 ", "--fail-under
 mut("F-075-shell", "ci", "killed", (_COV, "        shell: bash\n        run: |\n          gcovr --root .", "        run: |\n          gcovr --root ."),
     why=f"with no shell: bash the step runs without pipefail, so tee swallows gcovr's failure and the floor cannot fail ({_F075})")
 
+# ---- cp9a-fix-a: what the panel's mutants left: a stored batch or a waited write that fails to seal, a held reader, the
+# bottom of the domain, a stop between flushes (F-136, F-087) -----------------------------------------------------------
+_RLP = "the record is stored"
+for _n, _new in (("enomem", "return flush_st == TL_ENOMEM ? TL_ENOMEM : TL_EBUSY;"), ("ok", "return TL_OK;")):
+    mut(f"F-136-batch-head-{_n}", "core", "killed",
+        ("core/src/delta/tl_memtable.c", "             * backpressure so the caller can retry the maintenance step. */\n            return TL_EBUSY;",
+         "             * backpressure so the caller can retry the maintenance step. */\n            " + _new),
+        only("f136_batch_flush_head_enomem_returns_ebusy"), why=f"a batch whose head flush fails says {_n}, not TL_EBUSY: {_RLP}")
+mut("F-136-seal-after-wait", "core", "killed",
+    (TL, "     * the inner error so the caller does not retry an already-applied write. */\n    return TL_EBUSY;",
+     "     * the inner error so the caller does not retry an already-applied write. */\n    return seal_st;"),
+    only("f136_seal_fails_after_the_writes_wait"), threaded=True, why=f"a write whose seal fails after its wait says TL_ENOMEM: {_RLP}")
+mut("F-136-seal-after-bp-wait", "core", "killed",
+    (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);",
+     "    TL_LOCK_WRITER(tl);\n    (void)tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);\n    return TL_OK;"),
+    only("f136_seal_fails_after_tl_wait_backpressure"), threaded=True, why="tl_wait_backpressure reports a relieved wait though its seal failed")
+mut("F-087-sweep-held-kept", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        if (kept == NULL) {\n            st = TL_ENOMEM;\n            goto cleanup;\n        }",
+     "        if (kept == NULL) {\n            mt->run_len = 0;\n            st = TL_ENOMEM;\n            goto cleanup;\n        }"),
+    only("f087_sweep_held_reader"), why="a seal under a held reader wipes the active run when its kept buffer cannot be allocated")
+_MIN_TESTS = only("f087_ts_min_end_to_end_origin_zero", "f087_ts_min_end_to_end_origin_1000")
+mut("F-087-ts-min-point", "core", "killed",
+    (TL, "    *out = NULL;\n\n    tl_alloc_ctx_t* alloc = snap->alloc;\n    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));   /* F-109: see iter_create_internal */",
+     "    *out = NULL;\n    if (ts == TL_TS_MIN) { return tl_iter_range(snap, 1, 0, out); }\n\n    tl_alloc_ctx_t* alloc = snap->alloc;\n    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));   /* F-109: see iter_create_internal */"),
+    _MIN_TESTS, why="tl_iter_point(TL_TS_MIN) is empty")
+mut("F-087-ts-min-equal", "core", "killed",
+    (TL, "    tl__range_end_from_inclusive_max(ts, &t2, &t2_unbounded);\n    return iter_create_internal((tl_snapshot_t*)snap, ts, t2, t2_unbounded, out);",
+     "    tl__range_end_from_inclusive_max(ts, &t2, &t2_unbounded);\n    if (ts == TL_TS_MIN) { t2 = ts; }\n    return iter_create_internal((tl_snapshot_t*)snap, ts, t2, t2_unbounded, out);"),
+    _MIN_TESTS, why="tl_iter_equal(TL_TS_MIN) is empty")
+mut("F-087-ts-min-batch", "core", "killed",
+    (TL, "        if (records[i].ts == TL_TS_MAX) {\n            return TL_EINVAL;   /* D5, as tl_append: the batch stores nothing */",
+     "        if (records[i].ts == TL_TS_MAX || records[i].ts == TL_TS_MIN) {\n            return TL_EINVAL;   /* D5, as tl_append: the batch stores nothing */"),
+    _MIN_TESTS, why="tl_append_batch refuses a record at TL_TS_MIN")
+mut("F-087-ts-min-range", "core", "killed",
+    (TL, "    return iter_create_internal((tl_snapshot_t*)snap, t1, t2, false, out);",
+     "    return iter_create_internal((tl_snapshot_t*)snap, t1 == TL_TS_MIN ? t1 + 1 : t1, t2, false, out);"),
+    _MIN_TESTS, why="tl_iter_range from TL_TS_MIN skips the record there")
+mut("F-087-stop-drops-next", "core", "killed",
+    (TL, "            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&\n                   (st = tl__flush_one(tl)) == TL_OK) {",
+     "            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&\n                   (st = tl__flush_one(tl)) == TL_OK) {\n"
+     "                if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0) {   /* MUTANT */\n"
+     "                    TL_LOCK_WRITER(tl); tl__drop_memview_cache(tl); TL_LOCK_MEMTABLE(tl);\n"
+     "                    if (tl_memtable_has_sealed(&tl->memtable)) { tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond); }\n"
+     "                    TL_UNLOCK_MEMTABLE(tl); TL_UNLOCK_WRITER(tl);\n                }"),
+    only("f042_stop_returns_after_step_in_flight"),
+    why="a worker stopped in the flush drain loses the memrun it would flush next; the start and stop race kills this 12 to 19 times of 20, so f042 names it")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

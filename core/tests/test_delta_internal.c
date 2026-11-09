@@ -940,6 +940,36 @@ TEST_DECLARE(delta_memtable_flush_head_enomem_returns_ebusy) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-136 (cp9a-a-5): the batch twin of the test above. A batch that stored its records and could not flush the head says
+ * TL_EBUSY: not TL_ENOMEM, which reads "nothing stored" and the binding rolls back, and not TL_OK. */
+TEST_DECLARE(f136_batch_flush_head_enomem_returns_ebusy) {
+    delta_fail_alloc_ctx_t fail_ctx = {0};
+    tl_allocator_t user_alloc = {
+        .ctx = &fail_ctx,
+        .malloc_fn = delta_fail_malloc,
+        .calloc_fn = delta_fail_calloc,
+        .realloc_fn = delta_fail_realloc,
+        .free_fn = delta_fail_free,
+    };
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, &user_alloc);
+    tl_memtable_t mt;
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_init(&mt, &alloc, 4096, 4096, 4));
+    mt.ooo_chunk_records = 1;
+    TEST_ASSERT_STATUS(TL_OK, tl_recvec_reserve(&mt.ooo_head, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_seqvec_reserve(&mt.ooo_head_seqs, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_memtable_insert(&mt, 100, 1));
+
+    tl_record_t late = { 50, 2 };
+    fail_ctx.fail_after_n = fail_ctx.alloc_count + 1;
+    TEST_ASSERT_STATUS(TL_EBUSY, tl_memtable_insert_batch(&mt, &late, 1, 0));
+    TEST_ASSERT_EQ(1, tl_memtable_ooo_head_len(&mt));
+
+    fail_ctx.fail_after_n = 0;
+    tl_memtable_destroy(&mt);
+    tl__alloc_destroy(&alloc);
+}
+
 TEST_DECLARE(f046_head_flush_drops_into_sink) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -3740,6 +3770,7 @@ void run_delta_internal_tests(void) {
     RUN_TEST(delta_memtable_insert_batch_alloc_failure_no_partial);
     RUN_TEST(f157_batch_reserves_each_share_all_or_nothing);
     RUN_TEST(delta_memtable_flush_head_enomem_returns_ebusy);
+    RUN_TEST(f136_batch_flush_head_enomem_returns_ebusy);
     RUN_TEST(f046_head_flush_drops_into_sink);
     RUN_TEST(f046_unsorted_head_flush_drops_into_sink);
     RUN_TEST(f046_head_flush_tomb_between_records_drops_nothing);
