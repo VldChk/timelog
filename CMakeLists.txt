@@ -517,7 +517,7 @@ if(TIMELOG_BUILD_PYTHON)
     if(TIMELOG_BUILD_PY_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
        CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME py_f085_full_relro_tests COMMAND readelf -d $<TARGET_FILE:_timelog>)
-        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW")
+        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW" TIMEOUT 300)
     endif()
 
     set(_timelog_e2e_build_deps timelog _timelog)

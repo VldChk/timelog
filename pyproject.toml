@@ -74,7 +74,7 @@ test-command = "pytest {project}/python/tests -q"
 # counts, so the cp314t wheel test confirms the free-threaded ABI imports and
 # exercises the race windows briefly on every configured wheel platform. The
 # TSan free-threaded job and the compat freethreading leg run the full counts;
-# no CI leg is a soak: the long soak is the local lab (lab/).
+# no CI leg is a soak: the long soak runs locally.
 test-environment = { TIMELOG_SHORT_STRESS = "1" }
 test-extras = ["test"]
 

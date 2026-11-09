@@ -59,6 +59,7 @@ jobs:
       - name: Run methodology PR profile
         shell: bash
         run: |
+          mkdir -p demo/benchmark_runs
           set +e
           python demo/timelog_benchmark.py \
             --profile pr \
