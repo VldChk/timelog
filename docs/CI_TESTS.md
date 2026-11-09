@@ -190,8 +190,9 @@ Every workflow keeps these rules, and the WorkflowTests of `demo/tests/test_ci_h
    it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
 4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
-   pytest test fails after 120 s (`timeout` in `pyproject.toml`, through pytest-timeout), a binding `ctest` entry
-   after 300 s.
+   pytest test still running after 120 s ends the whole run with every thread's stacks (`timeout` and
+   `timeout_method` in `pyproject.toml`, through pytest-timeout). A hang that holds its thread state attached ends
+   only at the job limit. A binding `ctest` entry fails after 300 s.
 5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
    disabled workflow runs on no trigger.
 6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the

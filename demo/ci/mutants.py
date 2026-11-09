@@ -2864,6 +2864,9 @@ mut("F-120-path", "ci", "killed",
      "        run: python -m pytest python/tests/test_facade.py -k f120 -rs\n"),
     why="the typing clients step cannot import timelog: required check 22 and both releases stay red (cp9b-a-2; "
         "test_f120_the_typing_job_runs_every_check_at_the_baseline_versions)")
+mut("F-147-thread", "py", "killed", ("pyproject.toml", 'timeout_method = "thread"\n', ""),
+    why="the signal method never ends a deadlock in C: it holds the job to its limit, no test named (cp9b-c-1; "
+        "test_f147_a_deadlock_in_c_ends_at_the_time_limit)")
 
 
 def failures(out: str, rc: int) -> list[str]:

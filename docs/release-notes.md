@@ -894,12 +894,13 @@ Focus: correctness fixes from the October 2026 review.
   jobs `id-token: write`. Before, nine workflows took the repository's
   default permissions, and CodeQL and Coverage granted their writes to every
   job.
-- Tests and CI: a pytest test still running after 120 s fails and prints its
-  threads' stacks (`timeout = 120` in `pyproject.toml`, through
-  pytest-timeout); a binding `ctest` entry fails after 300 s; every CI job
-  stops after 30 minutes (Benchmark Methodology (Main) after 90, the release
-  wheel builds after 60). Before, a hang held its runner for GitHub's six
-  hours.
+- Tests and CI: a pytest test still running after 120 s ends the whole run
+  with every thread's stacks (`timeout` and `timeout_method` in
+  `pyproject.toml`, through pytest-timeout). A hang that holds its thread
+  state attached ends only at the job limit. A binding `ctest` entry fails
+  after 300 s; every CI job stops after 30 minutes (Benchmark Methodology
+  (Main) after 90, the release wheel builds after 60). Before, a hang held
+  its runner for GitHub's six hours.
 - CI and release: every action runs at a fixed commit. Each `uses:` names a
   commit SHA and its version (`# v4.4.0`), the commit its tag named on 6
   November 2026. The tools that build the published files are pinned:
