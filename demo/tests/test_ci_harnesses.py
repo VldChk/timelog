@@ -1741,7 +1741,7 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", None), 0)  # no --perf-base
         self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", "v1.4.0"), 3)
         self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "rigor", None), 3)  # cp0-c-8
-        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 0)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 3)  # cp11-e-6
         self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "FAIL"), "full", None), 1)
         rows = [{"name": n, "suite": s, "result": r} for n, s, r in (
             ("F-093", "py-dbg", "SKIP"), ("F-092", "py-ft", "SKIP"), ("F-152", "py-ft", "SKIP"),

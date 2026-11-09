@@ -10,8 +10,8 @@ The pkg leg needs network access to PyPI (pip). A leg whose prerequisite is miss
 summary lists every SKIP with its reason. No TSan run takes a suppressions file: the Python TSan legs count reports
 with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR [--gil-build]). The pkg leg
 checks the sdist's top level as packaging-pr does (validate_matrix.py sdist-check SDIST).
-Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if the full or
-rigor tier skipped a leg (perf without --perf-base excepted): a skip is not green.
+Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if a tier
+skipped a leg (perf without --perf-base excepted): a skip is not green.
 """
 from __future__ import annotations
 
@@ -894,11 +894,11 @@ def run_leg(name: str, a: argparse.Namespace) -> dict:
 
 
 def exit_code(results: list[dict], tier: str, perf_base: str | None) -> int:
-    """1 if a leg failed; 3 if the full or rigor tier skipped a leg other than perf without --perf-base; else 0."""
+    """1 if a leg failed; 3 if a tier skipped a leg other than perf without --perf-base; else 0."""
     if any(r["status"] == "FAIL" for r in results):
         return 1
     skipped = [r["leg"] for r in results if r["status"] == "SKIP" and not (r["leg"] == "perf" and not perf_base)]
-    return 3 if tier != "quick" and skipped else 0
+    return 3 if skipped else 0
 
 
 def heavy_slot(root: Path):

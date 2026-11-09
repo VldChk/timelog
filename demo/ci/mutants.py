@@ -536,8 +536,8 @@ _STRESS_ENV = '            "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \\\
 mut("F-083-compat", "ci", "killed",
     (".github/workflows/compatibility-baseline-pr.yml", _STRESS_ENV, _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
     why="the compat legs run the stress tests at their short counts again (the subinterpreter stress leg did, cp2b-b-1)")
-mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
-    why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
+mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if skipped else 0\n', "    return 0\n"),
+    why="a tier whose legs SKIP exits 0, like a green one (cp0-c-8; the quick tier did until cp11-e-6)")
 mut("F-186-mutation-skips", "ci", "killed",
     (VM, '    by = Counter(r["suite"] for r in summary["rows"] if r["result"] == "SKIP")\n', "    by = Counter()\n"),
     why="the mutation leg passes with ratchet rows skipped (cp0-a-10)")
