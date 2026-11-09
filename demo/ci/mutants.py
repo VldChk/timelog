@@ -2717,7 +2717,7 @@ mut("F-136-extend-busy-rolled-back", "py", "killed",
     (PYT, "    if (st == TL_OK || st == TL_EBUSY) {\n        /* The payloads were registered before the engine call",
      "    if (st == TL_OK || (st == TL_EBUSY && atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE)) {   /* MUTANT */\n        /* The payloads were registered before the engine call"),
     why="extend() under flush or silent treats a busy chunk as failed: it raises and loses rows "
-        "(test_f136_extend_under_backpressure_commits_every_row_once[...-flush], [...-silent])")
+        "(test_f091_f136_extend_under_backpressure_commits_every_row_once[...-flush], [...-silent])")
 _F087_GUARD = only("f087_flush_publish_guard_tl_flush", "f087_flush_publish_guard_tl_maint_step")
 mut("F-087-flush-guard-drops", "core", "killed",
     (TL, "    tl_segment_release(seg);\n    if (dropped != NULL) {\n        tl__free(&tl->alloc, dropped);\n    }\n    return TL_EBUSY;",
