@@ -51,6 +51,9 @@ jobs:
               raise SystemExit(
                   f"Tag/version mismatch: tag={tag}, pyproject={project_version}"
               )
+          entry = Path("docs/release-notes.md").read_text(encoding="utf-8").split("\n## ")[1]
+          if entry.split("\n")[0] != project_version or "TBD" in entry:
+              raise SystemExit(f"docs/release-notes.md: the top entry must be '## {project_version}', with no TBD")
           print(f"Tag/version verified: {tag}")
           PY
 

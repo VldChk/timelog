@@ -35,7 +35,7 @@ Sources of truth:
 - `window_size`, `window_origin`
 - `delete_debt_threshold`
 - `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
-  step; an explicit `compact()` still covers all L0 work, over several steps
+  step, which always takes its first L0 segment, whatever that spans; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
 - Deprecated: the flat spellings `adaptive_<key>`, `compaction_target_bytes`,
   `max_compaction_inputs` and `max_compaction_windows`. Each call that uses one
@@ -226,11 +226,17 @@ So under the default a plain append loop can raise, although every record is
 stored:
 
 - `maintenance="disabled"`: no worker drains the sealed queue. At the default
-  sizes every write raises from about record 218,000 until a `flush()`.
-- `for_low_latency()`: `sealed_wait_ms=0`, so a write raises whenever the sealed
-  queue is full. How often depends on thread timing and on the load: in-order
-  loops rarely fill it, and a load stamped with one timestamp does, because its
-  compaction rewrites one window.
+  sizes every write raises from about record 218,000 until a `flush()`. That is
+  in-order data; out-of-order data gets there sooner, random order by about
+  record 30,000.
+- `for_low_latency()`: `sealed_wait_ms=0`, so every write raises while the sealed
+  queue is full. The one worker flushes nothing while it compacts, so the queue
+  fills when a compaction outlasts the writer's next `sealed_max_runs` memtables,
+  and one such compaction can mean tens of thousands of raises. A compaction
+  copies much when records land across old windows or share one timestamp. A
+  smaller memtable, a batch write or a faster writer fills the queue sooner. An
+  in-order loop, or records at most 1,000 positions late, rarely fills it at the
+  preset's size. Thread timing and the load decide the count.
 - `Timelog()`: a write waits up to `sealed_wait_ms` (default 100 ms) for the
   worker, and raises if the queue is still full.
 
@@ -261,7 +267,8 @@ METHOD reports the smallest timestamp currently visible in the data.)
 - `for_streaming`: background + flush busy policy.
 - `for_bulk_ingest`: disabled maintenance + larger memtable.
 - `for_low_latency`: `busy_policy="raise"` with no wait + small memtable: every write must handle
-  `TimelogBusyError`.
+  `TimelogBusyError`. It leaves `drain_batch_limit` at 0, so one call can free every payload a compaction retired: set
+  it to bound that pause.
 
 ## Zero Semantics
 
@@ -293,7 +300,7 @@ Knob matrix — *steady workload, N=400k, 3 paired-seed medians* (internal compa
 | 8 (default) | 18.7 | 24.9 ms | ~690 ns |
 | 32 | 2.68 | 5.6 ms | ~750 ns |
 
-Measured with 1.4.0, which rewrote every window a compaction touched; a compaction now keeps the full pages its
+Measured on v1.2.0, which like 1.4.0 rewrote every window a compaction touched; a compaction now keeps the full pages its
 new records cannot reach, so for in-order data the write-amp column overstates what is copied (see "In-memory cost
 note" below).
 
@@ -309,7 +316,7 @@ This is the case the default protects against.
 
 ### Guidance
 
-The write-amp and compaction-CPU figures below were measured with 1.4.0. Since compaction keeps pages, in-order
+The write-amp and compaction-CPU figures below were measured on v1.2.0. Since compaction keeps pages, in-order
 data copies about the same at any trigger: 400,000 records at one per ms into a one-hour window rewrite 0.015, 0.004
 and 0 L1 records per record at triggers 2, 8 and 32 (2.185, 0.874 and 0 without page sharing). With 1 % of them
 late at random over the history they still rewrite 2.185, 0.874 and 0: the trade-off below now concerns out-of-order

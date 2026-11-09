@@ -24,7 +24,7 @@
   the Python facade. Its `native` job measures `core/src` and
   `bindings/cpython/src` with gcov and gcovr over the core groups, the binding
   tests and pytest, and fails under its ratchet, `--fail-under-line`: 92 %, line
-  coverage at CP9a, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
+  coverage when the ratchet was set, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
   the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
 - Security analysis: `.github/workflows/codeql.yml` and `.github/workflows/dependency-review.yml`
@@ -36,6 +36,8 @@ gone); `demo/tests/test_ci_harnesses.py` fails if one runs it again.
 
 Detailed test commands and branch-protection checks are in `docs/CI_TESTS.md`.
 Packaging and publishing runbook is in `docs/pypi-release.md`.
+
+A thread exception or an unraisable exception in a test fails that test.
 
 Current release support gates:
 

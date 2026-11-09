@@ -39,7 +39,7 @@ prints both key orders.
 
 The `delete_range` row is not a per-delete constant: it averages 100,000 point deletes, and up to
 v1.4.0 each one cost O(T) in the T tombstones already pending, so the figure grew with the length of
-the run (F-048). Deletes in time order now cost O(log T + k); one that lands before pending tombstones
+the run. Deletes in time order now cost O(log T + k); one that lands before pending tombstones
 still shifts them once, O(T). The row has not been re-measured since.
 
 `bulk_append` measured provenance:
@@ -105,17 +105,18 @@ thread and one payload object per record, on a loaded machine:
 |---|---|---|---|
 | `append` | One `append` per record, in order | Two lists led. | A list stores a pointer. `append()` also registers the payload in the binding's live-handle table and inserts into the engine. With one shared payload the gap was small. |
 | `bulk` | One record of a sorted load in one call | Two lists led, and no preset closed the gap. | `list.extend` copies pointers. `bulk_append()` registers every payload. |
-| `late` | One `append`, with 5 % of the records up to 1,000 positions late | Two lists led. | A late record moves only a short tail of the list. |
+| `late` | One `append`, with 5 % of the records up to 1,000 positions late | Not measured on this load. The review's generator swapped pairs, so 99 % of its records arrived below the newest timestamp; two lists led on it. | A late record moves only a short tail of the list. |
 | `random` | One `append`, in random order | Timelog led a list kept sorted by far. It led `lists-sort-once` narrowly at this size and trailed it at small sizes. | Each insert into a sorted list moves every element behind it, so the cost per record grows with the list. `lists-sort-once` has no sorted view until ingest ends. |
-| `tail` | Append one record, read the newest 100 | Two lists led, by more than on any other row they led. | Each read after a write copied the active memtable. A snapshot now shares that buffer and copies only the out-of-order head (F-043), so this row should move most. |
+| `live` | One `append` in random order, and every 100 records a read of up to 100 rows | Not measured. | A sorted list moves every element behind each insert. A read of a log merges its memtable and L0 segments, so the rate of reads moves the crossover. |
+| `tail` | Append one record, read the newest 100 | Two lists led, by more than on any other row they led. | Each read after a write copied the active memtable. A snapshot now shares that buffer and copies only the out-of-order head, so this row should move most. |
 | `point` | Read the records at one timestamp | Level, on a compacted log. | Both sides are binary searches. |
 | `range` | Read the objects of 100 rows | Two lists led the iterator. `views()` was level with them, and `next_batch()` lay between. | An iterator crosses from C to Python once per row. |
 | `scan` | Visit one row in a Python loop | Two lists led the iterator. `views()` came close. `next_batch()` trailed the iterator. | `next_batch()` builds every pair of its batch before the loop reads one. |
 | `retention` | Cut the oldest 0.5 %, then `len()` | On the time of the call, `cutoff()` beat an eager delete once the store was large, and `lists-offset` beat `cutoff()`. | `cutoff()` adds one tombstone and compaction frees the records later: the work is deferred, not saved. `reclaim_cpu_us_per_cut` in the JSON holds that cost. |
 | `sliding` | One record of a steady window: append, cut every 0.5 %, `len()` | `deque` and `lists-offset` were far cheaper. | They drop references. Timelog also pays for the flushes and compactions that free the records. |
-| `memory` | Resident bytes per record when the store owns all of them | Two lists held less than timelog, and `array` less still. With one shared payload, timelog held less than two lists. | The binding keeps one live-handle entry per distinct payload. That table has since shrunk (F-095), and timelog and two lists now hold about the same; `array` still holds less. |
+| `memory` | Resident bytes per record when the store owns all of them | Two lists held less than timelog, and `array` less still. With one shared payload, timelog held less than two lists. | The binding keeps one live-handle entry per distinct payload. That table has since shrunk, and timelog and two lists now hold about the same; `array` still holds less. |
 
-`sortedkeylist` was the slowest of the three on point lookups, retention and mildly late data, and the fastest on
+`sortedkeylist` was the slowest of the three on point lookups, retention and that swapped load, and the fastest on
 scans.
 
 ### When timelog is the right tool
@@ -137,6 +138,8 @@ oldest records, a `deque` or a head offset is cheaper.
   `--payload shared` runs the other end.
 - Reads run after `flush()` and a finished compaction, a log's best read state. A log with rows in the memtable or in
   L0 merges more sources.
+- A `timelog` cell's clock does not count the worker's CPU on another core; `timelog-manual` runs its maintenance on the
+  clock.
 - Ingest times stop when the loop ends. `settled_ns_per_record` in the JSON holds the flush and compaction after it.
 - Faster reads through `views()` hold only for flushed data with no pending deletes: `views()` skips the memtable and
   does not filter deletes. See [Zero-Copy Views](python-api.md#zero-copy-views).
@@ -150,7 +153,8 @@ oldest records, a `deque` or a head offset is cheaper.
 
 ## Complexity
 
-This table is the one statement of what each operation costs; the other pages point here. It describes the current
+This table is the one statement of what each data operation costs; the other pages point here. `views()`,
+`page_spans()`, the exports, `validate()`, `close()` and `len(it)` have no row. It describes the current
 code and states shapes, not speed. The numbers are in the tables above, with their conditions.
 
 The terms:
@@ -173,9 +177,9 @@ The terms:
 | Operation | Time | Extra space |
 |---|---|---|
 | Snapshot, taken by every read call | O(H) + O(sealed memruns) + O(out-of-order runs) under the writer lock, then O(H log H) off it to sort the head copy. O(1) when the memtable has not changed since the last capture | O(H) |
-| `append`, in order | O(1) amortized | 24 B per record |
-| `append`, out of order | O(log H + T_m / H) amortized: every H records a head flush sorts the head and passes the memtable's tombstones once | 24 B per record |
-| `extend`, `bulk_append` | O(batch): one pass checks the order and one copies, then each out-of-order record costs as above | 24 B per record |
+| `append`, in order | O(1) amortized | 24 B per record charged to the memtable, up to 48 B while the buffers double |
+| `append`, out of order | O(log H + T_m / H) amortized: every H records a head flush sorts the head and passes the memtable's tombstones once | The same |
+| `extend`, `bulk_append` | O(batch): one pass checks the order and one copies, then each out-of-order record costs as above | The same, and up to 73 B per record at the peak of an unsorted batch. Python adds 24 B per record for `bulk_append` and up to 97 B for `extend` (`docs/python-api.md`) for the call |
 | Seal, when the memtable is full | O(H log H) to sort the head, plus O(n + T_m) when tombstones are pending | O(n) when it copies survivors a reader shares |
 | `delete_range`, `delete_before` | O(log T_m + k), plus one O(T_m) shift when the delete lands before pending intervals. Under a reader, a delete that does not start at or past the end of the last pending interval first copies them, O(T_m), under the writer lock | 32 B per interval |
 | `range`, `since`, `until`, `all`, `equal`, iteration | O(log S + K (log P + log T)) to open, plus O(k) per source that holds tombstones in the range when two or more do; then O((M + D) log K + k) to read | O(K + k) |
@@ -184,11 +188,14 @@ The terms:
 | `max_ts`, `prev_ts` | O(K) for the stored bounds, then at most 2 log2(G + 1) + 1 counts | what a count takes |
 | `len()`, `stats()`, range counts | O(log S + K (log P + log T)) to start, plus O(log S + K log P) per interval in the range, plus one step per memtable record under one | O(k) when two or more sources hold tombstones in the range, else O(1) |
 | Flush, per memrun | O(R log r) to merge, O(T) per source that holds tombstones to gather them, O(S + L0 segments) to build the new manifest | O(R), and the records it drops |
-| Compaction step | Selection: O(S), plus O(log S + log P) per window an input touches, O(log S) per input tombstone and one step per L1 segment it covers. Merge: O(I^2 log P) to find the pages it keeps, O(R log I), O(T) per source that holds tombstones. Publish: O(S + L0 segments) | O(S + I + T), one page of output, and the records it drops |
+| Compaction step | Selection: O(S), plus O(log S + log P) per window an input touches, O(log S) per input tombstone and one step per L1 segment it covers. Merge: O(I^2 log P) to find the pages it keeps, O(R log I), O(T) per source that holds tombstones. Publish: O(S + L0 segments). During the window warm-up, O(S + L0 segments) per step to sum the records, and at each estimate a sample of at most 65,536 timestamps and two sorts: at the first compaction, at each doubling up to the warm-up's end, and at every compaction while the median gap stays 0 | O(R) for the new pages, held beside the inputs until the publish; O(S + I + T); one page of merge buffer; and the records it drops |
 | Delete debt, when `delete_debt_threshold` is set | O(L0 segments holding tombstones x T + W) | O(T) |
 
 Conditions that change a row:
 
+- Every Python read or write ends with a drain. With the default `drain_batch_limit=0` it frees every payload maintenance
+  retired, O(retired), and runs their destructors on the caller's thread; `drain_batch_limit=N` bounds it
+  (`docs/configuration.md`).
 - Append through Python adds one payload-table update per record, O(1) amortized. Growing the table is O(live distinct
   payloads).
 - A reader that holds the in-order buffer makes the next growth copy it, O(n) under the writer lock. Doubling keeps
@@ -208,9 +215,9 @@ Conditions that change a row:
 ## Decisions on Constant Factors
 
 - No fast path for an iterator over one source: it runs through the plan, the k-way merge and the tombstone filter
-  like any other, a few ns per record natively, which Python's per-record cost hides (F-109).
+  like any other, a few ns per record natively, which Python's per-record cost hides.
 - `to_numpy()` and `to_dict()` are loops in Python. `views()` exposes timestamps as buffers without one: it is the
-  fast path for bulk export (F-109).
+  fast path for bulk export.
 
 ## Reporting Rules
 
@@ -221,9 +228,11 @@ Conditions that change a row:
 
 ## API Micro-Benchmark
 
-`demo/bench_api.py` measures what the tables at the top of this page show: nanoseconds per call through the Python
-facade, with both key orders and `delete_range` by how many deletes came first. It prints a Markdown table and its
-provenance line (commit, Python, CPU model, pinned core, date, command):
+`demo/bench_api.py` measures what the tables at the top of this page show: nanoseconds through the Python facade, per
+call or per record as each row says, with both key orders and `delete_range` by how many deletes came first. `point`,
+`equal` and `range` create and drop an iterator and read no record, as the v1.3 table's rows did. It prints a Markdown
+table and its provenance line (harness commit, extension hash, asserts on or off, Python, CPU model, pinned core, date,
+command):
 
 ```bash
 PYTHONPATH=python python3 demo/bench_api.py --cpu 6

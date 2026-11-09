@@ -479,3 +479,9 @@ def test_export_1m_smoke():
         print(f"\nto_numpy 1M: {dt_numpy*1000:.1f}ms  to_dict 1M: {dt_dict*1000:.1f}ms")
     finally:
         lg.close()
+
+
+def test_f230_to_numpy_without_numpy_names_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", None)  # an import of it now raises ModuleNotFoundError
+    with Timelog(maintenance="disabled") as log, pytest.raises(ModuleNotFoundError, match=r"timelog-lib\[numpy\]"):
+        log.to_numpy()

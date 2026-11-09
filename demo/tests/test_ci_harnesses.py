@@ -316,7 +316,7 @@ class DocsConsistencyTests(unittest.TestCase):
             cells = [{"workload": w, "structure": s, "unit": unit, "status": "ok", "runs": [2.0, 1.0], "value": 1.0}
                      for w, (unit, structures) in compare.WORKLOADS.items() for s in structures]
             return {"schema": compare.SCHEMA, "records": 2000, "repeat": 2, "payload": "distinct", "python": "3",
-                    "platform": "x", "timelog": "1", "cells": cells}
+                    "platform": "x", "timelog": "1", "provenance": "x", "cells": cells}
 
         def where(doc: dict, workload: str, structure: str) -> dict:
             return next(c for c in doc["cells"] if (c["workload"], c["structure"]) == (workload, structure))
@@ -357,7 +357,8 @@ class DocsConsistencyTests(unittest.TestCase):
             return {"skipped": "not installed"} if structure == "sortedkeylist" else {"value": 1.5, "extra": {}}
 
         with tempfile.TemporaryDirectory() as td, mock.patch.object(compare, "run_cell", cell), \
-                mock.patch.object(compare, "version", lambda: "1"), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(compare, "version", lambda: "1"), mock.patch.object(compare, "provenance", lambda r, n: "x"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             path = Path(td) / "r.json"
             self.assertEqual(compare.main(["--smoke", "--json", str(path)]), 1)
@@ -397,7 +398,7 @@ class DocsConsistencyTests(unittest.TestCase):
             self.assertIn("Binding lock x_lock is not named", " ".join(docs_check._check_binding_locks(root)))
             header.write_text(pristine)
             lld = root / "docs/timelog_lld_gil_free_subinterpreters.md"
-            lld.write_text(lld.read_text().replace("\n## 5.5 ", "\n## 5.5.0 "))
+            lld.write_text(lld.read_text(encoding="utf-8").replace("\n## 5.5 ", "\n## 5.5.0 "), encoding="utf-8")
             self.assertIn("Lock description has no end", " ".join(docs_check._check_binding_locks(root)))
 
 
@@ -764,6 +765,21 @@ class WorkflowTests(unittest.TestCase):
         for workflow in ("tests-pr.yml", "packaging-pr.yml"):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"/VldChk/timelog/actions/workflows/{workflow}/badge.svg?branch=main&event=push)", text)
+
+    def test_f054_a_tag_needs_its_release_notes(self) -> None:
+        step = _steps(_jobs("release-pypi.yml")["verify-tag-version"])["Verify tag matches pyproject version"]
+        script = textwrap.dedent(step.split("<<'PY'\n")[1].split("PY\n")[0])
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "docs").mkdir()
+            (Path(td) / "pyproject.toml").write_text('[project]\nversion = "1.6.0"\n', encoding="utf-8")
+            for heading, body, ok in (("1.6.0", "done", True), ("1.5.0", "done", False),
+                                      ("1.6.0 (unreleased)", "done", False), ("1.6.0", "`TBD at CP11`", False)):
+                with self.subTest(heading=heading, body=body):
+                    (Path(td) / "docs/release-notes.md").write_text(f"# Notes\n\n## {heading}\n\n{body}\n\n## 1.0.0\n\nTBD\n",
+                                                                    encoding="utf-8")
+                    p = subprocess.run([sys.executable, "-c", script], cwd=td, capture_output=True, text=True,
+                                       env={**os.environ, "GITHUB_REF_NAME": "v1.6.0"})
+                    self.assertEqual(p.returncode == 0, ok, p.stderr)
 
     def test_f061_a_tag_publishes_only_from_main(self) -> None:
         # COORD-4, SEC-2: a v* tag on any commit published; the run compared the tag with the version and nothing else.

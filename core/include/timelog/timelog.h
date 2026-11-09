@@ -142,7 +142,7 @@ typedef struct tl_record {
  *                 - Maintenance/flush APIs (tl_flush, tl_maint_step): not
  *                   returned since 1.5, where flushes and compactions publish
  *                   in turn and no publish is lost (F-044).
- *                 - tl_maint_start(): Stop in progress - retry later.
+ *                 - tl_maint_start(), tl_maint_stop(): Stop in progress - retry later.
  * - TL_ENOMEM:    Memory allocation failed. For write APIs (tl_append*),
  *                 this means NO data was inserted - caller can rollback
  *                 (e.g., DECREF handles) and retry later.
@@ -157,7 +157,7 @@ typedef struct tl_record {
  *   (data is already in log)
  * - TL_EBUSY for tl_flush/tl_maint_step: not returned since 1.5 (no publish
  *   conflict, F-044)
- * - TL_EBUSY for tl_maint_start: Retryable after short delay
+ * - TL_EBUSY for tl_maint_start, tl_maint_stop: Retryable after short delay
  * - TL_ENOMEM/TL_EOVERFLOW for writes: Retryable (no data was inserted)
  * - TL_EINVAL, TL_ESTATE: Not retryable without caller fix
  * - TL_EINTERNAL: Usually indicates a bug; may or may not be retryable

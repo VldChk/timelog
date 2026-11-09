@@ -4,7 +4,7 @@
 # A commit that changes shipped files, is not named "fix(F-...)" and has no line here is UNCHECKED and fails
 # revert_check: add its line in the same change. # starts a comment.
 
-# The review's fix stack (audit/review-2026-10/evidence/fixstack/README.md)
+# The review's fix stack
 86e7179 F-021
 0f8ceff F-022
 ad225ba F-023 F-024 F-025 F-027 F-110
@@ -120,3 +120,4 @@ f1924336f none  # F-017, F-129, F-016: docs, tests, and the facade's docstrings;
 c1c326883 none  # F-017: docs only, the retry table's rows
 a7d75cd none  # rel/1.5.0: the version number and the keywords in pyproject.toml; no behaviour to revert
 7e66907 none  # F-051 (rel/1.5.0): a comment in timelog.h
+f7600ca36 none  # F-050, F-051, F-052, F-142 (cp10-fix-a): comments in timelog.h, tl_timelog_internal.h and tl_compaction.h, a _Static_assert's message in py_handle.c, and docstrings in py_timelog.c and the facade that lose a finding number; what is compiled and what runs stay the same

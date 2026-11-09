@@ -447,8 +447,9 @@ def leg_py_asan(L: Leg) -> None:
 
 
 def leg_ft_tsan(L: Leg) -> None:
-    """The free-threaded tests on a stock 3.14t with libtsan preloaded, as CI runs them. The only local leg where PyMutex
-    is not instrumented, so it is the one that sees a revert of F-168's annotations (ft-tsan-full cannot)."""
+    """The free-threaded tests on a stock 3.14t with libtsan preloaded, as CI runs them. The only local leg where
+    CPython's critical sections are not instrumented, so it is the one that sees a revert of what is left of F-168's
+    annotations (ft-tsan-full cannot)."""
     py = interp("314t")
     pkg = L.stage("tsan-ft", L.build("ft-tsan", "RelWithDebInfo", py=py, san="thread"))
     rep = L.a.root / "logs" / "tsan-ft"

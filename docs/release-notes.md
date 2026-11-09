@@ -22,16 +22,17 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 
 **Python: code that raises now**
 
-- No record may sit at `TL_TS_MAX` (D5). `append()`, `log[ts] = obj`, `extend()` and `bulk_append()` raise
+- No record may sit at `TL_TS_MAX`. `append()`, `log[ts] = obj`, `extend()` and `bulk_append()` raise
   `ValueError` at `2**63 - 1` (`sys.maxsize`) and store nothing. To do: stamp far-future records `TL_TS_MAX - 1`.
   `TL_TS_MAX` stays valid as a query or delete bound, and `page_spans(t1, None)` is the open end.
-- `extend()` raises on an invalid timestamp, as `append()` does (D2). A `bool`, `float`, `str`, `None` or `datetime`
+- `extend()` raises on an invalid timestamp, as `append()` does. A `bool`, `float`, `str`, `None` or `datetime`
   raises `TypeError`, a value outside int64 `OverflowError`. 1.4.0 skipped those rows with a `RuntimeWarning`. To do:
   convert timestamps to integers in the log's `time_unit` before the call. Until 2.0, `insert_on_error=True` keeps
   the skipping.
-- `extend()` of a list or tuple stores nothing when a row is bad (D3). To do: drop any code that skips the rows 1.4.0
+- `extend()` of a list or tuple stores nothing when a row is bad. To do: drop any code that skips the rows 1.4.0
   had committed before it retries; send the corrected input whole. An iterator still commits chunk by chunk, and the
-  exception's note counts what stands. `extend()` takes its inputs positionally only.
+  exception's note counts what stands. `extend()` takes its inputs positionally only. A list is held for the call, up
+  to about 97 bytes a row (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
 - `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once. To do: drop any
   code that resends the rest of the input after a busy error. A resend now duplicates records.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
@@ -46,7 +47,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - Failures that 1.4.0 hid now raise. `maint_step()` raises when its flush fails, and `validate()` raises
   `TimelogError` on a broken invariant, where 1.4.0's wheels returned `None` without checking. A refused maintenance
   thread raises `TimelogError`, not `SystemError`. To do: catch `MemoryError` around a `maint_step()` loop that must
-  survive it, and call again: it is transient.
+  survive it, and call again: it is transient. Move a `validate()` out of any per-batch loop: it now walks the whole
+  log, O(N).
 - A `fork()` child inherits a log it cannot run: `start_maintenance()` raises `TimelogError` there. To do: open a new
   log in the child.
 - Pickling a log or a reader raises `TypeError` at `pickle.dumps()` on every protocol. To do: export the records
@@ -186,7 +188,7 @@ hourly.close()
   requirements yourself. The sdist holds only what builds and tests the package: take `docs/` and `demo/` from a
   checkout.
 
-Memview capture now always holds `writer_mu` (D24): the retry and the locked fallback that 1.4.0 carried are gone,
+Memview capture now always holds `writer_mu`: the retry and the locked fallback that 1.4.0 carried are gone,
 since every capture held that lock already. No call, status or result changes, so this one needs nothing from you.
 
 ### Not yet proved on Windows and macOS
@@ -357,8 +359,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   timestamp looks like µs or ns since 1970, above the ms value of
   9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
   future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
-  spends the warning. The warning changes nothing; the record is stored. The first such write
-  spends it, even one that `min_ts` then refuses (F-216).
+  spends the warning. The warning changes nothing; the record is stored. The first such
+  timestamp spends it, unless `min_ts` refuses it (F-216).
 - The adaptive settings `alpha`, `hysteresis_pct`, `warmup_flushes`,
   `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do
   nothing since 1.5: each, as a key of `adaptive=` or as its flat keyword,
@@ -772,6 +774,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
@@ -931,7 +934,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### Docs and project
 
 - `AGENT.md` is gone; `CLAUDE.md` is the guide for agents.
-- `docs/performance.md` has one Complexity table for every operation,
+- `docs/performance.md` has one Complexity table for the data operations,
   with its terms and conditions, and the other pages point to it. Each
   published benchmark table now states the release it was measured on and
   what its run did not record. `demo/bench_api.py` is the tracked harness

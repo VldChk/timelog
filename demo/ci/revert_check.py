@@ -113,8 +113,8 @@ def bind_results(log: Path, wt: Path, bd: Path, py: str, tests: list[tuple[str, 
 
 def bind_status(out: str, name: str) -> str:
     """One binding test's result in ctest -V output: the first PASS or FAIL after '  name...', before the next test's
-    '... '. A test may print a note first, '(index 512 -> 64 slots) PASS'; a failing one prints its message, FAIL,
-    then the harness's stray PASS (F-229). A name followed by neither crashed inside the test."""
+    '... '. A test may print a note first, '(index 512 -> 64 slots) PASS'; a failing one prints its message, then FAIL.
+    A name followed by neither crashed inside the test."""
     m = re.search(rf"\b{re.escape(name)}\.\.\.((?:(?!\.\.\. ).)*?)(PASS|FAIL)", out, re.DOTALL)
     return "not run" if not m else "passed" if m.group(2) == "PASS" else "failed"
 

@@ -3,6 +3,7 @@
 from array import array
 from pathlib import Path
 import contextlib
+import inspect
 import io
 import re
 import time
@@ -18,23 +19,28 @@ needs_docs = pytest.mark.skipif(not DOCS.is_dir(), reason="an sdist holds no doc
 
 
 def run_examples(path: Path) -> dict:
-    """Exec the file's ```python blocks in order in one namespace, as a reader pastes them; `print(x)  # y` must print y."""
+    """Exec the file's ```python blocks in order in one namespace, as a reader pastes them. Each print states its output:
+    `print(x)  # y` must print the line y, in order. A wrong comment on a line that prints nothing stays prose."""
     namespace: dict = {}
-    blocks = re.findall(r"^```python\n(.*?)^```", path.read_text(encoding="utf-8"), re.M | re.S)
+    text = path.read_text(encoding="utf-8")
+    assert set(re.findall(r"^ *```(.*)$", text, re.M)) <= {"", "python", "bash", "text"}, "a block no test would run"
+    blocks = re.findall(r"^```python\n(.*?)^```", text, re.M | re.S)
     assert blocks, f"trigger not reached: no python block in {path}"
     for n, block in enumerate(blocks, 1):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             exec(compile(block, f"{path.name}, block {n}", "exec"), namespace)
-        for expected in re.findall(r"^print\(.*\)\s+# (.+)$", block, re.M):
-            assert expected in out.getvalue(), f"{path.name}, block {n}: {expected} not in {out.getvalue()!r}"
+        lines = iter(out.getvalue().splitlines())
+        for call in re.findall(r"^\s*print\(.*$", block, re.M):
+            stated = re.search(r"\)\s+# (.+)$", call)
+            assert stated, f"{path.name}, block {n}: {call} states no output"
+            assert stated[1] in lines, f"{path.name}, block {n}: {call}, in order, not in {out.getvalue()!r}"
     return namespace
 
 
 def code_words(path: Path) -> set[str]:
-    """The words in the file's `code spans`. A fence line goes first: its odd backticks would pair the rest inside out."""
-    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)
-    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`]+)`", text))))
+    """The words in the file's `code spans`. A span ends with its line, so a fence or a stray backtick inverts nothing."""
+    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`\n]+)`", path.read_text(encoding="utf-8")))))
 
 
 def test_f053_readme_examples_run():
@@ -45,17 +51,18 @@ def test_f053_readme_examples_run():
 def test_f053_getting_started_examples_run():
     namespace = run_examples(DOCS / "getting-started.md")
     assert namespace.get("first") == 0, "trigger not reached: the views() example met no span"
+    assert namespace["rows"] and namespace["at_t"], "the read examples read nothing"
 
 
 @needs_docs
-def test_rel150_the_upgrade_steps_run():
+def test_rel150_the_upgrade_steps_run():  # 2.0 removes what this block shows: that release deletes the block's old steps
     """The 1.5.0 entry's upgrade block does what its lines say; 1.4.0 fails its first print."""
     assert "hourly" in run_examples(DOCS / "release-notes.md"), "trigger not reached: the block stopped early"
 
 
 def test_f131_a_fence_does_not_invert_the_spans_after_it(tmp_path):
     page = tmp_path / "page.md"
-    page.write_text("```python\nin_a_block = 1\n```\nprose `span` prose\n", encoding="utf-8")
+    page.write_text("- item:\n\n   ```python\n   in_a_block = 1\n   ```\n\na ` stray\n\nprose `span` prose\n", encoding="utf-8")
     assert code_words(page) == {"span"}
 
 
@@ -76,6 +83,24 @@ def test_f131_configuration_doc_mentions_constructor_options():
     options = {k for k in TimelogOptions.__annotations__ if not k.startswith("adaptive_")}
     assert "drain_batch_limit" in options and "maintenance_wakeup_ms" in options, "trigger not reached"
     assert sorted(options - code_words(DOCS / "configuration.md")) == []
+
+
+@needs_docs
+def test_f131_documented_signatures_are_the_real_ones():
+    """A bullet that gives defaults is the signature. append and extend list overloads: test_f131_documented_call_forms calls them."""
+    seen = set()
+    for name, args in re.findall(r"^- `(\w+)\(([^`]*=[^`]*)\)`", (DOCS / "python-api.md").read_text(encoding="utf-8"), re.M):
+        if name in ("append", "extend"):
+            continue
+        real, star = [], False
+        for p in list(inspect.signature(getattr(Timelog, name)).parameters.values())[1:]:
+            if p.kind is p.KEYWORD_ONLY and not star:
+                real.append("*")
+                star = True
+            real.append(p.name if p.default is p.empty else f"{p.name}={p.default!r}")
+        assert args.replace('"', "'") == ", ".join(real), name
+        seen.add(name)
+    assert seen == {"bulk_append", "to_dict", "to_numpy", "views", "page_spans"}, "trigger not reached"
 
 
 def test_f131_documented_call_forms():

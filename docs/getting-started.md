@@ -28,7 +28,8 @@ Runtime support:
 
 ## Source Build (Development)
 
-For local source builds, use CMake and the CPython binding target:
+For local source builds, use CMake and the CPython binding target. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+`-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -82,7 +83,7 @@ objects = [{"event": "a"}, {"event": "b"}, {"event": "c"}]
 
 log.bulk_append(timestamps, objects)
 log.flush()
-print(list(log[100:103]))
+print(list(log[100:103]))  # [(100, {'event': 'a'}), (101, {'event': 'b'}), (102, {'event': 'c'})]
 log.close()
 ```
 

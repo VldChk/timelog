@@ -114,7 +114,7 @@ log[1_700_000_000_000] = {"event": "tick"}
 
 # Half-open range query [t1, t2)
 rows = list(log[1_700_000_000_000:1_700_000_000_001])
-print(rows)
+print(rows)  # [(1700000000000, {'event': 'tick'})]
 
 log.close()  # deterministic cleanup; finalizer cleanup is best-effort
 ```
@@ -289,7 +289,7 @@ Methodology and context:
 - `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`
 - `docs/BENCHMARK_REPORT.md`
 
-Every operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
+Each data operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
 
 - in-order append is amortized O(1); an out-of-order record adds its share of one sort per head chunk,
 - point and range reads cost one search per source, and maintenance keeps the sources few,
@@ -312,7 +312,8 @@ MIT. See `LICENSE`.
 
 ## Contributing
 
-PRs are welcome. Run core validation locally:
+PRs are welcome. Run core validation locally. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+`-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON

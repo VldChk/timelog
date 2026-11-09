@@ -21,7 +21,7 @@
  * 5. Support a handle-drop callback when records are retired
  *
  * Stages (run sequentially per compaction):
- *   tl_compact_needed   -- cheap trigger check
+ *   tl_compact_needed   -- trigger check, with a delete-debt sweep when the threshold is set
  *   tl_compact_select   -- pin manifest, choose input segments
  *   tl_compact_merge    -- k-way merge with tombstone filtering (off-lock)
  *   tl_compact_publish  -- atomically swap to a new manifest

@@ -24,7 +24,7 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation; the
 
 `Contract`
 - `TL_EBUSY` from `tl_maint_start()` / `tl_maint_stop()` means a stop is in progress: retry later. Flush and
-  `tl_maint_step()` no longer return it for publish contention: flushes and compactions publish in turn (F-044).
+  `tl_maint_step()` no longer return it for publish contention: flushes and compactions publish in turn.
   In Python these calls wait for each other, so `start_maintenance()` and `stop_maintenance()` do not raise it.
 - `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation. The
   exception is Python's `extend()`: it commits chunks of 1,024 records, and the chunks before the failure stay stored

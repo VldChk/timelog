@@ -68,6 +68,9 @@ Compatibility markers:
    - synthetic 20% OOO leg
    - mixed synthetic leg (5% primary + 20% alternate)
 
+4. The gate fails on `CONFIRMED_ENGINE_BUG`, `CHECKER_BUG` and `UNCONFIRMED_TRANSIENT`. Boundary probes run every 100
+   operations and side probes every 200, and CI passes a per-run seed (`--seed ${{ github.run_id }}`).
+
 ## Core Group List
 
 The grouped core run uses these 14 groups, registered as `core_group_<name>`

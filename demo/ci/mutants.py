@@ -3206,13 +3206,13 @@ mut("F-082", "py", "killed",
     kills="py_f082_harness_tests",
     why="a binding test prints PASS after its assertion failed, as in v1.4.0 (py_f082_harness_tests)")
 mut("F-131-fence", "py", "killed",
-    ("python/tests/test_docs_examples.py", """    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)\n""",
-     """    text = path.read_text(encoding="utf-8")   # MUTANT\n"""),
+    ("python/tests/test_docs_examples.py", """re.findall(r"`([^`\\n]+)`", path""", """re.findall(r"`([^`]+)`", path"""),
     why="the doc checks read the words after a fence inside out: prose counts as named and a real span as missing "
         "(test_f131_a_fence_does_not_invert_the_spans_after_it)")
 
 # ---- guide-and-complexity (CP10): the API micro-benchmark behind docs/performance.md (F-057) -------------------------
-mut("F-057", "py", "killed", ("demo/bench_api.py", "    print(provenance(a))\n", ""),
+mut("F-057", "py", "killed",
+    ("demo/bench_api.py", """    print(f"Provenance: {build_line(a.cpu)}, N={a.n}, median of {a.runs} runs, {a.warmups} warm-ups.")\n""", ""),
     why="the API harness prints numbers with no commit, CPU, core or command, as the published tables were "
         "(test_f057_every_row_and_the_provenance_line)")
 
@@ -3228,6 +3228,35 @@ mut("rel150-upgrade-code", "py", "killed",
      "            **_fold_deprecated(changes)})"),
     kills="test_rel150_the_upgrade_steps_run",
     why="configure() resets what it was not passed, as in 1.4.0: the upgrade notes' step says it keeps it")
+
+# ---- cp10-fix-a (CP10 fix-up): honest harnesses for CP11, examples that cannot go false in silence, a tag with no notes --
+mut("F-057-count", "py", "killed", ("demo/bench_api.py", "            ap(o)\n", "            pass\n"),
+    why="a row of the API harness measures nothing and still prints a number (test_f057_every_row_and_the_provenance_line)")
+mut("F-057-provenance", "py", "killed",
+    ("demo/bench_api.py", """            f"extension sha256 {hashlib.sha256(so).hexdigest()[:12]}, asserts {asserts}, "\n""", ""),
+    why="a provenance line that cannot tell two builds apart, or a Debug build from a Release one "
+        "(test_f057_every_row_and_the_provenance_line)")
+mut("F-151-late", "py", "killed",
+    ("demo/compare_baselines.py", """        due = [i + rng.randint(1, 1000) if rng.random() < 0.05 else i for i in range(n)]
+        ts = [t for _, t in sorted(zip(due, ts))]
+""", """        for i in range(n):
+            if rng.random() < 0.05:
+                j = min(n - 1, i + rng.randint(1, 1000))
+                ts[i], ts[j] = ts[j], ts[i]
+"""),
+    why="the late load makes 99 % of its records arrive below the newest timestamp, as the first draft did (test_f151_late_means_late)")
+mut("F-053-exact", "py", "killed",
+    ("README.md", "print(log[10])             # ['B']", "print(log[10])             # [(10, 'B')]"),
+    why="an example's stated output is only found somewhere in the block's output (test_f053_readme_examples_run)")
+mut("F-131-signature", "py", "killed",
+    ("docs/python-api.md", """`views(t1=None, t2=None, *, kind="segment")`""", """`views(t1=None, t2=None, kind="segment")`"""),
+    why="F-131's wrong signature comes back to the page (test_f131_documented_signatures_are_the_real_ones)")
+mut("F-230", "py", "killed",
+    ("python/timelog/__init__.py", """raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc""", "raise"),
+    why="to_numpy() without numpy does not name the extra (test_f230_to_numpy_without_numpy_names_the_extra)")
+mut("F-054-tag", "ci", "killed",
+    (".github/workflows/release-pypi.yml", """if entry.split("\\n")[0] != project_version or "TBD" in entry:""", "if False:"),
+    why="a tag publishes with TBD or no entry in the release notes (test_f054_a_tag_needs_its_release_notes)")
 
 
 def failures(out: str, rc: int) -> list[str]:
