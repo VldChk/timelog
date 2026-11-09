@@ -2196,10 +2196,7 @@ class MatrixMachineryTests(unittest.TestCase):
     def test_f173_py_append_is_held_to_the_owners_110_ceiling(self) -> None:
         ab = _ab(self)
         # D29 with CP4-C-8 (owner, 26 Oct): a signed 1.10 ceiling against v1.4.0
-        path = REPO_ROOT / "benchmarks" / "accepted.txt"
-        if not path.is_file():  # the py-313 leg's demo home holds no benchmarks
-            self.skipTest("no benchmarks/accepted.txt here")
-        text = path.read_text(encoding="utf-8")
+        text = (REPO_ROOT / "benchmarks" / "accepted.txt").read_text(encoding="utf-8")  # _ab's guard: it sits beside ab.py
         self.assertTrue(_verdict(ab, text, 1.05).startswith("accepted"))
         self.assertIn("above the accepted ceiling 1.1 ", _verdict(ab, text, 1.15))
 
