@@ -192,8 +192,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - The MSVC Debug build and its `core-debug-windows` job: the mutex owner check as a relaxed atomic (F-035) and
   `TL_ASSERT`'s string under `/WX` (F-040). MSVC Release builds drop a C4702 pragma (F-112) and an `<intrin.h>`
   include (F-117).
-- The MinGW items under "C library, build and wheels" were checked with clang only: a type-check against stub Windows headers and a MinGW-target
-  configure (F-160). No CI job builds MinGW yet.
+- The MinGW items under "C library, build and wheels" were checked with clang only: a type-check against stub Windows
+  headers and a MinGW-target configure (F-160). No CI job builds MinGW yet.
 - Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
   and the Windows and macOS wheels of the release workflows, have not run these sources.
 
@@ -815,25 +815,25 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 #### C API
 
-- C API: a custom allocator is all or nothing. `tl_open()` rejects a partial
+- A custom allocator is all or nothing. `tl_open()` rejects a partial
   set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
   `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
   libc for every allocation.
-- C API: `tl_open()` rejects a NaN `delete_debt_threshold` with `TL_EINVAL`;
+- `tl_open()` rejects a NaN `delete_debt_threshold` with `TL_EINVAL`;
   1.4.0 accepted it and silently switched the delete-debt trigger off (Python
   already rejected it).
-- C API: a failed maintenance-thread start is logged at `TL_LOG_ERROR` through
+- A failed maintenance-thread start is logged at `TL_LOG_ERROR` through
   `log_fn` before `tl_open()` / `tl_maint_start()` return `TL_EINTERNAL`.
-- C API: new `tl_wait_backpressure(tl, timeout_ms)` performs the bounded
+- New `tl_wait_backpressure(tl, timeout_ms)` performs the bounded
   backpressure wait outside a write call: open with `sealed_wait_ms = 0`, and
   after a write returns `TL_EBUSY` wait where blocking is acceptable.
   `backpressure_waits` now counts real waits only: a busy write with
   `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
-- C API: `tl_stats_t` gains `maint_failures` at the end. C code that uses
+- `tl_stats_t` gains `maint_failures` at the end. C code that uses
   `tl_stats_t` must be rebuilt against the new header: an old binary run
   against the new shared library gets 8 bytes written past its `tl_stats_t`
   (memory corruption). Wheels are unaffected.
-- C API, maintenance: `tl_maint_step()` returns the status of a failed flush
+- `tl_maint_step()` returns the status of a failed flush
   instead of `TL_EOF`, so call it while it returns `TL_OK` (a loop that waits
   for `TL_EOF` spins on a persistent failure); a failed step consumes an
   explicit `tl_compact()` request unless it failed with `TL_ENOMEM` or
@@ -900,24 +900,24 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 #### Packaging, security and docs
 
-- Packaging: the metadata states the licence in the PEP 639 form,
+- The metadata states the licence in the PEP 639 form,
   `License-Expression: MIT` and `License-File: LICENSE` (Metadata-Version
   2.4), instead of the whole licence text and a licence classifier. Building
   from source needs scikit-build-core 0.11 or later; pip fetches it.
-- Packaging: `pip install "timelog-lib[numpy]"` installs numpy for
+- `pip install "timelog-lib[numpy]"` installs numpy for
   `to_numpy()`; the keywords are new; the classifiers add `Typing :: Typed`, CPython only and
   free-threading beta, and the project page links the documentation and this
   changelog.
-- Packaging: the sdist holds only what builds and tests the package:
+- The sdist holds only what builds and tests the package:
   `core/`, `bindings/`, `python/`, `CMakeLists.txt`, `pyproject.toml`,
   `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
   the demos, the agent notes, coverage data with a local path, and any
   untracked file at the top of the tree it was built from.
-- Security: `SECURITY.md` says how to report a vulnerability (privately,
+- `SECURITY.md` says how to report a vulnerability (privately,
   through GitHub's private vulnerability reporting), what a report should
   give, and that only the latest minor release gets security fixes. 1.4.0
   had no security policy.
-- Docs: `docs/python-api.md` now covers the whole public surface: the iterator
+- `docs/python-api.md` now covers the whole public surface: the iterator
   and span attributes, the `stats()` keys and the `timelog-lib[numpy]` extra.
 
 ### For contributors
@@ -925,26 +925,27 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### Docs and project
 
 - `AGENT.md` is gone; `CLAUDE.md` is the guide for agents.
-- Docs: `docs/performance.md` has one Complexity table for every operation,
+- `docs/performance.md` has one Complexity table for every operation,
   with its terms and conditions, and the other pages point to it. Each
   published benchmark table now states the release it was measured on and
   what its run did not record. `demo/bench_api.py` is the tracked harness
   behind those tables: it prints both key orders and its own provenance line.
 - `python/tests/test_docs_examples.py` runs the README and getting-started
-  examples and these upgrade notes, and fails when `docs/python-api.md` or `docs/configuration.md` leaves
+  examples and these upgrade notes, and fails
+  when `docs/python-api.md` or `docs/configuration.md` leaves
   out a public name, a `stats()` key or a constructor option.
 - `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch to push: `TIP`'s history
   with the private `lab/` filtered out and the revert maps' commit IDs rewritten.
   The matrix's lab legs skip with that reason in a checkout without `lab/`.
 - `demo/compare_baselines.py` compares timelog with plain lists, `array`, `deque` and
   `SortedKeyList`; `docs/performance.md` says when timelog is and is not the right tool (F-151).
-- Contributing: `docs/CI_TESTS.md` specifies the two rulesets for `main`, which
+- `docs/CI_TESTS.md` specifies the two rulesets for `main`, which
   are repository settings no file can prove: a change reaches `main` only
   through a pull request whose required checks pass, the release commit too,
   and the admin cannot push to it. It lists the 29 required checks, every job
   that runs on each pull request but Coverage. 1.4.0's list left out the ASan
   and CodeQL jobs, and no check was required.
-- Release: a `v*` tag publishes to PyPI only when the tagged commit is on
+- A `v*` tag publishes to PyPI only when the tagged commit is on
   `main`, tests-pr and sanitizers pass on it in full, and its sdist installs in
   a fresh venv and passes the suite; then the `pypi` environment waits for its
   reviewer, a repository setting. 1.4.0 published any `v*` tag once the sdist
@@ -953,12 +954,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 #### Build
 
-- Build: the version lives only in `pyproject.toml`; CMake reads it from
+- The version lives only in `pyproject.toml`; CMake reads it from
   there, so a vendored copy of the sources needs that file too.
-- Build: `TIMELOG_BUILD_DEMOS` defaults to `OFF`. Plain `cmake` then configures
+- `TIMELOG_BUILD_DEMOS` defaults to `OFF`. Plain `cmake` then configures
   an unpacked sdist, which ships no `demo/`; `-DTIMELOG_BUILD_DEMOS=ON` asks for
   the native benchmark in a checkout.
-- Build: the `adaptive_segmentation_demo` target of `TIMELOG_BUILD_DEMOS` is
+- The `adaptive_segmentation_demo` target of `TIMELOG_BUILD_DEMOS` is
   gone; it waited on `adaptive_flush_count`, which reads 0 since 1.5.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
@@ -976,14 +977,14 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - C test suite (`test_timelog`): a failed threaded test ends the run (1.4.0
   kept going while its threads ran on), and on POSIX a test still running
   after 300 s ends it with exit code 124.
-- C test suite: a `TL_TEST_GROUPS` or `TL_TEST_FILTER` selection that runs no
+- A `TL_TEST_GROUPS` or `TL_TEST_FILTER` selection that runs no
   test exits 1 (1.4.0 passed with 0 tests), and `ctest` runs the stress group
   in short mode (`core_group_stress`, 4 tests, about 10 s; 1.4.0 ran none).
-- C test suite: `test_timelog` carries its LeakSanitizer suppressions, so
+- `test_timelog` carries its LeakSanitizer suppressions, so
   `ctest` and a direct run on a Debug (ASan) tree pass without
   `LSAN_OPTIONS`; 1.4.0 failed `timelog_tests` and
   `core_group_snapshot_lifetime` unless it was set by hand.
-- C test suite: the expected-failure entries `core_f060_empty_selection` and
+- The expected-failure entries `core_f060_empty_selection` and
   `core_f149_ub_canary` pass only when their binary exits non-zero with its
   own message (`no tests ran`; UBSan's `runtime error: signed integer
   overflow`), through `core/tests/expect_fail.cmake`. As `WILL_FAIL` entries
@@ -997,7 +998,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 #### Correctness E2E and benchmarks
 
-- CI: Correctness E2E fails when the checker crashes after writing a passing
+- Correctness E2E fails when the checker crashes after writing a passing
   summary, when the summary is missing or unreadable, when `close()` or a
   non-busy `flush()` raises at shutdown, and on an `UNCONFIRMED_TRANSIENT`
   result (a wrong answer that a re-query no longer shows); its side probes
@@ -1035,7 +1036,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 #### CI jobs
 
-- CI: tests-pr runs the core, binding, facade and demo tests on Linux, Windows
+- Tests-pr runs the core, binding, facade and demo tests on Linux, Windows
   and macOS for CPython 3.12, 3.13 and 3.14, on Linux 3.14t with no
   `PYTHON_GIL` set, and on native Linux arm64 for 3.13 and 3.14t, where hardware
   can reorder what an x86 host never does. Before, macOS built no core or binding test, 3.14t never
@@ -1044,15 +1045,15 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   suite on a `Py_DEBUG` CPython 3.14 with a Debug engine, and the
   compatibility freethreading leg builds the binding's test seams and runs
   the seam tests.
-- CI: tests-pr, packaging-pr and docs-check also run on every push to `main`,
+- Tests-pr, packaging-pr and docs-check also run on every push to `main`,
   so the Release-mode, Windows, macOS and packaging suites check what lands
   there; tests-pr and sanitizers can be called by a release workflow
   (`workflow_call`). The README's Tests and Packaging badges show `main`'s
   push runs, not the last run of any branch.
-- CI: `coverage.yml`'s new `native` job measures the C code (gcov, gcovr) over
+- `coverage.yml`'s new `native` job measures the C code (gcov, gcovr) over
   the core groups, the binding tests and pytest, and fails under a ratchet of
   92 % of lines.
-- CI: a `typing` job in `tests-pr.yml` runs ruff, mypy `--strict` and pyright
+- A `typing` job in `tests-pr.yml` runs ruff, mypy `--strict` and pyright
   (pinned) on `python/timelog`, type-checks the clients in
   `python/tests/typing` (`client_ok.py` must pass; every line of
   `client_bad.py` must fail, with a targeted ignore that turns into an error
@@ -1060,17 +1061,17 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `python/tests/typing/stubtest-allowlist.txt`, then without it and with
   `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
   hides only the positional-only parameters the stub keeps on purpose.
-- CI: a `core-debug-windows` job in `tests-pr.yml` builds the core tests in
+- A `core-debug-windows` job in `tests-pr.yml` builds the core tests in
   Debug with MSVC and runs them, so the debug-only code (assertions, the lock
   tracker, the mutex owner check) compiles and runs on Windows; the Windows
   test job builds Release only.
-- CI: `demo/ci/check_docs_consistency.py` runs its self-check first and also
+- `demo/ci/check_docs_consistency.py` runs its self-check first and also
   reads `README.md`, `CLAUDE.md`, `ONE_PAGER.md` and `SECURITY.md`. It fails on
   a broken link there, a stated current version other than `pyproject.toml`'s,
   a backtick path that does not exist, and a workflow that
   `docs/testing-and-ci.md` does not name. In 1.4.0 its `--self-check` failed
   and no job ran it.
-- CI: the Layer A gate (`demo/ci/check_layer_a_static.py`) checks generic
+- The Layer A gate (`demo/ci/check_layer_a_static.py`) checks generic
   rules instead of historical names: process-global Python objects and
   static non-atomic scalars, static or extern `PyTypeObject` objects, the
   `PyGILState` attach calls, `PyState_*` lookups, single-phase
@@ -1082,12 +1083,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   at file scope with or without `static` or `extern`, or `static` in a function,
   thread-local ones too; its generic rules matched only lines that start with
   `static`, and only Python object pointers without it.
-- CI: a compat leg (`demo/ci/run_compat_baseline.py`) whose process exits
+- A compat leg (`demo/ci/run_compat_baseline.py`) whose process exits
   non-zero fails whatever pytest's counts say (a crash, an abort, TSan's exit
   66; the summary table has an Exit column); a leg still running after 20
   minutes is stopped with every thread's stack; the log has each leg's pytest
   output and the child's stderr (1.4.0 dropped both).
-- CI: a new `thread-sanitizer-core` job runs the C core groups under
+- A new `thread-sanitizer-core` job runs the C core groups under
   ThreadSanitizer (RelWithDebInfo, no suppressions), and both Python TSan jobs
   now fail the workflow. In 1.4.0 the two TSan jobs were advisory and the C
   suite never ran under TSan.
@@ -1110,38 +1111,38 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   (ft-tsan-full) still counts it. The GIL-build subinterpreter job counts both a race after a finished
   thread and one in the collector's traversal (`tsan-gate --gil-build`), and
   the gate fails when its report directory is missing.
-- CI: every Linux wheel that packaging-pr and the two release workflows build
+- Every Linux wheel that packaging-pr and the two release workflows build
   (x86_64 and aarch64) is checked for full RELRO (a `GNU_RELRO` segment as well
   as `BIND_NOW`), a stack protector and FORTIFY_SOURCE imports, by
   `demo/ci/wheel_hardening.py`. The check ran on packaging-pr's x86_64 wheels
   only and read `BIND_NOW` alone.
-- CI: the free-threaded TSan job and every compat leg (the subinterpreter
+- The free-threaded TSan job and every compat leg (the subinterpreter
   stress leg too) run the stress tests at full depth; only the wheel and
   packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
-- CI: the main-branch compatibility workflow runs the C stress group at full
+- The main-branch compatibility workflow runs the C stress group at full
   depth (`TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 test_timelog`); `ctest`
   and the PR jobs run its short mode. No CI job ran the full depth before.
-- CI: packaging-pr's cp313 leg and both release workflows check the sdist's
+- Packaging-pr's cp313 leg and both release workflows check the sdist's
   contents, its top level and the file types below it
   (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
   install the package from the sdist alone and run the suite on it. The
   tracked `.coverage` and `coverage.xml` are gone and ignored.
-- CI: the Claude Code workflows are gone. `claude.yml` (`@claude` mentions)
+- The Claude Code workflows are gone. `claude.yml` (`@claude` mentions)
   skipped all 54 of its runs, and the `claude-review` check
   (`claude-code-review.yml`) posted no review in 34. Both used the action,
   which takes an App token that can write contents, issues and pull requests.
   `demo/tests/test_ci_harnesses.py` fails if a workflow runs Claude Code again.
-- CI: CodeQL, Correctness E2E (Main) and Benchmark Methodology (Main) have no
+- CodeQL, Correctness E2E (Main) and Benchmark Methodology (Main) have no
   weekly schedule any more; they run on pushes to `main` (CodeQL on pull
   requests too) and on demand. GitHub disables a workflow with a schedule
   after 60 days without activity, and it had disabled all three since
   September 2026; enabling them again is a repository setting.
-- CI: the path filters of Benchmark Methodology and Correctness E2E (PR and
+- The path filters of Benchmark Methodology and Correctness E2E (PR and
   Main) and of Compatibility Baseline (Main) name `CMakeLists.txt` and
   `pyproject.toml`, whose version CMake reads; the compatibility one also
   names `requirements-test.txt`, which it installs. The 1.4.0 release commit
   changed only such files and started neither main-branch run.
-- CI: every workflow's token reads only (`permissions: contents: read` at
+- Every workflow's token reads only (`permissions: contents: read` at
   the top), and a job that needs more asks for it itself: CodeQL's analysis
   `security-events: write`, Coverage's Codecov upload and the two publish
   jobs `id-token: write`. Before, nine workflows took the repository's
@@ -1162,7 +1163,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `.github/build-requirements.txt`. 1.4.0's publish job ran
   `pypa/gh-action-pypi-publish@release/v1`, a branch, and every build took
   the latest tools.
-- CI: Dependabot (`.github/dependabot.yml`) opens one grouped pull request a
+- Dependabot (`.github/dependabot.yml`) opens one grouped pull request a
   week for the action pins and one for the Python tooling:
   `requirements-test.txt`, `pyproject.toml` and the two requirements files in
   `.github`. 1.4.0 had no update automation; Dependabot's alerts and
