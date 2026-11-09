@@ -3197,6 +3197,11 @@ mut("F-082", "py", "killed",
     ("bindings/cpython/tests/py_test_harness.h", '        if (tests_failed == failed_before) printf("PASS\\n"); \\\n', '        if (tests_failed >= failed_before) printf("PASS\\n"); /* MUTANT */ \\\n'),
     kills="py_f082_harness_tests",
     why="a binding test prints PASS after its assertion failed, as in v1.4.0 (py_f082_harness_tests)")
+mut("F-131-fence", "py", "killed",
+    ("python/tests/test_docs_examples.py", """    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)\n""",
+     """    text = path.read_text(encoding="utf-8")   # MUTANT\n"""),
+    why="the doc checks read the words after a fence inside out: prose counts as named and a real span as missing "
+        "(test_f131_a_fence_does_not_invert_the_spans_after_it)")
 
 
 def failures(out: str, rc: int) -> list[str]:
