@@ -300,7 +300,7 @@ Knob matrix — *steady workload, N=400k, 3 paired-seed medians* (internal compa
 | 8 (default) | 18.7 | 24.9 ms | ~690 ns |
 | 32 | 2.68 | 5.6 ms | ~750 ns |
 
-Measured with 1.4.0, which rewrote every window a compaction touched; a compaction now keeps the full pages its
+Measured on v1.2.0, which like 1.4.0 rewrote every window a compaction touched; a compaction now keeps the full pages its
 new records cannot reach, so for in-order data the write-amp column overstates what is copied (see "In-memory cost
 note" below).
 
@@ -316,7 +316,7 @@ This is the case the default protects against.
 
 ### Guidance
 
-The write-amp and compaction-CPU figures below were measured with 1.4.0. Since compaction keeps pages, in-order
+The write-amp and compaction-CPU figures below were measured on v1.2.0. Since compaction keeps pages, in-order
 data copies about the same at any trigger: 400,000 records at one per ms into a one-hour window rewrite 0.015, 0.004
 and 0 L1 records per record at triggers 2, 8 and 32 (2.185, 0.874 and 0 without page sharing). With 1 % of them
 late at random over the history they still rewrite 2.185, 0.874 and 0: the trade-off below now concerns out-of-order
