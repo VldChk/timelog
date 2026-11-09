@@ -255,10 +255,10 @@ def main() -> int:
     env = {s: {**os.environ, "PYTHONPATH": str(d / "pkg"), "PYTHONDONTWRITEBYTECODE": "1"} for s, d in sides.items()}
     cmds = {}
     for line in run([out / "a" / "micro", "--list"]).stdout.splitlines():
-        name, tags, unit = line.split()
+        name, tags, unit = line.split(None, 2)  # a unit may have spaces: py_gc_payloads' "x list"
         cmds[name] = (tags, unit, lambda s, name=name: [out / s / "micro", name])
     for line in run([a.py, HERE / "micro.py", "--list"], env=env["a"], cwd=out).stdout.splitlines():
-        name, tags, unit = line.split()
+        name, tags, unit = line.split(None, 2)  # a unit may have spaces: py_gc_payloads' "x list"
         cmds[name] = (tags, unit, lambda s, name=name: [a.py, HERE / "micro.py", name])
     only = [x for x in a.only.split(",") if x]
     rows = {x: {"name": x, "findings": cmds[x][0], "unit": cmds[x][1], "a": [], "b": [], "skip_a": "", "skip_b": ""}
