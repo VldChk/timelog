@@ -581,20 +581,13 @@ AB = "benchmarks/ab.py"
 mut("F-191-srctree", "ci", "killed", (AB, "        shutil.rmtree(bd, ignore_errors=True)\n", ""),
     why="a source tree reuses the side's kept build dir: a tree with old file times rebuilds nothing (cp0-v-1)")
 mut("F-184-duplicate", "ci", "killed",
-    (AB, '        if w[2] in [x[1] for x in acc.get(w[0], [])]:\n', "        if False:   # MUTANT\n"),
-    why="a second accepted.txt line for one benchmark and checkpoint is never used, unseen (cp0-v-4)")
+    (AB, '        if w[0] in acc:\n', "        if False:   # MUTANT\n"),
+    why="a second accepted.txt line for one benchmark replaces the first, unseen (cp0-v-4)")
 mut("F-184-sign-off", "ci", "killed", (AB, "    if not SIGNED.fullmatch(sign):\n", '    if sign == "pending":   # MUTANT\n'),
     why="any sign-off word but pending signs a line, even TODO (cp0-v-3)")
-mut("F-184-line-choice", "ci", "killed",
-    (AB, 'if x[1] != "-" and not passed(x[1], commit)),', 'if x[1] != "-"),   # MUTANT'),
-    why="the first line applies whatever B's history holds: py_append keeps its 1.40 ceiling after cp-4 (D29)")
-mut("F-184-never-lapses", "ci", "killed",
-    (AB, 'next((x for x in lines if x[1] == "-"), None))',
-     'next((x for x in lines if x[1] == "-" and not passed(x[1], commit)), None))   # MUTANT'),
-    why="the line with checkpoint - lapses like the others: no bar once every tag is in B, or B is unknown (D29)")
 mut("F-173-ceiling", "ci", "killed",
-    ("benchmarks/accepted.txt", "py_append F-173 - 1.10 owner-2026-10-26", "py_append F-173 - 1.40 owner-2026-10-26"),
-    why="py_append keeps the 1.40 bar after cp-4, where the owner signed 1.10 against v1.4.0 (D29, CP4-C-8)")
+    ("benchmarks/accepted.txt", "py_append F-173 1.10 owner-2026-10-26", "py_append F-173 1.40 owner-2026-10-26"),
+    why="py_append passes at a 1.40 bar, where the owner signed 1.10 against v1.4.0 (D29, CP4-C-8)")
 
 # ---- Correctness E2E driver and checker (suite e2e) -----------------------------------------------------------------
 CC, CK = "demo/correctness_ci.py", "demo/correctness_checker.py"
