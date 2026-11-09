@@ -832,10 +832,11 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
 /*===========================================================================
  * Flush Implementation
  *
- * Flush uses the rebase-publish pattern (shared with compaction) to keep the
- * writer_mu critical section to a pointer compare and pointer swap. All page
- * and segment construction happens off-lock; only manifest publication and
- * the seqlock transition run while writers are blocked.
+ * Flush is a strict publish: TL_EBUSY if the manifest changed since its base.
+ * A compaction publishes under flush_mu too, which the flush holds, so only a
+ * test hook makes that compare fail. Only a compaction rebases (F-044). The
+ * writer_mu critical section is the pointer compare, the pointer swap and the
+ * memrun pop. All page and segment construction happens off-lock.
  *===========================================================================*/
 
 #ifdef TL_TEST_HOOKS
