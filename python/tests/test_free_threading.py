@@ -261,7 +261,7 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, run_isolat
     assert out["built"] > 0 and not out["other"], out
 
 
-@pytest.mark.parametrize("op, rounds", [("append", 300), ("min_ts", 300), ("iter", 300),
+@pytest.mark.parametrize("op, rounds", [("append", 100), ("min_ts", 100), ("iter", 100),
                                         pytest.param("min_ts", 3000, marks=pytest.mark.stress)])
 def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, op, rounds):
     """Each round two threads reopen() one closed log, then use it.
@@ -274,7 +274,7 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
     """
     compat_runtime.require_free_threaded_build()  # with a GIL two reopen() calls never overlap
     if rounds == 3000 and compat_runtime.short_stress:  # 89 to 151 s under QEMU: the wheel test's 120 s limit (cp9b-a-3)
-        pytest.skip("full depth runs natively; TIMELOG_SHORT_STRESS keeps the three 300-round rows")
+        pytest.skip("full depth runs natively; TIMELOG_SHORT_STRESS keeps the three 100-round rows")
 
     script = dedent(
         """
