@@ -483,6 +483,33 @@ TEST_DECLARE(api_write_delete_range) {
     tl_close(tl);
 }
 
+TEST_DECLARE(f051_delete_range_empty_is_a_no_op_reversed_is_einval) {
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
+
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 100));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MIN, TL_TS_MIN));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, TL_TS_MAX, TL_TS_MAX));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_before(tl, TL_TS_MIN));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_delete_range(tl, 101, 100));
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_MSG(stats.tombstone_count == 0, "an empty or reversed range left a tombstone");
+    tl_snapshot_release(snap);
+
+    /* The check above can see a tombstone: a real range counts. */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 100, 101));
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
+    TEST_ASSERT_MSG(stats.tombstone_count == 1, "trigger not reached: a real delete left no tombstone");
+    tl_snapshot_release(snap);
+
+    tl_close(tl);
+}
+
 TEST_DECLARE(api_write_delete_before) {
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(NULL, &tl));
@@ -1949,6 +1976,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(api_write_append_batch);
     RUN_TEST(f010_append_at_ts_max_is_rejected);
     RUN_TEST(api_write_delete_range);
+    RUN_TEST(f051_delete_range_empty_is_a_no_op_reversed_is_einval);
     RUN_TEST(api_write_delete_before);
     RUN_TEST(api_write_flush);
     RUN_TEST(api_write_null_checks);

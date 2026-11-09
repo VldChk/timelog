@@ -326,8 +326,9 @@ typedef struct tl_config {
      * read fan-in). Raising it above the L0 count a workload accumulates stops
      * the *automatic* L0 trigger -- 4096 tombstone intervals in L0,
      * delete_debt_threshold and an explicit tl_compact() still fire, but a
-     * delete-free workload that never calls tl_compact() then grows read-amp
-     * unbounded. Measured curve + guidance: docs/configuration.md.
+     * delete-free workload that never calls tl_compact() then keeps up to that
+     * many L0 segments unmerged, and every read pays for each. Measured curve +
+     * guidance: docs/configuration.md.
      */
     size_t          max_delta_segments;
 
@@ -459,7 +460,7 @@ TL_API void tl_close(tl_timelog_t* tl);
 /** Append flags */
 typedef enum tl_append_flags {
     TL_APPEND_NONE               = 0,
-    TL_APPEND_HINT_MOSTLY_IN_ORDER = 1 << 0,
+    TL_APPEND_HINT_MOSTLY_IN_ORDER = 1 << 0, /* a hint; currently ignored by the engine */
     TL_APPEND_HINT_MOSTLY_ORDER  = TL_APPEND_HINT_MOSTLY_IN_ORDER /* alias */
 } tl_append_flags_t;
 
@@ -473,13 +474,14 @@ TL_API tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle);
  * Append a batch of records atomically (all-or-nothing on failure).
  * A single internal sequence number is assigned to the whole batch.
  * TL_EINVAL, nothing stored, when any record has ts == TL_TS_MAX.
- * @param flags  Bitwise OR of tl_append_flags_t values
+ * @param flags  Bitwise OR of tl_append_flags_t values (hints; currently ignored by the engine)
  */
 TL_API tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
                                    size_t n, uint32_t flags);
 
 /**
- * Insert a tombstone covering [t1, t2). Returns TL_EINVAL if t1 > t2; t1 == t2 is a no-op.
+ * Insert a tombstone covering [t1, t2). t1 == t2 is an empty range: no tombstone,
+ * returns TL_OK. Returns TL_EINVAL if t1 > t2.
  * [t1, TL_TS_MAX) reaches every record from t1 on: none is stored at TL_TS_MAX.
  */
 TL_API tl_status_t tl_delete_range(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2);
