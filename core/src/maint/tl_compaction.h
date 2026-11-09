@@ -261,12 +261,12 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx);
  * outputs.
  *
  * Under flush_mu, the manifest builder runs against ctx->base_manifest
- * without writer_mu; writer_mu is then taken only for an O(1) pointer compare
- * and swap protected by the seqlock, so concurrent readers see either the old
- * or new manifest. If the live manifest is no longer that base (a flush
- * published during the merge), ctx->base_manifest becomes the live manifest
- * and the build runs again, which nothing can overtake (F-044). Each such
- * rebase adds 1 to compaction_publish_ebusy and 1 to compaction_retries.
+ * without writer_mu; writer_mu, which a snapshot capture holds too, is then
+ * taken only for an O(1) pointer compare and swap, so concurrent readers see
+ * either the old or new manifest. If the live manifest is no longer that
+ * base (a flush published during the merge), ctx->base_manifest becomes the
+ * live manifest and the build runs again, which nothing can overtake (F-044).
+ * Each such rebase adds 1 to compaction_publish_ebusy and 1 to compaction_retries.
  *
  * @param ctx  Context with built outputs
  * @return TL_OK on success

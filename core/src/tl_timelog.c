@@ -857,9 +857,9 @@ volatile int tl_test_flush_publish_ebusy_count = 0;
  *   2. Build the new manifest off-lock using the manifest builder; all
  *      allocations happen here.
  *   3. Under writer_mu, confirm the manifest pointer still equals our base
- *      (no concurrent compaction published in the meantime); if so, swap
- *      atomically inside a seqlock write critical section so snapshots
- *      either see the old or new manifest, never a torn intermediate.
+ *      (a guard: a compaction publishes under flush_mu too); if so, swap it.
+ *      A snapshot capture holds writer_mu as well, so it sees the old or the
+ *      new manifest, never a torn intermediate.
  *
  * @return TL_OK     swap succeeded; seg and mr ownership released here.
  *         TL_EBUSY  manifest moved underneath us; seg and mr NOT released
@@ -898,9 +898,9 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
         return st;
     }
 
-    /* Compare-and-swap publication: a concurrent compaction may have moved
-     * the manifest pointer while we built our delta off-lock. If so, abort
-     * and let the caller rebuild against the new base. */
+    /* Compare and swap: only the test hook makes this fail, since a compaction
+     * publishes under flush_mu too. If the manifest moved, abort and let the
+     * caller rebuild against the new base. */
     TL_LOCK_WRITER(tl);
 
     bool manifest_moved = tl->manifest != base;
@@ -921,11 +921,12 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
     tl_manifest_t* old = tl->manifest;
     tl->manifest = new_manifest;
 
-    /* The memrun pop happens inside the same seqlock write window as the
-     * manifest swap. This is the invariant that prevents a reader from
-     * counting a record twice (once in the new segment and once in the
-     * still-queued memrun) or zero times (segment not yet visible, memrun
-     * already popped). Both transitions are observed atomically. */
+    /* The memrun pop happens in the same writer_mu hold as the manifest swap,
+     * and a snapshot capture holds writer_mu too. This is the invariant that
+     * prevents a reader from counting a record twice (once in the new segment
+     * and once in the still-queued memrun) or zero times (segment not yet
+     * visible, memrun already popped). Both transitions are
+     * observed atomically. */
     tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);

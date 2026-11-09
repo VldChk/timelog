@@ -208,9 +208,9 @@ struct tl_timelog {
      * Storage Layer
      *
      * The manifest pointer is the engine's atomic publication root.
-     * Every flush and compaction swaps it under writer_mu and inside a
-     * seqlock write window so readers see either the pre-publish or
-     * post-publish state, never an intermediate.
+     * Every flush and compaction swaps it under writer_mu, which a snapshot
+     * capture holds too, so readers see either the pre-publish or post-publish
+     * state, never an intermediate.
      *-----------------------------------------------------------------------*/
     tl_manifest_t*  manifest;
     uint32_t        next_gen;       /* Monotonic generation handed to new segments. */
