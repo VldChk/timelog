@@ -412,6 +412,13 @@ class WorkflowTests(unittest.TestCase):
         for step in (check, install):  # only the cp313 leg builds the sdist
             self.assertIn("if: matrix.wheel_tag == 'cp313'\n", step)
 
+    def test_f081_each_release_checks_the_sdist_it_publishes(self) -> None:
+        # cp9b-b-4: the published sdist was the one no check read: publish needs no job of packaging-pr
+        for workflow in ("release-pypi.yml", "release-testpypi.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertIn("run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n",
+                              _steps(_jobs(workflow)["build-sdist"]).get("Verify sdist contents", ""))
+
     def test_f071_every_os_runs_every_python_and_every_suite(self) -> None:
         # CODEX-CI-14, CI-3: macOS built no core or binding test, 3.14t never ran the binding tests, regular 3.14 ran
         # the facade suite only in the release's wheel jobs, after the tag, and no Windows job ran a Debug build
@@ -1268,7 +1275,11 @@ class MatrixMachineryTests(unittest.TestCase):
         cases = (("the allow-list", vm.SDIST_TOP, 0, "sdist top level: CMakeLists.txt"),
                  ("docs", [*vm.SDIST_TOP, "docs"], 1, "adds ['docs'], lacks []"),
                  ("an untracked file", [*vm.SDIST_TOP, "NOTES.md"], 1, "adds ['NOTES.md']"),
-                 ("no core", [n for n in vm.SDIST_TOP if n != "core"], 1, "lacks ['core']"))
+                 ("no core", [n for n in vm.SDIST_TOP if n != "core"], 1, "lacks ['core']"),
+                 ("a source file and a seed", [*vm.SDIST_TOP, "core/src/a.c", "core/tests/lf_seeds/x/ko-1"], 0, "sdist top"),
+                 *((f"below it: {n}", [*vm.SDIST_TOP, n], 1, f"below it ['timelog_lib-0/{n}']")
+                   for n in ("core/NOTES_PRIVATE.md", "python/review_ledger.txt", "bindings/cpython/owner_todo.md",
+                             "python/timelog/findings.md", "core/.env")))
         for name, top, want, says in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as td:
                 sdist = Path(td) / "timelog_lib-0.tar.gz"
@@ -1279,6 +1290,19 @@ class MatrixMachineryTests(unittest.TestCase):
                                    capture_output=True, text=True, timeout=60, check=False)
                 self.assertEqual(p.returncode, want, p.stdout + p.stderr)
                 self.assertIn(says, p.stdout)
+
+    def test_f081_the_pkg_leg_runs_plain_cmake_on_the_unpacked_sdist(self) -> None:
+        # cp9b-b-3: TIMELOG_BUILD_DEMOS defaulted ON and demo/ does not ship, so the README's configure line failed
+        for name, lists, says in (("configures", "project(x NONE)\n", ""),
+                                  ("a target without its source", "project(x NONE)\nadd_executable(x demo/x.c)\n", "failed, rc=")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                root, sdist = Path(td), Path(td) / "timelog_lib-0.tar.gz"
+                (root / "logs").mkdir()
+                (root / "CMakeLists.txt").write_text(lists)
+                with tarfile.open(sdist, "w:gz") as t:
+                    t.add(root / "CMakeLists.txt", "timelog_lib-0/CMakeLists.txt")
+                got = vm.sdist_configure_problem(vm.Leg("pkg", argparse.Namespace(root=root)), sdist, root / "unpacked")
+                self.assertIn(says, got) if says else self.assertEqual(got, "")
 
     def test_f225_a_leg_fails_on_a_module_staged_in_its_checkout(self) -> None:
         # F-225: a dev build stages _timelog*.so in python/timelog (gitignored), and code that puts the checkout's

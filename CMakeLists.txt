@@ -40,7 +40,7 @@ option(TIMELOG_STRICT_WARNINGS
     "Treat compiler warnings as errors (core; binding too except on MSVC)" ON)
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
-option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)
+option(TIMELOG_BUILD_DEMOS "Build demo executables (a repository checkout only: demo/ is not in the sdist)" OFF)
 
 # A top-level build defaults to Release and to sanitized Debug builds, except
 # with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that

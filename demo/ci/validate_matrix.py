@@ -50,6 +50,9 @@ NO_LAB = "no tracked lab/ in the tree: it stays private, and demo/ci/strip_lab.p
 # An sdist's top level (F-081): what builds and tests the package, as pyproject.toml's sdist.exclude keeps it, and the
 # backend's PKG-INFO
 SDIST_TOP = ["CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "bindings", "core", "pyproject.toml", "python"]
+# ponytail: how a file below the top level may end, or be a fuzz seed. A private .py file passes, an accepted limit.
+SDIST_BELOW = (".c", ".h", ".py", ".pyi", ".cmake", "/CMakeLists.txt", "/py.typed", "/.gitkeep",
+               "/stubtest-allowlist.txt")
 TSAN_REPORT_LINE = re.compile(r"(WARNING|ERROR|SUMMARY): ThreadSanitizer|ThreadSanitizer: reported \d+ warnings")
 TL_FRAME = re.compile(r"\(_timelog[\w.-]*\+0x")  # a stack frame in timelog's extension
 TL_TRAVERSE = re.compile(r" +#\d+ \w+_traverse .*" + TL_FRAME.pattern)  # a frame in a timelog *_traverse function
@@ -679,16 +682,29 @@ def leg_perf(L: Leg) -> None:
 
 
 def sdist_problem(sdist: Path) -> str:
-    """'' when the sdist's top level is SDIST_TOP, else what it adds and lacks (F-081)."""
+    """'' when the sdist's top level is SDIST_TOP and each file below it passes SDIST_BELOW, else what is wrong (F-081).
+    It reads no git, so a tree without git raises no question; a tracked private file is caught all the same."""
     with tarfile.open(sdist) as t:
-        top = {m.name.split("/")[1] for m in t.getmembers() if "/" in m.name}
+        members = [m for m in t.getmembers() if "/" in m.name]
+    top = {m.name.split("/")[1] for m in members}
+    below = sorted(m.name for m in members if m.isfile() and m.name.count("/") > 1
+                   and not m.name.endswith(SDIST_BELOW) and "/lf_seeds/" not in m.name)
     extra, missing = sorted(top - set(SDIST_TOP)), sorted(set(SDIST_TOP) - top)
-    return f"{sdist.name}: top level adds {extra}, lacks {missing}" if extra or missing else ""
+    return f"{sdist.name}: top level adds {extra}, lacks {missing}, below it {below}" if extra or missing or below else ""
+
+
+def sdist_configure_problem(L: Leg, sdist: Path, into: Path, *opts: str) -> str:
+    """'' when plain cmake configures the unpacked sdist, as 1.4.0's did (cp9b-b-3)."""
+    with tarfile.open(sdist) as t:
+        t.extractall(into, filter="data")
+    rc = L.sh(["cmake", "-S", next(into.iterdir()), "-B", into / "build", *opts])
+    return f"{sdist.name}: cmake -S on the unpacked sdist failed, rc={rc}" if rc else ""
 
 
 def leg_pkg(L: Leg) -> None:
     """The release path: python -m build (sdist, then the wheel from it) in a 3.14t venv holding [build-system]'s
-    requirements; the sdist's top level (sdist_problem) and METADATA against pyproject.toml; the sdist installed in a
+    requirements; the sdist's contents (sdist_problem), plain cmake on it (sdist_configure_problem) and METADATA against
+    pyproject.toml; the sdist installed in a
     fresh 3.13 venv and the wheel in a fresh 3.14t venv, each with the [test] extra; then pytest -m "not stress" against
     each install, run from a copy of the tests outside the source tree so nothing can shadow the installed package.
     The metadata tests (test_f018, test_f088) run only against such an install."""
@@ -707,7 +723,8 @@ def leg_pkg(L: Leg) -> None:
     if L.sh([bpy, "-m", "build", "--no-isolation", "--outdir", w / "dist", SRC]):
         raise Fail("python -m build failed")
     sdist, wheel = next((w / "dist").glob("*.tar.gz")), next((w / "dist").glob("*.whl"))
-    if bad := sdist_problem(sdist):
+    if bad := (sdist_problem(sdist) or
+               sdist_configure_problem(L, sdist, w / "unpacked", f"-DPython3_EXECUTABLE={pys['313']}")):
         raise Fail(bad)
     with tarfile.open(sdist) as t:
         pkg_info = t.extractfile(next(m for m in t.getmembers() if re.fullmatch(r"[^/]+/PKG-INFO", m.name))).read()
@@ -921,7 +938,7 @@ def main() -> int:
         if len(sys.argv) != 3:
             raise SystemExit("usage: validate_matrix.py sdist-check SDIST")
         bad = sdist_problem(Path(sys.argv[2]))
-        print(f"::error::{bad}" if bad else f"sdist top level: {' '.join(SDIST_TOP)}")
+        print(f"::error::{bad}" if bad else f"sdist top level: {' '.join(SDIST_TOP)}; below it, only source files")
         return 1 if bad else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", type=Path, required=True, help="output dir: builds, packages, logs, summary")

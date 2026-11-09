@@ -269,6 +269,17 @@ class TestVersion:
         assert "License" not in meta
         assert [c for c in meta.get_all("Classifier", []) if c.startswith("License ::")] == []
 
+    def test_f081_the_wheel_holds_only_the_package(self):
+        """wheel.packages copies a stray file under python/timelog into every wheel, and no sdist check reads a wheel
+        (cp9b-b-4). Installs only: RECORD lists what the wheel put there, and pip adds the bytecode."""
+        import importlib.metadata
+
+        _installed_metadata()
+        names = [f.name for f in importlib.metadata.files("timelog-lib")
+                 if f.parts[0] == "timelog" and "__pycache__" not in f.parts]
+        assert sorted(re.sub(r"^_timelog\..*\.(so|pyd)$", "the extension", n) for n in names) == [
+            "__init__.py", "_api.py", "_timelog.pyi", "py.typed", "the extension"]
+
     def test_f088_metadata_has_the_numpy_extra_the_typing_classifiers_and_the_docs(self):
         """pip install timelog-lib[numpy] brings to_numpy() its numpy; the classifiers say typed (py.typed ships),
         CPython only and free-threaded; the project links its docs and changelog. 1.4.0 had none of these."""

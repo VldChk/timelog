@@ -88,6 +88,9 @@ jobs:
       - name: Verify sdist metadata
         run: python -m twine check dist/*
 
+      - name: Verify sdist contents
+        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz
+
       # The sdist alone builds the package and passes the suite (F-061), as packaging-pr's cp313 leg checks it.
       - name: Sdist install + tests
         shell: bash

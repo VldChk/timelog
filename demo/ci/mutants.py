@@ -2882,6 +2882,18 @@ mut("F-076-numpy", "ci", "killed",
     (".github/workflows/benchmark-methodology-pr.yml", "        run: python -m pip install numpy==2.5.3\n",
      "        run: python -m pip --version\n"),
     why="F4 and F5 read nothing in CI and pass with 0 records (cp9b-b-2; test_f076_the_benchmark_workflows_install_numpy)")
+mut("F-081-cmake", "ci", "killed",
+    (VM, '    rc = L.sh(["cmake", "-S", next(into.iterdir()), "-B", into / "build", *opts])\n', "    rc = 0\n"),
+    why="the pkg leg no longer runs plain cmake on the unpacked sdist: the README's configure line can fail on it again, "
+        "as with demos on by default (cp9b-b-3; test_f081_the_pkg_leg_runs_plain_cmake_on_the_unpacked_sdist)")
+mut("F-081-below", "ci", "killed",
+    (VM, '                   and not m.name.endswith(SDIST_BELOW) and "/lf_seeds/" not in m.name)\n',
+     '                   and False)\n'),
+    why="a private file below the top level ships and sdist-check stays green (cp9b-b-4; "
+        "test_f081_the_sdist_check_takes_only_what_builds_and_tests_the_package)")
+mut("F-081-release", "ci", "killed",
+    (RPY, "      - name: Verify sdist contents\n        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n\n", ""),
+    why="the sdist that gets published is the one no check reads (cp9b-b-4; test_f081_each_release_checks_the_sdist_it_publishes)")
 
 
 def failures(out: str, rc: int) -> list[str]:

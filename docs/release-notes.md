@@ -850,10 +850,14 @@ Focus: correctness fixes from the October 2026 review.
   (`claude-code-review.yml`) posted no review in 34. Both used the action,
   which takes an App token that can write contents, issues and pull requests.
   `demo/tests/test_ci_harnesses.py` fails if a workflow runs Claude Code again.
-- CI: packaging-pr's cp313 leg checks the sdist's top level
+- CI: packaging-pr's cp313 leg and both release workflows check the sdist's
+  contents, its top level and the file types below it
   (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
-  installs the package from the sdist alone and runs the suite on it. The
+  install the package from the sdist alone and run the suite on it. The
   tracked `.coverage` and `coverage.xml` are gone and ignored.
+- Build: `TIMELOG_BUILD_DEMOS` defaults to `OFF`. Plain `cmake` then configures
+  an unpacked sdist, which ships no `demo/`; `-DTIMELOG_BUILD_DEMOS=ON` asks for
+  the native benchmark in a checkout.
 - CI: tests-pr runs the core, binding, facade and demo tests on Linux, Windows
   and macOS for CPython 3.12, 3.13 and 3.14, and on Linux 3.14t with no
   `PYTHON_GIL` set. Before, macOS built no core or binding test, 3.14t never
