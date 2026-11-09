@@ -50,7 +50,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `TL_EINVAL` | `ValueError` | A bad argument or configuration |
 | `TL_ENOMEM` | `MemoryError` | An allocation failed |
 | `TL_EOVERFLOW` | `OverflowError` | Size arithmetic overflowed: not expected in practice |
-| `TL_EINTERNAL` | `SystemError` | An engine invariant failed: a bug, please report it |
+| `TL_EINTERNAL` | `SystemError` | An engine invariant or a thread join failed: please report it |
 | `TL_ESTATE` | `TimelogError` | A closed log, or a call the log's state refuses, such as `maint_step()` in background mode |
 | `TL_EBUSY` | `TimelogBusyError` | Backpressure on a write under `busy_policy="raise"` |
 
@@ -71,14 +71,15 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
 | `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored | After freeing memory |
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
-| `extend` | Any other error, with no note | No row is stored | After fixing the cause |
-| `extend` | Any other error, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error` | Only the rows of the input after the first N, once the cause is fixed |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored | After fixing the cause |
+| `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error` | Only the rows of the input after the first N, once the cause is fixed |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
+| Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
-| Any call | `SystemError` | A bug | Do not loop: report it |
+| Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
 - `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
   `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
