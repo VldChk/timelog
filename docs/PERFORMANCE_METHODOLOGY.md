@@ -167,19 +167,22 @@ gates and reports medians, with no statistical claims.
 Use independent gates:
 
 1. Correctness gate (hard fail: the harness exits 2)
-- Any semantic mismatch = fail regardless of throughput. The harness judges every measured run, outside the timed
-  window:
+- A wrong row count fails it. This gate checks that a timing run measured a working engine. It compares counts, not
+  rows, so row contents, order and interval bounds belong to `python/tests`. The harness judges every measured run,
+  outside the timed window:
   - every scenario: no `error` in its result;
   - the read scenarios on the shared, loaded log (categories B, C, F, G, H, I) and E1/E2: iterating the log yields
     `len(log)` rows, and that is the number of rows the scenario fed it, counted as fed, not by the engine;
   - D1-D3: the deleted range held rows (counted in the input) and holds none after the delete or cutoff, and every
     other row survives;
-  - D4: the query after the delete returns exactly the rows the input holds outside the deleted range;
+  - D4: the query after the delete returns as many rows as the input holds outside the deleted range;
+  - F4: its spans hold as many timestamps as the scenario fed the log;
   - J1: each window returns exactly the number of rows it holds;
   - B7, B8: every `len()` call matches the row count, and the remaining-length contract holds.
 
 2. Complexity gate (hard fail for release claims: the harness exits 3)
-- Exponent/slope violates hypothesis tolerance: J1-J3, judged on every measured run.
+- Exponent/slope violates hypothesis tolerance: J1-J3, judged on every measured run. J2 fails above an exponent of
+  1.5. J3 fails when doubling N takes 3.5 times as long or more, read from the fastest of three scans at each size.
 
 3. Throughput (reported, not gated in CI)
 - The harness reports each scenario's median and samples; CI gates no throughput number. On shared runners a 10 %

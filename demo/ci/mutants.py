@@ -2867,6 +2867,21 @@ mut("F-120-path", "ci", "killed",
 mut("F-147-thread", "py", "killed", ("pyproject.toml", 'timeout_method = "thread"\n', ""),
     why="the signal method never ends a deadlock in C: it holds the job to its limit, no test named (cp9b-c-1; "
         "test_f147_a_deadlock_in_c_ends_at_the_time_limit)")
+mut("F-076-f4", "py", "killed", (BS, '        "all_correct": total_timestamps == state.runner.rows_fed,\n', ""),
+    why="F4 reads no timestamp and passes: nothing compares its count with the rows fed (cp9b-b-1; "
+        "test_f076_an_engine_with_empty_spans_fails_f4)")
+mut("F-076-j2", "py", "killed", ("demo/timelog_demo.py", "exponent <= 1.5,  # a true", "exponent <= 1.2,  # a true"),
+    why="J2's limit of 1.2 fails a pristine engine in 12 of 300 runs at load (cp9b-c-12; "
+        "test_f076_j2_and_j3_judge_scaling_not_noise)")
+mut("F-076-j3", "py", "killed",
+    ("demo/timelog_demo.py", "            samples = []\n            for _ in range(3):\n",
+     "            samples = []\n            for _ in range(1):\n"),
+    why="J3 reads one scan per size: a pristine engine reads 3.5 or more in 18 of 300 runs (cp9b-c-12; "
+        "test_f076_j2_and_j3_judge_scaling_not_noise)")
+mut("F-076-numpy", "ci", "killed",
+    (".github/workflows/benchmark-methodology-pr.yml", "        run: python -m pip install numpy==2.5.3\n",
+     "        run: python -m pip --version\n"),
+    why="F4 and F5 read nothing in CI and pass with 0 records (cp9b-b-2; test_f076_the_benchmark_workflows_install_numpy)")
 
 
 def failures(out: str, rc: int) -> list[str]:

@@ -37,6 +37,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install numpy
+        # F4 and F5 read spans as NumPy arrays: without it they pass with 0 records. tests-pr's typing job has this pin.
+        run: python -m pip install numpy==2.5.3
+
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 

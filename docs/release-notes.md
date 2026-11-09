@@ -825,10 +825,11 @@ Focus: correctness fixes from the October 2026 review.
   and the PR jobs run its short mode. No CI job ran the full depth before.
 - Methodology benchmarks (`demo/timelog_benchmark.py`, the
   benchmark-methodology workflows): a run exits 2 when the engine returns
-  wrong rows, judged after every measured run. The read scenarios check that
-  iterating the log yields `len(log)` rows, as many as were fed; D1-D3 that
-  the deleted range is empty and every other row survives; D4 and J1 their
-  exact row counts. Complexity is judged on every run too. In 1.4.0 an engine
+  the wrong number of rows, judged after every measured run. The read
+  scenarios check that iterating the log yields `len(log)` rows, as many as
+  were fed; D1-D3 that the deleted range is empty and every other row
+  survives; D4, F4 and J1 their exact row counts. Complexity is judged on
+  every run too, and J2 fails above an exponent of 1.5. In 1.4.0 an engine
   that dropped every second row, or whose delete wiped the log, passed, and
   complexity was judged on the last run only.
 - Methodology benchmarks: D1-D3, E1 and E2 load their rows in setup and report

@@ -361,6 +361,7 @@ def _f4_measure(ctx: BenchmarkCaseContext, state: ScenarioState) -> dict[str, An
     return {
         "records": total_timestamps,
         "timestamps": total_timestamps,
+        "all_correct": total_timestamps == state.runner.rows_fed,
         "spans": n_spans,
         "dtype": "int64",
         "avg_gap_ns": avg_gap,
@@ -473,7 +474,7 @@ _EXPECTED_MODEL_BY_CATEGORY = {
 def _default_correctness_assert(result: dict[str, Any]) -> tuple[bool, str]:
     if "error" in result:
         return False, str(result["error"])
-    # The scenarios' own checks: J1's row count per window, B7's len() calls, B8's remaining-length contract.
+    # The scenarios' own checks: J1's row count per window, F4's timestamps, B7's len() calls, B8's remaining-length contract.
     bad = [f"{k}={result[k]!r}" for k, want in (("all_correct", True), ("mismatch_calls", 0), ("contract_failures", 0))
            if k in result and result[k] != want]
     return (False, ", ".join(bad)) if bad else (True, "ok")

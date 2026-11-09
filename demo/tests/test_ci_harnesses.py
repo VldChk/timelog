@@ -373,6 +373,13 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertIn("        env:\n          PYTHONPATH: python\n", _steps(job)[name])
 
+    def test_f076_the_benchmark_workflows_install_numpy(self) -> None:
+        # cp9b-b-2: neither did, so F4 and F5 read nothing in CI and passed with 0 records
+        for workflow in ("benchmark-methodology-pr.yml", "benchmark-methodology-main.yml"):
+            with self.subTest(workflow=workflow):
+                steps = next(iter(_jobs(workflow).values()))
+                self.assertIn("python -m pip install numpy==2.5.3\n", _steps(steps)["Install numpy"])
+
     def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
         # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes
         for workflow, job, out in (("packaging-pr.yml", "packaging-pr", "dist"),
