@@ -503,7 +503,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### Memory
 
 - A log whose records hold many distinct payload objects keeps less memory
-  for them: about 56 bytes per distinct payload in all in a fresh process (1
+  for them: 56 to 59 bytes per distinct payload in all in a fresh process (1
   to 3 million payloads, RSS on 3.14), against 124 to 158 in 1.4.0, which
   also kept every payload table it had outgrown until `close()`. After
   another log in the same process it can be up to twice that, 73 to 90
