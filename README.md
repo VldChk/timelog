@@ -256,8 +256,9 @@ profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, commit `28d6c9
 | `delete_range(t1, t2)`, first 100,000 | ns per call | 25,868.8 | 327.6 | 79x faster |
 | `delete_before(ts)` | ns per call | 176.6 | 209.0 | 1.18x slower |
 
-The `append` rows hold with another log alive in the process. As the first log in a process, v1.5.0 is faster:
-0.85 times v1.4.0 by `benchmarks/ab.py`'s `py_append`.
+The `append` rows hold with another log alive in the process. While a log's payload table grows into memory the
+process has not used, v1.5.0 is faster: 0.85 times v1.4.0 by `benchmarks/ab.py`'s `py_append`. On a log at a steady
+size it does about 2 % more work.
 
 Batch writes, on the same run:
 

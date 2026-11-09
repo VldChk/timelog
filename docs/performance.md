@@ -39,15 +39,19 @@ without it, so read the ratios first. Compare another table with these only when
 The rows that create an iterator read no record, and read rows run on a manual log compacted into L1, the best case:
 each L0 segment that can hold a key adds a search. Random keys cost more than sequential ones.
 
-A single `append()` reads two ways, and both are true:
+A single `append()` reads three ways, and all three are true:
 
 - With another log alive in the process, as in this table, v1.5.0 is 8 to 11 % slower. Each write registers its
   payload in the same lock hold as the engine insert.
-- As the first log in a process, v1.5.0 is faster: `benchmarks/ab.py`'s `py_append`, a manual log of 200,000 distinct
+- While a log's payload table grows into memory the process has not used, v1.5.0 is faster: `benchmarks/ab.py`'s
+  `py_append`, a manual log of 200,000 distinct
   payloads, 15 rounds at `3700c64`, whose write path this tree keeps, reads 0.85 on 3.13 and 0.89 on 3.14t. 1.4.0's
   larger payload table takes page faults there. A loop over existing timestamps measured 295 ns at 0.057 faults per
   append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
   already held, v1.4.0 took no faults and read 243 and 250 ns, and v1.5.0 read 262 and 273 ns.
+- On a log at a steady size, whose payload table already has room, neither version takes page faults. There v1.5.0
+  runs about 80 more instructions per append in the extension than v1.4.0, about 2 % of the call on 3.13, by callgrind
+  with a fixed hash seed.
 
 Each `delete_range` row averages that many point deletes, in time order, on a log of 200,000 records. Up to v1.4.0 each
 one cost O(T) in the T tombstones already pending, so the figure grew with the length of the run. Deletes in time order
@@ -69,7 +73,7 @@ Search microbenchmark, `core/tests/bench_search_lower_bound.c`, three runs pinne
 best of 7 per size:
 
 - Size-gated branchless search measured 1.9x-4.9x faster than a plain binary search at the sizes it covers, 256 to
-  262,144 records: 3.9x and 4.8x at 256, 1.9x and 2.2x at 262,144 (`tl_record_lower_bound`, then `tl_page_lower_bound`).
+  262,144 records: 3.9x and 4.9x at 256, 1.9x and 2.2x at 262,144 (`tl_record_lower_bound`, then `tl_page_lower_bound`).
 - At 262,145 records and above the gate passes it to the plain search, and the two read 0.97x to 1.00x. The advantage
   disappears at very large sizes, so the implementation is deliberately gated rather than universally branchless.
 
@@ -147,7 +151,7 @@ What each row says, at this size:
 | `append` | One `append` per record, in order | Two lists lead 3.1 times. With one shared payload, 2.0 times. | A list stores a pointer. `append()` also registers the payload in the binding's live-handle table and inserts into the engine. |
 | `bulk` | One record of a sorted load in one call | Two lists lead 10.5 times, 4.1 with one shared payload. | `list.extend` copies pointers. `bulk_append()` registers every payload. |
 | `late` | One `append`, with 5 % of the records up to 1,000 positions late | Two lists lead 2.1 times. | A late record moves only a short tail of the list. |
-| `random` | One `append`, in random order | Timelog leads a list kept sorted 169 times and `sortedkeylist` 3.2 times. It is level with `lists-sort-once`, and the manual log leads that 1.5 times. | Each insert into a sorted list moves every element behind it, so the cost per record grows with the list. `lists-sort-once` has no sorted view until ingest ends. |
+| `random` | One `append`, in random order | Timelog leads a list kept sorted 169 times and `sortedkeylist` 3.2 times. On the loop alone it leads `lists-sort-once` 1.08 times, and the manual log 1.47 times. With the flush and compaction after its loop counted, 764 ns a record, the manual log leads 1.16 times. | Each insert into a sorted list moves every element behind it, so the cost per record grows with the list. `lists-sort-once` has no sorted view until ingest ends. |
 | `live` | One `append` in random order, and every 100 records a read of up to 100 rows | Timelog leads a list kept sorted 114 times. | A sorted list moves every element behind each insert. A read of a log merges its memtable and L0 segments, so the rate of reads moves the crossover. |
 | `tail` | Append one record, read the newest 100 | Two lists lead 11.8 times, their widest lead on a read. | A snapshot shares the active buffer and copies only the out-of-order head, and each row of the read crosses from C to Python. This cell took 29,964 ns on v1.4.0, which copied the active memtable per read. |
 | `point` | Read the records at one timestamp | Level: timelog takes 0.90 of the lists' time. | Both sides are binary searches. |
@@ -175,8 +179,10 @@ The `--records` runs and the same cells at the sizes between them, three runs ea
 | 200,000 | 28,037 | 639 | 619 | 28,228 | 1,046 | 80.1 | 1.5 | 9.8 | 97.0 | 106 | 99.2 |
 | 1,000,000 | 138,937 | 886 | 821 | 140,034 | 1,224 | 552 | 2.2 | 10.1 | 96.4 | 88.2 | 96.9 |
 
-- On `random`, timelog leads a list kept sorted from the smallest size, 1,000 records, by 2.2 times. It stays ahead of
-  `lists-sort-once` at every size here, by 1.03 to 1.25 times.
+- On `random`, timelog leads a list kept sorted from the smallest size, 1,000 records, by 2.2 times. On the loop alone
+  it leads `lists-sort-once` at every size here, by 1.03 to 1.24 times. With the flush and compaction after a manual
+  log's loop counted, `lists-sort-once` leads at 10,000 and 100,000 records, 1.45 and 1.38 times, and the manual log
+  leads at 1,000,000, 1.16 times.
 - On `live`, two lists lead at 1,000 records, the two are level at 2,000, and timelog leads from 5,000, by 1.6 times. With
   a read after every write, a variant of this cell outside the harness, two lists read 16 us against 33 at 100,000
   records and 45 us against 35 at 300,000, so the crossover lies between those sizes.
@@ -266,8 +272,9 @@ list holds about half the memory. For retention that only drops the oldest recor
   `--payload shared` runs the other end.
 - Reads run after `flush()` and a finished compaction, a log's best read state. A log with rows in the memtable or in
   L0 merges more sources.
-- A `timelog` cell's clock does not count the worker's CPU on another core; `timelog-manual` runs its maintenance on the
-  clock.
+- A `timelog` cell's clock does not count the worker's CPU on another core. A `timelog-manual` ingest cell flushes in
+  its loop only under backpressure, and compacts after the clock stops. Only `sliding` calls `maint_step()` inside the
+  timed loop.
 - Ingest times stop when the loop ends. `settled_ns_per_record` in the JSON holds the flush and compaction after it.
 - Faster reads through `views()` hold only for flushed data with no pending deletes: `views()` skips the memtable and
   does not filter deletes. See [Zero-Copy Views](python-api.md#zero-copy-views).
@@ -324,9 +331,11 @@ Conditions that change a row:
 
 - Every Python read or write ends with a drain. With the default `drain_batch_limit=0` it frees every payload maintenance
   retired, O(retired), and runs their destructors on the caller's thread; `drain_batch_limit=N` bounds it
-  (`docs/configuration.md`). On free-threaded 3.14t, CPython runs an object's destructor on the thread that created it, if that thread is still
-  alive, the next time that thread runs Python code. A creator blocked in `join()` runs none until it wakes, so
-  `retired_queue_len` can read 0 before they run, and N bounds what one call releases, not whose thread pauses.
+  (`docs/configuration.md`). On free-threaded 3.14t, CPython runs an object's destructor on the thread that created
+  it, if that thread is still alive, the next time that thread runs Python code, unless a garbage collection on
+  another thread runs it first. On 3.14.3t a creator blocked in `join()` runs none until it wakes, so
+  `retired_queue_len` can read 0 before they run, and N bounds what one call releases, not whose thread pauses. See
+  `docs/configuration.md` for destructors that nest.
 - Append through Python adds one payload-table update per record, O(1) amortized. Growing the table is O(live distinct
   payloads).
 - A reader that holds the in-order buffer makes the next growth copy it, O(n) under the writer lock. Doubling keeps
