@@ -2948,6 +2948,11 @@ PyTimelog_maint_step(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
 
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_DISABLED) {
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+            "maint_step() requires maintenance='disabled'");
+    }
+
     tl_status_t st;
     if (tl_py_core_call_strict(self, tl_maint_step, &st) < 0) {
         return NULL;
