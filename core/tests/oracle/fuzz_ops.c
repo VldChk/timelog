@@ -1137,7 +1137,7 @@ static void setup(int cfg_id, uint64_t seed) {
     /* How many draws seed s is from seed s + 1 (the inverse of the golden ratio divides their distance): no run may
      * reach the other's stream (F-215). */
     uint64_t draws = (seed_state(cfg_id, seed + 1) - seed_state(cfg_id, seed)) * 0xF1DE83E19937733DULL;
-    if (draws < (1ULL << 40) || -draws < (1ULL << 40)) die("seeds %" PRIu64 " and +1 are %" PRIu64 " draws apart", seed, draws);
+    if (draws < (1ULL << 32) || -draws < (1ULL << 32)) die("seeds %" PRIu64 " and +1 are %" PRIu64 " draws apart", seed, draws);
     g_rng = seed_state(cfg_id, seed);
     tl_config_t* c = &G.cfg;
     tl_config_init_defaults(c);

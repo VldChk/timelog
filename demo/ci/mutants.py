@@ -237,8 +237,8 @@ mut("enomem-wipes-data", "core", "killed", *CODEX["enomem-wipes-data"],
     why="F-069: a failed compaction wipes the data; killed by f069_compaction_enomem_sweep")
 # The Python suite: the adaptive rows and no-grid-freeze die to test_f118_adaptive_window_follows_density_then_freezes,
 # bg-never-flushes to test_f118_for_streaming_worker_flushes_on_its_own (test_api_simplification.py). enomem-wipes-data
-# has no Python row since CP9a (F-118): the mutant fires on a compaction's TL_ENOMEM and Python has no allocation hook to
-# fail one with, so for this suite it is equivalent; the core and oracle suites inject the fault and kill it.
+# has no Python row since CP9a (F-118): the core and oracle suites inject the fault and kill it, so a third suite adds
+# nothing. It is not equivalent here: RLIMIT_AS in a child reaches it, 20 of 20 runs.
 for n, exp in [("adaptive-candidate-identity", "killed"), ("adaptive-never-commits", "killed"),
                ("bg-never-compacts", "killed"),
                ("bg-never-flushes", "killed"), ("iter-drops-every-second", "killed"),
