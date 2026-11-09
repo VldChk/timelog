@@ -251,10 +251,11 @@ maint_mu → flush_mu → writer_mu → memtable_mu
 |------|---------|---------|----------|
 | `maint_mu` | Pending flags, worker state, the window grid | Worker, maintenance requests, `tl_compact_one()`'s grid reads | Short; the worker's condvar wait gives it up, and no merge or build runs under it |
 | `flush_mu` | Serialize manifest publishers | Flush path, compaction publish | Medium (a flush drain, or a compaction's builds and swap) |
-| `writer_mu` | Serialize writes, manifest publication and snapshot capture | Writers, publishers, readers at capture | **SHORT ONLY** |
+| `writer_mu` | Serialize writes, manifest publication and snapshot capture | Writers, publishers, readers at capture | Short for one insert, a capture and a publish. It grows with the data for a whole batch (order check, copy, seq fill, sort of its out-of-order share), a seal (sort, tombstone pass, survivor copy), a head flush (sort, tombstone pass), the O(T_m) tombstone copy under a reader, a growth copy under a reader, and a dropped memview's destruction |
 | `memtable_mu` | Protect the sealed queue and its condvar | Seal, pop, memview capture, queue-length reads | Very short |
 
-**Critical Rule**: Never do expensive work while holding `writer_mu`.
+**Critical Rule**: Never build or merge while holding `writer_mu`. A write's own sort does run under it, and a large
+batch's sort is the known exception, kept for 2.0.
 Build segments OFF-LOCK, then briefly acquire to swap manifest.
 
 **Deferred Signaling**: Release `writer_mu` first, then set the pending flag and signal the condvar under `maint_mu`
@@ -364,7 +365,7 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
   older than the segments a flush added during the merge.
 - Metrics: each rebase adds +1 to `compaction_publish_ebusy` and +1 to `compaction_retries`;
   their difference (the steps that gave up after 3 lost publishes, in 1.4.0) stays 0.
-  `tl_compact_one()` publishes once; only the test failpoint `tl_test_force_ebusy_count`
+  `tl_compact_one()` publishes once, twice with a cut; only the test failpoint `tl_test_force_ebusy_count`
   makes a publish return `TL_EBUSY`.
 
 **Delete Debt Calculation (H-18):**
@@ -384,10 +385,10 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
 ### Allocation Wrappers
 
 ```c
-void* tl__malloc(size_t size);
-void* tl__calloc(size_t count, size_t size);
-void* tl__realloc(void* ptr, size_t size);
-void tl__free(void* ptr);
+void* tl__malloc(tl_alloc_ctx_t* ctx, size_t size);
+void* tl__calloc(tl_alloc_ctx_t* ctx, size_t count, size_t size);
+void* tl__realloc(tl_alloc_ctx_t* ctx, void* ptr, size_t new_size);
+void tl__free(tl_alloc_ctx_t* ctx, void* ptr);
 ```
 Always use these. They respect custom allocators and enable tracking.
 
@@ -496,7 +497,7 @@ contract:
   `PyThreadState_GetUnchecked()` + `PyThreadState_GetInterpreter()` on 3.13+
   (see `tl_py_attached_to_interp`), NOT `PyGILState_Check()`.
 - **Detach the active thread state** around long C work, releasing a GIL where
-  present: `flush`, `compact`, `maint_step`, `stop_maintenance`, explicit
+  present: `flush`, `compact`, `maint_step`, `stop_maintenance`, `validate`, explicit
   user `close`. For `PyTimelog` long engine calls, use the op-token helpers
   (`tl_py_core_call_strict`): take `core_lock` with `tl_py_lock_writable`,
   take the op token and release `core_lock` (`tl_py_begin_long_op_locked`),
@@ -509,7 +510,7 @@ contract:
   Finalizer/dealloc cleanup keeps the thread state attached.
 - **Internal locks** (see LLD §5.4):
   - L1 `PyTimelog.core_lock` (`PyThread_type_lock`): lifecycle + engine entry,
-    short attached sections only. Writers and lifecycle calls take it with
+    attached, short but for a batch write, which holds it for its whole engine insert. Writers and lifecycle calls take it with
     `tl_py_lock_writable` (waits out a long call); readers with plain
     `TL_PY_LOCK`, so they never wait for one.
   - Op token `PyTimelog.op_busy` + `op_lock` (F-002): held by the one thread
@@ -654,7 +655,7 @@ may hold around its timelog calls; `tl_on_drop_fn` in `timelog.h` is the contrac
 
 ### Sanitizers (Non-Negotiable)
 
-ASan+UBSan are **automatically enabled** in `CMAKE_BUILD_TYPE=Debug` on GCC/Clang.
+ASan+UBSan are **automatically enabled** in a top-level `CMAKE_BUILD_TYPE=Debug` build on GCC/Clang.
 TSan requires a separate build (incompatible with ASan).
 
 ```bash
@@ -698,7 +699,7 @@ benchmarks/                        # Interleaved A/B runner ab.py and its micro 
 
 ### Complexity
 
-`docs/performance.md` holds the one Complexity table: every operation, its terms and its conditions (F-052). A change
+`docs/performance.md` holds the one Complexity table: every data operation, its terms and its conditions (F-052). A change
 to what an operation costs changes that table.
 
 ### Background Maintenance (Default)
