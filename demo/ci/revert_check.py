@@ -360,7 +360,6 @@ def main() -> int:
         results.append({"commit": sha[:9], "subject": subject, "ids": ["F-" + i for i in ids or []],
                         "status": status, "gate": "ok" if ok else "FAIL", "detail": detail})
         print(f"{sha[:9]} {status:9} {'ok  ' if ok else 'FAIL'} {detail}", flush=True)
-    git("worktree", "prune", check=False)
     bad = [r for r in results if r["gate"] == "FAIL"]
     n = lambda *s: sum(r["status"] in s for r in results)  # noqa: E731
     line = (f"revert_check: {len(results)} commits, {n('KILLED')} killed, "
