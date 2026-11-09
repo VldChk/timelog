@@ -330,7 +330,7 @@ def py_retained_bytes():
     used = mallinfo2().uordblks - used0
     it.close()
     log.close()
-    return used / held
+    return round(used / held, 1)  # whole bytes per record is the claim; a few KB of unrelated malloc move the fourth digit
 
 
 @bench("F-095,F-194", "B/payload")
