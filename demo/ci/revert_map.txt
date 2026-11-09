@@ -110,3 +110,4 @@ e60ba36 none  # F-041, F-112 (cp8-fix-a): deletes tl_memtable_is_sealed_full, wh
 ed5caf9 none  # F-010 (cp8-fix-a): comments, the append and bulk_append docstrings, _api.py's comment; the demo's guard and docs are not shipped code
 5c53406 none  # F-010 (cp8-fix-a): one comment in tl_snapshot.c
 823b65675 none  # F-087: CMakeLists.txt, the alloc_sweep test group; a failpoint compiled only with TL_TEST_HOOKS (timelog_hooks)
+720d986b5 none  # cp9b-a-8, a-9, a-13, a-14, c-15: a mkdir, Dependabot's cooldown, a comment in pyproject.toml, a dispatch trigger gone, one readelf ctest's TIMEOUT; what ships and every test's outcome stay the same
