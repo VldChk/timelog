@@ -35,7 +35,7 @@ Sources of truth:
 - `window_size`, `window_origin`
 - `delete_debt_threshold`
 - `compaction={target_bytes,max_inputs,max_windows}` — caps on one compaction
-  step; an explicit `compact()` still covers all L0 work, over several steps
+  step, which always takes its first L0 segment, whatever that spans; an explicit `compact()` still covers all L0 work, over several steps
 - `adaptive={target_records,min_window,max_window,hysteresis_pct,window_quantum,alpha,warmup_flushes,stale_flushes,failure_backoff_threshold,failure_backoff_pct}`
 - Deprecated: the flat spellings `adaptive_<key>`, `compaction_target_bytes`,
   `max_compaction_inputs` and `max_compaction_windows`. Each call that uses one

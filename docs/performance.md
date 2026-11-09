@@ -39,7 +39,7 @@ prints both key orders.
 
 The `delete_range` row is not a per-delete constant: it averages 100,000 point deletes, and up to
 v1.4.0 each one cost O(T) in the T tombstones already pending, so the figure grew with the length of
-the run (F-048). Deletes in time order now cost O(log T + k); one that lands before pending tombstones
+the run. Deletes in time order now cost O(log T + k); one that lands before pending tombstones
 still shifts them once, O(T). The row has not been re-measured since.
 
 `bulk_append` measured provenance:
@@ -108,13 +108,13 @@ thread and one payload object per record, on a loaded machine:
 | `late` | One `append`, with 5 % of the records up to 1,000 positions late | Not measured on this load. The review's generator swapped pairs, so 99 % of its records arrived below the newest timestamp; two lists led on it. | A late record moves only a short tail of the list. |
 | `random` | One `append`, in random order | Timelog led a list kept sorted by far. It led `lists-sort-once` narrowly at this size and trailed it at small sizes. | Each insert into a sorted list moves every element behind it, so the cost per record grows with the list. `lists-sort-once` has no sorted view until ingest ends. |
 | `live` | One `append` in random order, and every 100 records a read of up to 100 rows | Not measured. | A sorted list moves every element behind each insert. A read of a log merges its memtable and L0 segments, so the rate of reads moves the crossover. |
-| `tail` | Append one record, read the newest 100 | Two lists led, by more than on any other row they led. | Each read after a write copied the active memtable. A snapshot now shares that buffer and copies only the out-of-order head (F-043), so this row should move most. |
+| `tail` | Append one record, read the newest 100 | Two lists led, by more than on any other row they led. | Each read after a write copied the active memtable. A snapshot now shares that buffer and copies only the out-of-order head, so this row should move most. |
 | `point` | Read the records at one timestamp | Level, on a compacted log. | Both sides are binary searches. |
 | `range` | Read the objects of 100 rows | Two lists led the iterator. `views()` was level with them, and `next_batch()` lay between. | An iterator crosses from C to Python once per row. |
 | `scan` | Visit one row in a Python loop | Two lists led the iterator. `views()` came close. `next_batch()` trailed the iterator. | `next_batch()` builds every pair of its batch before the loop reads one. |
 | `retention` | Cut the oldest 0.5 %, then `len()` | On the time of the call, `cutoff()` beat an eager delete once the store was large, and `lists-offset` beat `cutoff()`. | `cutoff()` adds one tombstone and compaction frees the records later: the work is deferred, not saved. `reclaim_cpu_us_per_cut` in the JSON holds that cost. |
 | `sliding` | One record of a steady window: append, cut every 0.5 %, `len()` | `deque` and `lists-offset` were far cheaper. | They drop references. Timelog also pays for the flushes and compactions that free the records. |
-| `memory` | Resident bytes per record when the store owns all of them | Two lists held less than timelog, and `array` less still. With one shared payload, timelog held less than two lists. | The binding keeps one live-handle entry per distinct payload. That table has since shrunk (F-095), and timelog and two lists now hold about the same; `array` still holds less. |
+| `memory` | Resident bytes per record when the store owns all of them | Two lists held less than timelog, and `array` less still. With one shared payload, timelog held less than two lists. | The binding keeps one live-handle entry per distinct payload. That table has since shrunk, and timelog and two lists now hold about the same; `array` still holds less. |
 
 `sortedkeylist` was the slowest of the three on point lookups, retention and that swapped load, and the fastest on
 scans.
@@ -215,9 +215,9 @@ Conditions that change a row:
 ## Decisions on Constant Factors
 
 - No fast path for an iterator over one source: it runs through the plan, the k-way merge and the tombstone filter
-  like any other, a few ns per record natively, which Python's per-record cost hides (F-109).
+  like any other, a few ns per record natively, which Python's per-record cost hides.
 - `to_numpy()` and `to_dict()` are loops in Python. `views()` exposes timestamps as buffers without one: it is the
-  fast path for bulk export (F-109).
+  fast path for bulk export.
 
 ## Reporting Rules
 

@@ -312,7 +312,8 @@ MIT. See `LICENSE`.
 
 ## Contributing
 
-PRs are welcome. Run core validation locally:
+PRs are welcome. Run core validation locally. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+`-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON
