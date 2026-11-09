@@ -121,7 +121,8 @@ KILLS = {
     "core-san": {"F-060-env": "core_group_stress", "F-159-frame-pointers": "core_group_snapshot_lifetime",
                  "F-055": "core_group_snapshot_lifetime"},
     "oracle": {"S8": "oracle_fuzz_ops:14:", "bp-wait-never-times-out": "oracle_fuzz_ops:14:"},
-    "py": {"adaptive-candidate-identity": "test_stats_window_shows_the_widened_default",
+    "py": {"F-152-handoff": "f152|test_converted_methods_race_free_and_correct",   # the early release crashes that race test, and the process, in both passes
+           "adaptive-candidate-identity": "test_stats_window_shows_the_widened_default",
            "adaptive-never-commits": "test_stats_window_shows_the_widened_default",
            "no-grid-freeze": "test_f118_adaptive_window_follows_density_then_freezes",
            "bg-never-compacts": "TestMaintenanceTriggers", "bg-never-flushes": "f028_failing_flush_reaches_python",
@@ -719,11 +720,14 @@ mut("F-003-zero-wait-count", "core", "killed", (TL, _BP_WRITE, "    if (tl_atomi
 mut("F-003-stopped-worker", "core", "killed", (TL, _BP_WAIT, "    if (0) {   /* MUTANT */"),   # re-anchored after F-209
     why="tl_wait_backpressure waits for a stopped worker")
 mut("F-003-wait-uncounted", "core", "killed", (TL, _BP_COUNT, "        /* MUTANT: no count */"),   # re-anchored after F-209
+    only("f003_wait_backpressure_relieved"),   # f136_seal_fails_after_tl_wait_backpressure would stop the suite first
     why="tl_wait_backpressure counts no wait")
 mut("F-003-no-wait", "core", "killed", (TL, "                                                   timeout_ms,\n", "                                                   0,   /* MUTANT */\n"),
+    only("f003_wait_backpressure_relieved"),
     why="tl_wait_backpressure returns without waiting for the worker")
 mut("F-003-relief-seal", "core", "killed",   # re-anchored after cp4-fix-b's insert_busy (F-209)
     (TL, "    TL_LOCK_WRITER(tl);\n    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);", "    return TL_OK;   /* MUTANT */"),
+    only("f003_wait_backpressure_relieved"),
     why="a relieved tl_wait_backpressure leaves the pending seal to the next write")
 mut("preset-bulk-no-memtable", "py", "killed", ("python/timelog/__init__.py", "            \"memtable_max_bytes\": 16 * 1024 * 1024,  # 16 MiB\n", ""),
     why="for_bulk_ingest loses its 16 MiB memtable; killed by test_f137_presets_pass_their_kwargs")
@@ -2111,6 +2115,7 @@ mut("F-214-per-memrun", "core", "killed",
 mut("F-214-broadcast", "core", "killed",
     (CMP, "    tl_cond_broadcast(&tl->publish_done);", "    tl_cond_signal(&tl->publish_done);   /* MUTANT */"),
     only("f214_a_publish_wakes_every_flush_that_waits"),
+    accept="the defect is the hang: the waiting flush never wakes, so the named test ends at its watchdog",
     why="a publish wakes one waiting flush: the other waits for good, and the 300 s test watchdog ends the run, the cost "
         "of this kill (f214_a_publish_wakes_every_flush_that_waits)")
 mut("F-214-failed-build", "core", "killed",
@@ -2119,6 +2124,7 @@ mut("F-214-failed-build", "core", "killed",
      "        if (st != TL_OK) {\n            TL_UNLOCK_FLUSH(tl);   /* MUTANT: the request stays up */\n"
      "            return st;\n        }\n#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {"),
     only("f104_enomem_in_an_estimating_step_changes_nothing"),
+    accept="the defect is the hang: every later flush waits for a request nobody lowers, so the named test ends at its watchdog",
     why="a failed build leaves the publish's request up: every later flush waits for good, and the 300 s test watchdog "
         "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_changes_nothing)")
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
