@@ -1339,9 +1339,9 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
      * compare (CP5-A-1). One that published during the merge moved the
      * manifest: rebase and build again, which no flush can overtake now, so
      * the loop runs at most twice and the merge is never thrown away. A
-     * flush holding flush_mu sees this publish waiting, finishes the memrun
-     * it publishes and lets the publish go first (F-214): at most one flush
-     * publishes between this request and the swap. */
+     * tl_flush() holding flush_mu sees this publish waiting, finishes the
+     * memrun it publishes and lets the publish go first (F-214): at most one
+     * flush publishes between this request and the swap. */
     tl_atomic_fetch_add_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
 #ifdef TL_TEST_HOOKS
     tl_test_publish_flushes0 = tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST);

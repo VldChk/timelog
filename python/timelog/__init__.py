@@ -29,11 +29,12 @@ if TYPE_CHECKING:
 
 # Export consumption chunk: ~5ms of np.fromiter/dict.update work per chunk so
 # a large export cannot monopolize the GIL for its whole duration (a monolithic
-# fromiter/dict(it) is one uninterruptible C call; measured 71-72ms stall at 1M
-# rows, at identical throughput). Chunked, to_numpy's gap stays ~5-7ms;
-# to_dict additionally pays one table-sized dict rehash inside update() that
-# grows with the result (18ms @1M, 41ms @4M rows) — unfixable in pure Python
-# (dicts cannot be presized), still 3-5x better than monolithic.
+# fromiter/dict(it) is one uninterruptible C call; measured on 1.4.0: 71-72ms
+# stall at 1M rows, at identical throughput). Chunked, to_numpy's gap stays
+# ~5-7ms on 1.4.0; to_dict additionally pays one table-sized dict rehash inside
+# update() that grows with the result (18ms @1M, 41ms @4M rows on 1.4.0) —
+# unfixable in pure Python (dicts cannot be presized), still 3-5x better than
+# monolithic.
 _EXPORT_CHUNK = 65536
 
 try:

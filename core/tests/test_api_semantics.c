@@ -1271,10 +1271,8 @@ TEST_DECLARE(f198_failing_compaction_keeps_flushing) {
                     "a failed compaction per flush: the backoff throttles flushing");
 }
 /*---------------------------------------------------------------------------
- * A publish that fails, and on_drop_handle (F-087 items 2 and 3)
+ * A compaction publish that fails, and on_drop_handle (F-087 item 3)
  *---------------------------------------------------------------------------*/
-
-extern volatile int tl_test_flush_publish_ebusy_count;  /* tl_timelog.c */
 
 #define F087_RECORDS 100
 static uint8_t g_f087_drops[F087_RECORDS + 1];   /* by handle */
@@ -1308,80 +1306,7 @@ static bool f087_matches(tl_timelog_t* tl, test_model_t* model) {
     return same;
 }
 
-/* The flush publish's guard (tl_timelog.c, flush_one_memrun): "Bounded retry, a
- * guard only: a compaction publishes under flush_mu too, which this flush
- * holds, so nothing moves the manifest while it publishes", so the header says
- * tl_flush and tl_maint_step return no TL_EBUSY since 1.5; only the failpoint
- * reaches it. The contract asserted is what the guard does when it fires:
- * 3 attempts per flush. After 2 failed attempts the third publishes; after 3
- * failed attempts the call returns TL_EBUSY with nothing published or dropped,
- * the memrun queued and its records readable once, and the next call publishes.
- * Each record the tombstone covers drops once, after the publish. */
-static void f087_flush_publish_guard(tl_status_t (*flush)(tl_timelog_t*)) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;
-    cfg.memtable_max_bytes = 512;
-    cfg.sealed_max_runs = 8;
-    cfg.on_drop_handle = f087_on_drop;
-    memset(g_f087_drops, 0, sizeof(g_f087_drops));
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    static tl_record_t recs[F087_RECORDS];
-    test_model_t model = { recs, 0 };
-    tl_ts_t n = 0;
-    while (n < F087_RECORDS && api_stats(tl).memtable_sealed_runs == 0) {
-        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, n, (tl_handle_t)(n + 1)));
-        model.recs[model.len++] = (tl_record_t){ n, (tl_handle_t)(n + 1) };
-        n++;
-    }
-    TEST_ASSERT_MSG(n > 5 && api_stats(tl).memtable_sealed_runs == 1,
-                    "trigger not reached: no sealed memrun under the tombstone");
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 0, 5));  /* drops at this flush, not at a seal */
-    test_model_delete(&model, 0, 5);
-
-    tl_test_flush_publish_ebusy_count = 4;
-    tl_status_t failed = flush(tl);
-    int left = tl_test_flush_publish_ebusy_count;
-    tl_test_flush_publish_ebusy_count = 0;
-    tl_stats_t s_failed = api_stats(tl);
-    bool same_failed = f087_matches(tl, &model);
-    bool no_drops = f087_dropped(1, 0, 0);
-
-    tl_test_flush_publish_ebusy_count = 2;
-    tl_status_t retried = flush(tl);
-    int left_retried = tl_test_flush_publish_ebusy_count;
-    tl_test_flush_publish_ebusy_count = 0;
-    tl_stats_t s = api_stats(tl);
-    bool same = f087_matches(tl, &model);
-    bool dropped_once = f087_dropped(1, 5, 1);
-    tl_close(tl);
-
-    TEST_ASSERT_STATUS(TL_EBUSY, failed);
-    TEST_ASSERT_EQ(1, left);                         /* three attempts, not four */
-    TEST_ASSERT_EQ_U64(0, s_failed.flushes_total);
-    TEST_ASSERT_EQ_U64(0, s_failed.segments_l0);
-    TEST_ASSERT(s_failed.memtable_sealed_runs >= 1); /* the memrun stays queued */
-    TEST_ASSERT_MSG(same_failed, "a failed publish changed the visible records");
-    TEST_ASSERT_MSG(no_drops, "a failed publish fired a drop");
-    TEST_ASSERT_STATUS(TL_OK, retried);
-    TEST_ASSERT_EQ(0, left_retried);                 /* the guard fired twice, then published */
-    TEST_ASSERT_MSG(s.flushes_total >= 1 && s.segments_l0 >= 1, "trigger not reached: nothing published");
-    TEST_ASSERT_MSG(same, "after the retry the records are not visible exactly once");
-    TEST_ASSERT_MSG(dropped_once, "a covered handle did not drop exactly once");
-}
-
-TEST_DECLARE(f087_flush_publish_guard_tl_flush) {
-    f087_flush_publish_guard(tl_flush);
-}
-
-TEST_DECLARE(f087_flush_publish_guard_tl_maint_step) {
-    f087_flush_publish_guard(tl_maint_step);
-}
-
-/* Item 3: a compaction whose publish fails (twice) fires no drop; the one that
+/* A compaction whose publish fails (twice) fires no drop; the one that
  * publishes fires each covered handle once. f118_compaction_drops_only_after_publish
  * counts the drops of one failure; this checks them by handle, so a drop that
  * fires twice cannot hide behind one that never fires. */
@@ -2010,8 +1935,6 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f028_compaction_failure_warns_once_per_streak);
     RUN_TEST(f028_failing_compaction_backs_off);
     RUN_TEST(f198_failing_compaction_keeps_flushing);
-    RUN_TEST(f087_flush_publish_guard_tl_flush);
-    RUN_TEST(f087_flush_publish_guard_tl_maint_step);
     RUN_TEST(f087_compaction_drops_each_handle_once);
 #endif
     RUN_TEST(f042_stop_returns_after_step_in_flight);

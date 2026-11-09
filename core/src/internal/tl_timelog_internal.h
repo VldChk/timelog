@@ -115,7 +115,7 @@ struct tl_timelog {
     tl_mutex_t      flush_mu;
 
     /* Compaction publishes that asked for flush_mu and have not swapped yet.
-     * A flush holding flush_mu waits on publish_done while it is nonzero,
+     * A tl_flush() holding flush_mu waits on publish_done while it is nonzero,
      * so a publish goes before the next flush (F-214: flush_mu is not fair).
      * Raised before the publish locks flush_mu, lowered and broadcast under
      * it after the swap. */
