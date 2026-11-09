@@ -128,7 +128,7 @@ This enables binary search within pages.
 
 **EVERYWHERE**. Query ranges, tombstones, windows — all use half-open intervals.
 - `[t1, t2)` means "t1 is included, t2 is excluded"
-- Empty range: `t1 >= t2`
+- Empty range: `t1 >= t2` for a query; for a delete `t1 == t2`, as `t1 > t2` returns `TL_EINVAL`
 - Point query at T: `[T, T+1)`
 - **No record is stored at `TL_TS_MAX` (D5)**: `tl_append` and `tl_append_batch` return `TL_EINVAL` for one (a
   batch stores nothing), and every binding and facade write raises `ValueError` first. `TL_TS_MAX - 1` is the
@@ -964,6 +964,8 @@ without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 | `TIMELOG_STRICT_WARNINGS` | ON | `-Werror` / `/WX` |
 | `TIMELOG_STAGE_PYTHON_MODULE` | ON | Copy `_timelog.so` into `python/timelog/` |
 | `TIMELOG_BUILD_DEMOS` | OFF | Build the native benchmark (a checkout only: `demo/` is not in the sdist) |
+| `TIMELOG_BUILD_SHARED` | OFF | Build the C library as a shared library |
+| `TIMELOG_SANITIZER` | `address-undefined` at top level (MinGW and embedded: `none`) | Sanitizer set of a non-MSVC Debug build: `address-undefined`, `thread` or `none` |
 | `TIMELOG_NATIVE_OPT` | OFF | `-march=native` for benchmarks |
 
 ### CI Workflows
