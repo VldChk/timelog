@@ -437,6 +437,15 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n",
                               _steps(_jobs(workflow)["build-sdist"]).get("Verify sdist contents", ""))
 
+    def test_f237_two_test_legs_run_on_native_arm(self) -> None:
+        # cp9b-b-9: x86 hosts run QEMU's guest with x86's strong ordering, so no Linux job could show a missing barrier.
+        # Two legs of one OS and one Python: an artifact named by runner.os alone fails the second upload.
+        job = _parsed(WORKFLOWS / "tests-pr.yml")["jobs"]["test"]
+        for python in ("3.13", "3.14t"):
+            self.assertIn({"os": "ubuntu-24.04-arm", "python-version": python}, job["strategy"]["matrix"]["include"])
+        upload = next(s for s in job["steps"] if s["name"] == "Upload PR test artifacts")
+        self.assertEqual(upload["with"]["name"], "tests-pr-${{ matrix.os }}-${{ matrix.python-version }}")
+
     def test_f071_every_os_runs_every_python_and_every_suite(self) -> None:
         # CODEX-CI-14, CI-3: macOS built no core or binding test, 3.14t never ran the binding tests, regular 3.14 ran
         # the facade suite only in the release's wheel jobs, after the tag, and no Windows job ran a Debug build

@@ -859,8 +859,9 @@ Focus: correctness fixes from the October 2026 review.
   an unpacked sdist, which ships no `demo/`; `-DTIMELOG_BUILD_DEMOS=ON` asks for
   the native benchmark in a checkout.
 - CI: tests-pr runs the core, binding, facade and demo tests on Linux, Windows
-  and macOS for CPython 3.12, 3.13 and 3.14, and on Linux 3.14t with no
-  `PYTHON_GIL` set. Before, macOS built no core or binding test, 3.14t never
+  and macOS for CPython 3.12, 3.13 and 3.14, on Linux 3.14t with no
+  `PYTHON_GIL` set, and on native Linux arm64 for 3.13 and 3.14t, where hardware
+  can reorder what an x86 host never does. Before, macOS built no core or binding test, 3.14t never
   ran the binding tests, and regular 3.14 ran the facade suite only in the
   release's wheel jobs, after the tag. A new job, `py-debug`, runs the facade
   suite on a `Py_DEBUG` CPython 3.14 with a Debug engine, and the
@@ -879,7 +880,7 @@ Focus: correctness fixes from the October 2026 review.
   that read a tag.
 - Contributing: a change reaches `main` only through a pull request whose
   required checks pass, the release commit too, and the admin can no longer
-  push to `main`; `docs/CI_TESTS.md` lists the 27 required checks, every job
+  push to `main`; `docs/CI_TESTS.md` lists the 29 required checks, every job
   that runs on each pull request but Coverage, and the two rulesets, which are
   repository settings. 1.4.0's list left out the ASan and CodeQL jobs, and no
   check was required.

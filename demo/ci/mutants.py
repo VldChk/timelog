@@ -2972,6 +2972,14 @@ mut("F-061-shadow", "ci", "killed",
     (RPY, '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main;', '--is-ancestor "$GITHUB_SHA" origin/main;'),
     why="a tag named origin/main on a commit off main passes the ancestry step (cp9b-a-7; "
         "test_f061_a_tag_publishes_only_from_main)")
+mut("F-237", "ci", "killed", (TPR, '          - os: ubuntu-24.04-arm\n            python-version: "3.14t"\n', ""),
+    why="free-threaded CPython, the build that races most, runs on no hardware that reorders under Linux "
+        "(cp9b-b-9; test_f237_two_test_legs_run_on_native_arm)")
+mut("F-237-artifact", "ci", "killed",
+    (TPR, "          name: tests-pr-${{ matrix.os }}-${{ matrix.python-version }}\n",
+     "          name: tests-pr-${{ runner.os }}-${{ matrix.python-version }}\n"),
+    why="two Linux legs at one Python upload one artifact name, and the second upload fails its job "
+        "(test_f237_two_test_legs_run_on_native_arm)")
 # D20: the commit of the row below reverts alone, so new rows of this block go above this line.
 mut("F-062-image", "ci", "killed",
     (_RPY, "          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
