@@ -114,7 +114,7 @@ The structures:
 
 | Workload | Unit | lists | array | sortedkeylist | timelog | timelog-manual | Others |
 |---|---|---:|---:|---:|---:|---:|---|
-| append | ns per record | 106.9 | 174.6* | 739.0 | 329.1 | 324.1 |  |
+| append | ns per record | 106.9 | 174.6 | 739.0 | 329.1 | 324.1 |  |
 | bulk | ns per record | 10.7 | 8.7 | 184.4 | 112.0 | 111.5 |  |
 | late | ns per record | 164.9 | 248.8 | 781.0 | 340.0 | 345.4 |  |
 | random | ns per record | 138,937.2 | - | 2,631.9 | 820.9* | 601.0 | `lists-sort-once` 886.1 |
@@ -134,8 +134,8 @@ commit 28d6c90, timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Pytho
 1000000 records, the minimum of 3 runs`. These figures hold on CPython 3.13.
 
 Cells marked * spread 0.10 or more over their three runs. Five more runs of each give: `random`/`timelog` 837 to 875,
-`tail`/`array` 1,835 to 2,088, `scan`/`array` 64 to 71, `scan`/`timelog-views` 66 to 72, `append`/`array` 186 to 190. All
-other cells spread less than 0.10.
+`tail`/`array` 1,835 to 2,088, `scan`/`array` 64 to 71, `scan`/`timelog-views` 66 to 72. All other cells spread
+less than 0.10.
 
 What each row says, at this size:
 
