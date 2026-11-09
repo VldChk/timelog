@@ -22,8 +22,8 @@ from timelog import Timelog
 Build source + wheel artifacts:
 
 ```bash
-python -m pip install --upgrade pip build twine
-python -m build
+python -m pip install -c .github/release-requirements.txt build twine
+PIP_CONSTRAINT=.github/build-requirements.txt python -m build
 python -m twine check dist/*
 ```
 
@@ -140,6 +140,9 @@ Complete these once per registry:
    - environment, which the publish job always names:
      - `testpypi`
      - `pypi`
+
+   Each publisher must name its workflow and its environment. A publisher with no environment accepts a job that names
+   none, which skips the reviewer.
 3. Only the publish jobs ask for `id-token: write`; every other job, the called workflows included, runs with
    `contents: read`.
 
@@ -154,12 +157,15 @@ The release relies on these GitHub settings, which no file holds:
    bypass actor.
 4. The two rulesets on `main` that `docs/CI_TESTS.md` describes: a change reaches `main` only through a pull request
    whose required checks pass.
+5. The Actions policy: selected actions, GitHub-owned on, verified off, SHA pinning required, with the patterns
+   `docker/setup-qemu-action@*`, `pypa/gh-action-pypi-publish@*`, `codecov/codecov-action@*` and `deadsnakes/action@*`.
+   Add a pattern when a workflow adds a third-party action.
 
 ## Release Operator Commands
 
 1. On a branch, set the new version in `pyproject.toml` and rename the release notes' `Unreleased` heading to it.
    To rehearse, dispatch `Release (TestPyPI)` on that branch, then check
-   `pip install -i https://test.pypi.org/simple timelog-lib`.
+   `pip install -i https://test.pypi.org/simple timelog-lib`. A second rehearsal at one version fails at upload.
 2. Open a pull request and merge it once its required checks pass.
 3. Wait until every workflow run of the merge commit on `main` is green.
 4. Tag that commit of `main`, signed, and push the tag:

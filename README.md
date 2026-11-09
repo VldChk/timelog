@@ -16,7 +16,6 @@ extension. Current package version: **1.3.0**.
 [![Coverage](https://codecov.io/gh/VldChk/timelog/branch/main/graph/badge.svg)](https://codecov.io/gh/VldChk/timelog)
 [![CodeQL](https://github.com/VldChk/timelog/actions/workflows/codeql.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/codeql.yml)
 [![Sanitizers](https://github.com/VldChk/timelog/actions/workflows/sanitizers.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/sanitizers.yml)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/VldChk/timelog/badge)](https://securityscorecards.dev/viewer/?uri=github.com/VldChk/timelog)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://github.com/VldChk/timelog)
 
 ## Why Timelog
@@ -64,7 +63,9 @@ from timelog import Timelog
 - Typed package metadata is included (`py.typed` and `_timelog.pyi`).
 - Platforms: 64-bit Linux (x86-64 and aarch64, glibc), macOS (x86-64 and
   arm64) and Windows x64. Not supported: 32-bit x86, and targets without
-  native 64-bit atomics (mips32, ppc32, riscv32).
+  native 64-bit atomics (mips32, ppc32, riscv32). Linux aarch64 and Intel macOS
+  wheels pass the Python test suite under emulation only: QEMU on x86-64, and
+  Rosetta. No CI job runs on native Linux aarch64 hardware.
 - The C library builds as a static archive by default,
   `-DTIMELOG_BUILD_SHARED=ON` as a shared library. The
   shared library's soname carries the minor version

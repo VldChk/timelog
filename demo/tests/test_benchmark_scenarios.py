@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import itertools
 import sys
@@ -36,6 +37,17 @@ class _DeleteWipesAll(td.Timelog):
 
     def delete(self, t1, t2=None):
         self.cutoff(2**63 - 1)
+
+
+class _SpansEmpty(td.Timelog):
+    """An engine whose views() yields no span, while a scan returns every row."""
+
+    def views(self, *args, **kwargs):
+        @contextlib.contextmanager
+        def empty():
+            yield iter(())
+
+        return empty()
 
 
 class _SmallPages(td.Timelog):
@@ -128,6 +140,25 @@ class BenchmarkGateTests(unittest.TestCase):
         # verify-codex-ci: D4 passed with 0 rows left
         for code in ("D1", "D3", "D4"):
             self.assertEqual(self.run_code(code, _DeleteWipesAll)["gates"]["correctness"], "fail", code)
+
+    def test_f076_an_engine_with_empty_spans_fails_f4(self) -> None:
+        # cp9b-b-1: the read after F4 counts by a scan, so an engine whose spans hold nothing passed
+        if td.np is None:
+            self.skipTest("numpy not installed: F4 cannot run")
+        self.assertEqual(self.run_code("F4", _SpansEmpty)["gates"]["correctness"], "fail")
+
+    def test_f076_j2_and_j3_judge_scaling_not_noise(self) -> None:
+        # cp9b-c-12: on a pristine engine J2 read over 1.2 in 12 of 300 runs, J3 read 3.5 or more in 18 of 300
+        def clock(*elapsed):  # a timed scan reads the clock twice: 0, then the time it took
+            return mock.patch.object(td.time, "perf_counter_ns", side_effect=[v for e in elapsed for v in (0, e)])
+
+        for power, verified in ((1.3, True), (2.0, False)):
+            with clock(*(round(size**power) for size in (1000, 2000, 4000, 8000, 16000))):
+                self.assertEqual(td.demo_j2_scaling_test(None)["complexity_verified"], verified, power)
+        with clock(10, 100, 100, 100, 20, 100, 100, 100, 40, 80, 100, 100):  # one scan per size reads a ratio of 4
+            self.assertEqual(td.demo_j3_no_quadratic(None)["avg_ratio"], 2.0)
+        with clock(*(t for t in (10, 40, 160, 640) for _ in range(3))):
+            self.assertFalse(td.demo_j3_no_quadratic(None)["complexity_verified"], "a true N squared must still fail")
 
     def test_f076_complexity_is_judged_on_every_measured_run(self) -> None:
         calls = []

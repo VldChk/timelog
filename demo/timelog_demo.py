@@ -2949,7 +2949,7 @@ def demo_j2_scaling_test(runner: DemoRunner) -> dict:
         "times_ns": times,
         "scaling_exponent": round(exponent, 3),
         "verdict": verdict,
-        "complexity_verified": exponent <= 1.2,
+        "complexity_verified": exponent <= 1.5,  # a true N squared reads 2.0; a pristine engine reached 1.442 in 300 runs
     }
 
 
@@ -2993,10 +2993,13 @@ def demo_j3_no_quadratic(runner: DemoRunner) -> dict:
                 batch.append((base_ts + i * 1000, order))
             log.extend(batch)
 
-            # Time the operation
-            start = time.perf_counter_ns()
-            count = sum(1 for _ in log)
-            elapsed = time.perf_counter_ns() - start
+            # The fastest of three scans: noise only ever adds time
+            samples = []
+            for _ in range(3):
+                start = time.perf_counter_ns()
+                sum(1 for _ in log)
+                samples.append(time.perf_counter_ns() - start)
+            elapsed = min(samples)
 
             if prev_time is not None and prev_time > 0:
                 ratio = elapsed / prev_time

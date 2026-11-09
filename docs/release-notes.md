@@ -825,10 +825,11 @@ Focus: correctness fixes from the October 2026 review.
   and the PR jobs run its short mode. No CI job ran the full depth before.
 - Methodology benchmarks (`demo/timelog_benchmark.py`, the
   benchmark-methodology workflows): a run exits 2 when the engine returns
-  wrong rows, judged after every measured run. The read scenarios check that
-  iterating the log yields `len(log)` rows, as many as were fed; D1-D3 that
-  the deleted range is empty and every other row survives; D4 and J1 their
-  exact row counts. Complexity is judged on every run too. In 1.4.0 an engine
+  the wrong number of rows, judged after every measured run. The read
+  scenarios check that iterating the log yields `len(log)` rows, as many as
+  were fed; D1-D3 that the deleted range is empty and every other row
+  survives; D4, F4 and J1 their exact row counts. Complexity is judged on
+  every run too, and J2 fails above an exponent of 1.5. In 1.4.0 an engine
   that dropped every second row, or whose delete wiped the log, passed, and
   complexity was judged on the last run only.
 - Methodology benchmarks: D1-D3, E1 and E2 load their rows in setup and report
@@ -849,13 +850,18 @@ Focus: correctness fixes from the October 2026 review.
   (`claude-code-review.yml`) posted no review in 34. Both used the action,
   which takes an App token that can write contents, issues and pull requests.
   `demo/tests/test_ci_harnesses.py` fails if a workflow runs Claude Code again.
-- CI: packaging-pr's cp313 leg checks the sdist's top level
+- CI: packaging-pr's cp313 leg and both release workflows check the sdist's
+  contents, its top level and the file types below it
   (`demo/ci/validate_matrix.py sdist-check`, as the local pkg leg does), then
-  installs the package from the sdist alone and runs the suite on it. The
+  install the package from the sdist alone and run the suite on it. The
   tracked `.coverage` and `coverage.xml` are gone and ignored.
+- Build: `TIMELOG_BUILD_DEMOS` defaults to `OFF`. Plain `cmake` then configures
+  an unpacked sdist, which ships no `demo/`; `-DTIMELOG_BUILD_DEMOS=ON` asks for
+  the native benchmark in a checkout.
 - CI: tests-pr runs the core, binding, facade and demo tests on Linux, Windows
-  and macOS for CPython 3.12, 3.13 and 3.14, and on Linux 3.14t with no
-  `PYTHON_GIL` set. Before, macOS built no core or binding test, 3.14t never
+  and macOS for CPython 3.12, 3.13 and 3.14, on Linux 3.14t with no
+  `PYTHON_GIL` set, and on native Linux arm64 for 3.13 and 3.14t, where hardware
+  can reorder what an x86 host never does. Before, macOS built no core or binding test, 3.14t never
   ran the binding tests, and regular 3.14 ran the facade suite only in the
   release's wheel jobs, after the tag. A new job, `py-debug`, runs the facade
   suite on a `Py_DEBUG` CPython 3.14 with a Debug engine, and the
@@ -874,7 +880,7 @@ Focus: correctness fixes from the October 2026 review.
   that read a tag.
 - Contributing: a change reaches `main` only through a pull request whose
   required checks pass, the release commit too, and the admin can no longer
-  push to `main`; `docs/CI_TESTS.md` lists the 27 required checks, every job
+  push to `main`; `docs/CI_TESTS.md` lists the 29 required checks, every job
   that runs on each pull request but Coverage, and the two rulesets, which are
   repository settings. 1.4.0's list left out the ASan and CodeQL jobs, and no
   check was required.
@@ -894,12 +900,13 @@ Focus: correctness fixes from the October 2026 review.
   jobs `id-token: write`. Before, nine workflows took the repository's
   default permissions, and CodeQL and Coverage granted their writes to every
   job.
-- Tests and CI: a pytest test still running after 120 s fails and prints its
-  threads' stacks (`timeout = 120` in `pyproject.toml`, through
-  pytest-timeout); a binding `ctest` entry fails after 300 s; every CI job
-  stops after 30 minutes (Benchmark Methodology (Main) after 90, the release
-  wheel builds after 60). Before, a hang held its runner for GitHub's six
-  hours.
+- Tests and CI: a pytest test still running after 120 s ends the whole run
+  with every thread's stacks (`timeout` and `timeout_method` in
+  `pyproject.toml`, through pytest-timeout). A hang that holds its thread
+  state attached ends only at the job limit. A binding `ctest` entry fails
+  after 300 s; every CI job stops after 30 minutes (Benchmark Methodology
+  (Main) after 90, the release wheel builds after 60). Before, a hang held
+  its runner for GitHub's six hours.
 - CI and release: every action runs at a fixed commit. Each `uses:` names a
   commit SHA and its version (`# v4.4.0`), the commit its tag named on 6
   November 2026. The tools that build the published files are pinned:

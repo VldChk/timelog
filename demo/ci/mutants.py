@@ -2216,8 +2216,7 @@ mut("F-134", "ci", "killed",
 # Their defects live in pyproject.toml and show only in a built sdist or an installed distribution, which no suite here
 # builds: the pkg leg judges them (revert_deferred.txt). These rows keep the guards themselves from going blind.
 mut("F-081-check", "ci", "killed",
-    (VM, '    return f"{sdist.name}: top level adds {extra}, lacks {missing}" if extra or missing else ""\n',
-     '    return ""\n'),
+    (VM, "    extra, missing = sorted(top - set(SDIST_TOP)), sorted(set(SDIST_TOP) - top)\n", "    extra, missing = [], []\n"),
     why="the sdist check passes any top level: docs/, demo/ or a stray file ships unseen "
         "(test_f081_the_sdist_check_takes_only_what_builds_and_tests_the_package)")
 mut("F-081-ci-check", "ci", "killed",
@@ -2297,7 +2296,7 @@ mut("F-061", "ci", "killed",
     why="PyPI publishes a tag that no test ran on, as 1.4.0 did "
         "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
 mut("F-061-ancestry", "ci", "killed",
-    (RPY, '--is-ancestor "$GITHUB_SHA" origin/main;', '--is-ancestor "$GITHUB_SHA" HEAD;'),
+    (RPY, '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main;', '--is-ancestor "$GITHUB_SHA" HEAD;'),
     why="the tag is compared with the commit it tags, so a tag off main publishes "
         "(test_f061_a_tag_publishes_only_from_main)")
 mut("F-061-sdist", "ci", "killed", (RPY, '          python -m pytest python/tests -q -m "not stress"\n', ""),
@@ -2470,7 +2469,7 @@ mut("F-062-backend", "ci", "killed",
         "(test_f062_the_published_files_are_built_with_pinned_tools)")
 mut("F-065", "ci", "killed",
     (".github/dependabot.yml", '  - package-ecosystem: github-actions\n    directory: "/"\n    schedule:\n'
-     '      interval: weekly\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
+     '      interval: weekly\n    cooldown:\n      default-days: 7\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
     why="nothing proposes an update of the action pins, so they only age (test_f065_dependabot_proposes_updates_for_every_pin)")
 
 # ---- backward-navigation (CP7): tl_max_ts and tl_prev_ts search with counts, not a walk of every record (F-106)
@@ -2856,6 +2855,137 @@ mut("F-044-flush-busy-oracle", "oracle", "killed",
     kills="oracle_fuzz_ops:10:",
     why="tl_flush returns TL_EBUSY with the worker running: fuzz_ops took that as allowed until CP9a, though no flush "
         "returns it since F-044")
+
+
+# ---- cp9b-fix-a: what the CP9b panel and its verifier confirmed ---------------------------------------------------
+mut("F-120-path", "ci", "killed",
+    (TPR, "        env:\n          PYTHONPATH: python\n        run: python -m pytest python/tests/test_facade.py -k f120 -rs\n",
+     "        run: python -m pytest python/tests/test_facade.py -k f120 -rs\n"),
+    why="the typing clients step cannot import timelog: required check 22 and both releases stay red (cp9b-a-2; "
+        "test_f120_the_typing_job_runs_every_check_at_the_baseline_versions)")
+mut("F-147-thread", "py", "killed", ("pyproject.toml", 'timeout_method = "thread"\n', ""),
+    why="the signal method never ends a deadlock in C: it holds the job to its limit, no test named (cp9b-c-1; "
+        "test_f147_a_deadlock_in_c_ends_at_the_time_limit)")
+mut("F-076-f4", "py", "killed", (BS, '        "all_correct": total_timestamps == state.runner.rows_fed,\n', ""),
+    why="F4 reads no timestamp and passes: nothing compares its count with the rows fed (cp9b-b-1; "
+        "test_f076_an_engine_with_empty_spans_fails_f4)")
+mut("F-076-j2", "py", "killed", ("demo/timelog_demo.py", "exponent <= 1.5,  # a true", "exponent <= 1.2,  # a true"),
+    why="J2's limit of 1.2 fails a pristine engine in 12 of 300 runs at load (cp9b-c-12; "
+        "test_f076_j2_and_j3_judge_scaling_not_noise)")
+mut("F-076-j3", "py", "killed",
+    ("demo/timelog_demo.py", "            samples = []\n            for _ in range(3):\n",
+     "            samples = []\n            for _ in range(1):\n"),
+    why="J3 reads one scan per size: a pristine engine reads 3.5 or more in 18 of 300 runs (cp9b-c-12; "
+        "test_f076_j2_and_j3_judge_scaling_not_noise)")
+mut("F-076-numpy", "ci", "killed",
+    (".github/workflows/benchmark-methodology-pr.yml", "        run: python -m pip install numpy==2.5.3\n",
+     "        run: python -m pip --version\n"),
+    why="F4 and F5 read nothing in CI and pass with 0 records (cp9b-b-2; "
+        "test_f076_f077_the_benchmark_workflows_measure_with_numpy_and_open_no_pull_request)")
+mut("F-081-cmake", "ci", "killed",
+    (VM, '    rc = L.sh(["cmake", "-S", next(into.iterdir()), "-B", into / "build", *opts])\n', "    rc = 0\n"),
+    why="the pkg leg no longer runs plain cmake on the unpacked sdist: the README's configure line can fail on it again, "
+        "as with demos on by default (cp9b-b-3; test_f081_the_pkg_leg_runs_plain_cmake_on_the_unpacked_sdist)")
+mut("F-081-below", "ci", "killed",
+    (VM, '                   and not m.name.endswith(SDIST_BELOW) and "/lf_seeds/" not in m.name)\n',
+     '                   and False)\n'),
+    why="a private file below the top level ships and sdist-check stays green (cp9b-b-4; "
+        "test_f081_the_sdist_check_takes_only_what_builds_and_tests_the_package)")
+mut("F-081-release", "ci", "killed",
+    (RPY, "      - name: Verify sdist contents\n        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz\n\n", ""),
+    why="the sdist that gets published is the one no check reads (cp9b-b-4; test_f081_each_release_checks_the_sdist_it_publishes)")
+# The WorkflowTests read each workflow as GitHub does (PyYAML). Each row is a spelling or a switch that their text
+# matching never saw (cp9b-c-3 to c-9, a-4).
+_GATING, _RELEASE_GATE = ("test_every_workflow_parses_and_no_job_or_step_can_stop_gating",
+                          "test_f061_nothing_opens_the_release_gate")
+_DOCS, _CORR = _WF + "docs-check.yml", _WF + "correctness-e2e-main.yml"
+_CHECKOUT = "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0"
+_PUBLISH = "  publish-pypi:\n    needs: [tests, sanitizers, build-sdist, build-wheels]\n"
+_ANCESTRY = "      - name: Verify the tag is on main\n        shell: bash\n"
+mut("F-061-publish-if", "ci", "killed", (_RPY, _PUBLISH, _PUBLISH + "    if: ${{ always() }}\n"),
+    why=f"publish runs though the tests failed: if: always() overrides needs ({_GATING})")
+mut("F-061-env", "ci", "killed", (_RPY, "    environment:\n      name: pypi\n", ""),
+    why=f"the publish job names no environment, so no reviewer stands before PyPI ({_RELEASE_GATE})")
+mut("F-061-upload", "ci", "killed",
+    (_RPY, "\n  publish-pypi:\n", "\n  fast-publish:\n    needs: build-sdist\n    runs-on: ubuntu-latest\n"
+     "    timeout-minutes: 30\n    steps:\n      - name: up\n        env:\n          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}\n"
+     "        run: twine upload dist/*\n\n  publish-pypi:\n"),
+    why=f"a second job uploads, past every gate of the publish job ({_RELEASE_GATE})")
+mut("F-061-ancestry-if", "ci", "killed", (_RPY, _ANCESTRY, _ANCESTRY.replace("        shell", "        if: false\n        shell")),
+    why=f"the step that keeps a tag on main never runs ({_RELEASE_GATE})")
+mut("F-062-spelling", "ci", "killed", (_DOCS, _CHECKOUT, '"uses": actions/checkout@v4'),
+    why="a floating action in a spelling a text match misses (test_f062_every_action_is_pinned_to_a_commit_with_its_version)")
+mut("F-062-nameless", "ci", "killed",
+    (_RPY, "      - name: Install wheel build tools\n        run: python -m pip install -c .github/release-requirements.txt cibuildwheel",
+     "      - run: python -m pip install cibuildwheel"),
+    why="the wheels' tool floats again, in a step with no name "
+        "(test_f062_the_published_files_are_built_with_pinned_tools)")
+mut("F-062-actionlint", "ci", "killed",
+    (_DOCS, "          actionlint -shellcheck= -pyflakes=\n", "          actionlint -version\n"),
+    why=f"nothing checks the workflows against GitHub's schema: an invalid file runs no job and fails no check ({_GATING})")
+mut("F-064-flow", "ci", "killed",
+    (_WF + "coverage.yml", "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  push:\n"
+     "    branches: [main]\n  workflow_dispatch:\n",
+     'on: {schedule: [{cron: "0 4 * * 1"}], pull_request: {}, push: {branches: [main]}, workflow_dispatch: {}}\n'),
+    why="a schedule in flow style: 60 quiet days disable the workflow (test_f064_no_workflow_has_a_schedule)")
+mut("F-071-coe", "ci", "killed",
+    (TPR, "  test:\n    name: test (${{ matrix.os }}, ${{ matrix.python-version }})\n",
+     "  test:\n    name: test (${{ matrix.os }}, ${{ matrix.python-version }})\n    continue-on-error: true\n"),
+    why=f"the test job goes green whatever fails ({_GATING})")
+mut("F-071-exit0", "ci", "killed",
+    (TPR, '            python -m pytest python/tests -q \\\n            2>&1 | tee "${RUNNER_TEMP}/pytest-facade-${{ runner.os }}-'
+     '${{ matrix.python-version }}.log"\n          exit_code=${PIPESTATUS[0]}\n          exit $exit_code\n',
+     '            python -m pytest python/tests -q \\\n            2>&1 | tee "${RUNNER_TEMP}/pytest-facade-${{ runner.os }}-'
+     '${{ matrix.python-version }}.log"\n          exit_code=${PIPESTATUS[0]}\n          exit 0\n'),
+    why=f"a suite's failure no longer fails its step ({_GATING})")
+mut("F-071-no-tests", "ci", "killed",
+    (TPR, "-R '^py_.*_tests$' --no-tests=error", "-R '^py_.*_tests$' -E '.*' --no-tests=ignore"),
+    why=f"ctest selects no binding test and passes ({_GATING})")
+mut("F-073-block8", "ci", "killed",
+    (TPR, "    runs-on: windows-latest\n    timeout-minutes: 30\n",
+     "    runs-on: windows-latest\n    timeout-minutes: 30\n    permissions:\n        contents: write\n"),
+    why="a job widens its token, indented as a text match misses "
+        "(test_f073_every_token_reads_only_but_where_a_job_needs_more)")
+mut("F-074-negation", "ci", "killed",
+    (_CORR, '      - ".github/workflows/correctness-e2e-main.yml"\n',
+     '      - ".github/workflows/correctness-e2e-main.yml"\n      - "!CMakeLists.txt"\n'),
+    why="a later negation drops the input an earlier filter names (test_f074_path_filters_name_every_input_of_their_workflow)")
+mut("F-074-engine", "ci", "killed", (_CORR, '      - "core/**"\n', ""),
+    why="a change to the engine starts no run of the workflow that tests it "
+        "(test_f074_path_filters_name_every_input_of_their_workflow)")
+mut("F-074-star", "ci", "killed", (_CORR, '      - ".github/workflows/correctness-e2e-main.yml"\n', '      - ".github/*"\n'),
+    why="GitHub's * stops at a slash, fnmatch's does not: a change to the workflow starts no run "
+        "(test_f074_path_filters_name_every_input_of_their_workflow)")
+mut("F-147-commented-job", "ci", "killed",
+    (TPR, "  core-debug-windows:\n    # The test job", "  core-debug-windows: # win\n    # The test job"),
+    (TPR, "    runs-on: windows-latest\n    timeout-minutes: 30\n", "    runs-on: windows-latest\n"),
+    why="a job with a comment after its key has no limit and a text match does not see it "
+        "(test_f147_every_job_stops_before_githubs_six_hours)")
+mut("F-148-push-paths", "ci", "killed",
+    (TPR, "  push:\n    branches: [main]\n", "  push:\n    branches: [main]\n    paths: ['docs/**']\n"),
+    why="a push to main starts tests-pr only for the docs (test_f148_a_push_to_main_starts_every_check_in_full)")
+mut("F-yaml-duplicate-key", "ci", "killed",
+    (_DOCS, "\njobs:\n", "\njobs:\n  docs-check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n"
+     "      - name: x\n        run: echo\n"),
+    why=f"a duplicate job key: GitHub rejects the file, and a plain YAML load keeps the last one ({_GATING})")
+mut("F-061-shadow", "ci", "killed",
+    (RPY, '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main;', '--is-ancestor "$GITHUB_SHA" origin/main;'),
+    why="a tag named origin/main on a commit off main passes the ancestry step (cp9b-a-7; "
+        "test_f061_a_tag_publishes_only_from_main)")
+mut("F-237", "ci", "killed", (TPR, '          - os: ubuntu-24.04-arm\n            python-version: "3.14t"\n', ""),
+    why="free-threaded CPython, the build that races most, runs on no hardware that reorders under Linux "
+        "(cp9b-b-9; test_f237_two_test_legs_run_on_native_arm)")
+mut("F-237-artifact", "ci", "killed",
+    (TPR, "          name: tests-pr-${{ matrix.os }}-${{ matrix.python-version }}\n",
+     "          name: tests-pr-${{ runner.os }}-${{ matrix.python-version }}\n"),
+    why="two Linux legs at one Python upload one artifact name, and the second upload fails its job "
+        "(test_f237_two_test_legs_run_on_native_arm)")
+# D20: the commit of the row below reverts alone, so new rows of this block go above this line.
+mut("F-062-image", "ci", "killed",
+    (_RPY, "          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
+     "  # latest floats, and it runs privileged\n", ""),
+    why="the release's QEMU runs whatever binfmt:latest names, privileged, where the wheels are built (cp9b-a-5; "
+        "test_f062_the_binfmt_image_is_pinned_by_digest)")
 
 
 def failures(out: str, rc: int) -> list[str]:

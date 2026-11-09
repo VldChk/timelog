@@ -29,6 +29,11 @@ jobs:
           # Free-threaded, as users run it: no PYTHON_GIL (the compat freethreading leg sets PYTHON_GIL=0).
           - os: ubuntu-latest
             python-version: "3.14t"
+          # Hardware with weak memory ordering under Linux: x86 hosts run QEMU's guest with x86's strong ordering (F-237).
+          - os: ubuntu-24.04-arm
+            python-version: "3.13"
+          - os: ubuntu-24.04-arm
+            python-version: "3.14t"
 
     steps:
       - name: Checkout
@@ -125,7 +130,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tests-pr-${{ runner.os }}-${{ matrix.python-version }}
+          name: tests-pr-${{ matrix.os }}-${{ matrix.python-version }}
           path: |
             ${{ runner.temp }}/core-groups-${{ runner.os }}-${{ matrix.python-version }}.xml
             ${{ runner.temp }}/core-groups-${{ runner.os }}-${{ matrix.python-version }}.log
@@ -219,6 +224,8 @@ jobs:
 
       - name: The typing clients (client_ok.py passes, each line of client_bad.py fails)
         if: success() || failure()
+        env:
+          PYTHONPATH: python
         run: python -m pytest python/tests/test_facade.py -k f120 -rs
 
       - name: stubtest

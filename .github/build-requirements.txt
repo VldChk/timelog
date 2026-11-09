@@ -4,4 +4,6 @@
 # the same PIP_CONSTRAINT on macOS and Windows, and two different pins of one package cannot both hold.
 cmake==4.4.4
 ninja==1.13.2
+# scikit-build-core reads the sdist list with it. packaging floats too: cibuildwheel pins its own, and two pins cannot hold.
+pathspec==1.1.1
 scikit-build-core==1.1.2

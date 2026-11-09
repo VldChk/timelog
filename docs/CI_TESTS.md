@@ -10,6 +10,7 @@ and `main`'s push run do not cancel each other. The jobs of tests-pr (the items 
 |---|---|---|---|
 | `test` | ubuntu, windows, macos | 3.12, 3.13, 3.14 | items 1 to 6; the Linux 3.14 leg also item 7 |
 | `test` | ubuntu | 3.14t | items 1 to 6 with no `PYTHON_GIL` set: the free-threaded build as users run it |
+| `test` | ubuntu-24.04-arm | 3.13, 3.14t | items 1 to 6 on native arm64, where hardware can reorder what an x86 host never does |
 | `typing` | ubuntu | 3.13 | item 8 |
 | `core-debug-windows` | windows | none | item 1 in an MSVC Debug build: the `TL_DEBUG` assertions, the lock-order tracker, the mutex owner field |
 | `py-debug` | ubuntu-24.04 | 3.14 debug (deadsnakes `python3.14-dbg`) | item 5 on a `Py_DEBUG` interpreter, whose assertions check every deallocation, with a Debug engine and no sanitizer; the numpy tests skip (no numpy wheel for the debug ABI) |
@@ -141,6 +142,8 @@ the slash, with GitHub Actions as its source:
 25. `Sanitizers / sanitizers`, the ASan and UBSan job
 26. `CodeQL / Analyze (c-cpp)`
 27. `CodeQL / Analyze (python)`
+28. `Tests (PR) / test (ubuntu-24.04-arm, 3.13)`
+29. `Tests (PR) / test (ubuntu-24.04-arm, 3.14t)`
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a
@@ -177,21 +180,25 @@ See `docs/pypi-release.md` for publish runbooks and OIDC setup.
 
 ## Workflow Rules
 
-Every workflow keeps these rules, and the WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one:
+Every workflow keeps these rules. The WorkflowTests of `demo/tests/test_ci_harnesses.py` check each one on the parsed
+YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionlint against GitHub's own schema:
 
 1. Every `uses:` names a full commit SHA and its version, `# vX.Y.Z`, one version per action. Dependabot
    (`.github/dependabot.yml`) proposes their updates once a week in one grouped pull request, and the Python
    tooling's in another.
 2. The tools that build the published files come from `.github/release-requirements.txt` (`pip install -c`). Every
-   isolated build takes scikit-build-core, cmake and ninja from `.github/build-requirements.txt` (`PIP_CONSTRAINT`).
-   The backend has its own file because on macOS and Windows cibuildwheel installs `build` with its own pins under
-   the same `PIP_CONSTRAINT`, and two pins of one package cannot both hold.
+   isolated build of a published file takes scikit-build-core, pathspec, cmake and ninja from
+   `.github/build-requirements.txt` (`PIP_CONSTRAINT`). The backend has its own file because on macOS and Windows
+   cibuildwheel installs `build` with its own pins under the same `PIP_CONSTRAINT`, and two pins of one package cannot
+   both hold. Each `Sdist install + tests` step builds with the latest backend, and those files are never published.
+   `setup-qemu-action` names the binfmt image by digest; Dependabot cannot move it, so it moves by hand.
 3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
    it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
 4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
-   pytest test fails after 120 s (`timeout` in `pyproject.toml`, through pytest-timeout), a binding `ctest` entry
-   after 300 s.
+   pytest test still running after 120 s ends the whole run with every thread's stacks (`timeout` and
+   `timeout_method` in `pyproject.toml`, through pytest-timeout). A hang that holds its thread state attached ends
+   only at the job limit. A binding `ctest` entry fails after 300 s.
 5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
    disabled workflow runs on no trigger.
 6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
@@ -241,6 +248,6 @@ python -m twine check dist/*
 python -m venv .venv-wheel-smoke
 source .venv-wheel-smoke/bin/activate
 python -m pip install --upgrade pip
-python -m pip install dist/timelog_lib-*.whl
+python -m pip install "$(ls dist/timelog_lib-*.whl)[test]"
 python -m pytest python/tests -q
 ```

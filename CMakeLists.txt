@@ -40,7 +40,7 @@ option(TIMELOG_STRICT_WARNINGS
     "Treat compiler warnings as errors (core; binding too except on MSVC)" ON)
 option(TIMELOG_BUILD_CORE_TESTS
     "Build core C test executable and register core CTest entry" ON)
-option(TIMELOG_BUILD_DEMOS "Build demo executables" ON)
+option(TIMELOG_BUILD_DEMOS "Build demo executables (a repository checkout only: demo/ is not in the sdist)" OFF)
 
 # A top-level build defaults to Release and to sanitized Debug builds, except
 # with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that
@@ -517,7 +517,7 @@ if(TIMELOG_BUILD_PYTHON)
     if(TIMELOG_BUILD_PY_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
        CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME py_f085_full_relro_tests COMMAND readelf -d $<TARGET_FILE:_timelog>)
-        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW")
+        set_tests_properties(py_f085_full_relro_tests PROPERTIES PASS_REGULAR_EXPRESSION "BIND_NOW" TIMEOUT 300)
     endif()
 
     set(_timelog_e2e_build_deps timelog _timelog)
