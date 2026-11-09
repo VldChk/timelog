@@ -73,7 +73,7 @@ Search microbenchmark, `core/tests/bench_search_lower_bound.c`, three runs pinne
 best of 7 per size:
 
 - Size-gated branchless search measured 1.9x-4.9x faster than a plain binary search at the sizes it covers, 256 to
-  262,144 records: 3.9x and 4.8x at 256, 1.9x and 2.2x at 262,144 (`tl_record_lower_bound`, then `tl_page_lower_bound`).
+  262,144 records: 3.9x and 4.9x at 256, 1.9x and 2.2x at 262,144 (`tl_record_lower_bound`, then `tl_page_lower_bound`).
 - At 262,145 records and above the gate passes it to the plain search, and the two read 0.97x to 1.00x. The advantage
   disappears at very large sizes, so the implementation is deliberately gated rather than universally branchless.
 
