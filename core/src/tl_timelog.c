@@ -832,20 +832,12 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
 /*===========================================================================
  * Flush Implementation
  *
- * Flush is a strict publish: TL_EBUSY if the manifest changed since its base.
- * A compaction publishes under flush_mu too, which the flush holds, so only a
- * test hook makes that compare fail. Only a compaction rebases (F-044). The
- * writer_mu critical section is the pointer compare, the pointer swap and the
- * memrun pop. All page and segment construction happens off-lock.
+ * A flush publishes under flush_mu, and so does a compaction, the only other
+ * publisher, so nothing moves the manifest while a flush publishes. Only a
+ * compaction rebases (F-044). The writer_mu critical section is the pointer
+ * compare, the pointer swap and the memrun pop. All page and segment
+ * construction happens off-lock.
  *===========================================================================*/
-
-#ifdef TL_TEST_HOOKS
-/* When > 0, flush_publish()'s compare under writer_mu decrements this and fails
- * as if the manifest had moved: the only way to reach that guard (a flush holds
- * flush_mu, under which a compaction publishes too). Modify only from
- * single-threaded test code, as tl_test_force_ebusy_count. */
-volatile int tl_test_flush_publish_ebusy_count = 0;
-#endif
 
 /**
  * Publish a pre-built L0 segment.
@@ -857,14 +849,14 @@ volatile int tl_test_flush_publish_ebusy_count = 0;
  *   2. Build the new manifest off-lock using the manifest builder; all
  *      allocations happen here.
  *   3. Under writer_mu, confirm the manifest pointer still equals our base
- *      (a guard: a compaction publishes under flush_mu too); if so, swap it.
+ *      (flush_mu rules out anything else); then swap it.
  *      A snapshot capture holds writer_mu as well, so it sees the old or the
  *      new manifest, never a torn intermediate.
  *
  * @return TL_OK     swap succeeded; seg and mr ownership released here.
- *         TL_EBUSY  manifest moved underneath us; seg and mr NOT released
- *                   so the caller can retry against the new base.
- *         Other     allocation/build failure; seg released here, mr retained.
+ *         TL_EINTERNAL  the manifest moved, a bug: flush_mu rules it out.
+ *         Other     allocation/build failure. In both, seg is released here
+ *                   and mr retained.
  */
 static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t* seg) {
     tl_status_t st;
@@ -898,23 +890,16 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
         return st;
     }
 
-    /* Compare and swap: only the test hook makes this fail, since a compaction
-     * publishes under flush_mu too. If the manifest moved, abort and let the
-     * caller rebuild against the new base. */
+    /* Compare and swap. Every publisher holds flush_mu, as this flush does, so
+     * the compare can only fail on a bug: a conflict here is nothing to retry. */
     TL_LOCK_WRITER(tl);
 
-    bool manifest_moved = tl->manifest != base;
-#ifdef TL_TEST_HOOKS
-    if (tl_test_flush_publish_ebusy_count > 0) {
-        tl_test_flush_publish_ebusy_count--;
-        manifest_moved = true;
-    }
-#endif
-    if (manifest_moved) {
+    if (tl->manifest != base) {
         TL_UNLOCK_WRITER(tl);
         tl_manifest_release(new_manifest);
         tl_manifest_release(base);
-        return TL_EBUSY;
+        tl_segment_release(seg);
+        return TL_EINTERNAL;
     }
 
     tl_seqlock_write_begin(&tl->view_seq);
@@ -1048,32 +1033,15 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
         return TL_OK;
     }
 
-    /* Bounded retry, a guard only: a compaction publishes under flush_mu
-     * too, which this flush holds, so nothing moves the manifest while it
-     * publishes (CP5-A-1). */
-    for (int attempt = 0; attempt < 3; attempt++) {
-        st = flush_publish(tl, mr, seg);
-        if (st != TL_EBUSY) {
-            if (st == TL_OK) {
-                tl__emit_drop_callbacks(tl, dropped, dropped_len);
-            } else if (dropped != NULL) {
-                /* Publish failed: records were never published, so no drop
-                 * callbacks by contract — free only. */
-                tl__free(&tl->alloc, dropped);
-            }
-            return st;
-        }
-    }
-
-    /* Retries exhausted: discard the segment we built and surface EBUSY so
-     * the caller (or worker loop) can rebuild against a newer manifest.
-     * Free-only, NOT tl__emit_drop_callbacks: nothing was published, and
-     * on_drop_handle fires only after a successful manifest publish. */
-    tl_segment_release(seg);
-    if (dropped != NULL) {
+    st = flush_publish(tl, mr, seg);
+    if (st == TL_OK) {
+        tl__emit_drop_callbacks(tl, dropped, dropped_len);
+    } else if (dropped != NULL) {
+        /* Publish failed: records were never published, so no drop
+         * callbacks by contract — free only. */
         tl__free(&tl->alloc, dropped);
     }
-    return TL_EBUSY;
+    return st;
 }
 
 /* Called holding flush_mu before each memrun of a tl_flush(): a compaction

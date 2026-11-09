@@ -327,7 +327,7 @@ ALGO_M = [
     ("M09a", "core/src/delta/tl_memtable.c", "    /* Bump the visible epoch so memview caches recognise the queue shrank. */\n    mt->epoch++;", "    /* MUTANT: epoch not bumped */", "memrun pop does not invalidate the cached memview: a capture a flush overtook is cached and counts the memrun twice (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 87,420 records for 43,729; first in run order: delta_memtable_pop_updates_epoch)", "killed"),
     ("M09b", "core/src/delta/tl_memtable.c", "    if (st == TL_OK && t1 < t2) {\n        mt->epoch++;", "    if (st == TL_OK && t1 < t2) {", "tombstone insert does not invalidate the cached memview: a capture a delete overtook is cached and the deleted records come back (f161_capture_overtaken_by_a_pop_or_delete_is_not_cached: 43,729 records for 43,629)", "killed"),
     ("M10a", CMP, "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n                ctx.on_drop_handle(ctx.on_drop_ctx,\n                                   ctx.dropped_records[i].ts,\n                                   ctx.dropped_records[i].handle);\n            }", "drop callback fired twice per compaction drop", "killed"),
-    ("M10b", TL, "            if (st == TL_OK) {\n                tl__emit_drop_callbacks(tl, dropped, dropped_len);\n            } else if (dropped != NULL) {", "            if (st == TL_OK) {\n                if (dropped != NULL) tl__free(&tl->alloc, dropped);\n            } else if (dropped != NULL) {", "drop callback never fired by a flush", "killed"),
+    ("M10b", TL, "    if (st == TL_OK) {\n        tl__emit_drop_callbacks(tl, dropped, dropped_len);\n    } else if (dropped != NULL) {", "    if (st == TL_OK) {\n        if (dropped != NULL) tl__free(&tl->alloc, dropped);\n    } else if (dropped != NULL) {", "drop callback never fired by a flush", "killed"),
     ("M10c", TL, "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);", "    if (need_signal) {\n        tl__maint_request_flush(tl);\n    }\n    if (dropped != NULL) tl__free(&tl->alloc, dropped);", "drop callback never fired by a sealing write", "killed"),
     ("M10d", CMP, "    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "    if (ctx.on_drop_handle != NULL) { /* MUTANT */\n        for (size_t i = 0; i < ctx.dropped_len; i++) {\n            ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n        }\n        ctx.dropped_len = 0;\n    }\n    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {", "drop callbacks fired before the compaction publish", "killed"),
     ("M11", "core/src/internal/tl_heap.c", "    return a->tie_break_key < b->tie_break_key;", "    return a->tie_break_key > b->tie_break_key;", "equal timestamps merged in reverse source order", "killed"),
@@ -2726,19 +2726,6 @@ mut("F-136-extend-busy-rolled-back", "py", "killed",
      "    if (st == TL_OK || (st == TL_EBUSY && atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE)) {   /* MUTANT */\n        /* The payloads were registered before the engine call"),
     why="extend() under flush or silent treats a busy chunk as failed: it raises and loses rows "
         "(test_f091_f136_extend_under_backpressure_commits_every_row_once[...-flush], [...-silent])")
-_F087_GUARD = only("f087_flush_publish_guard_tl_flush", "f087_flush_publish_guard_tl_maint_step")
-mut("F-087-flush-guard-drops", "core", "killed",
-    (TL, "    tl_segment_release(seg);\n    if (dropped != NULL) {\n        tl__free(&tl->alloc, dropped);\n    }\n    return TL_EBUSY;",
-     "    tl_segment_release(seg);\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);   /* MUTANT */\n    return TL_EBUSY;"),
-    _F087_GUARD, why="a flush whose publish failed fires its drops, and the retry fires them again (F-087 item 2)")
-mut("F-087-flush-guard-no-retry", "core", "killed",
-    (TL, "    for (int attempt = 0; attempt < 3; attempt++) {\n        st = flush_publish(tl, mr, seg);",
-     "    for (int attempt = 0; attempt < 1; attempt++) {   /* MUTANT */\n        st = flush_publish(tl, mr, seg);"),
-    _F087_GUARD, why="the flush publish guard gives up at the first failure (F-087 item 2)")
-mut("F-087-flush-guard-pops", "core", "killed",
-    (TL, "    if (manifest_moved) {\n        TL_UNLOCK_WRITER(tl);\n",
-     "    if (manifest_moved) {\n        TL_LOCK_MEMTABLE(tl);   /* MUTANT */\n        if (tl_memtable_has_sealed(&tl->memtable)) {\n            tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n        }\n        TL_UNLOCK_MEMTABLE(tl);\n        tl__drop_memview_cache(tl);\n        TL_UNLOCK_WRITER(tl);\n"),
-    _F087_GUARD, why="a flush whose publish failed takes its memrun off the queue: its records are gone (F-087 item 2)")
 mut("F-087-compaction-drops-on-failure", "core", "killed",
     (CMP, "    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {",
      "    st = tl_compact_publish(&ctx);\n    if (st == TL_EBUSY && ctx.on_drop_handle != NULL) {   /* MUTANT */\n        for (size_t i = 0; i < ctx.dropped_len; i++) {\n            ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n        }\n    }\n    if (st == TL_OK) {"),
