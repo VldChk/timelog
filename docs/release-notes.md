@@ -772,6 +772,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
+- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and

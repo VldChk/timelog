@@ -797,7 +797,10 @@ class Timelog(_CTimelog):
         timestamps are all exported (multimap). numpy is imported lazily —
         ``to_dict`` works without it.
         """
-        import numpy as np
+        try:
+            import numpy as np
+        except ModuleNotFoundError as exc:
+            raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc
 
         value_dtype = np.dtype(np.float64 if dtype is None else dtype)
         if value_dtype.kind not in "iuf":

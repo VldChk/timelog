@@ -3251,6 +3251,9 @@ mut("F-053-exact", "py", "killed",
 mut("F-131-signature", "py", "killed",
     ("docs/python-api.md", """`views(t1=None, t2=None, *, kind="segment")`""", """`views(t1=None, t2=None, kind="segment")`"""),
     why="F-131's wrong signature comes back to the page (test_f131_documented_signatures_are_the_real_ones)")
+mut("F-230", "py", "killed",
+    ("python/timelog/__init__.py", """raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc""", "raise"),
+    why="to_numpy() without numpy does not name the extra (test_f230_to_numpy_without_numpy_names_the_extra)")
 
 
 def failures(out: str, rc: int) -> list[str]:
