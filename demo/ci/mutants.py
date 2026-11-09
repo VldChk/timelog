@@ -3137,7 +3137,7 @@ mut("F-151-docs", "ci", "killed", ("docs/performance.md", "| `late` | One `appen
                                    "| late | One `append`, with 5 % of the records up to 1,000 positions late |"),
     why="the page drops a workload the harness measures (test_f151_the_docs_check_holds_the_section_to_the_harness)")
 mut("F-151-docs-main", "ci", "killed",
-    ("demo/ci/check_docs_consistency.py", "    issues.extend(_check_comparison(repo_root))\n", ""),
+    ("demo/ci/check_docs_consistency.py", "                  _check_comparison, _check_stated_versions,", "                  _check_stated_versions,"),
     why="the docs gate stops asking for the comparison (test_f151_the_docs_check_holds_the_section_to_the_harness)")
 # ---- CP10 docs-errors-busy: the error docs against what the calls do (F-017, F-129, F-016) --------------------------------
 mut("F-017-doc-table", "py", "killed",
@@ -3173,6 +3173,26 @@ mut("F-016-clock-not-utc", "py", "killed",
      "    long long sec = (long long)tsp.tv_sec + 3600;   /* MUTANT */\n"),
     why="append(obj) stamps a local time an hour off, not the UTC wall clock the Write API names "
         "(test_autotimestamp_unit_scaling)")
+
+# ---- static-checkers (CP10): the docs check runs its self-check and reads the root guides (F-144) ----------------------
+_DC = "demo/ci/check_docs_consistency.py"
+mut("F-144-fixture", "ci", "killed", (_DC, "for name in REQUIRED_PY_METHODS)\n", "for name in REQUIRED_PY_METHODS[:15])   # MUTANT\n"),
+    why="the self-check's fixture lacks the last required methods, as v1.4.0's lacked to_dict and to_numpy, and every run "
+        "fails (test_f144_the_self_check_passes_and_fails_on_a_planted_break)")
+mut("F-144-main", "ci", "killed", (_DC, "    if _run_self_check():\n", "    if False:   # MUTANT\n"),
+    why="a run skips the self-check, as docs-check.yml did: the parsers can rot unseen (test_f144_main_runs_the_self_check_first)")
+mut("F-144-guides", "ci", "killed", (_DC, 'ROOT_GUIDES = ("README.md", "CLAUDE.md", "ONE_PAGER.md", "SECURITY.md")\n', "ROOT_GUIDES = ()   # MUTANT\n"),
+    why="the checks read docs/ alone again: a broken link in the README passes (test_f144_a_broken_link_in_a_root_guide_fails)")
+mut("F-144-version", "ci", "killed", (_DC, "for stated in CURRENT_VERSION_RE.findall(text) if stated != version]", "for stated in CURRENT_VERSION_RE.findall(text) if False]   # MUTANT"),
+    why="a README that calls 1.3.0 current passes, as F-054's did (test_f144_a_stale_current_version_fails)")
+mut("F-144-paths", "ci", "killed", (_DC, "if not path.endswith(NOT_IN_TREE) and not any(repo_root.glob(path))]", "if False]   # MUTANT"),
+    why="a backtick path that does not exist passes, as F-142's docs/archive/ did (test_f144_a_backtick_path_that_does_not_exist_fails)")
+mut("F-144-generated", "ci", "killed", (_DC, 'NOT_IN_TREE = (".so", ".csv", ".json", ".out")', "NOT_IN_TREE = ()   # MUTANT"),
+    why="the path check fails on the build output and the data the docs rightly name (test_f144_build_outputs_and_generated_data_are_not_paths)")
+mut("F-144-history", "ci", "killed", (_DC, 'HISTORY = ("docs/release-notes.md", "docs/superpowers/")\n', "HISTORY = ()   # MUTANT\n"),
+    why="a release note that names its own version or a file since deleted fails the docs gate (test_f144_release_notes_and_specs_are_history)")
+mut("F-144-workflows", "ci", "killed", (_DC, "if not any(fnmatch.fnmatch(wf.name, name) for name in named)]", "if False]   # MUTANT"),
+    why="docs/testing-and-ci.md can leave a workflow out, as F-142's left out sanitizers.yml (test_f144_testing_and_ci_names_every_workflow)")
 
 
 def failures(out: str, rc: int) -> list[str]:
