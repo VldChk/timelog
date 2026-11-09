@@ -774,7 +774,8 @@ static void tl_py_drain_owned(PyTimelog* self)
  * under the op token and without core_lock, so other threads' reads go on
  * (F-002). Then the opportunistic drain, through the handle context owned in
  * the same core_lock hold. Returns 0 with *out_status set, or -1 with an
- * exception set (closed log, nothing called).
+ * exception set (closed log, nothing called; or a signal's handler raised
+ * after the call).
  */
 static int
 tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_status)
@@ -796,11 +797,16 @@ tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_
     tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
 
+    /* A Ctrl-C that came while detached raises here: a payload's __del__ run
+     * by the drain would swallow it. The nodes stay queued for the next drain. */
+    int sig = PyErr_CheckSignals();
     if (hctx != NULL) {
-        tl_py_drain_retired(hctx, 0);
+        if (sig == 0) {
+            tl_py_drain_retired(hctx, 0);
+        }
         tl_py_handle_ctx_decref(hctx);
     }
-    return 0;
+    return sig;
 }
 
 /* The same call for busy_policy="flush": a closed log is TL_ESTATE, no
@@ -2941,6 +2947,11 @@ static PyObject*
 PyTimelog_maint_step(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
+
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_DISABLED) {
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+            "maint_step() requires maintenance='disabled'");
+    }
 
     tl_status_t st;
     if (tl_py_core_call_strict(self, tl_maint_step, &st) < 0) {

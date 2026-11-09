@@ -295,7 +295,8 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - `maint_step()` — perform one unit of maintenance manually (disabled mode):
   returns `True` when it did work, `False` when none is due, and raises when
   the step failed; its inputs stay in place. `MemoryError` is transient: call
-  again. Loop `while log.maint_step(): pass`.
+  again. Loop `while log.maint_step(): pass`. On a background log, stopped or
+  not, it raises `TimelogError`.
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
   `stop_maintenance()` (and `close()`) waits for the step in flight, not for
   the sealed queue (from another thread, also for a write's backpressure wait:

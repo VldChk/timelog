@@ -11,7 +11,7 @@ both sides) runs N times, interleaved A, B, B, A, ... pinned to fixed cores with
 number or a SKIP line last; anything else is an error, a crash after the number included. Per benchmark it reports the
 median of each side, the ratio B/A and the spread (the larger interquartile range of the two sides, relative to its
 median; unknown with one rep). The gate (PLAN 4a and CP11):
-- spread >= 0.10: NOISY, not gated: re-measure the row (--only);
+- spread >= 0.10 and B/A <= 1 + 0.10 + spread: NOISY, not gated: re-measure the row (--only);
 - B/A > 1 + 0.10 + spread is slower, where a row with zero spread (a count) gets no 0.10 of slack; a slower row is a
   REGRESSION unless its line in benchmarks/accepted.txt (D29) carries the owner's sign-off owner-YYYY-MM-DD and a
   ceiling of at least B/A - spread;
@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GATE = NOISY = 0.10  # slack for timings; PLAN CP11 gates only rows whose spread is below 0.10
+GATE = NOISY = 0.10  # slack for timings; a row whose spread is 0.10 or more is gated only above 1 + GATE + spread
 SIGNED = re.compile(r"owner-\d{4}-\d\d-\d\d")  # the owner's sign-off (D29, cp0-v-3); any other word is pending
 
 
@@ -163,7 +163,7 @@ def judge(r: dict, acc: dict) -> str:
     sp = max(spread(r["a"]), spread(r["b"]))
     r.update(median_a=ma, median_b=mb, ratio=round(ratio, 4), spread=round(sp, 4))
     gate = 1 + (GATE if sp else 0.0) + sp  # a row without noise (a count) gets no slack: any change is real
-    if sp >= NOISY:
+    if sp >= NOISY and ratio <= gate:
         return "NOISY (not gated)"
     if ratio * gate < 1:
         return "faster"
@@ -197,8 +197,8 @@ def report(res: dict, out: Path) -> int:
     lines = ", ".join(f"{k} ({' '.join(map(str, v))})" for k, v in sorted(acc.items())) or "none"
     md = [f"# A/B: {res['a']} (A, {c['a'] or 'prebuilt'}) vs {res['b']} (B, {c['b'] or 'prebuilt'})", "",
           res["summary"], "",
-          (f"Cores {res['cores']}; Python {res['py']}; accepted slowdowns: {lines}. Gate: spread >= {NOISY} is not "
-           f"gated; B/A > 1 + {GATE} + spread is slower ({GATE} only where the spread is not 0)."),
+          (f"Cores {res['cores']}; Python {res['py']}; accepted slowdowns: {lines}. Gate: B/A > 1 + {GATE} + spread is "
+           f"slower ({GATE} only where the spread is not 0); below that, spread >= {NOISY} is noisy, not gated."),
           "", "| Benchmark | Findings | Unit | A median | B median | B/A | Spread | Verdict |",
           "|---|---|---|---|---|---|---|---|"]
     md += [f"| {r['name']} | {r['findings']} | {r['unit']} | {fmt(r.get('median_a'))} | {fmt(r.get('median_b'))} | "

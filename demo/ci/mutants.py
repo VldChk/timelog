@@ -120,7 +120,7 @@ KILLS = {
         "F-043-grow": "f043_shared_splice_matches_cell_model"},
     "core-san": {"F-060-env": "core_group_stress", "F-159-frame-pointers": "core_group_snapshot_lifetime",
                  "F-055": "core_group_snapshot_lifetime"},
-    "oracle": {"S8": "oracle_fuzz_ops:14:", "bp-wait-never-times-out": "oracle_fuzz_ops:14:"},
+    "oracle": {"bp-wait-never-times-out": "oracle_fuzz_ops:14:"},
     "py": {"F-152-handoff": "f152|test_converted_methods_race_free_and_correct",   # the early release crashes that race test, and the process, in both passes
            "adaptive-candidate-identity": "test_stats_window_shows_the_widened_default",
            "adaptive-never-commits": "test_stats_window_shows_the_widened_default",
@@ -536,8 +536,8 @@ _STRESS_ENV = '            "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \\\
 mut("F-083-compat", "ci", "killed",
     (".github/workflows/compatibility-baseline-pr.yml", _STRESS_ENV, _STRESS_ENV + '            "TIMELOG_SHORT_STRESS=1" \\\n'),
     why="the compat legs run the stress tests at their short counts again (the subinterpreter stress leg did, cp2b-b-1)")
-mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if tier != "quick" and skipped else 0\n', "    return 0\n"),
-    why="a full tier whose legs SKIP exits 0, like a green one (cp0-c-8)")
+mut("F-186-skip-exit", "ci", "killed", (VM, '    return 3 if skipped else 0\n', "    return 0\n"),
+    why="a tier whose legs SKIP exits 0, like a green one (cp0-c-8; the quick tier did until cp11-e-6)")
 mut("F-186-mutation-skips", "ci", "killed",
     (VM, '    by = Counter(r["suite"] for r in summary["rows"] if r["result"] == "SKIP")\n', "    by = Counter()\n"),
     why="the mutation leg passes with ratchet rows skipped (cp0-a-10)")
@@ -1244,11 +1244,6 @@ mut("F-044-order", "core", "killed",
      "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
     why="L0 additions appended: a residual lands after the newer L0 a flush added during the merge "
         "(f044_builder_places_l0_by_generation, f044_rebase_keeps_generation_order)")
-# The oracle reaches the rebase: fuzz_ops cfg 14 (background, the application thread flushes) rebases about 50 times
-# per 3000-op run, so S8's stale publish loses flushed records there. Thread timing decides which flush races which
-# compaction: threaded, 3 kills of 3.
-mut("S8", "oracle", "killed", _S8, threaded=True,
-    why="compaction publishes on a stale manifest: the records of the newer L0 segment are lost (fuzz_ops cfg 14)")
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
 # sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
@@ -3239,6 +3234,50 @@ mut("F-054-tag", "ci", "killed",
     why="a tag publishes with TBD or no entry in the release notes (test_f054_a_tag_needs_its_release_notes)")
 
 
+# ---- cp11-fix-a (CP11 fix-up): the verifier's killers for the panel's surviving plants, and the noisy-row gate ---------
+mut("F-245-drain-guard", "py", "killed",
+    (PYH, "    if (atomic_flag_test_and_set_explicit(&ctx->drain_guard,\n                                          memory_order_acquire)) {",
+     "    if (0 && atomic_flag_test_and_set_explicit(&ctx->drain_guard,\n"
+     "                                          memory_order_acquire)) {   /* MUTANT: no re-entry guard */"),
+    kills="drain_reentrancy_guard",
+    why="no re-entry guard: a payload's dealloc drains inside the drain and frees a node twice (test_py_handle.c's "
+        "drain_reentrancy_guard; cp11-c-1)")
+mut("F-002-ctrl-c", "py-hooks", "killed",
+    (PYT, "    int sig = PyErr_CheckSignals();\n", "    int sig = 0;   /* MUTANT: no signal check */\n"),
+    why="a Ctrl-C during a long call is taken and lost by a payload's __del__ in the drain "
+        "(test_f002_a_ctrl_c_in_a_long_call_raises_and_the_drain_waits; cp11-c-2)")
+mut("F-096-batch-tail", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "            int rc = PyList_Append(list, tup);\n            Py_DECREF(tup);",
+     "            int rc = PyList_Append(list, tup);   /* MUTANT: no Py_DECREF */"),
+    why="next_batch leaks every row past its 4096 preallocated slots "
+        "(test_f096_next_batch_frees_the_rows_past_its_first_4096; cp11-e-1)")
+mut("F-019-floor", "py", "killed",
+    ("python/timelog/__init__.py", "                    if ts < lo:\n", "                    if ts <= lo:   # MUTANT\n"),
+    why="extend's conversion path refuses a timestamp on the min_ts floor that append() stores "
+        "(test_f019_extend_raises_what_append_raises; cp11-e-2)")
+mut("F-007-length", "py", "killed",
+    ("python/timelog/__init__.py", "            if sized and len(rows) != len(objects):\n"
+     "                raise ValueError(\"timestamps and objects must have same length\")\n",
+     "            # MUTANT: the strict zip checks it\n"),
+    why="two lists of unequal length store their first chunks before the strict zip raises "
+        "(test_f007_two_lists_of_unequal_length_store_nothing; cp11-e-3)")
+mut("publish-pop-one-hold", "core-san", "killed",
+    (TL, "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n    TL_LOCK_MEMTABLE(tl);\n"
+         "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n\n"
+         "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);",
+     "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
+     "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n"
+     "    TL_LOCK_WRITER(tl);   /* MUTANT: the pop in a second hold */\n    tl__drop_memview_cache(tl);\n"
+     "    TL_LOCK_MEMTABLE(tl);\n    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n"
+     "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);"),
+    threaded=True, kills="conc_flush_never_shows_a_memrun_twice",
+    why="a flush pops its memrun in a second writer_mu hold: a snapshot between counts it in its segment and in the "
+        "queue (conc_flush_never_shows_a_memrun_twice; cp11-e-4). core-san: ASan's slower threads keep the race "
+        "under load, where Release misses some runs")
+mut("F-184-noisy-gate", "ci", "killed", (AB, "if sp >= NOISY and ratio <= gate:", "if sp >= NOISY:"),
+    why="a row with spread 0.10 or more is never gated: an 8 times slower count_sealed_ooo reads NOISY "
+        "(test_f184_a_noisy_row_above_its_gate_is_a_regression; cp11-d-3)")
+
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
     own FAILED line), the C runner's tests that printed no PASSED (they failed or died), the binding C tests' FAIL and
@@ -3250,8 +3289,8 @@ def failures(out: str, rc: int) -> list[str]:
     found += re.findall(r"^SUBFAILED.*? (\S+::\S+)", out, re.M)
     found += [n + TIMED_OUT * ("TIMEOUT" in body)
               for n, body in re.findall(r"Running: (\S+) \.\.\. (.*?)(?=  Running: |\Z)", out, re.S) if "PASSED" not in body]
-    found += [n for n, word in re.findall(r"^ +(\w+)\.\.\.(?:(?!\.\.\. ).)*?(PASS|FAIL|\Z)", out, re.M | re.S)
-              if word != "PASS"]
+    found += [n for n, word in re.findall(r"^ +(\w+)\.\.\.(?:(?!\.\.\. ).)*?(PASS|FAIL|\Z|(?=\.\.\. ))", out, re.M | re.S)
+              if word != "PASS"]  # a name that reaches the next "... " (a test's, a ctest line's) unanswered died
     found += [n + TIMED_OUT * (how == "Timeout") for n, how in re.findall(r"^\s*\d+ - (\S+) \(([^)]*)\)", out, re.M)]
     hang = bool(re.search(r"^\+{3,} Timeout \+{3,}", out, re.M))
     found += ["::".join(m) + TIMED_OUT * hang

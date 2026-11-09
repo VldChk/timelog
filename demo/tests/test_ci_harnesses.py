@@ -1741,7 +1741,7 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", None), 0)  # no --perf-base
         self.assertEqual(vm.exit_code(legs("c-asan", "PASS", "perf", "SKIP"), "full", "v1.4.0"), 3)
         self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "rigor", None), 3)  # cp0-c-8
-        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 0)
+        self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "PASS"), "quick", None), 3)  # cp11-e-6
         self.assertEqual(vm.exit_code(legs("py-313", "SKIP", "static", "FAIL"), "full", None), 1)
         rows = [{"name": n, "suite": s, "result": r} for n, s, r in (
             ("F-093", "py-dbg", "SKIP"), ("F-092", "py-ft", "SKIP"), ("F-152", "py-ft", "SKIP"),
@@ -1758,6 +1758,9 @@ class MatrixMachineryTests(unittest.TestCase):
             "Test Results: 1 passed, 1 failed\n\nFailed tests:\n  - f028_b: no trigger\n": "f028_b",
             "  Running: f003_a ... PASSED\n  Running: f003_b ... ==9==ERROR: AddressSanitizer: SEGV\n": "f003_b",
             "The following tests FAILED:\n\t  3 - py_handle_tests (Failed)\n": "py_handle_tests",
+            "  on_drop_enqueues... PASS\n  drain_reentrancy_guard... free(): double free detected in tcache 2\n\n"
+            " 3/11 Test  #3: py_timelog_tests .................   Passed    0.12 sec\n":
+                "drain_reentrancy_guard",  # a binding test that died, then ctest's next lines (cp11-c-1)
             'Fatal Python error: Aborted\n  File "/t/python/tests/test_fastcall_methods.py", line 33 in test_append\n':
                 "test_fastcall_methods.py::test_append",  # a crash pytest could not report (--capture=sys shows it)
             "SUBFAILED[case a] (leg='x') demo/tests/test_ci_harnesses.py::T::test_z\n":
@@ -2192,6 +2195,14 @@ class MatrixMachineryTests(unittest.TestCase):
         for sign in ("TODO", "owner", "owner 2026-10-26", "Owner-2026-10-26", "owner-26-10-2026", "pending"):
             self.assertIn("is pending", _verdict(ab, f"py_append F-173 1.40 {sign}\n", 1.30), sign)
         self.assertTrue(_verdict(ab, "py_append F-173 1.40 owner-2026-10-26\n", 1.30).startswith("accepted"))
+
+    def test_f184_a_noisy_row_above_its_gate_is_a_regression(self) -> None:
+        ab = _ab(self)
+        # cp11-d-3: a spread of 0.10 or more left every ratio ungated, 8 times included; the gate here is 1.25
+        a = [92.5, 100.0, 107.5]   # spread 0.15
+        row = lambda k: {"name": "count_sealed_ooo", "a": a, "b": [x * k for x in a], "skip_a": "", "skip_b": ""}  # noqa: E731
+        self.assertEqual(ab.judge(row(8.0), {}), "REGRESSION")
+        self.assertEqual(ab.judge(row(1.2), {}), "NOISY (not gated)")
 
     def test_f173_py_append_is_held_to_the_owners_110_ceiling(self) -> None:
         ab = _ab(self)

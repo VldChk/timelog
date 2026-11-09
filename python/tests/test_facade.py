@@ -647,6 +647,18 @@ class TestIteration:
         assert log[:].next_batch(sys.maxsize) == rows
         log.close()
 
+    def test_f096_next_batch_frees_the_rows_past_its_first_4096(self):
+        """next_batch fills 4096 preallocated slots, then appends: every row it returns is freed with its list."""
+        from timelog import Timelog
+
+        payload = object()
+        base = sys.getrefcount(payload)
+        log = Timelog(maintenance="disabled")
+        log.extend((i, payload) for i in range(5000))
+        assert len(log[:].next_batch(5000)) == 5000
+        log.close()
+        assert sys.getrefcount(payload) == base
+
 
 # =============================================================================
 # Category 6: at() Method

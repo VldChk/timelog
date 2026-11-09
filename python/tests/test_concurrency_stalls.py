@@ -105,6 +105,55 @@ def test_f002_readers_do_not_wait_for_a_long_engine_call(compat_package_root):
     assert out["gap"] < call / 4, f"an unrelated thread stalled {out['gap']:.3f} s in the {call:.3f} s flush {out}"
 
 
+_CTRL_C = dedent(
+    """
+    import json, signal, threading, time
+    from timelog import Timelog
+
+    class D:
+        ran = 0
+        def __del__(self):
+            D.ran += 1
+
+    log = Timelog(maintenance="disabled")
+    for i in range(2000):
+        log.append(i, D())
+    log.delete(0, 2000)                             # the flush drops all 2000: its drain runs each __del__
+    main = threading.get_ident()
+
+    def kick():                                     # SIGINT once the flush is in its hold; it ends the hold
+        while Timelog._test_holds() < 1:
+            time.sleep(0.001)
+        time.sleep(0.1)
+        signal.pthread_kill(main, signal.SIGINT)
+
+    threading.Thread(target=kick).start()
+    raised = False
+    try:
+        log.flush()
+        time.sleep(1)                               # a lost interrupt raises nowhere
+    except KeyboardInterrupt:
+        raised = True
+    in_call = D.ran
+    n = len(log)                                    # a read drains what the call left queued
+    out = {"raised": raised, "in_call": in_call, "after_read": D.ran, "len": n}
+    log.close()
+    print(json.dumps(out))
+    """
+)
+
+
+def test_f002_a_ctrl_c_in_a_long_call_raises_and_the_drain_waits(compat_package_root):
+    """F-002, cp11-c-2: a Ctrl-C that comes while flush() is detached raises KeyboardInterrupt from flush(). Without
+    the signal check after reattaching, the drain runs the dropped payloads' __del__ first, and the first of them
+    takes the interrupt, which CPython prints and loses. The drain is skipped, not lost: the next read runs every
+    __del__."""
+    _require_hooks()
+    out = _run_child(_CTRL_C, compat_package_root, {"TL_PY_TEST_CALL_HOLD_US": "2000000"})
+    assert out["raised"], f"the Ctrl-C was lost in the drain's __del__ (cp11-c-2) {out}"
+    assert (out["in_call"], out["after_read"], out["len"]) == (0, 2000, 0), f"a payload was lost or ran early {out}"
+
+
 def test_f173_one_core_lock_hold_per_write():
     """F-173: a write takes core_lock once (test builds count the acquisitions): lock_writable, the F-152 insert epoch,
     the payloads' live-table registration (under live_lock, the edge core_lock -> live_lock) and the engine insert

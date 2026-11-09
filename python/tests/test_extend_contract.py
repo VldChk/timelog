@@ -118,7 +118,7 @@ def outcome(call):
 # Each kind of timestamp with what append() does with it under min_ts=100: None stores it, else the exception type.
 KINDS = [
     pytest.param(500, None, id="int"),
-    pytest.param(np.int64(500) if np else None, None, id="numpy-int64",
+    pytest.param(np.int64(100) if np else None, None, id="numpy-int64",   # the floor itself: a converted row
                  marks=pytest.mark.skipif(np is None, reason="numpy is not installed: no numpy.int64 to pass")),
     pytest.param(True, TypeError, id="bool"),
     pytest.param(1.5, TypeError, id="float"),
@@ -148,6 +148,13 @@ class TestLikeAppend:
         assert len(b) == (0 if got else 2)
         a.close()
         b.close()
+
+    def test_f007_two_lists_of_unequal_length_store_nothing(self):
+        log = Timelog(maintenance="disabled")
+        with pytest.raises(ValueError, match="same length"):
+            log.extend(list(range(3000)), ["o"] * 2999)   # past two 1,024-row chunks
+        assert len(log) == 0
+        log.close()
 
     @pytest.mark.parametrize("bad,error,match", [(1.5, TypeError, "not float"),
                                                  (2**63 - 1, ValueError, "is TL_TS_MAX")],   # D5
