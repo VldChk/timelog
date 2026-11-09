@@ -4,13 +4,14 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "timelog-lib"
-version = "1.4.0"
+version = "1.5.0"
 description = "In-memory LSM-style time-indexed storage engine with CPython bindings."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Timelog Contributors" }]
+keywords = ["time series", "time index", "in-memory", "lsm", "range query", "snapshot", "free-threading"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
