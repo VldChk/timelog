@@ -706,8 +706,15 @@ Focus: correctness fixes from the October 2026 review.
   give, and that only the latest minor release gets security fixes. 1.4.0
   had no security policy.
 
+- Docs: `docs/python-api.md` now covers the whole public surface: the iterator
+  and span attributes, the `stats()` keys and the `timelog-lib[numpy]` extra.
+
 ### For contributors
 
+- `AGENT.md` is gone; `CLAUDE.md` is the guide for agents.
+- `python/tests/test_docs_examples.py` runs the README and getting-started
+  examples, and fails when `docs/python-api.md` or `docs/configuration.md` leaves
+  out a public name, a `stats()` key or a constructor option.
 - `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch to push: `TIP`'s history
   with the private `lab/` filtered out and the revert maps' commit IDs rewritten.
   The matrix's lab legs skip with that reason in a checkout without `lab/`.

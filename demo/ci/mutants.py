@@ -3096,6 +3096,30 @@ mut("F-087-oracle-step", "ci", "killed", (".github/workflows/tests-pr.yml", '   
     why="a seeded oracle run leaves the Linux test job: GitHub stops seeing the faults' defects "
         "(test_f087_the_linux_test_job_runs_the_seeded_oracle)")
 
+# ---- contract-text (CP10): the behaviour the docs now state (F-051, F-053, F-090, F-131, F-140) ---------------------
+_EMPTY_DELETE = "    if (t1 == t2) {\n        return TL_OK;  /* empty range */\n    }\n"
+mut("F-051", "core", "killed", (TL, _EMPTY_DELETE, "    if (t1 == t2) {\n        return TL_EINVAL;  /* MUTANT */\n    }\n"),
+    why="an empty delete returns TL_EINVAL, as v1.4.0's header said; del log[7:7] would raise")
+mut("F-051-tombstone", "core", "killed", (TL, _EMPTY_DELETE, ""),
+    why="an empty delete reaches the memtable: it takes a sequence number and may leave a tombstone")
+mut("F-053", "py", "killed",
+    ("docs/getting-started.md", "    ts_view.release()               # a span cannot close while its buffer is exported\n", ""),
+    why="the views() example keeps its memoryview across span.close(): BufferError, as on v1.4.0")
+mut("F-090", "py", "killed",
+    (PYF, "            super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n",
+     "            if t1 <= t2:  # MUTANT\n                super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n"),
+    why="del log[8:7] silently does nothing, while docs/python-api.md says it raises")
+mut("F-131", "py", "killed",
+    (PYF, "t2: SupportsIndex | None = None, *,\n              kind: str = \"segment\") -> PageSpanIter:",
+     "t2: SupportsIndex | None = None,\n              kind: str = \"segment\") -> PageSpanIter:"),
+    why="views() takes kind positionally, against the documented signature (test_f131_documented_call_forms)")
+mut("F-140", "py", "killed",
+    (PYH, "    if (TL_PY_IS_FINALIZING()) {\n        /* The process (or interpreter) is going away",
+     "    if (0) {  /* MUTANT */\n        /* The process (or interpreter) is going away"),
+    (PYH, "    if (tl_py_attached_to_interp(ctx) &&\n        tl_py_pins_count(ctx) == 0) {\n        (void)tl_py_drain_retired(ctx, 1);",
+     "    if (!TL_PY_IS_FINALIZING() && tl_py_attached_to_interp(ctx) &&  /* MUTANT */\n        tl_py_pins_count(ctx) == 0) {\n        (void)tl_py_drain_retired(ctx, 1);"),
+    why="interpreter exit prints the handle context's warning, as docs/operations.md used to promise")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
