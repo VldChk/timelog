@@ -70,7 +70,7 @@ python3 demo/ci/validate_matrix.py --root DIR --legs c-tsan,py-313    # the legs
 
 Interpreters come from the `TL_PY_<KEY>` variables (`312`, `313`, `314`, `314T`, `DBG`,
 `DBGFT`, `TSANFT`). A leg whose prerequisite is missing is SKIP, with its reason in the
-summary, and the full tier then exits 3: a skip is not green.
+summary, and any tier then exits 3: a skip is not green.
 
 The `lab-313` and `lab-314t` legs and half of `ft-tsan-full` run `lab/`, a private
 differential and property suite that only the maintainer's checkout holds. No CI
