@@ -397,7 +397,7 @@ class DocsConsistencyTests(unittest.TestCase):
             self.assertIn("Binding lock x_lock is not named", " ".join(docs_check._check_binding_locks(root)))
             header.write_text(pristine)
             lld = root / "docs/timelog_lld_gil_free_subinterpreters.md"
-            lld.write_text(lld.read_text().replace("\n## 5.5 ", "\n## 5.5.0 "))
+            lld.write_text(lld.read_text(encoding="utf-8").replace("\n## 5.5 ", "\n## 5.5.0 "), encoding="utf-8")
             self.assertIn("Lock description has no end", " ".join(docs_check._check_binding_locks(root)))
 
 
