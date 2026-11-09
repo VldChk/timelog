@@ -32,8 +32,9 @@ def run_examples(path: Path) -> dict:
 
 
 def code_words(path: Path) -> set[str]:
-    """The words in the file's `code spans`."""
-    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`]+)`", path.read_text(encoding="utf-8")))))
+    """The words in the file's `code spans`. A fence line goes first: its odd backticks would pair the rest inside out."""
+    text = re.sub(r"^```.*$", "", path.read_text(encoding="utf-8"), flags=re.M)
+    return set(re.findall(r"\w+", " ".join(re.findall(r"`([^`]+)`", text))))
 
 
 def test_f053_readme_examples_run():
@@ -44,6 +45,12 @@ def test_f053_readme_examples_run():
 def test_f053_getting_started_examples_run():
     namespace = run_examples(DOCS / "getting-started.md")
     assert namespace.get("first") == 0, "trigger not reached: the views() example met no span"
+
+
+def test_f131_a_fence_does_not_invert_the_spans_after_it(tmp_path):
+    page = tmp_path / "page.md"
+    page.write_text("```python\nin_a_block = 1\n```\nprose `span` prose\n", encoding="utf-8")
+    assert code_words(page) == {"span"}
 
 
 @needs_docs
