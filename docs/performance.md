@@ -44,9 +44,10 @@ A single `append()` reads two ways, and both are true:
 - With another log alive in the process, as in this table, v1.5.0 is 8 to 11 % slower. Each write registers its
   payload in the same lock hold as the engine insert.
 - As the first log in a process, v1.5.0 is faster: `benchmarks/ab.py`'s `py_append`, a manual log of 200,000 distinct
-  payloads, reads 0.85 on 3.13 and 0.89 on 3.14t. 1.4.0's larger payload table takes page faults there: a loop over
-  existing timestamps measured 295 ns at 0.057 faults per append for v1.4.0, and 262 ns at 0.023 for v1.5.0. With a log
-  already held, v1.4.0 took no faults and 243 ns, and v1.5.0 stayed at 262 ns.
+  payloads, 15 rounds at `3700c64`, whose write path this tree keeps, reads 0.85 on 3.13 and 0.89 on 3.14t. 1.4.0's
+  larger payload table takes page faults there. A loop over existing timestamps measured 295 ns at 0.057 faults per
+  append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
+  already held, v1.4.0 took no faults and read 243 and 250 ns, and v1.5.0 read 262 and 273 ns.
 
 Each `delete_range` row averages that many point deletes, in time order, on a log of 200,000 records. Up to v1.4.0 each
 one cost O(T) in the T tombstones already pending, so the figure grew with the length of the run. Deletes in time order
