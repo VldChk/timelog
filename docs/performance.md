@@ -221,9 +221,11 @@ Conditions that change a row:
 
 ## API Micro-Benchmark
 
-`demo/bench_api.py` measures what the tables at the top of this page show: nanoseconds per call through the Python
-facade, with both key orders and `delete_range` by how many deletes came first. It prints a Markdown table and its
-provenance line (commit, Python, CPU model, pinned core, date, command):
+`demo/bench_api.py` measures what the tables at the top of this page show: nanoseconds through the Python facade, per
+call or per record as each row says, with both key orders and `delete_range` by how many deletes came first. `point`,
+`equal` and `range` create and drop an iterator and read no record, as the v1.3 table's rows did. It prints a Markdown
+table and its provenance line (harness commit, extension hash, asserts on or off, Python, CPU model, pinned core, date,
+command):
 
 ```bash
 PYTHONPATH=python python3 demo/bench_api.py --cpu 6

@@ -3212,7 +3212,8 @@ mut("F-131-fence", "py", "killed",
         "(test_f131_a_fence_does_not_invert_the_spans_after_it)")
 
 # ---- guide-and-complexity (CP10): the API micro-benchmark behind docs/performance.md (F-057) -------------------------
-mut("F-057", "py", "killed", ("demo/bench_api.py", "    print(provenance(a))\n", ""),
+mut("F-057", "py", "killed",
+    ("demo/bench_api.py", """    print(f"Provenance: {build_line(a.cpu)}, N={a.n}, median of {a.runs} runs, {a.warmups} warm-ups.")\n""", ""),
     why="the API harness prints numbers with no commit, CPU, core or command, as the published tables were "
         "(test_f057_every_row_and_the_provenance_line)")
 
@@ -3228,6 +3229,14 @@ mut("rel150-upgrade-code", "py", "killed",
      "            **_fold_deprecated(changes)})"),
     kills="test_rel150_the_upgrade_steps_run",
     why="configure() resets what it was not passed, as in 1.4.0: the upgrade notes' step says it keeps it")
+
+# ---- cp10-fix-a (CP10 fix-up): honest harnesses for CP11, examples that cannot go false in silence, a tag with no notes --
+mut("F-057-count", "py", "killed", ("demo/bench_api.py", "            ap(o)\n", "            pass\n"),
+    why="a row of the API harness measures nothing and still prints a number (test_f057_every_row_and_the_provenance_line)")
+mut("F-057-provenance", "py", "killed",
+    ("demo/bench_api.py", """            f"extension sha256 {hashlib.sha256(so).hexdigest()[:12]}, asserts {asserts}, "\n""", ""),
+    why="a provenance line that cannot tell two builds apart, or a Debug build from a Release one "
+        "(test_f057_every_row_and_the_provenance_line)")
 
 
 def failures(out: str, rc: int) -> list[str]:

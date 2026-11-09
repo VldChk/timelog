@@ -28,11 +28,12 @@ class BenchApiTests(unittest.TestCase):
             cmd += ["--cpu", str(core)]
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
-        table = dict(re.findall(r"^\| (`.+?) \| ([\d.]+) \| [\d.]+ \|$", out.stdout, re.M))
+        table = dict(re.findall(r"^\| (`.+?) \| ns per [^|]+ \| ([\d.]+) \| [\d.]+ \|$", out.stdout, re.M))
         self.assertEqual(sorted(table), sorted(ROWS))
         self.assertTrue(all(float(ns) > 0 for ns in table.values()), table)
         line = next((s for s in out.stdout.splitlines() if s.startswith("Provenance: ")), "")
-        for want in (r"commit \S+", rf"Python {re.escape(platform.python_version())}\b", r"CPU [^,]+,",
+        for want in (r"harness commit \S+", r"extension sha256 [0-9a-f]{12}, asserts (on|off),",
+                     rf"Python {re.escape(platform.python_version())}\b", r"CPU [^,]+,",
                      rf"pinned core {core if core is not None else 'none'},", r"date \d{4}-\d\d-\d\d",
                      r"command `.*bench_api\.py --n 200 ", r"N=200, median of 1 runs"):
             self.assertRegex(line, want)

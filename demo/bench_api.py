@@ -4,13 +4,14 @@ checkout's python/, with its staged extension.
 
     python3 demo/bench_api.py [--n 200000] [--runs 10] [--warmups 3] [--cpu CORE]
 
-Nanoseconds per call through the Python facade, the loop's own cost included: the median and the MAD of --runs runs,
-after --warmups runs it discards. It prints a Markdown table and its provenance line. Compare two runs only when their
+Nanoseconds through the Python facade, in each row's unit, the loop's own cost included: the median and the MAD of --runs
+runs, after --warmups runs it discards. It prints a Markdown table and its provenance line. Compare two runs only when their
 provenance matches (docs/PERFORMANCE_METHODOLOGY.md, section 2), and judge a regression with benchmarks/ab.py.
 
 Writes and deletes run on a fresh log of the default configuration, busy_policy="silent". With --cpu the main thread
 stays on that core and the maintenance worker off it. Reads run on a manual log compacted into L1, their best case:
-each L0 segment and memtable run that can hold a key adds a search. The range row only creates the iterator.
+each L0 segment and memtable run that can hold a key adds a search. The point, equal and range rows create and drop an
+iterator and read no record, as the rows of the v1.3 table did. A row whose log does not hold what it should stops the run.
 """
 from __future__ import annotations
 
@@ -18,12 +19,15 @@ import argparse
 import array
 import datetime
 import gc
+import hashlib
 import os
 import platform
 import random
+import re
 import statistics
 import subprocess
 import sys
+import sysconfig
 import time
 from pathlib import Path
 
@@ -43,7 +47,8 @@ def key_orders(n: int) -> dict[str, list[int]]:
     return {"sequential": list(range(n // 4, n // 4 + count)), "random": [rng.randrange(n - 32) for _ in range(count)]}
 
 
-def provenance(a: argparse.Namespace) -> str:
+def build_line(cpu) -> str:
+    """Everything a comparison must match but the run's own size and repeats."""
     def git(*args: str) -> str:
         try:
             return subprocess.run(["git", "-C", str(Path(__file__).parent), *args], capture_output=True, text=True).stdout.strip()
@@ -58,16 +63,24 @@ def provenance(a: argparse.Namespace) -> str:
         cpuinfo = []
     model = next((s.split(":", 1)[1].strip() for s in cpuinfo if s.startswith("model name")), platform.processor())
     command = " ".join(["python3", *sys.argv])
+    so = Path(timelog._timelog.__file__).read_bytes()
+    asserts = "on" if re.search(rb"__assert_fail|__assert_rtn|_wassert", so) else "off"  # no NDEBUG: a Debug build, slow
     date = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    return (f"Provenance: commit {commit}, timelog {timelog.__version__} from {Path(timelog.__file__).parent}, "
-            f"Python {platform.python_version()}, "
+    return (f"harness commit {commit}, timelog {timelog.__version__} from {Path(timelog.__file__).parent}, "
+            f"extension sha256 {hashlib.sha256(so).hexdigest()[:12]}, asserts {asserts}, "
+            f"Python {platform.python_version()}{' free-threaded' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''}, "
             f"{platform.system()} {platform.machine()}, CPU {(model or 'unknown').replace(',', ' ')}, "
-            f"pinned core {'none' if a.cpu is None else a.cpu}, date {date}, command `{command}`, "
-            f"N={a.n}, median of {a.runs} runs, {a.warmups} warm-ups.")
+            f"pinned core {'none' if cpu is None else cpu}, date {date}, command `{command}`")
+
+
+def unit(label: str) -> str:
+    if label.startswith(("`bulk_append", "`extend")):
+        return "ns per record"
+    return "ns per iterator, no record read" if label.startswith(("`point", "`equal", "`range")) else "ns per call"
 
 
 def rows(a: argparse.Namespace) -> dict:
-    """Row label -> one run, returning ns per call."""
+    """Row label -> one run, returning ns in the row's unit."""
     n, allowed = a.n, os.sched_getaffinity(0) if a.cpu is not None else None
     objs = [{"i": i} for i in range(n)]
     ts_list = list(range(n))
@@ -92,6 +105,8 @@ def rows(a: argparse.Namespace) -> dict:
             t0 = pc()
             body(log)
             dt = pc() - t0
+            if len(log) != (n - count if loaded else n):  # a load leaves n records, each delete row removes count of them
+                sys.exit(f"a write row measured nothing: {len(log)} records")
             log.close()
             return dt / count
         return run
@@ -142,6 +157,10 @@ def rows(a: argparse.Namespace) -> dict:
         pass
     if log.stats()["storage"]["segments_l0"] != 0:
         sys.exit("the read rows need a compacted log: L0 segments remain")
+    k = n // 2
+    if (len(log), list(log.point(k)), list(log.equal(k)), log.next_ts(k), len(list(log.range(k, k + 10)))) != (
+            n, [(k, objs[k])], [(k, objs[k])], k + 1, 10):
+        sys.exit("the read rows need a log that holds every record")
 
     def read(call, keys: list[int]):
         def run() -> float:
@@ -181,7 +200,7 @@ def main() -> int:
     table = rows(a)  # before pinning: the load and the compaction are not measured
     if a.cpu is not None:
         os.sched_setaffinity(0, {a.cpu})
-    print("| Operation | ns per call (median) | MAD |\n|---|---:|---:|")
+    print("| Operation | Unit | Median | MAD |\n|---|---|---:|---:|")
     for label, run in table.items():
         samples = []
         for i in range(a.warmups + a.runs):
@@ -190,9 +209,9 @@ def main() -> int:
             if i >= a.warmups:
                 samples.append(ns)
         mid = statistics.median(samples)
-        print(f"| {label} | {mid:.1f} | {statistics.median(abs(s - mid) for s in samples):.1f} |", flush=True)
+        print(f"| {label} | {unit(label)} | {mid:.1f} | {statistics.median(abs(s - mid) for s in samples):.1f} |", flush=True)
     print()
-    print(provenance(a))
+    print(f"Provenance: {build_line(a.cpu)}, N={a.n}, median of {a.runs} runs, {a.warmups} warm-ups.")
     return 0
 
 
