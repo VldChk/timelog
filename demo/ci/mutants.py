@@ -2469,7 +2469,7 @@ mut("F-062-backend", "ci", "killed",
         "(test_f062_the_published_files_are_built_with_pinned_tools)")
 mut("F-065", "ci", "killed",
     (".github/dependabot.yml", '  - package-ecosystem: github-actions\n    directory: "/"\n    schedule:\n'
-     '      interval: weekly\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
+     '      interval: weekly\n    cooldown:\n      default-days: 7\n    groups:\n      actions:\n        patterns: ["*"]\n', ""),
     why="nothing proposes an update of the action pins, so they only age (test_f065_dependabot_proposes_updates_for_every_pin)")
 
 # ---- backward-navigation (CP7): tl_max_ts and tl_prev_ts search with counts, not a walk of every record (F-106)
