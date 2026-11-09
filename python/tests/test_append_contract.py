@@ -332,7 +332,7 @@ class TestRawExtendItemParse:
 class TestExtendBackpressure:
     @pytest.mark.parametrize("policy", ["raise", "flush", "silent"])
     @pytest.mark.parametrize("shape", ["list", "generator", "insert_on_error=False"])
-    def test_f136_extend_under_backpressure_commits_every_row_once(self, policy, shape):
+    def test_f091_f136_extend_under_backpressure_commits_every_row_once(self, policy, shape):
         # Tiny memtable, 1-slot sealed queue, no wait, no worker: a later chunk of
         # the stream finds the queue full (TL_EBUSY = committed + backpressure).
         tl = timelog.Timelog(maintenance="disabled", busy_policy=policy,

@@ -18,7 +18,7 @@ and `main`'s push run do not cancel each other. The jobs of tests-pr (the items 
 ## What It Runs
 
 1. Pure C core tests split by group via labeled CTest entries (`ctest -L core_group`), one `core_group_<name>` test per `TL_TEST_GROUPS` group; `core_group_stress` runs the short stress mode (4 tests, about 10 s).
-2. C consumer smoke (`core/tests/consumer/smoke.py`, Linux CPython 3.13 leg): C programs built against the installed and the embedded library.
+2. C consumer smoke (`core/tests/consumer/smoke.py`, Linux CPython 3.13 leg): C programs built against the installed and the embedded library. The Linux 3.13 legs, x64 and arm64, also run the seeded oracle in the build of the ratchet's oracle suite: `oracle_diff_model 1 40` and `oracle_fuzz_ops` with `1 1 4000`, `9 1 4000` and `0 2 4000 30`, 13 s with a cold build on one loaded CPU (a load-dependent figure, CP9a). Configurations 10 and 14 stay out: they run the worker, so timing can fail them.
 3. Production-source Layer A static regression check.
 4. C-level CPython binding tests via `ctest -R ^py_.*_tests$`.
 5. Python facade tests in `python/tests` via `pytest`.

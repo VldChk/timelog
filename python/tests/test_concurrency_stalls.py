@@ -232,6 +232,42 @@ def test_f211_a_later_chunk_that_fails_rolls_back_the_registered_chunks(compat_p
     assert out["held"] == 0 and out["after"] == [0, 0], f"refcounts left their baseline (F-211) {out}"
 
 
+_BATCH_FAIL = dedent(
+    """
+    import gc, json, sys
+    from timelog import Timelog
+
+    objs = [object() for _ in range(3000)]          # three chunks of 1024: the seam fails the second
+    keep = list(objs)
+    base = [sys.getrefcount(o) for o in objs]
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    exc, notes = None, []
+    try:
+        log.extend((i, objs[i]) for i in range(3000))
+    except BaseException as e:
+        exc, notes = type(e).__name__, getattr(e, "__notes__", [])
+    held = [sys.getrefcount(o) for o in objs]
+    held = [h - b for h, b in zip(held, base)]
+    out = {"exc": exc, "notes": notes, "stored": len(log), "first": held[:1024].count(1), "rest": held[1024:].count(0)}
+    log.close()
+    after = [sys.getrefcount(o) for o in objs]
+    out["after"] = sum(a != b for a, b in zip(after, base))
+    print(json.dumps(out))
+    """
+)
+
+
+def test_f136_a_chunk_the_engine_refuses_raises_and_keeps_the_chunks_before_it(compat_package_root):
+    """F-136, F-087 item 8: the engine fails on the second chunk of a stream (the seam TL_PY_TEST_BATCH_FAIL_CHUNK=2):
+    MemoryError with the committed count in its note, the first chunk stored, its payloads held once, the rest at their
+    baseline, and every refcount at its baseline after close(). 1.4.0 returned NULL here with no exception set."""
+    _require_hooks()
+    out = _run_child(_BATCH_FAIL, compat_package_root, {"TL_PY_TEST_BATCH_FAIL_CHUNK": "2"})
+    assert out["exc"] == "MemoryError", f"a failed chunk raised {out['exc']} {out}"
+    assert "1024 record(s)" in out["notes"][0] and out["stored"] == 1024, out
+    assert out["first"] == 1024 and out["rest"] == 1976 and out["after"] == 0, f"refcounts left their baseline {out}"
+
+
 _BACKPRESSURE = dedent(
     """
     import gc, json, os, threading, time

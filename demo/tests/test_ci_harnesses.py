@@ -712,7 +712,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(job, r"\bgcovr==\d", "a tool at its latest")
         ratchet = re.search(r"--fail-under-line (\d+)", job)
         self.assertTrue(ratchet, "no ratchet")
-        self.assertGreaterEqual(int(ratchet.group(1)), 90, "the ratchet only rises (91 at CP9a)")
+        self.assertGreaterEqual(int(ratchet.group(1)), 92, "the ratchet only rises (92 at CP9a)")
+        step = next(s for s in _parsed(WORKFLOWS / "coverage.yml")["jobs"]["native"]["steps"] if "--fail-under-line" in s.get("run", ""))
+        self.assertEqual(step.get("shell"), "bash", "without pipefail tee swallows gcovr's failure: the ratchet cannot fail")
 
     def test_f064_no_workflow_has_a_schedule(self) -> None:
         # COORD-2: GitHub disables a workflow that has a schedule after 60 days without repository activity, and a
@@ -935,7 +937,7 @@ F084_CAPI_RACE_UNDER_TIMELOG = "".join(  # the report holds both orders of the r
         (_F084_WALK.format("Read"), _F084_WRITE.format("Previous atomic write"),
          "Objects/dictobject.c:2976 in _PyDict_Next")))
 
-# ft-tsan with the F-067 read stress's collector on (abridged, e2e/u-tests-can-fail-dev/tsan/rep1, the first of its 6):
+# ft-tsan with the F-067 read stress's collector on (abridged, the first of 6):
 # the collector traverses a new iterator under its stop-the-world, which TSan cannot see on a stock interpreter.
 GC_TRAVERSE_RACE = """==================
 WARNING: ThreadSanitizer: data race (pid=744846)
@@ -1145,6 +1147,39 @@ class MatrixMachineryTests(unittest.TestCase):
             leg.sh.assert_not_called()
             self.assertRegex(leg.notes[0], "no tracked lab/")
 
+    def test_f150_the_pre_push_hook_refuses_what_holds_the_lab(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ident = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+                     "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", f"{td}/w", *args], check=check, capture_output=True, text=True,
+                                      env={**os.environ, **ident})
+
+            subprocess.run(["git", "init", "-q", "--bare", f"{td}/r.git"], check=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", f"{td}/w"], check=True)
+            Path(td, "w", "a").write_text("1\n")
+            git("add", "a")
+            git("commit", "-q", "-m", "clean")
+            git("branch", "clean")
+            Path(td, "w", "lab").mkdir()
+            Path(td, "w", "lab", "x").write_text("x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "the lab")
+            git("tag", "-a", "-m", "t", "cp-1", "HEAD")
+            git("rm", "-q", "-r", "lab")
+            git("commit", "-q", "-m", "gone again")
+            git("remote", "add", "r", f"{td}/r.git")
+            lab_tree = git("rev-parse", "HEAD~1:lab").stdout.strip()
+            hooks = Path(td, "w", ".git", "hooks")
+            shutil.copy(CI / "pre-push", hooks / "pre-push")
+            for spec, ok in (("clean:refs/heads/fix", True), ("main:refs/heads/fix", False), ("cp-1", False),
+                             (git("rev-parse", "HEAD").stdout.strip() + ":refs/heads/byid", False),
+                             (lab_tree + ":refs/tags/tree", False), (":refs/heads/fix", True)):
+                with self.subTest(spec=spec):
+                    self.assertEqual(git("push", "r", spec, check=False).returncode == 0, ok)
+            self.assertEqual(subprocess.run(["git", "-C", f"{td}/r.git", "for-each-ref"], capture_output=True, text=True).stdout, "")
+
     def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
         # Owner decision 1 promised this script. A history with lab/ from its second commit, a commit that changes lab/
         # alone, a side branch merged in, and maps that name the commits.
@@ -1213,6 +1248,14 @@ class MatrixMachineryTests(unittest.TestCase):
             same = ("log", "-1", "--format=%an %ae %ad %cn %ce %cd %B", "--date=raw")
             self.assertEqual(git(*same, "pushable~1"), git(*same, tip), "a commit's bytes but its tree and parents")
             self.assertIn("revert map", git("log", "-1", "--format=%s", "pushable"))
+            # A lab file under another name, which both path checks miss: no branch, exit 1.
+            git("show", f"{with_lab}:lab/run.py")
+            moved = commit("the lab moved", {"tools/run.py": "y\n"})
+            refused = subprocess.run([sys.executable, str(CI / "strip_lab.py"), moved, "moved", "--repo", td],
+                                     capture_output=True, text=True, env={**os.environ, **ident})
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertEqual(subprocess.run(["git", "-C", td, "rev-parse", "-q", "--verify", "refs/heads/moved"],
+                                            capture_output=True).returncode, 1, "a failed check leaves no branch to push")
 
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"
@@ -1516,7 +1559,9 @@ class MatrixMachineryTests(unittest.TestCase):
                     Fake(a, kills).run([r], [])
                     self.assertEqual((r["result"], r.get("runs")), want)
             for out, want in (('error: "X" redefined [-Werror]\n', "KILLED"), ("error: \u2018X\u2019 redefined [-Werror]\n", "KILLED"),
-                          ("error: unknown type name\n", "ERROR")):  # GCC 13's quotes, then GCC 15's (4 Nov)
+                              ("a.c:1:2: error: \u2018X\u2019 redefined [-Werror]\n", "KILLED"),
+                              ('   1 | int x; /* "X" redefined */\na.c:1:2: error: expected\n', "ERROR"),  # echoed source
+                              ("error: unknown type name\n", "ERROR")):  # GCC 13's quotes, then GCC 15's (4 Nov)
                 with self.subTest(build=out):  # cp0-a-13: a build_kills row needs its own compiler message
                     r = row("killed", build_kills='"X" redefined')
                     Fake(a, [False], build_out=out).run([r], [])
@@ -1552,6 +1597,8 @@ class MatrixMachineryTests(unittest.TestCase):
             ("py", [(124, "$ pytest\nTIMEOUT after 600s\n")],
              ("TIMEOUT", "rc=124: TIMEOUT after 600s (timeout)"), [True]),  # the driver cut the run off: no second one
             ("core", [(1, "  Running: f120_y ... FAILED\n    t.c:1: no\n")], ("KILLED-OTHER", "f120_y"), [True]),  # no -x
+            ("py", [(1, other[:-1] + " - subprocess.TimeoutExpired\n"), (0, "")],
+             ("KILLED-OTHER", "python/tests/t.py::test_f120_y[pyright] (timeout)"), [True, False]),  # another test's timeout
             ("core", [(124, "  Running: f227_x ... TIMEOUT: the test ran past the per-test watchdog\n")],
              ("TIMEOUT", "f227_x (timeout)"), [True]),
             ("core", [(124, "  Running: f227_x ... FAILED\n  Running: f120_y ... TIMEOUT: the test ran past\n")],
@@ -1569,17 +1616,29 @@ class MatrixMachineryTests(unittest.TestCase):
                     self.assertEqual(s.attempt(log, "test_f227|f227|oracle_fuzz_ops"), want)
                     self.assertEqual(s.stops, stops)
 
+    def test_f227_an_oracle_run_cut_off_reads_as_a_timeout(self) -> None:
+        import mutants
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "run", lambda *a, **k: (-9, "")):
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            log = Path(td) / "row.log"
+            log.write_text("")
+            self.assertEqual(mutants.Suite("oracle", a).attempt(log, mutants.ORACLE_SEEDED),
+                             ("TIMEOUT", "oracle_diff_model:1:40 (timeout)"))
+
     def test_f227_a_kill_by_another_test_or_a_timeout_fails_the_leg_unless_the_row_accepts_it(self) -> None:
         import mutants
         import revert_check as rc
 
-        def row(result: str, accept: str = "", expect: str = "killed", threaded: bool = False, runs: str = "1/1") -> dict:
+        def row(result: str, accept: str = "", expect: str = "killed", threaded: bool = False, runs: str = "1/1",
+                kills: str = "f001") -> dict:
             return {"name": "F-001", "suite": "core", "expect": expect, "result": result, "accept": accept,
-                    "threaded": threaded, "runs": runs}
+                    "threaded": threaded, "runs": runs, "kills": kills}
 
         for r, ok, proven in ((row("KILLED"), True, True), (row("KILLED-OTHER"), False, False),
                               (row("TIMEOUT"), False, False), (row("SURVIVED"), False, False),
-                              (row("KILLED-OTHER", "a control"), True, True), (row("TIMEOUT", "the hang"), True, True),
+                              (row("KILLED-OTHER", "a control", kills=""), True, True), (row("TIMEOUT", "the hang"), True, True),
+                              (row("KILLED-OTHER", "the hang"), False, False),  # another test's failure, accepted row
                               (row("SURVIVED", "a control"), False, False),
                               (row("TIMEOUT", "the hang", threaded=True), True, False),  # no 3 of 3
                               (row("SKIP"), True, False), (row("NOANCHOR"), True, False)):
@@ -1625,6 +1684,79 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(mutants.named_tests("F-123", (), "x (test_f9_z, f808_y's)"), "test_f9_z|f808_y")
         self.assertEqual(mutants.named_tests("F-123-more", (), "no test here"), "f123")
         self.assertEqual(mutants.named_tests("M01", (), "no test here"), "")
+
+    def test_f227_the_leg_passes_a_rows_killer_through_and_its_exit_says_so(self) -> None:
+        import mutants
+
+        other, named = "FAILED t.py::test_other\n", "FAILED t.py::test_named\n"
+        scripts = {"r-named": named, "r-other": other, "r-hung": "FAILED t.py::test_named - subprocess.TimeoutExpired\n"}
+
+        class Scripted(mutants.Suite):  # the real run, attempt and main; only the build and the test command are scripted
+            def setup(self, files: list[str]) -> None:
+                (self.a.work / "logs" / "core-pristine.log").write_text("")
+
+            def build(self, log: Path) -> int:
+                return 0
+
+            def test(self, log: Path, stop: bool = True) -> int:
+                out = next((s for k, s in scripts.items() if log.name.endswith(f"{k}.log")), "")
+                with open(log, "a") as f:
+                    f.write(out)
+                return 1 if out else 0
+
+        def row(name: str) -> dict:
+            return {"name": name, "suite": "core", "expect": "killed", "edits": (), "why": "", "threaded": False,
+                    "build_kills": "", "kills": "test_named", "accept": ""}
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "Suite", Scripted), \
+                mock.patch.dict(os.environ, {"TL_HEAVY_LOCK_DIR": ""}):
+            subprocess.run(["git", "init", "-q", td], check=True)  # main asks git what it tracks: nothing, as these rows edit nothing
+            for names, code, want in ((["r-named"], 0, {"r-named": "KILLED"}),
+                                      (["r-named", "r-other"], 1, {"r-named": "KILLED", "r-other": "KILLED-OTHER"}),
+                                      (["r-hung"], 1, {"r-hung": "TIMEOUT"}), (["r-named", "r-pass"], 1, {"r-pass": "SURVIVED"})):
+                with self.subTest(rows=names), mock.patch.object(mutants, "ROWS", [row(n) for n in names]), \
+                        mock.patch.object(sys, "argv", ["mutants.py", "--work", td, "--src", td, "--parallel", "1"]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(mutants.main(), code)
+                    got = {r["name"]: r["result"] for r in json.loads((Path(td) / "mutants.json").read_text())["rows"]}
+                    self.assertEqual({k: got[k] for k in want}, want)
+
+    def test_f227_a_second_pass_runs_to_the_end(self) -> None:
+        import mutants
+
+        calls: list[tuple[list[str], dict]] = []
+
+        def failing(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = 0) -> tuple[int, str]:
+            calls.append(([str(c) for c in cmd], env or {}))
+            return 1, ""
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "run", failing):
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            log = Path(td) / "row.log"
+            log.write_text("")
+            for suite, stop, runs in (("py", True, 1), ("py", False, 3), ("oracle", True, 1),
+                                      ("oracle", False, len(mutants.ORACLE_RUNS)), ("py-hooks", False, 1), ("py-hooks", True, 1)):
+                with self.subTest(suite=suite, stop=stop):
+                    calls.clear()
+                    mutants.Suite(suite, a).test(log, stop=stop)
+                    self.assertEqual(len(calls), runs)
+                    pytests = [(c, e) for c, e in calls if "pytest" in c]
+                    self.assertTrue(all(("-x" in c) == stop for c, _ in pytests), pytests)
+                    self.assertTrue(all(int(e["COLUMNS"]) >= 200 for _, e in pytests), "-rfE cuts a timeout's reason")
+            self.assertIn("FAILED " + ":".join(map(str, mutants.ORACLE_RUNS[-1])), log.read_text())
+
+    def test_f227_every_killer_matches_a_test_in_the_tree(self) -> None:
+        import mutants
+        tests = [REPO_ROOT / "CMakeLists.txt", REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt"]
+        for where in ("python/tests", "demo/tests", "core/tests", "bindings/cpython/tests"):  # no git: suite py runs this in a plain copy
+            tests += [*(REPO_ROOT / where).rglob("*.py"), *(REPO_ROOT / where).rglob("*.c")]
+        text = "\n".join(t.read_text(errors="replace") for t in tests)
+        names = set(re.findall(r"\bdef (test_\w+)|\bclass (Test\w+)|\bRUN_TEST(?:_OR_EXIT)?\((\w+)|^TEST\((\w+)|add_test\(NAME (\w+)", text, re.M))
+        names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
+        names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS} | {"oracle_fuzz_ops:14:"}
+        # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
+        rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
+        self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
 
     def test_f038_is_open_stays_deleted(self) -> None:
         if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)
@@ -1823,6 +1955,24 @@ class MatrixMachineryTests(unittest.TestCase):
         after_cp4 = lambda checkpoint, commit: checkpoint == "CP4"  # noqa: E731
         self.assertTrue(_verdict(ab, text, 1.05, after_cp4).startswith("accepted"))
         self.assertIn("above the accepted ceiling 1.1 ", _verdict(ab, text, 1.15, after_cp4))
+
+
+@unittest.skipUnless(LINUX, "the matrix machinery runs on Linux only")  # import mutants needs fcntl and sched_getaffinity
+class SeededOracleStepTests(unittest.TestCase):
+    def test_f087_the_linux_test_job_runs_the_seeded_oracle(self) -> None:
+        # cp9a-a-7: 41 of the ratchet's 44 oracle rows have no row in another suite. The targets are EXCLUDE_FROM_ALL, so
+        # the step builds them, as the ratchet's oracle suite does, and runs that suite's seeded runs and no other.
+        import mutants
+
+        step = next((s for s in _parsed(WORKFLOWS / "tests-pr.yml")["jobs"]["test"]["steps"] if s["name"] == "Seeded oracle"), {})
+        # both Linux 3.13 legs, x64 and arm64: these runs have no worker, so no timing can fail them on either
+        self.assertEqual(step.get("if"), "(success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.13'")
+        run = step.get("run", "")
+        self.assertIn(mutants.ORACLE_CFLAGS, run)
+        self.assertIn("--target oracle_diff_model oracle_fuzz_ops", run)
+        self.assertEqual(sorted(re.findall(r'"\$d"/(oracle_\w+ [\d ]+)', run)),
+                         sorted(" ".join(map(str, c)) for c in mutants.ORACLE_RUNS
+                                if re.match(mutants.ORACLE_SEEDED, f"{c[0]}:{c[1]}:")))
 
 
 if __name__ == "__main__":

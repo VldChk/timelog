@@ -117,14 +117,15 @@ jobs:
       - name: Run pytest against the instrumented extension
         run: PYTHONPATH="$PWD/python" python -m pytest python/tests -q -m "not timing"
 
-      # The ratchet: line coverage as measured at CP9a minus 1 point; raise it as tests are added.
+      # The ratchet: line coverage as measured at CP9a, 93.4 % with the runner's gcc-13, less about 1.4 points; raise it
+      # as tests are added. shell: bash brings pipefail: without it tee swallows gcovr's failure.
       # separate: module.c defines timelog_maybe_fail twice, one for each side of TL_PY_MODULE_TEST_HOOKS.
       - name: Report native coverage and check the ratchet
         shell: bash
         run: |
           gcovr --root . --filter core/src --filter bindings/cpython/src \
             --merge-mode-functions=separate \
-            --txt-summary --xml native.xml --fail-under-line 91 \
+            --txt-summary --xml native.xml --fail-under-line 92 \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to Codecov

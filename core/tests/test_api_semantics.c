@@ -1420,9 +1420,17 @@ static void api_gate(void) {
         }
     }
 }
-static void* api_gate_malloc(void* c, size_t n) { (void)c; api_gate(); return malloc(n); }
-static void* api_gate_calloc(void* c, size_t k, size_t n) { (void)c; api_gate(); return calloc(k, n); }
-static void* api_gate_realloc(void* c, void* p, size_t n) { (void)c; api_gate(); return realloc(p, n); }
+/* The thread that set g_gate_can_fail takes the one failure g_gate_fail_next arms. */
+static tl_atomic_u32 g_gate_fail_next;
+static TL_THREAD_LOCAL int g_gate_can_fail;
+static bool api_gate_fails(void) {
+    api_gate();
+    return g_gate_can_fail && tl_atomic_load_relaxed_u32(&g_gate_fail_next) &&
+           tl_atomic_fetch_sub_u32(&g_gate_fail_next, 1, TL_MO_RELAXED) == 1;
+}
+static void* api_gate_malloc(void* c, size_t n) { (void)c; return api_gate_fails() ? NULL : malloc(n); }
+static void* api_gate_calloc(void* c, size_t k, size_t n) { (void)c; return api_gate_fails() ? NULL : calloc(k, n); }
+static void* api_gate_realloc(void* c, void* p, size_t n) { (void)c; return api_gate_fails() ? NULL : realloc(p, n); }
 static void api_gate_free(void* c, void* p) { (void)c; free(p); }
 
 typedef struct {
@@ -1623,6 +1631,77 @@ TEST_DECLARE(f196_restart_flushes_runs_left) {
     TEST_ASSERT_EQ_U64(0, s.memtable_sealed_runs);   /* flushed without a timed wake-up */
 }
 
+/* Waits (up to 5 s) until a backpressure wait has begun, arms one allocation failure for the writer, opens the gate:
+ * the worker flushes, the writer wakes, and its seal cannot allocate. */
+static void* f136_seal_releaser(void* arg) {
+    tl_timelog_t* tl = (tl_timelog_t*)arg;
+    g_gate_test_thread = 1;
+    for (int i = 0; i < 5000 && api_stats(tl).backpressure_waits == 0; i++) {
+        tl_sleep_ms(1);
+    }
+    tl_atomic_store_relaxed_u32(&g_gate_fail_next, 1);
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);
+    return NULL;
+}
+
+/* F-136, contract case b (cp9a-a-4): a stored write whose seal fails after its wait says TL_EBUSY, in the write's own
+ * wait and in tl_wait_backpressure's: never TL_ENOMEM, which reads "not stored", and never a relieved TL_OK. */
+static void f136_seal_fails_after_the_wait(uint32_t sealed_wait_ms) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = sealed_wait_ms;
+    cfg.maintenance_wakeup_ms = 1;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+    tl_atomic_store_relaxed_u32(&g_gate_fail_next, 0);
+    g_gate_can_fail = 1;
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 1);
+    tl_ts_t n = 0;
+    tl_status_t st = TL_OK;
+    tl_thread_t releaser;
+    bool started = tl_thread_create(&releaser, f136_seal_releaser, tl) == TL_OK;
+    while (started && st == TL_OK && n < 100000) {   /* the queue fills, the worker parks, a write waits or says busy */
+        st = tl_append(tl, n, (tl_handle_t)(n + 1));
+        n++;
+    }
+    tl_status_t wait_st = st;
+    if (sealed_wait_ms == 0 && st == TL_EBUSY) {
+        wait_st = tl_wait_backpressure(tl, 5000);
+    }
+    if (started) {
+        (void)tl_thread_join(&releaser, NULL);
+    }
+    g_gate_can_fail = 0;
+    tl_atomic_store_relaxed_u32(&g_gate_closed, 0);
+    uint32_t armed = tl_atomic_load_relaxed_u32(&g_gate_fail_next);
+    tl_status_t flush_st = tl_flush(tl);
+    static tl_record_t recs[100000];
+    for (tl_ts_t ts = 0; ts < n; ts++) {
+        recs[ts] = (tl_record_t){ ts, (tl_handle_t)(ts + 1) };
+    }
+    test_model_t model = { recs, (size_t)n };
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    bool same = test_model_matches(&model, snap);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(started && armed == 0, "trigger not reached: no allocation of the writer failed after its wait");
+    TEST_ASSERT_STATUS(TL_EBUSY, wait_st);
+    TEST_ASSERT_STATUS(TL_OK, flush_st);
+    TEST_ASSERT_MSG(same, "a record of a write that said TL_EBUSY is gone");
+}
+
+TEST_DECLARE(f136_seal_fails_after_the_writes_wait) {
+    f136_seal_fails_after_the_wait(5000);
+}
+
+TEST_DECLARE(f136_seal_fails_after_tl_wait_backpressure) {
+    f136_seal_fails_after_the_wait(0);
+}
+
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32 errors;     /* a status neither TL_OK nor TL_EBUSY */
@@ -1634,7 +1713,12 @@ static void* f087_cycle_worker(void* arg) {
     f087_cycle_t* c = (f087_cycle_t*)arg;
     g_gate_test_thread = 1;
     for (int i = 0; i < 100; i++) {
+        uint64_t before = api_stats(c->tl).flushes_total;
         tl_status_t start_st = tl_maint_start(c->tl);
+        /* A stop right after a start finds a worker with nothing done: let it flush first, or the race has no flush in it. */
+        for (int w = 0; w < 5 && api_stats(c->tl).flushes_total == before; w++) {
+            tl_sleep_ms(1);
+        }
         tl_status_t stop_st = tl_maint_stop(c->tl);
         if ((start_st != TL_OK && start_st != TL_EBUSY) || (stop_st != TL_OK && stop_st != TL_EBUSY)) {
             tl_atomic_fetch_add_u32(&c->errors, 1, TL_MO_RELAXED);
@@ -1674,10 +1758,13 @@ TEST_DECLARE(f087_start_stop_race_keeps_every_record) {
     tl_thread_t a, b;
     bool started_a = tl_thread_create(&a, f087_cycle_worker, &c) == TL_OK;
     bool started_b = tl_thread_create(&b, f087_cycle_worker, &c) == TL_OK;
-    static tl_record_t recs[30000];
-    while (started_a && started_b && n < 20000 && tl_atomic_load_relaxed_u32(&c.finished) < 2) {
+    uint64_t flushes_at_race = api_stats(tl).flushes_total;
+    static tl_record_t recs[101000];
+    while (started_a && started_b && n < 100000 && tl_atomic_load_relaxed_u32(&c.finished) < 2) {
         tl_status_t st = tl_append(tl, n, (tl_handle_t)(n + 1));
-        if (st != TL_OK && st != TL_EBUSY) {
+        if (st == TL_EBUSY) {   /* the queue is full: give the worker its turn, or the writer ends the race alone */
+            (void)tl_wait_backpressure(tl, 1);
+        } else if (st != TL_OK) {
             tl_atomic_fetch_add_u32(&c.errors, 1, TL_MO_RELAXED);
         }
         n++;
@@ -1688,6 +1775,7 @@ TEST_DECLARE(f087_start_stop_race_keeps_every_record) {
     if (started_b) {
         (void)tl_thread_join(&b, NULL);
     }
+    uint64_t race_flushes = api_stats(tl).flushes_total - flushes_at_race;
 
     /* The cyclers stopped the worker for good: a last start, and a seal for it. */
     g_f087_flushes_before = api_stats(tl).flushes_total;
@@ -1715,6 +1803,7 @@ TEST_DECLARE(f087_start_stop_race_keeps_every_record) {
 
     TEST_ASSERT_MSG(stopped, "trigger not reached: no stop in flight while the flush was parked");
     TEST_ASSERT_MSG(started_a && started_b, "trigger not reached: no threads to race with");
+    TEST_ASSERT_MSG(race_flushes > 0, "trigger not reached: no flush while the threads raced");
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&c.errors));
     TEST_ASSERT_STATUS(TL_OK, last_start);
     TEST_ASSERT_MSG(f087_flushed_all(&s), "the worker of the last start did not flush");
@@ -1901,6 +1990,8 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f042_stop_skips_due_compaction);
     RUN_TEST(f196_stop_keeps_sampled_compaction);
     RUN_TEST(f196_restart_flushes_runs_left);
+    RUN_TEST_OR_EXIT(f136_seal_fails_after_the_writes_wait);
+    RUN_TEST_OR_EXIT(f136_seal_fails_after_tl_wait_backpressure);
     RUN_TEST_OR_EXIT(f087_start_stop_race_keeps_every_record);
 
     /* Statistics bounds */

@@ -2320,7 +2320,15 @@ error_seq:
             if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
                 goto error_stream;
             }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            /* Test seam (F-136): TL_PY_TEST_BATCH_FAIL_CHUNK=c answers TL_ENOMEM for the c-th chunk of the stream, with
+             * nothing of it stored, as an engine out of memory does. */
+            const char* fail = getenv("TL_PY_TEST_BATCH_FAIL_CHUNK");
+            st = fail != NULL && strtoull(fail, NULL, 10) == committed / chunk_cap + 1
+                     ? TL_ENOMEM : tl_append_batch(self->tl, records, n, flags);
+#else
             st = tl_append_batch(self->tl, records, n, flags);
+#endif
             st = tl_py_unlock_after_write(self, st);
 
             if (tl_py_finish_batch_insert(self, hctx, objs, n, st,

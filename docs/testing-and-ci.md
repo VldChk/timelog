@@ -23,8 +23,9 @@
 - Coverage workflow: `.github/workflows/coverage.yml`. Its `coverage` job measures
   the Python facade. Its `native` job measures `core/src` and
   `bindings/cpython/src` with gcov and gcovr over the core groups, the binding
-  tests and pytest, and fails under its ratchet, `--fail-under-line`: line
-  coverage at CP9a, 92.27 %, minus 1 point. Raise the number as tests are added.
+  tests and pytest, and fails under its ratchet, `--fail-under-line`: 92 %, line
+  coverage at CP9a, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
+  the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`
@@ -53,8 +54,10 @@ Current release support gates:
 ## Local Validation Matrix
 
 `demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
-sanitizer. A release's "validation matrix green" means its full tier, on the commit
-the note names.
+sanitizer. A release's "validation matrix green" means its full tier on the private tip,
+before `strip_lab.py` runs: only there do the lab legs run. On a pushed commit the full
+tier gives SKIP for both lab legs and exits 3, by design. The release note names the
+pushed commit and its private twin, whose tree differs only in `lab/` and the two maps.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static
@@ -72,11 +75,15 @@ workflow runs it. In a checkout without it the two legs SKIP and `ft-tsan-full` 
 in its notes. `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch that may be pushed:
 the history of `TIP` with `lab/` filtered out of every commit, and the commit IDs in
 `demo/ci/revert_map.txt` and `revert_deferred.txt` rewritten to the new ones. It pushes
-nothing.
+nothing, and its docstring holds the exact push. `demo/ci/pre-push` refuses any push that
+reaches a commit holding `lab/`; each maintainer checkout installs it once, with
+`cp demo/ci/pre-push "$(git rev-parse --git-path hooks)/pre-push"`. `--no-verify` and a clone
+without it get past it.
 
 The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
 `python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
 children, whose tests then fail "trigger not reached": delete it.
+
 ## Mutation Ratchet
 
 `demo/ci/mutants.py` plants one known defect per row in a private copy of the tree, rebuilds, and runs the row's suite.
@@ -84,12 +91,14 @@ Each row names the test that must kill it (`kills`: a regex read from its `only(
 the script's `KILLS` table). A run reports:
 
 - `KILLED`: a named test fails.
-- `KILLED-OTHER`: only other tests fail. A suite that stops at its first failure runs again to the end first.
-- `TIMEOUT`: the failure is a timeout: a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or pytest-timeout's
-  limit, or the driver's cutoff.
+- `KILLED-OTHER`: only other tests fail, timed out or not. A suite that stops at its first failure runs again to the
+  end first.
+- `TIMEOUT`: a named test fails by a timeout (a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or
+  pytest-timeout's limit), or the driver cut the run off.
 - `SURVIVED`: nothing fails.
 
-`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table).
+`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table): a
+row with a killer can accept only its own hang, and a row with none, a control, any failure.
 The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`) and takes about two hours on 8 CPUs;
 no CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
 

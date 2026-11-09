@@ -4391,6 +4391,18 @@ TEST_DECLARE(f024_compact_record_in_lowest_window) {
     compact_window_rounds(3600000, 0, 0, 0.0, 5, TL_TS_MIN, 0, 0);
 }
 
+static size_t f087_records(tl_status_t st, tl_iter_t* it) {
+    size_t n = 0;
+    tl_record_t r;
+    if (st == TL_OK) {
+        while (tl_iter_next(it, &r) == TL_OK) {
+            n++;
+        }
+        tl_iter_destroy(it);
+    }
+    return n;
+}
+
 /* The reads at the bottom of the domain: the log holds a record at TL_TS_MIN
  * (want_min, handle 1), at TL_TS_MIN + 1 (want_next) and one at 10. */
 static void f087_ts_min_reads(tl_timelog_t* tl, bool want_min, bool want_next) {
@@ -4419,9 +4431,18 @@ static void f087_ts_min_reads(tl_timelog_t* tl, bool want_min, bool want_next) {
     }
     uint64_t count = 0;
     tl_status_t count_st = tl_snapshot_count_range(snap, TL_TS_MIN, TL_TS_MIN + 1, false, &count);
+    tl_status_t point_st = tl_iter_point(snap, TL_TS_MIN, &it);
+    size_t in_point = f087_records(point_st, it);
+    tl_status_t equal_st = tl_iter_equal(snap, TL_TS_MIN, &it);
+    size_t in_equal = f087_records(equal_st, it);
+    tl_status_t range_st = tl_iter_range(snap, TL_TS_MIN, TL_TS_MIN + 1, &it);
+    size_t in_range = f087_records(range_st, it);
     tl_status_t valid_st = tl_validate(snap);
     tl_snapshot_release(snap);
 
+    TEST_ASSERT_EQ(want_min ? 1 : 0, in_point);
+    TEST_ASSERT_EQ(want_min ? 1 : 0, in_equal);
+    TEST_ASSERT_EQ(want_min ? 1 : 0, in_range);
     TEST_ASSERT_STATUS(TL_OK, min_st);
     TEST_ASSERT_EQ(want_min ? TL_TS_MIN : want_next ? TL_TS_MIN + 1 : 10, min);
     TEST_ASSERT_STATUS(TL_EOF, below_st);          /* nothing below the domain */
@@ -4470,8 +4491,11 @@ static void f087_ts_min_end_to_end(tl_ts_t window_origin) {
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MIN, 1));
-    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MIN + 1, 2));
+    tl_record_t first[2] = { { TL_TS_MIN, 1 }, { TL_TS_MIN + 1, 2 } };   /* one write form each */
+    TEST_ASSERT_STATUS(TL_OK, window_origin == 0 ? tl_append_batch(tl, first, 2, 0) : tl_append(tl, TL_TS_MIN, 1));
+    if (window_origin != 0) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MIN + 1, 2));
+    }
     TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 10, 3));
     f087_ts_min_reads(tl, true, true);       /* in the memtable */
     f087_ts_min_compact(tl);

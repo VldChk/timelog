@@ -7,10 +7,8 @@
  *   micro --list      one line per benchmark: <name> <findings> <unit>
  *   micro <name>      run it and print one number; lower is better
  *
- * Each benchmark is tagged with the review finding(s) it measures (findings.md; the perf plan's bench lists) and
- * is sized to run well under a second on the fixed code. Shapes come from the review's harnesses (review-scratch):
- * perf/manyseg.c, algo/perf_*.c, verify-codex-core-b/c13*.c, perf/snapcopy.c, perf/rwblock.c, perf/memfoot.c,
- * perf/tomb_native.c, mem/head_retention.c, coord/f161/stale.c, verify-perf/manifest_quad.c (public-API form). */
+ * Each benchmark is tagged with the review finding(s) it measures and is sized to run well under a second on the
+ * fixed code. Shapes come from the review's own harnesses, in public-API form. */
 #define _GNU_SOURCE
 #include <malloc.h>
 #include <pthread.h>

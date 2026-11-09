@@ -56,16 +56,16 @@ def _json_lines(p: subprocess.CompletedProcess) -> list:
     return lines[1:]
 
 
-def _run_child(script: str, package_root: str, *args: str) -> dict:
+def _run_child(script: str, package_root: str, *args: str, timeout: int = 60) -> dict:
     env = os.environ.copy()
     env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if FT_BUILD:
         env["PYTHON_GIL"] = "0"
     try:
         p = subprocess.run([sys.executable, "-c", _PRELUDE + script, *args], capture_output=True, env=env, text=True,
-                           timeout=60, check=False)
+                           timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        pytest.fail("the child outlived its own faulthandler bound")
+        pytest.fail(f"the child outlived its own bound of {timeout} s")
     lines = _json_lines(p)
     assert p.returncode == 0, f"deadlock or crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"
     return lines[-1]
@@ -496,8 +496,9 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
     chunks of 4096, so pin_lock's longest hold during the close does not grow with the blocked payloads. CP1's exit
     moved its blocked list node by node under pin_lock: about 2 ms of holder CPU per 1M payloads, 95-154x the hold for
     10k (lock_probes.py hold_exit), while other readers waited for it spinning and a stop-the-world waited for them.
-    Counted with the test build's Timelog._lock_stats(): the close hands all n back in one retired-stack push. The
-    longest hold, the holder's CPU time, is only printed: CPU time cannot decide a test (F-171 row, cp9a)."""
+    Counted with the test build's Timelog._lock_stats(): the close hands all n back in one retired-stack push. No count
+    sees a walk to the list's tail before that push, so the longest hold, the holder's CPU time, must stay far from
+    100x: 1.2x to 3.2x under load, 90x to 101x for such a walk."""
     _require_hooks(compat_runtime)
     import array
 
@@ -518,8 +519,9 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
         assert st["pushes"] == 1, f"closing a reader that blocks {n} payloads took {st['pushes']} retired-stack pushes"
         return st["pin_lock"][1]
 
-    small, big = (close_hold(n) for n in (5_000, 500_000))
-    print(f"longest pin_lock hold: {big / small:.1f}x for 100x the blocked payloads ({big / 1e3:.0f} us of CPU)")
+    small, big = (min(close_hold(n) for _ in range(3)) for n in (5_000, 500_000))
+    assert big < 30 * small, (f"closing a reader that blocks 500k payloads holds pin_lock {big / small:.1f}x as long "
+                              f"as one that blocks 5k ({big / 1e3:.0f} us of CPU)")
 
 
 @pytest.mark.freethreading
@@ -563,9 +565,11 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
 
 _TABLE_RACE = dedent(
     """
-    import gc, time, weakref
+    import faulthandler, gc, time, weakref
     from array import array
     from timelog import Timelog
+
+    faulthandler.dump_traceback_later(90, exit=True)    # names the stack of a slow run: a parent's 100 s would not
 
     class P:
         __slots__ = ("k", "__weakref__")
@@ -576,7 +580,7 @@ _TABLE_RACE = dedent(
     stop, errors, gcs = threading.Event(), [], [0]
 
     def collector():                                # 3.14t: each collection stops the world
-        while not stop.is_set():
+        while not stop.wait(0.001):                 # back to back one child ran 11060 collections past its bound; 30 to 200 is normal
             gc.collect()
             gcs[0] += 1
 
@@ -650,7 +654,7 @@ def test_f095_rebuilds_shrinks_and_frees_race_gc_and_close(compat_runtime, compa
     dead after close(), those stored 8 times included. Triggers counted by the test build's _lock_stats()["rebuilds"]:
     rebuilds that replaced a table, shrinks, rebuilds that kept the old table for a walker."""
     _require_hooks(compat_runtime)
-    out = _run_child(_TABLE_RACE, compat_package_root)
+    out = _run_child(_TABLE_RACE, compat_package_root, timeout=100)
     rebuilds, shrinks, kept = out["rebuilds"]
     assert out["rounds"] >= 3 and out["gcs"] > 0 and shrinks > 0 and rebuilds > kept, f"trigger not reached: {out}"
     assert not out["errors"], out

@@ -79,6 +79,23 @@ jobs:
         shell: bash
         run: python core/tests/consumer/smoke.py build "${RUNNER_TEMP}/consumer"
 
+      # The oracle's seeded runs, in the ratchet's oracle build: 41 of its 44 rows have no row in another suite, so this is
+      # what GitHub sees of them. Configurations 10 and 14 stay out: they run the worker, so timing can fail them. These
+      # runs have no worker either on x64 or on arm64, so both Linux 3.13 legs run them.
+      - name: Seeded oracle
+        if: (success() || failure()) && runner.os == 'Linux' && matrix.python-version == '3.13'
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/oracle"
+          cmake -S . -B "$d" -DCMAKE_BUILD_TYPE=Debug -DTIMELOG_SANITIZER=none -DTIMELOG_BUILD_PYTHON=OFF \
+            -DTIMELOG_BUILD_PY_TESTS=OFF -DTIMELOG_BUILD_CORE_TESTS=OFF -DTIMELOG_BUILD_DEMOS=OFF \
+            -DTIMELOG_STAGE_PYTHON_MODULE=OFF "-DCMAKE_C_FLAGS=-DTL_COMPACT_TOMBSTONE_TRIGGER=64 -DTL_POINT_EAGER_MAX=8"
+          cmake --build "$d" -j 2 --target oracle_diff_model oracle_fuzz_ops
+          "$d"/oracle_diff_model 1 40
+          "$d"/oracle_fuzz_ops 1 1 4000
+          "$d"/oracle_fuzz_ops 9 1 4000
+          "$d"/oracle_fuzz_ops 0 2 4000 30
+
       - name: Run C-level CPython binding tests
         if: success() || failure()
         shell: bash
