@@ -911,7 +911,7 @@ python3 -m pytest python/tests/ -v -m "not stress"
 python3 -m pytest python/tests/ -v -m "not subinterpreters and not freethreading"
 ```
 
-Markers defined: `subinterpreters`, `freethreading`, `stress`.
+Markers defined: `subinterpreters`, `freethreading`, `stress`, `timing`.
 
 ### Free-Threaded (3.14t) and Subinterpreter Testing
 
@@ -963,25 +963,26 @@ without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 | `TIMELOG_BUILD_CORE_TESTS` | ON | Build core C test executable |
 | `TIMELOG_STRICT_WARNINGS` | ON | `-Werror` / `/WX` |
 | `TIMELOG_STAGE_PYTHON_MODULE` | ON | Copy `_timelog.so` into `python/timelog/` |
+| `TIMELOG_BUILD_DEMOS` | OFF | Build the native benchmark (a checkout only: `demo/` is not in the sdist) |
 | `TIMELOG_NATIVE_OPT` | OFF | `-march=native` for benchmarks |
 
 ### CI Workflows
 
 The project has extensive CI in `.github/workflows/` (15 workflows). Key workflows:
 - `tests-pr.yml` — C core + binding + Python + demo tests on PRs and pushes to main: Linux, Windows and macOS
-  × 3.12-3.14 and Linux 3.14t; `py-debug` (facade suite on a Py_DEBUG 3.14), `core-debug-windows` (MSVC Debug
+  × 3.12-3.14, Linux 3.14t, native Linux arm64 × 3.13 and 3.14t (F-237); `py-debug` (facade suite on a Py_DEBUG 3.14), `core-debug-windows` (MSVC Debug
   core groups), `typing`; the release can call it (`workflow_call`); includes Layer A static check
 - `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg); `workflow_call` too
 - `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs;
   the freethreading leg builds the test seams (`-DTL_PY_MODULE_TEST_HOOKS`) and runs the seam tests
-- `packaging-pr.yml` — sdist top-level check (`validate_matrix.py sdist-check`), sdist install + suite (cp313),
-  wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 builds only)
+- `packaging-pr.yml` — sdist contents check (`validate_matrix.py sdist-check`), sdist install + suite (cp313),
+  wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 under QEMU)
 - `correctness-e2e-pr.yml` / `correctness-e2e-main.yml` — Full E2E correctness
 - `benchmark-methodology-pr.yml` / `benchmark-methodology-main.yml` — Benchmark methodology runs
 - `coverage.yml` — Python facade coverage, and the `native` job: gcov and gcovr over the core groups, binding tests and
   pytest, with a line ratchet (`--fail-under-line`) that only rises; both upload to Codecov
 - `codeql.yml` / `dependency-review.yml` — Security analysis
-- `docs-check.yml` — Docs consistency (`demo/ci/check_docs_consistency.py`)
+- `docs-check.yml` — Docs consistency (`demo/ci/check_docs_consistency.py`) and a pinned actionlint
 - `release-pypi.yml` / `release-testpypi.yml` — PyPI publishing: a `v*` tag publishes only from a commit of
   `main`, after the called tests-pr and sanitizers, the sdist install + suite and the wheel builds pass, and once
   the `pypi` environment's reviewer approves; the TestPyPI dry run, from any branch, has the same gates but the tag
@@ -991,8 +992,9 @@ Workflow rules (`docs/CI_TESTS.md`, Workflow Rules; WorkflowTests in `demo/tests
 every `uses:` names a commit SHA and its `# vX.Y.Z`, and `.github/dependabot.yml` proposes weekly updates; the
 release tools are pinned in `.github/release-requirements.txt` and the build backend in
 `.github/build-requirements.txt`; every token reads only (CodeQL's analysis, Coverage and the publish jobs ask for
-their writes at job level); every job has `timeout-minutes`; no workflow has a `schedule:`. A pytest test fails
-after 120 s (`timeout` in `pyproject.toml`), a binding ctest after 300 s.
+their writes at job level); every job has `timeout-minutes`; no workflow has a `schedule:`. A pytest test still
+running after 120 s ends the whole run with every thread's stacks. A hang that holds its thread state attached ends
+only at the job limit. A binding ctest fails after 300 s.
 
 ### When In Doubt
 
