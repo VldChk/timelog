@@ -226,11 +226,17 @@ So under the default a plain append loop can raise, although every record is
 stored:
 
 - `maintenance="disabled"`: no worker drains the sealed queue. At the default
-  sizes every write raises from about record 218,000 until a `flush()`.
-- `for_low_latency()`: `sealed_wait_ms=0`, so a write raises whenever the sealed
-  queue is full. How often depends on thread timing and on the load: in-order
-  loops rarely fill it, and a load stamped with one timestamp does, because its
-  compaction rewrites one window.
+  sizes every write raises from about record 218,000 until a `flush()`. That is
+  in-order data; out-of-order data gets there sooner, random order by about
+  record 30,000.
+- `for_low_latency()`: `sealed_wait_ms=0`, so every write raises while the sealed
+  queue is full. The one worker flushes nothing while it compacts, so the queue
+  fills when a compaction outlasts the writer's next `sealed_max_runs` memtables,
+  and one such compaction can mean tens of thousands of raises. A compaction
+  copies much when records land across old windows or share one timestamp. A
+  smaller memtable, a batch write or a faster writer fills the queue sooner. An
+  in-order loop, or records at most 1,000 positions late, rarely fills it at the
+  preset's size. Thread timing and the load decide the count.
 - `Timelog()`: a write waits up to `sealed_wait_ms` (default 100 ms) for the
   worker, and raises if the queue is still full.
 
