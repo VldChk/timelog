@@ -936,7 +936,7 @@ python3 demo/ci/validate_matrix.py --root DIR --legs lab-313,lab-314t
 ```
 
 Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`). A leg whose
-prerequisite is missing is SKIP with its reason, and the full tier then exits 3. A checkout
+prerequisite is missing is SKIP with its reason, and any tier then exits 3. A checkout
 without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 `docs/testing-and-ci.md`.
 
