@@ -3083,6 +3083,14 @@ for _s in ("py-hooks", "py-ft-hooks"):
         why="a chunk the engine refuses returns NULL with no exception: SystemError, as in 1.4.0 "
             "(test_f136_a_chunk_the_engine_refuses_raises_and_keeps_the_chunks_before_it)", threaded=True)
 
+# ---- cp9a-fix-a: what no count can see: a walk to the tail under pin_lock (F-171) ----------------------------------------
+mut("F-171-exit-walk", "py-ft-hooks", "killed",
+    (PYH, "    tl_py_retired_push(ctx, pin->blocked, pin->blocked_tail);",
+     "    tl_py_drop_node_t* tail_ = pin->blocked;   /* MUTANT: O(blocked) under pin_lock */\n"
+     "    while (tail_ != NULL && tail_->next != NULL) { tail_ = tail_->next; }\n    tl_py_retired_push(ctx, pin->blocked, tail_);"),
+    threaded=True, why="a closing reader walks its blocked list under pin_lock to find the tail, then pushes once "
+                       "(test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

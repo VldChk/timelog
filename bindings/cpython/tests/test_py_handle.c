@@ -918,7 +918,9 @@ TEST(f095_lock_free_walkers_race_rebuilds_and_release_all)
     uint64_t rng = 0x9e3779b97f4a7c15ULL;
     size_t rounds = 0, kept = 0, released = 0, failed = started == 2 ? 0 : 1;
     for (double end = f095_now() + 1.0; f095_now() < end && failed == 0; rounds++) {
-        for (int op = 0; op < 40; op++) {   /* the writer's churn: batches with repeats, drops, rollbacks */
+        /* failed ends the churn at once: a table that doubles at every rebuild reached 24 GiB here in row F-095's run. */
+        for (int op = 0; op < 40 && failed == 0; op++) {   /* the writer's churn: batches with repeats, drops, rollbacks */
+            failed += tl_py_test_live_cap(&ctx) > 65536;
             uint64_t r = f095_rng(&rng);
             if (r % 4 != 0) {
                 PyObject* batch[BATCH];
