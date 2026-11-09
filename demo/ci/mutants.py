@@ -3246,6 +3246,9 @@ mut("F-151-late", "py", "killed",
                 ts[i], ts[j] = ts[j], ts[i]
 """),
     why="the late load makes 99 % of its records arrive below the newest timestamp, as the first draft did (test_f151_late_means_late)")
+mut("F-053-exact", "py", "killed",
+    ("README.md", "print(log[10])             # ['B']", "print(log[10])             # [(10, 'B')]"),
+    why="an example's stated output is only found somewhere in the block's output (test_f053_readme_examples_run)")
 
 
 def failures(out: str, rc: int) -> list[str]:

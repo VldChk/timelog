@@ -114,7 +114,7 @@ log[1_700_000_000_000] = {"event": "tick"}
 
 # Half-open range query [t1, t2)
 rows = list(log[1_700_000_000_000:1_700_000_000_001])
-print(rows)
+print(rows)  # [(1700000000000, {'event': 'tick'})]
 
 log.close()  # deterministic cleanup; finalizer cleanup is best-effort
 ```

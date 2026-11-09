@@ -18,16 +18,22 @@ needs_docs = pytest.mark.skipif(not DOCS.is_dir(), reason="an sdist holds no doc
 
 
 def run_examples(path: Path) -> dict:
-    """Exec the file's ```python blocks in order in one namespace, as a reader pastes them; `print(x)  # y` must print y."""
+    """Exec the file's ```python blocks in order in one namespace, as a reader pastes them. Each print states its output:
+    `print(x)  # y` must print the line y, in order. A wrong comment on a line that prints nothing stays prose."""
     namespace: dict = {}
-    blocks = re.findall(r"^```python\n(.*?)^```", path.read_text(encoding="utf-8"), re.M | re.S)
+    text = path.read_text(encoding="utf-8")
+    assert set(re.findall(r"^ *```(.*)$", text, re.M)) <= {"", "python", "bash", "text"}, "a block no test would run"
+    blocks = re.findall(r"^```python\n(.*?)^```", text, re.M | re.S)
     assert blocks, f"trigger not reached: no python block in {path}"
     for n, block in enumerate(blocks, 1):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             exec(compile(block, f"{path.name}, block {n}", "exec"), namespace)
-        for expected in re.findall(r"^print\(.*\)\s+# (.+)$", block, re.M):
-            assert expected in out.getvalue(), f"{path.name}, block {n}: {expected} not in {out.getvalue()!r}"
+        lines = iter(out.getvalue().splitlines())
+        for call in re.findall(r"^\s*print\(.*$", block, re.M):
+            stated = re.search(r"\)\s+# (.+)$", call)
+            assert stated, f"{path.name}, block {n}: {call} states no output"
+            assert stated[1] in lines, f"{path.name}, block {n}: {call}, in order, not in {out.getvalue()!r}"
     return namespace
 
 
@@ -45,10 +51,11 @@ def test_f053_readme_examples_run():
 def test_f053_getting_started_examples_run():
     namespace = run_examples(DOCS / "getting-started.md")
     assert namespace.get("first") == 0, "trigger not reached: the views() example met no span"
+    assert namespace["rows"] and namespace["at_t"], "the read examples read nothing"
 
 
 @needs_docs
-def test_rel150_the_upgrade_steps_run():
+def test_rel150_the_upgrade_steps_run():  # 2.0 removes what this block shows: that release deletes the block's old steps
     """The 1.5.0 entry's upgrade block does what its lines say; 1.4.0 fails its first print."""
     assert "hourly" in run_examples(DOCS / "release-notes.md"), "trigger not reached: the block stopped early"
 

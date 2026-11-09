@@ -82,7 +82,7 @@ objects = [{"event": "a"}, {"event": "b"}, {"event": "c"}]
 
 log.bulk_append(timestamps, objects)
 log.flush()
-print(list(log[100:103]))
+print(list(log[100:103]))  # [(100, {'event': 'a'}), (101, {'event': 'b'}), (102, {'event': 'c'})]
 log.close()
 ```
 
