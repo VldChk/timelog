@@ -2995,6 +2995,18 @@ mut("F-227-oracle-hung", "ci", "killed",
     (MU, """{' - hung' if rc in (124, -9) else ''}\\n")""" + "\n", '\\n")   # MUTANT\n'),
     why="an oracle run that was cut off reads as a seeded failure, KILLED (test_f227_an_oracle_run_cut_off_reads_as_a_timeout)")
 
+# ---- cp9a-fix-a: the wiring no row reveals by itself: each of these leaves every row reading KILLED (F-227) --------------
+_WIRE = "test_f227_the_leg_passes_a_rows_killer_through_and_its_exit_says_so"
+mut("F-227-wiring", "ci", "killed", (MU, 'named = r["kills"] if r["expect"] == "killed" else "."  # any kill surprises a row expected to survive\n', 'named = "."   # MUTANT\n'),
+    why=f"Suite.run stops passing the row's killer: any failure kills every row, F-227 undone ({_WIRE})")
+mut("F-227-exit-ok", "ci", "killed", (MU, '        r["ok"] = row_ok(r)\n', '        r["ok"] = True   # MUTANT\n'),
+    why=f"main ignores row_ok: no row can fail the leg ({_WIRE})")
+mut("F-227-exit-differ", "ci", "killed", (MU, 'differ = [r for r in rows if r["result"] in ("KILLED", "KILLED-OTHER", "TIMEOUT", "SURVIVED") and not r["ok"]]\n',
+                                         'differ = [r for r in rows if r["result"] in ("KILLED", "SURVIVED") and not r["ok"]]\n'),
+    why=f"the exit ignores KILLED-OTHER and TIMEOUT ({_WIRE})")
+mut("F-227-dead-killer", "ci", "killed", (MU, '"no-open-log": "api_custom_logger",\n', '"no-open-log": "api_custom_logger_gone",\n'),
+    why="a row's killer matches no test in the tree: found in 1 s, not after 2 hours (test_f227_every_killer_matches_a_test_in_the_tree)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

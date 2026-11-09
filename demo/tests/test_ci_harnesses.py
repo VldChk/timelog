@@ -1642,6 +1642,79 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertEqual(mutants.named_tests("F-123-more", (), "no test here"), "f123")
         self.assertEqual(mutants.named_tests("M01", (), "no test here"), "")
 
+    def test_f227_the_leg_passes_a_rows_killer_through_and_its_exit_says_so(self) -> None:
+        import mutants
+
+        other, named = "FAILED t.py::test_other\n", "FAILED t.py::test_named\n"
+        scripts = {"r-named": named, "r-other": other, "r-hung": "FAILED t.py::test_named - subprocess.TimeoutExpired\n"}
+
+        class Scripted(mutants.Suite):  # the real run, attempt and main; only the build and the test command are scripted
+            def setup(self, files: list[str]) -> None:
+                (self.a.work / "logs" / "core-pristine.log").write_text("")
+
+            def build(self, log: Path) -> int:
+                return 0
+
+            def test(self, log: Path, stop: bool = True) -> int:
+                out = next((s for k, s in scripts.items() if log.name.endswith(f"{k}.log")), "")
+                with open(log, "a") as f:
+                    f.write(out)
+                return 1 if out else 0
+
+        def row(name: str) -> dict:
+            return {"name": name, "suite": "core", "expect": "killed", "edits": (), "why": "", "threaded": False,
+                    "build_kills": "", "kills": "test_named", "accept": ""}
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "Suite", Scripted), \
+                mock.patch.dict(os.environ, {"TL_HEAVY_LOCK_DIR": ""}):
+            subprocess.run(["git", "init", "-q", td], check=True)  # main asks git what it tracks: nothing, as these rows edit nothing
+            for names, code, want in ((["r-named"], 0, {"r-named": "KILLED"}),
+                                      (["r-named", "r-other"], 1, {"r-named": "KILLED", "r-other": "KILLED-OTHER"}),
+                                      (["r-hung"], 1, {"r-hung": "TIMEOUT"}), (["r-named", "r-pass"], 1, {"r-pass": "SURVIVED"})):
+                with self.subTest(rows=names), mock.patch.object(mutants, "ROWS", [row(n) for n in names]), \
+                        mock.patch.object(sys, "argv", ["mutants.py", "--work", td, "--src", td, "--parallel", "1"]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(mutants.main(), code)
+                    got = {r["name"]: r["result"] for r in json.loads((Path(td) / "mutants.json").read_text())["rows"]}
+                    self.assertEqual({k: got[k] for k in want}, want)
+
+    def test_f227_a_second_pass_runs_to_the_end(self) -> None:
+        import mutants
+
+        calls: list[tuple[list[str], dict]] = []
+
+        def failing(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = 0) -> tuple[int, str]:
+            calls.append(([str(c) for c in cmd], env or {}))
+            return 1, ""
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mutants, "run", failing):
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            log = Path(td) / "row.log"
+            log.write_text("")
+            for suite, stop, runs in (("py", True, 1), ("py", False, 3), ("oracle", True, 1),
+                                      ("oracle", False, len(mutants.ORACLE_RUNS)), ("py-hooks", False, 1), ("py-hooks", True, 1)):
+                with self.subTest(suite=suite, stop=stop):
+                    calls.clear()
+                    mutants.Suite(suite, a).test(log, stop=stop)
+                    self.assertEqual(len(calls), runs)
+                    pytests = [(c, e) for c, e in calls if "pytest" in c]
+                    self.assertTrue(all(("-x" in c) == stop for c, _ in pytests), pytests)
+                    self.assertTrue(all(int(e["COLUMNS"]) >= 200 for _, e in pytests), "-rfE cuts a timeout's reason")
+            self.assertIn("FAILED " + ":".join(map(str, mutants.ORACLE_RUNS[-1])), log.read_text())
+
+    def test_f227_every_killer_matches_a_test_in_the_tree(self) -> None:
+        import mutants
+        tests = [REPO_ROOT / "CMakeLists.txt", REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt"]
+        for where in ("python/tests", "demo/tests", "core/tests", "bindings/cpython/tests"):  # no git: suite py runs this in a plain copy
+            tests += [*(REPO_ROOT / where).rglob("*.py"), *(REPO_ROOT / where).rglob("*.c")]
+        text = "\n".join(t.read_text(errors="replace") for t in tests)
+        names = set(re.findall(r"\bdef (test_\w+)|\bclass (Test\w+)|\bRUN_TEST(?:_OR_EXIT)?\((\w+)|^TEST\((\w+)|add_test\(NAME (\w+)", text, re.M))
+        names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
+        names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS} | {"oracle_fuzz_ops:14:"}
+        # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
+        rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
+        self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
+
     def test_f038_is_open_stays_deleted(self) -> None:
         if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)
             self.assertEqual(vm.f038_hits(REPO_ROOT), [])
