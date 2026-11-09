@@ -3289,8 +3289,8 @@ def failures(out: str, rc: int) -> list[str]:
     found += re.findall(r"^SUBFAILED.*? (\S+::\S+)", out, re.M)
     found += [n + TIMED_OUT * ("TIMEOUT" in body)
               for n, body in re.findall(r"Running: (\S+) \.\.\. (.*?)(?=  Running: |\Z)", out, re.S) if "PASSED" not in body]
-    found += [n for n, word in re.findall(r"^ +(\w+)\.\.\.(?:(?!\.\.\. ).)*?(PASS|FAIL|\Z)", out, re.M | re.S)
-              if word != "PASS"]
+    found += [n for n, word in re.findall(r"^ +(\w+)\.\.\.(?:(?!\.\.\. ).)*?(PASS|FAIL|\Z|(?=\.\.\. ))", out, re.M | re.S)
+              if word != "PASS"]  # a name that reaches the next "... " (a test's, a ctest line's) unanswered died
     found += [n + TIMED_OUT * (how == "Timeout") for n, how in re.findall(r"^\s*\d+ - (\S+) \(([^)]*)\)", out, re.M)]
     hang = bool(re.search(r"^\+{3,} Timeout \+{3,}", out, re.M))
     found += ["::".join(m) + TIMED_OUT * hang

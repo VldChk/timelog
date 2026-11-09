@@ -1758,6 +1758,9 @@ class MatrixMachineryTests(unittest.TestCase):
             "Test Results: 1 passed, 1 failed\n\nFailed tests:\n  - f028_b: no trigger\n": "f028_b",
             "  Running: f003_a ... PASSED\n  Running: f003_b ... ==9==ERROR: AddressSanitizer: SEGV\n": "f003_b",
             "The following tests FAILED:\n\t  3 - py_handle_tests (Failed)\n": "py_handle_tests",
+            "  on_drop_enqueues... PASS\n  drain_reentrancy_guard... free(): double free detected in tcache 2\n\n"
+            " 3/11 Test  #3: py_timelog_tests .................   Passed    0.12 sec\n":
+                "drain_reentrancy_guard",  # a binding test that died, then ctest's next lines (cp11-c-1)
             'Fatal Python error: Aborted\n  File "/t/python/tests/test_fastcall_methods.py", line 33 in test_append\n':
                 "test_fastcall_methods.py::test_append",  # a crash pytest could not report (--capture=sys shows it)
             "SUBFAILED[case a] (leg='x') demo/tests/test_ci_harnesses.py::T::test_z\n":
