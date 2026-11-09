@@ -6,8 +6,11 @@ extend), overflow, and arity/keyword errors. These must pass on the current faca
 stay passing after the fold.
 """
 from __future__ import annotations
+import array
 import inspect
+import re
 import time
+from pathlib import Path
 import pytest
 
 import timelog
@@ -380,3 +383,112 @@ class TestExtendBackpressure:
         tl.flush()                          # the relief the message names: nothing was retried
         assert list(tl) == rows
         tl.close()
+
+
+def _doc(name: str) -> str:
+    path = Path(__file__).resolve().parents[2] / "docs" / name
+    if not path.is_file():
+        pytest.skip("no docs/ in this copy (the sdist ships none): no text to drift from the code")
+    return path.read_text(encoding="utf-8")
+
+
+def _raised(call) -> str:
+    with pytest.raises(Exception) as exc:  # noqa: PT011 - the class is what is asked
+        call()
+    return exc.type.__name__
+
+
+def _busy_log() -> timelog.Timelog:
+    """Manual mode with one sealed slot and a tiny memtable, written until every next write is busy."""
+    log = timelog.Timelog(maintenance="disabled", memtable_max_bytes=256, sealed_max_runs=1)
+    with pytest.raises(timelog.TimelogBusyError):
+        for i in range(100, 10_000):
+            log.append(i, i)
+    return log
+
+
+class TestErrorDocs:
+    def test_f017_the_status_table_names_what_each_status_raises(self):
+        """docs/errors-and-retry-semantics.md against the calls that reach a status. No healthy log reaches the other
+        three, so they stand against the literal, and test_py_errors.c runs that literal through the mapping."""
+        table = dict(re.findall(r"^\| `(TL_E\w+)` \| `(\w+)` \|", _doc("errors-and-retry-semantics.md"), re.M))
+        assert table == {"TL_EINVAL": "ValueError", "TL_ENOMEM": "MemoryError", "TL_EOVERFLOW": "OverflowError",
+                         "TL_EINTERNAL": "SystemError", "TL_ESTATE": "TimelogError", "TL_EBUSY": "TimelogBusyError"}
+        assert issubclass(timelog.TimelogBusyError, timelog.TimelogError)
+        assert _raised(lambda: timelog.Timelog(memtable_max_bytes=1)) == table["TL_EINVAL"]
+        with timelog.Timelog() as background:
+            assert _raised(background.maint_step) == table["TL_ESTATE"]
+        log = _busy_log()
+        assert _raised(lambda: log.append(1, 1)) == table["TL_EBUSY"]
+        log.close()
+
+    def test_f017_a_write_that_raises_busy_stands_in_every_form_of_the_retry_table(self):
+        log = _busy_log()
+        rows = list(log)
+        for write, want in [(lambda: log.__setitem__(20_000, "a"), rows + [(20_000, "a")]),
+                            (lambda: log.bulk_append(array.array("q", [20_001, 20_002]), ["b", "c"]),
+                             rows + [(20_000, "a"), (20_001, "b"), (20_002, "c")]),
+                            (lambda: log.delete_range(20_000, 20_001), rows + [(20_001, "b"), (20_002, "c")]),
+                            (lambda: log.delete(20_001), rows + [(20_002, "c")]),
+                            (lambda: log.__delitem__(20_002), rows),
+                            (lambda: log.__delitem__(slice(rows[-1][0], None)), rows[:-1]),
+                            (lambda: log.delete_before(rows[1][0]), rows[1:-1]),
+                            (lambda: log.cutoff(rows[2][0]), rows[2:-1])]:
+            with pytest.raises(timelog.TimelogBusyError):
+                write()
+            assert list(log) == want
+        log.flush()   # no retry was needed: nothing is lost or doubled
+        assert list(log) == rows[2:-1]
+        log.close()
+
+    @pytest.mark.parametrize("shape", [list, iter])
+    def test_f017_extend_retried_as_the_table_says_stores_every_row_once(self, shape):
+        rows = [(i, str(i)) for i in range(3000)]
+        bad = list(rows)
+        bad[2500] = (1.5, "bad")
+        log = timelog.Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(TypeError) as exc:
+            log.extend(shape(bad))
+        notes = getattr(exc.value, "__notes__", [])
+        if shape is list:   # a sized input is checked whole: no note, nothing stored
+            assert notes == [] and len(log) == 0
+            n = 0
+        else:               # the note counts the chunks stored before the bad row
+            n = int(re.fullmatch(r"extend\(\): (\d+) record\(s\) .*", notes[0]).group(1))
+            assert n == 2048 and list(log) == rows[:n], "trigger not reached: no chunk stored before the bad row"
+        log.extend(rows[n:])
+        assert list(log) == rows
+        log.close()
+
+    def test_f129_the_default_policy_and_the_plain_loop_are_as_documented(self):
+        doc = _doc("configuration.md")
+        section = doc[doc.index("## Backpressure: `busy_policy`"):doc.index("## Retention floor")]
+        documented = re.search(r'The default is `busy_policy="(\w+)"`', section).group(1)
+        with timelog.Timelog() as log, timelog.Timelog.for_low_latency() as low:
+            assert log.busy_policy == documented == low.busy_policy
+        assert re.search(r'busy_policy:.*?Default: "(\w+)"', timelog.Timelog.__doc__, re.S).group(1) == documented
+
+        # Manual mode at the default sizes: the record the text names, then every write until a flush.
+        record = int(re.search(r"from about record ([\d,]+)", section).group(1).replace(",", ""))
+        log = timelog.Timelog(maintenance="disabled")
+        n, first, raised = record + 2000, None, 0
+        for i in range(n):
+            try:
+                log.append(i, i)
+            except timelog.TimelogBusyError:
+                first = i if first is None else first
+                raised += 1
+        assert first is not None, "trigger not reached: the sealed queue never filled"
+        assert abs(first - record) < 1000 and raised == n - first and len(log) == n
+        log.flush()
+        log.append(n, n)   # the flush relieved it: no raise
+        log.close()
+
+        # The text's own loop: every record once, though writes went busy.
+        example = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+        rows = [(i, str(i)) for i in range(3000)]
+        log = timelog.Timelog(maintenance="disabled", memtable_max_bytes=256, sealed_max_runs=1)
+        exec(example, {"log": log, "stream": rows, "TimelogBusyError": timelog.TimelogBusyError})
+        assert log.busy_events > 0, "trigger not reached: no write went busy"
+        assert list(log) == rows
+        log.close()

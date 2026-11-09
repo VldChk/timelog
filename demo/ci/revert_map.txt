@@ -113,3 +113,5 @@ ed5caf9 none  # F-010 (cp8-fix-a): comments, the append and bulk_append docstrin
 a93cf5e8c none  # cp9b-a-8, a-9, a-13, a-14, c-15: a mkdir, Dependabot's cooldown, a comment in pyproject.toml, a dispatch trigger gone, one readelf ctest's TIMEOUT; what ships and every test's outcome stay the same
 8e0b7ea none  # F-136 (cp9a-fix-a): TL_PY_TEST_BATCH_FAIL_CHUNK, a test seam compiled only with TL_PY_MODULE_TEST_HOOKS; wheels never define it
 1d706bd none  # F-051, F-056, F-142 (contract-text): comments in timelog.h and CMakeLists.txt, two docstrings in the facade
+f1924336f none  # F-017, F-129, F-016: docs, tests, and the facade's docstrings; no behaviour change
+c1c326883 none  # F-017: docs only, the retry table's rows

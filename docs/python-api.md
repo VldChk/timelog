@@ -5,7 +5,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 ## Core Class
 
 - `Timelog`
-- Exceptions: `TimelogError`, `TimelogBusyError`
+- Exceptions: `TimelogError` and its subclass `TimelogBusyError`. Other engine errors raise `ValueError`,
+  `MemoryError`, `OverflowError` or `SystemError`: `docs/errors-and-retry-semantics.md` has the mapping and a retry
+  table per call
 - Iterator/span types: `TimelogIter`, `PageSpan`, `PageSpanIter`, `PageSpanObjectsView`
 - Constants: `TL_TS_MIN` and `TL_TS_MAX`, the int64 timestamp bounds
 - Type aliases: `Record` is `tuple[int, object]`, `RecordIter` is `Iterator[Record]`, `RecordBatch` is `list[Record]`
@@ -122,8 +124,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `insert_on_error=True` skips it) and `bulk_append()` stores no row of its batch. As a query or delete bound
   `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
-- `append(obj)` stamps the record with the Unix-epoch UTC wall clock, in the log's `time_unit`. That clock can step
-  backwards, which the engine treats as out-of-order input.
+- `append(obj)` stamps the record from the UTC wall clock (`timespec_get(TIME_UTC)`): time since the Unix epoch, in
+  `time_unit`. The clock can step backwards, as in an NTP correction. The appends after it are then out of order, which
+  the log handles but more slowly: it sorts them when it seals. Every `time_unit` raises `OverflowError` after
+  2262-04-11, because the value is first built in int64 nanoseconds.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
@@ -265,7 +269,11 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `Timelog.for_bulk_ingest(**overrides)` — `maintenance="disabled"` + 16 MiB memtable +
   `busy_policy="flush"`; flush/compact manually after the load.
 - `Timelog.for_low_latency(**overrides)` — small memtable, `sealed_wait_ms=0`,
-  `busy_policy="raise"`.
+  `busy_policy="raise"`: every write must handle `TimelogBusyError` (the record is stored; never retry).
+
+`Timelog()` itself also defaults to `busy_policy="raise"`. Under it, with `maintenance="disabled"` or
+`for_low_latency()`, a plain append loop can raise `TimelogBusyError` although every record is stored: catch it without
+retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`, "Backpressure").
 
 ## Maintenance API
 
@@ -278,8 +286,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   segments the delete covers until a later compaction applies it.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode):
   returns `True` when it did work, `False` when none is due, and raises when
-  the step failed; its inputs stay in place. `TimelogBusyError` and
-  `MemoryError` are transient: call again. Loop `while log.maint_step(): pass`.
+  the step failed; its inputs stay in place. `MemoryError` is transient: call
+  again. Loop `while log.maint_step(): pass`.
 - `start_maintenance()` / `stop_maintenance()` — control the background worker.
   `stop_maintenance()` (and `close()`) waits for the step in flight, not for
   the sealed queue (from another thread, also for a write's backpressure wait:
