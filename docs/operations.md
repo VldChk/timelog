@@ -24,8 +24,8 @@
   maintenance thread ..."); C callers get `TL_EINTERNAL` and a `TL_LOG_ERROR`
   line on `log_fn`.
 - Disabled mode: use `flush()` and `maint_step()` manually. `maint_step()`
-  raises when its step fails (the data stays in place); `TimelogBusyError` and
-  `MemoryError` are transient, so call it again.
+  raises when its step fails (the data stays in place); `MemoryError` is
+  transient, so call it again.
 - A worker whose flush or compaction keeps failing retries with backoff (at
   most about 10 attempts per second), logs one `TL_LOG_WARN` per failure streak
   on `log_fn` (C) and counts the failures in
