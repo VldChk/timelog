@@ -447,8 +447,11 @@ typedef enum {
 } tl_status_t;
 ```
 
-**Critical**: `TL_EBUSY` means the operation **succeeded** but backpressure occurred.
-Do NOT rollback, do NOT retry — the record is already in the log.
+**Critical**: on a write call (`tl_append*`, `tl_delete*`), `TL_EBUSY` means the operation **succeeded** but
+backpressure occurred. Do NOT rollback, do NOT retry — the record is already in the log.
+Elsewhere it does not mean that: `tl_maint_start()` and `tl_maint_stop()` return it while a stop is in progress (retry
+later), and `tl_flush()` and `tl_maint_step()` no longer return it (F-044). `docs/errors-and-retry-semantics.md` has
+the Python exception mapping and a retry table per call.
 
 ### Cleanup Pattern
 
