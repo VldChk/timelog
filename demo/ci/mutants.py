@@ -5,7 +5,7 @@
                                [--parallel N]
 
 Every row names a suite and an expectation: "killed", or "survives:F-xxx" for a survivor that the review ledger
-(findings.md) documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
+documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
 change that adds a killer test flips its row to "killed" in the same commit, and a test that stops killing fails.
 Each suite runs whole, in a private copy of the tracked files of TREE (default: this checkout), rebuilt incrementally
 per row:

@@ -4,8 +4,7 @@
     python3 benchmarks/micro.py --list     one line per benchmark: <name> <findings> <unit>
     python3 benchmarks/micro.py <name>     run it and print one number, lower is better (SKIP when not applicable)
 
-Each benchmark is tagged with the review finding(s) it measures; shapes follow the review's harnesses
-(review-scratch/perf/retired.py, ft_scale.py, bpstall.py, tomb.py, sparse.py; sec/pin_leak_bg.py).
+Each benchmark is tagged with the review finding(s) it measures; shapes follow the review's own harnesses.
 ab.py runs these against every tag from v1.4.0 on, so they use v1.4.0's facade; a benchmark of a newer method returns
 ABSENT where the method is missing (printed "SKIP absent": ab.py reports the benchmark as new).
 """
@@ -126,9 +125,9 @@ def py_read_in_flush():
 
 @bench("F-003", "ms")
 def py_bp_stall():
-    """The longest stall of an unrelated thread while a writer outpaces the background worker (shuffled batches,
-    review-scratch/perf/bpstall.py random): with a GIL a pure-Python ticker's longest gap, free-threaded the longest
-    gc.collect(). 1.4.0 waited for backpressure relief inside the write call, holding the GIL and core_lock."""
+    """The longest stall of an unrelated thread while a writer outpaces the background worker (shuffled batches):
+    with a GIL a pure-Python ticker's longest gap, free-threaded the longest gc.collect(). 1.4.0 waited for backpressure
+    relief inside the write call, holding the GIL and core_lock."""
     import gc
     import random
     n, chunk, ft = 1_000_000, 1_000, gil_off()

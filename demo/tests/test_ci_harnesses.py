@@ -937,7 +937,7 @@ F084_CAPI_RACE_UNDER_TIMELOG = "".join(  # the report holds both orders of the r
         (_F084_WALK.format("Read"), _F084_WRITE.format("Previous atomic write"),
          "Objects/dictobject.c:2976 in _PyDict_Next")))
 
-# ft-tsan with the F-067 read stress's collector on (abridged, e2e/u-tests-can-fail-dev/tsan/rep1, the first of its 6):
+# ft-tsan with the F-067 read stress's collector on (abridged, the first of 6):
 # the collector traverses a new iterator under its stop-the-world, which TSan cannot see on a stock interpreter.
 GC_TRAVERSE_RACE = """==================
 WARNING: ThreadSanitizer: data race (pid=744846)

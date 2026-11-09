@@ -3,8 +3,7 @@
 
     python3 benchmarks/lock_probes.py [--runs 20] [--jobs 2] [--only a,b] [--skip a,b]
 
-The review's lock repros that cannot become plain tests (review-scratch f001-variant/probes,
-verify-f001-variant/probes; scratchpad rv-cp1-b r6 and r15b for the holds), as one script with its pass thresholds
+The review's lock repros that cannot become plain tests, as one script with its pass thresholds
 below. Every run of a probe is a child interpreter (this file, --child) under a timeout, so a hang is a FAIL, not a
 stuck gate. The thresholds are in-process ratios and counts, never a wall-clock bound (PLAN 4a), and generous: the
 defects they catch are 10-1000x off. A probe that needs the test seams (-DTL_PY_MODULE_TEST_HOOKS) SKIPs elsewhere and
@@ -388,7 +387,7 @@ def stw(run, seconds=3.0):                      # verify-f001-variant mix_gc2.py
 
 # --- holds: pin_lock's longest hold must not grow with the nodes or the readers (F-167 acceptance, F-171) ------------
 
-def hold_blocked(n):                            # scratchpad rv-cp1-b r6_pin_exit_stall.py
+def hold_blocked(n):                            # the CP1 review's pin-exit script
     log = Timelog(maintenance="disabled", busy_policy="silent")
     log.bulk_append(array("q", range(n)), [object() for _ in range(n)])
     reader = iter(log[0:1])                     # opened after the inserts: its pin blocks their release
@@ -428,7 +427,7 @@ def hold_exit(run):
                                       f"nodes, {pushes[10_000]} for 10k (limit 1); its longest pin_lock hold {ratio}")
 
 
-def hold_young(readers, n=100_000):             # scratchpad rv-cp1-b r15b_gate_walk.py
+def hold_young(readers, n=100_000):             # the CP1 review's gate-walk script
     log = Timelog(busy_policy="silent")
     log.stop_maintenance()
     log.bulk_append(array("q", range(n)), [object() for _ in range(n)])
