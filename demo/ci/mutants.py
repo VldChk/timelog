@@ -3022,6 +3022,13 @@ mut("F-150-hook-tree", "ci", "killed",
     why="the pre-push hook lets a bare tree or blob through, which rev-list passes with nothing printed "
         "(test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
 
+# ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
+_COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"
+mut("F-075-floor", "ci", "killed", (_COV, "--fail-under-line 92 ", "--fail-under-line 91 "),
+    why=f"the floor falls back to 91, which allows 233 lines of loss against the 136 of 92 ({_F075})")
+mut("F-075-shell", "ci", "killed", (_COV, "        shell: bash\n        run: |\n          gcovr --root .", "        run: |\n          gcovr --root ."),
+    why=f"with no shell: bash the step runs without pipefail, so tee swallows gcovr's failure and the floor cannot fail ({_F075})")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

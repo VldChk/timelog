@@ -712,7 +712,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(job, r"\bgcovr==\d", "a tool at its latest")
         ratchet = re.search(r"--fail-under-line (\d+)", job)
         self.assertTrue(ratchet, "no ratchet")
-        self.assertGreaterEqual(int(ratchet.group(1)), 90, "the ratchet only rises (91 at CP9a)")
+        self.assertGreaterEqual(int(ratchet.group(1)), 92, "the ratchet only rises (92 at CP9a)")
+        step = next(s for s in _parsed(WORKFLOWS / "coverage.yml")["jobs"]["native"]["steps"] if "--fail-under-line" in s.get("run", ""))
+        self.assertEqual(step.get("shell"), "bash", "without pipefail tee swallows gcovr's failure: the ratchet cannot fail")
 
     def test_f064_no_workflow_has_a_schedule(self) -> None:
         # COORD-2: GitHub disables a workflow that has a schedule after 60 days without repository activity, and a

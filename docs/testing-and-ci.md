@@ -23,8 +23,9 @@
 - Coverage workflow: `.github/workflows/coverage.yml`. Its `coverage` job measures
   the Python facade. Its `native` job measures `core/src` and
   `bindings/cpython/src` with gcov and gcovr over the core groups, the binding
-  tests and pytest, and fails under its ratchet, `--fail-under-line`: line
-  coverage at CP9a, 92.27 %, minus 1 point. Raise the number as tests are added.
+  tests and pytest, and fails under its ratchet, `--fail-under-line`: 92 %, line
+  coverage at CP9a, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
+  the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`
