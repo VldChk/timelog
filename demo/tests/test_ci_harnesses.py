@@ -368,6 +368,10 @@ class WorkflowTests(unittest.TestCase):
                      "pytest python/tests/test_facade.py -k f120", "mypy.stubtest timelog._timelog"):
             with self.subTest(part=part):
                 self.assertIn(part, job)
+        # cp9b-a-2: nothing installs the package in this job, so a step that imports it needs the path
+        for name in ("The typing clients (client_ok.py passes, each line of client_bad.py fails)", "stubtest"):
+            with self.subTest(step=name):
+                self.assertIn("        env:\n          PYTHONPATH: python\n", _steps(job)[name])
 
     def test_f085_every_linux_wheel_ci_builds_is_checked_for_hardening(self) -> None:
         # cp2b-c-8: only packaging-pr's two x86_64 wheels were checked, never a wheel the release publishes

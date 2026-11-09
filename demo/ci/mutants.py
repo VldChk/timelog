@@ -2858,6 +2858,14 @@ mut("F-044-flush-busy-oracle", "oracle", "killed",
         "returns it since F-044")
 
 
+# ---- cp9b-fix-a: what the CP9b panel and its verifier confirmed ---------------------------------------------------
+mut("F-120-path", "ci", "killed",
+    (TPR, "        env:\n          PYTHONPATH: python\n        run: python -m pytest python/tests/test_facade.py -k f120 -rs\n",
+     "        run: python -m pytest python/tests/test_facade.py -k f120 -rs\n"),
+    why="the typing clients step cannot import timelog: required check 22 and both releases stay red (cp9b-a-2; "
+        "test_f120_the_typing_job_runs_every_check_at_the_baseline_versions)")
+
+
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
     own FAILED line), the C runner's tests that printed no PASSED (they failed or died), the binding C tests' FAIL and

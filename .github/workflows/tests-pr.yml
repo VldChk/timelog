@@ -219,6 +219,8 @@ jobs:
 
       - name: The typing clients (client_ok.py passes, each line of client_bad.py fails)
         if: success() || failure()
+        env:
+          PYTHONPATH: python
         run: python -m pytest python/tests/test_facade.py -k f120 -rs
 
       - name: stubtest
