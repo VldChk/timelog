@@ -36,6 +36,7 @@ WORKLOADS = {
     "bulk": ("ns per record", ("lists", "array", "sortedkeylist", "timelog", "timelog-manual")),
     "late": ("ns per record", ("lists", "array", "sortedkeylist", "timelog", "timelog-manual")),
     "random": ("ns per record", ("lists", "lists-sort-once", "sortedkeylist", "timelog", "timelog-manual")),
+    "live": ("ns per record", ("lists", "timelog", "timelog-manual")),
     "tail": ("ns per round", ("lists", "array", "sortedkeylist", "timelog", "timelog-manual", "timelog-batch")),
     "point": ("ns per lookup", ("lists", "array", "sortedkeylist", "timelog", "timelog-manual")),
     "range": ("ns per range", ("lists", "array", "sortedkeylist", "timelog", "timelog-manual", "timelog-batch",
@@ -59,11 +60,9 @@ def timestamps(n: int, order: str = "sorted") -> list[int]:
     rng = random.Random(12345)
     if order == "random":
         rng.shuffle(ts)
-    elif order == "late":  # 5 % of the records change place with one up to 1,000 positions later
-        for i in range(n):
-            if rng.random() < 0.05:
-                j = min(n - 1, i + rng.randint(1, 1000))
-                ts[i], ts[j] = ts[j], ts[i]
+    elif order == "late":  # 5 % of the records arrive up to 1,000 positions late; the rest keep their order
+        due = [i + rng.randint(1, 1000) if rng.random() < 0.05 else i for i in range(n)]
+        ts = [t for _, t in sorted(zip(due, ts))]
     return ts
 
 
@@ -181,6 +180,36 @@ def w_random(structure: str, n: int, payload: str) -> dict:
     return ingest(structure, timestamps(n, "random"), payloads(n, payload))
 
 
+def w_live(structure: str, n: int, payload: str) -> dict:
+    """One record in random order, and every 100 records the objects of a random 1,000-tick range, in time order."""
+    ts, objs = timestamps(n, "random"), payloads(n, payload)
+    rng = random.Random(12345)
+    starts = [rng.randrange(n - 200) * 10 for _ in range(n // 100 + 1)]
+    rows = 0
+    if structure == "lists":
+        tsq, obq = [], []
+        t0 = pc()
+        for i, (t, o) in enumerate(zip(ts, objs)):
+            k = bisect_right(tsq, t)
+            tsq.insert(k, t)
+            obq.insert(k, o)
+            if i % 100 == 0:
+                a = starts[i // 100]
+                rows += len(obq[bisect_left(tsq, a):bisect_left(tsq, a + 1000)])
+        stored = len(tsq)
+    else:
+        log = new_log(structure)
+        ap = log.append
+        t0 = pc()
+        for i, (t, o) in enumerate(zip(ts, objs)):
+            ap(t, o)
+            if i % 100 == 0:
+                a = starts[i // 100]
+                rows += len([r[1] for r in log[a:a + 1000]])
+        stored = len(log)
+    return done(pc() - t0, n, stored if rows else 0, n)  # how many rows a read finds depends only on the seeds
+
+
 def w_bulk(structure: str, n: int, payload: str) -> dict:
     ts, objs = timestamps(n), payloads(n, payload)
     gc.collect()
@@ -235,7 +264,7 @@ def w_tail(structure: str, n: int, payload: str) -> dict:
             t = base + i * 10
             ap(t, o)
             it = since(t - 990)
-            rows += len(it.next_batch(128))
+            rows += len([r[1] for r in it.next_batch(128)])
             it.close()
     else:
         ap = store.append
@@ -499,9 +528,17 @@ def version() -> str:
     return timelog.__version__
 
 
+def provenance(records: int, repeat: int) -> str:
+    sys.path.insert(0, str(Path(__file__).parent))
+    from bench_api import build_line
+
+    cpus = ",".join(map(str, sorted(os.sched_getaffinity(0)))) if hasattr(os, "sched_getaffinity") else None
+    return f"{build_line(cpus)}, {records} records, the minimum of {repeat} runs."
+
+
 def run_all(records: int, repeat: int, payload: str) -> dict:
     doc = {"schema": SCHEMA, "records": records, "repeat": repeat, "payload": payload, "python": sys.version,
-           "platform": platform.platform(), "timelog": version(), "cells": []}
+           "platform": platform.platform(), "timelog": version(), "provenance": provenance(records, repeat), "cells": []}
     for workload, (unit, structures) in WORKLOADS.items():
         for structure in structures:
             cell = {"workload": workload, "structure": structure, "unit": unit, "status": "ok", "runs": []}
@@ -521,7 +558,7 @@ def run_all(records: int, repeat: int, payload: str) -> dict:
 def check(doc: dict) -> list[str]:
     """What is wrong with a results file: a missing or failed cell, a cell with no number, a skip no platform explains."""
     problems = [] if doc.get("schema") == SCHEMA else [f"schema is {doc.get('schema')!r}, not {SCHEMA}"]
-    problems += [f"no {key}" for key in ("records", "repeat", "payload", "python", "platform", "timelog")
+    problems += [f"no {key}" for key in ("records", "repeat", "payload", "python", "platform", "timelog", "provenance")
                  if not doc.get(key)]
     cells = {(c.get("workload"), c.get("structure")): c for c in doc.get("cells", [])}
     for workload, (unit, structures) in WORKLOADS.items():
@@ -580,6 +617,8 @@ def main(argv: list[str] | None = None) -> int:
         a.json.parent.mkdir(parents=True, exist_ok=True)
         a.json.write_text(json.dumps(doc, indent=1), encoding="utf-8")
     print(table(doc))
+    print()
+    print("Provenance:", doc["provenance"])
     failed = [c for c in doc["cells"] if c["status"] == "failed"]
     for c in failed:
         print(f"FAILED {c['workload']}/{c['structure']}: {c['reason']}", file=sys.stderr)

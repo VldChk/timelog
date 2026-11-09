@@ -55,6 +55,15 @@ class CompareBaselinesTests(unittest.TestCase):
         for workload in compare.WORKLOADS:  # the table a reader gets on stdout
             self.assertIn(f"| `{workload}` | ", p.stdout)
 
+    def test_f151_late_means_late(self) -> None:
+        import compare_baselines as compare
+
+        newest, below = -1, 0
+        for t in compare.timestamps(20_000, "late"):
+            below += t < newest
+            newest = max(newest, t)
+        self.assertLess(abs(below / 20_000 - 0.05), 0.01)  # a swap also makes a record early: 99 % then fall below it
+
     def test_f151_a_cell_runs_with_one_shared_payload(self) -> None:
         import compare_baselines as compare
 

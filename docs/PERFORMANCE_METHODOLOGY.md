@@ -162,9 +162,11 @@ samples up; with fewer they are `null` in the JSON and `-` in the report. The `f
 (3 warm-ups, 10 runs). The `pr` profile is a smoke run (1 warm-up, 3 runs): it checks the correctness and complexity
 gates and reports medians, with no statistical claims.
 
-Two smaller harnesses keep their own protocol:
+Three smaller harnesses keep their own protocol:
 - `demo/bench_api.py`, the API micro-benchmark behind the tables of `docs/performance.md`: 3 warm-ups and 10 runs by
   default, median and MAD of the runs, with its provenance line.
+- `demo/compare_baselines.py`, the comparison with plain structures: 3 runs per cell, the minimum kept, every run in
+  the JSON, with its provenance line. It reads large ratios on purpose, so it is not a regression gate.
 - `core/tests/bench_search_lower_bound.c`: the best of 7 runs per size, not a median. It is advisory: it warns on a
   slowdown past 5% and fails only on a wrong answer.
 

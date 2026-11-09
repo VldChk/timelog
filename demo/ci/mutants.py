@@ -3237,6 +3237,15 @@ mut("F-057-provenance", "py", "killed",
     ("demo/bench_api.py", """            f"extension sha256 {hashlib.sha256(so).hexdigest()[:12]}, asserts {asserts}, "\n""", ""),
     why="a provenance line that cannot tell two builds apart, or a Debug build from a Release one "
         "(test_f057_every_row_and_the_provenance_line)")
+mut("F-151-late", "py", "killed",
+    ("demo/compare_baselines.py", """        due = [i + rng.randint(1, 1000) if rng.random() < 0.05 else i for i in range(n)]
+        ts = [t for _, t in sorted(zip(due, ts))]
+""", """        for i in range(n):
+            if rng.random() < 0.05:
+                j = min(n - 1, i + rng.randint(1, 1000))
+                ts[i], ts[j] = ts[j], ts[i]
+"""),
+    why="the late load makes 99 % of its records arrive below the newest timestamp, as the first draft did (test_f151_late_means_late)")
 
 
 def failures(out: str, rc: int) -> list[str]:

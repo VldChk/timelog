@@ -316,7 +316,7 @@ class DocsConsistencyTests(unittest.TestCase):
             cells = [{"workload": w, "structure": s, "unit": unit, "status": "ok", "runs": [2.0, 1.0], "value": 1.0}
                      for w, (unit, structures) in compare.WORKLOADS.items() for s in structures]
             return {"schema": compare.SCHEMA, "records": 2000, "repeat": 2, "payload": "distinct", "python": "3",
-                    "platform": "x", "timelog": "1", "cells": cells}
+                    "platform": "x", "timelog": "1", "provenance": "x", "cells": cells}
 
         def where(doc: dict, workload: str, structure: str) -> dict:
             return next(c for c in doc["cells"] if (c["workload"], c["structure"]) == (workload, structure))
@@ -357,7 +357,8 @@ class DocsConsistencyTests(unittest.TestCase):
             return {"skipped": "not installed"} if structure == "sortedkeylist" else {"value": 1.5, "extra": {}}
 
         with tempfile.TemporaryDirectory() as td, mock.patch.object(compare, "run_cell", cell), \
-                mock.patch.object(compare, "version", lambda: "1"), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(compare, "version", lambda: "1"), mock.patch.object(compare, "provenance", lambda r, n: "x"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             path = Path(td) / "r.json"
             self.assertEqual(compare.main(["--smoke", "--json", str(path)]), 1)
