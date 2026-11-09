@@ -537,6 +537,7 @@ TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
  *             flush publishes (F-044)
  * - TL_ENOMEM/TL_EOVERFLOW: Build failed (inputs preserved; retry later)
  * - TL_EINVAL: tl is NULL
+ * - TL_EINTERNAL: a bug, the manifest moved under flush_mu; the memrun stays queued. Report it.
  */
 TL_API tl_status_t tl_flush(tl_timelog_t* tl);
 
@@ -823,6 +824,7 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Transient (retry later); not returned since 1.5, where a
  *                     publish no longer loses to a concurrent flush (F-044)
+ *         TL_EINTERNAL  A bug: a flush's manifest moved under flush_mu; report it
  *         Any other status: the flush or compaction step failed; its inputs
  *         (the sealed memrun, the L0 segments) stay in place.
  *
