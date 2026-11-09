@@ -66,7 +66,8 @@ merge across ALL levels simultaneously. This is the essence of LSM.
 
 ### OOO Mini-LSM Architecture (Option B)
 
-Out-of-order records use a mini-LSM within the memtable for O(1) ingestion:
+Out-of-order records use a mini-LSM within the memtable: an O(1) insert into the head, and a sort per head chunk
+(the amortized cost is in the Complexity table of `docs/performance.md`):
 
 ```
 append(ts, handle)
@@ -107,7 +108,8 @@ append(ts, handle)
 ### 1. Immutability After Publication
 
 Once any structure is visible to snapshots, it MUST NOT be modified.
-This enables lock-free reads. Violation = data corruption or crashes.
+This lets a reader walk a snapshot with no lock; only the capture takes `writer_mu` (invariant 6).
+Violation = data corruption or crashes.
 One exception: the active run's and the active tombstones' buffers
 (`tl_rcbuf_t`, F-043), which memviews share; the writer only appends past
 every length it handed out, and rewrites or resizes a buffer in place only
@@ -140,8 +142,9 @@ This enables binary search within pages.
 Tombstones form an interval set that is always:
 - Sorted by start time
 - Non-overlapping (no two intervals intersect)
-- Non-adjacent (touching intervals are merged)
 - Half-open `[start, end)`
+- Merged where they touch only when their `max_seq` is equal. Touching fragments with different `max_seq` stay apart:
+  merging `[0, 10)@1` with `[10, 20)@2` would delete a record re-inserted between the two deletes (`tl_intervals_arr_validate`)
 
 ### 6. Snapshot Consistency
 
@@ -150,10 +153,9 @@ serializes every manifest publisher:
 ```
 Lock writer_mu → acquire manifest → capture/ref cached memview → capture op_seq → unlock
 ```
-Publication still wraps manifest swaps and sealed-queue pops in a short
-`view_seq` seqlock window, but current snapshot acquisition does not run a
-standalone seqlock retry loop because `writer_mu` already prevents torn
-manifest/memview captures.
+A flush swaps the manifest and pops the sealed queue in one `writer_mu` hold, and
+that hold is what prevents a torn capture. The `view_seq` seqlock still marks
+each manifest swap and pop, but nothing reads it.
 
 The capture under `writer_mu` is O(1) + O(OOO head) + O(sealed queue) (F-043):
 the memview shares the active run's record and seq buffers and the active
@@ -182,15 +184,10 @@ Three caveats:
 
 ### 7. Sealed Queue Ring Buffer (H-07)
 
-The sealed memrun queue uses a fixed-capacity ring buffer with overflow-safe arithmetic:
-```c
-// CORRECT: subtraction-based index (handles wraparound)
-size_t idx = (sealed_head - sealed_len + offset + cap) % cap;
-
-// WRONG: addition-based (can overflow)
-size_t idx = (sealed_head + offset) % cap;  // DON'T USE
-```
-FIFO order is maintained during memview capture by iterating `offset` from 0 to `sealed_len-1`.
+The sealed memrun queue is a fixed-capacity ring buffer, and `sealed_head` is the slot of the OLDEST memrun. The i-th
+oldest memrun sits at `tl_memtable_sealed_index(mt, i)`, which wraps without overflow; `tl_memtable_sealed_at()` reads
+through it. Never compute a slot by hand. A seal writes at index `sealed_len`, a pop clears index 0 and advances
+`sealed_head`, and a memview capture pins index 0 up to `sealed_len - 1`, so FIFO order holds.
 
 ### 8. Memview Capture Under writer_mu (H-09, D24)
 
@@ -245,22 +242,23 @@ These checks prevent data corruption from reaching production.
 ## Lock Ordering
 
 ```
-maint_mu → flush_mu → writer_mu → memtable.mu
+maint_mu → flush_mu → writer_mu → memtable_mu
 ```
 
 **Never acquire a lock while holding a lock to its right.**
 
 | Lock | Purpose | Held By | Duration |
 |------|---------|---------|----------|
-| `maint_mu` | Coordinate background worker | Maintenance thread | Long (compaction merge) |
+| `maint_mu` | Pending flags, worker state, the window grid | Worker, maintenance requests, `tl_compact_one()`'s grid reads | Short; the worker's condvar wait gives it up, and no merge or build runs under it |
 | `flush_mu` | Serialize manifest publishers | Flush path, compaction publish | Medium (a flush drain, or a compaction's builds and swap) |
-| `writer_mu` | Protect manifest publication | Writers | **SHORT ONLY** |
-| `memtable.mu` | Protect memtable internals | Append path | Very short |
+| `writer_mu` | Serialize writes, manifest publication and snapshot capture | Writers, publishers, readers at capture | **SHORT ONLY** |
+| `memtable_mu` | Protect the sealed queue and its condvar | Seal, pop, memview capture, queue-length reads | Very short |
 
 **Critical Rule**: Never do expensive work while holding `writer_mu`.
 Build segments OFF-LOCK, then briefly acquire to swap manifest.
 
-**Deferred Signaling**: Set flags under `writer_mu`, signal condvars under `maint_mu` after unlock.
+**Deferred Signaling**: Release `writer_mu` first, then set the pending flag and signal the condvar under `maint_mu`
+(`tl__maint_request_flush()`, `tl__maint_request_compact()`).
 
 ---
 
@@ -296,7 +294,7 @@ Off-by-one is the #1 bug source. Test boundary conditions exhaustively.
 When adding new tombstones, merge with existing interval set:
 ```
 Input: existing intervals + new interval [t1, t2)
-Output: minimal interval set covering the union
+Output: the union, sorted and disjoint; each piece keeps the largest max_seq covering it (invariant 5)
 ```
 `intervals_splice()` binary-searches the k intervals the new one touches, unions only those
 with it, and splices the pieces in with one memmove of the tail (F-048).
@@ -305,12 +303,15 @@ Complexity: O(log T + k), plus an O(T) shift when the new interval lands before 
 
 ### Interval Filtering
 
-During query, skip records covered by tombstones:
+During query, skip a record exactly when a tombstone covering it is newer than the record:
 ```
-For each record at timestamp T:
-  If any tombstone [start, end) contains T: skip
+For each record at timestamp T with watermark W:
+  S = max_seq of the interval that contains T (0 if none)
+  If S > W: skip
   Else: yield record
 ```
+W is the record's own seq in the active run and the OOO head, and the `applied_seq` of an OOO run, memrun or segment
+(`tomb_seq > watermark` in `tl_filter.c`). A record written after a delete over it stays visible.
 Uses cursor to avoid O(T) lookup per record — amortized O(1).
 The intervals over the range come from two binary searches per component
 (`tl_tombstones_slice`); when one component holds them all, the filter and the
@@ -367,10 +368,9 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
   makes a publish return `TL_EBUSY`.
 
 **Delete Debt Calculation (H-18):**
-- Uses cursor-based O(T+W) algorithm, not O(T*W)
-- Linear sweep with cursor position tracking
-- `MAX_DEBT_WINDOWS = 1000` cap preserved
-- Short-circuit returns 1.0 for unbounded tombstone counts
+- The sweep is cursor-based, O(T+W), not O(T*W): one pass with cursor position tracking
+- First it unions the L0 tombstones, one segment at a time: O(T) per segment that holds some, and O(T) space
+- `TL_MAX_DEBT_WINDOWS` (1000) caps it: a span of more than 1001 windows returns 1.0, as does an unbounded tombstone
 
 **Residual Tombstones (H-19):**
 - Tombstones extending beyond merged window are preserved
@@ -435,15 +435,15 @@ The manifest builder performs validation at build time:
 ### C Status Codes
 
 ```c
-typedef enum {
-    TL_OK = 0,      // Success
-    TL_EOF,         // End of iteration (not an error)
-    TL_EINVAL,      // Invalid argument
-    TL_ENOMEM,      // Allocation failed
-    TL_EBUSY,       // Backpressure (record WAS inserted, but...)
-    TL_ESTATE,      // Invalid state (closed, etc.)
-    TL_EOVERFLOW,   // Arithmetic overflow
-    TL_EINTERNAL,   // Internal bug
+typedef enum tl_status {   // core/include/timelog/timelog.h is the source of truth
+    TL_OK        = 0,   // Success
+    TL_EOF       = 1,   // End of iteration / no work (not an error)
+    TL_EINVAL    = 10,  // Invalid argument
+    TL_ESTATE    = 20,  // Invalid state (wrong maintenance mode, etc.)
+    TL_EBUSY     = 21,  // Resource busy: its meaning depends on the call (below)
+    TL_ENOMEM    = 30,  // Allocation failed
+    TL_EOVERFLOW = 31,  // Arithmetic overflow
+    TL_EINTERNAL = 90   // Internal bug or system failure
 } tl_status_t;
 ```
 
@@ -687,8 +687,9 @@ bindings/cpython/tests/            # C-level binding tests (embedded Python)
 python/timelog/                    # Pure Python facade (_api.py + __init__.py)
 python/tests/                      # Python facade tests (pytest)
 lab/                               # Resilience lab (private, on local branches only): oracle-driven concurrency/property harness
-demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner)
-benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_METHODOLOGY.md)
+demo/                              # Benchmark harnesses: timelog_benchmark.py (methodology), bench_api.py (API micro-benchmark), the native benchmark
+demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner, validation matrix, mutation ratchet)
+benchmarks/                        # Interleaved A/B runner ab.py and its micro benchmarks micro.py, micro.c (see docs/PERFORMANCE_METHODOLOGY.md)
 ```
 
 ---
@@ -697,21 +698,8 @@ benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_M
 
 ### Complexity
 
-| Operation | Time | Space |
-|-----------|------|-------|
-| Append (in-order) | O(1) amortized | O(1) |
-| Append (OOO) | O(log H + T/H) amortized: one sort and one tombstone pass per head flush of H records | O(1) |
-| OOO seal | O(H log H) | O(H) |
-| Range query [t1, t2) | O(log L + K log P + K log T + M), plus a copy of the k tombstones in range when two or more components hold some; a seek past deleted records steps over the L1 segments it passes only while one is as new as the delete | O(K + k) |
-| Count [t1, t2) | O(log L + K (log P + log T) + k (log L + K log P)), plus one step per memtable record under a tombstone; while an L1 segment is as new as a tombstone (a compaction ran after it before its flush), one step per L1 segment it covers | O(k) when two or more components hold tombstones in range, else O(1) |
-| Point query at T | O(log L + K log P) | O(K), plus up to 256 matches held; past that it streams them |
-| Last record below a bound (`max_ts`, `prev_ts`) | at most 2 log2(G + 1) + 1 range counts, each costing what a Count does, after an O(K) look at the stored records' bounds | what a Count takes |
-| Delete range | O(log T + k), plus one O(T) shift when the delete lands before pending tombstones | O(T) |
-| Delete debt calc | O(T + W) | O(1) |
-| Flush | O(M log M) | O(M) |
-| Compaction | O(S log K) | O(K + S) |
-
-Where: K = component count (all of L1 is one), L = L1 segments, P = pages/component, M = result size, T = tombstones, k = tombstones a delete touches (for a read: those in its range), S = segment records, H = OOO head size, W = window count, G = distance from min(bound, largest stored record) to the answer
+`docs/performance.md` holds the one Complexity table: every operation, its terms and its conditions (F-052). A change
+to what an operation costs changes that table.
 
 ### Background Maintenance (Default)
 
@@ -719,22 +707,16 @@ Background maintenance is **enabled by default** (`TL_MAINT_BACKGROUND`). The wo
 auto-starts in `tl_open()` and handles flush/compaction asynchronously. This is the
 right default for most use cases (streaming writes, typical workloads).
 
-For **bulk ingestion of out-of-order data**, background maintenance causes contention
-because compaction holds locks during merge.
-
-**OOO Profiling Results** (5M records, ~17% OOO rate):
-
-| Mode | Throughput | Slow Batches |
-|------|------------|--------------|
-| Background maintenance (default) | 96K/s | 42% |
-| Manual mode | 289K/s | 0% |
+For **bulk ingestion of out-of-order data**, the worker keeps compacting overlapping L0 segments while the load runs.
+The merge holds no engine lock: the cost is its CPU, and a writer that fills the sealed queue waits for the worker.
 
 **Override for bulk OOO ingestion**:
 ```python
 Timelog(maintenance="disabled", busy_policy="flush")
 ```
-This is 3x faster because compaction of overlapping segments is expensive.
-After bulk ingestion, switch back to background maintenance for ongoing writes.
+Such a log stays manual: drive it with `flush()` and `maint_step()`; `start_maintenance()` raises `TimelogError`. To
+go back to background maintenance after the load, open with `maintenance="background"`, call `stop_maintenance()`
+before the load and `start_maintenance()` after it.
 
 ---
 
@@ -745,7 +727,7 @@ After bulk ingestion, switch back to background maintenance for ongoing writes.
 | Category | Pattern | Example |
 |----------|---------|---------|
 | Public C API | `tl_<noun>_<verb>()` | `tl_snapshot_acquire()` |
-| Internal C | `tl__<module>_<func>()` | `tl__page_build()` |
+| Internal C | `tl__<module>_<func>()` | `tl__maint_request_flush()` |
 | C Types | `tl_<name>_t` | `tl_segment_t` |
 | Constants | `TL_<NAME>` | `TL_OK`, `TL_TS_MIN` |
 | Python types | `Py<Name>` | `PyTimelog`, `PyPageSpan` |
@@ -753,14 +735,14 @@ After bulk ingestion, switch back to background maintenance for ongoing writes.
 ### Common Pitfalls
 
 **C Core**:
-1. Holding `writer_mu` during build — blocks snapshots
-2. Manifest or sealed-queue publication outside the short `view_seq` write
-   window — snapshots can observe source/output double visibility
+1. Holding `writer_mu` during build — blocks writers and snapshots
+2. A flush's manifest swap and sealed-queue pop outside one `writer_mu` hold —
+   snapshots can observe source/output double visibility
 3. Off-by-one in binary search — wrong results
 4. Signed overflow in timestamp math — UB
 5. Using `malloc()` directly — breaks custom allocator
 6. L1 selection by record bounds — violates non-overlap (use window bounds)
-7. Ring buffer index via addition — use subtraction-based formula (H-07)
+7. Sealed-queue slot computed by hand — index the ring only through `tl_memtable_sealed_index()` (H-07)
 8. Memview capture without `writer_mu` — the sealed queue can change under it (H-09, D24)
 9. Changing a window after the grid froze, or starting an epoch outside an L1 gap — violates grid freeze and
    L1 order (C-10)
@@ -813,7 +795,7 @@ After bulk ingestion, switch back to background maintenance for ongoing writes.
 
 ## Engineering Review Status (June 2026)
 
-All critical and high-priority issues have been resolved:
+All critical and high-priority issues of the June 2026 review were resolved:
 
 | Category | Issues | Status |
 |----------|--------|--------|
@@ -821,13 +803,13 @@ All critical and high-priority issues have been resolved:
 | **High (H-01 to H-21)** | 21 issues | ✅ All resolved |
 
 **Key improvements:**
-- **Option B OOO Mini-LSM**: O(1) ingestion for out-of-order records
-- **Ring buffer sealed queue**: Overflow-safe arithmetic (H-07)
+- **Option B OOO Mini-LSM**: an O(1) insert for out-of-order records, sorted per head chunk
+- **Ring buffer sealed queue**: `tl_memtable_sealed_index()` wraps without overflow (H-07)
 - **Memview capture under writer_mu**: the sealed queue cannot change during a capture (H-09; the
   two-phase retry was deleted as dead code, D24)
 - **Window grid freeze**: Prevents L1 partitioning violation (C-10)
 - **Release-mode L1 validation**: Catches corruption early (H-12, H-14)
-- **O(T+W) delete debt**: Linear cursor-based algorithm (H-18)
+- **O(T+W) delete debt sweep**: Linear cursor-based algorithm (H-18)
 - **Rebasing publish protocol**: the compaction publish holds `flush_mu` from build to swap and
   rebases over a flush instead of throwing the merge away (H-17, F-044)
 
@@ -849,9 +831,7 @@ All critical and high-priority issues have been resolved:
   leaked 152 bytes per shared memview since the snapshot cache landed; CI's pure-C sanitizer
   leg now runs LeakSanitizer (`.lsan-suppressions` covers two by-design misuse tests)
 
-Test coverage: ~485 C core tests (497 in Debug/ASan builds, which add debug-only suites) +
-~236 Python facade tests collected, verified with ASan/UBSan+LSan. Counts drift as suites
-grow — treat `ctest`/`pytest --collect-only` as the source of truth.
+Test counts: `ctest` and `pytest --collect-only` are the source of truth.
 
 ---
 
@@ -914,7 +894,7 @@ python3 -m pytest python/tests/ -v -m "not stress"
 python3 -m pytest python/tests/ -v -m "not subinterpreters and not freethreading"
 ```
 
-Markers defined: `subinterpreters`, `freethreading`, `stress`, `timing`.
+Markers defined: `subinterpreters`, `freethreading`, `stress`, `timing`, `timeout` (`pyproject.toml`).
 
 ### Free-Threaded (3.14t) and Subinterpreter Testing
 
@@ -1003,7 +983,7 @@ only at the job limit. A binding ctest fails after 300 s.
 
 ### When In Doubt
 
-1. Read the relevant design doc (see table below)
+1. Read the relevant design doc (see Design Documents)
 2. Check invariants after every operation
 3. Run sanitizers
 4. Prefer immutability
