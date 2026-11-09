@@ -652,6 +652,27 @@ class TestIteration:
 # =============================================================================
 
 
+class TestDeleteRanges:
+    def test_f090_reversed_and_empty_ranges(self):
+        """docs/python-api.md, Delete API: a reversed delete or view raises, a reversed slice is empty, an empty delete
+        is a no-op with no tombstone."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend((ts, ts) for ts in range(10))
+        log.flush()
+        for reversed_call in (lambda: log.__delitem__(slice(8, 7)), lambda: log.delete(8, 7), lambda: log.views(5, 1),
+                              lambda: log.page_spans(5, 1), lambda: log.range(8, 7)):
+            with pytest.raises(ValueError, match=r"t1 \(\d\) must be <= t2 \(\d\)"):
+                reversed_call()
+        assert list(log[8:7]) == []
+        del log[7:7]
+        log.delete(7, 7)
+        assert log.stats()["storage"]["tombstone_count"] == 0
+        assert len(log) == 10
+        log.close()
+
+
 class TestAt:
     """Test at() convenience method."""
 
