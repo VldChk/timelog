@@ -838,6 +838,14 @@ tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
  * the seqlock transition run while writers are blocked.
  *===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* When > 0, flush_publish()'s compare under writer_mu decrements this and fails
+ * as if the manifest had moved: the only way to reach that guard (a flush holds
+ * flush_mu, under which a compaction publishes too). Modify only from
+ * single-threaded test code, as tl_test_force_ebusy_count. */
+volatile int tl_test_flush_publish_ebusy_count = 0;
+#endif
+
 /**
  * Publish a pre-built L0 segment.
  *
@@ -894,7 +902,14 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
      * and let the caller rebuild against the new base. */
     TL_LOCK_WRITER(tl);
 
-    if (tl->manifest != base) {
+    bool manifest_moved = tl->manifest != base;
+#ifdef TL_TEST_HOOKS
+    if (tl_test_flush_publish_ebusy_count > 0) {
+        tl_test_flush_publish_ebusy_count--;
+        manifest_moved = true;
+    }
+#endif
+    if (manifest_moved) {
         TL_UNLOCK_WRITER(tl);
         tl_manifest_release(new_manifest);
         tl_manifest_release(base);

@@ -69,7 +69,7 @@ Compatibility markers:
 
 ## Core Group List
 
-The grouped core run uses these 13 groups, registered as `core_group_<name>`
+The grouped core run uses these 14 groups, registered as `core_group_<name>`
 CTest entries in the root `CMakeLists.txt` and defined by the `k_test_suites[]`
 table in `core/tests/test_main.c` (the binary rejects unknown group names, so
 list drift fails loudly). `test_timelog` also exits 1 when a `TL_TEST_GROUPS`
@@ -87,8 +87,9 @@ it), so a skipped group cannot pass with 0 tests:
 9. `api_semantics`
 10. `snapshot_lifetime`
 11. `invariants`
-12. `concurrency`
-13. `stress`
+12. `alloc_sweep`
+13. `concurrency`
+14. `stress`
 
 ## Required Branch Protection Checks
 

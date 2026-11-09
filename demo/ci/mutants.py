@@ -622,10 +622,12 @@ mut("F-135-error-type", "py", "killed",
 # The two bp-wait rows: f136_write_waits_for_the_worker (test_concurrency.c), deterministic although threaded: the
 # worker is parked by a gated allocator until the write has counted its wait.
 mut("bp-wait-skipped", "core", "killed", (TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu", "        tl->config.sealed_wait_ms == 0 || 1) {   /* MUTANT */\n        return TL_EBUSY;\n    }\n\n    /* Background mode: release writer_mu"),
+    only("f136_write_waits_for_the_worker"), threaded=True,
     why="background backpressure never waits for the worker (re-anchored after F-031 and F-003)")
 mut("bp-wait-keeps-writer_mu", "core", "killed",
     (TL, "    tl_atomic_inc_u64(&tl->backpressure_waits);\n    TL_UNLOCK_WRITER(tl);\n", "    tl_atomic_inc_u64(&tl->backpressure_waits);   /* MUTANT */\n"),
     (TL, "    TL_LOCK_WRITER(tl);\n\n    if (!have_space) {", "    if (!have_space) {"),
+    only("f136_write_waits_for_the_worker"), threaded=True,
     why="backpressure wait holds writer_mu (COORD-21): the worker's publish blocks until the write times out")
 _BP_WRITE = "    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||\n        tl->config.sealed_wait_ms == 0) {"
 mut("F-031", "core", "killed", (TL, _BP_WRITE, "    if (tl->config.maintenance_mode == TL_MAINT_DISABLED ||   /* MUTANT */\n        tl->config.sealed_wait_ms == 0) {"),
@@ -2615,6 +2617,90 @@ mut("F-010-d5-batch", "core", "killed",
     (TL, "        if (records[i].ts == TL_TS_MAX) {", "        if (0 && records[i].ts == TL_TS_MAX) {   /* MUTANT */"),
     only("f010_append_at_ts_max_is_rejected"),
     why="tl_append_batch stores a batch that holds a record at TL_TS_MAX (f010_append_at_ts_max_is_rejected)")
+# ---- cp9a-contract (CP9a): the contract tests of F-136 and F-087: TL_EBUSY means applied, a failed publish, TL_TS_MIN
+# through the public API, the allocation sweep, starts and stops next to a writer
+_F136_API = only("f136_ebusy_means_committed")
+_BUSY_EARLY = "    if (tl_memtable_should_seal(&tl->memtable)) {   /* MUTANT */\n        TL_UNLOCK_WRITER(tl);\n        return TL_EBUSY;\n    }\n"
+for _n, _a in [("append", "    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);\n"),
+               ("batch", "    tl_status_t insert_st = tl_memtable_insert_batch(&tl->memtable, records, n,\n"),
+               ("delete", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);\n")]:
+    mut(f"F-136-busy-{_n}-not-applied", "core", "killed", (TL, _a, _BUSY_EARLY + _a), _F136_API,
+        why=f"a {_n} that finds the sealed queue full returns TL_EBUSY without taking effect (f136_ebusy_means_committed)")
+mut("F-136-wait-timeout-ok", "core", "killed",
+    (TL, "    if (!have_space) {\n        return TL_EBUSY;\n    }\n\n    seal_st = try_seal_once", "    if (!have_space) {\n        return TL_OK;   /* MUTANT */\n    }\n\n    seal_st = try_seal_once"),
+    only("f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a write whose in-write wait timed out reports TL_OK: the caller never learns of the backpressure "
+        "(f136_write_wait_times_out_busy_and_stored)")
+mut("F-136-raising-row-rolled-back", "py", "killed",
+    (PYT, "        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */\n",
+     "        (void)tl_delete_range(self->tl, ts, ts + 1);   /* MUTANT: the row that raises is rolled back */\n"),
+    why="append() rolls back the row that raises TimelogBusyError (ebusy_raise_triggers_exception, binding ctest)")
+mut("F-136-extend-busy-rolled-back", "py", "killed",
+    (PYT, "    if (st == TL_OK || st == TL_EBUSY) {\n        /* The payloads were registered before the engine call",
+     "    if (st == TL_OK || (st == TL_EBUSY && atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE)) {   /* MUTANT */\n        /* The payloads were registered before the engine call"),
+    why="extend() under flush or silent treats a busy chunk as failed: it raises and loses rows "
+        "(test_f136_extend_under_backpressure_commits_every_row_once[...-flush], [...-silent])")
+_F087_GUARD = only("f087_flush_publish_guard_tl_flush", "f087_flush_publish_guard_tl_maint_step")
+mut("F-087-flush-guard-drops", "core", "killed",
+    (TL, "    tl_segment_release(seg);\n    if (dropped != NULL) {\n        tl__free(&tl->alloc, dropped);\n    }\n    return TL_EBUSY;",
+     "    tl_segment_release(seg);\n    tl__emit_drop_callbacks(tl, dropped, dropped_len);   /* MUTANT */\n    return TL_EBUSY;"),
+    _F087_GUARD, why="a flush whose publish failed fires its drops, and the retry fires them again (F-087 item 2)")
+mut("F-087-flush-guard-no-retry", "core", "killed",
+    (TL, "    for (int attempt = 0; attempt < 3; attempt++) {\n        st = flush_publish(tl, mr, seg);",
+     "    for (int attempt = 0; attempt < 1; attempt++) {   /* MUTANT */\n        st = flush_publish(tl, mr, seg);"),
+    _F087_GUARD, why="the flush publish guard gives up at the first failure (F-087 item 2)")
+mut("F-087-flush-guard-pops", "core", "killed",
+    (TL, "    if (manifest_moved) {\n        TL_UNLOCK_WRITER(tl);\n",
+     "    if (manifest_moved) {\n        TL_LOCK_MEMTABLE(tl);   /* MUTANT */\n        if (tl_memtable_has_sealed(&tl->memtable)) {\n            tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n        }\n        TL_UNLOCK_MEMTABLE(tl);\n        tl__drop_memview_cache(tl);\n        TL_UNLOCK_WRITER(tl);\n"),
+    _F087_GUARD, why="a flush whose publish failed takes its memrun off the queue: its records are gone (F-087 item 2)")
+mut("F-087-compaction-drops-on-failure", "core", "killed",
+    (CMP, "    st = tl_compact_publish(&ctx);\n    if (st == TL_OK) {",
+     "    st = tl_compact_publish(&ctx);\n    if (st == TL_EBUSY && ctx.on_drop_handle != NULL) {   /* MUTANT */\n        for (size_t i = 0; i < ctx.dropped_len; i++) {\n            ctx.on_drop_handle(ctx.on_drop_ctx, ctx.dropped_records[i].ts, ctx.dropped_records[i].handle);\n        }\n    }\n    if (st == TL_OK) {"),
+    only("f087_compaction_drops_each_handle_once"),
+    why="a compaction whose publish failed fires its drops, and the retry fires them again (F-087 item 3)")
+_F087_MIN = only("f087_ts_min_end_to_end_origin_zero", "f087_ts_min_end_to_end_origin_1000")
+mut("F-087-ts-min-prev", "core", "killed",
+    (TL, "    if (ts == TL_TS_MIN) {\n        return TL_EOF;\n    }\n\n    /* The stored records' bounds", "    /* MUTANT: ts - 1 wraps */\n\n    /* The stored records' bounds"),
+    _F087_MIN, why="tl_prev_ts(TL_TS_MIN) wraps to the top of the domain and answers the last record (F-087 item 5)")
+mut("F-087-ts-min-until", "core", "killed",
+    (TL, "    return iter_create_internal((tl_snapshot_t*)snap, TL_TS_MIN, t2, false, out);", "    return iter_create_internal((tl_snapshot_t*)snap, TL_TS_MIN + 1, t2, false, out);   /* MUTANT */"),
+    _F087_MIN, why="tl_iter_until skips a record at TL_TS_MIN (F-087 item 5)")
+mut("F-087-ts-min-delete", "core", "killed",
+    (TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1 == TL_TS_MIN ? t1 + 1 : t1, t2, seq);   /* MUTANT */"),
+    _F087_MIN, why="a delete of [TL_TS_MIN, x) misses the record at TL_TS_MIN (F-087 item 5)")
+mut("F-087-ts-min-compact", "core", "killed", ("core/src/storage/tl_window.c", "    int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;", "    if (ps == TL__WPOS_BELOW) {   /* MUTANT */\n        *out_start = TL_TS_MIN;\n        *out_end = TL_TS_MIN;\n        *end_unbounded = false;\n        return;\n    }\n    int64_t start = s;"),
+    _F087_MIN, why="F-024's empty bottom window: a record at TL_TS_MIN never compacts (F-087 item 5)")
+mut("F-022-sweep", "core", "killed", (IV, "    if (st == TL_OK) {\n        st = (rc != NULL) ? intervals_reserve_shared(",
+                                      "    if (st == TL_OK) {\n        memcpy(&iv->data[lo], pieces.data, TL_MIN(n, k) * sizeof(tl_interval_t));   /* MUTANT */\n"
+                                      "        st = (rc != NULL) ? intervals_reserve_shared("),
+    only("f022_sweep_delete"), why="the splice writes its pieces before the reserve: the public API's half-applied delete (f022_sweep_delete)")
+mut("F-087-sweep-open-leak", "core", "killed",
+    (TL, "fail_manifest:\n    tl_memtable_destroy(&tl->memtable);\n", "fail_manifest:\n"),   # MUTANT
+    only("f087_sweep_open"), why="tl_open's ladder leaks the memtable (f087_sweep_open counts the blocks left)")
+mut("F-087-sweep-batch-enomem-busy", "core", "killed",
+    (TL, "        /* All-or-nothing batch semantics: on failure no records are inserted,\n         * so the caller may safely retry the entire batch. */\n        return insert_st;",
+     "        return TL_EBUSY;   /* MUTANT */"),
+    only("f087_sweep_append"), why="tl_append_batch reports a batch that took TL_ENOMEM as stored (f087_sweep_append)")
+mut("F-087-sweep-flush-leak", "core", "killed",
+    (TL, "    tl_manifest_builder_destroy(&builder);\n    if (st != TL_OK) {\n        tl_manifest_release(base);\n        tl_segment_release(seg);\n        return st;",
+     "    tl_manifest_builder_destroy(&builder);\n    if (st != TL_OK) {\n        tl_manifest_release(base);   /* MUTANT */\n        return st;"),
+    only("f087_sweep_flush"), why="a flush whose manifest build failed leaks its segment (f087_sweep_flush counts the blocks left)")
+mut("F-087-sweep-compact-leak", "core", "killed",
+    (CMP, "            *capped = ctx.capped;\n        }\n    }\n    tl_compact_ctx_destroy(&ctx);\n    return st;",
+     "            *capped = ctx.capped;\n        }\n    }\n    if (st == TL_OK) {   /* MUTANT */\n        tl_compact_ctx_destroy(&ctx);\n    }\n    return st;"),
+    only("f087_sweep_compact"), why="a compaction that failed keeps its snapshot and outputs (f087_sweep_compact: tl_close's assertion in Debug, the blocks left in Release)")
+mut("F-087-sweep-nav-false-eof", "core", "killed",
+    (TL, "    tl_status_t st = tl_iter_since(snap, t1, &it);\n    if (st != TL_OK) {\n        return st;\n    }\n\n    tl_record_t rec;",
+     "    tl_status_t st = tl_iter_since(snap, t1, &it);\n    if (st != TL_OK) {\n        return TL_EOF;   /* MUTANT */\n    }\n\n    tl_record_t rec;"),
+    only("f087_sweep_reads"), why="tl_next_ts answers TL_EOF, no record, when its iterator cannot allocate (f087_sweep_reads)")
+_F087_RACE = only("f087_start_stop_race_keeps_every_record")
+mut("F-087-stop-busy-says-ok", "core", "killed",
+    (TL, "            return TL_EBUSY;  /* Another thread is joining; TL_OK means quiesced. */", "            return TL_OK;  /* MUTANT */"),
+    _F087_RACE, threaded=True, why="a tl_maint_stop that finds another stop in flight reports TL_OK, quiesced, before the worker exited")
+mut("F-087-stop-loses-sealed", "core", "killed",
+    (TL, "    TL_LOCK_MAINT(tl);\n    if (st == TL_OK) {\n        tl->maint_state = TL_WORKER_STOPPED;",
+     "    TL_LOCK_WRITER(tl);   /* MUTANT */\n    tl__drop_memview_cache(tl);\n    TL_LOCK_MEMTABLE(tl);\n    if (tl_memtable_has_sealed(&tl->memtable)) {\n        tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    }\n    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n    TL_LOCK_MAINT(tl);\n    if (st == TL_OK) {\n        tl->maint_state = TL_WORKER_STOPPED;"),
+    _F087_RACE, threaded=True, why="a stop drops the oldest sealed memrun: the records written next to starts and stops are not all stored")
 
 # ---- cp8-fix-a: what the CP8 panel and its verifier confirmed --------------------------------------------------------
 mut("F-041-mul", "core", "killed",

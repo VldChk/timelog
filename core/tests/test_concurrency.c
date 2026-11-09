@@ -1062,6 +1062,39 @@ TEST_DECLARE(f136_write_waits_for_the_worker) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+/* F-136: no worker frees the slot in time: the write that waits (sealed_wait_ms
+ * > 0) returns TL_EBUSY after its one wait, and it stays stored. The wait
+ * ends by its timeout whatever the clock: the worker stays parked until
+ * bp_finish, after the write returned. */
+TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 50;
+    cfg.allocator.malloc_fn = bp_malloc;
+    cfg.allocator.calloc_fn = bp_calloc;
+    cfg.allocator.realloc_fn = bp_realloc;
+    cfg.allocator.free_fn = bp_free;
+
+    g_bp_test_thread = 1;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_atomic_store_release_u32(&g_bp_gate, 1);   /* park the worker in its first flush */
+    tl_status_t st = TL_OK;
+    tl_ts_t n = 0;
+    while (st == TL_OK && n < 100000 && conc_stats(tl).backpressure_waits == 0) {
+        st = tl_append(tl, n, (tl_handle_t)(n + 1));
+        n++;
+    }
+    uint64_t waits = conc_stats(tl).backpressure_waits;
+    bool stored = bp_finish(tl, n);
+
+    TEST_ASSERT_MSG(waits == 1, "trigger not reached: no write waited");
+    TEST_ASSERT_STATUS(TL_EBUSY, st);
+    TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
+}
+
 /* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
  * one wait counted, nothing sealed, every record stored. */
 TEST_DECLARE(f003_wait_backpressure_timeout) {
@@ -1488,6 +1521,7 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f003_zero_wait_write_counts_no_wait);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_relieved);
     RUN_TEST_OR_EXIT(f136_write_waits_for_the_worker);
+    RUN_TEST_OR_EXIT(f136_write_wait_times_out_busy_and_stored);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_timeout);
     RUN_TEST_OR_EXIT(f003_stop_ends_backpressure_wait);
     RUN_TEST_OR_EXIT(f003_wait_backpressure_no_worker);

@@ -109,3 +109,4 @@ d083140 none  # F-010, F-027 (cp8-fix-a, D5): deletes tl_count_records_in_segmen
 e60ba36 none  # F-041, F-112 (cp8-fix-a): deletes tl_memtable_is_sealed_full, which has no caller, and sealed_index's cap == 0 fallback, unreachable since normalize_config maps 0 to the default
 ed5caf9 none  # F-010 (cp8-fix-a): comments, the append and bulk_append docstrings, _api.py's comment; the demo's guard and docs are not shipped code
 5c53406 none  # F-010 (cp8-fix-a): one comment in tl_snapshot.c
+823b65675 none  # F-087: CMakeLists.txt, the alloc_sweep test group; a failpoint compiled only with TL_TEST_HOOKS (timelog_hooks)
