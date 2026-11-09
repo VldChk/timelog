@@ -89,9 +89,20 @@ calls to keep up (about removed / N calls per tick), or the queue grows; watch
 
 On free-threaded 3.14t, CPython runs an object's destructor on the thread that
 created it, if that thread is still alive, the next time that thread runs
-Python code. A creator blocked in `join()` runs none until it wakes, so
+Python code, unless a garbage collection on another thread runs it first. On
+3.14.3t a creator blocked in `join()` runs none until it wakes, so
 `retired_queue_len` can read 0 before they run, and N bounds what one call
 releases, not whose thread pauses.
+
+On 3.14.3t, destructors that run Python code can also nest: each starts the
+next queued destructor before its own body runs. When other threads release
+many payloads while their creator runs Python, the nesting can pass the
+recursion limit. CPython then skips those bodies, and for each `__del__` it
+skips prints `Exception ignored while calling deallocator` with a
+`RecursionError`. The payloads are still freed and the log loses no record.
+The cause is CPython's: it does the same without timelog, and
+`drain_batch_limit` does not bound it. To avoid it, give payloads no `__del__`
+and no weakref callback: check a plain `weakref.ref` instead.
 
 ## The default window
 

@@ -121,7 +121,9 @@
   pause over later calls. Each tick must then make enough calls to free what
   it removed (about removed / N per tick), or the queue grows; watch
   `retired_queue_len`. `close()` frees everything. On free-threaded 3.14t the
-  `__del__` can run on another thread, later: see `docs/configuration.md`.
+  `__del__` can run on another thread, later, and on 3.14.3t it can be skipped
+  with a `RecursionError` when other threads release many payloads at once: see
+  `docs/configuration.md`.
 - A `__del__` may call the log, and a drain it starts does nothing. During
   `close()` a write from it raises `TimelogError`. A `close()` from it closes
   the log under the caller: that call returns normally and the next raises.
