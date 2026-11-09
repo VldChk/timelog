@@ -124,3 +124,5 @@ f7600ca36 none  # F-050, F-051, F-052, F-142 (cp10-fix-a): comments in timelog.h
 09998a6 none  # F-214, cp8-v-1: deletes a wait no call can reach within the contract: the worker publishes on its own thread, and tl_maint_step is serialized with the other maintenance calls; comments and a doc page besides
 0b9d142 none  # F-214, cp9a-a-9: deletes a retry no path can reach, since every publisher holds flush_mu; its failpoint was the only way in, and it goes too
 cdb0162 none  # F-057, cp10-b-15: one comment in the facade
+3700c64 none  # F-105, CP11's runner: benchmarks/ab.py reads a unit with a space; it ships in no wheel, and the real run of the runner is what shows it
+33524ed none  # F-170, CP11's runner: benchmarks/micro.py rounds a figure to one decimal; it ships in no wheel, and no test reads it
