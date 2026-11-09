@@ -551,6 +551,7 @@ class WorkflowTests(unittest.TestCase):
             _git(root, "update-ref", "refs/remotes/origin/main", tip)  # what the checkout's fetch-depth 0 fetches
             _git(root, "checkout", "-q", "--detach", old)
             off = commit("off")  # a commit of a feature branch, or of no branch at all
+            _git(root, "update-ref", "refs/tags/origin/main", off)  # cp9b-a-7: a tag of that name must not shadow main
             for where, sha, on_main in (("main", old, True), ("main's tip", tip, True), ("off main", off, False)):
                 with self.subTest(tag_on=where):  # as GitHub runs a step with shell: bash
                     r = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=root,

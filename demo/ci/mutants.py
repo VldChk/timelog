@@ -2296,7 +2296,7 @@ mut("F-061", "ci", "killed",
     why="PyPI publishes a tag that no test ran on, as 1.4.0 did "
         "(test_f061_publishing_needs_the_tests_the_sanitizers_and_both_builds)")
 mut("F-061-ancestry", "ci", "killed",
-    (RPY, '--is-ancestor "$GITHUB_SHA" origin/main;', '--is-ancestor "$GITHUB_SHA" HEAD;'),
+    (RPY, '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main;', '--is-ancestor "$GITHUB_SHA" HEAD;'),
     why="the tag is compared with the commit it tags, so a tag off main publishes "
         "(test_f061_a_tag_publishes_only_from_main)")
 mut("F-061-sdist", "ci", "killed", (RPY, '          python -m pytest python/tests -q -m "not stress"\n', ""),
@@ -2968,6 +2968,10 @@ mut("F-yaml-duplicate-key", "ci", "killed",
     (_DOCS, "\njobs:\n", "\njobs:\n  docs-check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n"
      "      - name: x\n        run: echo\n"),
     why=f"a duplicate job key: GitHub rejects the file, and a plain YAML load keeps the last one ({_GATING})")
+mut("F-061-shadow", "ci", "killed",
+    (RPY, '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main;', '--is-ancestor "$GITHUB_SHA" origin/main;'),
+    why="a tag named origin/main on a commit off main passes the ancestry step (cp9b-a-7; "
+        "test_f061_a_tag_publishes_only_from_main)")
 # D20: the commit of the row below reverts alone, so new rows of this block go above this line.
 mut("F-062-image", "ci", "killed",
     (_RPY, "          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"

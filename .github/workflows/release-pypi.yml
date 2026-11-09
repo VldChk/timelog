@@ -26,7 +26,7 @@ jobs:
       - name: Verify the tag is on main
         shell: bash
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
             echo "::error::$GITHUB_REF_NAME tags $GITHUB_SHA, which is not on main: tag a commit of main"
             exit 1
           fi
