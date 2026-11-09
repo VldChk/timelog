@@ -1878,7 +1878,9 @@ mut("F-108", "core", "killed",
 mut("F-095", "py", "killed",
     (PYH, "    uint64_t cap = TL_PY_LIVE_MIN_CAP;\n",
      "    tl_py_live_table_t* o_ = atomic_load_explicit(&ctx->live_tab, memory_order_relaxed);\n"
-     "    uint64_t cap = o_ != NULL && needed > 0 ? 2 * (uint64_t)o_->cap : TL_PY_LIVE_MIN_CAP;   /* MUTANT: doubles */\n"),
+     # F-238: bounded at 2^18 slots. Unbounded, each write that finds the doubled table sparse doubles it again, in any test
+     # that writes in a loop, until malloc refuses: a 24 GiB peak here, and two such rows at once do not fit 60 GB.
+     "    uint64_t cap = o_ != NULL && needed > 0 && o_->cap < (1u << 18) ? 2 * (uint64_t)o_->cap : TL_PY_LIVE_MIN_CAP;   /* MUTANT: doubles */\n"),
     why="a rebuild that makes room doubles the table, holes counted as load, as 1.4.0 did: its size follows every "
         "address ever stored (f095_address_churn_keeps_the_live_table_compact: 10,000 live payloads, 131,072 slots)")
 mut("F-194", "py", "killed",
