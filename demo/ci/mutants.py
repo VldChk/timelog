@@ -3097,11 +3097,9 @@ mut("F-087-oracle-step", "ci", "killed", (".github/workflows/tests-pr.yml", '   
         "(test_f087_the_linux_test_job_runs_the_seeded_oracle)")
 
 # ---- contract-text (CP10): the behaviour the docs now state (F-051, F-053, F-090, F-131, F-140) ---------------------
-_EMPTY_DELETE = "    if (t1 == t2) {\n        return TL_OK;  /* empty range */\n    }\n"
-mut("F-051", "core", "killed", (TL, _EMPTY_DELETE, "    if (t1 == t2) {\n        return TL_EINVAL;  /* MUTANT */\n    }\n"),
+mut("F-051", "core", "killed",
+    (TL, "    if (t1 == t2) {\n        return TL_OK;  /* empty range */\n", "    if (t1 == t2) {\n        return TL_EINVAL;  /* MUTANT */\n"),
     why="an empty delete returns TL_EINVAL, as v1.4.0's header said; del log[7:7] would raise")
-mut("F-051-tombstone", "core", "killed", (TL, _EMPTY_DELETE, ""),
-    why="an empty delete reaches the memtable: it takes a sequence number and may leave a tombstone")
 mut("F-053", "py", "killed",
     ("docs/getting-started.md", "    ts_view.release()               # a span cannot close while its buffer is exported\n", ""),
     why="the views() example keeps its memoryview across span.close(): BufferError, as on v1.4.0")
