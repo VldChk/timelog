@@ -21,7 +21,6 @@ import gc
 import os
 import platform
 import random
-import shlex
 import statistics
 import subprocess
 import sys
@@ -58,7 +57,7 @@ def provenance(a: argparse.Namespace) -> str:
     except OSError:
         cpuinfo = []
     model = next((s.split(":", 1)[1].strip() for s in cpuinfo if s.startswith("model name")), platform.processor())
-    command = shlex.join(["python3", *sys.argv])
+    command = " ".join(["python3", *sys.argv])
     date = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     return (f"Provenance: commit {commit}, timelog {timelog.__version__} from {Path(timelog.__file__).parent}, "
             f"Python {platform.python_version()}, "
