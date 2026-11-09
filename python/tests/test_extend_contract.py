@@ -149,6 +149,13 @@ class TestLikeAppend:
         a.close()
         b.close()
 
+    def test_f007_two_lists_of_unequal_length_store_nothing(self):
+        log = Timelog(maintenance="disabled")
+        with pytest.raises(ValueError, match="same length"):
+            log.extend(list(range(3000)), ["o"] * 2999)   # past two 1,024-row chunks
+        assert len(log) == 0
+        log.close()
+
     @pytest.mark.parametrize("bad,error,match", [(1.5, TypeError, "not float"),
                                                  (2**63 - 1, ValueError, "is TL_TS_MAX")],   # D5
                              ids=["float", "TL_TS_MAX"])
