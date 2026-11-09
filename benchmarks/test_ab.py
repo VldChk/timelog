@@ -48,9 +48,10 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.verdict(row(b=(95, 95, 95))), "faster")
         self.assertEqual(self.verdict(row(a=(100, 104, 98), b=(105, 107, 103))), "same")  # a timing keeps its slack
 
-    def test_f184_rows_with_a_spread_of_010_or_one_rep_are_not_gated(self):
-        self.assertTrue(self.verdict(row(a=(100, 130, 90), b=(300, 310, 290))).startswith("NOISY"))
-        self.assertTrue(self.verdict(row(a=(100,), b=(300,))).startswith("NOISY"))
+    def test_f184_a_noisy_row_is_gated_above_1_plus_010_plus_spread(self):
+        self.assertTrue(self.verdict(row(a=(100, 130, 90), b=(140, 145, 135))).startswith("NOISY"))  # gate 1.5
+        self.assertEqual(self.verdict(row(a=(100, 130, 90), b=(300, 310, 290))), "REGRESSION")
+        self.assertTrue(self.verdict(row(a=(100,), b=(300,))).startswith("NOISY"))  # one rep: the spread is unknown
 
     def test_f184_a_skip_on_one_side_is_an_error_unless_the_api_is_new(self):
         self.assertTrue(self.verdict(row(skip_b="SKIP")).startswith("ERROR"))
