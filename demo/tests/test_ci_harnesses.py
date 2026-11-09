@@ -1145,6 +1145,39 @@ class MatrixMachineryTests(unittest.TestCase):
             leg.sh.assert_not_called()
             self.assertRegex(leg.notes[0], "no tracked lab/")
 
+    def test_f150_the_pre_push_hook_refuses_what_holds_the_lab(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ident = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+                     "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", f"{td}/w", *args], check=check, capture_output=True, text=True,
+                                      env={**os.environ, **ident})
+
+            subprocess.run(["git", "init", "-q", "--bare", f"{td}/r.git"], check=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", f"{td}/w"], check=True)
+            Path(td, "w", "a").write_text("1\n")
+            git("add", "a")
+            git("commit", "-q", "-m", "clean")
+            git("branch", "clean")
+            Path(td, "w", "lab").mkdir()
+            Path(td, "w", "lab", "x").write_text("x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "the lab")
+            git("tag", "-a", "-m", "t", "cp-1", "HEAD")
+            git("rm", "-q", "-r", "lab")
+            git("commit", "-q", "-m", "gone again")
+            git("remote", "add", "r", f"{td}/r.git")
+            lab_tree = git("rev-parse", "HEAD~1:lab").stdout.strip()
+            hooks = Path(td, "w", ".git", "hooks")
+            shutil.copy(CI / "pre-push", hooks / "pre-push")
+            for spec, ok in (("clean:refs/heads/fix", True), ("main:refs/heads/fix", False), ("cp-1", False),
+                             (git("rev-parse", "HEAD").stdout.strip() + ":refs/heads/byid", False),
+                             (lab_tree + ":refs/tags/tree", False), (":refs/heads/fix", True)):
+                with self.subTest(spec=spec):
+                    self.assertEqual(git("push", "r", spec, check=False).returncode == 0, ok)
+            self.assertEqual(subprocess.run(["git", "-C", f"{td}/r.git", "for-each-ref"], capture_output=True, text=True).stdout, "")
+
     def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
         # Owner decision 1 promised this script. A history with lab/ from its second commit, a commit that changes lab/
         # alone, a side branch merged in, and maps that name the commits.
@@ -1213,6 +1246,14 @@ class MatrixMachineryTests(unittest.TestCase):
             same = ("log", "-1", "--format=%an %ae %ad %cn %ce %cd %B", "--date=raw")
             self.assertEqual(git(*same, "pushable~1"), git(*same, tip), "a commit's bytes but its tree and parents")
             self.assertIn("revert map", git("log", "-1", "--format=%s", "pushable"))
+            # A lab file under another name, which both path checks miss: no branch, exit 1.
+            git("show", f"{with_lab}:lab/run.py")
+            moved = commit("the lab moved", {"tools/run.py": "y\n"})
+            refused = subprocess.run([sys.executable, str(CI / "strip_lab.py"), moved, "moved", "--repo", td],
+                                     capture_output=True, text=True, env={**os.environ, **ident})
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertEqual(subprocess.run(["git", "-C", td, "rev-parse", "-q", "--verify", "refs/heads/moved"],
+                                            capture_output=True).returncode, 1, "a failed check leaves no branch to push")
 
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"

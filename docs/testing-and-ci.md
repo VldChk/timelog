@@ -53,8 +53,10 @@ Current release support gates:
 ## Local Validation Matrix
 
 `demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
-sanitizer. A release's "validation matrix green" means its full tier, on the commit
-the note names.
+sanitizer. A release's "validation matrix green" means its full tier on the private tip,
+before `strip_lab.py` runs: only there do the lab legs run. On a pushed commit the full
+tier gives SKIP for both lab legs and exits 3, by design. The release note names the
+pushed commit and its private twin, whose tree differs only in `lab/` and the two maps.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static
@@ -72,11 +74,15 @@ workflow runs it. In a checkout without it the two legs SKIP and `ft-tsan-full` 
 in its notes. `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch that may be pushed:
 the history of `TIP` with `lab/` filtered out of every commit, and the commit IDs in
 `demo/ci/revert_map.txt` and `revert_deferred.txt` rewritten to the new ones. It pushes
-nothing.
+nothing, and its docstring holds the exact push. `demo/ci/pre-push` refuses any push that
+reaches a commit holding `lab/`; each maintainer checkout installs it once, with
+`cp demo/ci/pre-push "$(git rev-parse --git-path hooks)/pre-push"`. `--no-verify` and a clone
+without it get past it.
 
 The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
 `python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
 children, whose tests then fail "trigger not reached": delete it.
+
 ## Mutation Ratchet
 
 `demo/ci/mutants.py` plants one known defect per row in a private copy of the tree, rebuilds, and runs the row's suite.

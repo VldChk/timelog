@@ -10,11 +10,17 @@ revert_deferred.txt to the new ones; a revert_map line of a dropped commit goes 
 that holds lab/ keep their IDs, so the new branch still shares them with what GitHub has.
 
 It only adds objects and the branch NEW_BRANCH, which must not exist: it moves no ref or tag and touches no working tree.
-It checks its result: no commit holds lab/, the tree equals TIP but for lab/ and the two files, and every ID in
-revert_map.txt resolves to a commit of the branch. Exit 1 if not, with the branch left for a look.
+It checks its result before it makes the branch: no commit holds lab/, no object that was ever under lab/ is reachable
+under another name, the tree equals TIP but for lab/ and the two files, and every ID in revert_map.txt resolves to a
+commit of the result. Exit 1 if not, and no branch.
 
-It pushes nothing: the push is the owner's. A later run from a newer tip gives the same rewritten commits, but a new
-top commit, so a second push of the same branch needs --force-with-lease.
+It pushes nothing: the push is the owner's. From the top of the checkout, with demo/ci/pre-push installed:
+    python3 demo/ci/strip_lab.py fix/review-2026-10 review-2026-10-public
+    git push origin review-2026-10-public:refs/heads/fix/review-2026-10
+A later run from a newer tip gives the same rewritten commits but a new top commit, so a new local name and
+git push --force-with-lease origin review-2026-10-public-2:refs/heads/fix/review-2026-10
+Never --tags, --all, --mirror or a bare branch name: the cp-* tags and the original branches hold lab/, and a commit
+stays readable by its ID after its ref is deleted.
 """
 from __future__ import annotations
 
@@ -26,6 +32,7 @@ import sys
 import tempfile
 
 LAB = "lab"
+EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # any empty file, not the lab's own
 MAP, DEFERRED = "demo/ci/revert_map.txt", "demo/ci/revert_deferred.txt"
 
 
@@ -110,16 +117,18 @@ def strip(repo: str, tip: str, branch: str) -> int:
     if tree != tree_of(top):
         message = f"ci: the revert map's commit IDs after filtering {LAB}/ out\n"
         top = git("commit-tree", tree, "-p", top, data=message.encode()).decode()
-    git("update-ref", f"refs/heads/{branch}", top, "")  # "": the ref must not exist
 
     bad = []
-    if holding := text("rev-list", "--full-history", branch, "--", LAB).split():
+    if holding := text("rev-list", "--full-history", top, "--", LAB).split():
         bad.append(f"{len(holding)} commits hold {LAB}/, the first {holding[-1][:9]}")
-    changed = set(text("diff", "--name-only", tip, branch).splitlines())
+    objects = lambda *args: {ln.split()[0] for ln in text("rev-list", "--objects", *args).splitlines() if len(ln.split()) > 1}  # noqa: E731
+    if moved := objects(tip, "--", LAB) - {EMPTY_BLOB} & objects(top):
+        bad.append(f"{len(moved)} objects of {LAB}/ are reachable under another name, one is {sorted(moved)[0][:9]}")
+    changed = set(text("diff", "--name-only", tip, top).splitlines())
     if other := sorted(p for p in changed - {MAP, DEFERRED} if not p.startswith(LAB + "/")):
         bad.append(f"the tree differs from the tip: {other[:5]}")
-    branch_commits = text("rev-list", branch).split()
-    for line in text("show", f"{branch}:{MAP}").splitlines():
+    branch_commits = text("rev-list", top).split()
+    for line in text("show", f"{top}:{MAP}").splitlines():
         first = line.split()[0] if line.strip() and not line.startswith("#") else ""
         if first and not any(c.startswith(first) for c in branch_commits):
             bad.append(f"revert_map.txt names {first}, no commit of the branch")
@@ -127,7 +136,10 @@ def strip(repo: str, tip: str, branch: str) -> int:
           f"({' '.join(c[:9] for c in dropped)}), history from {holders[0][:9]}")
     for b in bad:
         print(f"FAILED: {b}", file=sys.stderr)
-    return 1 if bad else 0
+    if bad:
+        return 1
+    git("update-ref", f"refs/heads/{branch}", top, "")  # "": the ref must not exist
+    return 0
 
 
 def main() -> int:
@@ -136,7 +148,11 @@ def main() -> int:
     ap.add_argument("branch", help="the new branch; it must not exist")
     ap.add_argument("--repo", default=".", help="the repository (default: the current directory)")
     a = ap.parse_args()
-    return strip(a.repo, a.tip, a.branch)
+    try:
+        return strip(a.repo, a.tip, a.branch)
+    except subprocess.CalledProcessError as e:
+        print(f"git {e.cmd[3]} failed: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

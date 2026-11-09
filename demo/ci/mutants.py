@@ -3007,6 +3007,21 @@ mut("F-227-exit-differ", "ci", "killed", (MU, 'differ = [r for r in rows if r["r
 mut("F-227-dead-killer", "ci", "killed", (MU, '"no-open-log": "api_custom_logger",\n', '"no-open-log": "api_custom_logger_gone",\n'),
     why="a row's killer matches no test in the tree: found in 1 s, not after 2 hours (test_f227_every_killer_matches_a_test_in_the_tree)")
 
+# ---- cp9a-fix-a: the strip script's moved-file check and the pre-push hook (F-150) ---------------------------------------
+_STRIP, _HOOK = "demo/ci/strip_lab.py", "demo/ci/pre-push"
+mut("F-150-strip-moved", "ci", "killed", (_STRIP, 'if moved := objects(tip, "--", LAB) - {EMPTY_BLOB} & objects(top):\n', "if moved := set():\n"),
+    why="strip_lab.py passes a lab file under another name (test_f150_strip_lab_filters_the_history_and_the_maps)")
+mut("F-150-strip-branch-first", "ci", "killed",
+    (_STRIP, '    if bad:\n        return 1\n    git("update-ref", f"refs/heads/{branch}", top, "")  # "": the ref must not exist\n    return 0\n',
+     '    git("update-ref", f"refs/heads/{branch}", top, "")\n    return 1 if bad else 0\n'),
+    why="a failed check leaves a branch to push (test_f150_strip_lab_filters_the_history_and_the_maps)")
+mut("F-150-hook-path", "ci", "killed", (_HOOK, '"$sha" -- lab)', '"$sha" -- labx)'),
+    why="the pre-push hook lets a commit that holds lab/ through (test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
+mut("F-150-hook-tree", "ci", "killed",
+    (_HOOK, 'if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null || [ -n', "if [ -n"),
+    why="the pre-push hook lets a bare tree or blob through, which rev-list passes with nothing printed "
+        "(test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
@@ -3259,7 +3274,9 @@ def main() -> int:
     files = subprocess.run(["git", "-C", a.src, "ls-files", "-z"], capture_output=True, text=True,
                            check=True).stdout.split("\0")
     if not any(f.startswith("lab/") for f in files):  # the private lab is not in this tree (strip_lab.py): nothing to plant
-        rows = [r for r in rows if not any(rel.startswith("lab/") for rel, _, _ in r["edits"])]
+        kept = [r for r in rows if not any(rel.startswith("lab/") for rel, _, _ in r["edits"])]
+        print(f"no lab/ in this tree: {len(rows) - len(kept)} rows that plant there dropped", flush=True)
+        rows = kept
     bad = []
     for r in rows:  # every anchor exactly once, checked on the pristine tree before anything is built
         counts = [(a.src / rel).read_text().count(old) if (a.src / rel).is_file() else 0 for rel, old, _ in r["edits"]]

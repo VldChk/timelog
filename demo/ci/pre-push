@@ -1,0 +1,10 @@
+#!/bin/sh
+# Refuse a push of anything that reaches a commit holding lab/: lab/ stays private. --no-verify and a clone without this
+# file get past it. Install: cp demo/ci/pre-push "$(git rev-parse --git-path hooks)/pre-push"
+while read -r _ sha _ _; do
+    case "$sha" in *[!0]*) ;; *) continue ;; esac  # a deletion
+    if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null || [ -n "$(git rev-list -1 --full-history "$sha" -- lab)" ]; then
+        echo "pre-push: $sha is no commit or reaches one that holds lab/: refused. Push what demo/ci/strip_lab.py makes." >&2
+        exit 1
+    fi
+done
