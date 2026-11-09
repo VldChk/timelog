@@ -184,6 +184,27 @@ TEST(raise_busy_uses_module_busy_error)
     Py_DECREF(module);
 }
 
+/* F-017: the classes outside the TimelogError hierarchy. A healthy log reaches only TL_EINVAL from Python. */
+TEST(f017_each_status_raises_its_documented_class)
+{
+    PyObject* module = NULL;
+    tl_py_module_state_t* st = NULL;
+
+    module = create_error_module(&st);
+    ASSERT_NOT_NULL(module);
+
+    ASSERT(TlPy_RaiseFromState(st, TL_EINVAL) == NULL);
+    ASSERT_EXCEPTION(PyExc_ValueError);
+    ASSERT(TlPy_RaiseFromState(st, TL_ENOMEM) == NULL);
+    ASSERT_EXCEPTION(PyExc_MemoryError);
+    ASSERT(TlPy_RaiseFromState(st, TL_EOVERFLOW) == NULL);
+    ASSERT_EXCEPTION(PyExc_OverflowError);
+    ASSERT(TlPy_RaiseFromState(st, TL_EINTERNAL) == NULL);
+    ASSERT_EXCEPTION(PyExc_SystemError);
+
+    Py_DECREF(module);
+}
+
 TEST(raise_unknown_uses_timelog_error)
 {
     PyObject* module = NULL;
@@ -312,6 +333,7 @@ int main(void)
     run_state_reports_complete_error_pair();
     run_raise_estate_uses_module_timelog_error();
     run_raise_busy_uses_module_busy_error();
+    run_f017_each_status_raises_its_documented_class();
     run_raise_unknown_uses_timelog_error();
     run_raise_formatted_appends_status_message();
     run_raise_formatted_empty_format_still_sets_status_text();

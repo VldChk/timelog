@@ -283,8 +283,8 @@ Focus: correctness fixes from the October 2026 review.
 - `import timelog` no longer loads `importlib.metadata`, `tomllib` and
   `pathlib`; 1.4.0 imported them only to look up its version, most of its
   import time.
-- `maint_step()` raises when its flush fails (`TimelogBusyError` and
-  `MemoryError` are transient: call again); 1.4.0 returned `False` ("no work")
+- `maint_step()` raises when its flush fails (`MemoryError` is transient:
+  call again); 1.4.0 returned `False` ("no work")
   and left the data queued. A background worker whose flush or compaction
   keeps failing now retries with backoff, at most about 10 attempts per second,
   instead of spinning a core; it logs one `TL_LOG_WARN` per failure streak

@@ -177,13 +177,17 @@ class Timelog(_CTimelog):
 
     Args (Tuning):
         busy_policy: How to handle write backpressure (TL_EBUSY) for
-            append/delete operations.
+            append/delete operations. Default: "raise".
             "raise": Raise TimelogBusyError (record still inserted).
             "silent": Silently continue (record inserted).
             "flush": Auto-flush then continue (record inserted).
             Note: since 1.5 flush() and maint_step() no longer raise
             TimelogBusyError for a publish conflict (F-044); busy_policy
             covers writes only.
+            Under "raise", with maintenance="disabled" (no worker drains the
+            queue) or for_low_latency() (no wait), a plain append loop can
+            raise although every record is stored: catch TimelogBusyError without
+            retrying, or choose "flush" or "silent".
         memtable_max_bytes: Maximum bytes before memtable seals (0 = engine
             default; else at least 256).
         target_page_bytes: Target size for storage pages (0 = engine default).
@@ -341,7 +345,10 @@ class Timelog(_CTimelog):
 
     @classmethod
     def for_low_latency(cls, **overrides: Unpack[TimelogOptions]) -> Self:
-        """Create a Timelog for low-latency reads (small memtable, immediate backpressure)."""
+        """Create a Timelog for low-latency reads (small memtable, immediate backpressure).
+
+        Every write must handle TimelogBusyError (the record is stored; never retry).
+        """
         defaults: TimelogOptions = {
             "maintenance": "background",
             "busy_policy": "raise",

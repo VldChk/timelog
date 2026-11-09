@@ -3096,6 +3096,41 @@ mut("F-087-oracle-step", "ci", "killed", (".github/workflows/tests-pr.yml", '   
     why="a seeded oracle run leaves the Linux test job: GitHub stops seeing the faults' defects "
         "(test_f087_the_linux_test_job_runs_the_seeded_oracle)")
 
+# ---- CP10 docs-errors-busy: the error docs against what the calls do (F-017, F-129, F-016) --------------------------------
+mut("F-017-doc-table", "py", "killed",
+    ("docs/errors-and-retry-semantics.md", "| `TL_EINVAL` | `ValueError` |", "| `TL_EINVAL` | `TimelogError` |"),
+    why="the mapping table says a bad argument raises TimelogError, as 1.4.0's 'TimelogError hierarchy' line did "
+        "(test_f017_the_status_table_names_what_each_status_raises)")
+mut("F-017-enomem-class", "py", "killed",
+    ("bindings/cpython/src/py_errors.c", "        case TL_ENOMEM:\n            return PyExc_MemoryError;\n",
+     "        case TL_ENOMEM:\n            return PyExc_RuntimeError;   /* MUTANT */\n"),
+    why="TL_ENOMEM leaves the class the mapping table names, which only a binding C test can reach "
+        "(f017_each_status_raises_its_documented_class)")
+mut("F-017-bulk-busy-unreported", "py", "killed",
+    (PYT, """                if (tl_py_handle_write_ebusy(self,
+                        "Backpressure during bulk insert. "
+                        "All records were committed. "
+                        "Call flush() or wait for background maintenance "
+                        "to relieve.") < 0) {""",
+     """                if (0) {   /* MUTANT */"""),
+    why="bulk_append swallows backpressure the retry table names "
+        "(test_f017_a_write_that_raises_busy_stands_in_every_form_of_the_retry_table)")
+mut("F-017-note-miscounts", "py", "killed",
+    (PYT, "            committed += n;\n            n = 0;\n            continue;\n",
+     "            committed += n + 1;   /* MUTANT */\n            n = 0;\n            continue;\n"),
+    why="extend()'s note names one row too many per chunk: a retry as the table says loses rows "
+        "(test_f017_extend_retried_as_the_table_says_stores_every_row_once)")
+mut("F-129-default-policy", "py", "killed",
+    (PYT, """    if (s == NULL || strcmp(s, "raise") == 0) {\n""",
+     """    if (s == NULL) { *out = TL_PY_BUSY_SILENT; return 0; }   /* MUTANT */\n    if (strcmp(s, "raise") == 0) {\n"""),
+    why="the default policy stops being the documented one "
+        "(test_f129_the_default_policy_and_the_plain_loop_are_as_documented)")
+mut("F-016-clock-not-utc", "py", "killed",
+    (PYT, "    long long sec = (long long)tsp.tv_sec;\n",
+     "    long long sec = (long long)tsp.tv_sec + 3600;   /* MUTANT */\n"),
+    why="append(obj) stamps a local time an hour off, not the UTC wall clock the Write API names "
+        "(test_autotimestamp_unit_scaling)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

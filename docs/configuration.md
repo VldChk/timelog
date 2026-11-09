@@ -201,8 +201,8 @@ Windows that follow the load after the warm-up come in a later release.
 
 ## Backpressure: `busy_policy`
 
-How write-path backpressure (engine `TL_EBUSY`) is surfaced. In every case
-THE WRITE WAS ACCEPTED — the policy only decides what happens next:
+How write-path backpressure (engine `TL_EBUSY`) is surfaced. The default is `busy_policy="raise"`.
+In every case THE WRITE WAS ACCEPTED — the policy only decides what happens next:
 
 - `busy_policy="raise"` — raise `TimelogBusyError` (do not retry the write;
   it is already in the log). Right for latency-sensitive callers that want
@@ -217,6 +217,29 @@ THE WRITE WAS ACCEPTED — the policy only decides what happens next:
 - `busy_policy="silent"` — swallow the signal and continue. Use only with
   external monitoring: watch `stats()["operational"]["busy_events"]`, which
   counts backpressure under every policy.
+
+So under the default a plain append loop can raise, although every record is
+stored:
+
+- `maintenance="disabled"`: no worker drains the sealed queue. At the default
+  sizes every write raises from about record 218,000 until a `flush()`.
+- `for_low_latency()`: `sealed_wait_ms=0`, so a write raises whenever the sealed
+  queue is full. How often depends on thread timing and on the load: in-order
+  loops rarely fill it, and a load stamped with one timestamp does, because its
+  compaction rewrites one window.
+- `Timelog()`: a write waits up to `sealed_wait_ms` (default 100 ms) for the
+  worker, and raises if the queue is still full.
+
+Catch `TimelogBusyError` and never retry the write, or choose `"flush"` or
+`"silent"`:
+
+```python
+for ts, event in stream:
+    try:
+        log.append(ts, event)
+    except TimelogBusyError:
+        log.flush()   # the record is stored: relieve the queue, never retry
+```
 
 Chronic backpressure means maintenance cannot keep up: lower the ingest
 rate, raise `memtable_max_bytes`/`sealed_max_runs`, or switch to
@@ -233,7 +256,8 @@ METHOD reports the smallest timestamp currently visible in the data.)
 
 - `for_streaming`: background + flush busy policy.
 - `for_bulk_ingest`: disabled maintenance + larger memtable.
-- `for_low_latency`: stricter busy behavior + small memtable.
+- `for_low_latency`: `busy_policy="raise"` with no wait + small memtable: every write must handle
+  `TimelogBusyError`.
 
 ## Zero Semantics
 

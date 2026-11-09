@@ -1,6 +1,7 @@
 # Errors and Retry Semantics
 
-Source of truth: `core/include/timelog/timelog.h` status-code documentation.
+Source of truth: `core/include/timelog/timelog.h` status-code documentation; the Python classes come from
+`bindings/cpython/src/py_errors.c`.
 
 ## Status Model
 
@@ -9,7 +10,8 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 - `TL_EINVAL`: caller contract violation
 - `TL_ESTATE`: invalid state for operation
 - `TL_EBUSY`: busy/transient depending on API family
-- `TL_ENOMEM`, `TL_EOVERFLOW`: operation failed without commit
+- `TL_ENOMEM`, `TL_EOVERFLOW`: that engine call failed without commit. Python's `extend()` makes many engine calls,
+  so earlier chunks can stand (see Retry by Call)
 - `TL_EINTERNAL`: severe internal failure
 
 ## Critical Rule: `TL_EBUSY` on Writes
@@ -23,10 +25,13 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 `Contract`
 - `TL_EBUSY` from `tl_maint_start()` / `tl_maint_stop()` means a stop is in progress: retry later. Flush and
   `tl_maint_step()` no longer return it for publish contention: flushes and compactions publish in turn (F-044).
-- `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation.
+  In Python these calls wait for each other, so `start_maintenance()` and `stop_maintenance()` do not raise it.
+- `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation. The
+  exception is Python's `extend()`: it commits chunks of 1,024 records, and the chunks before the failure stay stored
+  (see Retry by Call).
 - `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
-  step's inputs stay in place. `TL_EBUSY` and `TL_ENOMEM` (`TimelogBusyError`, `MemoryError`) are transient:
-  call it again. `TL_EOF` (`False`) means no work is due; it is never returned while a flush fails.
+  step's inputs stay in place. `TL_ENOMEM` (`MemoryError`) is transient: call it again. `TL_EOF` (`False`) means
+  no work is due; it is never returned while a flush fails.
 - The background worker retries a failed step with backoff (10 ms doubling to 100 ms, so at most about 10
   attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
   and compaction), and counts each failure in `tl_stats_t.maint_failures` /
@@ -37,10 +42,45 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 
 ## Python Exception Mapping
 
-- Engine errors surface through `TimelogError` hierarchy.
-- `TimelogBusyError` is used for busy-policy-visible write/backpressure outcomes.
-- `TL_EINTERNAL` raises `SystemError`, except when the OS refuses the maintenance thread (opening a background
-  log, `start_maintenance()`, `with log:`): `TimelogError("could not start the background maintenance thread
-  (OS thread limit?); ...")`. It succeeds again once threads are free; for many logs use
-  `maintenance="disabled"`.
-- Operational handling should follow engine semantics above.
+Each status raises one class. Only the last two rows are `TimelogError`s, so `except TimelogError` catches none of
+the first four. `TL_OK` and `TL_EOF` raise nothing.
+
+| Status | Exception | Seen when |
+|---|---|---|
+| `TL_EINVAL` | `ValueError` | A bad argument or configuration |
+| `TL_ENOMEM` | `MemoryError` | An allocation failed |
+| `TL_EOVERFLOW` | `OverflowError` | Size arithmetic overflowed: not expected in practice |
+| `TL_EINTERNAL` | `SystemError` | An engine invariant failed: a bug, please report it |
+| `TL_ESTATE` | `TimelogError` | A closed log, or a call the log's state refuses, such as `maint_step()` in background mode |
+| `TL_EBUSY` | `TimelogBusyError` | Backpressure on a write under `busy_policy="raise"` |
+
+- `TimelogBusyError` is a subclass of `TimelogError`, so `except TimelogError` around a write catches it too. Catch
+  `TimelogBusyError` first: it means the write stands.
+- Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
+  invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
+  `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
+  succeeds again once threads are free; for many logs use `maintenance="disabled"`.
+- The binding checks arguments before any engine call: `TypeError` for a timestamp that is not an integer,
+  `OverflowError` for one outside int64, `ValueError` for reversed delete bounds, a timestamp below `min_ts` or a
+  record at `TL_TS_MAX`. The call stores nothing, but for the earlier chunks of an `extend()` of an iterator.
+
+## Retry by Call
+
+| Call | Exception | What happened | Retry |
+|---|---|---|---|
+| `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
+| `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored | After freeing memory |
+| `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
+| `extend` | Any other error, with no note | No row is stored | After fixing the cause |
+| `extend` | Any other error, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error` | Only the rows of the input after the first N, once the cause is fixed |
+| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
+| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied | After freeing memory |
+| `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
+| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
+| Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
+| Any call | `SystemError` | A bug | Do not loop: report it |
+
+- `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
+  `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
+  the request.
+- Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N.
