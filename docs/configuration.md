@@ -74,7 +74,7 @@ bounds and `hysteresis_pct`) are listed together in one
 
 When a flush or compaction physically removes a record, the log's reference
 to its payload object is released later, by a drain on the next call into the
-log (any write, read or maintenance call), once no open reader can still
+log (any write, read or maintenance call but `start_maintenance()`), once no open reader can still
 yield the record. With the default `drain_batch_limit=0` a drain releases
 every payload it may, so it pauses in proportion to what it frees (each
 payload's `__del__` included): the call after a large retention delete, or
@@ -85,6 +85,12 @@ call releases at most N payloads and checks at most max(N, 4096) against the
 open readers; the rest wait for later calls. Each tick must then make enough
 calls to keep up (about removed / N calls per tick), or the queue grows; watch
 `retired_queue_len`. `close()` releases everything.
+
+On free-threaded 3.14t, CPython runs an object's destructor on the thread that
+created it, if that thread is still alive, the next time that thread runs
+Python code. A creator blocked in `join()` runs none until it wakes, so
+`retired_queue_len` can read 0 before they run, and N bounds what one call
+releases, not whose thread pauses.
 
 ## The default window
 

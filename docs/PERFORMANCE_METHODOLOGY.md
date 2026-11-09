@@ -220,7 +220,8 @@ Without this metadata, result is informational only.
 
 The legacy demo mode (`timelog_demo.py` without `--methodology`) times each feature function whole: D1-D4, E1 and
 E2 include loading their rows. Use the methodology harness for numbers: it loads in setup and times the named
-operation alone (D1-D3, E1 and E2 in `ms_per_op`). Two scenarios stay mixed there too:
+operation alone (D1-D3, E1 and E2 in `ms_per_op`). A `[FAIL]` in the legacy mode compares that whole-function rate with
+an old expected rate: it reports no wrong result. Two scenarios stay mixed there too:
 - `D4` times the delete and the query after it together;
 - `E3`/`E4` time appends under background maintenance and lifecycle calls, not a maintenance microbenchmark.
 

@@ -70,7 +70,8 @@
   extra: a snapshot taken after the first of ten compactions of 400,000
   in-order records into one window keeps 16.04 bytes per stored record at the
   end, against 16.02 once it is released (17.62 without page sharing). Close
-  long-lived readers to free the replaced pages.
+  long-lived readers to free the replaced pages. The allocator keeps that
+  memory for reuse, so RSS need not fall.
 
 ## Space Reclaim After Deletes (Retention Runbook)
 
@@ -117,7 +118,11 @@
   max(N, 4096) removed payloads against the open readers, which spreads the
   pause over later calls. Each tick must then make enough calls to free what
   it removed (about removed / N per tick), or the queue grows; watch
-  `retired_queue_len`. `close()` frees everything.
+  `retired_queue_len`. `close()` frees everything. On free-threaded 3.14t the
+  `__del__` can run on another thread, later: see `docs/configuration.md`.
+- A `__del__` may call the log, and a drain it starts does nothing. During
+  `close()` a write from it raises `TimelogError`. A `close()` from it closes
+  the log under the caller: that call returns normally and the next raises.
 - An open reader (iterator, `PageSpan`, view) delays the release of
   payloads whose records were inserted before it opened and physically
   removed (by a flush or a compaction) after it opened, even when the

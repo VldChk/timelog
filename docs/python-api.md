@@ -244,8 +244,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
   deletes trigger compaction").
 
 `TimelogIter`, what slices and the named query methods return:
-- `next_batch(n)` -> a list of up to `n` `(ts, obj)` pairs, `[]` once exhausted or closed; `n < 0` raises `ValueError`.
-- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed.
+- `next_batch(n)` -> a list of up to `n` `(ts, obj)` pairs, `[]` once exhausted or closed; `n < 0` raises `ValueError`. `n` must be an `int`: `True` reads one row, and `numpy.int64` raises `TypeError`.
+- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed. It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
 - `close()` releases its snapshot and may be called again. `closed` is `True` once closed or exhausted.
 - `with log.range(t1, t2) as it:` closes it at the end of the block.
 
@@ -403,7 +403,7 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - `views(t1=None, t2=None, *, kind="segment")`: both bounds or neither; one alone raises `ValueError`, and so does
   `t1 > t2`
 - `page_spans(t1, t2, kind="segment")`: `t2=None` is the open end `[t1, +inf)`; `t1 > t2` raises `ValueError`
-- `TimelogIter.view()`: the spans of the iterator's own range
+- `TimelogIter.view()`: the spans of the iterator's own range, from a snapshot of its own
 
 `Contract`
 - Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)
