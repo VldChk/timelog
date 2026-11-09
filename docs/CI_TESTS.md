@@ -245,6 +245,6 @@ python -m twine check dist/*
 python -m venv .venv-wheel-smoke
 source .venv-wheel-smoke/bin/activate
 python -m pip install --upgrade pip
-python -m pip install dist/timelog_lib-*.whl
+python -m pip install "$(ls dist/timelog_lib-*.whl)[test]"
 python -m pytest python/tests -q
 ```
