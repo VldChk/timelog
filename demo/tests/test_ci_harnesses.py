@@ -147,7 +147,137 @@ class LayerAStaticCheckTests(unittest.TestCase):
         self.assertEqual(rc, 0, err.getvalue())
 
 
+def _docs_tree(root: Path) -> Path:
+    """The files the F-144 checks read, written here, every one clean: no test of them reads the repository."""
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / ".github" / "workflows" / "tests-pr.yml").write_text("name: t\n")
+    (root / "pyproject.toml").write_text('[project]\nversion = "1.5.0"\n')
+    for name in ("README.md", "CLAUDE.md", "ONE_PAGER.md", "SECURITY.md"):
+        (root / name).write_text("# Guide\n")
+    (root / "docs" / "testing-and-ci.md").write_text("`.github/workflows/tests-pr.yml`\n")
+    return root
+
+
 class DocsConsistencyTests(unittest.TestCase):
+    def test_f144_the_self_check_passes_and_fails_on_a_planted_break(self) -> None:
+        self.assertEqual(docs_check._run_self_check(), 0)
+        for name, broken in (("_strip_c_comments", lambda text: text),
+                             ("_strip_inactive_preprocessor_blocks", lambda text: text),
+                             ("_python_method_errors", lambda text: []),
+                             ("CURRENT_VERSION_RE", re.compile("no such sentence")),
+                             ("PATH_SPAN_RE", re.compile("no such span"))):
+            with self.subTest(name), mock.patch.object(docs_check, name, broken), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(docs_check._run_self_check(), 1)
+
+    def test_f144_a_new_required_method_fails_the_check_and_not_the_self_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            api = Path(td) / "python" / "timelog" / "__init__.py"
+            api.parent.mkdir(parents=True)
+            api.write_text("class Timelog:\n" + "".join(f"    def {m}(self): pass\n" for m in docs_check.REQUIRED_PY_METHODS))
+            self.assertEqual(docs_check._check_python_symbols(Path(td)), [])
+            with mock.patch.object(docs_check, "REQUIRED_PY_METHODS", [*docs_check.REQUIRED_PY_METHODS, "to_arrow"]):
+                self.assertEqual(docs_check._run_self_check(), 0)
+                self.assertEqual(docs_check._check_python_symbols(Path(td)), ["Missing Python API method: Timelog.to_arrow"])
+
+    def test_f144_main_runs_the_self_check_first(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            argv = ["check_docs_consistency.py", "--repo-root", str(_docs_tree(Path(td)))]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    mock.patch.object(docs_check, "_run_self_check", return_value=1) as self_check:
+                self.assertEqual(docs_check.main(), 1)
+            self_check.assert_called_once()
+            self.assertNotIn("check failed", out.getvalue(), "the checks ran after a failed self-check")
+            with mock.patch.object(sys, "argv", [*argv, "--self-check"]), contextlib.redirect_stdout(out):  # standalone: no tree read
+                self.assertEqual(docs_check.main(), 0)
+            (Path(td) / "README.md").unlink()
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):  # a line in the list, not a traceback
+                self.assertEqual(docs_check.main(), 1)
+            self.assertIn("Missing required file: " + str((Path(td) / "README.md").resolve()), out.getvalue())
+
+    def test_f144_a_broken_link_in_a_root_guide_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            self.assertEqual(docs_check._check_links(root), [])
+            for rel in ("README.md", "CLAUDE.md", "ONE_PAGER.md", "SECURITY.md", "docs/index.md"):
+                with self.subTest(rel):
+                    (root / rel).write_text("[gone](no_such_file.md)\n")
+                    self.assertEqual(docs_check._check_links(root), [f"Broken link: {rel} -> no_such_file.md"])
+                    (root / rel).write_text("[here](#top) [web](https://example.com/x.md)\n")
+                    self.assertEqual(docs_check._check_links(root), [])
+
+    def test_f144_a_stale_current_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            self.assertEqual(docs_check._check_stated_versions(root), [])
+            for rel, sentence in (("README.md", "Current package version: **1.3.0**"),  # F-054's sentences, where they stood
+                                  ("docs/index.md", "## Current Release (1.3.0)"),
+                                  ("docs/performance.md", "## Current Release Snapshot (v1.3.0)"),
+                                  ("CLAUDE.md", "the current version is 1.3.0"),
+                                  ("ONE_PAGER.md", "| Latest release | 1.3.0 |")):
+                with self.subTest(sentence):
+                    (root / rel).write_text(sentence + "\n")
+                    self.assertEqual(docs_check._check_stated_versions(root),
+                                     [f"{rel} states current version 1.3.0; pyproject.toml says 1.5.0"])
+                    (root / rel).write_text(sentence.replace("1.3.0", "1.5.0") + "\n")  # a bump edits pyproject, no list here
+                    self.assertEqual(docs_check._check_stated_versions(root), [])
+            (root / "README.md").write_text("Measured on 1.3.0. Added in 1.2.0, since 1.5, 2.0 removes it. 1.4.0 threw it away.\n"
+                                            "Current release support gates: CPython 3.13.12.\n")
+            self.assertEqual(docs_check._check_stated_versions(root), [], "provenance and history are not a current version")
+
+    def test_f144_a_backtick_path_that_does_not_exist_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            self.assertEqual(docs_check._check_backtick_paths(root), [])
+            (root / "docs" / "index.md").write_text(  # F-142's lines, and a stale glob
+                "`docs/archive/` `docs/archive/v1/` `.github/workflows/nightly-*.yml`\n")
+            self.assertEqual(docs_check._check_backtick_paths(root),
+                             [f"docs/index.md names a path that does not exist: {path}"
+                              for path in ("docs/archive/", "docs/archive/v1/", ".github/workflows/nightly-*.yml")])
+            (root / "CLAUDE.md").write_text("`core/src/tl_gone.c:12`\n")
+            self.assertIn("CLAUDE.md names a path that does not exist: core/src/tl_gone.c",
+                          docs_check._check_backtick_paths(root))
+            (root / "docs" / "index.md").unlink()
+            (root / "CLAUDE.md").write_text(
+                "`docs/` `docs/testing-and-ci.md` `docs/testing-and-ci.md:12` `docs/testing-and-ci.md#top` "
+                "`.github/workflows/*.yml` `python foo/bar.py` `<docs/x>` `lab/run_lab.py` `build/x`\n")
+            self.assertEqual(docs_check._check_backtick_paths(root), [])
+
+    def test_f144_build_outputs_and_generated_data_are_not_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            for span in ("python/timelog/_timelog.cpython-313-x86_64-linux-gnu.so", "demo/generated_5pct.csv",
+                         "demo/benchmark_runs/x.json", "demo/benchmark_runs/x.out"):
+                with self.subTest(span):
+                    (root / "README.md").write_text(f"`{span}`\n")
+                    self.assertEqual(docs_check._check_backtick_paths(root), [])
+
+    def test_f144_release_notes_and_specs_are_history(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            (root / "docs" / "superpowers").mkdir()
+            for rel in ("docs/release-notes.md", "docs/superpowers/spec.md"):
+                (root / rel).write_text("The current release 1.3.0 had `demo/ci/gone.py`.\n")
+            self.assertEqual(docs_check._check_stated_versions(root), [])
+            self.assertEqual(docs_check._check_backtick_paths(root), [])
+            (root / "docs" / "index.md").write_text("The current release 1.3.0 had `demo/ci/gone.py`.\n")  # the same text
+            self.assertEqual(len(docs_check._check_stated_versions(root)), 1)
+            self.assertEqual(len(docs_check._check_backtick_paths(root)), 1)
+
+    def test_f144_testing_and_ci_names_every_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _docs_tree(Path(td))
+            self.assertEqual(docs_check._check_workflows_named(root), [])
+            (root / ".github" / "workflows" / "sanitizers.yml").write_text("name: s\n")  # F-142: the page left it out
+            self.assertEqual(docs_check._check_workflows_named(root),
+                             ["docs/testing-and-ci.md does not name workflow sanitizers.yml"])
+            page = root / "docs" / "testing-and-ci.md"
+            for span in ("`.github/workflows/sanitizers.yml`", "`.github/workflows/san*.yml`"):
+                with self.subTest(span):
+                    page.write_text("`.github/workflows/tests-pr.yml`\n" + span + "\n")
+                    self.assertEqual(docs_check._check_workflows_named(root), [])
+
     def test_f151_the_docs_check_holds_the_section_to_the_harness(self) -> None:
         self.assertEqual(docs_check._check_comparison(REPO_ROOT), [])
         harness = (REPO_ROOT / docs_check.COMPARISON_HARNESS).read_text(encoding="utf-8")

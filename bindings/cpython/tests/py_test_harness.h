@@ -99,10 +99,12 @@ static int tlpy_test_report(void)
  *===========================================================================*/
 
 /* Defines test_<name>() and a run_<name>() wrapper that counts the test,
- * runs it, and fails it if it returns with a Python exception set. */
+ * runs it, and fails it if it returns with a Python exception set. PASS means
+ * that no assertion failed either: a failed one has printed FAIL (F-082). */
 #define TEST(name) \
     static void test_##name(void); \
     static void run_##name(void) { \
+        int failed_before = tests_failed; \
         printf("  %s... ", #name); \
         fflush(stdout); \
         tests_run++; \
@@ -114,7 +116,7 @@ static int tlpy_test_report(void)
             tests_failed++; \
             return; \
         } \
-        printf("PASS\n"); \
+        if (tests_failed == failed_before) printf("PASS\n"); \
     } \
     static void test_##name(void)
 

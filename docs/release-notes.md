@@ -777,6 +777,15 @@ Focus: correctness fixes from the October 2026 review.
   own message (`no tests ran`; UBSan's `runtime error: signed integer
   overflow`), through `core/tests/expect_fail.cmake`. As `WILL_FAIL` entries
   they passed on any non-zero exit, a binary that died at startup included.
+- Binding C tests: a test whose assertion fails prints `FAIL` and no `PASS`, as
+  `py_f082_harness_tests` checks. 1.4.0 printed both, though its summary and
+  exit code were right.
+- CI: `demo/ci/check_docs_consistency.py` runs its self-check first and also
+  reads `README.md`, `CLAUDE.md`, `ONE_PAGER.md` and `SECURITY.md`. It fails on
+  a broken link there, a stated current version other than `pyproject.toml`'s,
+  a backtick path that does not exist, and a workflow that
+  `docs/testing-and-ci.md` does not name. In 1.4.0 its `--self-check` failed
+  and no job ran it.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals

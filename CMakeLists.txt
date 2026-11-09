@@ -535,6 +535,7 @@ if(TIMELOG_BUILD_PYTHON)
             test_py_errors
             test_py_module
             test_py_module_exec
+            f082_harness_canary
         )
     endif()
 
