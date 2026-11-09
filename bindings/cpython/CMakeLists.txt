@@ -308,6 +308,11 @@ if(TIMELOG_BUILD_PY_TESTS)
         SOURCES tests/test_py_module_exec.c ${_timelog_py_test_sources}
         EXTRA_DEFS TL_PY_MODULE_TEST_HOOKS
     )
+    timelog_add_py_test(NAME f082_harness_canary
+        SOURCES tests/f082_harness_canary.c
+        NO_CORE_LINK
+        OMIT_CORE_INCLUDES
+    )
 
     # =========================================================================
     # CTest Integration - Run all tests with 'ctest' command
@@ -403,6 +408,19 @@ if(TIMELOG_BUILD_PY_TESTS)
         )
     endif()
 
+    # F-082: a failed assertion prints FAIL and no PASS, the next test still runs, and the run exits non-zero. The harness
+    # prints every other PASS after a test's name, so only the failed test's would start a line.
+    add_test(NAME py_f082_harness_tests COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:f082_harness_canary>
+        "-DREGEX=harness_fails... FAIL.*harness_passes... PASS.*Summary: 2 run, 1 failed"
+        -P ${TIMELOG_ROOT}/core/tests/expect_fail.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(py_f082_harness_tests PROPERTIES
+        ENVIRONMENT "${_timelog_py_test_env}"
+        FAIL_REGULAR_EXPRESSION "\nPASS"
+        TIMEOUT 300
+    )
+
     set(_timelog_py_module_test_env ${_timelog_py_test_env})
     list(APPEND _timelog_py_module_test_env "PYTHONPATH=${TIMELOG_ROOT}/python")
     set_tests_properties(
@@ -415,7 +433,7 @@ if(TIMELOG_BUILD_PY_TESTS)
     # Note: -C $<CONFIG> is required for multi-config generators (MSVC)
     add_custom_target(run_all_tests
         COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure
-        DEPENDS _timelog test_py_handle test_py_timelog test_py_iter test_py_span test_py_maint_b5 test_py_errors test_py_module test_py_module_exec
+        DEPENDS _timelog test_py_handle test_py_timelog test_py_iter test_py_span test_py_maint_b5 test_py_errors test_py_module test_py_module_exec f082_harness_canary
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         COMMENT "Running all CPython binding tests..."
     )

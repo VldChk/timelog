@@ -3193,6 +3193,10 @@ mut("F-144-history", "ci", "killed", (_DC, 'HISTORY = ("docs/release-notes.md", 
     why="a release note that names its own version or a file since deleted fails the docs gate (test_f144_release_notes_and_specs_are_history)")
 mut("F-144-workflows", "ci", "killed", (_DC, "if not any(fnmatch.fnmatch(wf.name, name) for name in named)]", "if False]   # MUTANT"),
     why="docs/testing-and-ci.md can leave a workflow out, as F-142's left out sanitizers.yml (test_f144_testing_and_ci_names_every_workflow)")
+mut("F-082", "py", "killed",
+    ("bindings/cpython/tests/py_test_harness.h", '        if (tests_failed == failed_before) printf("PASS\\n"); \\\n', '        if (tests_failed >= failed_before) printf("PASS\\n"); /* MUTANT */ \\\n'),
+    kills="py_f082_harness_tests",
+    why="a binding test prints PASS after its assertion failed, as in v1.4.0 (py_f082_harness_tests)")
 
 
 def failures(out: str, rc: int) -> list[str]:
