@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The API micro-benchmark behind the tables of docs/performance.md (F-057), on the timelog package found on sys.path.
+"""The API micro-benchmark behind the tables of docs/performance.md (F-057), on the timelog on sys.path, else on this
+checkout's python/, with its staged extension.
 
     python3 demo/bench_api.py [--n 200000] [--runs 10] [--warmups 3] [--cpu CORE]
 
@@ -27,8 +28,10 @@ import sys
 import time
 from pathlib import Path
 
-import timelog
-from timelog import Timelog
+sys.path.append(str(Path(__file__).resolve().parents[1] / "python"))
+
+import timelog  # noqa: E402
+from timelog import Timelog  # noqa: E402
 
 pc = time.perf_counter_ns
 
@@ -43,7 +46,10 @@ def key_orders(n: int) -> dict[str, list[int]]:
 
 def provenance(a: argparse.Namespace) -> str:
     def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(Path(__file__).parent), *args], capture_output=True, text=True).stdout.strip()
+        try:
+            return subprocess.run(["git", "-C", str(Path(__file__).parent), *args], capture_output=True, text=True).stdout.strip()
+        except OSError:  # no git on this machine
+            return ""
 
     head = git("rev-parse", "--short", "HEAD")
     commit = head + ("+dirty" if head and git("status", "--porcelain", "--untracked-files=no") else "") or "unknown"
@@ -54,7 +60,8 @@ def provenance(a: argparse.Namespace) -> str:
     model = next((s.split(":", 1)[1].strip() for s in cpuinfo if s.startswith("model name")), platform.processor())
     command = shlex.join(["python3", *sys.argv])
     date = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    return (f"Provenance: commit {commit}, timelog {timelog.__version__}, Python {platform.python_version()}, "
+    return (f"Provenance: commit {commit}, timelog {timelog.__version__} from {Path(timelog.__file__).parent}, "
+            f"Python {platform.python_version()}, "
             f"{platform.system()} {platform.machine()}, CPU {(model or 'unknown').replace(',', ' ')}, "
             f"pinned core {'none' if a.cpu is None else a.cpu}, date {date}, command `{command}`, "
             f"N={a.n}, median of {a.runs} runs, {a.warmups} warm-ups.")
