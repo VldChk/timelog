@@ -39,15 +39,19 @@ without it, so read the ratios first. Compare another table with these only when
 The rows that create an iterator read no record, and read rows run on a manual log compacted into L1, the best case:
 each L0 segment that can hold a key adds a search. Random keys cost more than sequential ones.
 
-A single `append()` reads two ways, and both are true:
+A single `append()` reads three ways, and all three are true:
 
 - With another log alive in the process, as in this table, v1.5.0 is 8 to 11 % slower. Each write registers its
   payload in the same lock hold as the engine insert.
-- As the first log in a process, v1.5.0 is faster: `benchmarks/ab.py`'s `py_append`, a manual log of 200,000 distinct
+- While a log's payload table grows into memory the process has not used, v1.5.0 is faster: `benchmarks/ab.py`'s
+  `py_append`, a manual log of 200,000 distinct
   payloads, 15 rounds at `3700c64`, whose write path this tree keeps, reads 0.85 on 3.13 and 0.89 on 3.14t. 1.4.0's
   larger payload table takes page faults there. A loop over existing timestamps measured 295 ns at 0.057 faults per
   append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
   already held, v1.4.0 took no faults and read 243 and 250 ns, and v1.5.0 read 262 and 273 ns.
+- On a log at a steady size, whose payload table already has room, neither version takes page faults. There v1.5.0
+  runs about 80 more instructions per append in the extension than v1.4.0, about 2 % of the call on 3.13, by callgrind
+  with a fixed hash seed.
 
 Each `delete_range` row averages that many point deletes, in time order, on a log of 200,000 records. Up to v1.4.0 each
 one cost O(T) in the T tombstones already pending, so the figure grew with the length of the run. Deletes in time order
