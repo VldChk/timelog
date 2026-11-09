@@ -33,9 +33,9 @@ x86_64, CPython `3.13.12`, pinned CPU, median of 5. The run recorded no CPU mode
 tracked. `demo/bench_api.py` is the tracked harness now, so these numbers keep their label until a run of it replaces
 them; do not compare its output with them.
 
-The table states no key order and no log state. Its read rows match a compacted log, the best case: random keys cost
-more than sequential ones, and each L0 segment that can hold a key adds a search. `demo/bench_api.py` prints both key
-orders.
+The table states no key order and no log state. Its read rows are close to what a compacted log gives, the best case:
+random keys cost more than sequential ones, and each L0 segment that can hold a key adds a search. `demo/bench_api.py`
+prints both key orders.
 
 The `delete_range` row is not a per-delete constant: it averages 100,000 point deletes, and up to
 v1.4.0 each one cost O(T) in the T tombstones already pending, so the figure grew with the length of

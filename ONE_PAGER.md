@@ -58,7 +58,7 @@ Timelog is a good fit when you want timestamp slicing as a primitive inside Pyth
 
 ## Quality and Delivery Confidence
 - Large C test surface (hundreds of assertions across core suites), plus binding and Python façade tests.  
-- Cross‑platform CI (Linux/Windows) for PR validation.  
+- Cross‑platform CI (Linux, Windows, macOS) for PR validation.  
 - Separate correctness and benchmark/methodology workflows (intended for reproducible evaluation).
 
 **Short definition:**  
