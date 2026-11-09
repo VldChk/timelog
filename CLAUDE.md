@@ -683,7 +683,7 @@ bindings/cpython/src/              # CPython extension (_timelog): py_timelog, p
 bindings/cpython/tests/            # C-level binding tests (embedded Python)
 python/timelog/                    # Pure Python facade (_api.py + __init__.py)
 python/tests/                      # Python facade tests (pytest)
-lab/                               # Resilience lab (LOCAL/untracked): oracle-driven concurrency/property harness
+lab/                               # Resilience lab (private, on local branches only): oracle-driven concurrency/property harness
 demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner)
 benchmarks/                        # Benchmark harnesses (see docs/PERFORMANCE_METHODOLOGY.md)
 ```
@@ -930,12 +930,29 @@ python3 demo/ci/check_docs_consistency.py    # docs/code consistency
 
 ### Resilience Lab (differential + property suite)
 
-`lab/` is a LOCAL, UNTRACKED oracle-driven concurrency/property harness (~100+ scenarios
-across 3.13 / 3.14t / TSan) maintained outside the repository — it exists on the
-maintainer's machine, not in git checkouts. When present: `lab/run_lab.py` is the entry
-point, `lab/harness.py` + `lab/oracle.py` + `lab/generators.py` the machinery,
-`lab/CONCURRENCY_CONTRACT.md` the contract under test, `lab/RESILIENCE_REPORT.md` the
-latest results.
+`lab/` is a private oracle-driven concurrency/property harness (126 scenarios, run on
+3.13 / 3.14t / TSan). The maintainer's local branches track it as droppable commits; no
+pushed branch holds it and no CI workflow runs or names it. `demo/ci/strip_lab.py TIP
+NEW_BRANCH` makes the branch to push: lab/ filtered out of every commit, the revert maps'
+commit IDs rewritten; it pushes nothing. When present: `lab/run_lab.py` is the entry point,
+`lab/harness.py` + `lab/oracle.py` + `lab/generators.py` the machinery,
+`lab/CONCURRENCY_CONTRACT.md` the contract under test. A scenario added or removed changes
+`LAB_ALL` in `demo/ci/validate_matrix.py`. `.git/info/exclude` lists `lab/`, so a new file
+there needs `git add -f`. In manual mode `Differential.compact()` drains `maint_step()`:
+`Timelog.compact()` alone only arms a request.
+
+### Validation Matrix
+
+```bash
+python3 demo/ci/validate_matrix.py --root DIR --tier quick         # c-asan, py-313, py-314t, static
+python3 demo/ci/validate_matrix.py --root DIR --tier full          # every leg
+python3 demo/ci/validate_matrix.py --root DIR --legs lab-313,lab-314t
+```
+
+Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`). A leg whose
+prerequisite is missing is SKIP with its reason, and the full tier then exits 3. A checkout
+without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
+`docs/testing-and-ci.md`.
 
 ### CMake Options
 
@@ -961,7 +978,8 @@ The project has extensive CI in `.github/workflows/` (15 workflows). Key workflo
   wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 builds only)
 - `correctness-e2e-pr.yml` / `correctness-e2e-main.yml` — Full E2E correctness
 - `benchmark-methodology-pr.yml` / `benchmark-methodology-main.yml` — Benchmark methodology runs
-- `coverage.yml` — Code coverage via codecov
+- `coverage.yml` — Python facade coverage, and the `native` job: gcov and gcovr over the core groups, binding tests and
+  pytest, with a line ratchet (`--fail-under-line`) that only rises; both upload to Codecov
 - `codeql.yml` / `dependency-review.yml` — Security analysis
 - `docs-check.yml` — Docs consistency (`demo/ci/check_docs_consistency.py`)
 - `release-pypi.yml` / `release-testpypi.yml` — PyPI publishing: a `v*` tag publishes only from a commit of
