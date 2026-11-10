@@ -1778,8 +1778,10 @@ mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a 
                                           "            raise TimelogError(\"Timelog is closed\")\n", ""),
     why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
         "(test_f019_a_closed_log_raises_before_checking_a_row)")
-mut("F-019-hint", "py", "killed", ("python/timelog/_api.py", "        if type(x) in (_datetime.datetime, _datetime.date):\n",
-                                   "        if isinstance(x, _datetime.datetime):   # MUTANT: the 1.4.0 test\n"),
+mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
+                                   "        if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
+                                   "        if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
+                                   "   # MUTANT: the 1.4.0 test, isinstance(x, datetime.datetime)\n"),
     why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
         "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
 mut("F-012-append-names", "py", "killed",
