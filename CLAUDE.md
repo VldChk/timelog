@@ -570,6 +570,9 @@ it for a batch of more than 4,096 payloads, which is conservative; kept in the l
 4096-node chunk and releases the node unless an open pin P has
 `ins < P.stamp <= stamp`; immortal payloads go at once (F-170). A closing pin hands its blocked
 list back to the retired stack in O(1), and the drain gates it again (F-171).
+One drainer at a time (`drain_guard`): a drain that finds it taken sets `drain_again` and tries
+once more, and the holder takes another pass while it was set, so a closing pin's hand-back
+during another thread's drain is released before both calls return (F-252).
 The pin list and the blocked lists live under `pin_lock`; the atomic `pins` count only gates
 `close()` and `reopen()`.
 
