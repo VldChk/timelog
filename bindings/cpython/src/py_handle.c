@@ -781,7 +781,8 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
     /* libc malloc -- the thread may be detached: no Python allocator. */
     tl_py_drop_node_t* node = (tl_py_drop_node_t*)malloc(sizeof(*node));
     if (node == NULL) {
-        /* Leak the object rather than risk UAF without GIL. */
+        /* Keep the payload until close() rather than risk a UAF without an
+         * attached thread state: the live table still holds its reference. */
         atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);
         return;
     }

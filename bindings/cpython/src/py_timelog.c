@@ -3730,7 +3730,8 @@ static PyGetSetDef PyTimelog_getset[] = {
      "Approximate number of objects in retired queue awaiting DECREF.", NULL},
 
     {"alloc_failures", (getter)PyTimelog_get_alloc_failures, NULL,
-     "Number of allocation failures in on_drop callback (objects leaked).", NULL},
+     "Number of allocation failures in on_drop callback (each keeps a "
+     "removed payload alive until close()).", NULL},
 
     {"busy_events", (getter)PyTimelog_get_busy_events, NULL,
      "Cumulative write-path backpressure (TL_EBUSY) events, counted under "

@@ -180,8 +180,8 @@ typedef struct tl_py_handle_ctx {
     _Atomic(uint64_t) drained_count;
 
     /**
-     * Metrics: allocation failures in on_drop callback.
-     * Each failure represents a leaked object (unavoidable to prevent UAF).
+     * Metrics: allocation failures in on_drop callback. Each keeps a removed
+     * payload alive until close(), whose release_all frees it: no UAF.
      */
     _Atomic(uint64_t) alloc_failures;
 
@@ -538,8 +538,8 @@ int tl_py_handle_ctx_traverse(tl_py_handle_ctx_t* ctx, visitproc visit, void* ar
 uint64_t tl_py_retired_queue_len(const tl_py_handle_ctx_t* ctx);
 
 /**
- * Get count of allocation failures in on_drop.
- * Each failure represents a leaked object.
+ * Get count of allocation failures in on_drop. Each keeps a removed payload
+ * alive until close().
  *
  * @param ctx Handle context
  * @return Allocation failure count

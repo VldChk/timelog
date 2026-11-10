@@ -169,10 +169,11 @@ static int PyPageSpan_traverse(PyPageSpan* self, visitproc visit, void* arg)
 
 static int PyPageSpan_clear(PyPageSpan* self)
 {
-    /* Defer cleanup while buffers are exported (the exporter holds a strong
-     * ref to self, so dealloc cannot run; cleanup happens on the last
-     * releasebuffer/close). force=0 makes the exports check atomic with the
-     * detach. */
+    /* Defer cleanup while buffers are exported: each export holds a strong
+     * ref to self, so dealloc cannot run meanwhile. releasebuffer only counts
+     * exports down; cleanup comes from close() after the last release, or
+     * from tp_dealloc, which forces it. force=0 makes the exports check
+     * atomic with the detach. */
     tl_pagespan_owner_t* owner = NULL;
     PyObject* timelog = NULL;
     if (pagespan_detach_locked(self, 0, &owner, &timelog) == 1) {
