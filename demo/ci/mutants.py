@@ -3299,13 +3299,13 @@ mut("cp12-a-1-again", "py", "killed",
         "(test_py_handle.c's f252_a_reader_exit_inside_a_drain_strands_nothing; F-252, cp12-a-1)")
 mut("F-002-ctrl-c-wait", "py-hooks", "killed",
     (PYT, "    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;\n", "    return st;   /* MUTANT: no signal check after the wait */\n"),
-    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write\[wait\]",
+    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[wait\]|$)",   # its own param only
     why="a Ctrl-C during a write's backpressure wait is taken and lost by a payload's __del__ in the write's drain "
         "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[wait]; cp11-c-2's other windows)")
 mut("F-002-ctrl-c-busy", "py-hooks", "killed",
     (PYT, "        if (PyErr_CheckSignals() < 0) {\n            return -1;   /* a Ctrl-C during the flush, as in the wait above */\n"
           "        }\n", "        /* MUTANT: no signal check after the busy flush */\n"),
-    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write\[busyflush\]",
+    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[busyflush\]|$)",   # its own param only
     why="a Ctrl-C during the flush that busy_policy='flush' runs on a write's EBUSY is taken and lost by a payload's "
         "__del__ in the write's drain (test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[busyflush]; "
         "cp11-c-2's other windows)")
