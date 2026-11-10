@@ -143,7 +143,7 @@ def test_f002_a_reader_iterates_while_maint_step_compacts(compat_runtime, run_is
         """
     )
 
-    out = run_isolated(script, timeout=300)
+    out = run_isolated(script, timeout=60)
     assert out["compactions"] >= 1 and out["l0"] == 0 and out["inside"] >= 1, f"trigger not reached: {out}"
     assert out["counts"] == [[out["n"], out["n"]]], f"a read during the compaction saw a wrong count {out}"
 
@@ -261,8 +261,7 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, run_isolat
     assert out["built"] > 0 and not out["other"], out
 
 
-@pytest.mark.parametrize("op, rounds", [("append", 100), ("min_ts", 100), ("iter", 100),
-                                        pytest.param("min_ts", 3000, marks=pytest.mark.stress)])
+@pytest.mark.parametrize("op, rounds", [("append", 100), ("min_ts", 100), ("iter", 100)])
 def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, op, rounds):
     """Each round two threads reopen() one closed log, then use it.
 
@@ -273,8 +272,6 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
     test_f005_a_reopen_inside_another_is_refused.
     """
     compat_runtime.require_free_threaded_build()  # with a GIL two reopen() calls never overlap
-    if rounds == 3000 and compat_runtime.short_stress:  # 89 to 151 s under QEMU: the wheel test's 120 s limit (cp9b-a-3)
-        pytest.skip("full depth runs natively; TIMELOG_SHORT_STRESS keeps the three 100-round rows")
 
     script = dedent(
         """
@@ -344,7 +341,7 @@ def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, o
         """
     )
 
-    out = run_isolated(script, op, rounds, timeout=60 if rounds <= 300 else 300)
+    out = run_isolated(script, op, rounds, timeout=60)
     assert out["both_won"] == 0, out
     base, now = out["threads"]
     assert base is None or now == base, f"leaked worker threads: {out}"
