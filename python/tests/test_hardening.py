@@ -507,3 +507,48 @@ def test_f040_the_extension_carries_no_test_seams():
     assert p.returncode == 0, p.stderr
     seams = sorted(set(re.findall(r" [A-Za-z] (tl_+test_\w+)$", p.stdout, re.M)))
     assert not seams, f"the extension carries the test seams {', '.join(seams)} (F-040)"
+
+
+def test_f250_a_call_holds_its_keyword_arguments(run_isolated):
+    # F-250 (cp12-d-1): PyArg_ParseTupleAndKeywords borrows from the call's kwargs dict, which gc.get_objects()
+    # reaches, as _thread.start_new_thread's own dict is reachable. A callback inside the call clears it; the call must
+    # still hold every argument it parsed.
+    assert run_isolated(textwrap.dedent("""
+        import array, gc, json, os
+        from timelog import Timelog, _timelog
+        dead = []
+        class S(str):
+            def __del__(self): dead.append(1)
+        class A(array.array):
+            def __del__(self): dead.append(1)
+        class D(dict):
+            def __del__(self): dead.append(1)
+        class Ix:
+            def __init__(self, v, keys=None): self.v, self.keys = v, keys
+            def __index__(self):
+                if self.keys: clear(self.keys)
+                return self.v
+            def __del__(self): dead.append(1)
+        class Seq:
+            def __len__(self): return 2
+            def __getitem__(self, i):
+                if i == 0: clear({"timestamps", "objects"})
+                if i < 2: return i
+                raise IndexError
+        def clear(keys):   # the caller's d and the call's own copy of it
+            for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+                o.clear()
+            if dead:
+                os._exit(3)   # an argument the call still uses was freed
+        log = Timelog(maintenance="disabled")
+        d = dict(time_unit=S("us"), maintenance=S("disabled"),
+                 adaptive=D(target_records=Ix(1000, {"time_unit", "maintenance", "adaptive"})))
+        _timelog.Timelog(**d).close()
+        dead.clear()
+        d = dict(timestamps=A("q", [1, 2]), objects=Seq())
+        log.bulk_append(**d)
+        dead.clear()
+        d = dict(t1=Ix(0, {"t1", "t2", "kind"}), t2=Ix(10), kind=S("segment"))
+        log.page_spans(**d).close()
+        print(json.dumps(len(log)))
+    """)) == 2
