@@ -278,7 +278,7 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 - `Timelog.for_streaming(**overrides)` — background maintenance + `busy_policy="flush"`.
 - `Timelog.for_bulk_ingest(**overrides)` — `maintenance="disabled"` + 16 MiB memtable +
-  `busy_policy="flush"`; flush/compact manually after the load.
+  `busy_policy="flush"`; after the load call `flush()`, `compact()`, then `maint_step()` until it returns `False`.
 - `Timelog.for_low_latency(**overrides)` — small memtable, `sealed_wait_ms=0`,
   `busy_policy="raise"`: every write must handle `TimelogBusyError` (the record is stored; never retry).
 

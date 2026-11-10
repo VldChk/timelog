@@ -335,7 +335,9 @@ class Timelog(_CTimelog):
     def for_bulk_ingest(cls, **overrides: Unpack[TimelogOptions]) -> Self:
         """Create a Timelog for bulk ingestion (no background maintenance, large memtable).
 
-        Call ``flush()`` after loading to materialize pending writes.
+        After loading, call ``flush()``, then ``compact()``, then ``maint_step()`` until it returns False.
+        This preset runs no maintenance: ``flush()`` leaves one L0 segment per memtable, and a read searches
+        each one it overlaps.
         """
         defaults: TimelogOptions = {
             "maintenance": "disabled",

@@ -84,6 +84,9 @@ objects = [{"event": "a"}, {"event": "b"}, {"event": "c"}]
 
 log.bulk_append(timestamps, objects)
 log.flush()
+log.compact()
+while log.maint_step():
+    pass
 print(list(log[100:103]))  # [(100, {'event': 'a'}), (101, {'event': 'b'}), (102, {'event': 'c'})]
 log.close()
 ```
