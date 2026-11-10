@@ -1172,8 +1172,10 @@ static tl_status_t tl__build_compaction_manifest(tl_compact_ctx_t* ctx,
  * Publication
  *===========================================================================*/
 
-/* The publish's end: give flush_mu back and wake the flushes that let it go
- * first (F-214, flush_let_publish_first). */
+/* The publish's end: give flush_mu back and wake the flush that let it go
+ * first (F-214, flush_let_publish_first). Only tl_flush() waits, and the
+ * contract serializes it, so one waits at most; ponytail: a broadcast costs
+ * what a signal does, and a second, out-of-contract flush does not wait for good. */
 static void publish_unlock_flush(tl_timelog_t* tl) {
     tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
     tl_cond_broadcast(&tl->publish_done);

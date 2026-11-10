@@ -2094,12 +2094,6 @@ mut("F-214-per-memrun", "core", "killed",
     only("f214_a_drain_of_many_memruns_lets_the_publish_go_first"), threaded=True,
     why="a flush waits once per tl_flush, not before each memrun: a publish that asks in mid-drain waits for the whole "
         "drain (f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
-mut("F-214-broadcast", "core", "killed",
-    (CMP, "    tl_cond_broadcast(&tl->publish_done);", "    tl_cond_signal(&tl->publish_done);   /* MUTANT */"),
-    only("f214_a_publish_wakes_every_flush_that_waits"),
-    accept="the defect is the hang: the waiting flush never wakes, so the named test ends at its watchdog",
-    why="a publish wakes one waiting flush: the other waits for good, and the 300 s test watchdog ends the run, the cost "
-        "of this kill (f214_a_publish_wakes_every_flush_that_waits)")
 mut("F-214-failed-build", "core", "killed",
     (CMP, "        if (st != TL_OK) {\n            publish_unlock_flush(tl);\n            return st;\n        }\n"
           "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
