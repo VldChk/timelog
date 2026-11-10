@@ -258,7 +258,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 - `cutoff(ts)` -> delete before `ts`
 - `delete(ts)` -> point delete via half-open range
-- `delete(t1, t2)` -> delete range `[t1, t2)`
+- `delete(t1, t2)` -> delete range `[t1, t2)`. `delete(t1, None)` is `delete(t1)`, a point delete, as in 1.4.0. It
+  is not an open end, unlike `log[t1:]` and `to_dict(t1, None)`: use `del log[t1:]`.
 - `del log[ts]`
 - `del log[t1:t2]`
 - `delete_before(ts)`, `delete_range(t1, t2)`: the binding's names of `cutoff(ts)` and `delete(t1, t2)`; both work

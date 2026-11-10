@@ -698,6 +698,8 @@ class Timelog(_CTimelog):
     def delete(self, t1: SupportsIndex, t2: SupportsIndex | None = None) -> None:
         """Delete records at a point (``delete(ts)``) or range (``delete(t1, t2)``).
 
+        ``delete(t1, None)`` is a point delete; for an open end use ``del log[t1:]``.
+
         Raises:
             ValueError: If point delete at TL_TS_MAX (not representable as half-open).
         """
