@@ -793,6 +793,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `import timelog` no longer loads `importlib.metadata`, `tomllib` and
   `pathlib`; 1.4.0 imported them only to look up its version, most of its
   import time.
+- `import timelog` no longer imports `datetime`: in isolated subinterpreters,
+  on CPython 3.12 builds with a shared `_datetime` module and on 3.13 with two
+  such interpreters alive, that import crashed the process. A program's own
+  `import datetime` there still crashes; the fault is CPython's, and 3.14 does
+  not have it.
 - `from timelog import *` brings `TL_TS_MIN` and `TL_TS_MAX`, and type
   checkers accept `from timelog import TL_TS_MAX`; 1.4.0 left both out of
   `__all__`.
