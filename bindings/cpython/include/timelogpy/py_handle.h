@@ -190,6 +190,7 @@ typedef struct tl_py_handle_ctx {
      * Prevents nested tl_py_drain_retired() calls via __del__ reentry.
      */
     atomic_flag drain_guard;
+    _Atomic(int) drain_again;   /**< a drain found the guard taken: the holder takes another pass (cp12-a-1) */
 
     /**
      * Guards the pin list, the blocked lists hanging off pins and pin_epoch
