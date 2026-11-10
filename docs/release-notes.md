@@ -637,7 +637,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `close()` from another thread wait for a write's backpressure wait, up to
   `sealed_wait_ms`, as for any long call (see `docs/python-api.md`, Threads).
 - Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
-  `views()`, `retired_queue_len`) no longer wait for another thread's
+  `views()`, `retired_queue_len`) no longer wait for the whole of another thread's
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
   builds the rest of the interpreter keeps running during those calls. 1.4.0
   made every such read wait for the whole call while it held the GIL, which
