@@ -1139,8 +1139,8 @@ mut("F-166-pairing-oracle", "oracle", "killed",
 
 # ---- perf/intervals-splice (CP5): F-048, the tombstone insert as one splice ------------------------------------------
 mut("F-048", "core", "killed", (IV, "        iv->len = iv->len - k + n;\n    }",
-                                "        iv->len = iv->len - k + n;\n        intervals_coalesce(iv);   /* MUTANT */\n    }"),
-    why="every insert coalesces the whole set again, O(T) as in v1.4.0 (f048_splice_cost_is_flat)")
+                                "        iv->len = iv->len - k + n;\n        (void)tl_intervals_validate(iv);   /* MUTANT */\n    }"),
+    why="every insert walks the whole set again, O(T) as v1.4.0's coalesce (f048_splice_cost_is_flat)")
 _LO = (IV, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end < t1) {")
 mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end <= t1) {   /* MUTANT */"),
     why="the splice skips the neighbour ending at t1, so it stays apart from a new piece with its seq "

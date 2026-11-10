@@ -1772,7 +1772,7 @@ TEST_DECLARE(f102_slice_matches_an_overlap_scan) {
 
 /* F-041 (DARK-5): a bounded delete inside an unbounded one splits it, and the
  * clips keep the split. The unbounded interval stays last, the only place a
- * canonical set holds it, which intervals_coalesce now asserts. */
+ * canonical set holds it. */
 TEST_DECLARE(f041_intervals_unbounded_then_bounded_stays_canonical) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -1788,7 +1788,7 @@ TEST_DECLARE(f041_intervals_unbounded_then_bounded_stays_canonical) {
     };
     for (int pass = 0; pass < 3; pass++) {
         if (pass == 1) {
-            tl_intervals_clip_lower(&iv, 2);   /* no change: coalesce over the unbounded tail */
+            tl_intervals_clip_lower(&iv, 2);   /* no change */
         } else if (pass == 2) {
             tl_intervals_clip(&iv, 3, 9);      /* [3,5)s1 [5,7)s2 [7,9)s1 */
         }
