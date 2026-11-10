@@ -497,6 +497,9 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
  */
 static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
 {
+    if (PyErr_Occurred()) {
+        return -1;   /* a Ctrl-C in the write's wait (tl_py_unlock_after_write) */
+    }
     /* Count every surfaced write-path EBUSY regardless of policy so
      * operators can alert on chronic backpressure even under 'silent'
      * or 'flush' (v1.3 usability lab: stats offered no trace). */
@@ -515,6 +518,9 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
 #ifndef NDEBUG
             fprintf(stderr, "WARNING: flush after EBUSY failed: %d\n", flush_st);
 #endif
+        }
+        if (PyErr_CheckSignals() < 0) {
+            return -1;   /* a Ctrl-C during the flush, as in the wait above */
         }
     }
 
@@ -855,7 +861,10 @@ tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
     st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;
     tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
-    return st;
+    /* A Ctrl-C during the wait raises from the write through its busy path,
+     * the record stored: the write's drain would run a payload's __del__
+     * first, which takes the interrupt and loses it (cp11-c-2). */
+    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;
 }
 
 /*
@@ -2143,7 +2152,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
     if (st == TL_OK || st == TL_EBUSY) {
         /* The payloads were registered before the engine call
          * (tl_py_prenote_and_lock); nothing to note here. */
-        if (st == TL_EBUSY && deferred_busy != NULL &&
+        if (st == TL_EBUSY && deferred_busy != NULL && !PyErr_Occurred() &&
             atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {
             atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
             *deferred_busy = 1;
@@ -2369,6 +2378,7 @@ error_seq:
                 /* This chunk is committed (EBUSY raise) or already rolled
                  * back (true failure); either way error_stream must not
                  * DECREF it again. */
+                committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
                 n = 0;
                 goto error_stream;
             }
@@ -2391,6 +2401,7 @@ error_seq:
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
                                       /*drain_now=*/1, &busy_seen) < 0) {
+            committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
