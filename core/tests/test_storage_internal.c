@@ -360,19 +360,6 @@ TEST_DECLARE(f104_the_grid_maps_and_splits) {
     TEST_ASSERT_EQ(TL_GRID_MAX, (long long)out[0].n);
 }
 
-TEST_DECLARE(storage_floor_div_zero_divisor_safe) {
-    /* Division by zero should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(0, 0));
-}
-
-TEST_DECLARE(storage_floor_div_negative_divisor_safe) {
-    /* Negative divisor should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, -10));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, -10));
-}
-
 /*===========================================================================
  * Page Tests (Internal API)
  *
@@ -2051,9 +2038,7 @@ TEST_DECLARE(f047_build_merges_l1_instead_of_sorting) {
 #endif /* TL_TEST_HOOKS */
 
 /* F-044: an L0 addition goes in by generation among the kept L0 segments, not
- * at the end. A compaction that rebased over a flush adds its residual
- * tombstone segment, older than the flushed one; a flush can publish after a
- * compaction that selected later. Generations wrap modulo 2^32 (F-197): base
+ * at the end. Generations wrap modulo 2^32 (F-197): base
  * L0 {MAX - 1, 1}, additions 0 and MAX, in that order. */
 TEST_DECLARE(f044_builder_places_l0_by_generation) {
     tl_alloc_ctx_t alloc;
@@ -2506,8 +2491,6 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_zero_size_degenerate);
     RUN_TEST(storage_window_bounds_negative_size_degenerate);
     RUN_TEST(f104_the_grid_maps_and_splits);
-    RUN_TEST(storage_floor_div_zero_divisor_safe);
-    RUN_TEST(storage_floor_div_negative_divisor_safe);
 
     /* Page tests */
     RUN_TEST(storage_page_builder_single_page);

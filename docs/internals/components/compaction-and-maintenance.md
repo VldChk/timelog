@@ -63,7 +63,7 @@ and tuning guidance.
 - One compaction runs at a time: the background worker, or a `tl_maint_step()` caller in manual mode (not
   thread-safe by contract). A flush is the only other publisher of the manifest.
 - Publish holds `flush_mu` from its manifest build to the swap: it builds the new manifest without `writer_mu`, then
-  takes `writer_mu` only to compare the manifest pointer and swap it inside the `view_seq` window.
+  takes `writer_mu` only to compare the manifest pointer and swap it.
 - A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
   rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
   adds. In turn a compaction publish waits for the memrun a flush is publishing, and no longer (F-214): a `tl_flush()`
@@ -79,8 +79,8 @@ and tuning guidance.
   (`busy_policy="flush"`, `for_streaming()`) could keep compaction from ever landing.
 - The rebuilt manifest must still hold every input (the builder's removal check); otherwise publish fails with
   `TL_EINVAL`, which only a second, out-of-contract compactor can cause.
-- L0 additions are placed by generation, so a residual tombstone segment and the newer flushed L0 segments stay in
-  generation order (modulo 2^32).
+- A compaction adds no L0 segment: an L0 segment's bounds span its tombstones, so the merged windows cover every
+  input tombstone (F-041).
 
 `Implementation note`
 - `tl_compact_one()` merges once and publishes once. Each rebase, about one per compaction that a flush overlapped,

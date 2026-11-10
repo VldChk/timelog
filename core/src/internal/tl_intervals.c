@@ -28,42 +28,6 @@ static tl_status_t intervals_reserve(tl_intervals_t* iv, size_t min_cap) {
     return TL_OK;
 }
 
-static void intervals_coalesce(tl_intervals_t* iv) {
-    if (iv->len <= 1) {
-        return;
-    }
-
-    size_t write = 0;
-    for (size_t read = 0; read < iv->len; read++) {
-        const tl_interval_t* cur = &iv->data[read];
-
-        if (write == 0) {
-            iv->data[write++] = *cur;
-            continue;
-        }
-
-        tl_interval_t* prev = &iv->data[write - 1];
-        /* Only clip and clip_lower call this, on the set's own sorted,
-         * disjoint intervals, where an unbounded one can only be last
-         * (F-041: the branch for one in front truncated coverage). */
-        TL_ASSERT(!prev->end_unbounded);
-        if (prev->max_seq == cur->max_seq &&
-            prev->end >= cur->start) {
-            if (cur->end_unbounded) {
-                prev->end_unbounded = true;
-                prev->end = 0;
-            } else if (cur->end > prev->end) {
-                prev->end = cur->end;
-            }
-            continue;
-        }
-
-        iv->data[write++] = *cur;
-    }
-
-    iv->len = write;
-}
-
 /*===========================================================================*/
 /* Lifecycle */
 /*===========================================================================*/
@@ -507,8 +471,7 @@ void tl_intervals_clip(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2) {
         write++;
     }
 
-    iv->len = write;
-    intervals_coalesce(iv);
+    iv->len = write;   /* a canonical set stays canonical: only the ends of the survivors move (F-041) */
 }
 
 void tl_intervals_clip_lower(tl_intervals_t* iv, tl_ts_t t1) {
@@ -538,7 +501,6 @@ void tl_intervals_clip_lower(tl_intervals_t* iv, tl_ts_t t1) {
     }
 
     iv->len = write;
-    intervals_coalesce(iv);
 }
 
 /*===========================================================================*/

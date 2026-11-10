@@ -100,19 +100,15 @@ static size_t tl__sample_ts(const tl_segment_t* seg, uint64_t stride, uint64_t* 
     return k;
 }
 
-tl_status_t tl_adaptive_window(const tl_manifest_t* m, bool l0_only, uint64_t target,
+tl_status_t tl_adaptive_window(const tl_manifest_t* m, uint64_t target,
                                const tl_adaptive_config_t* cfg, tl_alloc_ctx_t* alloc,
                                tl_ts_t* w, tl_ts_t* mid) {
     TL_ASSERT(m != NULL && cfg != NULL && w != NULL && mid != NULL && target > 0);
     *w = 0;
     uint32_t n_l0 = tl_manifest_l0_count(m);
-    uint32_t n_l1 = l0_only ? 0 : tl_manifest_l1_count(m);
     uint64_t n = 0;
     for (uint32_t i = 0; i < n_l0; i++) {
         n += tl_manifest_l0_get(m, i)->record_count;
-    }
-    for (uint32_t i = 0; i < n_l1; i++) {
-        n += tl_manifest_l1_get(m, i)->record_count;
     }
     if (n < 2) {
         return TL_OK;
@@ -127,9 +123,6 @@ tl_status_t tl_adaptive_window(const tl_manifest_t* m, bool l0_only, uint64_t ta
     uint64_t skip = 0;
     for (uint32_t i = 0; i < n_l0; i++) {
         k = tl__sample_ts(tl_manifest_l0_get(m, i), stride, &skip, ts, k, cap);
-    }
-    for (uint32_t i = 0; i < n_l1; i++) {
-        k = tl__sample_ts(tl_manifest_l1_get(m, i), stride, &skip, ts, k, cap);
     }
     if (k >= 2) {
         tl__sort(ts, k, sizeof *ts, tl__cmp_i64);

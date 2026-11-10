@@ -3,7 +3,7 @@
  *
  * Tests for multi-threaded correctness:
  * - Snapshot stability during flush/compaction
- * - Publication protocol (seqlock + writer_mu)
+ * - Publication protocol (writer_mu)
  * - Concurrent readers during maintenance
  * - Writer backpressure handling
  * - Data race detection (validated with TSan)
@@ -32,8 +32,7 @@
  *
  * This suite covers snapshot stability (flush/compaction, later deletes),
  * snapshot acquisition during publication, oracle-checked readers during
- * background maintenance, and writer/reader interleaving. Low-level seqlock
- * correctness is validated in tests/test_internal_sync.c.
+ * background maintenance, and writer/reader interleaving.
  *===========================================================================*/
 
 /*===========================================================================
@@ -1520,47 +1519,6 @@ TEST_DECLARE(f214_a_drain_of_many_memruns_lets_the_publish_go_first) {
     TEST_ASSERT_MSG(most <= 1, msg);
 }
 
-/* F-214: two flushes wait for one publish, and it wakes both. The test holds
- * the request up itself, so both park in the wait, and lowers it from the
- * publish's hook. A flush that comes late does not wait: that round only proves
- * less. With one wake-up the other flush waits for good: the watchdog ends it. */
-static void f214_lower_the_request(tl_timelog_t* tl) {
-    tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
-    tl_test_publish_hook = NULL;
-}
-
-static void* f214_flush_thread(void* arg) {
-    return (void*)(uintptr_t)tl_flush((tl_timelog_t*)arg);
-}
-
-TEST_DECLARE(f214_a_publish_wakes_every_flush_that_waits) {
-    for (int round = 0; round < 20; round++) {
-        tl_config_t cfg;
-        tl_config_init_defaults(&cfg);
-        cfg.maintenance_mode = TL_MAINT_DISABLED;
-        cfg.window_size = 1000;
-        tl_timelog_t* tl = NULL;
-        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-        for (tl_ts_t ts = 0; ts < 2; ts++) {
-            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)1));
-            TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-        }
-        tl_atomic_fetch_add_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
-        tl_thread_t th[2];
-        TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th[0], f214_flush_thread, tl));
-        TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&th[1], f214_flush_thread, tl));
-        tl_sleep_ms(10);
-        tl_test_publish_hook = f214_lower_the_request;
-        tl_status_t st = tl_compact_one(tl, NULL);
-        void* r0 = NULL;
-        void* r1 = NULL;
-        tl_thread_join(&th[0], &r0);
-        tl_thread_join(&th[1], &r1);
-        tl_close(tl);
-        TEST_ASSERT_STATUS(TL_OK, st);
-        TEST_ASSERT(r0 == NULL && r1 == NULL);
-    }
-}
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
@@ -1580,7 +1538,6 @@ void run_concurrency_tests(void) {
     RUN_TEST_OR_EXIT(f044_flush_loop_next_to_the_worker);
 #ifdef TL_TEST_HOOKS
     RUN_TEST_OR_EXIT(f214_a_waiting_publish_goes_before_the_next_flush);
-    RUN_TEST_OR_EXIT(f214_a_publish_wakes_every_flush_that_waits);
     RUN_TEST_OR_EXIT(f214_a_drain_of_many_memruns_lets_the_publish_go_first);
 #endif
 

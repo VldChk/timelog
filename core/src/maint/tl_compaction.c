@@ -2,7 +2,6 @@
 #include "tl_adaptive.h"
 #include "../internal/tl_timelog_internal.h"
 #include "../internal/tl_locks.h"
-#include "../internal/tl_seqlock.h"
 #include "../internal/tl_heap.h"
 #include "../internal/tl_tombstone_utils.h"
 #include "../query/tl_segment_iter.h"
@@ -68,7 +67,6 @@ void tl_compact_ctx_init(tl_compact_ctx_t* ctx,
     ctx->on_drop_handle = tl->config.on_drop_handle;
     ctx->on_drop_ctx = tl->config.on_drop_ctx;
 
-    tl_intervals_init(&ctx->tombs, alloc);
     tl_intervals_init(&ctx->tombs_clipped, alloc);
 }
 
@@ -107,7 +105,6 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx) {
     }
 
     /* Destroy tombstone sets */
-    tl_intervals_destroy(&ctx->tombs);
     tl_intervals_destroy(&ctx->tombs_clipped);
 
     /* Release unpublished output L1 segments */
@@ -120,12 +117,6 @@ void tl_compact_ctx_destroy(tl_compact_ctx_t* ctx) {
     ctx->output_l1 = NULL;
     ctx->output_l1_len = 0;
     ctx->output_l1_cap = 0;
-
-    /* Release residual tombstone segment if not published */
-    if (ctx->residual_tomb != NULL) {
-        tl_segment_release(ctx->residual_tomb);
-        ctx->residual_tomb = NULL;
-    }
 
     /* Free deferred drop records (fired only if the publish succeeded) */
     if (ctx->dropped_records != NULL) {
@@ -894,107 +885,6 @@ static tl_status_t tl__flush_window(tl_compact_ctx_t* ctx, tl__out_t* out,
     return TL_OK;
 }
 
-/**
- * Build a tombstone-only L0 segment for tombstones that extend beyond
- * the compaction output window range.
- *
- * A tombstone is partially outside the output range when:
- * - it starts before the first output window, or
- * - it ends after the last output window, or
- * - it is unbounded (always extends past any bounded last window).
- *
- * The outside portions cannot be folded into output L1 segments (they
- * cover ranges outside this compaction's scope) and must therefore
- * survive as a fresh L0 tombstone-only segment.
- */
-static tl_status_t tl__build_residual_tombstones(tl_compact_ctx_t* ctx) {
-    tl_intervals_t residual;
-    tl_intervals_init(&residual, ctx->alloc);
-
-    /* Bounds of the first and last output windows. */
-    tl_ts_t first_w_start, first_w_end;
-    bool first_w_unbounded;
-    tl_grid_window(&ctx->grid, ctx->output_min_ts, &first_w_start, &first_w_end, &first_w_unbounded);
-
-    tl_ts_t last_w_start, last_w_end;
-    bool last_w_unbounded;
-    tl_grid_window(&ctx->grid, ctx->output_max_ts, &last_w_start, &last_w_end, &last_w_unbounded);
-
-    for (size_t i = 0; i < tl_intervals_len(&ctx->tombs); i++) {
-        const tl_interval_t* t = tl_intervals_get(&ctx->tombs, i);
-
-        /* Portion strictly before the first output window. */
-        if (t->start < first_w_start) {
-            tl_ts_t res_end = TL_MIN(t->end_unbounded ? first_w_start : t->end, first_w_start);
-            if (t->start < res_end) {
-                tl_status_t st = tl_intervals_insert(&residual, t->start, res_end,
-                                                     t->max_seq);
-                if (st != TL_OK) {
-                    tl_intervals_destroy(&residual);
-                    return st;
-                }
-            }
-        }
-
-        /* Portion past the last output window (only meaningful when the
-         * last window is bounded). */
-        if (!last_w_unbounded) {
-            if (t->end_unbounded) {
-                /* Use max(t->start, last_w_end) so an unbounded
-                 * tombstone whose start lies past last_w_end is not
-                 * widened to begin at last_w_end. Widening would
-                 * silently delete records in [last_w_end, t->start)
-                 * that the original tombstone never covered. */
-                tl_ts_t res_start = TL_MAX(t->start, last_w_end);
-                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,
-                                                               t->max_seq);
-                if (st != TL_OK) {
-                    tl_intervals_destroy(&residual);
-                    return st;
-                }
-            } else if (t->end > last_w_end) {
-                tl_ts_t res_start = TL_MAX(t->start, last_w_end);
-                if (res_start < t->end) {
-                    tl_status_t st = tl_intervals_insert(&residual, res_start, t->end,
-                                                         t->max_seq);
-                    if (st != TL_OK) {
-                        tl_intervals_destroy(&residual);
-                        return st;
-                    }
-                }
-            }
-        }
-    }
-
-    if (!tl_intervals_is_empty(&residual)) {
-        size_t tomb_len;
-        tl_interval_t* tomb_data = tl_intervals_take(&residual, &tomb_len);
-
-        tl_segment_t* seg = NULL;
-        tl_status_t st = tl_segment_build_l0(
-            ctx->alloc,
-            NULL, 0,           /* No records */
-            tomb_data, tomb_len,
-            ctx->target_page_bytes,
-            ctx->generation,
-            ctx->applied_seq,
-            &seg
-        );
-
-        tl__free(ctx->alloc, tomb_data);
-
-        if (st != TL_OK) {
-            tl_intervals_destroy(&residual);
-            return st;
-        }
-
-        ctx->residual_tomb = seg;
-    }
-
-    tl_intervals_destroy(&residual);
-    return TL_OK;
-}
-
 /*===========================================================================
  * Merge
  *===========================================================================*/
@@ -1005,27 +895,9 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
         return TL_EINVAL;
     }
 
-    /* Build the "input tombstone" set used for residual computation:
-     * the union of tombstones from selected input segments only,
-     * unclipped. clear(), not init(): ctx_init() already initialised it. */
-    tl_intervals_clear(&ctx->tombs);
-
-    for (size_t i = 0; i < ctx->input_l0_len; i++) {
-        const tl_segment_t* seg = ctx->input_l0[i];
-        if (tl_segment_has_tombstones(seg)) {
-            tl_intervals_imm_t seg_tombs = tl_segment_tombstones_imm(seg);
-            st = tl_tombstones_add_intervals(&ctx->tombs, seg_tombs,
-                                             TL_TS_MIN, 0, true);
-            if (st != TL_OK) return st;
-        }
-    }
-
-    /* L1 inputs hold no tombstones (both L1 builders, tl_segment_validate). */
-    for (size_t i = 0; i < tl_intervals_len(&ctx->tombs); i++) {
-        if (tl_intervals_get(&ctx->tombs, i)->max_seq > ctx->applied_seq) {
-            return TL_EINVAL;
-        }
-    }
+    /* No input tombstone lies outside the merged windows, so a compaction
+     * leaves no residual tombstone (F-041): an L0 segment's bounds span its
+     * tombstones (tl_segment.c), and the output range spans every input L0. */
 
     /* Build the "filter tombstone" set: tombstones from the snapshot
      * (the global view, including ones that don't live in the input
@@ -1244,13 +1116,6 @@ tl_status_t tl_compact_merge(tl_compact_ctx_t* ctx) {
     }
     ctx->input_l1_len = n_l1;
 
-    /* Tombstones that extend beyond the merged window range survive as
-     * a residual L0 segment. */
-    st = tl__build_residual_tombstones(ctx);
-    if (st != TL_OK) {
-        goto cleanup;
-    }
-
     st = TL_OK;
 
 cleanup:
@@ -1298,14 +1163,6 @@ static tl_status_t tl__build_compaction_manifest(tl_compact_ctx_t* ctx,
         }
     }
 
-    if (ctx->residual_tomb != NULL) {
-        st = tl_manifest_builder_add_l0(&builder, ctx->residual_tomb);
-        if (st != TL_OK) {
-            tl_manifest_builder_destroy(&builder);
-            return st;
-        }
-    }
-
     st = tl_manifest_builder_build(&builder, out);
     tl_manifest_builder_destroy(&builder);
     return st;
@@ -1315,8 +1172,10 @@ static tl_status_t tl__build_compaction_manifest(tl_compact_ctx_t* ctx,
  * Publication
  *===========================================================================*/
 
-/* The publish's end: give flush_mu back and wake the flushes that let it go
- * first (F-214, flush_let_publish_first). */
+/* The publish's end: give flush_mu back and wake the flush that let it go
+ * first (F-214, flush_let_publish_first). Only tl_flush() waits, and the
+ * contract serializes it, so one waits at most; ponytail: a broadcast costs
+ * what a signal does, and a second, out-of-contract flush does not wait for good. */
 static void publish_unlock_flush(tl_timelog_t* tl) {
     tl_atomic_fetch_sub_u32(&tl->publish_waiting, 1, TL_MO_SEQ_CST);
     tl_cond_broadcast(&tl->publish_done);
@@ -1380,15 +1239,9 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
         tl_atomic_inc_u64(&tl->compaction_retries);         /* and the build after it */
     }
 
-    /* The manifest swap inside the view_seq write window, as every
-     * publication does. No reader retries on it: snapshot acquisition takes
-     * writer_mu, which is held here (tl_seqlock.h). */
-    tl_seqlock_write_begin(&tl->view_seq);
-
+    /* The swap under writer_mu, which snapshot acquisition takes too. */
     tl_manifest_t* old_manifest = tl->manifest;
     tl->manifest = new_manifest;
-
-    tl_seqlock_write_end(&tl->view_seq);
 
 #ifndef NDEBUG
     /* Pin what we published before releasing writer_mu: a concurrent
@@ -1531,7 +1384,7 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
         if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {
             tl_ts_t w = 0;
             tl_ts_t head = 0;
-            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);
+            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);
             if (pst == TL_OK && w > 0) {
                 commit = true;
                 basis = total;

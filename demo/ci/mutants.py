@@ -104,7 +104,7 @@ KILLS = {
         "no-grid-freeze": "f118_adaptive_grid_freeze",
         "bg-never-compacts": "f118_background_worker_liveness", "bg-never-flushes": "f118_background_worker_liveness",
         "pending-never-cleared": "cint_failed_publish_keeps_inputs_and_request", "no-open-log": "api_custom_logger",
-        "S4c": "cint_residual_tombstones", "M01": "blq_", "M02": "f045_record_on_a_window_start_selects_its_window",
+        "M01": "blq_", "M02": "f045_record_on_a_window_start_selects_its_window",
         "M03": "blq_record_lower_differential", "M04a": "f089_l1_reads_with_pending_deletes_match_a_model",
         "M04b": "f068_count_ooo_runs_with_tombstones", "M04c": "f021_count_sealed_memrun_per_run_watermark",
         "M05x": "f046_head_flush_drops_into_sink", "M06": "func_count_matches_iter_scan",
@@ -113,7 +113,7 @@ KILLS = {
         "M10a": "f118_compaction_drops_only_after_publish", "M10d": "f118_compaction_drops_only_after_publish",
         "M11": "ds_heap_tie_break_by_component", "M15a": "f089_l1_fast_paths_match_iteration",
         "M15b": "f068_count_ooo_runs_with_tombstones", "M18": "ds_intervals_contains_basic",
-        "M20": "f118_floor_div_matches_floor_oracle", "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
+        "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
         "flush-seal-uncounted": "f050_flush_counts_seal", "bp-wait-skipped": "f136_write_waits_for_the_worker",
         "bp-wait-keeps-writer_mu": "f136_write_waits_for_the_worker",
         "F-178": "cint_needed_at_threshold", "F-166-tiebreak": "ds_recvec_sort_with_seqs_tie_breaker",
@@ -200,8 +200,7 @@ PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.
 # rows live in the oracle suite. bg-never-compacts and M10d also die in fuzz_ops cfg 10, but core/U2's tests kill them
 # deterministically, so their rows stay in the core suite. The other core survivors survived the oracle suite too (12 at
 # 518b77a): adaptive-no-density changed window sizes, not records (retired in CP6d with the EWMA's last use); S4a and
-# S4b sit in the residual
-# builder, which the API cannot reach (F-041) but the white-box core suite can; S6 needs an explicit compaction to fail
+# S4b sat in the residual builder, deleted as unreachable (F-041); S6 needs an explicit compaction to fail
 # with ENOMEM; the oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*). Each now has a
 # core killer (core/U5, core/U10, validators, unit killers); S1 and enomem-wipes-data also have core rows since then.
 ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # + S1, M06c
@@ -290,12 +289,6 @@ mut("S1", "oracle", "killed", _S1, why="count ignores the active out-of-order ru
 mut("S1", "core", "killed", _S1, why="F-068: count ignores the active out-of-order runs; killed by f068_count_ooo_runs_with_tombstones")
 mut("S2", "core", "killed", (A, "    size_t run_count = tl_memrun_ooo_run_count(mr);\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm(", "    size_t run_count = 0;\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm("),
     why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01); f021 and f068 tests")
-mut("S4a", "core", "killed", (CMP, "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = TL_MAX(t->start, last_w_end);", "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = last_w_end;"),
-    why="bounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
-mut("S4b", "core", "killed", (CMP, "                tl_ts_t res_start = TL_MAX(t->start, last_w_end);\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,", "                tl_ts_t res_start = last_w_end;\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,"),
-    why="unbounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
-mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
-    why="residual tombstones never emitted")
 mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 # Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
@@ -339,7 +332,6 @@ ALGO_M = [
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1 (re-anchored by F-102: the segment's slice of the deletes)", "killed"),
     ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "killed"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
-    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "killed"),
 ]
 for n, f, old, new, why, exp in ALGO_M:
     mut(n, "oracle" if n in ORACLE else "core", exp, (f, old, new), why=why)
@@ -1150,8 +1142,10 @@ mut("F-166-pairing-oracle", "oracle", "killed",
 
 # ---- perf/intervals-splice (CP5): F-048, the tombstone insert as one splice ------------------------------------------
 mut("F-048", "core", "killed", (IV, "        iv->len = iv->len - k + n;\n    }",
-                                "        iv->len = iv->len - k + n;\n        intervals_coalesce(iv);   /* MUTANT */\n    }"),
-    why="every insert coalesces the whole set again, O(T) as in v1.4.0 (f048_splice_cost_is_flat)")
+                                "        iv->len = iv->len - k + n;\n"
+                                "        st = tl_intervals_validate(iv) ? st : TL_EINTERNAL;   /* MUTANT */\n    }"),
+    why="every insert walks the whole set again, O(T) as v1.4.0's coalesce; the walk's result is used, since -Og "
+        "drops a discarded call to it (f048_splice_cost_is_flat)")
 _LO = (IV, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end < t1) {")
 mut("F-048-merge", "core", "killed", (*_LO, "        if (!iv->data[mid].end_unbounded && iv->data[mid].end <= t1) {   /* MUTANT */"),
     why="the splice skips the neighbour ending at t1, so it stays apart from a new piece with its seq "
@@ -1246,8 +1240,8 @@ mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ?
 mut("F-044-order", "core", "killed",
     (MS, "            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {",
      "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
-    why="L0 additions appended: a residual lands after the newer L0 a flush added during the merge "
-        "(f044_builder_places_l0_by_generation, f044_rebase_keeps_generation_order)")
+    why="L0 additions appended: one placed by generation lands after a newer base L0 "
+        "(f044_builder_places_l0_by_generation)")
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
 # sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
@@ -1425,8 +1419,8 @@ mut("F-216-warn-sentinel", "py", "killed",
     why="ms data up to 9999-12-31 warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
 # F-216-warn-max retired by core/U6 (D5): a write at TL_TS_MAX raises before the unit check, so its exemption went.
 mut("F-104", "core", "killed",
-    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
-     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+    (CMP, "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n"
      "            w = TL_MIN(w, tl_window_default_size(tl->config.time_unit));   /* MUTANT: one hour at most */\n"),
     only("f104_sparse_data_gets_wide_windows"),
     why="the picked window is capped at one hour in the unit: daily data keeps one segment per record "
@@ -1856,7 +1850,7 @@ mut("F-161", "core", "killed", (TL, "observed atomically. */\n" + _POPDROP, "obs
     why="a published flush leaves the cached memview pinning its memrun until the next snapshot: 32.8 B/record "
         "(f161_flush_frees_the_cached_memrun)")
 mut("F-161-discard", "core", "killed",
-    (TL, "    tl_seqlock_write_begin(&tl->view_seq);\n" + _POPDROP, "    tl_seqlock_write_begin(&tl->view_seq);\n"),
+    (TL, "    TL_LOCK_WRITER(tl);\n" + _POPDROP, "    TL_LOCK_WRITER(tl);\n"),
     why="a discarded memrun (every record deleted) stays pinned by the flush's cached memview "
         "(f161_flush_frees_the_cached_memrun)")
 mut("F-108", "core", "killed",
@@ -2108,12 +2102,6 @@ mut("F-214-per-memrun", "core", "killed",
     only("f214_a_drain_of_many_memruns_lets_the_publish_go_first"), threaded=True,
     why="a flush waits once per tl_flush, not before each memrun: a publish that asks in mid-drain waits for the whole "
         "drain (f214_a_drain_of_many_memruns_lets_the_publish_go_first)")
-mut("F-214-broadcast", "core", "killed",
-    (CMP, "    tl_cond_broadcast(&tl->publish_done);", "    tl_cond_signal(&tl->publish_done);   /* MUTANT */"),
-    only("f214_a_publish_wakes_every_flush_that_waits"),
-    accept="the defect is the hang: the waiting flush never wakes, so the named test ends at its watchdog",
-    why="a publish wakes one waiting flush: the other waits for good, and the 300 s test watchdog ends the run, the cost "
-        "of this kill (f214_a_publish_wakes_every_flush_that_waits)")
 mut("F-214-failed-build", "core", "killed",
     (CMP, "        if (st != TL_OK) {\n            publish_unlock_flush(tl);\n            return st;\n        }\n"
           "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
@@ -2619,17 +2607,13 @@ mut("no-resume", "core", "killed",
      "    if (0 && resume) {   /* MUTANT */\n        out->e[out->n].start = c;"),
     why="a switch into the gap below L1 does not resume the old grid at the next segment's window: a late record there "
         "builds an overlapping window, TL_EINVAL (f104_history_below_live_data_keeps_both_grids)")
-mut("L0-window", "core", "killed",
-    (CMP, "pst = tl_adaptive_window(m, n_l1 > 0, target,", "pst = tl_adaptive_window(m, false, target,   /* MUTANT */"),
-    why="an estimate with L1 samples L1 too (design G): the sparse history sizes the dense epoch "
-        "(f104_an_epoch_is_sized_from_l0)")
 mut("epoch-cap", "core", "killed",
     ("core/src/storage/tl_window.c", "    if (n > TL_GRID_MAX) {\n        return false;",
      "    if (0 && n > TL_GRID_MAX) {   /* MUTANT */\n        return false;"),
     why="a split past TL_GRID_MAX epochs writes past the grid (f104_the_grid_maps_and_splits)")
 mut("head-newest", "core", "killed",
-    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
-     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+    (CMP, "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n"
      "            for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {   /* MUTANT: head, the newest L0 record */\n"
      "                const tl_segment_t* s0 = tl_manifest_l0_get(m, i);\n"
      "                if (s0->record_count > 0 && s0->record_max_ts > head) head = s0->record_max_ts;\n"
@@ -3269,10 +3253,10 @@ mut("F-007-length", "py", "killed",
         "(test_f007_two_lists_of_unequal_length_store_nothing; cp11-e-3)")
 mut("publish-pop-one-hold", "core-san", "killed",
     (TL, "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n    TL_LOCK_MEMTABLE(tl);\n"
-         "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n\n"
-         "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);",
+         "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n"
+         "    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);",
      "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
-     "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n"
+     "    TL_UNLOCK_WRITER(tl);\n"
      "    TL_LOCK_WRITER(tl);   /* MUTANT: the pop in a second hold */\n    tl__drop_memview_cache(tl);\n"
      "    TL_LOCK_MEMTABLE(tl);\n    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n"
      "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);"),

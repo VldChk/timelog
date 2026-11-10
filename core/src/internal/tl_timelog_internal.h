@@ -14,7 +14,7 @@
 #include "tl_alloc.h"
 #include "tl_log.h"
 #include "tl_sync.h"
-#include "tl_seqlock.h"
+#include "tl_atomic.h"
 #include "../delta/tl_memtable.h"
 #include "../storage/tl_manifest.h"
 #include "../maint/tl_adaptive.h"
@@ -129,11 +129,6 @@ struct tl_timelog {
     /* Protects the memtable's sealed-memrun ring buffer. */
     tl_mutex_t      memtable_mu;
     tl_cond_t       memtable_cond;  /* Signalled when sealed queue gains space. */
-
-    /* Seqlock, odd while a manifest swap or a sealed-queue pop is under way.
-     * Nothing reads it: a snapshot capture holds writer_mu, as every
-     * publisher does (CLAUDE.md invariant 6). */
-    tl_seqlock_t    view_seq;
 
     /*-----------------------------------------------------------------------
      * Maintenance State
