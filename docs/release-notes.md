@@ -648,8 +648,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   made every such read wait for the whole call while it held the GIL, which
   froze every Python thread for as long as the call ran. A second writer from
   another thread, outside the single-writer contract, still waits for the call
-  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls now
-  raises from it, where 1.4.0 could lose it in a payload's `__del__`.
+  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
+  while a write waits for backpressure relief or runs the flush of
+  `busy_policy="flush"`, now raises from it, where 1.4.0 could lose it in a
+  payload's `__del__`; the write's records stay stored.
 - A write that waits for backpressure relief (the sealed queue is full and the
   background worker has not caught up, up to `sealed_wait_ms`) no longer stops
   other threads: they run and read during the wait, and on 3.14t a garbage
