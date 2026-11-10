@@ -41,7 +41,7 @@ A thread exception or an unraisable exception in a test fails that test.
 
 Current release support gates:
 
-- regular CPython 3.12, 3.13 and 3.14 on Linux, Windows and macOS, and 3.14t on
+- regular CPython 3.12, 3.13, 3.14 and 3.15 on Linux, Windows and macOS, and 3.14t on
   Linux, in `tests-pr.yml`, on pull requests and pushes to `main`;
 - the facade suite on a `Py_DEBUG` CPython 3.14 (`tests-pr.yml`'s `py-debug`
   job) and the core groups in an MSVC Debug build (`core-debug-windows`);
@@ -59,8 +59,8 @@ Current release support gates:
 `demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
 sanitizer. A release's "validation matrix green" means its full tier on the private tip,
 before `strip_lab.py` runs: only there do the lab legs run. On a pushed commit the full
-tier gives SKIP for both lab legs and exits 3, by design. The release note names the
-pushed commit and its private twin, whose tree differs only in `lab/` and the two maps.
+tier gives SKIP for both lab legs and exits 3, by design. The release note says that the
+full tier ran on a private commit whose tree differs from the tag's only in `lab/` and the two maps.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static

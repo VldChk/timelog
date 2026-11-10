@@ -2263,6 +2263,8 @@ mut("F-071-seams", "ci", "killed",
      '            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"\n', ""),
     why="the compat freethreading leg builds no test seams, so no GitHub job runs a seam test "
         "(test_f071_the_free_threaded_compat_legs_build_and_run_the_test_seams)")
+mut("cp12-e-2", "ci", "killed", (TPR, '"3.14", "3.15"]', '"3.14"]'),
+    why="3.15 ships wheels that no PR leg tests (test_f071_every_os_runs_every_python_and_every_suite)")
 # F-148: main runs the PR workflows, the release can call tests-pr and sanitizers, the badges show main.
 mut("F-148", "ci", "killed", (TPR, "  push:\n    branches: [main]\n", ""),
     why="a push to main runs no Release-mode, Windows or macOS suite again (v1.4.0; "

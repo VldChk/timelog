@@ -132,7 +132,7 @@ class Timelog(_CTimelog):
         snapshot-based and safe for concurrent reads from independent threads.
 
         Supported builds:
-            * Regular CPython 3.12-3.14 (single interpreter).
+            * Regular CPython 3.12-3.15 (single interpreter).
             * Isolated subinterpreters with per-interpreter GIL (3.12+).
             * Free-threaded CPython 3.14t (Py_GIL_DISABLED=1).
 
@@ -335,7 +335,9 @@ class Timelog(_CTimelog):
     def for_bulk_ingest(cls, **overrides: Unpack[TimelogOptions]) -> Self:
         """Create a Timelog for bulk ingestion (no background maintenance, large memtable).
 
-        Call ``flush()`` after loading to materialize pending writes.
+        After loading, call ``flush()``, then ``compact()``, then ``maint_step()`` until it returns False.
+        This preset runs no maintenance: ``flush()`` leaves one L0 segment per memtable, and a read searches
+        each one it overlaps.
         """
         defaults: TimelogOptions = {
             "maintenance": "disabled",
@@ -454,8 +456,11 @@ class Timelog(_CTimelog):
         TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
         A sized input (anything with len(), such as a list; both
         containers in the two-argument form) is checked whole before the first
-        record is stored, so a bad row stores nothing. Any other iterator is
-        checked and stored chunk by chunk. The engine commits in chunks of
+        record is stored, so a bad row stores nothing. Two cases still keep
+        the chunks stored before the error: the time-unit warning under
+        -W error, and, in the two-argument form, a container whose len()
+        differs from what it yields. Any other iterator is checked and stored
+        chunk by chunk. The engine commits in chunks of
         1,024 records either way, so a MemoryError during the insert, or a bad
         row of an iterator, leaves the chunks before it stored; the exception
         then carries a note with their count. For one all-or-nothing engine
@@ -695,6 +700,8 @@ class Timelog(_CTimelog):
 
     def delete(self, t1: SupportsIndex, t2: SupportsIndex | None = None) -> None:
         """Delete records at a point (``delete(ts)``) or range (``delete(t1, t2)``).
+
+        ``delete(t1, None)`` is a point delete; for an open end use ``del log[t1:]``.
 
         Raises:
             ValueError: If point delete at TL_TS_MAX (not representable as half-open).

@@ -24,6 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Free Threading :: 2 - Beta",
     "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: Database",
@@ -63,11 +64,11 @@ TIMELOG_BUILD_DEMOS = false
 TIMELOG_BUILD_SHARED = false
 
 [tool.cibuildwheel]
-# Build for regular CPython 3.12-3.14 on all supported OSes. Free-threaded
+# Build for regular CPython 3.12-3.15 on all supported OSes. Free-threaded
 # cp314t wheels are limited to Linux until macOS/Windows cp314t hosts are part
 # of the required CI matrix.
 # 3.13t is intentionally omitted (spec §6.10: "explicitly tested only").
-build = "cp312-* cp313-* cp314-* cp314t-manylinux_x86_64 cp314t-manylinux_aarch64"
+build = "cp312-* cp313-* cp314-* cp315-* cp314t-manylinux_x86_64 cp314t-manylinux_aarch64"
 skip = "*-musllinux_*"
 test-command = "pytest {project}/python/tests -q"
 # Bound the free-threaded stress/freethreading harnesses during the

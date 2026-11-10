@@ -72,7 +72,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `obj_or_none` fail both, though they still run. To do: annotate the value as `TimelogOptions` or the `Literal`, or
   `cast` it, and pass `append()`'s arguments by position.
 - Deprecated names warn with `DeprecationWarning` at your line, so `-W error` stops there, and timelog 2.0 removes
-  them. To do: replace `insert_on_error` and `extend_skipped` by converting timestamps first; replace the 13 flat
+  them. To do: delete `insert_on_error=False`, now the default; replace `insert_on_error=True` and `extend_skipped` by
+  converting timestamps first; replace the 13 flat
   keywords (`adaptive_<key>`, `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`) by
   `adaptive={...}` and `compaction={...}`; delete `alpha`, `hysteresis_pct`, `warmup_flushes`, `stale_flushes`,
   `failure_backoff_threshold` and `failure_backoff_pct`, which do nothing since 1.5. `stats()["adaptive"]` keys
@@ -103,9 +104,10 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `compaction_selection.select_l1_inputs` counts only the L1 segments a compaction replaces;
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
-- `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Constructor
-  errors read `Timelog() ...`, and tracebacks print `timelog.TimelogError`. To do: match exception types, not their
-  text or module path.
+- `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Some
+  constructor errors read differently: an unknown keyword, a string or number option of the wrong type and a rule
+  only the engine checks now name `Timelog()`. Tracebacks print `timelog.TimelogError`. To do: match exception types,
+  not their text or module path.
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
   the rest.
@@ -543,9 +545,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   payloads are ever new objects (references into a large pool, say) no
   longer grows it, and once deletes have taken about seven in eight of its
   distinct payloads away, the next write shrinks it; `close()` frees it. It
-  holds at least 2^31 distinct live payloads; a write that needs more raises
-  `MemoryError` ("out of memory") and stores nothing, while an `extend()`
-  keeps the chunks it stored before.
+  has room for 2^31 distinct live payloads; past that, a write that must grow
+  it raises `MemoryError`, "out of memory", and stores nothing, while an
+  `extend()` keeps the chunks it stored before.
 - Garbage collection visits a log's payloads in the order they were first
   stored, and only the payload table's entries. 1.4.0 walked every slot of a
   hash table and visited the payloads in address-hash order, which CPython
@@ -605,6 +607,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   included: a call releases at most N removed payloads and checks at most
   max(N, 4096) of them against the open readers. 1.4.0 walked the whole
   backlog on every write.
+- With the default `drain_batch_limit=0`, a reader that closes while another
+  thread frees payloads no longer leaves the payloads it held back queued until
+  the next call, as 1.4.0 could.
 
 #### Lifecycle, threads and maintenance
 
@@ -637,14 +642,16 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `close()` from another thread wait for a write's backpressure wait, up to
   `sealed_wait_ms`, as for any long call (see `docs/python-api.md`, Threads).
 - Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
-  `views()`, `retired_queue_len`) no longer wait for another thread's
+  `views()`, `retired_queue_len`) no longer wait for the whole of another thread's
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
   builds the rest of the interpreter keeps running during those calls. 1.4.0
   made every such read wait for the whole call while it held the GIL, which
   froze every Python thread for as long as the call ran. A second writer from
   another thread, outside the single-writer contract, still waits for the call
-  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls now
-  raises from it, where 1.4.0 could lose it in a payload's `__del__`.
+  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
+  while a write waits for backpressure relief or runs the flush of
+  `busy_policy="flush"`, now raises from it, where 1.4.0 could lose it in a
+  payload's `__del__`; the write's records stay stored.
 - A write that waits for backpressure relief (the sealed queue is full and the
   background worker has not caught up, up to `sealed_wait_ms`) no longer stops
   other threads: they run and read during the wait, and on 3.14t a garbage
@@ -691,6 +698,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Free-threaded 3.14t: another thread changing an `adaptive={...}` or
   `compaction={...}` dict while `Timelog(...)` reads it no longer crashes the
   process; the constructor checks a private copy of its keys.
+- `Timelog()`, `bulk_append()` and `page_spans()` hold their keyword arguments
+  for the whole call. A callback that emptied the caller's dict, as
+  `_thread.start_new_thread` passes it, could free one mid-call and crash the
+  process.
 - Free-threaded 3.14t: `close()` called just as another thread closes the last
   reader no longer frees the engine while that reader still reads it.
 - A second `reopen()` (or `__init__`) while one is running, from another
@@ -739,7 +750,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   flat keywords (the raw `_timelog.Timelog` keeps them until then).
 - The private `Timelog._min_ts` property, which 1.4.0 kept for older readers,
   is gone: read the public `min_ts_floor`.
-- Constructor errors name `Timelog()` and the parameter: `Timelog(foo=1)` reads
+- An unknown keyword names `Timelog()`: `Timelog(foo=1)` reads
   "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
   ..."). A configuration only the engine rejects (a page, memtable or OOO
   budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
@@ -749,8 +760,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
-- A constructor value of the wrong type, or an integer outside the C type,
-  names its parameter too, with the same exception type: `time_unit=None`
+- A string or number option of the wrong type, or an integer outside the C
+  type, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
@@ -791,6 +802,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `import timelog` no longer loads `importlib.metadata`, `tomllib` and
   `pathlib`; 1.4.0 imported them only to look up its version, most of its
   import time.
+- `import timelog` no longer imports `datetime`: in isolated subinterpreters,
+  on CPython 3.12 builds with a shared `_datetime` module and on 3.13 with two
+  such interpreters alive, that import crashed the process. A program's own
+  `import datetime` there still crashes; the fault is CPython's, and 3.14 does
+  not have it.
 - `from timelog import *` brings `TL_TS_MIN` and `TL_TS_MAX`, and type
   checkers accept `from timelog import TL_TS_MAX`; 1.4.0 left both out of
   `__all__`.
@@ -950,6 +966,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `to_numpy()`; the keywords are new; the classifiers add `Typing :: Typed`, CPython only and
   free-threading beta, and the project page links the documentation and this
   changelog.
+- Wheels for regular CPython 3.15 on Linux, macOS and Windows, and the 3.15
+  classifier; 1.4.0 has none, so pip on 3.15 builds it from the sdist, which
+  needs a C compiler. Free-threaded wheels stay at 3.14t.
 - The sdist holds only what builds and tests the package:
   `core/`, `bindings/`, `python/`, `CMakeLists.txt`, `pyproject.toml`,
   `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
@@ -984,7 +1003,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `docs/CI_TESTS.md` specifies the two rulesets for `main`, which
   are repository settings no file can prove: a change reaches `main` only
   through a pull request whose required checks pass, the release commit too,
-  and the admin cannot push to it. It lists the 29 required checks, every job
+  and the admin cannot push to it. It lists the 32 required checks, every job
   that runs on each pull request but Coverage. 1.4.0's list left out the ASan
   and CodeQL jobs, and no check was required.
 - A `v*` tag publishes to PyPI only when the tagged commit is on
@@ -1079,7 +1098,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### CI jobs
 
 - Tests-pr runs the core, binding, facade and demo tests on Linux, Windows
-  and macOS for CPython 3.12, 3.13 and 3.14, on Linux 3.14t with no
+  and macOS for CPython 3.12, 3.13, 3.14 and 3.15, on Linux 3.14t with no
   `PYTHON_GIL` set, and on native Linux arm64 for 3.13 and 3.14t, where hardware
   can reorder what an x86 host never does. Before, macOS built no core or binding test, 3.14t never
   ran the binding tests, and regular 3.14 ran the facade suite only in the

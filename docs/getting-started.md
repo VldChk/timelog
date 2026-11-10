@@ -22,7 +22,7 @@ from timelog import Timelog
 
 Runtime support:
 
-- CPython 3.12-3.14 regular builds.
+- CPython 3.12-3.15 regular builds.
 - Isolated subinterpreters with per-interpreter GIL.
 - CPython 3.14t free-threaded builds (`Py_GIL_DISABLED=1`) on supported wheels.
 
@@ -84,6 +84,9 @@ objects = [{"event": "a"}, {"event": "b"}, {"event": "c"}]
 
 log.bulk_append(timestamps, objects)
 log.flush()
+log.compact()
+while log.maint_step():
+    pass
 print(list(log[100:103]))  # [(100, {'event': 'a'}), (101, {'event': 'b'}), (102, {'event': 'c'})]
 log.close()
 ```

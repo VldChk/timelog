@@ -342,6 +342,11 @@ Conditions that change a row:
   that amortized O(1) per record.
 - The head's bound needs the head flush. At 32 out-of-order runs the flush is refused, and if the sealed queue is also
   full, `H` grows with every out-of-order write until a seal succeeds.
+- A read right after an out-of-order write takes a fresh snapshot, which copies the out-of-order head and sorts the
+  copy, O(H log H). Counted with callgrind on v1.5.0, 3,000 rounds of one append and one `ts in log` over 20,000
+  records: after a random-order append the read costs 111 times as much as after an in-order append. Under
+  `for_bulk_ingest()` it costs 385 times as much, since its head holds up to 4,369 records before a flush, against
+  1,024 at the default.
 - A run of deleted records costs one seek, O(K log P), when the delete is newer than every source but L1. If some L1
   segment is as new as the delete, the seek first checks each L1 segment it would pass and stops at the first such
   segment. While the active memtable holds records in the range, every deleted record counts in `D`, at O(log K) each.

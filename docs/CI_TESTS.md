@@ -8,7 +8,7 @@ and `main`'s push run do not cancel each other. The jobs of tests-pr (the items 
 
 | Job | Runner | CPython | Runs |
 |---|---|---|---|
-| `test` | ubuntu, windows, macos | 3.12, 3.13, 3.14 | items 1 to 6; the Linux 3.14 leg also item 7 |
+| `test` | ubuntu, windows, macos | 3.12, 3.13, 3.14, 3.15 | items 1 to 6; the Linux 3.14 leg also item 7 |
 | `test` | ubuntu | 3.14t | items 1 to 6 with no `PYTHON_GIL` set: the free-threaded build as users run it |
 | `test` | ubuntu-24.04-arm | 3.13, 3.14t | items 1 to 6 on native arm64, where hardware can reorder what an x86 host never does |
 | `typing` | ubuntu | 3.13 | item 8 |
@@ -147,6 +147,9 @@ the slash, with GitHub Actions as its source:
 27. `CodeQL / Analyze (python)`
 28. `Tests (PR) / test (ubuntu-24.04-arm, 3.13)`
 29. `Tests (PR) / test (ubuntu-24.04-arm, 3.14t)`
+30. `Tests (PR) / test (ubuntu-latest, 3.15)`
+31. `Tests (PR) / test (windows-latest, 3.15)`
+32. `Tests (PR) / test (macos-latest, 3.15)`
 
 The three ThreadSanitizer jobs fail the Sanitizers workflow on any report that
 involves timelog code (`demo/ci/validate_matrix.py tsan-gate`); they gate a

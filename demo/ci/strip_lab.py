@@ -16,9 +16,9 @@ commit of the result. Exit 1 if not, and no branch.
 
 It pushes nothing: the push is the owner's. From the top of the checkout, with demo/ci/pre-push installed:
     python3 demo/ci/strip_lab.py fix/review-2026-10 review-2026-10-public
-    git push origin review-2026-10-public:refs/heads/fix/review-2026-10
+    git push origin review-2026-10-public:refs/heads/review-2026-10-public
 A later run from a newer tip gives the same rewritten commits but a new top commit, so a new local name and
-git push --force-with-lease origin review-2026-10-public-2:refs/heads/fix/review-2026-10
+git push --force-with-lease origin review-2026-10-public-2:refs/heads/review-2026-10-public
 Never --tags, --all, --mirror or a bare branch name: the cp-* tags and the original branches hold lab/, and a commit
 stays readable by its ID after its ref is deleted.
 """

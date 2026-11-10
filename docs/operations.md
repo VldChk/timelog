@@ -165,9 +165,9 @@
   background log) raises `TimelogError` there. Open a new `Timelog` in the
   child.
 - Forking while another thread is inside a call on the log is unsupported: that
-  thread's locks stay held in the child (CPython already warns about `fork()` in a
-  multi-threaded process). With `multiprocessing`, prefer the `spawn` or
-  `forkserver` start method.
+  thread's locks stay held in the child, so `close()` there can wait forever
+  (CPython already warns about `fork()` in a multi-threaded process). With
+  `multiprocessing`, prefer the `spawn` or `forkserver` start method.
 
 ## Known Limits
 
@@ -177,10 +177,10 @@
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.
-- A log holds at least 2^31 distinct live payload objects (its payload
-  table's index is 32-bit). A write that needs more raises `MemoryError`
-  ("out of memory") and stores nothing; an `extend()` keeps the chunks it
-  stored before (see `docs/python-api.md`).
+- A log always has room for 2^31 distinct live payload objects: its payload
+  table's index is 32-bit. Past that, a write that must grow the table raises
+  `MemoryError`, "out of memory", and stores nothing; an `extend()` keeps the
+  chunks it stored before, as `docs/python-api.md` says.
 
 ## Common Failure Patterns
 

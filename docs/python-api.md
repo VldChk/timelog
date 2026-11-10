@@ -29,7 +29,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 ## Runtime Support
 
-- Regular CPython 3.12-3.14 builds are supported.
+- Regular CPython 3.12-3.15 builds are supported.
 - Isolated subinterpreters with a per-interpreter GIL are supported (Layer A complete).
 - Free-threaded CPython 3.14t (Py_GIL_DISABLED=1) is supported (Layer B complete).
   The extension declares `Py_mod_gil = Py_MOD_GIL_NOT_USED` and synchronizes all
@@ -48,12 +48,16 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `stats()`, `views()`, the properties) may run in any number of threads next to the writer. Lifecycle calls
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included.
-- A reader never waits for another thread's long call (`flush()`, `compact()`, `maint_step()`,
-  `stop_maintenance()`): those run with the thread state detached, the GIL released where there is one, and hold
-  no lock that readers take. On GIL builds the rest of the interpreter keeps running meanwhile.
+- A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
+  `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
+  can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
+  write's seal does. It waits attached: on GIL builds no other thread runs meanwhile, and on 3.14t a collection waits
+  for it.
 - A Ctrl-C while `flush()`, `compact()`, `maint_step()` or `stop_maintenance()` runs in the engine raises
-  `KeyboardInterrupt` from the call; the payloads it freed wait for the next call. One that lands while a payload's
-  `__del__` runs is printed and lost, as in any Python destructor.
+  `KeyboardInterrupt` from the call; the payloads it freed wait for the next call. So does one while a write waits
+  for backpressure relief or runs the flush of `busy_policy="flush"`: the write's records are stored, as when it
+  raises `TimelogBusyError`, and an `extend()` notes how many. One that lands while a payload's `__del__` runs is
+  printed and lost, as in any Python destructor.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
@@ -143,8 +147,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
   `ValueError`. A
   sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
-  before the first record is stored, so a bad row stores nothing. Any other iterator is checked and stored chunk by
-  chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
+  before the first record is stored, so a bad row stores nothing. Two cases still keep the chunks stored before the
+  error: the time-unit warning under `-W error`, and, in the two-argument form, a container whose `len()` differs
+  from what it yields. Any other iterator is checked and stored chunk by chunk, so a bad row keeps the chunks before
+  it. The engine commits every input in chunks of 1,024
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
@@ -256,7 +262,8 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 - `cutoff(ts)` -> delete before `ts`
 - `delete(ts)` -> point delete via half-open range
-- `delete(t1, t2)` -> delete range `[t1, t2)`
+- `delete(t1, t2)` -> delete range `[t1, t2)`. `delete(t1, None)` is `delete(t1)`, a point delete, as in 1.4.0. It
+  is not an open end, unlike `log[t1:]` and `to_dict(t1, None)`: use `del log[t1:]`.
 - `del log[ts]`
 - `del log[t1:t2]`
 - `delete_before(ts)`, `delete_range(t1, t2)`: the binding's names of `cutoff(ts)` and `delete(t1, t2)`; both work
@@ -278,7 +285,7 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 - `Timelog.for_streaming(**overrides)` — background maintenance + `busy_policy="flush"`.
 - `Timelog.for_bulk_ingest(**overrides)` — `maintenance="disabled"` + 16 MiB memtable +
-  `busy_policy="flush"`; flush/compact manually after the load.
+  `busy_policy="flush"`; after the load call `flush()`, `compact()`, then `maint_step()` until it returns `False`.
 - `Timelog.for_low_latency(**overrides)` — small memtable, `sealed_wait_ms=0`,
   `busy_policy="raise"`: every write must handle `TimelogBusyError` (the record is stored; never retry).
 
@@ -351,7 +358,7 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   (`RuntimeWarning`) is deduplicated per call site by Python's warning
   machinery; this counter is the monitorable signal for recurring drops.
 - `alloc_failures` (property) -> allocation failures in the drop callback
-  (each one is a deliberately leaked object, never a UAF).
+  (each keeps one removed payload alive until `close()`, never a UAF).
 - `min_ts_floor` (property) -> the configured `min_ts` retention floor or
   `None`. Distinct from `min_ts()`, which reports the smallest timestamp in
   the data.

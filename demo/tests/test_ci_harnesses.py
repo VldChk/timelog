@@ -683,7 +683,7 @@ class WorkflowTests(unittest.TestCase):
         jobs = _jobs("tests-pr.yml")
         test = jobs.get("test", "")
         for part in ("        os: [ubuntu-latest, windows-latest, macos-latest]\n",
-                     '        python-version: ["3.12", "3.13", "3.14"]\n',
+                     '        python-version: ["3.12", "3.13", "3.14", "3.15"]\n',
                      '          - os: ubuntu-latest\n            python-version: "3.14t"\n'):
             with self.subTest(part=part):
                 self.assertIn(part, test)

@@ -427,6 +427,10 @@ fsync, or flash wear — which is *cheaper* than a disk LSM and why the default 
   late records spread over a window keep 1.4.0's cost: with 1 % of 10M records in one window arriving late, at
   random over the history, and maintenance every 20,000 records, compaction copies 15.2 records per record, as in
   1.4.0 (in order: 1.006).
+- every stored record at the timestamp of the window's earliest new record, since the pages a compaction keeps hold
+  only records below that timestamp. A timestamp that gets records in every compaction is therefore copied whole each
+  time, and its cost grows with the square of its count. 240,000 records at one timestamp, compacted every 20,000,
+  copied 1,560,000 records, against 265,892 with distinct timestamps.
 - the whole window when a delete or a retention cutoff newer than its segment overlaps the segment's records
   (see "Pending deletes trigger compaction" above).
 
