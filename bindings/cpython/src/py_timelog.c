@@ -950,6 +950,29 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
  * spelling.
  *===========================================================================*/
 
+/* cp12-d-1: PyArg_ParseTupleAndKeywords borrows from the kwargs dict, and the
+ * three keyword entries (__init__, bulk_append, page_spans) then run Python
+ * code that can clear it: gc.get_objects() reaches the dict, and
+ * _thread.start_new_thread passes its own. A tuple of the values holds them for
+ * the call; Python cannot empty a tuple. NULL with an exception set. */
+static PyObject* tl_py_hold_kwargs(PyObject* kwds)
+{
+    if (kwds == NULL) {
+        return Py_NewRef(Py_None);
+    }
+    PyObject* vals = PyDict_Values(kwds);
+    PyObject* held = vals ? PyList_AsTuple(vals) : NULL;
+    Py_XDECREF(vals);
+    return held;
+}
+
+static void tl_py_release_held(PyObject* held)
+{
+    TL_PY_PRESERVE_EXC_BEGIN;
+    Py_DECREF(held);
+    TL_PY_PRESERVE_EXC_END;
+}
+
 typedef struct { Py_ssize_t v; int set; const char* name; } tl_py_opt_ssize_t;
 typedef struct { long long v; int set; const char* name; } tl_py_opt_ll_t;
 typedef struct { double v; int set; const char* name; } tl_py_opt_double_t;
@@ -1617,8 +1640,12 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog initialization already in progress");
         return -1;
     }
-    int rc = pytimelog_init_impl(self, args, kwds);
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    int rc = held ? pytimelog_init_impl(self, args, kwds) : -1;
     atomic_store_explicit(&self->initializing, 0, memory_order_release);
+    if (held) {
+        tl_py_release_held(held);
+    }
     return rc;
 }
 
@@ -2464,7 +2491,7 @@ tl_py_buffer_fmt_is_native_i64(const char* fmt)
 }
 
 static PyObject*
-PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
     CHECK_CLOSED(self);
 
@@ -3498,9 +3525,9 @@ static PyObject* PyTimelog_point(PyTimelog* self, PyObject *const *args, Py_ssiz
  * @param kind "segment" (currently supported value)
  * @return PageSpanIter iterator
  */
-static PyObject* PyTimelog_page_spans(PyTimelog* self,
-                                       PyObject* args,
-                                       PyObject* kwds)
+static PyObject* page_spans_impl(PyTimelog* self,
+                                 PyObject* args,
+                                 PyObject* kwds)
 {
     static char* kwlist[] = {"t1", "t2", "kind", NULL};
     PyObject* t1_obj;
@@ -3701,6 +3728,31 @@ static PyGetSetDef PyTimelog_getset[] = {
 
     {NULL, NULL, NULL, NULL, NULL}
 };
+
+/* cp12-d-1: the keyword entries hold their arguments (tl_py_hold_kwargs). */
+static PyObject*
+PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    PyObject* r = bulk_append_impl(self, args, kwds);
+    tl_py_release_held(held);
+    return r;
+}
+
+static PyObject*
+PyTimelog_page_spans(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    PyObject* r = page_spans_impl(self, args, kwds);
+    tl_py_release_held(held);
+    return r;
+}
 
 /*===========================================================================
  * Method Table
