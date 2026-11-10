@@ -128,3 +128,5 @@ cdb0162 none  # F-057, cp10-b-15: one comment in the facade
 33524ed none  # F-170, CP11's runner: benchmarks/micro.py rounds a figure to one decimal; it ships in no wheel, and no test reads it
 ff815ad none  # cp11-a-1 (cp11-fix-a): comments only, TL_EINTERNAL in timelog.h's tl_flush and tl_maint_step lists
 71e877a none  # cp11-a-2 (cp11-fix-a): maint_step() on a background log raises the same TL_ESTATE TimelogError in the same cases, with a message that names the mode; it no longer drains before raising, a drain the next call runs
+9ffed5ad9 none  # F-252, cp12-c-4 (cp12-fix-binding): bulk_append's busy raise no longer drains before it raises, as append, extend and the deletes do; the next call drains, and no test can see it: __del__ and weakref callbacks save the exception
+6528147e8 none  # F-257, cp12-c-3, cp12-c-5 (cp12-fix-binding): comments and the alloc_failures docstring say a failed drop keeps its payload until close(); one comment on PageSpan's tp_clear

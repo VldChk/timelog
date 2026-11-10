@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as _datetime
 import operator
 from typing import TYPE_CHECKING, Literal, SupportsIndex, TypedDict, cast
 
@@ -97,13 +96,15 @@ def _coerce_ts(x: object) -> int:
     except TypeError:
         # The two mistakes every user makes once: teach, don't scold. The
         # tests and texts of the C tl_py_coerce_ts, so append() and extend()
-        # give one hint (CP3-B-13).
+        # give one hint (CP3-B-13). A datetime is told by its type's name,
+        # as C does: importing datetime crashes CPython 3.12 and 3.13 in a
+        # second isolated interpreter (F-251).
         if isinstance(x, float):
             raise TypeError(
                 f"timestamps are integers in the log's time_unit, not float "
                 f"({x!r}); use int(x), or a finer time_unit"
             ) from None
-        if type(x) in (_datetime.datetime, _datetime.date):
+        if type(x).__module__ == "datetime" and type(x).__qualname__ in ("datetime", "date"):
             raise TypeError(
                 "timestamps are integers in the log's time_unit; for a "
                 "datetime use int(dt.timestamp() * 1000) with "

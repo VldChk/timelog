@@ -131,7 +131,11 @@ KILLS = {
            "F-130": "extension_import_smoke", "F-136-raising-row-rolled-back": "ebusy_raise_triggers_exception"},
     "py-dbg": {"F-093": "PyObject_CallFinalizerFromDealloc"},
     "py-ft": {"gil-used": "test_import_does_not_enable_gil"},
-    "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached"},
+    "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached",
+                 # the stall test sees F-003's in-engine wait in about 2 runs of 3 on 3.13; the write's Ctrl-C test
+                 # sees that wait run the drain's __del__ inside the call in 18 of 18 (cp12-fix-binding)
+                 "F-003": r"test_f003_a_backpressure_wait_stalls_no_other_thread|"
+                          r"test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write\[wait\]"},
     "py-tsanft": {"F-177": "ThreadSanitizer: reported"},
     "ci": {"F-001-guard": "test_f145_live_tree_is_clean"},
     "consumer": {  # the script stops at its first failed check: its message names the check
@@ -403,8 +407,8 @@ mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 _RAISE_POLICY = "            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {"
 mut("F-091", "py", "killed",
-    (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL &&\n" + _RAISE_POLICY,
-     "        if (0 && st == TL_EBUSY && deferred_busy != NULL &&   /* MUTANT */\n" + _RAISE_POLICY),
+    (PYT, "        if (st == TL_EBUSY && deferred_busy != NULL && !PyErr_Occurred() &&\n" + _RAISE_POLICY,
+     "        if (0 && st == TL_EBUSY && deferred_busy != NULL && !PyErr_Occurred() &&   /* MUTANT */\n" + _RAISE_POLICY),
     why="stack 07: extend() raises EBUSY mid-stream and drops the rest")
 _NOTE = "(void)tl_py_live_note_n(hctx, &{}, 1, tl_py_pin_epoch_now(hctx), 1);"   # one payload per hold, as 1.4.0
 mut("F-092", "py-ft", "killed",
@@ -1778,8 +1782,10 @@ mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a 
                                           "            raise TimelogError(\"Timelog is closed\")\n", ""),
     why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
         "(test_f019_a_closed_log_raises_before_checking_a_row)")
-mut("F-019-hint", "py", "killed", ("python/timelog/_api.py", "        if type(x) in (_datetime.datetime, _datetime.date):\n",
-                                   "        if isinstance(x, _datetime.datetime):   # MUTANT: the 1.4.0 test\n"),
+mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
+                                   "        if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
+                                   "        if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
+                                   "   # MUTANT: the 1.4.0 test, isinstance(x, datetime.datetime)\n"),
     why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
         "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
 mut("F-012-append-names", "py", "killed",
@@ -3277,6 +3283,36 @@ mut("publish-pop-one-hold", "core-san", "killed",
 mut("F-184-noisy-gate", "ci", "killed", (AB, "if sp >= NOISY and ratio <= gate:", "if sp >= NOISY:"),
     why="a row with spread 0.10 or more is never gated: an 8 times slower count_sealed_ooo reads NOISY "
         "(test_f184_a_noisy_row_above_its_gate_is_a_regression; cp11-d-3)")
+
+# ---- cp12-fix-binding (CP12 fix round): the verifiers' killers --------------------------------------------------------
+mut("cp12-d-1-hold", "py", "killed",
+    (PYT, "    PyObject* vals = PyDict_Values(kwds);\n", "    PyObject* vals = PyList_New(0);   /* MUTANT: hold nothing */\n"),
+    kills="f250_a_call_holds_its_keyword_arguments",
+    why="a callback that clears the call's kwargs dict frees what __init__, bulk_append and page_spans parsed "
+        "(test_f250_a_call_holds_its_keyword_arguments; F-250, cp12-d-1)")
+mut("cp12-c-1-datetime", "py", "killed",
+    ("python/timelog/_api.py", "import operator\n", "import datetime   # MUTANT: the package imports datetime\nimport operator\n"),
+    kills="f251_two_isolated_interpreters_import_timelog",
+    why="CPython 3.12's and 3.13's _datetime crash the process in a second isolated interpreter that imports timelog "
+        "(test_f251_two_isolated_interpreters_import_timelog; F-251, cp12-c-1, cp12-e-1)")
+mut("cp12-a-1-again", "py", "killed",
+    (PYH, "        atomic_store_explicit(&ctx->drain_again, 1, memory_order_seq_cst);\n",
+     "        (void)0;   /* MUTANT: no second pass asked */\n"),
+    kills="f252_a_reader_exit_inside_a_drain_strands_nothing",
+    why="a reader that closes during a drain leaves its payloads queued after both calls return "
+        "(test_py_handle.c's f252_a_reader_exit_inside_a_drain_strands_nothing; F-252, cp12-a-1)")
+mut("F-002-ctrl-c-wait", "py-hooks", "killed",
+    (PYT, "    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;\n", "    return st;   /* MUTANT: no signal check after the wait */\n"),
+    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[wait\]|$)",   # its own param only
+    why="a Ctrl-C during a write's backpressure wait is taken and lost by a payload's __del__ in the write's drain "
+        "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[wait]; cp11-c-2's other windows)")
+mut("F-002-ctrl-c-busy", "py-hooks", "killed",
+    (PYT, "        if (PyErr_CheckSignals() < 0) {\n            return -1;   /* a Ctrl-C during the flush, as in the wait above */\n"
+          "        }\n", "        /* MUTANT: no signal check after the busy flush */\n"),
+    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[busyflush\]|$)",   # its own param only
+    why="a Ctrl-C during the flush that busy_policy='flush' runs on a write's EBUSY is taken and lost by a payload's "
+        "__del__ in the write's drain (test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[busyflush]; "
+        "cp11-c-2's other windows)")
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

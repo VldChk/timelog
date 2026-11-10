@@ -18,7 +18,8 @@
  *   stamped below a pin's stamp was pushed before that pin's snapshot
  * - pin list, blocked lists: under pin_lock
  * - pending and ready lists: the drainer's, ordered between drainers by
- *   drain_guard (acquire test-and-set, release clear)
+ *   drain_guard (test-and-set, clear); its hand-off to a second pass,
+ *   drain_again, is seq_cst (tl_py_begin_drain)
  * - Stack push CAS: ACQ_REL (make node fields visible and chain producers)
  * - Stack exchange (drain): ACQ_REL (see all pushed nodes)
  */
@@ -423,7 +424,25 @@ tl_py_retired_push(tl_py_handle_ctx_t* ctx,
 static void
 tl_py_end_drain(tl_py_handle_ctx_t* ctx)
 {
-    atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_release);
+    atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_seq_cst);
+}
+
+/* 1 when this call takes drain_guard. One drainer at a time; this also stops
+ * re-entry from a payload __del__. A caller that finds it taken may hold nodes
+ * pushed after the running drain claimed the stack, as a closing reader's
+ * hand-back (cp12-a-1): it asks for another pass, then tries once more in case
+ * the holder has ended. The four operations are seq_cst, so either that try
+ * sees the guard clear or the holder's exchange in tl_py_drain_retired sees
+ * drain_again. A holder whose re-take fails asks the new holder the same way. */
+static int
+tl_py_begin_drain(tl_py_handle_ctx_t* ctx)
+{
+    if (atomic_flag_test_and_set_explicit(&ctx->drain_guard,
+                                          memory_order_acquire)) {
+        atomic_store_explicit(&ctx->drain_again, 1, memory_order_seq_cst);
+        return !atomic_flag_test_and_set_explicit(&ctx->drain_guard, memory_order_seq_cst);
+    }
+    return 1;
 }
 
 /* Room for `needed` more entries, in a table not too sparse: one whose live
@@ -482,6 +501,7 @@ tl_status_t tl_py_handle_ctx_init(tl_py_handle_ctx_t* ctx,
     atomic_init(&ctx->drained_count, 0);
     atomic_init(&ctx->alloc_failures, 0);
     atomic_flag_clear_explicit(&ctx->drain_guard, memory_order_release);
+    atomic_init(&ctx->drain_again, 0);
     atomic_init(&ctx->pin_epoch, 0);
     ctx->pin_head = NULL;
     ctx->pin_tail = NULL;
@@ -761,7 +781,8 @@ void tl_py_on_drop_handle(void* on_drop_ctx, tl_ts_t ts, tl_handle_t handle)
     /* libc malloc -- the thread may be detached: no Python allocator. */
     tl_py_drop_node_t* node = (tl_py_drop_node_t*)malloc(sizeof(*node));
     if (node == NULL) {
-        /* Leak the object rather than risk UAF without GIL. */
+        /* Keep the payload until close() rather than risk a UAF without an
+         * attached thread state: the live table still holds its reference. */
         atomic_fetch_add_explicit(&ctx->alloc_failures, 1, memory_order_relaxed);
         return;
     }
@@ -862,24 +883,10 @@ static void tl_py_list_add_all(tl_py_drop_node_t** head, tl_py_drop_node_t** tai
     }
 }
 
-size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
+/* One pass of a drain, with drain_guard held: pending and ready are the
+ * drainer's, nobody else writes them. */
+static size_t tl_py_drain_pass(tl_py_handle_ctx_t* ctx, int force)
 {
-#ifndef NDEBUG
-    assert(tl_py_attached_to_interp(ctx) &&
-           "tl_py_drain_retired requires owning interpreter");
-#endif
-
-    /* Fast path: nothing pushed, nothing claimed, nothing left over. */
-    if (!force && !tl_py_drain_lists_nonempty(ctx)) {
-        return 0;
-    }
-    /* One drainer at a time; also stops re-entry from a payload __del__.
-     * pending and ready are the drainer's: nobody else writes them. */
-    if (atomic_flag_test_and_set_explicit(&ctx->drain_guard,
-                                          memory_order_acquire)) {
-        return 0;
-    }
-
     /* The previous call's leftovers go first. */
     tl_py_drop_node_t* rel_head = atomic_load_explicit(&ctx->ready_head,
                                                        memory_order_relaxed);
@@ -1059,7 +1066,33 @@ size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
         atomic_fetch_add_explicit(&ctx->drained_count, count,
                                   memory_order_relaxed);
     }
-    tl_py_end_drain(ctx);
+    return count;
+}
+
+size_t tl_py_drain_retired(tl_py_handle_ctx_t* ctx, int force)
+{
+#ifndef NDEBUG
+    assert(tl_py_attached_to_interp(ctx) &&
+           "tl_py_drain_retired requires owning interpreter");
+#endif
+
+    /* Fast path: nothing pushed, nothing claimed, nothing left over. */
+    if (!force && !tl_py_drain_lists_nonempty(ctx)) {
+        return 0;
+    }
+    if (!tl_py_begin_drain(ctx)) {
+        return 0;
+    }
+    /* Another pass while a caller found the guard taken (cp12-a-1).
+     * ponytail: a limited drain takes no extra pass, so it keeps its bound per
+     * call; what it leaves waits for the next call, as its leftovers do. */
+    size_t count = 0;
+    do {
+        count += tl_py_drain_pass(ctx, force);
+        tl_py_end_drain(ctx);
+    } while ((force || ctx->drain_batch_limit == 0) &&
+             atomic_exchange_explicit(&ctx->drain_again, 0, memory_order_seq_cst) &&
+             tl_py_begin_drain(ctx));
     return count;
 }
 

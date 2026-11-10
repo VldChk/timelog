@@ -497,6 +497,9 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
  */
 static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
 {
+    if (PyErr_Occurred()) {
+        return -1;   /* a Ctrl-C in the write's wait (tl_py_unlock_after_write) */
+    }
     /* Count every surfaced write-path EBUSY regardless of policy so
      * operators can alert on chronic backpressure even under 'silent'
      * or 'flush' (v1.3 usability lab: stats offered no trace). */
@@ -515,6 +518,9 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
 #ifndef NDEBUG
             fprintf(stderr, "WARNING: flush after EBUSY failed: %d\n", flush_st);
 #endif
+        }
+        if (PyErr_CheckSignals() < 0) {
+            return -1;   /* a Ctrl-C during the flush, as in the wait above */
         }
     }
 
@@ -855,7 +861,10 @@ tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
     st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;
     tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
-    return st;
+    /* A Ctrl-C during the wait raises from the write through its busy path,
+     * the record stored: the write's drain would run a payload's __del__
+     * first, which takes the interrupt and loses it (cp11-c-2). */
+    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;
 }
 
 /*
@@ -949,6 +958,29 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
  * adaptive={...} / compaction={...} dicts, whose options carry their dict
  * spelling.
  *===========================================================================*/
+
+/* cp12-d-1: PyArg_ParseTupleAndKeywords borrows from the kwargs dict, and the
+ * three keyword entries (__init__, bulk_append, page_spans) then run Python
+ * code that can clear it: gc.get_objects() reaches the dict, and
+ * _thread.start_new_thread passes its own. A tuple of the values holds them for
+ * the call; Python cannot empty a tuple. NULL with an exception set. */
+static PyObject* tl_py_hold_kwargs(PyObject* kwds)
+{
+    if (kwds == NULL) {
+        return Py_NewRef(Py_None);
+    }
+    PyObject* vals = PyDict_Values(kwds);
+    PyObject* held = vals ? PyList_AsTuple(vals) : NULL;
+    Py_XDECREF(vals);
+    return held;
+}
+
+static void tl_py_release_held(PyObject* held)
+{
+    TL_PY_PRESERVE_EXC_BEGIN;
+    Py_DECREF(held);
+    TL_PY_PRESERVE_EXC_END;
+}
 
 typedef struct { Py_ssize_t v; int set; const char* name; } tl_py_opt_ssize_t;
 typedef struct { long long v; int set; const char* name; } tl_py_opt_ll_t;
@@ -1617,8 +1649,12 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog initialization already in progress");
         return -1;
     }
-    int rc = pytimelog_init_impl(self, args, kwds);
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    int rc = held ? pytimelog_init_impl(self, args, kwds) : -1;
     atomic_store_explicit(&self->initializing, 0, memory_order_release);
+    if (held) {
+        tl_py_release_held(held);
+    }
     return rc;
 }
 
@@ -2116,7 +2152,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
     if (st == TL_OK || st == TL_EBUSY) {
         /* The payloads were registered before the engine call
          * (tl_py_prenote_and_lock); nothing to note here. */
-        if (st == TL_EBUSY && deferred_busy != NULL &&
+        if (st == TL_EBUSY && deferred_busy != NULL && !PyErr_Occurred() &&
             atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {
             atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
             *deferred_busy = 1;
@@ -2342,6 +2378,7 @@ error_seq:
                 /* This chunk is committed (EBUSY raise) or already rolled
                  * back (true failure); either way error_stream must not
                  * DECREF it again. */
+                committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
                 n = 0;
                 goto error_stream;
             }
@@ -2364,6 +2401,7 @@ error_seq:
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
                                       /*drain_now=*/1, &busy_seen) < 0) {
+            committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
@@ -2464,7 +2502,7 @@ tl_py_buffer_fmt_is_native_i64(const char* fmt)
 }
 
 static PyObject*
-PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
     CHECK_CLOSED(self);
 
@@ -2718,7 +2756,6 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
                         "All records were committed. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {
-                    tl_py_drain_retired(hctx, 0);
                     tl_py_handle_ctx_decref(hctx);
                     Py_DECREF(seq);
                     return NULL;
@@ -3498,9 +3535,9 @@ static PyObject* PyTimelog_point(PyTimelog* self, PyObject *const *args, Py_ssiz
  * @param kind "segment" (currently supported value)
  * @return PageSpanIter iterator
  */
-static PyObject* PyTimelog_page_spans(PyTimelog* self,
-                                       PyObject* args,
-                                       PyObject* kwds)
+static PyObject* page_spans_impl(PyTimelog* self,
+                                 PyObject* args,
+                                 PyObject* kwds)
 {
     static char* kwlist[] = {"t1", "t2", "kind", NULL};
     PyObject* t1_obj;
@@ -3693,7 +3730,8 @@ static PyGetSetDef PyTimelog_getset[] = {
      "Approximate number of objects in retired queue awaiting DECREF.", NULL},
 
     {"alloc_failures", (getter)PyTimelog_get_alloc_failures, NULL,
-     "Number of allocation failures in on_drop callback (objects leaked).", NULL},
+     "Number of allocation failures in on_drop callback (each keeps a "
+     "removed payload alive until close()).", NULL},
 
     {"busy_events", (getter)PyTimelog_get_busy_events, NULL,
      "Cumulative write-path backpressure (TL_EBUSY) events, counted under "
@@ -3701,6 +3739,31 @@ static PyGetSetDef PyTimelog_getset[] = {
 
     {NULL, NULL, NULL, NULL, NULL}
 };
+
+/* cp12-d-1: the keyword entries hold their arguments (tl_py_hold_kwargs). */
+static PyObject*
+PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    PyObject* r = bulk_append_impl(self, args, kwds);
+    tl_py_release_held(held);
+    return r;
+}
+
+static PyObject*
+PyTimelog_page_spans(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    PyObject* r = page_spans_impl(self, args, kwds);
+    tl_py_release_held(held);
+    return r;
+}
 
 /*===========================================================================
  * Method Table

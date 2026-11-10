@@ -154,6 +154,69 @@ def test_f002_a_ctrl_c_in_a_long_call_raises_and_the_drain_waits(compat_package_
     assert (out["in_call"], out["after_read"], out["len"]) == (0, 2000, 0), f"a payload was lost or ran early {out}"
 
 
+_CTRL_C_WRITE = dedent(
+    """
+    import json, os, signal, threading, time
+    from timelog import Timelog
+
+    class D:
+        ran = 0
+        def __del__(self):
+            D.ran += 1
+
+    wait = os.environ["WINDOW"] == "wait"
+    if wait:                                        # the worker's flush parks; a write waits for it
+        log = Timelog(busy_policy="silent", sealed_max_runs=1, memtable_max_bytes=64 << 10, sealed_wait_ms=20000)
+        log.stop_maintenance()
+    else:                                           # a write's EBUSY runs the flush, which parks, on its own thread
+        log = Timelog(maintenance="disabled", busy_policy="flush", sealed_max_runs=1, memtable_max_bytes=64 << 10)
+    log.append(0, D())
+    ts = 1
+    while log.stats()["memtable"]["sealed_runs"] == 0:   # seal one run that holds record 0
+        log.extend([(t, None) for t in range(ts, ts + 1000)])
+        ts += 1000
+    log.delete_range(0, 1)                          # that run's flush drops record 0: the seam parks there
+    main, ev = threading.get_ident(), "backpressure_waits" if wait else "busy_events"
+
+    def kick():                                     # SIGINT once the flush parks and the write is in its wait
+        while Timelog._test_holds() < 1 or log.stats()["operational"][ev] < 1:
+            time.sleep(0.001)
+        time.sleep(0.1)
+        signal.pthread_kill(main, signal.SIGINT)
+
+    threading.Thread(target=kick).start()
+    if wait:
+        log.start_maintenance()
+    raised, writes, before = False, 0, len(log)
+    try:
+        while log.stats()["operational"][ev] == 0:  # until one write waited, or ran the flush
+            log.append(ts + writes, None)
+            writes += 1
+        time.sleep(1)                               # a lost interrupt raises nowhere
+    except KeyboardInterrupt:
+        raised = True
+    in_call = D.ran
+    stored = len(log) - before                      # a read drains what the write left queued
+    out = {"raised": raised, "stored_past_writes": stored - writes, "in_call": in_call, "after_read": D.ran}
+    log.close()
+    print(json.dumps(out))
+    """
+)
+
+
+@pytest.mark.parametrize("window", ["wait", "busyflush"])
+def test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(compat_package_root, window):
+    """F-002, cp11-c-2's other windows: a Ctrl-C that lands while a write waits for backpressure relief, or while its
+    EBUSY runs busy_policy="flush", raises KeyboardInterrupt from the write, its record stored, as busy_policy="raise"
+    raises. Without the signal check the write's drain runs the dropped payload's __del__ first, which takes the
+    interrupt: CPython prints it and loses it, and that __del__ never runs its body."""
+    _require_hooks()
+    out = _run_child(_CTRL_C_WRITE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": "2000000", "WINDOW": window})
+    assert out["raised"], f"the Ctrl-C was lost in the write's drain {out}"
+    assert out["stored_past_writes"] == 1, f"the interrupted write did not store its record {out}"
+    assert (out["in_call"], out["after_read"]) == (0, 1), f"the payload ran early or not at all {out}"
+
+
 def test_f173_one_core_lock_hold_per_write():
     """F-173: a write takes core_lock once (test builds count the acquisitions): lock_writable, the F-152 insert epoch,
     the payloads' live-table registration (under live_lock, the edge core_lock -> live_lock) and the engine insert
@@ -383,10 +446,11 @@ def test_f003_a_backpressure_wait_stalls_no_other_thread(compat_package_root):
     core_lock: an unrelated thread keeps running (GIL builds), a collection does not wait for it (3.14t) and neither
     does a reader. 1.4.0 waited inside the engine write call, attached and under core_lock."""
     _require_hooks()
-    out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(HOLD * 1e6))})
+    hold = 3 * HOLD   # cp12-a-3: under load the setup ate a 1 s hold, and a collection took 0.342 s
+    out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(hold * 1e6))})
     w = out["write"]
-    assert w >= HOLD / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
-    # F-219: the defect stalls each of these for the whole wait (>= w); a collection under load took 0.157 s.
+    assert w >= hold / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
+    # F-219: the defect stalls each of these for the whole wait (>= w); load alone, under 0.5 s.
     assert out["gap"] < w / 2, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
     assert out["gc"] < w / 2, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
     assert out["read"] < w / 2, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"
