@@ -2051,9 +2051,7 @@ TEST_DECLARE(f047_build_merges_l1_instead_of_sorting) {
 #endif /* TL_TEST_HOOKS */
 
 /* F-044: an L0 addition goes in by generation among the kept L0 segments, not
- * at the end. A compaction that rebased over a flush adds its residual
- * tombstone segment, older than the flushed one; a flush can publish after a
- * compaction that selected later. Generations wrap modulo 2^32 (F-197): base
+ * at the end. Generations wrap modulo 2^32 (F-197): base
  * L0 {MAX - 1, 1}, additions 0 and MAX, in that order. */
 TEST_DECLARE(f044_builder_places_l0_by_generation) {
     tl_alloc_ctx_t alloc;

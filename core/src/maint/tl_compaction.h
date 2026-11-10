@@ -46,9 +46,7 @@
  * instead of discarding the merge. It holds flush_mu from its first build to
  * the swap, so no flush lands between a build and its compare: the rebuild
  * cannot lose, and no merge is thrown away (CP5-A-1). The rebuilt manifest
- * must still hold every input (the builder's removal check), and L0
- * additions are placed by generation, so a residual tombstone segment and
- * the newer flushed segments stay in generation order.
+ * must still hold every input (the builder's removal check).
  *
  * Thread Safety:
  * - One compaction runs at a time: the background worker is the only
@@ -112,29 +110,14 @@ typedef struct tl_compact_ctx {
     tl_snapshot_t*      snapshot;        /* Pinned snapshot (for tombs + seq) */
     tl_seq_t            applied_seq;     /* Tombstone watermark for outputs */
 
-    /* Effective tombstone sets (two distinct sets with different purposes)
-     *
-     * tombs:         Union of tombstones from INPUT segments only (unclipped).
-     *                Used for: residual tombstone computation (tombstones that
-     *                extend beyond the merged output window range).
-     *
-     * tombs_clipped: Tombstones from snapshot (global), clipped to output
-     *                window range [first_window_start, last_window_end).
-     *                Used for: record filtering during the K-way merge.
-     *
-     * Using the wrong set causes incorrect results:
-     * - tombs_clipped for residuals → misses tombstones outside window
-     * - tombs for filtering → applies tombstones from outside compaction scope
-     */
-    tl_intervals_t      tombs;           /* From input segments, unclipped */
-    tl_intervals_t      tombs_clipped;   /* From snapshot, clipped to output range */
+    /* The merge's filter: the snapshot's tombstones (all of them, not only
+     * the inputs'), clipped to the output window range. */
+    tl_intervals_t      tombs_clipped;
 
     /* Output segments */
     tl_segment_t**      output_l1;       /* New L1 segments */
     size_t              output_l1_len;
     size_t              output_l1_cap;
-
-    tl_segment_t*       residual_tomb;   /* Tombstone-only L0 for residuals */
 
     /* Configuration (copied from tl) */
     tl_grid_t           grid;            /* The windows of this compaction */
@@ -234,9 +217,7 @@ tl_status_t tl_compact_select(tl_compact_ctx_t* ctx);
  *
  * The merge filters out records covered by the snapshot tombstone set
  * (clipped to the output window range), partitions surviving records
- * along window boundaries to form L1 segments, and builds a residual
- * tombstone-only L0 segment for any tombstone portions that extend
- * outside the output range.
+ * along window boundaries to form L1 segments.
  *
  * It cuts each window's records into pages as it emits them (F-108), and
  * merges no page an L1 input keeps (F-103): the full pages before the one its

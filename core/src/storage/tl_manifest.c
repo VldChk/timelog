@@ -400,8 +400,8 @@ static tl_status_t validate_removals(tl_segment_t* const* base_arr, uint32_t bas
 static tl_status_t validate_adds(const tl_manifest_builder_t* mb) {
     const tl_manifest_t* base = mb->base;
 
-    /* ponytail: add_l0 holds a flush's segment or a compaction's residual,
-     * so its checks stay linear in its length. */
+    /* ponytail: add_l0 holds a flush's segment, so its checks stay linear in
+     * its length. */
     for (size_t i = 0; i < mb->add_l0_len; i++) {
         const tl_segment_t* seg = mb->add_l0[i];
         if (seg == NULL || seg->level != TL_SEG_L0 ||
@@ -518,10 +518,7 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
     }
 
     /* L0 is in generation order, oldest first: surviving base segments keep
-     * theirs, and each addition goes in by its generation. Appending put
-     * generations out of order when a compaction's residual met a newer L0
-     * segment: one a flush published while the compaction merged (F-044's
-     * rebase), or a flush that started before the compaction selected. */
+     * theirs, and each addition goes in by its generation (F-044). */
     if (new_l0_count > 0) {
         if (mb->base != NULL) {
             for (uint32_t i = 0; i < mb->base->n_l0; i++) {

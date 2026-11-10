@@ -55,8 +55,8 @@ the time unit: R is `target_records`, or 65,536 when it is 0. Every log picks bu
   seq s and an L0 delete T at or below s: T was in that snapshot, in the memview or in L0, and the merge's filter set
   read both (`tl_snapshot_collect_tombstones()`), so the merge dropped every input record written before T. A record
   written after T sits in T's memrun or a later one, and T outlives a merge only from a memrun not yet flushed or an
-  L0 segment not selected; selection takes an L0 prefix, so no later record under T was an input. A residual of T
-  lies outside its merge's windows (F-041), and page sharing keeps no page under a delete newer than the input
+  L0 segment not selected; selection takes an L0 prefix, so no later record under T was an input. A compaction
+  leaves no residual of T (F-041), and page sharing keeps no page under a delete newer than the input
   (D19), so the argument holds for kept pages too. The check costs one pass over the L0 deletes, a binary search in
   L1 for each, and one seek per overlapping segment whose watermark is not below the delete. The generation has no
   validator: reads use it only to order ties, and the switch tests' range reads compare a tie record for record.

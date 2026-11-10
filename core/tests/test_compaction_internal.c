@@ -336,7 +336,7 @@ TEST_DECLARE(cint_merge_with_tombstones) {
  * multiple windows and produces properly aligned L1 outputs with correct
  * window_start/window_end values.
  *
- * This catches regressions in window alignment or residual tombstone emission.
+ * This catches regressions in window alignment.
  */
 TEST_DECLARE(cint_merge_multi_window) {
     tl_config_t cfg;
@@ -390,68 +390,6 @@ TEST_DECLARE(cint_merge_multi_window) {
 
     tl_compact_ctx_destroy(&ctx);
     tl_close(tl);
-}
-
-/* The residual of a compaction capped to the output window [0, 100) (window
- * size 100) whose only input is one tombstone: tl_compact_merge on a context
- * built by hand, since selection never caps the output this way (F-041). It
- * must be the single tombstone-only interval want. */
-static void residual_case(tl_interval_t tomb, tl_interval_t want) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.window_size = 100;
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-
-    tl_compact_ctx_t ctx;
-    tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire_internal(tl, &tl->alloc, &ctx.snapshot));
-    ctx.applied_seq = TL_MAX((tl_seq_t)1, tl_snapshot_seq(ctx.snapshot));
-
-    tl_segment_t* seg = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc, NULL, 0, &tomb, 1,
-                                                   cfg.target_page_bytes, 1, &seg));
-    ctx.input_l0 = tl__malloc(ctx.alloc, sizeof(tl_segment_t*));
-    TEST_ASSERT_NOT_NULL(ctx.input_l0);
-    ctx.input_l0[0] = seg;
-    ctx.input_l0_len = 1;
-    ctx.output_min_ts = 0;   /* the output: window [0, 100) */
-    ctx.output_max_ts = 0;
-    ctx.generation = 1;
-
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
-
-    TEST_ASSERT_NOT_NULL(ctx.residual_tomb);
-    TEST_ASSERT(tl_segment_is_tombstone_only(ctx.residual_tomb));
-    tl_intervals_imm_t res = tl_segment_tombstones_imm(ctx.residual_tomb);
-    TEST_ASSERT_EQ(1, res.len);
-    TEST_ASSERT_EQ(want.start, res.data[0].start);
-    TEST_ASSERT_EQ(want.end_unbounded, res.data[0].end_unbounded);
-    if (!want.end_unbounded) {
-        TEST_ASSERT_EQ(want.end, res.data[0].end);
-    }
-
-    tl_compact_ctx_destroy(&ctx);
-    tl_close(tl);
-}
-
-/* The part of a tombstone past the capped output survives as residual. */
-TEST_DECLARE(cint_residual_tombstones_preserved_under_window_cap) {
-    residual_case((tl_interval_t){0, 300, false, 1}, (tl_interval_t){100, 300, false, 1});
-}
-
-TEST_DECLARE(cint_residual_tombstones_unbounded) {
-    residual_case((tl_interval_t){50, 0, true, 1}, (tl_interval_t){100, 0, true, 1});
-}
-
-/* F-118 (rows S4a, S4b): a tombstone that starts past the output window keeps
- * its own start in the residual (max(start, window end)), bounded or not.
- * Widened to the window end, it deleted records it never covered; the tests
- * above start at or before the window end, where both agree. */
-TEST_DECLARE(f118_residual_keeps_a_start_past_the_window) {
-    residual_case((tl_interval_t){150, 300, false, 1}, (tl_interval_t){150, 300, false, 1});
-    residual_case((tl_interval_t){150, 0, true, 1}, (tl_interval_t){150, 0, true, 1});
 }
 
 /**
@@ -653,61 +591,6 @@ TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     TEST_ASSERT_EQ(1, (long long)tl_manifest_l0_count(tl->manifest));
     TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 0));
     TEST_ASSERT_EQ(2, (long long)tl_manifest_l1_count(tl->manifest));   /* windows 1 and 2 */
-    TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
-    tl_close(tl);
-}
-
-/* F-044, H-19: after a rebase, the compaction's residual tombstone segment and
- * the L0 segment a flush added during the merge stay in generation order. The
- * residual is attached by hand, as tl_compact_merge builds one for a tombstone
- * past the merged windows: selection never leaves one (F-041). Records
- * appended after the delete, inside the deleted range and inside the
- * residual's range, stay visible; the deleted ones stay deleted. */
-TEST_DECLARE(f044_rebase_keeps_generation_order) {
-    tl_config_t cfg;
-    tl_config_init_defaults(&cfg);
-    cfg.maintenance_mode = TL_MAINT_DISABLED;
-    cfg.window_size = 1000;
-
-    tl_timelog_t* tl = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
-    tl_record_t recs[128];
-    test_model_t model = {recs, 0};
-    for (tl_ts_t ts = 0; ts < 100; ts++) {
-        f044_append(tl, &model, ts, (tl_handle_t)(ts + 1));
-    }
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 20, 40));
-    test_model_delete(&model, 20, 40);
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-
-    tl_compact_ctx_t ctx;
-    tl_compact_ctx_init(&ctx, tl, &tl->alloc, tl->effective_window_size);
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_select(&ctx));
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_merge(&ctx));
-    TEST_ASSERT_NULL(ctx.residual_tomb);
-    tl_interval_t past = {5000, 6000, false, ctx.applied_seq};
-    TEST_ASSERT_STATUS(TL_OK, test_segment_build_l0_with_seq(&tl->alloc, NULL, 0, &past, 1, cfg.target_page_bytes,
-                                                              ctx.generation, ctx.applied_seq, &ctx.residual_tomb));
-    tl_segment_t* residual = ctx.residual_tomb;
-
-    f044_append(tl, &model, 25, 1025);
-    f044_append(tl, &model, 30, 1030);
-    f044_append(tl, &model, 5500, 6500);
-    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
-    tl_segment_t* flushed = f044_newest_l0(tl);
-    uint32_t step = flushed->generation - ctx.generation;
-    TEST_ASSERT_MSG(step != 0 && step <= UINT32_MAX / 2,
-                    "trigger not reached: the flushed segment is not newer than the compaction");
-
-    TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));   /* rebased in the call */
-    tl_compact_ctx_destroy(&ctx);
-
-    TEST_ASSERT_EQ(2, (long long)tl_manifest_l0_count(tl->manifest));
-    TEST_ASSERT_PTR_EQ(residual, tl_manifest_l0_get(tl->manifest, 0));
-    TEST_ASSERT_PTR_EQ(flushed, tl_manifest_l0_get(tl->manifest, 1));
-    TEST_ASSERT(tl_manifest_validate(tl->manifest));
-    TEST_ASSERT_EQ(83, (long long)model.len);
     TEST_ASSERT_MSG(f044_reads_model(tl, &model), "the log does not read what was written");
     tl_close(tl);
 }
@@ -4036,9 +3919,6 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(cint_merge_basic);
     RUN_TEST(cint_merge_with_tombstones);
     RUN_TEST(cint_merge_multi_window);
-    RUN_TEST(cint_residual_tombstones_preserved_under_window_cap);
-    RUN_TEST(cint_residual_tombstones_unbounded);
-    RUN_TEST(f118_residual_keeps_a_start_past_the_window);
     RUN_TEST(cint_compaction_respects_input_watermarks);
 
     /* Compaction publication tests (1 test) */
@@ -4046,7 +3926,6 @@ void run_compaction_internal_tests(void) {
 
     /* Publish against a moved manifest (F-044) */
     RUN_TEST(f044_publish_rebases_over_a_flush);
-    RUN_TEST(f044_rebase_keeps_generation_order);
     RUN_TEST(f044_conflicting_publish_is_refused);
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f044_flush_in_the_publish_window_waits);

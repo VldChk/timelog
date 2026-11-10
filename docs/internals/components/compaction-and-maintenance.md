@@ -79,8 +79,8 @@ and tuning guidance.
   (`busy_policy="flush"`, `for_streaming()`) could keep compaction from ever landing.
 - The rebuilt manifest must still hold every input (the builder's removal check); otherwise publish fails with
   `TL_EINVAL`, which only a second, out-of-contract compactor can cause.
-- L0 additions are placed by generation, so a residual tombstone segment and the newer flushed L0 segments stay in
-  generation order (modulo 2^32).
+- A compaction adds no L0 segment: an L0 segment's bounds span its tombstones, so the merged windows cover every
+  input tombstone (F-041).
 
 `Implementation note`
 - `tl_compact_one()` merges once and publishes once. Each rebase, about one per compaction that a flush overlapped,

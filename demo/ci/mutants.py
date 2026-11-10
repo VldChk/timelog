@@ -104,7 +104,7 @@ KILLS = {
         "no-grid-freeze": "f118_adaptive_grid_freeze",
         "bg-never-compacts": "f118_background_worker_liveness", "bg-never-flushes": "f118_background_worker_liveness",
         "pending-never-cleared": "cint_failed_publish_keeps_inputs_and_request", "no-open-log": "api_custom_logger",
-        "S4c": "cint_residual_tombstones", "M01": "blq_", "M02": "f045_record_on_a_window_start_selects_its_window",
+        "M01": "blq_", "M02": "f045_record_on_a_window_start_selects_its_window",
         "M03": "blq_record_lower_differential", "M04a": "f089_l1_reads_with_pending_deletes_match_a_model",
         "M04b": "f068_count_ooo_runs_with_tombstones", "M04c": "f021_count_sealed_memrun_per_run_watermark",
         "M05x": "f046_head_flush_drops_into_sink", "M06": "func_count_matches_iter_scan",
@@ -196,8 +196,7 @@ PYT, PYH = "bindings/cpython/src/py_timelog.c", "bindings/cpython/src/py_handle.
 # rows live in the oracle suite. bg-never-compacts and M10d also die in fuzz_ops cfg 10, but core/U2's tests kill them
 # deterministically, so their rows stay in the core suite. The other core survivors survived the oracle suite too (12 at
 # 518b77a): adaptive-no-density changed window sizes, not records (retired in CP6d with the EWMA's last use); S4a and
-# S4b sit in the residual
-# builder, which the API cannot reach (F-041) but the white-box core suite can; S6 needs an explicit compaction to fail
+# S4b sat in the residual builder, deleted as unreachable (F-041); S6 needs an explicit compaction to fail
 # with ENOMEM; the oracle trusts tl_validate (validate-noop) and cannot see backpressure waits (bp-wait-*). Each now has a
 # core killer (core/U5, core/U10, validators, unit killers); S1 and enomem-wipes-data also have core rows since then.
 ORACLE = {"enomem-wipes-data", "M05e", "M06b", "M10b", "M10c", "M12", "M17"}  # + S1, M06c
@@ -286,12 +285,6 @@ mut("S1", "oracle", "killed", _S1, why="count ignores the active out-of-order ru
 mut("S1", "core", "killed", _S1, why="F-068: count ignores the active out-of-order runs; killed by f068_count_ooo_runs_with_tombstones")
 mut("S2", "core", "killed", (A, "    size_t run_count = tl_memrun_ooo_run_count(mr);\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm(", "    size_t run_count = 0;\n    for (size_t i = 0; i < run_count; i++) {\n        const tl_ooorun_t* run = tl_memrun_ooo_run_at(mr, i);\n        total += tl__visible_sorted_wm("),
     why="count ignores out-of-order runs of sealed memruns (re-anchored after stack 01); f021 and f068 tests")
-mut("S4a", "core", "killed", (CMP, "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = TL_MAX(t->start, last_w_end);", "            } else if (t->end > last_w_end) {\n                tl_ts_t res_start = last_w_end;"),
-    why="bounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
-mut("S4b", "core", "killed", (CMP, "                tl_ts_t res_start = TL_MAX(t->start, last_w_end);\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,", "                tl_ts_t res_start = last_w_end;\n                tl_status_t st = tl_intervals_insert_unbounded(&residual, res_start,"),
-    why="unbounded residual tombstone widened to the window end; killed by f118_residual_keeps_a_start_past_the_window")
-mut("S4c", "core", "killed", (CMP, "    if (!tl_intervals_is_empty(&residual)) {\n        size_t tomb_len;", "    if (!tl_intervals_is_empty(&residual) && 0) {\n        size_t tomb_len;"),
-    why="residual tombstones never emitted")
 mut("S6", "core", "killed", (TL, "        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;", "        bool keep = (st == TL_OK && capped) || st == TL_EBUSY;"),
     why="an explicit compaction request is dropped on TL_ENOMEM (re-anchored by core/U2); f069_compaction_enomem_sweep")
 # Re-anchored by F-045 (CP5): selection finds each input record's L1 segment by window containment.
@@ -1242,8 +1235,8 @@ mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ?
 mut("F-044-order", "core", "killed",
     (MS, "            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {",
      "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
-    why="L0 additions appended: a residual lands after the newer L0 a flush added during the merge "
-        "(f044_builder_places_l0_by_generation, f044_rebase_keeps_generation_order)")
+    why="L0 additions appended: one placed by generation lands after a newer base L0 "
+        "(f044_builder_places_l0_by_generation)")
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
 # sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
