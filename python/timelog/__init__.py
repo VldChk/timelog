@@ -456,8 +456,11 @@ class Timelog(_CTimelog):
         TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
         A sized input (anything with len(), such as a list; both
         containers in the two-argument form) is checked whole before the first
-        record is stored, so a bad row stores nothing. Any other iterator is
-        checked and stored chunk by chunk. The engine commits in chunks of
+        record is stored, so a bad row stores nothing. Two cases still keep
+        the chunks stored before the error: the time-unit warning under
+        -W error, and, in the two-argument form, a container whose len()
+        differs from what it yields. Any other iterator is checked and stored
+        chunk by chunk. The engine commits in chunks of
         1,024 records either way, so a MemoryError during the insert, or a bad
         row of an iterator, leaves the chunks before it stored; the exception
         then carries a note with their count. For one all-or-nothing engine
