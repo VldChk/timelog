@@ -7,7 +7,7 @@ for design context; the acceptance checklist records the implemented target
 state.
 Primary design target: CPython 3.14+
 Secondary compatibility targets:
-- regular GIL-enabled CPython 3.12-3.14 when validated
+- regular GIL-enabled CPython 3.12 and newer, each once CI validates it
 - isolated subinterpreters with per-interpreter GIL
 - free-threaded / no-GIL CPython build
 
@@ -96,7 +96,7 @@ Impact:
 
 | Python mode | Import allowed | API usable | Support tier | Parallelism model | Notes |
 |---|---:|---:|---|---|---|
-| CPython 3.12-3.14, normal build | yes | yes | validated compatibility | current single-writer + concurrent reads | keep supporting when CI-covered |
+| CPython 3.12 and newer, normal build | yes | yes | validated compatibility | current single-writer + concurrent reads | keep supporting when CI-covered |
 | CPython 3.14+, isolated subinterpreters | yes | yes | supported after Layer A | one module object per interpreter | heap types and per-module Python state are required |
 | CPython 3.14+, free-threaded build | yes | yes | official target after Layer B | true thread parallelism within interpreter, but still single-writer API | import must not enable the GIL |
 | CPython 3.13t, free-threaded build | optional | optional | experimental only | same as above | build/publish only if explicitly tested |
@@ -634,7 +634,7 @@ The Python facade should **not** attempt to emulate cross-interpreter object pas
 ### Wheel matrix
 
 Build distinct wheels with explicit support tiers:
-- regular ABI: `cp312`, `cp313`, `cp314` when validated by CI
+- regular ABI: one per CPython from `cp312` on, each once CI validates it
 - official free-threaded ABI: `cp314t` on Linux while macOS/Windows
   free-threaded runners remain outside the required matrix
 - optional experimental free-threaded ABI: `cp313t` only if explicitly tested and documented as experimental
