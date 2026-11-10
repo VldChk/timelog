@@ -131,7 +131,11 @@ KILLS = {
            "F-130": "extension_import_smoke", "F-136-raising-row-rolled-back": "ebusy_raise_triggers_exception"},
     "py-dbg": {"F-093": "PyObject_CallFinalizerFromDealloc"},
     "py-ft": {"gil-used": "test_import_does_not_enable_gil"},
-    "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached"},
+    "py-hooks": {"F-002-reattach": "test_f002_a_writer_waits_for_a_long_call_detached",
+                 # the stall test sees F-003's in-engine wait in about 2 runs of 3 on 3.13; the write's Ctrl-C test
+                 # sees that wait run the drain's __del__ inside the call in 18 of 18 (cp12-fix-binding)
+                 "F-003": r"test_f003_a_backpressure_wait_stalls_no_other_thread|"
+                          r"test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write\[wait\]"},
     "py-tsanft": {"F-177": "ThreadSanitizer: reported"},
     "ci": {"F-001-guard": "test_f145_live_tree_is_clean"},
     "consumer": {  # the script stops at its first failed check: its message names the check
