@@ -693,6 +693,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Free-threaded 3.14t: another thread changing an `adaptive={...}` or
   `compaction={...}` dict while `Timelog(...)` reads it no longer crashes the
   process; the constructor checks a private copy of its keys.
+- `Timelog()`, `bulk_append()` and `page_spans()` hold their keyword arguments
+  for the whole call. A callback that emptied the caller's dict, as
+  `_thread.start_new_thread` passes it, could free one mid-call and crash the
+  process.
 - Free-threaded 3.14t: `close()` called just as another thread closes the last
   reader no longer frees the engine while that reader still reads it.
 - A second `reopen()` (or `__init__`) while one is running, from another
