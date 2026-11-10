@@ -127,4 +127,10 @@ cdb0162 none  # F-057, cp10-b-15: one comment in the facade
 3700c64 none  # F-105, CP11's runner: benchmarks/ab.py reads a unit with a space; it ships in no wheel, and the real run of the runner is what shows it
 33524ed none  # F-170, CP11's runner: benchmarks/micro.py rounds a figure to one decimal; it ships in no wheel, and no test reads it
 ff815ad none  # cp11-a-1 (cp11-fix-a): comments only, TL_EINTERNAL in timelog.h's tl_flush and tl_maint_step lists
+de3f1c4 none  # F-041, cp12-b-1 (cp12-fix-core): deletes the residual tombstone builder, its input union and seq check, and the publish's add of a residual; an L0 segment's bounds span its tombstones, so no compaction emitted one: tripwires there stayed silent over the oracle leg's 46 runs
+763516f none  # F-041, cp12-b-2 (cp12-fix-core): deletes intervals_coalesce, a no-op on the canonical sets the clips get; a tripwire in its merge body stayed silent over the core groups and the oracle leg
+c20475b none  # F-253, cp12-b-3 (cp12-fix-core): drops tl_adaptive_window's l0_only and both L1 loops; its one caller passed l0_only = n_l1 > 0 for the same manifest, so the loops never ran
+08868c4 none  # F-118 (cp12-fix-core): deletes tl_floor_div_i64, which no engine code calls
+c3c1ce3 none  # F-253, cp12-a-6 (cp12-fix-core): deletes the view_seq seqlock, bumped around each manifest swap and pop and read nowhere; writer_mu alone orders publication and capture
+71216a2 none  # F-214, CP11-E-11 (cp12-fix-core): one comment above publish_unlock_flush; the broadcast stays
 71e877a none  # cp11-a-2 (cp11-fix-a): maint_step() on a background log raises the same TL_ESTATE TimelogError in the same cases, with a message that names the mode; it no longer drains before raising, a drain the next call runs
