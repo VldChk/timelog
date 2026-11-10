@@ -252,6 +252,66 @@ TEST(drain_reentrancy_guard)
     tl_py_handle_ctx_destroy(&ctx);
 }
 
+/* A payload whose release closes a reader: its dealloc exits the pin. */
+typedef struct {
+    PyObject_HEAD
+    tl_py_handle_ctx_t* ctx;
+    tl_py_pin_t* pin;
+} ExitObj;
+
+static void Exit_dealloc(ExitObj* self)
+{
+    tl_py_pins_exit_and_maybe_drain(self->ctx, self->pin);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyTypeObject Exit_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "timelog._test.ExitObj",
+    .tp_basicsize = sizeof(ExitObj),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_dealloc = (destructor)Exit_dealloc,
+};
+
+TEST(f252_a_reader_exit_inside_a_drain_strands_nothing)
+{
+    /* F-252 (cp12-a-1): a reader closes while a drain that has already claimed
+     * the stack runs. Its exit hands the nodes it blocked back, and its own
+     * drain finds the guard taken. The running drain must take another pass,
+     * or the nodes stay queued after both calls return. Here the exit runs
+     * inside the drain, from a payload's dealloc, so the order is fixed. */
+    tl_py_handle_ctx_t ctx;
+    ASSERT_EQ(tl_py_handle_ctx_init(&ctx, 0), TL_OK);
+    ASSERT(PyType_Ready(&Exit_Type) == 0);
+
+    enum { N = 100 };
+    tl_py_pin_t* pin = tl_py_pins_enter(&ctx);
+    ASSERT(pin != NULL);
+    for (int i = 0; i < N; i++) {          /* removed while the reader can yield them */
+        PyObject* obj = PyDict_New();
+        ASSERT(obj != NULL);
+        tl_py_on_drop_handle(&ctx, i, tl_py_handle_encode(obj));
+    }
+    ASSERT_EQ(tl_py_drain_retired(&ctx, 0), 0);
+    ASSERT_EQ(tl_py_retired_queue_len(&ctx), N);
+
+    ExitObj* e = (ExitObj*)Exit_Type.tp_alloc(&Exit_Type, 0);   /* inserted after the pin: releasable */
+    ASSERT(e != NULL);
+    e->ctx = &ctx;
+    e->pin = pin;
+    PyObject* eo = (PyObject*)e;
+    ASSERT_EQ(tl_py_live_note_n(&ctx, &eo, 1, tl_py_pin_epoch_now(&ctx), 1), TL_OK);
+    tl_py_on_drop_handle(&ctx, N, tl_py_handle_encode(eo));
+
+    size_t drained = tl_py_drain_retired(&ctx, 0);   /* stored first: ASSERT_EQ reads its argument twice */
+    ASSERT_EQ(drained, N + 1);   /* e, then the reader's N */
+    ASSERT_EQ(tl_py_pins_count(&ctx), 0);
+    ASSERT_EQ(tl_py_retired_queue_len(&ctx), 0);
+
+    tl_py_live_release_all(&ctx);
+    tl_py_handle_ctx_destroy(&ctx);
+}
+
 TEST(drain_blocked_by_pins)
 {
     tl_py_handle_ctx_t ctx;
@@ -1059,6 +1119,7 @@ int run_py_handle_tests(void)
     run_handle_encode_decode_roundtrip();
     run_on_drop_enqueues();
     run_drain_reentrancy_guard();
+    run_f252_a_reader_exit_inside_a_drain_strands_nothing();
     run_drain_blocked_by_pins();
     run_force_drain_ignores_pins();
     run_batch_limit();
