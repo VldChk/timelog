@@ -446,10 +446,11 @@ def test_f003_a_backpressure_wait_stalls_no_other_thread(compat_package_root):
     core_lock: an unrelated thread keeps running (GIL builds), a collection does not wait for it (3.14t) and neither
     does a reader. 1.4.0 waited inside the engine write call, attached and under core_lock."""
     _require_hooks()
-    out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(HOLD * 1e6))})
+    hold = 3 * HOLD   # cp12-a-3: under load the setup ate a 1 s hold, and a collection took 0.342 s
+    out = _run_child(_BACKPRESSURE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": str(int(hold * 1e6))})
     w = out["write"]
-    assert w >= HOLD / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
-    # F-219: the defect stalls each of these for the whole wait (>= w); a collection under load took 0.157 s.
+    assert w >= hold / 2 and out["waits"] >= 1, f"trigger not reached: no write waited for the held worker {out}"
+    # F-219: the defect stalls each of these for the whole wait (>= w); load alone, under 0.5 s.
     assert out["gap"] < w / 2, f"an unrelated thread stalled {out['gap']:.3f} s in a {w:.3f} s wait (F-003) {out}"
     assert out["gc"] < w / 2, f"a collection waited {out['gc']:.3f} s for a {w:.3f} s wait (F-003) {out}"
     assert out["read"] < w / 2, f"a read waited {out['read']:.3f} s for a {w:.3f} s wait (F-003) {out}"
