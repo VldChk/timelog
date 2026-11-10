@@ -412,7 +412,11 @@ increments. Taken by `tl_py_pins_enter` inside the `core_lock` hold that
 acquires the snapshot, by `tl_py_pins_exit_and_maybe_drain`, and by the drain
 once per 4096-node chunk while it gates claimed nodes. The drain's `pending`
 and ready lists are not under it: they are the drainer's, ordered by
-`drain_guard`. Leaf lock: nothing else is acquired under it, and `Py_DECREF`
+`drain_guard`. A drain that finds `drain_guard` taken, as a reader's exit
+during another thread's drain does, sets `drain_again` and tries the guard once
+more. The holder clears the guard, then takes another pass while `drain_again`
+was set, so the nodes that exit handed back are released before both calls
+return (F-252). Leaf lock: nothing else is acquired under it, and `Py_DECREF`
 runs only after it is released.
 
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
