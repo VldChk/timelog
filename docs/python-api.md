@@ -356,7 +356,7 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   (`RuntimeWarning`) is deduplicated per call site by Python's warning
   machinery; this counter is the monitorable signal for recurring drops.
 - `alloc_failures` (property) -> allocation failures in the drop callback
-  (each one is a deliberately leaked object, never a UAF).
+  (each keeps one removed payload alive until `close()`, never a UAF).
 - `min_ts_floor` (property) -> the configured `min_ts` retention floor or
   `None`. Distinct from `min_ts()`, which reports the smallest timestamp in
   the data.
