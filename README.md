@@ -63,7 +63,7 @@ from timelog import Timelog
 
 ## Runtime Support
 
-- Regular CPython **3.12-3.14**.
+- Regular CPython **3.12-3.15**.
 - Isolated subinterpreters with a per-interpreter GIL.
 - Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`), Linux wheels only;
   importing Timelog does not re-enable the GIL.

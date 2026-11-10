@@ -27,7 +27,7 @@ Timelog is a native-C, in-memory, time-indexed multimap for Python.
 - It is *not positioned as* the fastest static range-query index. Range scans are fast, but the differentiator is out-of-order ingestion plus concurrency over Python objects — not winning every static benchmark.
 
 `Current runtime support`
-- Regular CPython 3.12-3.14.
+- Regular CPython 3.12-3.15.
 - Isolated subinterpreters with per-interpreter GIL.
 - Free-threaded CPython 3.14t on the supported wheel set. The extension opts
   into `Py_MOD_GIL_NOT_USED` and synchronizes mutable binding state explicitly.

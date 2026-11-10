@@ -966,6 +966,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `to_numpy()`; the keywords are new; the classifiers add `Typing :: Typed`, CPython only and
   free-threading beta, and the project page links the documentation and this
   changelog.
+- Wheels for regular CPython 3.15 on Linux, macOS and Windows, and the 3.15
+  classifier; 1.4.0 has none, so pip on 3.15 builds it from the sdist, which
+  needs a C compiler. Free-threaded wheels stay at 3.14t.
 - The sdist holds only what builds and tests the package:
   `core/`, `bindings/`, `python/`, `CMakeLists.txt`, `pyproject.toml`,
   `README.md` and `LICENSE`. 1.4.0's also shipped the CI workflows, the docs,
@@ -1000,7 +1003,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `docs/CI_TESTS.md` specifies the two rulesets for `main`, which
   are repository settings no file can prove: a change reaches `main` only
   through a pull request whose required checks pass, the release commit too,
-  and the admin cannot push to it. It lists the 29 required checks, every job
+  and the admin cannot push to it. It lists the 32 required checks, every job
   that runs on each pull request but Coverage. 1.4.0's list left out the ASan
   and CodeQL jobs, and no check was required.
 - A `v*` tag publishes to PyPI only when the tagged commit is on
@@ -1095,7 +1098,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### CI jobs
 
 - Tests-pr runs the core, binding, facade and demo tests on Linux, Windows
-  and macOS for CPython 3.12, 3.13 and 3.14, on Linux 3.14t with no
+  and macOS for CPython 3.12, 3.13, 3.14 and 3.15, on Linux 3.14t with no
   `PYTHON_GIL` set, and on native Linux arm64 for 3.13 and 3.14t, where hardware
   can reorder what an x86 host never does. Before, macOS built no core or binding test, 3.14t never
   ran the binding tests, and regular 3.14 ran the facade suite only in the

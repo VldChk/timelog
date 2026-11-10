@@ -35,7 +35,7 @@
  *   Finalizer and dealloc cleanup keep the thread state attached.
  *
  *   Supported builds:
- *     - Regular CPython 3.12-3.14 (single interpreter).
+ *     - Regular CPython 3.12-3.15 (single interpreter).
  *     - Isolated subinterpreters with per-interpreter GIL (3.12+).
  *     - Free-threaded CPython 3.14t (Py_GIL_DISABLED=1): the module's
  *       PyModuleDef declares Py_mod_gil = Py_MOD_GIL_NOT_USED.

@@ -132,7 +132,7 @@ class Timelog(_CTimelog):
         snapshot-based and safe for concurrent reads from independent threads.
 
         Supported builds:
-            * Regular CPython 3.12-3.14 (single interpreter).
+            * Regular CPython 3.12-3.15 (single interpreter).
             * Isolated subinterpreters with per-interpreter GIL (3.12+).
             * Free-threaded CPython 3.14t (Py_GIL_DISABLED=1).
 

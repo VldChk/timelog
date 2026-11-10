@@ -22,7 +22,7 @@ from timelog import Timelog
 
 Runtime support:
 
-- CPython 3.12-3.14 regular builds.
+- CPython 3.12-3.15 regular builds.
 - Isolated subinterpreters with per-interpreter GIL.
 - CPython 3.14t free-threaded builds (`Py_GIL_DISABLED=1`) on supported wheels.
 

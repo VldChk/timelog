@@ -41,7 +41,7 @@ A thread exception or an unraisable exception in a test fails that test.
 
 Current release support gates:
 
-- regular CPython 3.12, 3.13 and 3.14 on Linux, Windows and macOS, and 3.14t on
+- regular CPython 3.12, 3.13, 3.14 and 3.15 on Linux, Windows and macOS, and 3.14t on
   Linux, in `tests-pr.yml`, on pull requests and pushes to `main`;
 - the facade suite on a `Py_DEBUG` CPython 3.14 (`tests-pr.yml`'s `py-debug`
   job) and the core groups in an MSVC Debug build (`core-debug-windows`);
