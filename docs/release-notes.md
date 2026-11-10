@@ -72,7 +72,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `obj_or_none` fail both, though they still run. To do: annotate the value as `TimelogOptions` or the `Literal`, or
   `cast` it, and pass `append()`'s arguments by position.
 - Deprecated names warn with `DeprecationWarning` at your line, so `-W error` stops there, and timelog 2.0 removes
-  them. To do: replace `insert_on_error` and `extend_skipped` by converting timestamps first; replace the 13 flat
+  them. To do: delete `insert_on_error=False`, now the default; replace `insert_on_error=True` and `extend_skipped` by
+  converting timestamps first; replace the 13 flat
   keywords (`adaptive_<key>`, `compaction_target_bytes`, `max_compaction_inputs`, `max_compaction_windows`) by
   `adaptive={...}` and `compaction={...}`; delete `alpha`, `hysteresis_pct`, `warmup_flushes`, `stale_flushes`,
   `failure_backoff_threshold` and `failure_backoff_pct`, which do nothing since 1.5. `stats()["adaptive"]` keys
@@ -103,9 +104,10 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `compaction_selection.select_l1_inputs` counts only the L1 segments a compaction replaces;
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
-- `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Constructor
-  errors read `Timelog() ...`, and tracebacks print `timelog.TimelogError`. To do: match exception types, not their
-  text or module path.
+- `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Some
+  constructor errors read differently: an unknown keyword, a string or number option of the wrong type and a rule
+  only the engine checks now name `Timelog()`. Tracebacks print `timelog.TimelogError`. To do: match exception types,
+  not their text or module path.
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
   the rest.
@@ -543,9 +545,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   payloads are ever new objects (references into a large pool, say) no
   longer grows it, and once deletes have taken about seven in eight of its
   distinct payloads away, the next write shrinks it; `close()` frees it. It
-  holds at least 2^31 distinct live payloads; a write that needs more raises
-  `MemoryError` ("out of memory") and stores nothing, while an `extend()`
-  keeps the chunks it stored before.
+  has room for 2^31 distinct live payloads; past that, a write that must grow
+  it raises `MemoryError`, "out of memory", and stores nothing, while an
+  `extend()` keeps the chunks it stored before.
 - Garbage collection visits a log's payloads in the order they were first
   stored, and only the payload table's entries. 1.4.0 walked every slot of a
   hash table and visited the payloads in address-hash order, which CPython
@@ -739,7 +741,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   flat keywords (the raw `_timelog.Timelog` keeps them until then).
 - The private `Timelog._min_ts` property, which 1.4.0 kept for older readers,
   is gone: read the public `min_ts_floor`.
-- Constructor errors name `Timelog()` and the parameter: `Timelog(foo=1)` reads
+- An unknown keyword names `Timelog()`: `Timelog(foo=1)` reads
   "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
   ..."). A configuration only the engine rejects (a page, memtable or OOO
   budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
@@ -749,8 +751,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
-- A constructor value of the wrong type, or an integer outside the C type,
-  names its parameter too, with the same exception type: `time_unit=None`
+- A string or number option of the wrong type, or an integer outside the C
+  type, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
