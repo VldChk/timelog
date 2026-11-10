@@ -15,6 +15,12 @@ if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW)
 endif()
 
+# Python.h defines _POSIX_C_SOURCE itself (CPython 3.15: 202405L, 3.14: 200809L), and every binding source includes
+# it first. The root's command-line value would redefine it, an error under TIMELOG_STRICT_WARNINGS on 3.15.
+get_directory_property(_tl_defs COMPILE_DEFINITIONS)
+list(REMOVE_ITEM _tl_defs _POSIX_C_SOURCE=200809L)
+set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${_tl_defs}")
+
 # TIMELOG_STRICT_WARNINGS makes binding warnings errors too (GCC/Clang). MSVC
 # keeps /WX- until a Windows build shows the binding clean at /W4.
 if(MSVC)

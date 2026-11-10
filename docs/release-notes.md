@@ -1024,7 +1024,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   gone; it waited on `adaptive_flush_count`, which reads 0 since 1.5.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
-  Clang; MSVC unchanged). pip and wheel builds are unaffected.
+  Clang; MSVC unchanged). pip and wheel builds are unaffected. The binding's
+  sources take `_POSIX_C_SOURCE` from `Python.h` alone, since CPython 3.15
+  defines it as 202405L against the core's 200809L.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals
