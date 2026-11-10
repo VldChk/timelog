@@ -154,8 +154,7 @@ serializes every manifest publisher:
 Lock writer_mu → acquire manifest → capture/ref cached memview → capture op_seq → unlock
 ```
 A flush swaps the manifest and pops the sealed queue in one `writer_mu` hold, and
-that hold is what prevents a torn capture. The `view_seq` seqlock still marks
-each manifest swap and pop, but nothing reads it.
+that hold is what prevents a torn capture.
 
 The capture under `writer_mu` is O(1) + O(OOO head) + O(sealed queue) (F-043):
 the memview shares the active run's record and seq buffers and the active
@@ -347,7 +346,7 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
 **Rebasing Publish Protocol (H-17, F-044):**
 - `tl_compact_publish()` holds `flush_mu` from its manifest build to the swap: it builds
   OFF `writer_mu` on its pinned base, then takes `writer_mu` only to compare `tl->manifest`
-  with that base and swap inside the `view_seq` window.
+  with that base and swap.
 - A flush is the only other publisher and needs `flush_mu`: it waits for the publish (at
   most two builds and the swap) instead of landing inside it. One that published during the
   merge fails the first compare: the base becomes the live manifest (flushes only add newer
@@ -363,8 +362,8 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
   with the other maintenance calls.
 - The rebuilt manifest must still hold every input (`validate_removals`); otherwise
   `TL_EINVAL`, no retry: only a second, out-of-contract compactor causes it.
-- L0 additions are placed by generation (modulo 2^32): a residual tombstone segment stays
-  older than the segments a flush added during the merge.
+- A compaction adds no L0 segment: an L0 segment's bounds span its tombstones, so the merged windows cover
+  every input tombstone and no residual remains (F-041; H-19's residual builder is gone).
 - Metrics: each rebase adds +1 to `compaction_publish_ebusy` and +1 to `compaction_retries`;
   their difference (the steps that gave up after 3 lost publishes, in 1.4.0) stays 0.
   `tl_compact_one()` publishes once, twice with a cut; only the test failpoint `tl_test_force_ebusy_count`
@@ -374,11 +373,6 @@ hull of the L0 bounds: tombstones widen it (a cutoff from `TL_TS_MIN` made every
 - The sweep is cursor-based, O(T+W), not O(T*W): one pass with cursor position tracking
 - First it unions the L0 tombstones, one segment at a time: O(T) per segment that holds some, and O(T) space
 - `TL_MAX_DEBT_WINDOWS` (1000) caps it: a span of more than 1001 windows returns 1.0, as does an unbounded tombstone
-
-**Residual Tombstones (H-19):**
-- Tombstones extending beyond merged window are preserved
-- `tl__build_residual_tombstones()` uses unclipped context
-- Residual segment added to manifest builder after main merge
 
 ---
 
