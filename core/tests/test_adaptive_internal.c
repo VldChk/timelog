@@ -12,7 +12,6 @@
 #include "timelog/timelog.h"
 
 #include "tl_adaptive.h"
-#include "tl_window.h"  /* tl_floor_div_i64 */
 #include "internal/tl_timelog_internal.h"
 
 #include <string.h>
@@ -215,34 +214,6 @@ TEST_DECLARE(f032_snap_small_candidate_is_one_quantum) {
     TEST_ASSERT_EQ(1000, tl__adaptive_snap(100, 1000));
     TEST_ASSERT_EQ(1000, tl__adaptive_snap(1, 1000));
     TEST_ASSERT_EQ(1, tl__adaptive_snap(1, 0));
-}
-
-/* Floor-division oracle: q = floor(a / b) iff 0 <= a - q*b < b. Unsigned
- * arithmetic is exact modulo 2^64, which is all that check needs. */
-static bool floor_div_ok(int64_t a, int64_t b) {
-    int64_t q = tl_floor_div_i64(a, b);
-    return (uint64_t)a - (uint64_t)q * (uint64_t)b < (uint64_t)b;
-}
-
-/* F-118 (ratchet row M20): the floor correction of tl_floor_div_i64 for
- * negative numerators, against the oracle: every a on, just below and just
- * above the multiples of small divisors, and the int64 edges. No caller
- * passes a negative numerator, so no adaptive test can reach the correction. */
-TEST_DECLARE(f118_floor_div_matches_floor_oracle) {
-    static const int64_t small[] = {1, 2, 3, 7, 10, 3600};
-    for (size_t i = 0; i < sizeof(small) / sizeof(small[0]); i++) {
-        for (int64_t a = -3 * small[i] - 1; a <= 3 * small[i] + 1; a++) {
-            TEST_ASSERT(floor_div_ok(a, small[i]));
-        }
-    }
-
-    static const int64_t edges[] = {INT64_MIN, INT64_MIN + 1, -1, 1, INT64_MAX};
-    static const int64_t big[] = {1, 3, 1000, INT64_MAX};
-    for (size_t i = 0; i < sizeof(big) / sizeof(big[0]); i++) {
-        for (size_t j = 0; j < sizeof(edges) / sizeof(edges[0]); j++) {
-            TEST_ASSERT(floor_div_ok(edges[j], big[i]));
-        }
-    }
 }
 
 /*===========================================================================
@@ -530,7 +501,6 @@ void run_adaptive_internal_tests(void) {
     RUN_TEST(adapt_quantum_odd_larger);
     RUN_TEST(f026_snap_quantum_int64_max_no_overflow);
     RUN_TEST(f032_snap_small_candidate_is_one_quantum);
-    RUN_TEST(f118_floor_div_matches_floor_oracle);
 
     /* E2E Configuration Tests */
     RUN_TEST(adapt_e2e_config_defaults_zeros);

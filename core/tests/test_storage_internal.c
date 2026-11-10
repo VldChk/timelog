@@ -360,19 +360,6 @@ TEST_DECLARE(f104_the_grid_maps_and_splits) {
     TEST_ASSERT_EQ(TL_GRID_MAX, (long long)out[0].n);
 }
 
-TEST_DECLARE(storage_floor_div_zero_divisor_safe) {
-    /* Division by zero should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(0, 0));
-}
-
-TEST_DECLARE(storage_floor_div_negative_divisor_safe) {
-    /* Negative divisor should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, -10));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, -10));
-}
-
 /*===========================================================================
  * Page Tests (Internal API)
  *
@@ -2504,8 +2491,6 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_zero_size_degenerate);
     RUN_TEST(storage_window_bounds_negative_size_degenerate);
     RUN_TEST(f104_the_grid_maps_and_splits);
-    RUN_TEST(storage_floor_div_zero_divisor_safe);
-    RUN_TEST(storage_floor_div_negative_divisor_safe);
 
     /* Page tests */
     RUN_TEST(storage_page_builder_single_page);

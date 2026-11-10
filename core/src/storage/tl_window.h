@@ -22,45 +22,11 @@
  * This is the grid of floor((ts - window_origin) / window_size), with every
  * id shifted by the constant floor(window_origin / window_size).
  *
- * IMPORTANT: C integer division truncates toward zero, NOT floor.
- * For negative numerators, we must use floor division.
  *
  * The last window containing TL_TS_MAX has an unbounded end because
  * window_start + window_size would exceed int64_t range. This is
  * represented by end_unbounded=true, similar to unbounded tombstones.
  *===========================================================================*/
-
-/*---------------------------------------------------------------------------
- * Floor Division for Signed Integers
- *
- * C's / operator truncates toward zero. For correct window mapping,
- * we need mathematical floor(a / b), which always rounds toward -infinity.
- *
- * Examples:
- *   tl_floor_div_i64(-1, 10)  = -1   (C gives 0)
- *   tl_floor_div_i64(-10, 10) = -1   (C gives -1, same)
- *   tl_floor_div_i64(-11, 10) = -2   (C gives -1)
- *   tl_floor_div_i64(9, 10)   = 0    (C gives 0, same)
- *   tl_floor_div_i64(10, 10)  = 1    (C gives 1, same)
- *
- * If b <= 0, returns 0 as defensive fallback to prevent UB.
- * Callers should validate b > 0 before calling.
- *---------------------------------------------------------------------------*/
-
-TL_INLINE int64_t tl_floor_div_i64(int64_t a, int64_t b) {
-    /* Runtime guard against division by zero.
-     * TL_ASSERT becomes UB in release builds. Return 0 as safe fallback. */
-    if (b <= 0) {
-        return 0;
-    }
-    int64_t q = a / b;
-    int64_t r = a % b;
-    /* Adjust if remainder is non-zero and numerator is negative */
-    if (r != 0 && a < 0) {
-        q -= 1;
-    }
-    return q;
-}
 
 /*---------------------------------------------------------------------------
  * Default Window Size

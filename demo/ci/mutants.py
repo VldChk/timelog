@@ -113,7 +113,7 @@ KILLS = {
         "M10a": "f118_compaction_drops_only_after_publish", "M10d": "f118_compaction_drops_only_after_publish",
         "M11": "ds_heap_tie_break_by_component", "M15a": "f089_l1_fast_paths_match_iteration",
         "M15b": "f068_count_ooo_runs_with_tombstones", "M18": "ds_intervals_contains_basic",
-        "M20": "f118_floor_div_matches_floor_oracle", "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
+        "memview-skips-sealed": "f163_validate_detects_corrupt_sealed",
         "flush-seal-uncounted": "f050_flush_counts_seal", "bp-wait-skipped": "f136_write_waits_for_the_worker",
         "bp-wait-keeps-writer_mu": "f136_write_waits_for_the_worker",
         "F-178": "cint_needed_at_threshold", "F-166-tiebreak": "ds_recvec_sort_with_seqs_tie_breaker",
@@ -328,7 +328,6 @@ ALGO_M = [
     ("M15a", A, "    tl_seq_t watermark = tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "    tl_seq_t watermark = (seg->level == TL_SEG_L1) ? (tl_seq_t)UINT64_MAX : tl_segment_applied_seq(seg);\n    TL_TEST_TOMB_VISITS(over.len);\n    for (size_t i = 0; i < over.len; i++) {\n        const tl_interval_t* f = &over.data[i];\n        if (f->max_seq <= watermark) {", "count never deducts tombstones from L1 (re-anchored by F-102: the segment's slice of the deletes)", "killed"),
     ("M17", TL, "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);", "    tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, (cutoff < TL_TS_MAX) ? cutoff + 1 : cutoff, seq);", "delete_before(cutoff) also deletes ts == cutoff", "killed"),
     ("M18", "core/src/internal/tl_intervals.c", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts < cand->end) {\n        return cand->max_seq;\n    }", "    const tl_interval_t* cand = &data[lo - 1];\n    if (cand->end_unbounded || ts <= cand->end) {\n        return cand->max_seq;\n    }", "point tombstone probe treats the end as covered", "killed"),
-    ("M20", "core/src/storage/tl_window.h", "    if (r != 0 && a < 0) {\n        q -= 1;\n    }", "    if (r != 0 && a < 0 && 0) {\n        q -= 1;\n    }", "floor division truncates (adaptive quantum)", "killed"),
 ]
 for n, f, old, new, why, exp in ALGO_M:
     mut(n, "oracle" if n in ORACLE else "core", exp, (f, old, new), why=why)
