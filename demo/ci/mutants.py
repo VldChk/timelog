@@ -1842,7 +1842,7 @@ mut("F-161", "core", "killed", (TL, "observed atomically. */\n" + _POPDROP, "obs
     why="a published flush leaves the cached memview pinning its memrun until the next snapshot: 32.8 B/record "
         "(f161_flush_frees_the_cached_memrun)")
 mut("F-161-discard", "core", "killed",
-    (TL, "    tl_seqlock_write_begin(&tl->view_seq);\n" + _POPDROP, "    tl_seqlock_write_begin(&tl->view_seq);\n"),
+    (TL, "    TL_LOCK_WRITER(tl);\n" + _POPDROP, "    TL_LOCK_WRITER(tl);\n"),
     why="a discarded memrun (every record deleted) stays pinned by the flush's cached memview "
         "(f161_flush_frees_the_cached_memrun)")
 mut("F-108", "core", "killed",
@@ -3251,10 +3251,10 @@ mut("F-007-length", "py", "killed",
         "(test_f007_two_lists_of_unequal_length_store_nothing; cp11-e-3)")
 mut("publish-pop-one-hold", "core-san", "killed",
     (TL, "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n    TL_LOCK_MEMTABLE(tl);\n"
-         "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n\n"
-         "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);",
+         "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n"
+         "    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);",
      "    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n"
-     "    tl_seqlock_write_end(&tl->view_seq);\n    TL_UNLOCK_WRITER(tl);\n"
+     "    TL_UNLOCK_WRITER(tl);\n"
      "    TL_LOCK_WRITER(tl);   /* MUTANT: the pop in a second hold */\n    tl__drop_memview_cache(tl);\n"
      "    TL_LOCK_MEMTABLE(tl);\n    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n"
      "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);"),

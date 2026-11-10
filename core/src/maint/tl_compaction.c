@@ -2,7 +2,6 @@
 #include "tl_adaptive.h"
 #include "../internal/tl_timelog_internal.h"
 #include "../internal/tl_locks.h"
-#include "../internal/tl_seqlock.h"
 #include "../internal/tl_heap.h"
 #include "../internal/tl_tombstone_utils.h"
 #include "../query/tl_segment_iter.h"
@@ -1238,15 +1237,9 @@ tl_status_t tl_compact_publish(tl_compact_ctx_t* ctx) {
         tl_atomic_inc_u64(&tl->compaction_retries);         /* and the build after it */
     }
 
-    /* The manifest swap inside the view_seq write window, as every
-     * publication does. No reader retries on it: snapshot acquisition takes
-     * writer_mu, which is held here (tl_seqlock.h). */
-    tl_seqlock_write_begin(&tl->view_seq);
-
+    /* The swap under writer_mu, which snapshot acquisition takes too. */
     tl_manifest_t* old_manifest = tl->manifest;
     tl->manifest = new_manifest;
-
-    tl_seqlock_write_end(&tl->view_seq);
 
 #ifndef NDEBUG
     /* Pin what we published before releasing writer_mu: a concurrent

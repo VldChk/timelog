@@ -3,7 +3,6 @@
 #include "internal/tl_alloc.h"
 #include "internal/tl_log.h"
 #include "internal/tl_sync.h"
-#include "internal/tl_seqlock.h"
 #include "internal/tl_search.h"
 #include "internal/tl_locks.h"
 #include "internal/tl_math.h"
@@ -233,8 +232,6 @@ static tl_status_t init_locks(tl_timelog_t* tl) {
 
     s = tl_cond_init(&tl->memtable_cond);
     if (s != TL_OK) goto fail_memtable_cond;
-
-    tl_seqlock_init(&tl->view_seq);
 
     return TL_OK;
 
@@ -902,7 +899,6 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
         return TL_EINTERNAL;
     }
 
-    tl_seqlock_write_begin(&tl->view_seq);
     tl_manifest_t* old = tl->manifest;
     tl->manifest = new_manifest;
 
@@ -916,8 +912,6 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
-
-    tl_seqlock_write_end(&tl->view_seq);
     TL_UNLOCK_WRITER(tl);
 
     tl_manifest_release(base);
@@ -934,12 +928,10 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     TL_ASSERT(mr != NULL);
 
     TL_LOCK_WRITER(tl);
-    tl_seqlock_write_begin(&tl->view_seq);
     tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
-    tl_seqlock_write_end(&tl->view_seq);
     TL_UNLOCK_WRITER(tl);
 
     tl_memrun_release(mr);
@@ -2294,9 +2286,3 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
 
     return TL_OK;
 }
-
-/* Manifest publication keeps writer_mu acquisition and seqlock entry as
- * separate steps rather than a combined helper: validation that the base
- * manifest is still current must happen between acquiring writer_mu and
- * opening the seqlock window, and bailing out cleanly across both is
- * easier with explicit calls. */

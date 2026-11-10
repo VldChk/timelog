@@ -63,7 +63,7 @@ and tuning guidance.
 - One compaction runs at a time: the background worker, or a `tl_maint_step()` caller in manual mode (not
   thread-safe by contract). A flush is the only other publisher of the manifest.
 - Publish holds `flush_mu` from its manifest build to the swap: it builds the new manifest without `writer_mu`, then
-  takes `writer_mu` only to compare the manifest pointer and swap it inside the `view_seq` window.
+  takes `writer_mu` only to compare the manifest pointer and swap it.
 - A flush that arrives meanwhile waits for the publish: for its manifest build, a second build if the publish
   rebases, and the swap; a build copies the segment lists, O(L0 + L1) pointers plus the sort of the L1 segments it
   adds. In turn a compaction publish waits for the memrun a flush is publishing, and no longer (F-214): a `tl_flush()`

@@ -19,9 +19,9 @@
  *
  * Acquisition holds writer_mu, which also serialises every publisher.
  * That mutual exclusion is what makes the captured manifest and
- * memview a single consistent state, so no seqlock retry loop is
- * needed. The OOO head sort is performed after writer_mu is released,
- * then cached only if the memtable epoch is still unchanged.
+ * memview a single consistent state. The OOO head sort is performed
+ * after writer_mu is released, then cached only if the memtable epoch is
+ * still unchanged.
  *
  * Thread Safety:
  * - Acquisition handles its own internal locking.

@@ -20,7 +20,7 @@ Timelog is an in-memory, time-indexed multimap with L0/L1 layering.
 - External single-writer requirement.
 
 `Implementation note`
-- Publication uses short critical sections with writer lock and seqlock counter updates.
+- Publication uses short critical sections under the writer lock.
 - Maintenance supports background and manual control planes.
 
 ## Module Map

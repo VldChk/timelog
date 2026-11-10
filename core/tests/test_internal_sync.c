@@ -5,7 +5,6 @@
  * - Atomic operations (u32, u64)
  * - Mutex (init, destroy, lock, unlock, trylock)
  * - Condition variables (init, destroy, wait, timedwait, signal)
- * - Seqlock (init, write cycle)
  * - Threads (create, join, multiple)
  * - Lock ordering (debug builds only)
  *
@@ -19,7 +18,6 @@
 #include "timelog/timelog.h"
 #include "internal/tl_sync.h"
 #include "internal/tl_atomic.h"
-#include "internal/tl_seqlock.h"
 #include "internal/tl_locks.h"
 
 #include <string.h>
@@ -317,36 +315,6 @@ TEST_DECLARE(f036_sync_cond_timedwait_max_timeout_signalled) {
 }
 
 /*===========================================================================
- * Seqlock Tests
- *===========================================================================*/
-
-TEST_DECLARE(sync_seqlock_init) {
-    tl_seqlock_t sl;
-    tl_seqlock_init(&sl);
-
-    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u64(&sl.seq)); /* Even idle value */
-}
-
-TEST_DECLARE(sync_seqlock_write_cycle) {
-    tl_seqlock_t sl;
-    tl_seqlock_init(&sl);
-
-    /* Before write: even */
-    uint64_t seq0 = tl_atomic_load_relaxed_u64(&sl.seq);
-    TEST_ASSERT_EQ(0, seq0 & 1);
-
-    /* Begin write: odd */
-    tl_seqlock_write_begin(&sl);
-    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u64(&sl.seq) & 1);
-
-    /* End write: even again, incremented by 2 */
-    tl_seqlock_write_end(&sl);
-    uint64_t seq2 = tl_atomic_load_relaxed_u64(&sl.seq);
-    TEST_ASSERT_EQ(0, seq2 & 1);
-    TEST_ASSERT_EQ(seq0 + 2, seq2);
-}
-
-/*===========================================================================
  * Thread Tests
  *===========================================================================*/
 
@@ -427,9 +395,6 @@ TEST_DECLARE(sync_open_initializes_locks) {
     TEST_ASSERT_STATUS(TL_OK, s);
     TEST_ASSERT_NOT_NULL(tl);
 
-    /* Verify seqlock initialized to 0 (even) */
-    /* This requires internal access - we trust the implementation */
-
     tl_close(tl);
 }
 
@@ -464,10 +429,6 @@ void run_internal_sync_tests(void) {
     RUN_TEST(sync_cond_signal_wakeup);
     RUN_TEST(sync_cond_timedwait_timeout);
     RUN_TEST(f036_sync_cond_timedwait_max_timeout_signalled);
-
-    /* Seqlock */
-    RUN_TEST(sync_seqlock_init);
-    RUN_TEST(sync_seqlock_write_cycle);
 
     /* Threads (2 tests) */
     RUN_TEST(sync_thread_create_join);

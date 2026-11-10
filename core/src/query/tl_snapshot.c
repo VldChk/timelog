@@ -99,8 +99,7 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
 
     /* writer_mu serialises publishers (manifest swap and memtable pop)
      * AND snapshot acquisition, so the manifest pin and the memview
-     * capture taken below are guaranteed to belong to the same state.
-     * No seqlock retry loop is needed. */
+     * capture taken below are guaranteed to belong to the same state. */
     tl_manifest_t* manifest = NULL;
     tl_memview_shared_t* mv = NULL;
     bool used_cache = false;

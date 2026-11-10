@@ -3,7 +3,7 @@
  *
  * Tests for multi-threaded correctness:
  * - Snapshot stability during flush/compaction
- * - Publication protocol (seqlock + writer_mu)
+ * - Publication protocol (writer_mu)
  * - Concurrent readers during maintenance
  * - Writer backpressure handling
  * - Data race detection (validated with TSan)
@@ -32,8 +32,7 @@
  *
  * This suite covers snapshot stability (flush/compaction, later deletes),
  * snapshot acquisition during publication, oracle-checked readers during
- * background maintenance, and writer/reader interleaving. Low-level seqlock
- * correctness is validated in tests/test_internal_sync.c.
+ * background maintenance, and writer/reader interleaving.
  *===========================================================================*/
 
 /*===========================================================================
