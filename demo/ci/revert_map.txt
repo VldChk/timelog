@@ -128,3 +128,7 @@ cdb0162 none  # F-057, cp10-b-15: one comment in the facade
 33524ed none  # F-170, CP11's runner: benchmarks/micro.py rounds a figure to one decimal; it ships in no wheel, and no test reads it
 ff815ad none  # cp11-a-1 (cp11-fix-a): comments only, TL_EINTERNAL in timelog.h's tl_flush and tl_maint_step lists
 71e877a none  # cp11-a-2 (cp11-fix-a): maint_step() on a background log raises the same TL_ESTATE TimelogError in the same cases, with a message that names the mode; it no longer drains before raising, a drain the next call runs
+5201a5bb7 none  # F-257 (cp12-fix-docs): for_bulk_ingest()'s docstring only, the steps after a load
+d5f56f214 none  # F-256 (cp12-fix-docs): delete()'s docstring only, delete(t1, None) is a point delete
+9ff5d645c none  # F-007, F-257 (cp12-fix-docs): extend()'s docstring only, the two cases that keep chunks
+3ae292691 none  # F-254 (cp12-fix-docs): cp315-* in the wheel build selector, the 3.15 classifier, a comment in pyproject.toml and py_timelog.h, and the facade's class docstring; no compiled code changes; row cp12-e-2 holds the 3.15 tests-pr leg
