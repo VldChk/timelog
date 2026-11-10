@@ -607,6 +607,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   included: a call releases at most N removed payloads and checks at most
   max(N, 4096) of them against the open readers. 1.4.0 walked the whole
   backlog on every write.
+- With the default `drain_batch_limit=0`, a reader that closes while another
+  thread frees payloads no longer leaves the payloads it held back queued until
+  the next call, as 1.4.0 could.
 
 #### Lifecycle, threads and maintenance
 
