@@ -140,3 +140,4 @@ c3c1ce3 none  # F-253, cp12-a-6 (cp12-fix-core): deletes the view_seq seqlock, b
 d5f56f214 none  # F-256 (cp12-fix-docs): delete()'s docstring only, delete(t1, None) is a point delete
 9ff5d645c none  # F-007, F-257 (cp12-fix-docs): extend()'s docstring only, the two cases that keep chunks
 3ae292691 none  # F-254 (cp12-fix-docs): cp315-* in the wheel build selector, the 3.15 classifier, a comment in pyproject.toml and py_timelog.h, and the facade's class docstring; no compiled code changes; row cp12-e-2 holds the 3.15 tests-pr leg
+4163cd94c none  # F-258 (coordinator): the binding's directory drops the root's _POSIX_C_SOURCE=200809L; on 3.12 to 3.14, which every local leg builds, Python.h defines the same 200809L first, so the objects are the same; only a 3.15 build sees it, which tests-pr's 3.15 leg runs
