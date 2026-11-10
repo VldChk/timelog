@@ -2745,7 +2745,6 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
                         "All records were committed. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {
-                    tl_py_drain_retired(hctx, 0);
                     tl_py_handle_ctx_decref(hctx);
                     Py_DECREF(seq);
                     return NULL;
