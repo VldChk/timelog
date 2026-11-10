@@ -165,9 +165,9 @@
   background log) raises `TimelogError` there. Open a new `Timelog` in the
   child.
 - Forking while another thread is inside a call on the log is unsupported: that
-  thread's locks stay held in the child (CPython already warns about `fork()` in a
-  multi-threaded process). With `multiprocessing`, prefer the `spawn` or
-  `forkserver` start method.
+  thread's locks stay held in the child, so `close()` there can wait forever
+  (CPython already warns about `fork()` in a multi-threaded process). With
+  `multiprocessing`, prefer the `spawn` or `forkserver` start method.
 
 ## Known Limits
 
