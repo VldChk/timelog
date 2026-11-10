@@ -334,7 +334,10 @@ Held only for short attached sections, never across `Py_BEGIN_ALLOW_THREADS`
 (F-002). Writers and lifecycle calls take it through `tl_py_lock_writable`,
 which also waits out a long engine call (L1b); readers and getters take it
 plainly and never wait for one. On free-threaded builds a waiter waits detached
-(`TL_PY_WAIT_FREE`, F-001); on GIL builds it blocks attached.
+(`TL_PY_WAIT_FREE`, F-001); on GIL builds it blocks attached. The free-threaded
+wait is not fair. The waiter gives the lock back before it re-attaches and then
+tries again, so another thread can take the lock first, in principle every
+time. Progress is likely, not guaranteed: nothing bounds the retries.
 
 #### L1b. Op token: `PyTimelog.op_busy` + `op_lock` (F-002)
 
@@ -349,8 +352,11 @@ single-writer rule), while readers run concurrently with the call (the engine
 supports concurrent snapshots). Waiters (`tl_py_lock_writable`) release
 `core_lock` and wait for `op_lock` to be free with `TL_PY_WAIT_FREE`: detached
 on free-threaded builds, attached on GIL builds (the waiter keeps the GIL, so
-it goes first when the call ends and cannot be starved). The holder takes no
-other binding lock.
+it goes first when the call ends and cannot be starved). On free-threaded
+builds it can be: a thread that starts long calls back to back may take
+`core_lock` and the token first each round. Only a write or a lifecycle call
+beside another thread's long calls meets this, and the contract rules both out.
+The holder takes no other binding lock.
 
 #### L2. `handle_ctx.live_lock` (new)
 
