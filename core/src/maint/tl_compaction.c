@@ -1389,7 +1389,7 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
         if (basis == 0 || total / 2 >= basis || (total >= warm && basis < warm)) {
             tl_ts_t w = 0;
             tl_ts_t head = 0;
-            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);
+            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);
             if (pst == TL_OK && w > 0) {
                 commit = true;
                 basis = total;

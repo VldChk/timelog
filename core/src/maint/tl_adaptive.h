@@ -67,7 +67,7 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg);
  *
  * The window that target records take to arrive: over a sample of at most
  * TL_WINDOW_SAMPLE stored timestamps (every stride-th record of the L0
- * segments of m, and of its L1 segments unless l0_only), sorted, the lower
+ * segments of m), sorted, the lower
  * median of the fill times ts[i + r] - ts[i], r samples standing for target
  * records, scaled to target. All in ticks; a far record moves one fill time.
  * Past int64 it saturates at TL_TS_MAX (F-222), below one tick it is one; a
@@ -82,7 +82,7 @@ tl_status_t tl_adaptive_config_validate(const tl_adaptive_config_t* cfg);
  *         (never "no estimate": the caller must not build L1 without one)
  *===========================================================================*/
 
-tl_status_t tl_adaptive_window(const tl_manifest_t* m, bool l0_only, uint64_t target,
+tl_status_t tl_adaptive_window(const tl_manifest_t* m, uint64_t target,
                                const tl_adaptive_config_t* cfg, tl_alloc_ctx_t* alloc,
                                tl_ts_t* w, tl_ts_t* mid);
 

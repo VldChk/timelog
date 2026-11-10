@@ -1414,8 +1414,8 @@ mut("F-216-warn-sentinel", "py", "killed",
     why="ms data up to 9999-12-31 warns (test_f216_no_unit_warning_when_time_unit_was_passed)")
 # F-216-warn-max retired by core/U6 (D5): a write at TL_TS_MAX raises before the unit check, so its exemption went.
 mut("F-104", "core", "killed",
-    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
-     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+    (CMP, "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n"
      "            w = TL_MIN(w, tl_window_default_size(tl->config.time_unit));   /* MUTANT: one hour at most */\n"),
     only("f104_sparse_data_gets_wide_windows"),
     why="the picked window is capped at one hour in the unit: daily data keeps one segment per record "
@@ -2606,17 +2606,13 @@ mut("no-resume", "core", "killed",
      "    if (0 && resume) {   /* MUTANT */\n        out->e[out->n].start = c;"),
     why="a switch into the gap below L1 does not resume the old grid at the next segment's window: a late record there "
         "builds an overlapping window, TL_EINVAL (f104_history_below_live_data_keeps_both_grids)")
-mut("L0-window", "core", "killed",
-    (CMP, "pst = tl_adaptive_window(m, n_l1 > 0, target,", "pst = tl_adaptive_window(m, false, target,   /* MUTANT */"),
-    why="an estimate with L1 samples L1 too (design G): the sparse history sizes the dense epoch "
-        "(f104_an_epoch_is_sized_from_l0)")
 mut("epoch-cap", "core", "killed",
     ("core/src/storage/tl_window.c", "    if (n > TL_GRID_MAX) {\n        return false;",
      "    if (0 && n > TL_GRID_MAX) {   /* MUTANT */\n        return false;"),
     why="a split past TL_GRID_MAX epochs writes past the grid (f104_the_grid_maps_and_splits)")
 mut("head-newest", "core", "killed",
-    (CMP, "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n",
-     "            pst = tl_adaptive_window(m, n_l1 > 0, target, a, &tl->alloc, &w, &head);\n"
+    (CMP, "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n",
+     "            pst = tl_adaptive_window(m, target, a, &tl->alloc, &w, &head);\n"
      "            for (uint32_t i = 0; i < tl_manifest_l0_count(m); i++) {   /* MUTANT: head, the newest L0 record */\n"
      "                const tl_segment_t* s0 = tl_manifest_l0_get(m, i);\n"
      "                if (s0->record_count > 0 && s0->record_max_ts > head) head = s0->record_max_ts;\n"
