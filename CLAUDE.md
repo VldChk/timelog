@@ -955,7 +955,7 @@ without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 
 The project has extensive CI in `.github/workflows/` (15 workflows). Key workflows:
 - `tests-pr.yml` — C core + binding + Python + demo tests on PRs and pushes to main: Linux, Windows and macOS
-  × 3.12-3.14, Linux 3.14t, native Linux arm64 × 3.13 and 3.14t (F-237); `py-debug` (facade suite on a Py_DEBUG 3.14), `core-debug-windows` (MSVC Debug
+  × 3.12-3.15, Linux 3.14t, native Linux arm64 × 3.13 and 3.14t (F-237); `py-debug` (facade suite on a Py_DEBUG 3.14), `core-debug-windows` (MSVC Debug
   core groups), `typing`; the release can call it (`workflow_call`); includes Layer A static check
 - `sanitizers.yml` — ASan/UBSan/TSan matrix (includes a 3.14t free-threaded TSan leg); `workflow_call` too
 - `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs;
