@@ -518,7 +518,10 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
     }
 
     /* L0 is in generation order, oldest first: surviving base segments keep
-     * theirs, and each addition goes in by its generation (F-044). */
+     * theirs, and each addition goes in by its generation (F-044). ponytail:
+     * defensive only. A flush adds the only L0 segments, under flush_mu, so
+     * each addition is the newest and the loop moves nothing; past a 2^31
+     * wrap it would move one, and tl_manifest_validate would not see the wrap. */
     if (new_l0_count > 0) {
         if (mb->base != NULL) {
             for (uint32_t i = 0; i < mb->base->n_l0; i++) {
