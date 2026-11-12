@@ -222,6 +222,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   include (F-117).
 - The MinGW items under "C library, build and wheels" were checked with clang only: a type-check against stub Windows
   headers and a MinGW-target configure (F-160). No CI job builds MinGW yet.
+- The macOS binding builds without `_POSIX_C_SOURCE` since F-258: macOS's `pyconfig.h` defines none, and the
+  binding no longer gets the core's 200809L. The macOS legs compile it first.
 - Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
   and the Windows and macOS wheels of the release workflows, have not run these sources.
 
@@ -1028,8 +1030,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected. The binding's
-  sources take `_POSIX_C_SOURCE` from `Python.h` alone, since CPython 3.15
-  defines it as 202405L against the core's 200809L.
+  sources no longer get the core's `_POSIX_C_SOURCE=200809L`, which CPython
+  3.15's `Python.h` defines as 202405L. On Linux they take the value from
+  `Python.h`; on macOS `Python.h` defines none, so they build without it.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals
