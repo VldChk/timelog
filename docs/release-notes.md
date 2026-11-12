@@ -1040,6 +1040,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
   first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
   printed the report and went on, so a local run could pass where CI failed.
+- On Linux the binding's C tests now link and run against a static
+  libpython, the default of a plain `./configure` and of pyenv; 1.4.0's
+  README build stopped at their link.
 
 #### C and binding tests
 
