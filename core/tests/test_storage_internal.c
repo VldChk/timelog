@@ -891,6 +891,7 @@ TEST_DECLARE(storage_segment_refcnt_acquire_release) {
     tl_segment_t* seg = NULL;
     tl_segment_build_l0(&alloc, records, 3, NULL, 0,
                         TL_DEFAULT_TARGET_PAGE_BYTES, 1, &seg);
+    TEST_ASSERT_NOT_NULL(seg);
 
     TEST_ASSERT_EQ(1, tl_segment_refcnt(seg));
 
