@@ -105,9 +105,9 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
 - `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Some
-  constructor errors read differently: an unknown keyword, a string or number option of the wrong type and a rule
-  only the engine checks now name `Timelog()`. Tracebacks print `timelog.TimelogError`. To do: match exception types,
-  not their text or module path.
+  constructor errors read differently: an unknown keyword, a string or number option but `min_ts` of the wrong type
+  or too large to convert, and a rule only the engine checks now name `Timelog()`. Tracebacks print
+  `timelog.TimelogError`. To do: match exception types, not their text or module path.
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
   the rest.
@@ -760,11 +760,14 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
-- A string or number option of the wrong type, or an integer outside the C
-  type, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
+- A string or number option of the wrong type, or an integer too large to
+  convert, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
+  `min_ts` names neither. A value outside an option's range, such as
+  `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
+  in 1.4.0.
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and
