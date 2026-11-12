@@ -863,8 +863,16 @@ tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
     Py_END_ALLOW_THREADS
     /* A Ctrl-C during the wait raises from the write through its busy path,
      * the record stored: the write's drain would run a payload's __del__
-     * first, which takes the interrupt and loses it (cp11-c-2). */
-    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;
+     * first, which takes the interrupt and loses it (cp11-c-2). That path
+     * returns at the exception before it counts, so a wait that timed out
+     * counts its busy event here (cp12f-a-3). */
+    if (PyErr_CheckSignals() < 0) {
+        if (st == TL_EBUSY) {
+            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+        }
+        return TL_EBUSY;
+    }
+    return st;
 }
 
 /*
