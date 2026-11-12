@@ -504,24 +504,6 @@ void tl_intervals_clip_lower(tl_intervals_t* iv, tl_ts_t t1) {
 }
 
 /*===========================================================================*/
-/* Ownership Transfer */
-/*===========================================================================*/
-
-tl_interval_t* tl_intervals_take(tl_intervals_t* iv, size_t* out_len) {
-    TL_ASSERT(iv != NULL);
-    TL_ASSERT(out_len != NULL);
-
-    tl_interval_t* data = iv->data;
-    *out_len = iv->len;
-
-    iv->data = NULL;
-    iv->len = 0;
-    iv->cap = 0;
-
-    return data;
-}
-
-/*===========================================================================*/
 /* Cursor Operations */
 /*===========================================================================*/
 
