@@ -544,17 +544,22 @@ static void f044_append(tl_timelog_t* tl, test_model_t* model, tl_ts_t ts, tl_ha
     }
 }
 
+static void f044_no_drop(void* c, tl_ts_t ts, tl_handle_t h) { (void)c; (void)ts; (void)h; }
+
 /* F-044: a flush that publishes between merge and publish adds a newer L0
  * segment and nothing else. The publish finds the manifest moved, rebases
  * onto the live manifest and publishes the same merge in the same call, after
  * one lost compare (counted once in compaction_publish_ebusy and once in
  * compaction_retries). v1.4.0 returned TL_EBUSY for good (a strict pointer
- * compare), so with periodic application flushes no compaction landed. */
+ * compare), so with periodic application flushes no compaction landed. An
+ * input carries a delete: the rebased publish keeps the merge's drop of its
+ * record for the callback (tl_compaction.h; row F-044-drops). */
 TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     cfg.window_size = 1000;
+    cfg.on_drop_handle = f044_no_drop;
 
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
@@ -566,6 +571,8 @@ TEST_DECLARE(f044_publish_rebases_over_a_flush) {
             TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
         }
     }
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 1000, 1100));   /* an input carries a delete */
+    test_model_delete(&model, 1000, 1100);
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
 
     tl_compact_ctx_t ctx;
@@ -584,6 +591,7 @@ TEST_DECLARE(f044_publish_rebases_over_a_flush) {
     uint64_t lost0 = tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy);
     uint64_t retries0 = tl_atomic_load_relaxed_u64(&tl->compaction_retries);
     TEST_ASSERT_STATUS(TL_OK, tl_compact_publish(&ctx));
+    TEST_ASSERT_EQ(1, (long long)ctx.dropped_len);   /* the rebase keeps the merge's drop of 1000 */
     tl_compact_ctx_destroy(&ctx);
     TEST_ASSERT_EQ_U64(lost0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_publish_ebusy));
     TEST_ASSERT_EQ_U64(retries0 + 1, tl_atomic_load_relaxed_u64(&tl->compaction_retries));
