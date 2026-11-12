@@ -56,8 +56,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A Ctrl-C while `flush()`, `compact()`, `maint_step()` or `stop_maintenance()` runs in the engine raises
   `KeyboardInterrupt` from the call; the payloads it freed wait for the next call. So does one while a write waits
   for backpressure relief or runs the flush of `busy_policy="flush"`: the write's records are stored, as when it
-  raises `TimelogBusyError`, and an `extend()` notes how many. One that lands while a payload's `__del__` runs is
-  printed and lost, as in any Python destructor.
+  raises `TimelogBusyError`, and an `extend()` notes how many. Any other one that is still pending when a call runs a
+  payload's `__del__` is taken there: it is printed and lost, as in any Python destructor.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
