@@ -250,6 +250,12 @@ if(TIMELOG_BUILD_PY_TESTS)
         else()
             target_link_libraries(${arg_NAME} PRIVATE timelog_hooks ${Python3_LIBRARIES})
         endif()
+        # A static libpython, as pyenv builds by default, needs libdl and libm, and the modules it imports need its
+        # symbols exported. Linux only: macOS and Windows wait for CI (D20).
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(${arg_NAME} PRIVATE ${CMAKE_DL_LIBS} m)
+            set_target_properties(${arg_NAME} PROPERTIES ENABLE_EXPORTS ON)
+        endif()
 
         timelog_copy_python_runtime(${arg_NAME})
 
