@@ -115,7 +115,8 @@
 - By default (`drain_batch_limit=0`) a drain frees every payload it may, so
   the call after a large retention delete, or the `close()` of a reader that
   held many payloads back, pauses in proportion to the payloads it frees
-  (their `__del__` included). Latency-sensitive callers can set
+  (their `__del__` included), and those include payloads that other threads
+  queue while it runs. Latency-sensitive callers can set
   `drain_batch_limit=N`: each call then frees at most N and checks at most
   max(N, 4096) removed payloads against the open readers, which spreads the
   pause over later calls. Each tick must then make enough calls to free what
