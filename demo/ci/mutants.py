@@ -3478,6 +3478,15 @@ for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-04
     mut(_n, "oracle", "killed", *[e for e in _r["edits"] if e[0].startswith("core/src/")], why=f"F-261, reused: {_r['why']}",
         kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
 
+# ---- verify-dur-d: a stored write reports no MemoryError (F-263)
+mut("F-263", "py", "killed",
+    (PYT, "    if (exc == NULL) {\n        PyErr_Clear();\n        return 0;\n    }\n    PyErr_SetObject(",
+     "    if (exc == NULL) {\n        return -1;   /* MUTANT: the MemoryError stands */\n    }\n    PyErr_SetObject("),
+    kills="test_f263_a_stored_write_never_raises_memory_error",
+    why="a write stored on a busy log raises MemoryError when its TimelogBusyError cannot be built: the retry table "
+        "reads it as nothing stored (test_f263_a_stored_write_never_raises_memory_error)")
+
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

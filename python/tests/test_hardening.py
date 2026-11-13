@@ -278,6 +278,77 @@ def test_f162_config_values_survive_one_allocation_failure():
         assert set(seen) <= allowed, f"{name}: {seen}"
 
 
+def _need_set_nomemory():
+    testcapi = pytest.importorskip("_testcapi", reason="needs _testcapi.set_nomemory to inject the failure")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("needs _testcapi.set_nomemory to inject the failure")
+
+
+# One allocation failure at a time (k = 0..39) inside each C write of a busy log. write() owns its frame object before
+# the hook, so CPython can only replace the busy error when a traceback cannot be allocated, and then keeps it as the
+# MemoryError's __context__.
+_DUR_D1_SCRIPT = textwrap.dedent("""
+    import json, sys, _testcapi
+    from array import array
+    from timelog import Timelog, TimelogBusyError, _timelog
+    C = _timelog.Timelog
+
+    def write(fn, args, k):
+        sys._getframe()
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            fn(*args)
+        finally:
+            _testcapi.remove_mem_hooks()
+
+    def sweep(name):
+        seen = {}
+        for k in range(40):
+            log = Timelog(busy_policy="raise", maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256)
+            ts = 0
+            while log.busy_events == 0:
+                ts += 1
+                try:
+                    log.append(ts, ts)
+                except TimelogBusyError:
+                    pass
+            o = object()
+            fn, args = {"append": (log.append, (5000, o)), "bulk_append": (log.bulk_append, (array("q", [5000]), [o])),
+                        "extend_iter": (C.extend, (log, iter([(5000, o)]))), "extend_list": (C.extend, (log, [(5000, o)])),
+                        "delete_range": (C.delete_range, (log, 1, 3)), "delete_before": (C.delete_before, (log, 3))}[name]
+            err = None
+            try:
+                write(fn, args, k)
+            except BaseException as e:
+                err = e
+            stored = len(log[1:3]) == 0 if name.startswith("delete") else len(log[5000]) == 1
+            if err is None or isinstance(err, TimelogBusyError):
+                res = "returned" if err is None else "busy"
+            elif isinstance(err, MemoryError) and isinstance(err.__context__, TimelogBusyError):
+                res = "MemoryError from CPython's traceback"
+            else:
+                res = type(err).__name__ + (" with the write stored" if stored else "")
+            seen[res] = seen.get(res, 0) + 1
+            log.close()
+        return seen
+
+    print(json.dumps({n: sweep(n) for n in ("append", "bulk_append", "extend_iter", "extend_list", "delete_range",
+                                            "delete_before")}))
+""")
+
+
+def test_f263_a_stored_write_never_raises_memory_error():
+    """F-263: under busy_policy="raise" a write that met backpressure is stored before TimelogBusyError is built. When
+    that fails, the binding raised the MemoryError, which the retry table reads as nothing stored: a retry doubled the
+    rows, a retried delete removed rows written since. The write now returns as stored, its busy event counted."""
+    _need_set_nomemory()
+    out = _child(_DUR_D1_SCRIPT)
+    for name, seen in out.items():
+        bad = [r for r in seen if r.endswith("stored")]
+        assert not bad, f"{name}: a stored write raised {bad}: {seen}"
+        assert seen.get("returned"), f"trigger not reached, no busy error failed to build: {name} {seen}"
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
