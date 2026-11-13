@@ -3529,6 +3529,13 @@ mut("F-265", "py", "killed",
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
+mut("F-265-step", "py", "killed",   # dur-e-4
+    (PYF, "            except TimelogBusyError as e:   # another write's, from an int subclass step's __ne__ or __repr__",
+     "            except ZeroDivisionError as e:   # MUTANT: the step's busy error passes as the delete's own"),
+    kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
+    why="del log[a:b:step] lets out the TimelogBusyError of another write that its int subclass step's __ne__ made, "
+        "with the delete not applied: the caller reads the delete as applied "
+        "(test_f265_a_write_never_passes_on_another_write_s_busy_error)")
 mut("F-266", "py", "killed",
     (PYT, "    if (drop && keep != NULL) {\n", "    if (0 && drop && keep != NULL) {   /* MUTANT: other notes stay */\n"),
     kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",

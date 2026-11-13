@@ -58,9 +58,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `TimelogBusyError` first: it means the write stands.
 - A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
   or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
-  `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, a warning or signal handler. When that
-  code lets it out, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one
-  stored nothing but the rows an `extend()` note names.
+  `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a
+  warning or signal handler. When that code lets it out, the write raises `TimelogError` from it, its `__cause__`:
+  the other write is stored, and this one stored nothing but the rows an `extend()` note names. One case passes it
+  on as is: a signal handler that raises it while `append`, `log[ts] = obj`, `bulk_append` or a delete waits for
+  backpressure relief, or runs the flush of `busy_policy="flush"`. That write is stored or applied too.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It

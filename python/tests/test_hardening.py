@@ -435,6 +435,11 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
             other_write()
             return 5
 
+    class Step(int):        # dur-e-4: del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            other_write()
+            return int(self) != other
+
     def gen(at):
         for i in range(3000):
             if i == at:
@@ -467,6 +472,7 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
               ("delete", lambda log: log.delete(0, Ts()), 2),
               ("cutoff", lambda log: log.cutoff(Ts()), 2),
               ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts())), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2),
               ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
               ("delete_before", lambda log: log.delete_before(Ts()), 2)]
     for name, write, left in writes:
