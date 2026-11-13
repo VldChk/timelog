@@ -89,49 +89,6 @@ _NOT_OWN = ("another write's TimelogBusyError, raised in code this write called:
             "this write stored nothing but the rows an extend() note names")
 
 
-# extend()'s note, as the C stream writes it (py_timelog.c, TL_PY_EXTEND_NOTE_TAIL).
-_EXTEND_NOTE_TAIL = " record(s) from this iterable were committed before this error; later records were not inserted"
-
-
-def _is_extend_note(n: object) -> bool:
-    """extend()'s note, matched whole: a caller's own note that only starts alike is the caller's (dur-e-5)."""
-    if not isinstance(n, str) or not n.startswith("extend(): ") or not n.endswith(_EXTEND_NOTE_TAIL):
-        return False
-    count = n[len("extend(): "):len(n) - len(_EXTEND_NOTE_TAIL)]
-    return count.isascii() and count.isdigit()
-
-
-_SHARED = "the error of code this write called is shared and cannot be copied: it is this error's __cause__"
-
-
-def _renote(e: BaseException, note: str | None = None) -> BaseException:
-    """The error extend() raises for e, an error of code it called, as the C binding's tl_py_not_own makes it: without
-    another extend()'s note (F-266), with the call's own note when given (F-269). e itself when no note comes or goes.
-    Else a copy with the notes in a new list, which the caller raises from e: its except clause holds e, so a change
-    to e could reach other code (F-270). A plain MemoryError's copy is a fresh one (F-264). When no copy of e's type
-    can be made, TimelogError takes the notes, but a MemoryError goes as it is (D6)."""
-    notes = getattr(e, "__notes__", None)
-    if notes is not None and not isinstance(notes, list):
-        return e
-    keep = [n for n in notes or () if not _is_extend_note(n)]
-    if note is None and len(keep) == len(notes or ()):
-        return e
-    try:
-        import copy
-        c = MemoryError() if type(e) is MemoryError else copy.copy(e)
-    except Exception:  # noqa: BLE001 - any copy failure takes the fallback
-        c = e
-    if c is e or type(c) is not type(e):
-        if type(e) is MemoryError:
-            return e
-        c = TimelogError(_SHARED)
-    try:
-        c.__notes__ = keep if note is None else [*keep, note]
-    except Exception:  # noqa: BLE001 - notes that cannot be set: e goes as it is
-        return e
-    return c
-
-
 def _coerce_ts(x: object) -> int:
     """Coerce x to an int64 timestamp via ``__index__``.
 
