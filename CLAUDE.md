@@ -766,6 +766,10 @@ before the load and `start_maintenance()` after it.
     `MemoryError`; `tl_py_raise_busy` returns it as stored instead (F-263)
 20. A note on an exception the binding did not create: CPython hands one `MemoryError` to
     every failing call once 16 are alive; extend notes a fresh one (F-264)
+21. Passing on an error of code a write calls as the write's own: another write's
+    `TimelogBusyError` or `extend()` note; `tl_py_not_own` converts both (F-265, F-266)
+22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
+    input, then raises with no note; extend's stream checks per chunk (F-267)
 
 ---
 
