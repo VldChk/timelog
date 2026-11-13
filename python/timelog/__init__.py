@@ -496,9 +496,16 @@ class Timelog(_CTimelog):
             raise
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
-        finally:
-            if isinstance(stream, Generator):
-                stream.close()   # skips are counted when extend() returns or raises
+        except BaseException as e:
+            if isinstance(stream, Generator):   # count and warn the skips now; a return ran the input to its end
+                try:
+                    stream.close()
+                except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
+                    own = [n for n in getattr(e, "__notes__", ()) if isinstance(n, str) and n.startswith("extend(): ")]
+                    if own and type(c) is not MemoryError:   # never on one CPython may share (F-264)
+                        c.__notes__ = [*getattr(c, "__notes__", ()), *own]
+                    raise
+            raise
 
     # Not a subclass extension point either: extend() calls it explicitly.
     def _stream(self, rows: Any, objects: Any, insert_on_error: bool | None) -> Iterator[tuple[int, object]]:

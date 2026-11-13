@@ -180,6 +180,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `extend_skipped`. Until then `insert_on_error=True` keeps the 1.4 default: a row whose timestamp is not an integer,
   is a `bool`, lies outside int64 or is `TL_TS_MAX` is skipped, counted in `extend_skipped` and reported by one
   `RuntimeWarning` per call at the caller's line (a non-pair or a timestamp below `min_ts` still raises).
+  When that warning is an error and replaces another error of the call, it carries that error's note.
   `insert_on_error=False` is the default behaviour.
 - `extend(timestamps, objects)` rejects a `str` or `bytes` objects container with `TypeError`, as
   `bulk_append()` does.

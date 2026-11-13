@@ -3512,6 +3512,14 @@ mut("F-267", "py", "killed",
     kills="test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note",
     why="extend()'s C stream takes a Ctrl-C only at the input's end, with the rows of every chunk stored: the note "
         "counts them all (test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note)")
+# ---- u-f269: the skip warning that replaces extend()'s error when it closes its input carries that error's note (F-269)
+mut("F-269", "py", "killed",
+    (PYF, "                    if own and type(c) is not MemoryError:   # never on one CPython may share (F-264)\n",
+     "                    if 0 and own:   # MUTANT: the skip warning carries no note\n"),
+    kills="test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note",
+    why="under insert_on_error=True the skip warning, raised as an error when extend() closes its input, replaces the "
+        "C stream's error and its note: a retry doubles the rows stored "
+        "(test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note)")
 
 
 def failures(out: str, rc: int) -> list[str]:
