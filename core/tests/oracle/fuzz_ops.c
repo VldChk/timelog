@@ -912,19 +912,36 @@ static void held_iter_finish(bool all) {
     }
 }
 
-/* l3, background: stop the worker; it starts again 1 to 200 operations later. Sealed rows stay readable meanwhile. */
-static uint64_t n_stops, restart_at;   /* restart_at: the worker is stopped until then */
+/* l3, background: stop the worker; it starts again 1 to 200 operations later. Sealed rows stay readable meanwhile.
+ * Half the starts in the loop stop it again, after its first flush or a random spin, so the stop lands in its drain
+ * with rows still queued, as f087's cyclers do: a stop that dropped the memrun it would flush next or the oldest one
+ * queued loses rows the next read sees (F-087). n_stops_sealed: the stops that found sealed rows. */
+static uint64_t n_stops, n_stops_sealed, restart_at;   /* restart_at: the worker is stopped until then */
+static tl_stats_t stats_or_zero(void) {   /* zero when an injected fault fails the read */
+    tl_snapshot_t* snap = NULL; tl_stats_t stt = {0};
+    if (tl_snapshot_acquire(g_tl, &snap) == TL_OK) { (void)tl_stats(snap, &stt); tl_snapshot_release(snap); }
+    return stt;
+}
 static void worker_toggle(void) {
     if (!G.background || G.hold_worker || restart_at) return;
     oplog("worker stop");
+    n_stops_sealed += stats_or_zero().memtable_sealed_runs > 0;
     if (tl_maint_stop(g_tl) != TL_OK) die("tl_maint_stop failed");
     restart_at = g_opno + 1 + rndn(200), n_stops++;
 }
-static void worker_restart(void) {
+static void worker_restart(bool bounce) {
     if (!restart_at) return;
     oplog("worker start");
+    uint64_t flushes = stats_or_zero().flushes_total;
     if (tl_maint_start(g_tl) != TL_OK) die("tl_maint_start failed");
     restart_at = 0;
+    if (bounce && chance(50)) {
+        if (chance(50))
+            for (int w = 0; w < 50 && stats_or_zero().flushes_total == flushes; w++) nanosleep(&(struct timespec){0, 100000}, NULL);
+        else
+            for (volatile uint64_t spin = rndn(200000); spin > 0; spin--) {}
+        worker_toggle();
+    }
 }
 
 /*---------------------------------------------------------------------------*/
@@ -1318,7 +1335,7 @@ static void op_keep_window(void) {
 
 /* Flush + compact everything, then check the strong quiescent invariants. */
 static void quiesce_check(void) {
-    worker_restart();
+    worker_restart(false);
     oplog("quiesce: flush + full compaction");
     if (G.background) {
         converge_background();
@@ -1591,7 +1608,7 @@ int main(int argc, char** argv) {
         __atomic_add_fetch(&g_wops, 1, __ATOMIC_RELEASE);
         if (G.ext) {
             held_iter_finish(false);
-            if (restart_at && g_opno >= restart_at) worker_restart();
+            if (restart_at && g_opno >= restart_at) worker_restart(true);
         }
         if (G.every) every_op();
         check_readers(false);
@@ -1628,12 +1645,12 @@ int main(int argc, char** argv) {
            " injected=%" PRIu64 " enomem=%" PRIu64 " (reads %" PRIu64 ") maint_failures=%" PRIu64
            " bpwait=%" PRIu64 "/%" PRIu64 " shrinks=%" PRIu64 " keep_window=%" PRIu64 " | readers=%d counts=%" PRIu64
            " scans=%" PRIu64 " paused=%" PRIu64 " spanning a flush=%" PRIu64 " a compaction=%" PRIu64 " every_op=%" PRIu64
-           " held_iters=%" PRIu64 " worker_stops=%" PRIu64 " rebases=%" PRIu64 " | %.1fs\n",
+           " held_iters=%" PRIu64 " worker_stops=%" PRIu64 " (sealed %" PRIu64 ") rebases=%" PRIu64 " | %.1fs\n",
            G.cfg_id, G.seed, g_opno, n_append, n_batch, n_del, n_flush, n_step, n_ebusy, n_checks, n_queries,
            live_n, n_deleted, n_drops, stt.seals_total, stt.flushes_total, stt.compactions_total,
            stt.segments_l0, stt.segments_l1, stt.adaptive_window,
            __atomic_load_n(&n_injected, __ATOMIC_RELAXED), n_enomem, n_read_enomem, stt.maint_failures,
            n_bpwait_ok, n_bpwait_busy, n_shrinks, n_keep_window, G.readers, n_rcount, n_rscan, n_rpaused, n_rspan_flush,
-           n_rspan_compact, n_every, n_hit, n_stops, stt.compaction_publish_ebusy, secs);
+           n_rspan_compact, n_every, n_hit, n_stops, n_stops_sealed, stt.compaction_publish_ebusy, secs);
     return 0;
 }
