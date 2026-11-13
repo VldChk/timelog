@@ -979,6 +979,8 @@ class Program:
         """Stop the worker, write until runs are sealed, start it, maybe stop it again while it flushes them: a stop
         waits for the step in flight and leaves the other sealed runs in place."""
         s, r = self.s, self.rng
+        if r.random() < .3:
+            self.worker_race()
         if s.mode != "background":
             return self.p_compact()
         self.c["stopstart"] += 1
@@ -997,6 +999,26 @@ class Program:
         if s.stopped and r.random() < .7:
             s.log.start_maintenance()
             s.stopped = False
+
+    def worker_race(self):
+        """The same race on a log of its own, sized for it: four sealed runs of 64 records, then a start and a stop
+        after a pause, 20 to 60 times."""
+        r = self.rng
+        t = Store(Timelog(sealed_max_runs=4, memtable_max_bytes=1024, busy_policy="silent", sealed_wait_ms=0), {})
+        self.stores.append(t)
+        self.c["worker_races"] += 1
+        for _ in range(r.randint(20, 60)):
+            t.log.stop_maintenance()
+            for _ in range(r.randint(2, 6)):
+                rows = [(ts, None) for ts in self.tss(r.randint(64, 128))]
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+            t.log.start_maintenance()
+            time.sleep(r.choice((0, 0.00005, 0.0002, 0.001)))
+            t.log.stop_maintenance()
+            t.log.start_maintenance()
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
 
     def p_gc(self):
         gc.collect()
