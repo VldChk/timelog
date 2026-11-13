@@ -3635,11 +3635,14 @@ mut("F-270-facade-fallback", "py", "killed",
 _DUR_REUSED = ("iter-drops-every-second delete-wipes-all F-136-raising-row-rolled-back F-091 F-136-extend-busy-rolled-back "
                "F-017-note-miscounts F-087-sweep-batch-enomem-busy F-046-oracle M05x M05e F-043-seal-oracle "
                "F-043-grow-oracle F-087-sweep-held-kept F-087-stop-loses-sealed F-087-stop-drops-next M09a M09b M17 M18 "
-               "F-048-merge F-102-slice-oracle F-087-ts-min-delete S8 F-044-presence M08b F-103-stay S7b F-045-seek "
+               "F-102-slice-oracle F-087-ts-min-delete S8 M08b F-103-stay S7b F-045-seek "
                "F-045-records-oracle F-045-tombs-oracle F-087-ts-min-compact F-103-tomb-first F-103-iter-oracle M10d "
-               "F-087-compaction-drops-on-failure enomem-wipes-data M01 M02 M03 M07 M08a M08c F-087-ts-min-until "
+               "enomem-wipes-data M01 M02 M03 M07 M08a M08c F-087-ts-min-until "
                "F-087-ts-min-range F-087-ts-min-batch M06 M06b M06c S1 S2 F-089-oracle F-089-count-oracle "
                "F-102-active-oracle F-228-oracle F-006 F-170-carry F-245-drain-guard F-092").split()
+# Left out, killed by their core tests: no Python build reaches these plants (u-dur-py's final power run, all three
+# 0/1). F-048-merge: every delete takes a fresh op_seq, so both splices give one set. F-044-presence: a log has one
+# compactor. F-087-compaction-drops-on-failure: its TL_EBUSY comes only from a TL_TEST_HOOKS failpoint.
 _DUR_TIMED = {"S8", "F-087-stop-loses-sealed", "F-087-stop-drops-next", "M09a", "M09b"}   # the worker's timing decides
 for _n in _DUR_REUSED:
     _r = next(r for r in ROWS if r["name"] == _n)
@@ -3731,8 +3734,8 @@ for _name, _suite, _why, *_edits in [
       "            for (size_t i = 0; i < n; i++) {\n                Py_DECREF(objs[i]);\n            }\n"
       "            committed += n;\n            n = 0;\n            continue;\n        }\n        if (n == chunk_cap) {\n            tl_status_t st;\n")),
     ("PL-31", "durability", "a sized extend() drops its last row",
-     (PYF, "            super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)\n",
-      "            super().extend(iter(tuple(pairs)[:-1]), mostly_ordered=mostly_ordered)   # MUTANT\n")),
+     (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
+      "        return iter(tuple(pairs)[:-1]) if sized else pairs   # MUTANT\n")),
     ("PL-32", "durability", "to_numpy() reads one row short", (PYF, "            n = len(it)\n", "            n = max(0, len(it) - 1)   # MUTANT\n")),
     ("PL-33", "durability", "to_dict() stops one row early", (PYF, "            while len(it):\n", "            while len(it) > 1:   # MUTANT\n")),
     ("PL-34", "durability", "an iterator counts two rows consumed per row: len(it) and the exports run short",
