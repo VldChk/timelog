@@ -524,7 +524,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `TL_TS_MAX`, adds no count.
 - Reads find the pending deletes over their range with a binary search instead
   of walking all of them. When those deletes sit in one place, such as the
-  memtable, a read uses them where they are and copies nothing. A count
+  memtable, a read uses them where they are and copies nothing. When they sit
+  in two or more places, as when some are flushed and later ones are still in
+  the memtable, a read copies those over its range once when it opens, so
+  `since()`, `min_ts()` and `next_ts()` over the whole log still grow with
+  them. A count
   deducts from each part of the log only the deletes over its records. With
   100,000 point deletes pending in the memtable, a narrow count or iterator,
   `next_ts()` and `since()` do as much work as with 10,000; 1.4.0 walked them
