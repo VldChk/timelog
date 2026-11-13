@@ -778,6 +778,10 @@ def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
 
 # Compile-time values the oracle and fuzz builds take so that a log reaches the paths behind them (F-102, F-049)
 ORACLE_CFLAGS = "-DTL_COMPACT_TOMBSTONE_TRIGGER=64 -DTL_POINT_EAGER_MAX=8"
+# The enumerator's small build (F-261): pages of 1 or 2 records, out-of-order chunks of 2, 2 runs to a seal, 2 L0
+# tombstone intervals to a compaction, 1 eager point match, so every transition happens within 8 operations
+ENUM_CFLAGS = ("-DTL_MIN_PAGE_ROWS=1 -DTL_OOO_CHUNK_MIN_RECORDS=2 -DTL_DEFAULT_OOO_RUN_LIMIT=2 "
+               "-DTL_COMPACT_TOMBSTONE_TRIGGER=2 -DTL_POINT_EAGER_MAX=1")
 
 
 def leg_oracle(L: Leg) -> None:
@@ -785,17 +789,33 @@ def leg_oracle(L: Leg) -> None:
     injected faults, cfg 4 (adaptive sizing, drawn from the seed) over seeds 1-9; x10 in rigor, where every seed is
     offset by a base taken from the tip's commit, so each commit runs other logs (the notes print the base). Built with
     TL_COMPACT_TOMBSTONE_TRIGGER=64 (F-102): the library's 4,096 tombstone intervals are out of a log's reach; and
-    TL_POINT_EAGER_MAX=8 (F-049): point lookups of more matches stream through the range iterator."""
+    TL_POINT_EAGER_MAX=8 (F-049): point lookups of more matches stream through the range iterator.
+    F-261's no-data-loss layers L2 and L3 join it, a slice in the full tier and the durability review's counts (its
+    7.4) in rigor. L3: fuzz_ops with reader threads checked against the model at their snapshot's op_seq, with the
+    every-op check and held iterators (l3), on every configuration, cfg 15 (the flush storm) and 16 (every option
+    drawn), also with faults; readers under TSan too; diff_model with its every-op check. L2: enum_ops, every sequence
+    up to a depth on E0-E4 in the small build (ENUM_CFLAGS) under ASan, its fault sweep, E5 on the oracle build; in
+    rigor also depth 8 on E1 and E2 and 7 on E0, E3 and E4 in a Release small build, split in shards."""
+    rigor = L.a.tier == "rigor"
     trigger = lambda c: inside({"CFLAGS": ORACLE_CFLAGS}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
-    bd = L.build("oracle", "Debug", python=False, wrap=trigger)
-    if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", "oracle_diff_model", "oracle_fuzz_ops"]):
-        raise Fail("build of the oracle targets failed")
-    x = 10 if L.a.tier == "rigor" else 1
+    small = lambda c: inside({"CFLAGS": ENUM_CFLAGS}, c)  # noqa: E731
+    builds = {"oracle": (L.build("oracle", "Debug", python=False, wrap=trigger),
+                         ["oracle_diff_model", "oracle_fuzz_ops", "oracle_enum_ops"]),
+              "enum": (L.build("oracle-enum", "Debug", python=False, wrap=small), ["oracle_enum_ops"]),
+              "tsan": (L.build("oracle-tsan", "RelWithDebInfo", san="thread", python=False, wrap=trigger), ["oracle_fuzz_ops"])}
+    if rigor:
+        builds["rel"] = (L.build("oracle-enum-rel", "Release", san="none", python=False, wrap=small), ["oracle_enum_ops"])
+    for name, (bd, targets) in builds.items():
+        if L.sh(["cmake", "--build", bd, "-j", L.a.jobs, "--target", *targets]):
+            raise Fail(f"build of the oracle targets ({name}) failed")
+    bd, tsan = builds["oracle"][0], builds["tsan"][0]
+    x = 10 if rigor else 1
     head = subprocess.run(["git", "-C", SRC, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
     base = int(head[:7], 16) * 9 if x > 1 else 0  # a multiple of 9 keeps cfg 4's nine target x quantum pairs
     env = {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=1",
            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:abort_on_error=1",
-           "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}"}
+           "LSAN_OPTIONS": f"suppressions={SRC / '.lsan-suppressions'}",
+           "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"}
     runs = {f"diff_model-{s}": (nopreload([bd / "oracle_diff_model", base + s, 250 * x]), 3600 * x)
             for s in range(1, 2000 * x, 250 * x)}
     for c in range(15):
@@ -804,12 +824,47 @@ def leg_oracle(L: Leg) -> None:
                 nopreload([bd / "oracle_fuzz_ops", c, base + s, 20000 * x]), 1800 * x)
         # faults in 30 % of the calls: at 10 % a half-applied delete (F-022) went unseen
         runs[f"fuzz_ops-c{c}-fault"] = (nopreload([bd / "oracle_fuzz_ops", c, base + 2, 10000 * x, 30]), 1800 * x)
+    # L3: (configurations, seeds, ops, faults, readers, l3, build), seeds from base + 100
+    fuzz = [(range(15, 17), 1, 20000, 0, 2, 1, bd), (range(15, 17), 1, 10000, 0, 2, 0, tsan)]
+    if rigor:
+        fuzz = [(range(16), 40, 20000, 0, 2, 1, bd), (range(16, 17), 300, 20000, 0, 2, 1, bd),
+                (range(17), 20, 10000, 30, 2, 1, bd), ((5, 10, 14, 15, 16), 40, 10000, 0, 2, 0, tsan)]
+    for cfgs, seeds, ops, fault, readers, l3, b in fuzz:
+        for c in cfgs:
+            for s in range(base + 100, base + 100 + seeds):
+                cmd = [b / "oracle_fuzz_ops", c, s, ops, fault, readers, l3]
+                runs[f"l3-c{c}-s{s}-f{fault}-l{l3}{'-tsan' if b == tsan else ''}"] = (
+                    nopreload(["setarch", "-R", *cmd] if b == tsan else cmd), 3600)
+    for s in range(1, (2000 if rigor else 20) + 1, 250 if rigor else 20):
+        runs[f"diff_model-every-{s}"] = (nopreload([bd / "oracle_diff_model", base + 100000 + s, 250 if rigor else 20, 1]),
+                                         3600 * x)
+    # L2: (build, configuration, depth, fault depth, shards); every shard is one run
+    enum = [("enum", c, 5, 0, 1) for c in range(5)] + [("enum", 1, 4, 4, 1), ("enum", 2, 4, 4, 1), ("oracle", 5, 4, 0, 1)]
+    if rigor:
+        enum = ([("rel", c, 8 if c in (1, 2) else 7, 0, 28 if c in (1, 2) else 4) for c in range(5)]
+                + [("rel", c, 6, 6, 4) for c in range(5)] + [("enum", c, 6, 0, 4) for c in range(5)]
+                + [("enum", 2, 7, 0, 14), ("enum", 1, 5, 5, 1), ("enum", 2, 5, 5, 1), ("oracle", 5, 6, 0, 4)])
+    for b, c, k, fd, n in enum:
+        for i in range(n):
+            runs[f"enum-{b}-E{c}-k{k}-f{fd}-{i}of{n}"] = (
+                nopreload([builds[b][0] / "oracle_enum_ops", c, k, fd, i, n]), 4 * 3600)
     bad = harness_runs(L, runs, env)
     L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 15 "
                    f"configurations x {20000 * x} ops (cfg 4 over 9 seeds) + 15 with faults; seed base {base}")
+    L.notes.append(f"F-261: {sum(len(c) * n for c, n, *_ in fuzz)} fuzz_ops runs with readers or l3, "
+                   f"{sum(n for *_, n in enum)} enum_ops runs; " + enum_total(L))
     if bad:
         L.notes.append(bad[0])
         raise Fail(f"{len(bad)} oracle runs failed")
+
+
+def enum_total(L: Leg) -> str:
+    """The sequences, fault runs and mismatches enum_ops' runs printed, summed from their logs."""
+    tot = Counter()
+    for f in (L.a.root / "logs" / L.name).glob("enum-*.log"):
+        for k, v in re.findall(r" (sequences|fault_runs|mismatches)=(\d+)", f.read_text(errors="replace")):
+            tot[k] += int(v)
+    return f"enum_ops: {tot['sequences']} sequences, {tot['fault_runs']} fault runs, {tot['mismatches']} mismatches"
 
 
 def fuzz_new_execs(out: str) -> int:
