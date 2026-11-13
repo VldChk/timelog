@@ -69,12 +69,12 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | Call | Exception | What happened | Retry |
 |---|---|---|---|
 | `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
-| `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored | After freeing memory |
+| `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored, but see memory exhaustion below | After freeing memory |
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
-| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored | After fixing the cause |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error` | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
-| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied | After freeing memory |
+| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
@@ -86,3 +86,14 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   the request.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call.
+- Memory exhaustion, the binding: it raises `MemoryError` itself only from a call that stored nothing, but for the
+  first N rows an `extend()` note names. A write that met backpressure under `busy_policy="raise"` is stored, so when
+  its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The `extend()` note
+  of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one `MemoryError`
+  object to many calls. When the note cannot be built, the error comes without it.
+- Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
+  `MemoryError`, and may drop the original: a `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an
+  `extend()` error with its note. So a `MemoryError` from a write under `busy_policy="raise"` or from a write a Ctrl-C
+  interrupted, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any
+  other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Then retry only
+  what is missing.

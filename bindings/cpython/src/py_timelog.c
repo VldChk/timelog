@@ -489,6 +489,26 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
     return 0;
 }
 
+/*
+ * Raise TimelogBusyError for a write that is stored. If it cannot be built,
+ * its MemoryError would say the write stored nothing (F-263): the write
+ * returns as stored instead, its busy event counted. Built here, not by
+ * PyErr_Format, whose failed build notes the MemoryError, which CPython may
+ * share (F-264). Returns 0, or -1 with the busy error set.
+ */
+static int tl_py_raise_busy(PyTimelog* self, const char* msg)
+{
+    tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
+    PyObject* exc = st != NULL ? PyObject_CallFunction(st->exc_timelog_busy_error, "s", msg) : NULL;
+    if (exc == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    PyErr_SetObject((PyObject*)Py_TYPE(exc), exc);
+    Py_DECREF(exc);
+    return -1;
+}
+
 /**
  * Handle TL_EBUSY for write operations.
  *
@@ -507,8 +527,7 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
     tl_py_busy_policy_t policy = atomic_load_explicit(&self->busy_policy, memory_order_relaxed);
 
     if (policy == TL_PY_BUSY_RAISE) {
-        TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s", msg);
-        return -1;
+        return tl_py_raise_busy(self, msg);
     }
 
     if (policy == TL_PY_BUSY_FLUSH) {
@@ -2441,12 +2460,11 @@ error_seq:
     free(records);
     free(objs);
     Py_DECREF(it);
-    if (busy_seen) {
-        /* Every record of the stream is committed now, so the message is true. */
-        TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s",
+    /* Every record of the stream is committed now, so the message is true. */
+    if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
             "All records were committed. "
-            "Call flush() or wait for background maintenance to relieve.");
+            "Call flush() or wait for background maintenance to relieve.") < 0) {
         return NULL;
     }
     Py_RETURN_NONE;
@@ -2461,18 +2479,26 @@ error_stream:
     if (committed > 0) {
         /* PEP 678 note: the records committed before this error (F-007).
          * No internal lock is held: add_note may run Python code. If adding
-         * the note fails, the original exception is raised without it. */
+         * the note fails, the original exception is raised without it.
+         * F-264: once 16 MemoryErrors are alive, CPython hands one shared
+         * MemoryError to every failing call, and a note on it would stay for
+         * the next. A MemoryError's note goes on a fresh one, raised from it. */
         PyObject* exc = PyErr_GetRaisedException();
-        PyObject* note = PyUnicode_FromFormat(
+        PyObject* own = exc != NULL && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)
+            ? PyObject_CallNoArgs(PyExc_MemoryError) : Py_XNewRef(exc);
+        PyObject* note = own == NULL ? NULL : PyUnicode_FromFormat(
             "extend(): %zu record(s) from this iterable were committed "
             "before this error; later records were not inserted", committed);
-        PyObject* r = (exc != NULL && note != NULL)
-            ? PyObject_CallMethod(exc, "add_note", "O", note) : NULL;
+        PyObject* r = note != NULL ? PyObject_CallMethod(own, "add_note", "O", note) : NULL;
         if (r == NULL) {
             PyErr_Clear();
+        } else if (own != exc) {
+            PyException_SetCause(own, exc);   /* steals exc */
+            exc = Py_NewRef(own);
         }
         Py_XDECREF(r);
         Py_XDECREF(note);
+        Py_XDECREF(own);
         PyErr_SetRaisedException(exc);
     }
     return NULL;
