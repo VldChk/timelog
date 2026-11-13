@@ -89,12 +89,24 @@ _NOT_OWN = ("another write's TimelogBusyError, raised in code this write called:
             "this write stored nothing but the rows an extend() note names")
 
 
+# extend()'s note, as the C stream writes it (py_timelog.c, TL_PY_EXTEND_NOTE_TAIL).
+_EXTEND_NOTE_TAIL = " record(s) from this iterable were committed before this error; later records were not inserted"
+
+
+def _is_extend_note(n: object) -> bool:
+    """extend()'s note, matched whole: a caller's own note that only starts alike is the caller's (dur-e-5)."""
+    if not isinstance(n, str) or not n.startswith("extend(): ") or not n.endswith(_EXTEND_NOTE_TAIL):
+        return False
+    count = n[len("extend(): "):len(n) - len(_EXTEND_NOTE_TAIL)]
+    return count.isascii() and count.isdigit()
+
+
 def _drop_extend_notes(e: BaseException) -> None:
     """F-266: drop the notes another extend() left on an error of code extend() called, so an extend() note on it is
     the call's own. The list is replaced, never edited: CPython can share a MemoryError between threads (F-264)."""
     notes = getattr(e, "__notes__", None)
-    if isinstance(notes, list) and any(isinstance(n, str) and n.startswith("extend(): ") for n in notes):
-        e.__notes__ = [n for n in notes if not (isinstance(n, str) and n.startswith("extend(): "))]
+    if isinstance(notes, list) and any(_is_extend_note(n) for n in notes):
+        e.__notes__ = [n for n in notes if not _is_extend_note(n)]
 
 
 def _coerce_ts(x: object) -> int:

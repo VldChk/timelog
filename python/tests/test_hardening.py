@@ -562,6 +562,30 @@ def test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note():
     finally:
         signal.signal(signal.SIGINT, old)
 
+    # dur-e-5: the caller's own note that only starts as timelog's does stays, in the C stream and the facade's drop
+    mine = "extend(): failed in batch 7 of source s3://bucket/x"
+
+    def rows():
+        yield from ((i, i) for i in range(1500))
+        e = SourceDown()
+        e.add_note(mine)
+        raise e
+
+    class Mine:
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows()
+
+    for name, load, notes in (("iterator", lambda log: log.extend(rows()), [mine, _NOTE.format(1024)]),
+                              ("sized", lambda log: log.extend(Mine()), [mine])):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(SourceDown) as ei:
+            load(log)
+        assert ei.value.__notes__ == notes, f"{name}: the caller's own note is dropped"
+        log.close()
+
 
 def test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note():
     """F-269: under the deprecated insert_on_error=True, extend() closes its input after the C stream raised, and the

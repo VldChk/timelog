@@ -3555,6 +3555,19 @@ mut("F-267", "py", "killed",
     kills="test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note",
     why="extend()'s C stream takes a Ctrl-C only at the input's end, with the rows of every chunk stored: the note "
         "counts them all (test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note)")
+mut("F-266-whole", "py", "killed",   # dur-e-5
+    (PYT, "    return digits > 0 && strcmp(s + 10 + digits, TL_PY_EXTEND_NOTE_TAIL) == 0;\n",
+     "    return (void)digits, strncmp(s, \"extend(): \", 10) == 0;   /* MUTANT: the prefix alone */\n"),
+    kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
+    why="the C stream drops a caller's own note that only starts as extend()'s does "
+        "(test_f266_an_extend_note_is_only_ever_the_call_s_own)")
+mut("F-266-whole-facade", "py", "killed",   # dur-e-5
+    ("python/timelog/_api.py",
+     "    \"\"\"extend()'s note, matched whole: a caller's own note that only starts alike is the caller's (dur-e-5).\"\"\"\n",
+     "    return isinstance(n, str) and n.startswith(\"extend(): \")   # MUTANT: the prefix alone\n"),
+    kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
+    why="the facade's note drop takes a caller's own note that only starts as extend()'s does off a sized input's error "
+        "(test_f266_an_extend_note_is_only_ever_the_call_s_own)")
 # ---- u-f269: the skip warning that replaces extend()'s error when it closes its input carries that error's note (F-269)
 mut("F-269", "py", "killed",
     (PYF, "                    if own and type(c) is not MemoryError:   # never on one CPython may share (F-264)\n",

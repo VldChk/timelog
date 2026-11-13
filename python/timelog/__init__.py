@@ -63,6 +63,7 @@ from timelog._api import (
     TimelogOptions,
     _coerce_ts,
     _drop_extend_notes,
+    _is_extend_note,
     _slice_to_iter,
 )
 
@@ -501,7 +502,7 @@ class Timelog(_CTimelog):
                 try:
                     stream.close()
                 except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-                    own = [n for n in getattr(e, "__notes__", ()) if isinstance(n, str) and n.startswith("extend(): ")]
+                    own = [n for n in getattr(e, "__notes__", ()) if _is_extend_note(n)]
                     if own and type(c) is not MemoryError:   # never on one CPython may share (F-264)
                         c.__notes__ = [*getattr(c, "__notes__", ()), *own]
                     raise

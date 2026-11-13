@@ -509,6 +509,17 @@ static int tl_py_raise_busy(PyTimelog* self, const char* msg)
     return -1;
 }
 
+/* extend()'s note, as error_stream writes it. tl_py_is_extend_note matches it whole: a caller's own note that only
+ * starts alike stays (dur-e-5). */
+#define TL_PY_EXTEND_NOTE_TAIL \
+    " record(s) from this iterable were committed before this error; later records were not inserted"
+
+static int tl_py_is_extend_note(const char* s)
+{
+    size_t digits = strncmp(s, "extend(): ", 10) == 0 ? strspn(s + 10, "0123456789") : 0;
+    return digits > 0 && strcmp(s + 10 + digits, TL_PY_EXTEND_NOTE_TAIL) == 0;
+}
+
 /*
  * An error of code a write calls back into (its input, a timestamp's
  * __index__, an objects sequence, a buffer, a warning or a signal handler)
@@ -545,7 +556,7 @@ static PyObject* tl_py_not_own(PyTimelog* self)
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
         PyErr_Clear();   /* a note UTF-8 cannot hold is kept */
-        if (s != NULL && strncmp(s, "extend(): ", 10) == 0) {
+        if (s != NULL && tl_py_is_extend_note(s)) {
             drop = 1;
         } else if (PyList_Append(keep, note) < 0) {
             Py_CLEAR(keep);
@@ -2552,8 +2563,7 @@ error_stream:
         PyObject* own = exc != NULL && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)
             ? PyObject_CallNoArgs(PyExc_MemoryError) : Py_XNewRef(exc);
         PyObject* note = own == NULL ? NULL : PyUnicode_FromFormat(
-            "extend(): %zu record(s) from this iterable were committed "
-            "before this error; later records were not inserted", committed);
+            "extend(): %zu" TL_PY_EXTEND_NOTE_TAIL, committed);
         PyObject* r = note != NULL ? PyObject_CallMethod(own, "add_note", "O", note) : NULL;
         if (r == NULL) {
             PyErr_Clear();
