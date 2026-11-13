@@ -3540,6 +3540,8 @@ class Suite:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
         if self.name in ("py-ft-hooks", "py-hooks", *DURABILITY):  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
+        if self.name in DURABILITY:  # a reused row's mutant can draw a Release-only warning: it must still build
+            cfg.append("-DTIMELOG_STRICT_WARNINGS=OFF")
         if self.name == "oracle":  # F-102, F-049: compile-time values within reach of a log, as in the oracle leg
             cfg.append(f"-DCMAKE_C_FLAGS={ORACLE_CFLAGS}")
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:

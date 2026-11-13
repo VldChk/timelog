@@ -892,15 +892,16 @@ DUR_CAMPAIGN = [("313", "rel", "", 10000), ("312", "rel", "", 2000), ("314", "re
 def leg_durability(L: Leg) -> None:
     """F-261's harness: its slice on 3.13, on 3.14t with threads and on a 3.13 hook build with faults and interrupts
     (quick, full); rigor runs DUR_CAMPAIGN, seeds from a base taken from the tip's commit, every reach counter at its
-    floor (--floors). Each run's counts go to the notes. A missing interpreter fails the leg: the campaign is whole."""
+    floor (--floors). Each run's counts go to the notes. A missing interpreter fails the leg."""
     rigor, builds, bad = L.a.tier == "rigor", {}, []
     head = subprocess.run(["git", "-C", SRC, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
     base = int(head[:7], 16) % 100_000 * 1000 if rigor else 1
     for key, flavour, modes, n in DUR_CAMPAIGN if rigor else DUR_SLICE:
         try:
             py = interp(key)
-        except Skip as e:
-            raise Fail(f"{e}: the durability campaign needs every interpreter it names") from None
+        except Skip as e:   # the campaign is whole: a missing interpreter fails the leg, after the other rows ran
+            bad.append(f"{e}: the durability campaign needs every interpreter it names")
+            continue
         if (key, flavour) not in builds:
             env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
             wrap = lambda c: c  # noqa: E731
