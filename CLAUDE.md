@@ -770,6 +770,8 @@ before the load and `start_maintenance()` after it.
     `TimelogBusyError` or `extend()` note; `tl_py_not_own` converts both (F-265, F-266)
 22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
     input, then raises with no note; extend's stream checks per chunk (F-267)
+23. A cleanup that raises after a noted extend() error, such as closing the input that warns
+    its skips: its error replaces the note; extend copies the note over (F-269)
 
 ---
 
