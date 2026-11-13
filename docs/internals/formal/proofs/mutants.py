@@ -1,4 +1,5 @@
-"""mutants.py TREE NAME: plant one row of the durability plan's planted-loss table in a copy of the repo.
+"""mutants.py TREE NAME: plant one row of the durability plan's planted-loss table, or one of the
+formal layer review's seeds (the DC rows), in a copy of the repo.
 
 TREE is a copy that holds core/; NAME is a row id. Each edit is one line of C (two for PL-03 and
 PL-13, which the table plants at two lines), anchored on the exact source text at 5476c3e, so a
@@ -45,6 +46,14 @@ M = {
     "PL-16": [("core/src/query/tl_merge_iter.h",
                "    return !it->has_variable_watermark && tomb_seq > it->max_watermark;\n",
                "    (void)it; (void)tomb_seq; return true;   /* PL-16 */\n", 1)],
+    # tl_compaction.c:761, page sharing misses a newer delete that starts at the segment's last record
+    "DC-P1": [("core/src/maint/tl_compaction.c",
+               "tl_intervals_get(tombs, j)->start <= s->max_ts; j++) {\n",
+               "tl_intervals_get(tombs, j)->start < s->max_ts; j++) {   /* DC-P1 */\n", 1)],
+    # tl_timelog.c:987, the flush clips its deletes one short of the memrun's last timestamp
+    "DC-X": [("core/src/tl_timelog.c",
+              "    tl_ts_t t2 = max_ts + 1;   /* D5: no record, and no bounded delete, at TL_TS_MAX */\n",
+              "    tl_ts_t t2 = max_ts;   /* DC-X */\n", 1)],
 }
 
 

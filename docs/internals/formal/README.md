@@ -149,8 +149,9 @@ to the binary and CAP to a command prefix that caps memory.
 
     docs/internals/formal/proofs/cbmc.sh tip filter_harness 3600 -DNREC=4 --unwind 6
 
-A PL row is a planted loss: a one-line bug in the C that loses, doubles or wrongly hides a record. `proofs/mutants.py`
-plants each one by exact source text, so a moved line fails loudly instead of planting nothing.
+A PL row is a planted loss: a one-line bug in the C that loses, doubles or wrongly hides a record. A DC row is one
+the formal layer's review planted. `proofs/mutants.py` plants each one by exact source text, so a moved line fails
+loudly instead of planting nothing.
 
 ### The six functions
 
@@ -164,7 +165,9 @@ plants each one by exact source text, so a moved line fails loudly instead of pl
 | | | | PL-02: an OOO run's end one short | fails: the same |
 | Interval insert and union (`core/src/internal/tl_intervals.c:106-220`, `:306-443`) | `iv_harness.c -DNINS1=2 -DNINS2=2`, then `-DNINS1=3 -DNINS2=1`, BEU: inserts into a shared set a reader may hold and into a plain set; endpoints at both ends of the int64 range, seqs 1 to 3, allocation faults, then the union | 24,526,453 cases, then 39,782,095, every check held | PL-13: the interval end counts as covered | fails: the cursor's seq at a probe |
 | | | | PL-14: touching pieces join whatever their seq | fails: the lookup's seq at a probe |
-| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:744-886`, `:1104-1117`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, reads of 5 ranges after each | 137,257 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
+| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:744-886`, `:1104-1117`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, a batch that seals in the write path, a delete at the page's last record, reads of 5 ranges after each | 299,593 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
+| | | | DC-P1: a newer delete that starts at the segment's last record is missed, and its page kept | fails: a read yields a deleted record, 5 operations |
+| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:985-999`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
 | Read filter's skip, `tl_filter_iter_next` (`core/src/query/tl_filter.c:26-93`) | `filter_harness.c -DNREC=4 --unwind 6`, CBMC: 4 records | 0 of 1,973 properties fail | PL-16: `tl_kmerge_iter_can_skip` always true | 2 of 1,961 properties fail |
 | | `filter_harness.c -DNREC=3`, BEU: 3 records | 730,460,160 cases, every check held | PL-16 | fails: the filter ends early |
 | | `eng_harness.c`, the run above | | PL-16 | fails: a read misses a record, 3 operations |
@@ -216,7 +219,10 @@ CBMC in the CP12 review and were not rerun. `proofs/iv_harness.c` covers insert 
   own seal into a standalone seal in a later hold. Each action's comment says which C lines it stands for.
 - The flusher and the compactor read live state for their snapshots: their capture is one writer_mu hold, so it reads
   what a reader would read there.
+- RecordLife's flush filters with every live delete, unclipped. The clip to the memrun's range is in
+  `proofs/eng_harness.c`, where a delete can land between a seal and its flush.
 - `proofs/filter_harness.c` runs the real filter over a stub merge iterator with the real one's contract;
-  `proofs/eng_harness.c` runs the real merge iterator at smaller bounds.
+  `proofs/eng_harness.c` runs the real merge iterator at smaller bounds. Neither runs the loop of
+  `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
 - The binding models cover the payload drain and its gate only. The Python facade, `extend`, the exports and the
   iterators are outside these models.
