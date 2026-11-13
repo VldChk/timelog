@@ -258,7 +258,7 @@ profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, commit `28d6c9
 
 The `append` rows hold with another log alive in the process. While a log's payload table grows into memory the
 process has not used, v1.5.0 is faster: 0.85 times v1.4.0 by `benchmarks/ab.py`'s `py_append`. On a log at a steady
-size it does about 2 % more work.
+size it runs about 80 more instructions per append in the extension.
 
 Batch writes, on the same run:
 

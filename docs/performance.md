@@ -50,7 +50,7 @@ A single `append()` reads three ways, and all three are true:
   append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
   already held, v1.4.0 took no faults and read 243 and 250 ns, and v1.5.0 read 262 and 273 ns.
 - On a log at a steady size, whose payload table already has room, neither version takes page faults. There v1.5.0
-  runs about 80 more instructions per append in the extension than v1.4.0, about 2 % of the call on 3.13, by callgrind
+  runs about 80 more instructions per append in the extension than v1.4.0 on 3.13, by callgrind
   with a fixed hash seed.
 
 Each `delete_range` row averages that many point deletes, in time order, on a log of 200,000 records. Up to v1.4.0 each
