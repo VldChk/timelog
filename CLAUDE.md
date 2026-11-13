@@ -765,8 +765,10 @@ before the load and `start_maintenance()` after it.
 19. Raising after a commit with `PyErr_Format`: a failed build reports the stored write as
     `MemoryError`; `tl_py_raise_busy` returns it as stored instead (F-263)
 20. A change to an exception other code can hold: a failed Future raises one object to every
-    caller, CPython one `MemoryError` once 16 are alive; `tl_py_not_own` changes it only when it
-    holds the only reference, else raises a copy from it (F-264, F-270)
+    caller, CPython one `MemoryError` once 16 are alive; `tl_py_renote`, the one notes core of
+    the C stream and the facade's `Timelog._renote`, changes it only when it holds the only
+    reference, else a copy only it holds, and a change counts only when it reads back (F-264,
+    F-270, F-272, F-273)
 21. Passing on an error of code a write calls as the write's own: another write's
     `TimelogBusyError` or `extend()` note; `tl_py_not_own` converts both (F-265, F-266)
 22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
