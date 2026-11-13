@@ -3499,6 +3499,13 @@ mut("F-265", "py", "killed",
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
+mut("F-267", "py", "killed",
+    (PYT, "            if (!PyGen_Check(it) && PyErr_CheckSignals() < 0) {\n                goto error_stream;\n            }\n"
+          "            continue;\n",
+     "            continue;   /* MUTANT: a Ctrl-C waits for the input's end */\n"),
+    kills="test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note",
+    why="extend()'s C stream takes a Ctrl-C only at the input's end, with the rows of every chunk stored: the note "
+        "counts them all (test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note)")
 
 
 def failures(out: str, rc: int) -> list[str]:

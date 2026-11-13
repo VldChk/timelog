@@ -76,7 +76,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
 | `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored, but see memory exhaustion below | After freeing memory |
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
-| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion below | After fixing the cause |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion and Ctrl-C below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error` | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
@@ -103,3 +103,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   interrupted, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any
   other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Then retry only
   what is missing.
+- Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
+  the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
+  finished, while it frees its input or returns: the write is then stored, and no note says so. So a
+  `KeyboardInterrupt` with no note does not prove that nothing changed: check the log as above before any retry.

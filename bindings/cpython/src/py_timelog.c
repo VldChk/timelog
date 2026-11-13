@@ -2411,7 +2411,9 @@ error_seq:
     for (;;) {
         PyObject* item = PyIter_Next(it); /* new ref or NULL */
         if (item == NULL) {
-            if (PyErr_Occurred()) {
+            /* F-267: also a Ctrl-C that came at the input's end, which can
+             * free it whole (the facade's checked tuple) */
+            if (PyErr_Occurred() || PyErr_CheckSignals() < 0) {
                 goto error_stream;
             }
             break; /* end of iterator */
@@ -2461,6 +2463,13 @@ error_seq:
             }
             committed += n;
             n = 0;
+            /* F-267: a C input (the facade's checked rows) runs no bytecode, so
+             * a Ctrl-C waited for the whole input. It stops at each chunk now,
+             * and the note counts what is stored. A generator takes one in its
+             * own bytecode at its next row, and is not left suspended. */
+            if (!PyGen_Check(it) && PyErr_CheckSignals() < 0) {
+                goto error_stream;
+            }
             continue;
         }
     }

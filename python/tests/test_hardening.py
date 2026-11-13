@@ -479,6 +479,33 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
     busy.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
+def test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note():
+    """F-267 (dur-d-3): the C stream that stores the facade's checked rows runs no bytecode, so a Ctrl-C waited until
+    every row was stored, then raised with no note, which reads as nothing stored. The stream now takes it after each
+    chunk of 1,024 and at the input's end. libc's raise() through ctypes leaves SIGINT pending (signal.raise_signal()
+    and os.kill() run its handler at once), and map() calls extend() next with no bytecode between: the Ctrl-C is
+    pending when the stream starts."""
+    import operator
+    import signal
+    from functools import partial
+
+    ctypes = pytest.importorskip("ctypes")
+    trip = partial(getattr(ctypes.CDLL(None), "raise"), signal.SIGINT)
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        for n, stored in ((5000, 1024), (500, 0)):   # stops after the first chunk; at the end of a short input
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            stream = partial(_timelog.Timelog.extend, log, iter([(i, i) for i in range(n)]))
+            with pytest.raises(KeyboardInterrupt) as ei:
+                list(map(operator.call, [trip, stream]))
+            notes = [_NOTE.format(stored)] if stored else []
+            assert (len(log), getattr(ei.value, "__notes__", [])) == (stored, notes), f"{n} rows"
+            log.close()
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the

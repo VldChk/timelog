@@ -58,7 +58,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   for backpressure relief or runs the flush of `busy_policy="flush"`, and so does any other signal handler's
   exception there: the write's records are stored, as when it raises `TimelogBusyError`, and an `extend()` notes how
   many. Any other one that is still pending when a call runs a payload's `__del__` is taken there: it is printed
-  and lost, as in any Python destructor.
+  and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
+  the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt` just after it
+  finished, while it frees its input or returns: it is then stored, and no note says so. After a `KeyboardInterrupt`
+  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call").
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
