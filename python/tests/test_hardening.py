@@ -490,34 +490,40 @@ def test_f266_an_extend_note_is_only_ever_the_call_s_own():
     class SourceDown(Exception):
         pass
 
-    def archive_load():     # another log's extend(): commits 2,048 rows, then raises with its note
+    def archive_load(err):  # another log's extend(): commits 2,048 rows, then raises with its note
         def batch():
             yield from ((10_000 + j, j) for j in range(2500))
-            raise SourceDown
+            raise err
         archive = Timelog(maintenance="disabled", busy_policy="silent")
         try:
             archive.extend(batch())
         finally:
             archive.close()
 
-    def gen(at):
+    def gen(at, err=SourceDown):
         for i in range(3000):
             if i == at:
-                archive_load()
+                archive_load(err)
             yield (i, i)
 
     class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __init__(self, err=SourceDown):
+            self.err = err
+
         def __len__(self):
             return 3000
 
         def __iter__(self):
-            return gen(2500)
+            return gen(2500, self.err)
 
-    for name, load, stored in (("after a chunk", lambda log: log.extend(gen(1500)), 1024),
-                               ("before a chunk", lambda log: log.extend(gen(500)), 0),
-                               ("sized", lambda log: log.extend(Sized()), 0)):
+    for name, load, stored, err in (("after a chunk", lambda log: log.extend(gen(1500)), 1024, SourceDown),
+                                    ("before a chunk", lambda log: log.extend(gen(500)), 0, SourceDown),
+                                    ("sized", lambda log: log.extend(Sized()), 0, SourceDown),
+                                    # dur-e-3: a Ctrl-C in the archive's load, a BaseException the drop must take too
+                                    ("sized, Ctrl-C", lambda log: log.extend(Sized(KeyboardInterrupt)), 0,
+                                     KeyboardInterrupt)):
         log = Timelog(maintenance="disabled", busy_policy="silent")
-        with pytest.raises(SourceDown) as ei:
+        with pytest.raises(err) as ei:
             load(log)
         notes = [n for n in getattr(ei.value, "__notes__", []) if n.startswith("extend(): ")]
         assert (len(log), notes) == (stored, [_NOTE.format(stored)] if stored else []), name

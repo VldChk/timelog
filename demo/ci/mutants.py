@@ -3534,6 +3534,13 @@ mut("F-266", "py", "killed",
     kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
     why="an extend() run by the input leaves its note on the error, before the call's own or alone: a caller resuming "
         "after it skips rows never stored (test_f266_an_extend_note_is_only_ever_the_call_s_own)")
+mut("F-266-ctrl-c", "py", "killed",   # dur-e-3: lens e's plant P2
+    (PYF, "        except BaseException as e:      # an extend() the input ran left its note (F-266)\n",
+     "        except Exception as e:          # MUTANT: a Ctrl-C keeps the note\n"),
+    kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
+    why="a Ctrl-C that stops an extend() run by a sized input's __iter__ keeps that call's note on the error of an extend() "
+        "that stored nothing: a caller resuming after it skips rows never stored "
+        "(test_f266_an_extend_note_is_only_ever_the_call_s_own)")
 mut("F-267", "py", "killed",
     (PYT, "            if (!PyGen_Check(it) && PyErr_CheckSignals() < 0) {\n                goto error_stream;\n            }\n"
           "            continue;\n",
