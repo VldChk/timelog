@@ -470,8 +470,10 @@ endif()
 # Differential oracles and fuzzers (core/tests/oracle/), built on demand by the
 # matrix legs `oracle` and `fuzz` (demo/ci/validate_matrix.py). The libFuzzer
 # target needs Clang, with CFLAGS=-fsanitize=fuzzer-no-link for the library.
+# enum_ops' small configurations need the build that shrinks the sizing
+# constants (validate_matrix.ENUM_CFLAGS).
 if(NOT WIN32)
-    set(_tl_oracles diff_model fuzz_ops)
+    set(_tl_oracles diff_model fuzz_ops enum_ops)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         list(APPEND _tl_oracles lf_ops)
     endif()

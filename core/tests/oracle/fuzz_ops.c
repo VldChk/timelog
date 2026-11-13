@@ -24,10 +24,27 @@
  * origin is legal (the review's
  * fences around F-021, F-022, F-023, F-024, F-027 are gone).
  *
- * Usage: fuzz_ops <cfg_id 0..14> <seed> <n_ops> [fault_pct]
+ * Usage: fuzz_ops <cfg_id 0..16> <seed> <n_ops> [fault_pct [readers [l3]]]
  *        fault_pct: arm one allocation failure in that share of the write,
  *        maintenance and read calls; with the worker running it may strike
  *        whichever thread allocates next.
+ *        readers (F-261): 0 to 4 reader threads. Each takes a snapshot and
+ *        compares its count, or one read in 8 a full scan's multiset hash,
+ *        with the model at the snapshot's op_seq: the writer records the hash
+ *        and count after every write call, by the engine's op_seq. One full
+ *        scan in 4 pauses until the writer has moved 1 to 200 operations, so
+ *        it spans flushes, compactions and rebases. The writer's operations
+ *        stay the seed's.
+ *        l3 (F-261): after every operation a full scan's multiset hash and
+ *        tl_count against the model; two held iterators that read a prefix and
+ *        finish 1 to 500 operations later against the model of their capture;
+ *        in background configurations a worker stop, started again 1 to 200
+ *        operations later. cfg 15 and 16 have the last two always.
+ * cfg 15: the flush storm: background, 2 or 4 KiB memtables, 256-byte pages,
+ *        2 L0 segments, a wide window so merges stay long, and tl_flush in 15 %
+ *        of the operations, so publishes rebase over flushes.
+ * cfg 16: every tl_config_t option drawn from the seed: diff_model's draws, the
+ *        mode, the waits, the unit and the ignored adaptive fields.
  * Env:   FUZZ_TRACE=1  print every op. A failure prints the last 96 ops;
  *        a run replays from (cfg, seed, n_ops, fault_pct), background runs
  *        included, except background runs with faults (the worker's timing
@@ -49,6 +66,8 @@
 #include "query/tl_pagespan_iter.h"
 #include "storage/tl_page.h"      /* tl_page_builder_compute_capacity */
 #include "storage/tl_window.h"    /* TL_GRID_MAX, tl_grid_t, tl_grid_window */
+#include "internal/tl_timelog_internal.h"   /* op_seq and the publish counters, for the readers (F-261) */
+#include "query/tl_snapshot.h"              /* tl_snapshot_seq */
 
 /* The engine's window grid, under maint_mu (tl_compaction.c; the tests' library timelog_hooks has TL_TEST_HOOKS). */
 uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);
@@ -95,6 +114,8 @@ typedef struct {
     unsigned    fault_pct;      /* % of write/maint ops with an injected allocation failure */
     unsigned    warmup_records; /* appended + flushed via maint_step before the main loop */
     size_t      wide_div;       /* wide deletes remove at most live/wide_div records */
+    int         readers;        /* F-261: reader threads */
+    bool        every, ext;     /* F-261: the every-op check; held iterators and worker stops in the mix */
 } run_t;
 
 static run_t G;
@@ -122,8 +143,8 @@ static void oplog(const char* fmt, ...) {
 static void die(const char* fmt, ...) __attribute__((format(printf, 1, 2), noreturn));
 static void die(const char* fmt, ...) {
     va_list ap; va_start(ap, fmt);
-    printf("\nFUZZ FAILURE cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " fault=%u op#%" PRIu64 ": ",
-           G.cfg_id, G.seed, G.n_ops, G.fault_pct, g_opno);
+    printf("\nFUZZ FAILURE cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " fault=%u readers=%d l3=%d op#%" PRIu64 ": ",
+           G.cfg_id, G.seed, G.n_ops, G.fault_pct, G.readers, G.every, g_opno);
     vprintf(fmt, ap); printf("\n");
     va_end(ap);
     printf("--- last ops ---\n");
@@ -258,7 +279,17 @@ static int cmp_rec(const void* a, const void* b) {
     return 0;
 }
 
+/* The model's multiset hash: the sum of mix() over the live records (an addition keeps equal pairs apart). */
+static uint64_t g_hash;
+static uint64_t mix(tl_ts_t ts, tl_handle_t h) {
+    uint64_t z = (uint64_t)ts * 0x9E3779B97F4A7C15ULL ^ (h + 0x632BE59BD9B4E019ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
 static void live_push(tl_ts_t ts, tl_handle_t h) {
+    g_hash += mix(ts, h);
     if (live_n == live_cap) {
         live_cap = live_cap ? live_cap * 2 : 4096;
         live = realloc(live, live_cap * sizeof(*live));
@@ -292,6 +323,7 @@ static size_t oracle_delete(tl_ts_t t1, tl_ts_t t2) {
             tl_handle_t h = live[i].handle;
             if (h < UNIQ_BASE) dup_pending[h]++;
             else hstate[h - UNIQ_BASE] = H_DELETED;
+            g_hash -= mix(live[i].ts, h);
             live[i] = live[--live_n];
             removed++;
         } else i++;
@@ -717,6 +749,202 @@ static void full_check(int nq) {
 }
 
 /*---------------------------------------------------------------------------*/
+/* F-261: the model at each op_seq, reader threads, the every-op check, held  */
+/* iterators, worker stops. None draws from the writer's generator unless l3  */
+/* or cfg 15 and 16 put them in the mix.                                     */
+/*---------------------------------------------------------------------------*/
+static struct { uint64_t n, h; }* g_state;   /* the model after each op_seq the engine gave out */
+static uint64_t g_state_seq, g_state_cap;
+
+/* After each write call: every op_seq it took maps to the model now (a failed one keeps the state before it). */
+static void note_seq(void) {
+    while (g_state_seq < g_tl->op_seq) {
+        if (++g_state_seq >= g_state_cap) {
+            g_state_cap = g_state_cap ? 2 * g_state_cap : 4096;
+            g_state = realloc(g_state, g_state_cap * sizeof *g_state);
+            if (!g_state) abort();
+        }
+        g_state[g_state_seq].n = live_n;
+        g_state[g_state_seq].h = g_hash;
+    }
+}
+
+typedef struct { uint64_t seq, n, h; bool full; } rres_t;   /* seq UINT64_MAX: an error, n its status */
+static pthread_mutex_t rq_mu = PTHREAD_MUTEX_INITIALIZER;
+static rres_t* rq; static size_t rq_n, rq_cap;
+static pthread_t g_rthreads[4];
+static bool g_rstop;                                         /* atomic */
+static bool g_rfaults;                                       /* set before the readers start: faults may fail a read */
+static uint64_t g_wops;                                      /* atomic: the writer's operations, for a paused scan */
+static uint64_t n_rcount, n_rscan, n_rpaused, n_rspan_flush, n_rspan_compact;   /* atomic */
+
+static size_t rpush(rres_t x) {   /* returns the queue's length */
+    pthread_mutex_lock(&rq_mu);
+    if (rq_n == rq_cap) { rq_cap = rq_cap ? 2 * rq_cap : 4096; rq = realloc(rq, rq_cap * sizeof *rq); if (!rq) abort(); }
+    rq[rq_n++] = x;
+    size_t n = rq_n;
+    pthread_mutex_unlock(&rq_mu);
+    return n;
+}
+static void* reader(void* arg) {
+    uint64_t r = (uintptr_t)arg * 0x9E3779B97F4A7C15ULL + 1;
+    tl_timelog_t* tl = g_tl;   /* set before the readers start */
+    while (tl && !__atomic_load_n(&g_rstop, __ATOMIC_ACQUIRE)) {
+        r ^= r << 13, r ^= r >> 7, r ^= r << 17;
+        tl_snapshot_t* snap = NULL;
+        tl_status_t st = tl_snapshot_acquire(tl, &snap);
+        rres_t x = {snap ? tl_snapshot_seq(snap) : 0, 0, 0, r % 8 == 0};
+        uint64_t f0 = tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST);
+        uint64_t c0 = tl_atomic_load_u64(&tl->compactions_total, TL_MO_SEQ_CST);
+        if (st == TL_OK && !x.full) st = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &x.n);
+        else if (st == TL_OK) {   /* a full scan; one in 4 pauses at a random row until the writer has moved on */
+            tl_iter_t* it = NULL;
+            tl_record_t rec;
+            uint64_t at = (r >> 24) % 4 ? UINT64_MAX : (r >> 8) % 64;
+            if ((st = tl_iter_since(snap, TL_TS_MIN, &it)) == TL_OK) {
+                while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+                    x.h += mix(rec.ts, rec.handle);
+                    if (x.n++ != at) continue;
+                    uint64_t until = __atomic_load_n(&g_wops, __ATOMIC_ACQUIRE) + 1 + (r >> 16) % 200;
+                    while (__atomic_load_n(&g_wops, __ATOMIC_ACQUIRE) < until && !__atomic_load_n(&g_rstop, __ATOMIC_ACQUIRE))
+                        nanosleep(&(struct timespec){0, 50000}, NULL);
+                    __atomic_add_fetch(&n_rpaused, 1, __ATOMIC_RELAXED);
+                }
+                st = st == TL_EOF ? TL_OK : st;
+                tl_iter_destroy(it);
+            }
+            __atomic_add_fetch(&n_rspan_flush, tl_atomic_load_u64(&tl->flushes_total, TL_MO_SEQ_CST) != f0, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&n_rspan_compact, tl_atomic_load_u64(&tl->compactions_total, TL_MO_SEQ_CST) != c0, __ATOMIC_RELAXED);
+        }
+        if (snap) tl_snapshot_release(snap);
+        if (st == TL_ENOMEM && g_rfaults) continue;   /* an injected fault: this read says nothing */
+        if (st != TL_OK) x = (rres_t){UINT64_MAX, (uint64_t)st, 0, false};
+        __atomic_add_fetch(x.full ? &n_rscan : &n_rcount, 1, __ATOMIC_RELAXED);
+        if (rpush(x) > 200000) nanosleep(&(struct timespec){0, 1000000}, NULL);   /* the writer is in a long call */
+    }
+    return NULL;
+}
+/* Each queued reader result against the model at its snapshot's op_seq; all: the readers have stopped. */
+static void check_readers(bool all) {
+    pthread_mutex_lock(&rq_mu);
+    size_t w = 0;
+    for (size_t i = 0; i < rq_n; i++) {
+        rres_t x = rq[i];
+        if (x.seq == UINT64_MAX) die("reader: a read failed: %s", tl_strerror((tl_status_t)x.n));
+        if (x.seq > g_state_seq && !all) { rq[w++] = x; continue; }
+        if (x.seq > g_state_seq) die("reader: a snapshot at op_seq %" PRIu64 ", past every write", x.seq);
+        if (x.n != g_state[x.seq].n || (x.full && x.h != g_state[x.seq].h))
+            die("reader: the snapshot at op_seq %" PRIu64 " %s %" PRIu64 " records, the model then %" PRIu64 "%s", x.seq,
+                x.full ? "scanned" : "counted", x.n, g_state[x.seq].n,
+                x.full && x.n == g_state[x.seq].n ? " (equal counts, the records differ)" : "");
+    }
+    rq_n = w;
+    pthread_mutex_unlock(&rq_mu);
+}
+static void readers_start(void) {
+    g_rfaults = G.fault_pct > 0;
+    for (int i = 0; i < G.readers; i++)
+        if (pthread_create(&g_rthreads[i], NULL, reader, (void*)(uintptr_t)(G.seed * 8 + (uint64_t)i))) die("pthread_create");
+}
+static void readers_stop(void) {
+    __atomic_store_n(&g_rstop, true, __ATOMIC_RELEASE);
+    for (int i = 0; i < G.readers; i++) pthread_join(g_rthreads[i], NULL);
+    check_readers(true);
+}
+
+/* l3: the whole log after each operation, by hash, and tl_count; a miss runs full_check for the first difference. */
+static uint64_t n_every;
+static void every_op(void) {
+    tl_snapshot_t* snap = NULL; tl_iter_t* it = NULL; tl_record_t r;
+    uint64_t h = 0, n = 0, c = 0;
+    n_every++;
+    if (tl_snapshot_acquire(g_tl, &snap) != TL_OK || tl_iter_since(snap, TL_TS_MIN, &it) != TL_OK) die("every_op: no read");
+    while (tl_iter_next(it, &r) == TL_OK) h += mix(r.ts, r.handle), n++;
+    tl_iter_destroy(it);
+    tl_snapshot_release(snap);
+    tl_status_t st = tl_count(g_tl, &c);
+    if (n != live_n || h != g_hash || st != TL_OK || c != live_n) {
+        full_check(0);
+        die("every_op: a full scan holds %" PRIu64 " records, tl_count %" PRIu64 ", the model %zu", n, c, live_n);
+    }
+}
+
+/* l3: two held iterators read a prefix of their snapshot, then the rest 1 to 500 operations later: every row, in order,
+ * the model of their capture, across writes, flushes, compactions and rebases. */
+#define HIT_N 2
+static struct { tl_snapshot_t* snap; tl_iter_t* it; tl_record_t* copy; tl_record_t* rows; size_t n, got; uint64_t due; } hit[HIT_N];
+static uint64_t n_hit;
+static void hit_read(int k, size_t m) {   /* m more rows, or to the end */
+    tl_record_t r;
+    tl_status_t st = TL_OK;
+    while (m-- > 0 && (st = tl_iter_next(hit[k].it, &r)) == TL_OK) {
+        if (hit[k].got > hit[k].n) die("held iterator: more rows than its capture's %zu", hit[k].n);
+        if (hit[k].got && r.ts < hit[k].rows[hit[k].got - 1].ts) die("held iterator: %" PRId64 " after %" PRId64, r.ts, hit[k].rows[hit[k].got - 1].ts);
+        hit[k].rows[hit[k].got++] = r;
+    }
+    if (st != TL_OK && st != TL_EOF) die("held iterator: tl_iter_next -> %s", tl_strerror(st));
+}
+static void held_iter_open(void) {
+    int k = (int)rndn(HIT_N);
+    if (hit[k].snap) return;
+    const tl_record_t* s = oracle_sorted();
+    hit[k].n = live_n, hit[k].got = 0, hit[k].due = g_opno + 1 + rndn(500);
+    hit[k].copy = malloc((live_n + 1) * sizeof *s), hit[k].rows = malloc((live_n + 2) * sizeof *s);
+    if (!hit[k].copy || !hit[k].rows) abort();
+    if (live_n) memcpy(hit[k].copy, s, live_n * sizeof *s);
+    if (tl_snapshot_acquire(g_tl, &hit[k].snap) != TL_OK || tl_iter_since(hit[k].snap, TL_TS_MIN, &hit[k].it) != TL_OK)
+        die("held iterator: no snapshot or iterator");
+    oplog("held iterator %d opens on %zu records", k, live_n);
+    hit_read(k, rndn(live_n + 1));
+}
+static void held_iter_finish(bool all) {
+    for (int k = 0; k < HIT_N; k++) {
+        if (!hit[k].snap || (!all && g_opno < hit[k].due)) continue;
+        oplog("held iterator %d finishes after %zu rows", k, hit[k].got);
+        hit_read(k, SIZE_MAX);
+        if (hit[k].got > eb_cap) { eb_cap = hit[k].got; eb = realloc(eb, eb_cap * sizeof(*eb)); if (!eb) abort(); }
+        if (hit[k].got) memcpy(eb, hit[k].rows, hit[k].got * sizeof(*eb)), qsort(eb, hit[k].got, sizeof(*eb), cmp_rec);
+        expect_set("held iterator", hit[k].got, hit[k].copy, hit[k].n, TL_TS_MIN, TL_TS_MAX);
+        tl_iter_destroy(hit[k].it);
+        tl_snapshot_release(hit[k].snap);
+        free(hit[k].copy), free(hit[k].rows);
+        hit[k].snap = NULL, n_hit++;
+    }
+}
+
+/* l3, background: stop the worker; it starts again 1 to 200 operations later. Sealed rows stay readable meanwhile.
+ * Half the starts in the loop stop it again, after its first flush or a random spin, so the stop lands in its drain
+ * with rows still queued, as f087's cyclers do: a stop that dropped the memrun it would flush next or the oldest one
+ * queued loses rows the next read sees (F-087). n_stops_sealed: the stops that found sealed rows. */
+static uint64_t n_stops, n_stops_sealed, restart_at;   /* restart_at: the worker is stopped until then */
+static tl_stats_t stats_or_zero(void) {   /* zero when an injected fault fails the read */
+    tl_snapshot_t* snap = NULL; tl_stats_t stt = {0};
+    if (tl_snapshot_acquire(g_tl, &snap) == TL_OK) { (void)tl_stats(snap, &stt); tl_snapshot_release(snap); }
+    return stt;
+}
+static void worker_toggle(void) {
+    if (!G.background || G.hold_worker || restart_at) return;
+    oplog("worker stop");
+    n_stops_sealed += stats_or_zero().memtable_sealed_runs > 0;
+    if (tl_maint_stop(g_tl) != TL_OK) die("tl_maint_stop failed");
+    restart_at = g_opno + 1 + rndn(200), n_stops++;
+}
+static void worker_restart(bool bounce) {
+    if (!restart_at) return;
+    oplog("worker start");
+    uint64_t flushes = stats_or_zero().flushes_total;
+    if (tl_maint_start(g_tl) != TL_OK) die("tl_maint_start failed");
+    restart_at = 0;
+    if (bounce && chance(50)) {
+        if (chance(50))
+            for (int w = 0; w < 50 && stats_or_zero().flushes_total == flushes; w++) nanosleep(&(struct timespec){0, 100000}, NULL);
+        else
+            for (volatile uint64_t spin = rndn(200000); spin > 0; spin--) {}
+        worker_toggle();
+    }
+}
+
+/*---------------------------------------------------------------------------*/
 /* Engine operations                                                          */
 /*---------------------------------------------------------------------------*/
 static uint64_t n_ebusy, n_append, n_batch, n_del, n_flush, n_step, n_enomem;
@@ -795,6 +1023,7 @@ static void op_append(void) {
         n_enomem++; forget_handle(h);          /* contract: nothing inserted */
         process_drops();
     } else die("tl_append -> %s (fault injected=%d)", tl_strerror(st), fired);
+    note_seq();
 }
 
 static tl_record_t batch_buf[4096];
@@ -826,6 +1055,7 @@ static void op_batch(void) {
         for (size_t i = 0; i < n; i++) forget_handle(batch_buf[i].handle);
         process_drops();
     } else die("tl_append_batch -> %s (fault injected=%d)", tl_strerror(st), fired);
+    note_seq();
 }
 
 static void engine_delete(tl_ts_t t1, tl_ts_t t2, bool before) {
@@ -837,6 +1067,7 @@ static void engine_delete(tl_ts_t t1, tl_ts_t t2, bool before) {
     bool fired = fault_fired(); disarm();
     if (!use_before && t1 > t2) {
         if (st != TL_EINVAL) die("delete_range(t1>t2) -> %s, expected EINVAL", tl_strerror(st));
+        note_seq();
         return;
     }
     n_del++;
@@ -846,9 +1077,11 @@ static void engine_delete(tl_ts_t t1, tl_ts_t t2, bool before) {
         after_write(st);
     } else if (st == TL_ENOMEM && fired) {  /* contract: nothing applied (F-022) */
         n_enomem++;
+        note_seq();
         oplog("delete failed with ENOMEM: verifying nothing was applied");
         full_check(2);
     } else die("tl_delete -> %s (fault injected=%d)", tl_strerror(st), fired);
+    note_seq();
 }
 
 static void op_delete(void) {
@@ -1003,6 +1236,7 @@ static bool held_worker_wait(void) {
     tl_status_t st = tl_delete_range(g_tl, t1, t1 + 1);
     if (st != TL_OK && st != TL_EBUSY) die("held worker: delete_range -> %s", tl_strerror(st));
     oracle_delete(t1, t1 + 1);
+    note_seq();
     if ((st = tl_flush(g_tl)) != TL_OK) die("held worker: tl_flush -> %s", tl_strerror(st));
     process_drops();
     tl_compact(g_tl);
@@ -1020,6 +1254,7 @@ static bool held_worker_wait(void) {
         tl_handle_t h = new_handle(ts);
         if ((st = tl_append(g_tl, ts, h)) != TL_OK && st != TL_EBUSY) die("held worker: tl_append -> %s", tl_strerror(st));
         live_push(ts, h);
+        note_seq();
     }
     st = tl_wait_backpressure(g_tl, 2);
     alarm(0);
@@ -1049,6 +1284,7 @@ static void append_at(tl_ts_t ts) {
     tl_status_t st = tl_append(g_tl, ts, h);
     if (st != TL_OK && st != TL_EBUSY) die("tl_append -> %s", tl_strerror(st));
     live_push(ts, h);
+    note_seq();
     n_append++;
 }
 
@@ -1099,6 +1335,7 @@ static void op_keep_window(void) {
 
 /* Flush + compact everything, then check the strong quiescent invariants. */
 static void quiesce_check(void) {
+    worker_restart(false);
     oplog("quiesce: flush + full compaction");
     if (G.background) {
         converge_background();
@@ -1234,10 +1471,47 @@ static void setup(int cfg_id, uint64_t seed) {
         c->memtable_max_bytes = 4 * 1024; c->target_page_bytes = 256; c->sealed_max_runs = 1; c->sealed_wait_ms = 0;
         c->max_delta_segments = 4; c->window_size = 256; c->maintenance_wakeup_ms = 2;
         break;
+    case 15: /* F-261, the flush storm: tl_flush in 15 % of the operations while the worker merges long windows, so a
+              * flush publishes during a merge and the compaction's publish rebases over it (F-044) */
+        c->maintenance_mode = TL_MAINT_BACKGROUND; G.background = true;
+        c->memtable_max_bytes = (seed % 2) ? 2048 : 4096; c->target_page_bytes = 256; c->max_delta_segments = 2;
+        c->window_size = (tl_ts_t)1 << 30; c->maintenance_wakeup_ms = 1; c->sealed_wait_ms = (seed % 4 < 2) ? 20 : 0;
+        G.domain = (seed % 3) ? 1 : 0; G.p_flush = 150; G.p_maint = 10;
+        break;
+    case 16: { /* F-261: every option drawn from the seed: diff_model's draws, the mode, the waits, the unit, the six
+                * adaptive fields 1.5 ignores, and the run's own mix */
+        static const tl_ts_t WIN[8] = {1, 7, 64, 100, 1000, 1024, 0, (tl_ts_t)1 << 40};
+        static const tl_ts_t ORG[8] = {0, 0, 0, 0, 1000, -1000, -1, 1023};
+        static const size_t MEM[4] = {1024, 4096, 16384, 65536}, PAGE[4] = {256, 512, 4096, 0}, SL[4] = {1, 2, 4, 8};
+        static const uint32_t WAIT[4] = {0, 1, 20, 100};
+        static const double DEBT[4] = {0.0, 0.05, 0.2, 0.5};
+        c->maintenance_mode = rndn(2) ? TL_MAINT_BACKGROUND : TL_MAINT_DISABLED;
+        G.background = c->maintenance_mode == TL_MAINT_BACKGROUND;
+        c->time_unit = (tl_time_unit_t)rndn(4);
+        c->window_size = WIN[rndn(8)]; c->window_origin = ORG[rndn(8)];
+        c->memtable_max_bytes = MEM[rndn(4)];
+        if (rndn(2)) c->ooo_budget_bytes = c->memtable_max_bytes / 4 * (2 + rndn(2));
+        c->target_page_bytes = PAGE[rndn(4)]; c->sealed_max_runs = SL[rndn(4)]; c->max_delta_segments = SL[rndn(4)];
+        c->delete_debt_threshold = DEBT[rndn(4)];
+        if (rndn(4) == 0) c->max_compaction_windows = 1 + (uint32_t)rndn(4);
+        if (rndn(6) == 0) c->max_compaction_inputs = 2;
+        if (rndn(8) == 0) c->compaction_target_bytes = 4096;
+        c->sealed_wait_ms = WAIT[rndn(4)]; c->maintenance_wakeup_ms = WAIT[1 + rndn(3)];
+        if (rndn(3) == 0) {
+            c->adaptive.target_records = 16u << rndn(7); c->adaptive.window_quantum = (tl_ts_t[]){0, 16, 1000}[rndn(3)];
+            c->adaptive.min_window = rndn(2) ? 0 : 8; c->adaptive.max_window = rndn(2) ? 0 : (tl_ts_t)1 << 40;
+        }
+        c->adaptive.alpha = rndn(2) ? 0.5 : 0.1; c->adaptive.hysteresis_pct = (uint32_t)rndn(101);
+        c->adaptive.warmup_flushes = (uint32_t)rndn(4); c->adaptive.stale_flushes = (uint32_t)rndn(4);
+        c->adaptive.failure_backoff_threshold = (uint32_t)rndn(4); c->adaptive.failure_backoff_pct = (uint32_t)rndn(101);
+        G.domain = (int)rndn(4); G.ooo_pct = (unsigned)rndn(70); G.max_live = 2000 + rndn(20000);
+        G.p_flush = 1 + (unsigned)rndn(60); G.p_maint = 1 + (unsigned)rndn(80); G.wide_div = 8 + rndn(56);
+        break;
+    }
     default:
         fprintf(stderr, "unknown cfg id\n"); exit(2);
     }
-    G.win = c->window_size ? c->window_size : (c->time_unit == TL_TIME_S ? 3600 : 3600000);
+    G.win = c->window_size ? c->window_size : (tl_ts_t[]){3600, 3600000, 3600000000LL, 3600000000000LL}[c->time_unit];
     G.origin = c->window_origin;
 
     /* domain parameters */
@@ -1252,26 +1526,33 @@ static void setup(int cfg_id, uint64_t seed) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 4) { fprintf(stderr, "usage: %s <cfg_id> <seed> <n_ops> [fault_pct]\n", argv[0]); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: %s <cfg_id> <seed> <n_ops> [fault_pct [readers [l3]]]\n", argv[0]); return 2; }
     g_main = pthread_self();
     signal(SIGALRM, on_alarm);
     setup(atoi(argv[1]), strtoull(argv[2], NULL, 10));
     G.n_ops = strtoull(argv[3], NULL, 10);
     if (argc > 4) G.fault_pct = (unsigned)atoi(argv[4]);
+    if (argc > 5) G.readers = atoi(argv[5]);
+    if (argc > 6) G.every = atoi(argv[6]) != 0;
+    if (G.readers < 0 || G.readers > 4) { fprintf(stderr, "readers: 0 to 4\n"); return 2; }
+    G.ext = G.every || G.cfg_id >= 15;
     g_trace = getenv("FUZZ_TRACE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     printf("fuzz_ops cfg=%d seed=%" PRIu64 " ops=%" PRIu64 " | memtable=%zu ooo_budget=%zu page=%zu sealed_max=%zu "
            "max_delta=%zu window=%" PRId64 " origin=%" PRId64 " debt=%.2f caps(in=%u,win=%u,bytes=%zu) adaptive=%" PRIu64
-           "/q%" PRId64 " bg=%d fault=%u%% domain=%d dense=[%" PRId64 ",+%" PRIu64 ")\n",
+           "/q%" PRId64 " bg=%d fault=%u%% domain=%d dense=[%" PRId64 ",+%" PRIu64 ") readers=%d l3=%d\n",
            G.cfg_id, G.seed, G.n_ops, G.cfg.memtable_max_bytes, G.cfg.ooo_budget_bytes, G.cfg.target_page_bytes,
            G.cfg.sealed_max_runs, G.cfg.max_delta_segments, G.cfg.window_size, G.cfg.window_origin,
            G.cfg.delete_debt_threshold, G.cfg.max_compaction_inputs, G.cfg.max_compaction_windows,
            G.cfg.compaction_target_bytes, G.cfg.adaptive.target_records, G.cfg.adaptive.window_quantum,
-           G.background, G.fault_pct, G.domain, g_dense_base, g_dense_span);
+           G.background, G.fault_pct, G.domain, g_dense_base, g_dense_span, G.readers, G.every);
 
     tl_status_t st = tl_open(&G.cfg, &g_tl);
     if (st != TL_OK) { printf("tl_open -> %s\n", tl_strerror(st)); return 2; }
+    g_state = calloc(g_state_cap = 4096, sizeof *g_state);   /* op_seq 0: the empty log */
+    if (!g_state) abort();
+    readers_start();
 
     /* empty-log sentinels */
     {
@@ -1321,7 +1602,16 @@ int main(int argc, char** argv) {
         else if (p < a5) check_held((int)rndn(HELD_N), chance(60));
         else if (p < a6) full_check(3);
         else if (p < a6 + 2 && !G.background) op_keep_window();
+        else if (G.ext && p < a6 + 8) held_iter_open();
+        else if (G.ext && p < a6 + 10) worker_toggle();
         else op_append();
+        __atomic_add_fetch(&g_wops, 1, __ATOMIC_RELEASE);
+        if (G.ext) {
+            held_iter_finish(false);
+            if (restart_at && g_opno >= restart_at) worker_restart(true);
+        }
+        if (G.every) every_op();
+        check_readers(false);
 
         if (i + 1 >= next_progress) {
             printf("  .. %" PRIu64 " loop iterations: append=%" PRIu64 " batch=%" PRIu64 " del=%" PRIu64 " checks=%" PRIu64
@@ -1335,8 +1625,10 @@ int main(int argc, char** argv) {
         }
     }
     for (int s2 = 0; s2 < HELD_N; s2++) check_held(s2, true);
+    held_iter_finish(true);
     full_check(8);
     quiesce_check();
+    readers_stop();
 
     tl_snapshot_t* snap = NULL; tl_stats_t stt;
     tl_snapshot_acquire(g_tl, &snap); tl_stats(snap, &stt); tl_snapshot_release(snap);
@@ -1351,11 +1643,14 @@ int main(int argc, char** argv) {
            " live=%zu deleted=%" PRIu64 " drops=%" PRIu64 " | seals=%" PRIu64 " flushes=%" PRIu64
            " compactions=%" PRIu64 " l0=%" PRIu64 " l1=%" PRIu64 " win=%" PRId64
            " injected=%" PRIu64 " enomem=%" PRIu64 " (reads %" PRIu64 ") maint_failures=%" PRIu64
-           " bpwait=%" PRIu64 "/%" PRIu64 " shrinks=%" PRIu64 " keep_window=%" PRIu64 " | %.1fs\n",
+           " bpwait=%" PRIu64 "/%" PRIu64 " shrinks=%" PRIu64 " keep_window=%" PRIu64 " | readers=%d counts=%" PRIu64
+           " scans=%" PRIu64 " paused=%" PRIu64 " spanning a flush=%" PRIu64 " a compaction=%" PRIu64 " every_op=%" PRIu64
+           " held_iters=%" PRIu64 " worker_stops=%" PRIu64 " (sealed %" PRIu64 ") rebases=%" PRIu64 " | %.1fs\n",
            G.cfg_id, G.seed, g_opno, n_append, n_batch, n_del, n_flush, n_step, n_ebusy, n_checks, n_queries,
            live_n, n_deleted, n_drops, stt.seals_total, stt.flushes_total, stt.compactions_total,
            stt.segments_l0, stt.segments_l1, stt.adaptive_window,
            __atomic_load_n(&n_injected, __ATOMIC_RELAXED), n_enomem, n_read_enomem, stt.maint_failures,
-           n_bpwait_ok, n_bpwait_busy, n_shrinks, n_keep_window, secs);
+           n_bpwait_ok, n_bpwait_busy, n_shrinks, n_keep_window, G.readers, n_rcount, n_rscan, n_rpaused, n_rspan_flush,
+           n_rspan_compact, n_every, n_hit, n_stops, n_stops_sealed, stt.compaction_publish_ebusy, secs);
     return 0;
 }

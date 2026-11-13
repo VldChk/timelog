@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mutation ratchet: plant one known defect per row and check that the test suites kill it.
 
-    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--skip-unanchored] [--jobs N] [--repeat N]
-                               [--parallel N]
+    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--suites S,...] [--skip-unanchored]
+                               [--jobs N] [--repeat N] [--parallel N]
 
 Every row names a suite and an expectation: "killed", or "survives:F-xxx" for a survivor that the review ledger
 documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
@@ -19,7 +19,13 @@ per row:
           the oracle leg (F-102, F-049):
           diff_model seeds 1-40, then fuzz_ops cfg 1 (out-of-order runs), 9 (delete-heavy), 10 (background worker), 0
           with faults in 30 % of the calls, and 14 (a held worker: tl_wait_backpressure must time out); seeded, so one
-          run is a verdict (about 10 s for a survivor)
+          run is a verdict (about 10 s for a survivor). Then its L3 runs (F-261): diff_model with the every-op check,
+          fuzz_ops cfg 9 with it and the held iterators (seeded), reader threads on cfg 1, cfg 15 (the flush storm)
+          and cfg 16 (every option drawn, seed 8: long drains): those run the worker or readers (threaded)
+  enum    Debug enum_ops, no sanitizer, ENUM_CFLAGS (F-261): every sequence up to a depth on each configuration, faults
+          swept on two; deterministic, so one run is a verdict
+  lf      Debug lf_ops built with Clang (-fsanitize=fuzzer-no-link, ORACLE_CFLAGS), no sanitizer: each input of
+          core/tests/oracle/lf_seeds replayed once (F-261); the worker runs, so its rows are threaded
   py      Release extension on TL_PY_313: binding ctests, pytest python/tests, then pytest demo/tests (but
           test_correctness_ci.py, which suite e2e runs)
   py-san  Debug ASan + UBSan test_py_handle on TL_PY_313, run as ctest py_handle_tests as the c-asan leg runs it: the
@@ -71,8 +77,8 @@ import sys
 import time
 from pathlib import Path
 
-from validate_matrix import (JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals, nopreload, run,  # same directory
-                             tsan_findings)
+from validate_matrix import (ENUM_CFLAGS, JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals, nopreload,  # same dir
+                             run, tsan_findings)
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -86,16 +92,26 @@ SUITES["consumer"] = (None, {})
 SUITES["py-san"] = ("313", {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
                             "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
+SUITES["enum"] = SUITES["lf"] = (None, {})
 THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
+# enum_ops <cfg> <depth> [fault depth [shard nshards [prefix]]]: E0-E4 to depth 5, faults on E1 and E2 to depth 4, and
+# depth 4 from three deep states: one L0 segment due for compaction ("a0,F": a flush between X's halves, the rebase of
+# PL-19, whose shortest witness "a0 F a1 X F X" is 6 operations long), one L1 segment ("a0,F,M": page sharing, the
+# kept segment of PL-09, which needs 7) and on E3 a window of 64 a dense estimate cuts ("bm,F,M": the picker's switch).
+# The matrix's oracle leg runs the volume. lf_ops over every file of core/tests/oracle/lf_seeds.
+ENUM_RUNS = [["oracle_enum_ops", c, 5] for c in (1, 2, 0, 3, 4)] + [["oracle_enum_ops", c, 4, 4] for c in (1, 2)]
+ENUM_RUNS += [["oracle_enum_ops", c, 4, 0, 0, 1, p] for c, p in ((1, "a0,F"), (1, "a0,F,M"), (2, "a0,F,M"), (3, "bm,F,M"))]
+LF_RUNS = [["oracle_lf_ops", "lf_seeds"]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
 TIMED_OUT = " (timeout)"  # the end of a failure's name, when it ended by a timeout
-STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle"}  # stop at the first failure
+STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle", "enum", "lf"}  # first failure
 # An oracle row dies in a seeded run. Configurations 10 and 14 run the worker, so timing can fail them: only rows that
 # name them may die there.
-ORACLE_SEEDED = r"oracle_diff_model|oracle_fuzz_ops:(?!10:|14:)"
+ORACLE_SEEDED = r"oracle_diff_model|oracle_fuzz_ops:(?!10:|14:|15:|16:)\d+:\d+:\d+(:\d+(:0(:\d+)?)?)?(?![:\d])"  # no readers
+SUITE_KILLS = {"oracle": ORACLE_SEEDED, "enum": "oracle_enum_ops", "lf": "oracle_lf_ops"}  # a row's default killer
 # F-227: the rows whose killer no name in the row gives, or whose why= names a test that does not kill them. First
 # generated from the kills of the full ratchet at e20a535 and read row by row. A row in no table takes named_tests().
 KILLS = {
@@ -181,8 +197,7 @@ def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", thread
     named_tests() cannot read them; accept: why it may die by another test or a timeout."""
     ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
                  "threaded": threaded or suite in THREADED, "build_kills": build_kills,
-                 "kills": kills or KILLS.get(suite, {}).get(name) or
-                 (ORACLE_SEEDED if suite == "oracle" else named_tests(name, edits, why)),
+                 "kills": kills or KILLS.get(suite, {}).get(name) or SUITE_KILLS.get(suite) or named_tests(name, edits, why),
                  "accept": accept or ACCEPT.get((suite, name), "")})
 
 
@@ -3336,6 +3351,133 @@ mut("cp12f-a-3-count", "py-hooks", "killed",
     kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[waitbusy\]|$)",   # its own param only
     why="a Ctrl-C during a write's backpressure wait that times out leaves the busy event out of busy_events "
         "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[waitbusy]; cp12f-a-3, cp12f-d-2)")
+# ---- F-261 (u-dur-c): the durability review's planted losses (7.3) that its table sends to enum (E: enum_ops, every
+# short sequence), oracle (O: with its L3 runs: every-op checks, reader threads, cfg 15 and 16) and lf (L: lf_ops'
+# replay of its seeds). Each row runs in every one of those suites the table names; Y, T and B are other layers'.
+# PL-09's oracle row is F-103-stay-oracle, the same edit. A fault row dies only in a run with faults, a reader row
+# only in a run with readers (threaded: 3 of 3). PL-38 and PL-39 widen their split with a spin, the work a real
+# split would do there, so a reader can take writer_mu between the two holds.
+# The oracle suite's L3 runs, after its classic ones: diff_model and fuzz_ops cfg 9 with the every-op check (and
+# the held iterators), seeded; reader threads on cfg 1, cfg 15 and cfg 16, threaded. Seed 8 of cfg 16 draws a
+# background log with 8 sealed slots and 8 L0 segments to a compaction: long drains, where the worker's stop lands.
+ORACLE_RUNS += [["oracle_diff_model", 41, 10, 1], ["oracle_fuzz_ops", 9, 3, 4000, 0, 0, 1],
+                ["oracle_fuzz_ops", 1, 3, 4000, 0, 2], ["oracle_fuzz_ops", 15, 1, 4000, 0, 2],
+                ["oracle_fuzz_ops", 16, 8, 4000, 0, 2, 1]]
+FL = "core/src/delta/tl_flush.c"
+_ENUM_FAULT, _ORACLE_FAULT = r"oracle_enum_ops:\d+:\d+:[1-9]", r"oracle_fuzz_ops:\d+:\d+:\d+:[1-9]"
+_READERS = r"oracle_fuzz_ops:\d+:\d+:\d+:\d+:[1-9]"
+_SPIN = "    for (volatile int spin = 0; spin < 20000; spin++) {\n    }\n"
+_PL = [  # name, suites, edits, why
+    ("PL-01", "enum oracle lf", [(FL, "    size_t kept = i;\n", "    size_t kept = i > 0 ? i - 1 : 0;   /* MUTANT */\n")],
+     "the flush keeps one record fewer: the last record of each flushed memrun is lost"),
+    ("PL-02", "enum oracle", [(FL, "            srcs[src_idx].end = run->len;\n",
+                               "            srcs[src_idx].end = run->len - (run->len > 1);   /* MUTANT */\n")],
+     "the flush reads an out-of-order run one short: its last record is lost"),
+    ("PL-03", "enum oracle", [(MT, "        if (tomb_seq > seqs[i]) {\n            count++;",
+                               "        if (tomb_seq > seqs[i] * 0) {   /* MUTANT */\n            count++;"),
+                              (MT, "            if (tomb_seq > seqs[i]) {\n                /* Reserved above",
+                               "            if (tomb_seq > seqs[i] * 0) {   /* MUTANT */\n                /* Reserved above")],
+     "the seal drops a record any delete covers, also one written after the delete"),
+    ("PL-04", "enum oracle lf", [(MT, "                continue;\n            }\n            TL_ASSERT(dst != NULL);\n",
+                                  "            }   /* MUTANT: kept and dropped */\n            TL_ASSERT(dst != NULL);\n")],
+     "the seal's drop branch falls through: a deleted record is kept and handed to on_drop"),
+    ("PL-05", "enum oracle", [(MT, "            mt->pending_drops.len = drops_len;   /* undo this flush's drops */\n"
+                                   "            return st;\n",
+                               "            mt->pending_drops.len = drops_len;   /* undo this flush's drops */\n"
+                               "            memtable_reset_ooo_head(mt);   /* MUTANT: the head is lost */\n            return st;\n")],
+     "a head flush that fails on memory resets the head: its out-of-order records are lost behind a stored status"),
+    ("PL-06", "enum oracle", [(MT, "        st = tl_recvec_reserve(&mt->ooo_head, ooo_len + (n - n_run));\n        if (st != TL_OK) {\n"
+                                   "            return st;\n        }\n        st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + (n - n_run));\n"
+                                   "        if (st != TL_OK) {\n            return st;\n        }\n",
+                               "        /* MUTANT: the head is reserved at its first record */\n"),
+                              (MT, "            } else {\n                st = tl_recvec_push(&mt->ooo_head, ts, handle);\n",
+                               "            } else {\n                if ((st = tl_recvec_reserve(&mt->ooo_head, ooo_len + (n - n_run))) != TL_OK ||\n"
+                               "                    (st = tl_seqvec_reserve(&mt->ooo_head_seqs, ooo_len + (n - n_run))) != TL_OK) {\n"
+                               "                    return st;\n                }\n                st = tl_recvec_push(&mt->ooo_head, ts, handle);\n")],
+     "a batch pushes its in-order share before the head is reserved: a batch that reports TL_ENOMEM stored part of it"),
+    ("PL-07", "enum oracle", [(RV, "        memcpy(seqs, s, n * sizeof(*s));\n", "        (void)0;   /* MUTANT */\n")],
+     "the head sort moves the records without their seqs: a record takes another's seq, and a delete applies to it"),
+    ("PL-08", "enum oracle", [("core/src/delta/tl_memtable.h", "    if (head >= cap - offset) {\n",
+                               "    if (head > cap - offset) {   /* MUTANT */\n")],
+     "the sealed ring's wrap test is off by one: a queued memrun lands past the ring and is lost"),
+    ("PL-09", "enum", [_STAY], "an untouched L1 input is removed with the others: a window's segment and its records"),
+    ("PL-10", "enum oracle", [(CMP, "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i]);\n",
+                               "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], "
+                               "keep[i] + (keep[i] < ctx->input_l1[i]->page_count));   /* MUTANT */\n")],
+     "the merge starts one page past the kept ones: the first page after them is lost"),
+    ("PL-11", "enum oracle", [(CMP, "    for (size_t i = 0; i < ctx->output_l1_len; i++) {\n        st = tl_manifest_builder_add_l1",
+                               "    for (size_t i = 0; i + 1 < ctx->output_l1_len; i++) {   /* MUTANT */\n"
+                               "        st = tl_manifest_builder_add_l1")],
+     "the compaction's publish leaves out its last output window: that window's records are lost"),
+    ("PL-12", "enum oracle", [(CMP, "        tl_status_t cst = tl_compact_cut_init(&c, tl, cut, cut->max_ts + 1);\n",
+                               "        tl_status_t cst = tl_compact_cut_init(&c, tl, cut, cut->max_ts);   /* MUTANT */\n")],
+     "the cut ends its segment's window at its last record, which then lies outside it"),
+    ("PL-13", "enum oracle lf", [(IV, "        if (ts < iv->end) {\n            break;\n        }\n",
+                                  "        if (ts <= iv->end) {   /* MUTANT */\n            break;\n        }\n"),
+                                 (IV, "    if (ts >= iv->start && (iv->end_unbounded || ts < iv->end)) {\n        return iv->max_seq;\n",
+                                  "    if (ts >= iv->start && (iv->end_unbounded || ts <= iv->end)) {   /* MUTANT */\n"
+                                  "        return iv->max_seq;\n")],
+     "the interval cursor counts a delete's end as covered: the record at t2 of [t1, t2) is lost"),
+    ("PL-14", "enum oracle", [(IV, "        if (prev->max_seq == max_seq && prev->end == start) {\n",
+                               "        if (prev->end == start) {   /* MUTANT */\n")],
+     "touching delete pieces join whatever their max_seq: a newer record falls to an older delete's seq, or back"),
+    ("PL-15", "enum oracle lf", [(CMP, "        if (tomb_seq > min_entry.watermark) {\n",
+                                  "        if (tomb_seq > 0) {   /* MUTANT */\n")],
+     "the compaction drops a record any delete covers, also one written after the delete"),
+    ("PL-16", "enum oracle", [("core/src/query/tl_merge_iter.h",
+                               "    return !it->has_variable_watermark && tomb_seq > it->max_watermark;\n",
+                               "    return it != NULL || tomb_seq > 0;   /* MUTANT: always */\n")],
+     "a read always skips past a delete: records written after it are skipped"),
+    ("PL-18", "enum oracle", [(CMP, "        if (!current_end_unbounded && min_entry.ts >= current_window_end) {\n",
+                               "        if (!current_end_unbounded && min_entry.ts > current_window_end) {   /* MUTANT */\n")],
+     "a record at a window's end stays in the window before it: the output breaks the window bound"),
+    ("PL-19", "enum oracle", [_S8], "row S8's edit: the compaction publishes on a stale manifest and drops the L0 "
+                                    "segment a flush added during its merge"),
+    ("PL-20", "enum oracle lf", [(CMP, "            }\n            continue;\n        }\n\n        /* Window advance",
+                                  "            }\n        }   /* MUTANT: kept and dropped */\n\n        /* Window advance")],
+     "the compaction's drop branch falls through: a deleted record is kept and handed to on_drop"),
+    ("PL-29", "enum oracle", [(TL, "        tl->config.sealed_wait_ms == 0) {\n        return TL_EBUSY;\n",
+                               "        tl->config.sealed_wait_ms == 0) {\n        return TL_ENOMEM;   /* MUTANT */\n")],
+     "a write that stored its record reports TL_ENOMEM on a full sealed queue: the caller rolls back a stored record"),
+    ("PL-38", "oracle", [(TL, "    tl_manifest_t* old = tl->manifest;\n    tl->manifest = new_manifest;\n",
+                          "    tl_manifest_t* old = tl->manifest;   /* MUTANT: the swap after the pop, in a second hold */\n"),
+                         (TL, "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);\n",
+                          "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);\n" + _SPIN +
+                          "    TL_LOCK_WRITER(tl);\n    tl->manifest = new_manifest;\n    TL_UNLOCK_WRITER(tl);\n\n"
+                          "    tl_manifest_release(base);\n")],
+     "a flush pops its memrun, then swaps the manifest in a second writer_mu hold: a reader between misses the memrun"),
+    ("PL-39", "oracle", [(TL, "observed atomically. */\n" + _POPDROP,
+                          "observed atomically. */\n    TL_UNLOCK_WRITER(tl);   /* MUTANT: the pop in a second hold */\n" +
+                          _SPIN + "    TL_LOCK_WRITER(tl);\n" + _POPDROP)],
+     "a flush swaps the manifest, then pops its memrun in a second writer_mu hold: a reader between counts it twice"),
+    ("PL-40", "enum oracle", [(TL, "    tl__drop_memview_cache(tl);\n    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);\n",
+                               "    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);   /* MUTANT */\n"),
+                              ("core/src/query/tl_snapshot.c",
+                               "    if (tl->memview_cache != NULL && tl->memview_cache_epoch == epoch) {\n",
+                               "    if (tl->memview_cache != NULL) {   /* MUTANT: the epoch is ignored */\n")],
+     "an append keeps the cached memview and a capture ignores its epoch: reads miss the records just written"),
+]
+for _n, _suites, _edits, _why in _PL:
+    for _s in _suites.split():
+        _kills = {("PL-05", "enum"): _ENUM_FAULT, ("PL-06", "enum"): _ENUM_FAULT, ("PL-05", "oracle"): _ORACLE_FAULT,
+                  ("PL-06", "oracle"): _ORACLE_FAULT, ("PL-19", "oracle"): "oracle_fuzz_ops:15:",
+                  ("PL-38", "oracle"): _READERS, ("PL-39", "oracle"): _READERS}.get((_n, _s), "")
+        mut(_n, _s, "killed", *_edits, why=f"F-261: {_why}", kills=_kills,
+            threaded=_s == "lf" or _n in ("PL-19", "PL-38", "PL-39") and _s == "oracle")
+for _n in ("iter-drops-every-second", "delete-wipes-all"):  # the controls: each new suite sees a broken engine
+    for _s in ("enum", "oracle", "lf"):
+        mut(_n, _s, "killed", *CODEX[_n], why="verify-codex-ci; F-261's control", threaded=_s == "lf",
+            accept=_CONTROL)
+# The stochastic plan's reused rows for its C part (CD) that ran only in core, now against O with their engine edits.
+# The others have oracle rows: S8 is PL-19, then F-046, F-043-seal, M06c, F-089, F-228 and F-103-iter; F-116-high-volume
+# is the control iter-drops-every-second. F-048-merge stays core's: no two deletes share a seq, so no read can see it.
+# The stop rows die only where the worker runs (threaded), in fuzz_ops' stop that lands in the worker's drain.
+for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-045-seek",
+           "F-087-stop-loses-sealed", "F-087-stop-drops-next"):
+    _r, _stop = next(r for r in ROWS if r["name"] == _n), _n.startswith("F-087-stop")
+    mut(_n, "oracle", "killed", *[e for e in _r["edits"] if e[0].startswith("core/src/")], why=f"F-261, reused: {_r['why']}",
+        kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
@@ -3395,7 +3537,7 @@ class Suite:
                     raise RuntimeError("ci: git init of the private tree failed")
             return
         on = lambda b: "ON" if b else "OFF"  # noqa: E731
-        core = self.name in ("core", "core-san", "core-tsan", "oracle")
+        core = self.name in ("core", "core-san", "core-tsan", "oracle", "enum", "lf")
         python = not core and self.name != "consumer"
         san = {"core-san": "address-undefined", "core-tsan": "thread", "py-tsanft": "thread",
                "py-san": "address-undefined"}.get(self.name, "none")
@@ -3412,6 +3554,11 @@ class Suite:
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
         if self.name == "oracle":  # F-102, F-049: compile-time values within reach of a log, as in the oracle leg
             cfg.append(f"-DCMAKE_C_FLAGS={ORACLE_CFLAGS}")
+        if self.name == "enum":  # F-261: the small build
+            cfg.append(f"-DCMAKE_C_FLAGS={ENUM_CFLAGS}")
+        if self.name == "lf":  # F-261: as the fuzz leg builds lf_ops, which found its seeds
+            cfg += [f"-DCMAKE_C_COMPILER={shutil.which('clang-18') or shutil.which('clang') or 'clang'}",
+                    f"-DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link {ORACLE_CFLAGS}"]
         if run(self.wrap(cfg), self.a.work / "logs" / f"{self.name}-configure.log", timeout=1800)[0]:
             raise RuntimeError(f"{self.name}: cmake configure failed")
 
@@ -3428,6 +3575,7 @@ class Suite:
         target = {"core": ["--target", "test_timelog"], "core-san": ["--target", "test_timelog"],
                   "core-tsan": ["--target", "test_timelog"],
                   "oracle": ["--target", "oracle_diff_model", "oracle_fuzz_ops"], "consumer": ["--target", "timelog"],
+                  "enum": ["--target", "oracle_enum_ops"], "lf": ["--target", "oracle_lf_ops"],
                   "py-san": ["--target", "test_py_handle"]}
         return run(self.wrap(["cmake", "--build", self.bd, "-j", self.a.jobs, *target.get(self.name, [])]), log,
                    timeout=1800)[0]
@@ -3445,9 +3593,11 @@ class Suite:
             return run(nopreload(["ctest", "--test-dir", self.bd, "-R", "^py_handle_tests$", "--output-on-failure",
                                   "--no-tests=error", "--timeout", "300"]), log, env=self.env, timeout=to)[0]
         failed = 0
-        if self.name == "oracle":
-            for c in ORACLE_RUNS:
-                rc = run([self.bd / c[0], *c[1:]], log, timeout=to)[0]
+        if self.name in ("oracle", "enum", "lf"):
+            for c in {"oracle": ORACLE_RUNS, "enum": ENUM_RUNS, "lf": LF_RUNS}[self.name]:
+                seeds = self.tree / "core" / "tests" / "oracle" / "lf_seeds"
+                args = sorted(seeds.iterdir()) if c[1:] == ["lf_seeds"] else c[1:]
+                rc = run([self.bd / c[0], *args], log, timeout=to)[0]
                 if rc:
                     with open(log, "a") as f:
                         f.write(f"\nFAILED {':'.join(map(str, c))}{' - hung' if rc in (124, -9) else ''}\n")
@@ -3571,6 +3721,7 @@ def main() -> int:
     ap.add_argument("--work", type=Path, required=True, help="scratch dir: private trees, builds, logs, results")
     ap.add_argument("--src", type=Path, default=SRC, help="git checkout under test (default: this one)")
     ap.add_argument("--only", default="", help="comma list of row names")
+    ap.add_argument("--suites", default="", help="comma list of suites (a power run of one layer); default every suite")
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
     ap.add_argument("--jobs", default=JOBS, help="build jobs per suite")
@@ -3581,10 +3732,11 @@ def main() -> int:
     kill_live_on_signals()  # a matrix timeout must reach the suites, each in a session of its own
     a.work, a.src = a.work.resolve(), a.src.resolve()
     (a.work / "logs").mkdir(parents=True, exist_ok=True)
-    only = [n for n in a.only.split(",") if n]
-    if set(only) - {r["name"] for r in ROWS}:
-        ap.error(f"unknown rows: {sorted(set(only) - {r['name'] for r in ROWS})}")
-    rows = [dict(r) for r in ROWS if not only or r["name"] in only]
+    only, suites = [n for n in a.only.split(",") if n], [n for n in a.suites.split(",") if n]
+    if set(only) - {r["name"] for r in ROWS} or set(suites) - set(SUITES):
+        ap.error(f"unknown rows or suites: {sorted(set(only) - {r['name'] for r in ROWS})} {sorted(set(suites) - set(SUITES))}")
+    rows = [dict(r) for r in ROWS if (not only or r["name"] in only) and (not suites or r["suite"] in suites)]
+    only = only or [r["name"] for r in rows if suites]   # a --suites run is a selection too (revert_check refuses it)
     files = subprocess.run(["git", "-C", a.src, "ls-files", "-z"], capture_output=True, text=True,
                            check=True).stdout.split("\0")
     if not any(f.startswith("lab/") for f in files):  # the private lab is not in this tree (strip_lab.py): nothing to plant

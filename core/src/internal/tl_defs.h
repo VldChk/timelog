@@ -31,7 +31,9 @@ typedef uint64_t tl_seq_t;
 #define TL_DEFAULT_SEALED_WAIT_MS         100
 #define TL_DEFAULT_MAINTENANCE_WAKEUP_MS  100   /* Periodic wake interval */
 #define TL_DEFAULT_MAX_DELTA_SEGMENTS     8
+#ifndef TL_DEFAULT_OOO_RUN_LIMIT   /* the enumerator's build shrinks it (F-261) */
 #define TL_DEFAULT_OOO_RUN_LIMIT          32
+#endif
 #define TL_MAX_DEBT_WINDOWS               1000
 
 /* Compaction is also due once the L0 segments hold this many tombstone
@@ -60,11 +62,15 @@ typedef uint64_t tl_seq_t;
 
 /* OOO run sizing (internal defaults) */
 #define TL_OOO_TARGET_RUNS                16
+#ifndef TL_OOO_CHUNK_MIN_RECORDS   /* the enumerator's build shrinks it (F-261) */
 #define TL_OOO_CHUNK_MIN_RECORDS          1024
+#endif
 #define TL_OOO_CHUNK_MAX_RECORDS          16384
 
 /* Minimum page rows to prevent degenerate pages */
+#ifndef TL_MIN_PAGE_ROWS           /* the enumerator's build shrinks it (F-261) */
 #define TL_MIN_PAGE_ROWS                  16
+#endif
 
 /* Record size for byte accounting (use actual struct size to handle padding) */
 #define TL_RECORD_SIZE                    (sizeof(tl_record_t))

@@ -147,3 +147,5 @@ aa0c4c0f7 none  # F-258, cp12f-c-3 (cp12f-fixup): a comment in bindings/cpython/
 f261508f1 F-259  # cp12f-d-1 (cp12f-fixup): the binding's embedded test programs link libdl and libm and export their symbols on Linux; only a static libpython shows it: revert_deferred.txt names the c-bind-312 leg
 a11624f79 none  # F-262, bl-face-1 (bl-fixup): one comment in the facade above _valid_pairs, which names who checks the min_ts floor; nothing that runs changes
 7e2399a2a none  # F-241, bl-face-3 (bl-fixup): TimelogIter.view()'s docstring only, which says view() takes a new snapshot; nothing compiled changes but the string
+eb79ef527 none  # hooks-only seam (F-261, u-dur-c): #ifndef guards on three sizing constants in tl_defs.h; only enum_ops' small build defines them, so every shipped build compiles the same values
+4cb79d47b none  # F-261 (u-dur-c): CMakeLists.txt adds enum_ops to the oracle targets, built on demand and never installed

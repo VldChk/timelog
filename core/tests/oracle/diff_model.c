@@ -1,6 +1,6 @@
 /* diff_model: random logs against a brute-force model (port of the October 2026 review's protodiff.c).
  *
- *   diff_model <first_seed> <n_logs>
+ *   diff_model <first_seed> <n_logs> [every_op]
  *
  * Each seed builds one log in manual maintenance. The seed draws its configuration (window size and origin,
  * compaction caps, delete debt, memtable, out-of-order budget, page and sealed-queue sizes) and its operations:
@@ -15,6 +15,9 @@
  * left) and the result must still match the model. Before that, a phase drives the page-sharing paths of compaction
  * (F-103). Prints the first mismatch of each failing log with its seed (a crash or hang prints its seed too), and
  * the provisional phase's reach; exit 1 on any mismatch. `diff_model <seed> 1` replays one log.
+ * every_op 1 (F-261): after every operation of the main loop, a full scan's multiset hash and tl_count against the
+ * model's, so a record missing for a while and back later is seen; a miss runs a check for its first difference. The
+ * operations stay those of the seed.
  * ponytail: the model is a flat array sorted on demand; fine for the <= ~10k records of one log. */
 #include <inttypes.h>
 #include <signal.h>
@@ -47,6 +50,13 @@ static tl_record_t *M, *E; /* model, engine output */
 static size_t mn, mcap, en, ecap;
 static bool msorted;
 static tl_ts_t m_lo, m_hi; /* bounds of every record stored in this log, deleted ones included */
+static uint64_t mhash;      /* the model's multiset hash: the sum of mix() over its records */
+static uint64_t mix(tl_ts_t ts, tl_handle_t h) {
+    uint64_t z = (uint64_t)ts * 0x9E3779B97F4A7C15ull ^ (h + 0x632BE59BD9B4E019ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
 static int cmp(const void* a, const void* b) {
     const tl_record_t *x = a, *y = b;
     if (x->ts != y->ts) return x->ts < y->ts ? -1 : 1;
@@ -58,13 +68,17 @@ static void push(tl_record_t** v, size_t* n, size_t* cap, tl_ts_t ts, tl_handle_
 }
 static void m_add(tl_ts_t ts, tl_handle_t h) {
     push(&M, &mn, &mcap, ts, h);
+    mhash += mix(ts, h);
     msorted = false;
     if (ts < m_lo) m_lo = ts;
     if (ts > m_hi) m_hi = ts;
 }
 static void m_del(tl_ts_t a, tl_ts_t b) { /* [a, b); keeps the order */
     size_t w = 0;
-    for (size_t i = 0; i < mn; i++) if (M[i].ts < a || M[i].ts >= b) M[w++] = M[i];
+    for (size_t i = 0; i < mn; i++) {
+        if (M[i].ts < a || M[i].ts >= b) M[w++] = M[i];
+        else mhash -= mix(M[i].ts, M[i].handle);
+    }
     mn = w;
 }
 static void m_sort(void) { if (!msorted) qsort(M, mn, sizeof *M, cmp); msorted = true; }
@@ -78,6 +92,7 @@ static size_t ub(tl_ts_t t) { return t == TL_TS_MAX ? mn : lb(t + 1); } /* first
 /* Per-log state and mismatch reporting. */
 static uint64_t g_seed, n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions;
 static unsigned g_bad;
+static int every_op;
 static char g_cfg[320];
 static tl_timelog_t* tl;
 static tl_ts_t base, span;
@@ -289,6 +304,30 @@ static void count_check(void) {
     expect_count("tl_count_range", st, c, want, &s);
 }
 
+/* every_op: the whole log after each operation, by hash; a miss runs check(0), which draws nothing. */
+static uint64_t n_every;
+static void every(void) {
+    tl_snapshot_t* sn = NULL;
+    tl_iter_t* it = NULL;
+    tl_record_t r;
+    uint64_t h = 0, n = 0, c = 0;
+    n_every++;
+    if (tl_snapshot_acquire(tl, &sn) != TL_OK || tl_iter_since(sn, TL_TS_MIN, &it) != TL_OK) {
+        bad("every_op: tl_snapshot_acquire or tl_iter_since failed");
+        tl_snapshot_release(sn);
+        return;
+    }
+    while (tl_iter_next(it, &r) == TL_OK) h += mix(r.ts, r.handle), n++;
+    tl_iter_destroy(it);
+    tl_snapshot_release(sn);
+    tl_status_t st = tl_count(tl, &c);
+    if (n != mn || h != mhash || st != TL_OK || c != mn) {
+        check(0);
+        bad("every_op: the full scan holds %" PRIu64 " records, tl_count %" PRIu64 ", the model %zu (hash %s)", n, c, mn,
+            h == mhash ? "equal" : "differs");
+    }
+}
+
 /* Flush and compact to the end; caps can make one explicit compaction stop early, so re-request it. */
 static void quiesce(void) {
     flush_all();
@@ -498,6 +537,7 @@ static void one_log(uint64_t seed) {
     g_cfg[0] = 0;
     mn = 0;
     msorted = true;
+    mhash = 0;
     m_lo = TL_TS_MAX;
     m_hi = TL_TS_MIN;
     R = seed * 0x9E3779B97F4A7C15ull + 1;
@@ -592,6 +632,7 @@ static void one_log(uint64_t seed) {
         } else {
             step();
         }
+        if (every_op) every();
     }
     check(48);
     shared_pages(&cfg);
@@ -605,8 +646,9 @@ static void one_log(uint64_t seed) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3) { fprintf(stderr, "usage: %s <first_seed> <n_logs>\n", argv[0]); return 2; }
+    if (argc != 3 && argc != 4) { fprintf(stderr, "usage: %s <first_seed> <n_logs> [every_op]\n", argv[0]); return 2; }
     uint64_t first = strtoull(argv[1], NULL, 10), n = strtoull(argv[2], NULL, 10);
+    every_op = argc == 4 && atoi(argv[3]);
     signal(SIGALRM, on_signal);
     signal(SIGABRT, on_signal);
     for (uint64_t seed = first; seed < first + n; seed++) one_log(seed);
@@ -614,8 +656,8 @@ int main(int argc, char** argv) {
            PRIu64 "; the most epochs %" PRIu64 "; the page-sharing phase ran in %" PRIu64 " logs\n", n_prov_logs,
            n_prov_d, n_prov_b, n_epochs_max, n_shared_logs);
     printf("diff_model: seeds [%" PRIu64 ", %" PRIu64 ") logs=%" PRIu64 " mismatching=%" PRIu64 " checks=%" PRIu64
-           " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 "\n", first, first + n, n,
-           n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions);
+           " (with a sealed memrun: %" PRIu64 ") queries=%" PRIu64 " compactions=%" PRIu64 " every_op_checks=%" PRIu64 "\n",
+           first, first + n, n, n_badlogs, n_checks, n_sealed_checks, n_queries, n_compactions, n_every);
     free(M);
     free(E);
     return n_badlogs ? 1 : 0;
