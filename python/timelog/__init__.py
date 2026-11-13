@@ -62,8 +62,6 @@ from timelog._api import (
     CompactionConfig,
     TimelogOptions,
     _coerce_ts,
-    _is_extend_note,
-    _renote,
     _slice_to_iter,
 )
 
@@ -488,15 +486,16 @@ class Timelog(_CTimelog):
             raise TimelogError("Timelog is closed")
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
+        # An error of code this call ran goes through _renote, as the C stream's does: another write's busy error comes
+        # as TimelogError from it (F-265), another extend()'s note goes (F-266), and a change goes on a copy raised
+        # from it, as this except clause holds it (F-270); r carries its cause or context.
         try:
             stream = Timelog._stream(self, rows, objects, insert_on_error)
-        except TimelogBusyError as e:   # another write's, from the input: no row is stored (F-265)
-            raise TimelogError(_NOT_OWN) from e
         except BaseException as e:      # an extend() the input ran left its note (F-266)
-            r = _renote(e)
+            r = _CTimelog._renote(self, e, None)
             if r is e:
                 raise
-            raise r from e
+            raise r
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         except BaseException as e:
@@ -504,10 +503,10 @@ class Timelog(_CTimelog):
                 try:
                     stream.close()
                 except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-                    r = _renote(c, next((n for n in getattr(e, "__notes__", ()) if _is_extend_note(n)), None))
+                    r = _CTimelog._renote(self, c, e)
                     if r is c:
                         raise
-                    raise r from c
+                    raise r
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.

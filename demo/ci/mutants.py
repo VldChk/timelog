@@ -1212,8 +1212,8 @@ PYF = "python/timelog/__init__.py"
 mut("F-007", "py", "killed", (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
-mut("F-007-note", "py", "killed", (PYT, "    PyObject* own = committed > 0 && keep != NULL\n",
-                                   "    PyObject* own = 0 && committed > 0 && keep != NULL   /* MUTANT */\n"),
+mut("F-007-note", "py", "killed", (PYT, "    PyObject* own = committed > 0\n",
+                                   "    PyObject* own = 0 && committed > 0   /* MUTANT */\n"),
     kills="test_f007_iterator_error_after_a_commit_carries_the_committed_count",
     why="an error that stops extend() after a commit does not say how many records were committed")
 # F-019: re-expressed by extend-like-append, re-anchored by core/U6 (D5 added a second "if not insert_on_error:")
@@ -3525,8 +3525,8 @@ mut("F-263", "py", "killed",
     why="a write stored on a busy log raises MemoryError when its TimelogBusyError cannot be built: the retry table "
         "reads it as nothing stored (test_f263_a_stored_write_never_raises_memory_error)")
 mut("F-264", "py", "killed",
-    (PYT, "            err = PyObject_CallNoArgs(PyExc_MemoryError);   /* F-264 */\n",
-     "            err = Py_NewRef(exc);   /* MUTANT: the note goes on the MemoryError itself */\n"),
+    (PYT, "        err = tl_py_noted(PyObject_CallNoArgs(PyExc_MemoryError), keep);   /* F-264 */\n",
+     "        err = tl_py_noted(Py_NewRef(exc), keep);   /* MUTANT: the note goes on the MemoryError itself */\n"),
     kills="test_f264_extend_never_notes_a_memory_error_cpython_shares",
     why="extend() notes CPython's shared MemoryError, and a later extend() that stored nothing raises it with the old "
         "count (test_f264_extend_never_notes_a_memory_error_cpython_shares)")
@@ -3571,17 +3571,10 @@ mut("F-266-whole", "py", "killed",   # dur-e-5
     kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
     why="the C stream drops a caller's own note that only starts as extend()'s does "
         "(test_f266_an_extend_note_is_only_ever_the_call_s_own)")
-mut("F-266-whole-facade", "py", "killed",   # dur-e-5
-    ("python/timelog/_api.py",
-     "    \"\"\"extend()'s note, matched whole: a caller's own note that only starts alike is the caller's (dur-e-5).\"\"\"\n",
-     "    return isinstance(n, str) and n.startswith(\"extend(): \")   # MUTANT: the prefix alone\n"),
-    kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
-    why="the facade's note drop takes a caller's own note that only starts as extend()'s does off a sized input's error "
-        "(test_f266_an_extend_note_is_only_ever_the_call_s_own)")
 # ---- u-f269: the skip warning that replaces extend()'s error when it closes its input carries that error's note (F-269)
 mut("F-269", "py", "killed",
-    (PYF, "                    r = _renote(c, next((n for n in getattr(e, \"__notes__\", ()) if _is_extend_note(n)), None))\n",
-     "                    r = _renote(c, None)   # MUTANT: the skip warning carries no note\n"),
+    (PYF, "                    r = _CTimelog._renote(self, c, e)\n",
+     "                    r = _CTimelog._renote(self, c, None)   # MUTANT: the skip warning carries no note\n"),
     kills="test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note",
     why="under insert_on_error=True the skip warning, raised as an error when extend() closes its input, replaces the "
         "C stream's error and its note: a retry doubles the rows stored "
@@ -3608,22 +3601,64 @@ mut("F-270-copy", "py", "killed",
      "    PyObject* c = NULL;   /* MUTANT: no copy */\n"),
     kills=_F270, why=f"a shared error that copy.copy can rebuild comes as TimelogError, not as its own type ({_F270})")
 mut("F-270-fallback", "py", "killed",
-    (PYT, "            if (err == NULL && st != NULL) {\n", "            if (0 && err == NULL && st != NULL) {   /* MUTANT */\n"),
+    (PYT, "        } else if ((err = tl_py_noted(err, keep)) == NULL && !sig && st != NULL) {\n",
+     "        } else if ((err = tl_py_noted(err, keep)) == NULL && 0 && !sig && st != NULL) {   /* MUTANT */\n"),
     kills=_F270_FB,
     why="a shared error that cannot be copied comes without the call's note, which reads as nothing stored: a retry "
         f"doubles the rows ({_F270_FB})")
-mut("F-270-facade", "py", "killed",
-    ("python/timelog/_api.py", "    try:\n        import copy\n",
-     "    e.__notes__ = keep if note is None else [*keep, note]   # MUTANT: e itself changes\n    return e\n"
-     "    try:\n        import copy\n"),
-    kills=f"{_F270}|test_f270_a_held_error_at_the_skip_warning_stays_as_it_was",
-    why="the facade drops a note from, or adds the call's to, an error other code holds: a sized input's kept error, "
-        f"or one a warning hook raises when extend() closes its input ({_F270}, "
-        "test_f270_a_held_error_at_the_skip_warning_stays_as_it_was)")
-mut("F-270-facade-fallback", "py", "killed",
-    ("python/timelog/_api.py", "        c = TimelogError(_SHARED)\n", "        return e   # MUTANT: no TimelogError\n"),
+# ---- verify-dur-f: one notes core, tl_py_renote, for the C stream and the facade, which calls Timelog._renote; the
+# facade's copy of the logic is gone with its rows F-270-facade, F-270-facade-fallback and F-266-whole-facade, whose
+# properties rows F-270, F-270-fallback and F-266-whole now guard on both paths (F-271 to F-274)
+_F270_HELD = "test_f270_a_held_error_at_the_skip_warning_stays_as_it_was"
+_F272 = "test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it"
+_COPY_TEST = "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {\n"
+mut("F-270-q1", "py", "killed",   # dur-f-6: lens f's plant Q1
+    (PYT, _COPY_TEST, "    if (c != NULL && (c == exc || !tl_py_unshared(c))) {   /* MUTANT: a copy of another type */\n"),
     kills=_F270_FB,
-    why=f"the facade raises a shared error it cannot copy with another extend()'s note on it ({_F270_FB})")
+    why="a shared error whose __copy__ gives another type comes as that type, which neither a handler of its own type "
+        f"nor except TimelogError catches ({_F270_FB})")
+mut("F-270-q4", "py", "killed",   # dur-f-7: lens f's plant Q4, in the core both paths share
+    (PYT, "    if (own != NULL && keep != NULL && PyList_Append(keep, own) == 0) {\n",
+     "    if (own != NULL && keep != NULL && !change && notes != NULL && PyList_Check(notes)) {   /* MUTANT */\n"
+     "        Py_SETREF(keep, Py_NewRef(notes));   /* add_note()'s way: the list a copy shares with the error */\n"
+     "    }\n"
+     "    if (own != NULL && keep != NULL && PyList_Append(keep, own) == 0) {\n"),
+    kills=_F270_HELD,
+    why="with no note to drop, the call's note goes on the error's own notes list, which its copy shares: a held error "
+        f"with a note of its own gains the call's note ({_F270_HELD})")
+mut("F-271", "py", "killed",
+    (PYF, "                except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)\n",
+     "                except TimelogBusyError:   # MUTANT: another write's busy error passes as the extend's own\n"
+     "                    raise\n"
+     "                except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)\n"),
+    kills="test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_error",
+    why="a warning hook's write at extend()'s close lets that write's TimelogBusyError out as the extend's own: a loader "
+        "that never retries a busy error loses the rows not stored "
+        "(test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_error)")
+mut("F-272", "py", "killed",
+    (PYT, "    if (now != notes) {\n        Py_CLEAR(err);\n    }\n", "    (void)notes;   /* MUTANT: a setattr that failed counts */\n"),
+    kills=_F272,
+    why="an error that refuses the note, such as a frozen dataclass error, comes after a commit with no note: a retry "
+        f"doubles the rows stored ({_F272})")
+mut("F-272-readback", "py", "killed",
+    (PYT, "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n        PyErr_Clear();\n    }\n",
+     "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n        PyErr_Clear();\n"
+     "        Py_CLEAR(err);   /* MUTANT: the setattr's status alone decides */\n    }\n    return err;\n"),
+    kills=_F272,
+    why=f"a __setattr__ that drops the write counts as the note taken: the error comes with no note ({_F272})")
+mut("F-273", "py", "killed",
+    (PYT, _COPY_TEST, "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)))) {   /* MUTANT: a shared copy */\n"),
+    kills="test_f273_a_copy_other_code_holds_never_takes_the_note",
+    why="a __copy__ or __reduce_ex__ that gives one cached instance gets the note: every call raises that object with "
+        "the last call's note, and a loader resuming after it loses rows "
+        "(test_f273_a_copy_other_code_holds_never_takes_the_note)")
+mut("F-274", "py", "killed",
+    (PYT, "    if (PyErr_ExceptionMatches(PyExc_Exception)) {\n        PyErr_Clear();\n    }\n    return c;\n",
+     "    PyErr_Clear();   /* MUTANT: a Ctrl-C in the copy is lost */\n    return c;\n"),
+    kills="test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note",
+    why="a KeyboardInterrupt or SystemExit raised while extend() copies a shared error is cleared, and TimelogError "
+        "comes: the Ctrl-C is lost, and a service does not stop on SIGTERM "
+        "(test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

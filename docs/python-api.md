@@ -167,8 +167,13 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
   inserted`. The note is always the call's own: one that an `extend()` run by the input left on its error is
   dropped. An error other code can hold, such as the exception a failed `concurrent.futures.Future` raises to every
-  caller, is never changed: a copy of its type takes the note, raised from it, or `TimelogError` does when
-  `copy.copy` cannot make one. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as
+  caller, is never changed: a copy of its type that only `extend()` holds takes the note, with the error's other
+  notes, raised from it. Making it runs the type's copy hooks and `__init__` once more. On a free-threaded build an
+  error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
+  must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
+  the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
+  that is not a list does. A `KeyboardInterrupt` or `SystemExit` raised while the copy is made comes in the error's
+  place, with the note. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as
   CPython can hand one `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be
   another `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
