@@ -55,12 +55,14 @@ except ImportError as e:
     ) from e
 
 from timelog._api import (
+    _NOT_OWN,
     TL_TS_MAX,
     TL_TS_MIN,
     AdaptiveConfig,
     CompactionConfig,
     TimelogOptions,
     _coerce_ts,
+    _drop_extend_notes,
     _slice_to_iter,
 )
 
@@ -478,12 +480,30 @@ class Timelog(_CTimelog):
         Note:
             TimelogBusyError means the records WERE committed; do not retry.
             Under busy_policy="raise" it comes once, after the whole input
-            is stored.
+            is stored. Another write's TimelogBusyError, which the input
+            made and let out, comes as TimelogError raised from it.
         """
         if self.closed:   # before a row is checked, skipped or counted
             raise TimelogError("Timelog is closed")
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
+        try:
+            stream = Timelog._stream(self, rows, objects, insert_on_error)
+        except TimelogBusyError as e:   # another write's, from the input: no row is stored (F-265)
+            raise TimelogError(_NOT_OWN) from e
+        except BaseException as e:      # an extend() the input ran left its note (F-266)
+            _drop_extend_notes(e)
+            raise
+        try:
+            super().extend(stream, mostly_ordered=mostly_ordered)
+        finally:
+            if isinstance(stream, Generator):
+                stream.close()   # skips are counted when extend() returns or raises
+
+    # Not a subclass extension point either: extend() calls it explicitly.
+    def _stream(self, rows: Any, objects: Any, insert_on_error: bool | None) -> Iterator[tuple[int, object]]:
+        """What extend() hands the C stream: a sized input checked whole here, before any row is stored, any other one
+        checked as the stream reads it. The C stream handles the errors of what it reads; extend() those of this call."""
         if insert_on_error is not None:
             import os
             import warnings
@@ -503,24 +523,17 @@ class Timelog(_CTimelog):
                 # caller's int objects, 8 B/row, a converted timestamp about
                 # 40; the C stream builds each pair from zip as it reads it.
                 ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None)))
-                super().extend(zip(ts, objects, strict=True), mostly_ordered=mostly_ordered)
-                return
+                return zip(ts, objects, strict=True)
             rows = zip(rows, objects, strict=True)
         pairs = Timelog._valid_pairs(self, rows, insert_on_error)
-        if sized:
-            # Validate everything first: a bad row stores nothing (F-007). The
-            # C stream then commits in bounded chunks (memtable bound,
-            # per-chunk backpressure), not as one engine batch.
-            # ponytail: the tuple holds every row for the call (8 B/row, about
-            # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
-            # 65 B/row for two-argument rows under insert_on_error=True); a
-            # second validating pass over a list avoids it if that matters.
-            super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)
-            return
-        try:
-            super().extend(pairs, mostly_ordered=mostly_ordered)
-        finally:
-            pairs.close()   # skips are counted when extend() returns or raises
+        # Validate everything first: a bad row stores nothing (F-007). The
+        # C stream then commits in bounded chunks (memtable bound,
+        # per-chunk backpressure), not as one engine batch.
+        # ponytail: the tuple holds every row for the call (8 B/row, about
+        # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
+        # 65 B/row for two-argument rows under insert_on_error=True); a
+        # second validating pass over a list avoids it if that matters.
+        return iter(tuple(pairs)) if sized else pairs
 
     if TYPE_CHECKING:
         def __setitem__(self, ts: SupportsIndex, obj: object, /) -> None: ...

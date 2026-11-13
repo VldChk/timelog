@@ -58,7 +58,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   for backpressure relief or runs the flush of `busy_policy="flush"`, and so does any other signal handler's
   exception there: the write's records are stored, as when it raises `TimelogBusyError`, and an `extend()` notes how
   many. Any other one that is still pending when a call runs a payload's `__del__` is taken there: it is printed
-  and lost, as in any Python destructor.
+  and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
+  the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt` just after it
+  finished, while it frees its input or returns: it is then stored, and no note says so. After a `KeyboardInterrupt`
+  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call").
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
@@ -143,6 +146,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   2262-04-11, because the value is first built in int64 nanoseconds.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
   When the error itself cannot be allocated, the write returns normally instead, and `busy_events` counts it.
+  A write raises it only for its own backpressure. When code the write calls before it stores anything, or between
+  `extend()`'s chunks (an `extend()` input, a sized input's `__iter__`, a `bulk_append()` objects sequence, a
+  timestamp's `__index__`), lets another write's `TimelogBusyError` out, the write raises `TimelogError` from it: that
+  write is stored, and this one stored nothing but the rows an `extend()` note names.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
@@ -156,8 +163,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
-  inserted`. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as CPython can hand one
-  `MemoryError` object to many calls. Under memory exhaustion the note can be missing:
+  inserted`. The note is always the call's own: one that an `extend()` run by the input left on its error is
+  dropped. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as CPython can hand one
+  `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be another
+  `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
   engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
