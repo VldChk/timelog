@@ -2020,7 +2020,7 @@ class MatrixMachineryTests(unittest.TestCase):
         names = set(re.findall(r"\bdef (test_\w+)|\bclass (Test\w+)|\bRUN_TEST(?:_OR_EXIT)?\((\w+)|^TEST\((\w+)|add_test\(NAME (\w+)", text, re.M))
         names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
         names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS + mutants.ENUM_RUNS + mutants.LF_RUNS}
-        names |= {"oracle_fuzz_ops:14:"}
+        names |= {"oracle_fuzz_ops:14:", "durability:"}   # a durability row dies by a harness program, durability:<seed>:...
         # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
         rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
         self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
