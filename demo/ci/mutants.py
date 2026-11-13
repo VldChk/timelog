@@ -3630,6 +3630,13 @@ mut("F-270-q1", "py", "killed",   # dur-f-6: lens f's plant Q1
     kills=_F270_FB,
     why="a shared error whose __copy__ gives another type comes as that type, which neither a handler of its own type "
         f"nor except TimelogError catches ({_F270_FB})")
+mut("F-270-q4", "py", "killed",   # dur-f-7: lens f's plant Q4
+    ("python/timelog/_api.py", "        c.__notes__ = keep if note is None else [*keep, note]\n",
+     "        if len(keep) != len(notes or ()):\n            c.__notes__ = keep\n"
+     "        if note is not None:\n            c.add_note(note)   # MUTANT: appends to the list c shares with e\n"),
+    kills="test_f270_a_held_error_at_the_skip_warning_stays_as_it_was",
+    why="the facade sets the notes the PEP 678 way, the list only when a note goes, then add_note: a held error with a "
+        "note of its own gains the call's note (test_f270_a_held_error_at_the_skip_warning_stays_as_it_was)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

@@ -691,10 +691,13 @@ def test_f270_a_shared_error_is_copied_with_the_call_s_own_note():
 def test_f270_a_held_error_at_the_skip_warning_stays_as_it_was():
     """F-270 with F-269: extend() wrote the stream's note onto the error that closing its input raised. A warning hook
     can raise an object it holds there: the next call raised it with the old count, and the documented resume lost
-    those rows. The note now goes on a copy raised from it."""
+    those rows. The note now goes on a copy raised from it. dur-f-7: the held error has a note of its own, so its copy
+    shares that list, and no note may be added to it."""
     import warnings
 
+    mine = "while loading archive 7"
     held = RuntimeError("held by the caller's module")
+    held.add_note(mine)
 
     def hook(message, category, filename, lineno, file=None, line=None):
         if category is RuntimeWarning:
@@ -718,10 +721,10 @@ def test_f270_a_held_error_at_the_skip_warning_stays_as_it_was():
                 log = Timelog(maintenance="disabled", busy_policy="silent")
                 with pytest.raises(RuntimeError) as ei:
                     log.extend(rows(unit_at), insert_on_error=True)
-                err, notes = ei.value, [_NOTE.format(stored)] if stored else []
-                assert (err is held, err.__cause__ is held, len(log), getattr(err, "__notes__", [])) == \
+                err, notes = ei.value, [mine, _NOTE.format(stored)] if stored else [mine]
+                assert (err is held, err.__cause__ is held, len(log), err.__notes__) == \
                     (not stored, bool(stored), stored, notes), f"{stored} rows stored"
-                assert getattr(held, "__notes__", []) == [], "the held error changed"
+                assert held.__notes__ == [mine], "the held error changed"
                 log.extend((i, i) for i in range(stored, 3000))   # the documented resume
                 assert sorted(ts for ts, _ in log) == list(range(3000)), f"{stored}: rows lost or doubled"
                 log.close()
