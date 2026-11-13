@@ -1101,11 +1101,12 @@ class Program:
     # ---- adversity ----------------------------------------------------------------------------------------------
     def hostile(self, k):
         """What a payload's __del__ does while a call drains it: write, delete or read in the band HB, flush, collect,
-        open a reader, raise. Effects are queued: a drain runs after the engine work of its call, and the drain guard
-        runs no drain inside it (a collection's __del__ is idle, GC)."""
+        open a reader, raise. Effects are queued in the engine's order: a drain runs after the engine work of its
+        call, and one nests only in another log's drain (the guard is per log); a collection's __del__ is idle (GC)."""
         s, r = self.s, random.Random(self.seed * 1_000_003 + k)
         self.c["reentrant_del"] += 1
         a, was, self.inflight = r.randrange(8), self.inflight, False   # a timer's Ctrl-C waits for the call
+        at = len(self.queue)   # a drain this effect runs in another log runs its effects after it: they queue behind
         try:
             if a < 2:
                 rows = [(HB + r.randrange(1 << 20), self.pay("p")) for _ in range(1 if a == 0 else r.randint(2, 40))]
@@ -1113,7 +1114,7 @@ class Program:
                     s.log.append(*rows[0]) if a == 0 else s.log.extend(rows)
                 except TimelogBusyError:
                     pass
-                self.queue += [("add", ts, self.pid_of(o)) for ts, o in rows]
+                self.queue[at:at] = [("add", ts, self.pid_of(o)) for ts, o in rows]
             elif a == 2:
                 t1 = HB + r.randrange(1 << 20)
                 t2 = t1 + r.randrange(1, 1 << 16)
@@ -1121,7 +1122,7 @@ class Program:
                     s.log.delete(t1, t2)
                 except TimelogBusyError:
                     pass
-                self.queue.append(("del", t1, t2))
+                self.queue.insert(at, ("del", t1, t2))
             elif a == 3:
                 len(s.log)
                 list(s.log[HB:HB + 100])
