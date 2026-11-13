@@ -91,7 +91,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
   the request.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
-  after N: convert the timestamps before the call.
+  after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
+  of the call, it carries that error's note.
 - Memory exhaustion, the binding: it raises `MemoryError` itself only from a call that stored nothing, but for the
   first N rows an `extend()` note names. A write that met backpressure under `busy_policy="raise"` is stored, so when
   its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The `extend()` note

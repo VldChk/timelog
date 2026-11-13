@@ -547,6 +547,33 @@ def test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note():
         signal.signal(signal.SIGINT, old)
 
 
+def test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note():
+    """F-269: under the deprecated insert_on_error=True, extend() closes its input after the C stream raised, and the
+    skip warning raised there as an error replaced the stream's error and its note. A write that raised with no note
+    reads as nothing stored, so a retry doubled every row the note named. The warning now carries the note, and none
+    when the stream stored nothing."""
+    import warnings
+
+    def rows(unit_at):
+        yield ("bad", 0)                                   # skipped, and warned when extend() closes its input
+        for i in range(2100):
+            yield (i, i)
+            if i == unit_at:
+                yield (10**15, "us")                       # the time-unit warning: the log has no time_unit
+
+    for unit_at, stored in ((2099, 2048), (499, 0)):       # after two chunks; before the first
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)   # insert_on_error's own
+            warnings.simplefilter("error", UserWarning)           # the time-unit warning stops the stream
+            warnings.simplefilter("error", RuntimeWarning)        # the skip warning, at close(), replaces it
+            with pytest.raises(RuntimeWarning) as ei:
+                log.extend(rows(unit_at), insert_on_error=True)
+        notes = [_NOTE.format(stored)] if stored else []
+        assert (len(log), getattr(ei.value, "__notes__", [])) == (stored, notes), f"{stored} rows stored"
+        log.close()
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
