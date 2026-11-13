@@ -976,18 +976,21 @@ class Program:
                     break
 
     def p_stopstart(self):
-        """Stop the worker, write until runs are sealed, start it, maybe stop again at once (sealed runs pending)."""
+        """Stop the worker, write until runs are sealed, start it, maybe stop it again while it flushes them: a stop
+        waits for the step in flight and leaves the other sealed runs in place."""
         s, r = self.s, self.rng
         if s.mode != "background":
             return self.p_compact()
-        s.log.stop_maintenance()
-        s.stopped = True
         self.c["stopstart"] += 1
-        for _ in range(r.randint(1, 3)):
-            self.p_extend() if r.random() < .5 else self.p_append()
-        for _ in range(r.randint(1, 3)):
+        for _ in range(r.randint(1, 4)):
+            if not s.stopped:
+                s.log.stop_maintenance()
+                s.stopped = True
+            for _ in range(r.randint(1, 3)):
+                self.p_extend() if r.random() < .5 else self.p_append()
             s.log.start_maintenance()
             s.stopped = False
+            time.sleep(r.choice((0, 0.00005, 0.0002, 0.001)))
             if r.random() < .5:
                 s.log.stop_maintenance()
                 s.stopped = True
