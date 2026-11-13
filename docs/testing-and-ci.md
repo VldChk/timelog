@@ -63,13 +63,13 @@ tier gives SKIP for both lab legs and exits 3, by design. The release note says 
 full tier ran on a private commit whose tree differs from the tag's only in `lab/` and the two maps.
 
 ```bash
-python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static
+python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static, durability
 python3 demo/ci/validate_matrix.py --root DIR --tier full             # every leg
 python3 demo/ci/validate_matrix.py --root DIR --legs c-tsan,py-313    # the legs you name
 ```
 
 Interpreters come from the `TL_PY_<KEY>` variables (`312`, `313`, `314`, `314T`, `DBG`,
-`DBGFT`, `TSANFT`). A leg whose prerequisite is missing is SKIP, with its reason in the
+`DBGFT`, `TSANFT`; the rigor tier's durability campaign also needs `315`). A leg whose prerequisite is missing is SKIP, with its reason in the
 summary, and any tier then exits 3: a skip is not green.
 
 The `lab-313` and `lab-314t` legs and half of `ft-tsan-full` run `lab/`, a private
@@ -86,6 +86,24 @@ without it get past it.
 The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
 `python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
 children, whose tests then fail "trigger not reached": delete it.
+
+## Durability Harness
+
+`demo/ci/durability.py` runs seeded programs that use one log as applications do: streams, late rows, bulk loads,
+retention cuts, upserts, reopen and close, held readers, payloads whose `__del__` calls back, refused inputs. After
+each phase the log must hold exactly the rows its ledger booked, each once with its very payload, through every read
+surface. A payload freed while a row or an open reader holds it fails the program, and so does a refcount off balance.
+
+```bash
+python3 demo/ci/durability.py --seed 17 --modes interrupts            # one program, its phases printed
+python3 demo/ci/durability.py --first 1 --count 2000 --jobs 4         # counts only; a replay line per failure
+```
+
+Modes add adversity: `threads` (reader threads; writer threads on 3.14t), `faults` and `interrupts` (on a build with
+`-DTL_PY_MODULE_TEST_HOOKS`, `Timelog._test_alloc_faults` fails a seeded share of allocations and iterator steps),
+`subinterp` (3.14+), `soak` and `rlimit`. `python/tests/test_durability.py` runs 40 programs in every py leg. The
+matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with faults and interrupts;
+the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant losses it must find.
 
 ## Mutation Ratchet
 
