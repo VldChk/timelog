@@ -269,9 +269,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword. Checking a sized input whole holds it for the call, where 1.4.0
   held no row (Python heap per row, 64-bit CPython 3.13; up to twice as much
-  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, and about 97 when
-  each timestamp needs converting (`numpy.int64`), which takes a new pair per
-  row; `extend(timestamps, objects)` about 8 bytes, the checked timestamps
+  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, about 65 when the
+  rows are lists, not tuples, and about 97 when each timestamp needs
+  converting (`numpy.int64`): both take a new pair per row;
+  `extend(timestamps, objects)` about 8 bytes, the checked timestamps
   only, or 40 for converted ones.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
   raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
