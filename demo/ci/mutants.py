@@ -1017,6 +1017,9 @@ mut("F-145-lock", "ci", "killed", (LA, r"|PyThread_type_lock\s+)", ")"),
 mut("F-145-tls", "ci", "killed",
     (LA, "(?:volatile|_Thread_local|thread_local|__thread|TL_THREAD_LOCAL)", "(?:volatile)"),
     why="a thread-local PyObject* passes: one OS thread shares it across the interpreters it runs")
+mut("F-145-atomic", "ci", "killed", (LA, 'GLOBAL += r"(?:_Atomic\\s*\\(\\s*)?"', 'GLOBAL += r""'),
+    why="bl-build-3: static _Atomic(PyObject *) g; passes, the binding's spelling of an atomic "
+        "(test_f145_flags_column_0_typedef_and_thread_local_globals)")
 
 # ---- bind/U3 (CP3): constructor and lifecycle ------------------------------------------------------------------------
 PYC = "bindings/cpython/include/timelogpy/py_compat.h"
@@ -3243,6 +3246,13 @@ mut("F-002-ctrl-c", "py-hooks", "killed",
     (PYT, "    int sig = PyErr_CheckSignals();\n", "    int sig = 0;   /* MUTANT: no signal check */\n"),
     why="a Ctrl-C during a long call is taken and lost by a payload's __del__ in the drain "
         "(test_f002_a_ctrl_c_in_a_long_call_raises_and_the_drain_waits; cp11-c-2)")
+mut("F-066-stalls", "py-hooks", "killed",
+    ("bindings/cpython/src/py_span_iter.c", "    PyTimelog* tl_obj = (PyTimelog*)timelog;\n",
+     "    PyTimelog* tl_obj = (PyTimelog*)timelog;\n"
+     "    if (atomic_load_explicit(&tl_obj->op_busy, memory_order_acquire)) {   /* MUTANT */\n"
+     '        PyErr_SetString(PyExc_RuntimeError, "views() during a long call");\n        return NULL;\n    }\n'),
+    why="bl-bind1-1: views() raises while another thread's long call holds the op token; the stall test's reader "
+        "thread dies, and only its child's thread hook fails it (test_f002_readers_do_not_wait_for_a_long_engine_call)")
 mut("F-096-batch-tail", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "            int rc = PyList_Append(list, tup);\n            Py_DECREF(tup);",
      "            int rc = PyList_Append(list, tup);   /* MUTANT: no Py_DECREF */"),
