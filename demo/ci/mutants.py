@@ -3479,6 +3479,12 @@ for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-04
     mut(_n, "oracle", "killed", *[e for e in _r["edits"] if e[0].startswith("core/src/")], why=f"F-261, reused: {_r['why']}",
         kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
 
+# ---- verify-dur-b: lens b's planted losses that every enum_ops run missed (dur-b-1 to dur-b-5), each now killed there
+mut("DB-3", "enum", "killed",
+    ("core/src/query/tl_point.c", "        memcpy(new_arr, result->records, result->count * sizeof(tl_record_t));\n",
+     "        memcpy(new_arr, result->records, (result->count - 1) * sizeof(tl_record_t));   /* MUTANT */\n"),
+    why="a point result's growth copies one record fewer: its first match is garbage (E0: a0 a0)")
+
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",
     (PYT, "    if (exc == NULL) {\n        PyErr_Clear();\n        return 0;\n    }\n    PyErr_SetObject(",

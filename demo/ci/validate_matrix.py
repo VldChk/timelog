@@ -786,9 +786,10 @@ def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
 # Compile-time values the oracle and fuzz builds take so that a log reaches the paths behind them (F-102, F-049)
 ORACLE_CFLAGS = "-DTL_COMPACT_TOMBSTONE_TRIGGER=64 -DTL_POINT_EAGER_MAX=8"
 # The enumerator's small build (F-261): pages of 1 or 2 records, out-of-order chunks of 2, 2 runs to a seal, 2 L0
-# tombstone intervals to a compaction, 1 eager point match, so every transition happens within 8 operations
+# tombstone intervals to a compaction, 2 eager point matches in a result that starts at 1, so every transition happens
+# within 8 operations (a point result grows at 2 matches and streams at 3: dur-b-3)
 ENUM_CFLAGS = ("-DTL_MIN_PAGE_ROWS=1 -DTL_OOO_CHUNK_MIN_RECORDS=2 -DTL_DEFAULT_OOO_RUN_LIMIT=2 "
-               "-DTL_COMPACT_TOMBSTONE_TRIGGER=2 -DTL_POINT_EAGER_MAX=1")
+               "-DTL_COMPACT_TOMBSTONE_TRIGGER=2 -DTL_POINT_EAGER_MAX=2 -DTL_POINT_INIT_CAP=1")
 
 
 def leg_oracle(L: Leg) -> None:
