@@ -105,9 +105,9 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
 - `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Some
-  constructor errors read differently: an unknown keyword, a string or number option of the wrong type and a rule
-  only the engine checks now name `Timelog()`. Tracebacks print `timelog.TimelogError`. To do: match exception types,
-  not their text or module path.
+  constructor errors read differently: an unknown keyword, a string or number option but `min_ts` of the wrong type
+  or too large to convert, and a rule only the engine checks now name `Timelog()`. Tracebacks print
+  `timelog.TimelogError`. To do: match exception types, not their text or module path.
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
   the rest.
@@ -222,6 +222,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   include (F-117).
 - The MinGW items under "C library, build and wheels" were checked with clang only: a type-check against stub Windows
   headers and a MinGW-target configure (F-160). No CI job builds MinGW yet.
+- The macOS binding builds without `_POSIX_C_SOURCE` since F-258: macOS's `pyconfig.h` defines none, and the
+  binding no longer gets the core's 200809L. The macOS legs compile it first.
 - Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
   and the Windows and macOS wheels of the release workflows, have not run these sources.
 
@@ -760,11 +762,14 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   argument". `adaptive` and `compaction` values are named by their dict key
   (`adaptive['alpha'] must be finite`), also when passed by a flat keyword.
   The raw `_timelog.Timelog` takes keyword arguments only.
-- A string or number option of the wrong type, or an integer outside the C
-  type, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
+- A string or number option of the wrong type, or an integer too large to
+  convert, names `Timelog()` and its parameter, with the same exception type: `time_unit=None`
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
+  `min_ts` names neither. A value outside an option's range, such as
+  `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
+  in 1.4.0.
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and
@@ -1025,8 +1030,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Plain CMake builds with the default `TIMELOG_STRICT_WARNINGS=ON` now fail on
   a compiler warning in the binding, as they already did in the core (GCC and
   Clang; MSVC unchanged). pip and wheel builds are unaffected. The binding's
-  sources take `_POSIX_C_SOURCE` from `Python.h` alone, since CPython 3.15
-  defines it as 202405L against the core's 200809L.
+  sources no longer get the core's `_POSIX_C_SOURCE=200809L`, which CPython
+  3.15's `Python.h` defines as 202405L. On Linux they take the value from
+  `Python.h`; on macOS `Python.h` defines none, so they build without it.
 - Debug builds (GCC, Clang) compile with `-Og -fno-omit-frame-pointer`
   instead of `-O0`, so the Debug and sanitizer tests run the atomics with the
   memory orders the wheels ship instead of seq_cst. gdb may show some locals
@@ -1034,6 +1040,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Sanitizer Debug builds (`TIMELOG_SANITIZER=address-undefined`) stop at the
   first undefined-behaviour report whatever `UBSAN_OPTIONS` says; 1.4.0
   printed the report and went on, so a local run could pass where CI failed.
+- On Linux the binding's C tests now link and run against a static
+  libpython, the default of a plain `./configure` and of pyenv; 1.4.0's
+  README build stopped at their link.
 
 #### C and binding tests
 

@@ -422,8 +422,10 @@ and ready lists are not under it: they are the drainer's, ordered by
 during another thread's drain does, sets `drain_again` and tries the guard once
 more. The holder clears the guard, then takes another pass while `drain_again`
 was set, so the nodes that exit handed back are released before both calls
-return (F-252). Leaf lock: nothing else is acquired under it, and `Py_DECREF`
-runs only after it is released.
+return (F-252). A limited drain, `drain_batch_limit` above 0, takes no extra
+pass: those nodes wait for the next call, as its leftovers do. Leaf lock:
+nothing else is acquired under it, and `Py_DECREF` runs only after it is
+released.
 
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
 

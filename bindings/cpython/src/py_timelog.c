@@ -863,8 +863,16 @@ tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
     Py_END_ALLOW_THREADS
     /* A Ctrl-C during the wait raises from the write through its busy path,
      * the record stored: the write's drain would run a payload's __del__
-     * first, which takes the interrupt and loses it (cp11-c-2). */
-    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;
+     * first, which takes the interrupt and loses it (cp11-c-2). That path
+     * returns at the exception before it counts, so a wait that timed out
+     * counts its busy event here (cp12f-a-3). */
+    if (PyErr_CheckSignals() < 0) {
+        if (st == TL_EBUSY) {
+            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+        }
+        return TL_EBUSY;
+    }
+    return st;
 }
 
 /*
@@ -959,20 +967,41 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
  * spelling.
  *===========================================================================*/
 
-/* cp12-d-1: PyArg_ParseTupleAndKeywords borrows from the kwargs dict, and the
- * three keyword entries (__init__, bulk_append, page_spans) then run Python
- * code that can clear it: gc.get_objects() reaches the dict, and
- * _thread.start_new_thread passes its own. A tuple of the values holds them for
- * the call; Python cannot empty a tuple. NULL with an exception set. */
+/* cp12-d-1, cp12f-a-1: PyArg_ParseTupleAndKeywords borrows from the kwargs dict
+ * and looks each keyword up as it goes, while the converters run Python
+ * (__index__, __float__) and the call runs more after. That code reaches the
+ * dict through gc.get_objects(), or holds it, as _thread.start_new_thread
+ * passes its own, or rewrites it from another thread, and can free a value the
+ * parse handed out. So the three keyword entries (__init__, bulk_append,
+ * page_spans) parse a private copy. It owns its values; it is filled without
+ * running Python (exact str keys; PyDict_Copy calls a dict subclass's
+ * __getitem__); untracked, no gc call returns it. Py_None for no keywords,
+ * NULL with an exception set. */
 static PyObject* tl_py_hold_kwargs(PyObject* kwds)
 {
     if (kwds == NULL) {
         return Py_NewRef(Py_None);
     }
-    PyObject* vals = PyDict_Values(kwds);
-    PyObject* held = vals ? PyList_AsTuple(vals) : NULL;
-    Py_XDECREF(vals);
-    return held;
+    PyObject* copy = PyDict_New();
+    int rc = copy != NULL ? 0 : -1;
+    TL_PY_OBJ_LOCK(kwds);
+    Py_ssize_t pos = 0;
+    PyObject *k, *v;
+    while (rc == 0 && PyDict_Next(kwds, &pos, &k, &v)) {
+        PyObject* key = PyUnicode_Check(k) ? PyUnicode_FromObject(k) : NULL;
+        rc = key != NULL ? PyDict_SetItem(copy, key, v) : -1;
+        Py_XDECREF(key);
+    }
+    TL_PY_OBJ_UNLOCK();
+    if (rc < 0) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_TypeError, "keywords must be strings");
+        }
+        Py_XDECREF(copy);
+        return NULL;
+    }
+    PyObject_GC_UnTrack(copy);
+    return copy;
 }
 
 static void tl_py_release_held(PyObject* held)
@@ -1650,7 +1679,7 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
     PyObject* held = tl_py_hold_kwargs(kwds);
-    int rc = held ? pytimelog_init_impl(self, args, kwds) : -1;
+    int rc = held ? pytimelog_init_impl(self, args, kwds ? held : NULL) : -1;
     atomic_store_explicit(&self->initializing, 0, memory_order_release);
     if (held) {
         tl_py_release_held(held);
@@ -3748,7 +3777,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (held == NULL) {
         return NULL;
     }
-    PyObject* r = bulk_append_impl(self, args, kwds);
+    PyObject* r = bulk_append_impl(self, args, kwds ? held : NULL);
     tl_py_release_held(held);
     return r;
 }
@@ -3760,7 +3789,7 @@ PyTimelog_page_spans(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (held == NULL) {
         return NULL;
     }
-    PyObject* r = page_spans_impl(self, args, kwds);
+    PyObject* r = page_spans_impl(self, args, kwds ? held : NULL);
     tl_py_release_held(held);
     return r;
 }

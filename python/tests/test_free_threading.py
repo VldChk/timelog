@@ -261,6 +261,43 @@ def test_f004_config_dict_mutated_during_construction(compat_runtime, run_isolat
     assert out["built"] > 0 and not out["other"], out
 
 
+def test_f250_a_keyword_another_thread_rewrites_is_never_read_freed(compat_runtime, run_isolated):
+    """F-250 (cp12f-a-1): a kwargs dict passed by reference, as _thread.start_new_thread passes its own, that another
+    thread rewrites. 1.5.0's hold took the values, then the parser read the dict again and got a value nothing held;
+    the next rewrite freed it. A debug build reads the freed kind as 0xDD bytes and TSan reports the read; a release
+    build reads the old bytes and passes either way."""
+    compat_runtime.require_free_threaded_build()
+    out = run_isolated(dedent(
+        """
+        import ctypes, json, threading, time
+        from timelog import Timelog
+        call = ctypes.pythonapi.PyObject_Call
+        call.restype, call.argtypes = ctypes.py_object, [ctypes.py_object] * 3
+        log = Timelog(maintenance="disabled")
+        class Slow:
+            def __index__(self):
+                time.sleep(0.0002)   # after the parse: the writer frees what the parser read meanwhile
+                return 0
+        d, stop = {"t1": Slow(), "t2": 1000, "kind": "segment"}, threading.Event()
+        def writer():
+            while not stop.is_set():
+                d["kind"] = "".join(("seg", "ment"))
+        th = threading.Thread(target=writer)
+        th.start()
+        bad = []
+        for _ in range(2000):
+            try:
+                call(log.page_spans, (), d).close()
+            except ValueError as e:
+                bad.append(repr(e)[:80])
+        stop.set()
+        th.join()
+        print(json.dumps(bad[:3]))
+        """
+    ), timeout=120)
+    assert out == [], out
+
+
 @pytest.mark.parametrize("op, rounds", [("append", 100), ("min_ts", 100), ("iter", 100)])
 def test_f005_concurrent_reopen_opens_one_engine(compat_runtime, run_isolated, op, rounds):
     """Each round two threads reopen() one closed log, then use it.

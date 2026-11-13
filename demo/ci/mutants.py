@@ -1242,6 +1242,11 @@ mut("F-044-order", "core", "killed",
      "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
     why="L0 additions appended: one placed by generation lands after a newer base L0 "
         "(f044_builder_places_l0_by_generation)")
+mut("F-044-drops", "core", "killed",
+    (CMP, "        ctx->base_manifest = live;\n",
+     "        ctx->base_manifest = live;\n        ctx->dropped_len = 0;   /* MUTANT: the rebase discards the merge's drops */\n"),
+    why="a rebased publish loses the merge's deferred drop callbacks: the records it deleted are never reported, so "
+        "the binding keeps their payloads until close() (f044_publish_rebases_over_a_flush)")
 
 # ---- cp5-fix-a (CP5 fix-up a): the compaction publish holds flush_mu (CP5-A-1, F-044); the manifest builder's in-tree
 # sort and L1 merge (CP5-A-4, F-047); the guards of the sort fixes (CP5-A-3, F-166) -------------------------------------
@@ -3272,10 +3277,25 @@ mut("F-184-noisy-gate", "ci", "killed", (AB, "if sp >= NOISY and ratio <= gate:"
 
 # ---- cp12-fix-binding (CP12 fix round): the verifiers' killers --------------------------------------------------------
 mut("cp12-d-1-hold", "py", "killed",
-    (PYT, "    PyObject* vals = PyDict_Values(kwds);\n", "    PyObject* vals = PyList_New(0);   /* MUTANT: hold nothing */\n"),
+    (PYT, "    PyObject_GC_UnTrack(copy);\n", "    (void)0;   /* MUTANT: the copy stays tracked */\n"),
     kills="f250_a_call_holds_its_keyword_arguments",
-    why="a callback that clears the call's kwargs dict frees what __init__, bulk_append and page_spans parsed "
-        "(test_f250_a_call_holds_its_keyword_arguments; F-250, cp12-d-1)")
+    why="the kwargs copy stays tracked: a callback that clears the dicts gc.get_objects() returns empties it and frees "
+        "what __init__, bulk_append and page_spans parsed (test_f250_a_call_holds_its_keyword_arguments; F-250, "
+        "cp12-d-1, cp12f-a-1)")
+mut("cp12f-a-1-copy", "py", "killed",
+    (PYT, "    int rc = held ? pytimelog_init_impl(self, args, kwds ? held : NULL) : -1;\n",
+     "    int rc = held ? pytimelog_init_impl(self, args, kwds) : -1;   /* MUTANT: the caller's dict */\n"),
+    kills="f250_a_call_parses_its_own_copy_of_the_keywords",
+    why="Timelog() parses the caller's dict: a converter's __index__ swaps a later keyword's value in, and the next swap "
+        "frees what the parser read (test_f250_a_call_parses_its_own_copy_of_the_keywords; F-250, cp12f-a-1)")
+mut("cp12f-a-1-nopython", "py", "killed",
+    (PYT, "    PyObject* copy = PyDict_New();\n",
+     "    PyObject* copy = PyDict_Copy(kwds);   /* MUTANT: PyDict_Copy runs a subclass's __getitem__ */\n"
+     "    if (copy != NULL) {\n        PyObject_GC_UnTrack(copy);\n    }\n    return copy;\n"),
+    kills="f250_a_call_parses_its_own_copy_of_the_keywords",
+    why="the copy is made by PyDict_Copy: a dict subclass passed by reference runs __getitem__ while it fills the "
+        "copy, keeps the copy and frees what it returned for kind (test_f250_a_call_parses_its_own_copy_of_the_keywords; "
+        "F-250, cp12f-a-1)")
 mut("cp12-c-1-datetime", "py", "killed",
     ("python/timelog/_api.py", "import operator\n", "import datetime   # MUTANT: the package imports datetime\nimport operator\n"),
     kills="f251_two_isolated_interpreters_import_timelog",
@@ -3288,7 +3308,8 @@ mut("cp12-a-1-again", "py", "killed",
     why="a reader that closes during a drain leaves its payloads queued after both calls return "
         "(test_py_handle.c's f252_a_reader_exit_inside_a_drain_strands_nothing; F-252, cp12-a-1)")
 mut("F-002-ctrl-c-wait", "py-hooks", "killed",
-    (PYT, "    return PyErr_CheckSignals() < 0 ? TL_EBUSY : st;\n", "    return st;   /* MUTANT: no signal check after the wait */\n"),
+    (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {\n",
+     "    if (0) {   /* MUTANT: no signal check after the wait */\n        if (st == TL_EBUSY) {\n"),
     kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[wait\]|$)",   # its own param only
     why="a Ctrl-C during a write's backpressure wait is taken and lost by a payload's __del__ in the write's drain "
         "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[wait]; cp11-c-2's other windows)")
@@ -3299,6 +3320,12 @@ mut("F-002-ctrl-c-busy", "py-hooks", "killed",
     why="a Ctrl-C during the flush that busy_policy='flush' runs on a write's EBUSY is taken and lost by a payload's "
         "__del__ in the write's drain (test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[busyflush]; "
         "cp11-c-2's other windows)")
+mut("cp12f-a-3-count", "py-hooks", "killed",
+    (PYT, "            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);\n        }\n        return TL_EBUSY;\n",
+     "            (void)0;   /* MUTANT: the timed-out wait is not counted */\n        }\n        return TL_EBUSY;\n"),
+    kills=r"f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(\[waitbusy\]|$)",   # its own param only
+    why="a Ctrl-C during a write's backpressure wait that times out leaves the busy event out of busy_events "
+        "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[waitbusy]; cp12f-a-3, cp12f-d-2)")
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

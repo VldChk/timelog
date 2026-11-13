@@ -140,4 +140,8 @@ c3c1ce3 none  # F-253, cp12-a-6 (cp12-fix-core): deletes the view_seq seqlock, b
 d5f56f214 none  # F-256 (cp12-fix-docs): delete()'s docstring only, delete(t1, None) is a point delete
 9ff5d645c none  # F-007, F-257 (cp12-fix-docs): extend()'s docstring only, the two cases that keep chunks
 3ae292691 none  # F-254 (cp12-fix-docs): cp315-* in the wheel build selector, the 3.15 classifier, a comment in pyproject.toml and py_timelog.h, and the facade's class docstring; no compiled code changes; row cp12-e-2 holds the 3.15 tests-pr leg
-4163cd94c none  # F-258 (coordinator): the binding's directory drops the root's _POSIX_C_SOURCE=200809L; on 3.12 to 3.14, which every local leg builds, Python.h defines the same 200809L first, so the objects are the same; only a 3.15 build sees it, which tests-pr's 3.15 leg runs
+4163cd94c none  # F-258 (coordinator): the binding's directory drops the root's _POSIX_C_SOURCE=200809L; on Linux 3.12 to 3.14, which every local leg builds, Python.h defines the same 200809L first, so the objects are the same; only a 3.15 build sees it, which tests-pr's 3.15 leg runs; on macOS Python.h defines none, so the binding builds without the macro, first compiled by the macOS legs
+26f0e22b2 none  # F-041, cp12f-b-2 (cp12f-fixup): deletes tl_intervals_take, which nothing calls since de3f1c4 deleted the residual builder
+6f25338f7 none  # F-041, cp12f-b-3 (cp12f-fixup): one comment in tl_manifest.c, the L0 placement loop is defensive
+aa0c4c0f7 none  # F-258, cp12f-c-3 (cp12f-fixup): a comment in bindings/cpython/CMakeLists.txt and the release notes; nothing compiled changes
+f261508f1 none  # F-259, cp12f-d-1 (cp12f-fixup): the binding's embedded test programs link libdl and libm and export their symbols on Linux; only a static libpython shows it, and no local leg links one: the README recipe's red and green builds on a static CPython 3.15.2 are the check

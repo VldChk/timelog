@@ -207,16 +207,6 @@ TL_INLINE tl_intervals_imm_t tl_intervals_as_imm(const tl_intervals_t* iv) {
     return imm;
 }
 
-/**
- * Detach the underlying array and transfer ownership to the caller. The
- * source set becomes empty (its capacity is released too). The returned
- * buffer must be freed with the same allocator that was used to construct
- * the set.
- *
- * @return Array pointer, or NULL if the set was empty.
- */
-tl_interval_t* tl_intervals_take(tl_intervals_t* iv, size_t* out_len);
-
 /*---------------------------------------------------------------------------
  * Cursor-Based Iteration
  *

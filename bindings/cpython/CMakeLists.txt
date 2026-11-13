@@ -15,8 +15,9 @@ if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW)
 endif()
 
-# Python.h defines _POSIX_C_SOURCE itself (CPython 3.15: 202405L, 3.14: 200809L), and every binding source includes
-# it first. The root's command-line value would redefine it, an error under TIMELOG_STRICT_WARNINGS on 3.15.
+# On Linux Python.h defines _POSIX_C_SOURCE itself (CPython 3.15: 202405L, 3.14: 200809L), and every binding source
+# includes it first. The root's command-line value would redefine it, an error under TIMELOG_STRICT_WARNINGS on 3.15.
+# On macOS Python.h defines none, so the binding builds without it.
 get_directory_property(_tl_defs COMPILE_DEFINITIONS)
 list(REMOVE_ITEM _tl_defs _POSIX_C_SOURCE=200809L)
 set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${_tl_defs}")
@@ -248,6 +249,12 @@ if(TIMELOG_BUILD_PY_TESTS)
             target_link_libraries(${arg_NAME} PRIVATE ${Python3_LIBRARIES})
         else()
             target_link_libraries(${arg_NAME} PRIVATE timelog_hooks ${Python3_LIBRARIES})
+        endif()
+        # A static libpython, as pyenv builds by default, needs libdl and libm, and the modules it imports need its
+        # symbols exported. Linux only: macOS and Windows wait for CI (D20).
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(${arg_NAME} PRIVATE ${CMAKE_DL_LIBS} m)
+            set_target_properties(${arg_NAME} PROPERTIES ENABLE_EXPORTS ON)
         endif()
 
         timelog_copy_python_runtime(${arg_NAME})

@@ -164,9 +164,10 @@ _CTRL_C_WRITE = dedent(
         def __del__(self):
             D.ran += 1
 
-    wait = os.environ["WINDOW"] == "wait"
-    if wait:                                        # the worker's flush parks; a write waits for it
-        log = Timelog(busy_policy="silent", sealed_max_runs=1, memtable_max_bytes=64 << 10, sealed_wait_ms=20000)
+    wait = os.environ["WINDOW"] != "busyflush"
+    if wait:                                        # the worker's flush parks; a write waits for it, or times out
+        log = Timelog(busy_policy="silent", sealed_max_runs=1, memtable_max_bytes=64 << 10,
+                      sealed_wait_ms=1000 if os.environ["WINDOW"] == "waitbusy" else 20000)
         log.stop_maintenance()
     else:                                           # a write's EBUSY runs the flush, which parks, on its own thread
         log = Timelog(maintenance="disabled", busy_policy="flush", sealed_max_runs=1, memtable_max_bytes=64 << 10)
@@ -197,23 +198,29 @@ _CTRL_C_WRITE = dedent(
         raised = True
     in_call = D.ran
     stored = len(log) - before                      # a read drains what the write left queued
-    out = {"raised": raised, "stored_past_writes": stored - writes, "in_call": in_call, "after_read": D.ran}
+    out = {"raised": raised, "stored_past_writes": stored - writes, "in_call": in_call, "after_read": D.ran,
+           "busy": log.busy_events}
     log.close()
     print(json.dumps(out))
     """
 )
 
 
-@pytest.mark.parametrize("window", ["wait", "busyflush"])
+@pytest.mark.parametrize("window", ["wait", "busyflush", "waitbusy"])
 def test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write(compat_package_root, window):
     """F-002, cp11-c-2's other windows: a Ctrl-C that lands while a write waits for backpressure relief, or while its
     EBUSY runs busy_policy="flush", raises KeyboardInterrupt from the write, its record stored, as busy_policy="raise"
     raises. Without the signal check the write's drain runs the dropped payload's __del__ first, which takes the
-    interrupt: CPython prints it and loses it, and that __del__ never runs its body."""
+    interrupt: CPython prints it and loses it, and that __del__ never runs its body. busy_events counts the write's
+    busy event once, as without the Ctrl-C: none for a wait that ended relieved, one for a wait that timed out
+    (cp12f-a-3) or a busy flush."""
     _require_hooks()
     out = _run_child(_CTRL_C_WRITE, compat_package_root, {"TL_PY_TEST_DROP_HOLD_US": "2000000", "WINDOW": window})
     assert out["raised"], f"the Ctrl-C was lost in the write's drain {out}"
     assert out["stored_past_writes"] == 1, f"the interrupted write did not store its record {out}"
+    assert out["busy"] == (0 if window == "wait" else 1), f"busy_events miscounted the interrupted write {out}"
+    if window == "waitbusy":
+        return   # the parked flush still holds record 0's payload
     assert (out["in_call"], out["after_read"]) == (0, 1), f"the payload ran early or not at all {out}"
 
 

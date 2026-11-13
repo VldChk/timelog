@@ -552,3 +552,40 @@ def test_f250_a_call_holds_its_keyword_arguments(run_isolated):
         log.page_spans(**d).close()
         print(json.dumps(len(log)))
     """)) == 2
+
+
+def test_f250_a_call_parses_its_own_copy_of_the_keywords(run_isolated):
+    # F-250 (cp12f-a-1): the parser looks each keyword up in the dict as it goes, while Timelog()'s converters run
+    # Python. A converter that swaps a later keyword's value in the call's dict handed the parser a value nothing held,
+    # and the next swap freed it. The call parses a copy no Python code can reach, filled without running Python:
+    # PyDict_Copy runs a dict subclass's __getitem__, which can keep the copy and free what it returned.
+    assert run_isolated(textwrap.dedent("""
+        import ctypes, gc, json, os
+        from timelog import Timelog, _timelog
+        keys = {"memtable_max_bytes", "busy_policy", "ooo_budget_bytes"}
+        class Ix:
+            def __index__(self):
+                for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+                    o["busy_policy"] = "".join(("fl", "ush"))
+                return 1 << 20
+        log = _timelog.Timelog(memtable_max_bytes=Ix(), busy_policy="silent", ooo_budget_bytes=Ix())
+        policy = log.busy_policy
+        log.close()
+        kept = []
+        class S(str):
+            def __del__(self): os._exit(3)   # the parsed kind was freed in the call
+        class T:
+            def __index__(self):
+                for c in kept: c["kind"] = "segment"
+                return 0
+        class D(dict):   # passed by reference, as _thread.start_new_thread passes its dict
+            def __iter__(self): return iter(list(dict.keys(self)))
+            def __getitem__(self, k):
+                kept.extend(o for o in gc.get_objects() if type(o) is dict and o.keys() == {"t1", "t2"})
+                return S("segment") if k == "kind" else dict.__getitem__(self, k)
+        call = ctypes.pythonapi.PyObject_Call
+        call.restype, call.argtypes = ctypes.py_object, [ctypes.py_object] * 3
+        log = Timelog(maintenance="disabled")
+        call(log.page_spans, (), D(t1=T(), t2=10, kind="segment")).close()
+        print(json.dumps(policy))
+    """)) == "silent"
