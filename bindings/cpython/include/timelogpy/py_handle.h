@@ -468,6 +468,13 @@ void tl_py_test_fail_next_live_growth(void);
 void tl_py_test_fail_allocations(int on);
 /** Test builds: the mallocs py_handle.c has made so far in this process, failed ones included (F-008). */
 uint64_t tl_py_test_malloc_calls(void);
+/** Test builds (F-261): 1 when the armed fault seam fails this call (an engine allocation, a malloc of py_handle.c,
+ *  an iterator step). */
+int tl_py_test_fault(void);
+/** Test builds: arm the seam at permille with a seed (0 disarms); returns the faults fired since the last arm. */
+uint64_t tl_py_test_faults_arm(uint64_t seed, unsigned permille);
+/** Test builds: the allocator each log gets at open, asking tl_py_test_fault. */
+extern const tl_allocator_t tl_py_test_fault_allocator;
 #endif
 
 /**

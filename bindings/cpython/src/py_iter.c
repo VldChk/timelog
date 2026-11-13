@@ -263,6 +263,11 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
         was_closed = 1;
     } else {
         st = tl_iter_next(self->iter, &rec);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        if (st == TL_OK && tl_py_test_fault()) {
+            st = TL_ENOMEM;   /* the armed seam: an engine error in this step (F-261) */
+        }
+#endif
         if (st == TL_OK) {
             /* Pin the payload before releasing the CS. The CS keeps the
              * iterator's pin/snapshot alive, so the decoded object is still

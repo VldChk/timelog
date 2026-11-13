@@ -1739,6 +1739,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     /* Only when asked for at open: no other log's worker reads the environment. */
     cfg.on_drop_handle = getenv("TL_PY_TEST_DROP_HOLD_US") != NULL ? tl_py_test_on_drop
                                                                     : tl_py_on_drop_handle;
+    cfg.allocator = tl_py_test_fault_allocator;   /* inert until Timelog._test_alloc_faults arms it (F-261) */
 #else
     cfg.on_drop_handle = tl_py_on_drop_handle;
 #endif
@@ -3881,6 +3882,18 @@ static PyObject* PyTimelog__test_holds(PyObject* Py_UNUSED(cls), PyObject* Py_UN
 {
     return PyLong_FromUnsignedLongLong(tl_py_test_holds_begun());
 }
+
+/* Test builds (F-261): Timelog._test_alloc_faults(seed, permille) -> the faults fired since the last call; fails
+ * that share of every log's engine allocations, of py_handle.c's mallocs and of iterator steps; 0 disarms. */
+static PyObject* PyTimelog__test_alloc_faults(PyObject* Py_UNUSED(cls), PyObject* args)
+{
+    unsigned long long seed;
+    unsigned int permille;
+    if (!PyArg_ParseTuple(args, "KI", &seed, &permille)) {
+        return NULL;
+    }
+    return PyLong_FromUnsignedLongLong(tl_py_test_faults_arm(seed, permille < 1000 ? permille : 1000));
+}
 #endif
 
 static PyObject* PyTimelog_get_busy_events(PyTimelog* self, void* Py_UNUSED(closure))
@@ -4124,6 +4137,9 @@ static PyMethodDef PyTimelog_methods[] = {
      "holder's CPU time, most work in one hold), live_cap, pushes and rebuilds."},
     {"_test_holds", (PyCFunction)PyTimelog__test_holds, METH_NOARGS | METH_STATIC,
      "_test_holds()\n--\n\nTest builds only: the seam holds begun so far in this process."},
+    {"_test_alloc_faults", (PyCFunction)PyTimelog__test_alloc_faults, METH_VARARGS | METH_STATIC,
+     "_test_alloc_faults(seed, permille, /)\n--\n\nTest builds only: fail that share of allocations and iterator "
+     "steps; 0 disarms; returns the faults fired since the last call."},
 #endif
 
     {NULL, NULL, 0, NULL}

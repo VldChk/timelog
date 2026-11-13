@@ -109,10 +109,64 @@ uint64_t tl_py_test_malloc_calls(void)
     return atomic_load_explicit(&tl_py_test_mallocs, memory_order_relaxed);
 }
 
+/* Test seam (F-261): while armed, a seeded share (permille) of the calls fails, each counted. Each allocation of a
+ * log's engine (py_timelog.c installs the allocator below at open), each malloc of this file and each iterator step
+ * asks: the engine's iteration allocates nothing, so the step is where a read can meet an engine error. */
+static _Atomic(uint64_t) tl_py_test_fault_state;
+static _Atomic(uint64_t) tl_py_test_fault_fired;
+static atomic_uint tl_py_test_fault_permille;
+
+int tl_py_test_fault(void)
+{
+    unsigned pm = atomic_load_explicit(&tl_py_test_fault_permille, memory_order_relaxed);
+    if (pm == 0) {
+        return 0;
+    }
+    uint64_t x = atomic_fetch_add_explicit(&tl_py_test_fault_state, 0x9E3779B97F4A7C15u, memory_order_relaxed);
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9u;   /* splitmix64 */
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBu;
+    if ((x ^ (x >> 31)) % 1000 >= pm) {
+        return 0;
+    }
+    atomic_fetch_add_explicit(&tl_py_test_fault_fired, 1, memory_order_relaxed);
+    return 1;
+}
+
+uint64_t tl_py_test_faults_arm(uint64_t seed, unsigned permille)
+{
+    atomic_store_explicit(&tl_py_test_fault_permille, 0, memory_order_relaxed);
+    atomic_store_explicit(&tl_py_test_fault_state, seed, memory_order_relaxed);
+    uint64_t fired = atomic_exchange_explicit(&tl_py_test_fault_fired, 0, memory_order_relaxed);
+    atomic_store_explicit(&tl_py_test_fault_permille, permille, memory_order_relaxed);
+    return fired;
+}
+
+static void* tl_py_test_fault_malloc(void* ctx, size_t n)
+{
+    (void)ctx;
+    return tl_py_test_fault() ? NULL : malloc(n);
+}
+
+static void* tl_py_test_fault_realloc(void* ctx, void* p, size_t n)
+{
+    (void)ctx;
+    return tl_py_test_fault() ? NULL : realloc(p, n);
+}
+
+static void tl_py_test_fault_free(void* ctx, void* p)
+{
+    (void)ctx;
+    free(p);
+}
+
+const tl_allocator_t tl_py_test_fault_allocator = {
+    NULL, tl_py_test_fault_malloc, NULL, tl_py_test_fault_realloc, tl_py_test_fault_free};
+
 static void* tl_py_test_malloc(size_t n)
 {
     atomic_fetch_add_explicit(&tl_py_test_mallocs, 1, memory_order_relaxed);
-    return atomic_load_explicit(&tl_py_test_fail_allocs, memory_order_relaxed) ? NULL : malloc(n);
+    return atomic_load_explicit(&tl_py_test_fail_allocs, memory_order_relaxed) || tl_py_test_fault() ? NULL
+                                                                                                    : malloc(n);
 }
 #  define malloc(n) tl_py_test_malloc(n)
 
