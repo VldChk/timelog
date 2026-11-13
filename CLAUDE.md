@@ -566,7 +566,9 @@ it for a batch of more than 4,096 payloads, which is conservative; kept in the l
 list back to the retired stack in O(1), and the drain gates it again (F-171).
 One drainer at a time (`drain_guard`): a drain that finds it taken sets `drain_again` and tries
 once more, and the holder takes another pass while it was set, so a closing pin's hand-back
-during another thread's drain is released before both calls return (F-252).
+during another thread's drain is released before both calls return (F-252). A limited drain,
+`drain_batch_limit` above 0, takes no extra pass: the hand-back waits for the next call, as its
+leftovers do.
 The pin list and the blocked lists live under `pin_lock`; the atomic `pins` count only gates
 `close()` and `reopen()`.
 
