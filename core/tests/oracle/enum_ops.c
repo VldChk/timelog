@@ -29,12 +29,12 @@
  * Configurations: E0 memtable 96 B, out-of-order budget 72 B, pages of 2, one sealed slot, 2 L0 segments, window 2
  * (backpressure, the head flush, the run limit); E1 E0 with 1 L0 segment (every flush makes compaction due: L1 reuse,
  * page sharing); E2 memtable 48 B, pages of 1, two sealed slots (full pages, the queue's wrap); E3 the window from the
- * data, target 1, minimum 1, timestamps 0, 1, 2, 64, a 4-record batch and 1 L0 segment (the picker, epoch switches, the
- * cut, the freeze); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the shipped constants with
- * 256-byte memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS: TL_MIN_PAGE_ROWS=1
- * TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2 TL_POINT_EAGER_MAX=2
- * TL_POINT_INIT_CAP=1), E5 a build without them (the matrix: the oracle build, ORACLE_CFLAGS). Single-threaded and
- * manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
+ * data, target 1, minimum 1, timestamps 0, 1, 2, 64, a 5-record batch of 0 to 3 and 64, 1 L0 segment (the picker, epoch
+ * switches, the cut, the freeze, 5 L1 segments); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the
+ * shipped constants with 256-byte memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS:
+ * TL_MIN_PAGE_ROWS=1 TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2
+ * TL_POINT_EAGER_MAX=2 TL_POINT_INIT_CAP=1), E5 a build without them (the matrix: the oracle build, ORACLE_CFLAGS).
+ * Single-threaded and manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
  * ponytail: replay from scratch per sequence, no state hashing: slower, but a wrong digest would prune real states. */
 #include <inttypes.h>
 #include <signal.h>
@@ -423,9 +423,9 @@ static void setup(void) {
     if (CFG == 5) {   /* 12-record batches: 0, 0, 0, 1, 1, 1, ... sorted, and 3, 2, 1, 0, 3, ... */
         nbs = nbm = 12;
         for (int i = 0; i < 12; i++) BSR[i].ts = i / 3, BMR[i].ts = 3 - i % 4;
-    } else if (CFG == 3) {
-        nbs = 4, nbm = 2;
-        for (int i = 0; i < 4; i++) BSR[i].ts = T3[i];
+    } else if (CFG == 3) {   /* bs 0, 1, 2, 3, 64: windows of 1 give 5 L1 segments, a count's inner ones (dur-b-4) */
+        nbs = 5, nbm = 2;
+        for (int i = 0; i < 5; i++) BSR[i].ts = i < 4 ? i : 64;
         BMR[0].ts = 64, BMR[1].ts = 0;
     } else {
         nbs = nbm = 2;

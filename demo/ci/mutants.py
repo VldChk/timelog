@@ -3492,6 +3492,11 @@ mut("DB-2", "enum", "killed",
      "    mt->active_bytes_est = 0;\n    mt->epoch++;\n"), kills=_ENUM_FAULT,
     why="a seal resets the run's in-order bound before its allocations: one that fails on memory leaves it at TL_TS_MIN, "
         "and the next earlier append lands at the run's end (E2: bs a0, the fault on bs)")
+mut("DB-1", "enum", "killed",
+    ("core/src/query/tl_snapshot.c", "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];\n",
+     "                /* MUTANT: the inner segments' deduction is gone */\n"),
+    why="a count over 5 or more L1 segments keeps what a delete newer than all of them covers in the inner ones (E3: "
+        "bs F M dall)")
 
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",
