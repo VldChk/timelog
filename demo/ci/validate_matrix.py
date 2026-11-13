@@ -790,10 +790,10 @@ ORACLE_CFLAGS = "-DTL_COMPACT_TOMBSTONE_TRIGGER=64 -DTL_POINT_EAGER_MAX=8"
 # within 8 operations (a point result grows at 2 matches and streams at 3: dur-b-3)
 ENUM_CFLAGS = ("-DTL_MIN_PAGE_ROWS=1 -DTL_OOO_CHUNK_MIN_RECORDS=2 -DTL_DEFAULT_OOO_RUN_LIMIT=2 "
                "-DTL_COMPACT_TOMBSTONE_TRIGGER=2 -DTL_POINT_EAGER_MAX=2 -DTL_POINT_INIT_CAP=1")
-# enum_ops from a deep state, depth 4 after its prefix, in every tier and the ratchet (dur-b-1): on E3 an L1
+# enum_ops from a deep state, depth 4 after its prefix, in every tier and the ratchet (dur-b-1, dur-b-5): on E3 an L1
 # segment of 0 and 1 in a window of 64, whose last record a newer delete starts at (DC-P1's witness is 10 operations
-# long)
-ENUM_DEEP = [(3, "bm,F,M,a1,F,M")]
+# long); on E2 an L1 window of two full pages, of which a merge keeps the first (DB-4's is 7)
+ENUM_DEEP = [(3, "bm,F,M,a1,F,M"), (2, "a0,a1,F,M")]
 
 
 def leg_oracle(L: Leg) -> None:

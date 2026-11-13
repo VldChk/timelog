@@ -3482,10 +3482,14 @@ for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-04
         kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
 
 # ---- verify-dur-b: lens b's planted losses that every enum_ops run missed (dur-b-1 to dur-b-5), each now killed there
-mut("DB-3", "enum", "killed",
-    ("core/src/query/tl_point.c", "        memcpy(new_arr, result->records, result->count * sizeof(tl_record_t));\n",
-     "        memcpy(new_arr, result->records, (result->count - 1) * sizeof(tl_record_t));   /* MUTANT */\n"),
-    why="a point result's growth copies one record fewer: its first match is garbage (E0: a0 a0)")
+mut("DC-P1", "enum", "killed", (CMP, "start <= s->max_ts", "start < s->max_ts /* MUTANT */"),
+    why="page sharing keeps the page whose last record a newer delete starts at: the deleted record comes back (lens "
+        "c's resurrection; E3 from bm,F,M,a1,F,M: d13 a2 F M)")
+mut("DB-1", "enum", "killed",
+    ("core/src/query/tl_snapshot.c", "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];\n",
+     "                /* MUTANT: the inner segments' deduction is gone */\n"),
+    why="a count over 5 or more L1 segments keeps what a delete newer than all of them covers in the inner ones (E3: "
+        "bs F M dall)")
 mut("DB-2", "enum", "killed",
     (MT, "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n\n    tl_status_t st = TL_OK;\n    tl_memrun_t* mr = NULL;\n",
      "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n    mt->last_inorder_ts = TL_TS_MIN;   /* MUTANT: reset first */\n\n"
@@ -3494,14 +3498,15 @@ mut("DB-2", "enum", "killed",
      "    mt->active_bytes_est = 0;\n    mt->epoch++;\n"), kills=_ENUM_FAULT,
     why="a seal resets the run's in-order bound before its allocations: one that fails on memory leaves it at TL_TS_MIN, "
         "and the next earlier append lands at the run's end (E2: bs a0, the fault on bs)")
-mut("DB-1", "enum", "killed",
-    ("core/src/query/tl_snapshot.c", "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];\n",
-     "                /* MUTANT: the inner segments' deduction is gone */\n"),
-    why="a count over 5 or more L1 segments keeps what a delete newer than all of them covers in the inner ones (E3: "
-        "bs F M dall)")
-mut("DC-P1", "enum", "killed", (CMP, "start <= s->max_ts", "start < s->max_ts /* MUTANT */"),
-    why="page sharing keeps the page whose last record a newer delete starts at: the deleted record comes back (lens "
-        "c's resurrection; E3 from bm,F,M,a1,F,M: d13 a2 F M)")
+mut("DB-3", "enum", "killed",
+    ("core/src/query/tl_point.c", "        memcpy(new_arr, result->records, result->count * sizeof(tl_record_t));\n",
+     "        memcpy(new_arr, result->records, (result->count - 1) * sizeof(tl_record_t));   /* MUTANT */\n"),
+    why="a point result's growth copies one record fewer: its first match is garbage (E0: a0 a0)")
+mut("DB-4", "enum", "killed",
+    ("core/src/query/tl_segment_iter.c", "    if (first_page >= it->page_end) {\n",
+     "    if (first_page + 1 >= it->page_end) {   /* MUTANT */\n"),
+    why="a merge input that keeps all but its last page counts as fully kept: that page is neither kept nor merged (E2 "
+        "from a0,a1,F,M: a1 F M)")
 
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",
