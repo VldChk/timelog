@@ -134,8 +134,8 @@ void harness(void) {
             memcpy(seen, TL_RCBUF_DATA(rc, tl_interval_t), nseen * sizeof seen[0]);
         }
         ins_t x = pick_insert();
-        x.unb = false;
-        if (x.b == 0) {
+        if (x.unb) {                    /* bounded only: [a, TL_TS_MAX); [a, 0) stays */
+            x.unb = false;
             x.b = TL_TS_MAX;
         }
         tl_interval_t before[2 * NINS + 2];
