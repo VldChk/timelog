@@ -5,6 +5,8 @@ from __future__ import annotations
 import operator
 from typing import TYPE_CHECKING, Literal, SupportsIndex, TypedDict, cast
 
+from timelog._timelog import TimelogBusyError, TimelogError
+
 if TYPE_CHECKING:
     from timelog import Timelog, TimelogIter
 
@@ -81,6 +83,11 @@ class TimelogOptions(TypedDict, total=False):
 # Note: auto-timestamping now lives in C (tl_py_now_ts); the former Python
 # _now_ts/_UNIT_DIVISORS helpers were removed when append folded into C.
 
+# F-265: a write raises TimelogBusyError only for its own backpressure. Another write's, which code the write called let
+# out, comes as TimelogError with this text, raised from it, as the C binding's tl_py_not_own does.
+_NOT_OWN = ("another write's TimelogBusyError, raised in code this write called: "
+            "this write stored nothing but the rows an extend() note names")
+
 
 def _coerce_ts(x: object) -> int:
     """Coerce x to an int64 timestamp via ``__index__``.
@@ -111,6 +118,8 @@ def _coerce_ts(x: object) -> int:
                 "time_unit='ms' (UTC-aware recommended)"
             ) from None
         raise
+    except TimelogBusyError as e:   # another write's, from x's __index__ (F-265)
+        raise TimelogError(_NOT_OWN) from e
     if ts < TL_TS_MIN or ts > TL_TS_MAX:
         raise OverflowError(
             f"timestamp {ts} is outside int64 range [{TL_TS_MIN}, {TL_TS_MAX}]"

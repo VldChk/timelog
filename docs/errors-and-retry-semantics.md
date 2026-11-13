@@ -56,6 +56,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 
 - `TimelogBusyError` is a subclass of `TimelogError`, so `except TimelogError` around a write catches it too. Catch
   `TimelogBusyError` first: it means the write stands.
+- A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
+  or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
+  `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, a warning or signal handler. When that
+  code lets it out, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one
+  stored nothing but the rows an `extend()` note names.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
@@ -78,6 +83,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
+| Any write | `TimelogError` raised from a `TimelogBusyError` | Code the write called made another write, which is stored. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 

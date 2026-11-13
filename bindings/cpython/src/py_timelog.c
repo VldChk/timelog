@@ -509,6 +509,35 @@ static int tl_py_raise_busy(PyTimelog* self, const char* msg)
     return -1;
 }
 
+/*
+ * An error of code a write calls back into (its input, a timestamp's
+ * __index__, an objects sequence, a buffer, a warning or a signal handler)
+ * must not read as the write's own outcome:
+ * - F-265: another write's TimelogBusyError (stored, never retry) is raised as
+ *   TimelogError from it: this write stored nothing but the rows an extend()
+ *   note names. If that cannot be built, its MemoryError says the same.
+ * Returns NULL, the error set.
+ */
+static PyObject* tl_py_not_own(PyTimelog* self)
+{
+    PyObject* exc = PyErr_GetRaisedException();
+    tl_py_module_state_t* st = exc != NULL ? TlPy_StateFromObject((PyObject*)self) : NULL;
+    PyErr_Clear();   /* no module state: no busy error of ours to convert */
+    if (st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {
+        PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
+            "another write's TimelogBusyError, raised in code this write called: "
+            "this write stored nothing but the rows an extend() note names");
+        if (err == NULL) {
+            Py_DECREF(exc);
+            return NULL;
+        }
+        PyException_SetCause(err, exc);   /* steals exc */
+        exc = err;
+    }
+    PyErr_SetRaisedException(exc);
+    return NULL;
+}
+
 /**
  * Handle TL_EBUSY for write operations.
  *
@@ -2070,7 +2099,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         obj = obj_or_ts;
         if (ts_kw != NULL && ts_kw != Py_None) {   /* append(obj, ts=X) */
             if (tl_py_coerce_ts(ts_kw, &ts_ll) < 0) {
-                return NULL;
+                return tl_py_not_own(self);   /* its __index__ (F-265) */
             }
         } else {                                  /* append(obj) or append(obj, ts=None) */
             if (tl_py_now_ts(self, &ts_ll) < 0) {
@@ -2085,7 +2114,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
             return NULL;
         }
         if (tl_py_coerce_ts(obj_or_ts, &ts_ll) < 0) {
-            return NULL;
+            return tl_py_not_own(self);
         }
         obj = obj_or_none;
     }
@@ -2116,7 +2145,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
     CHECK_CLOSED(self);
 
     if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {
-        return NULL;   /* -W error: nothing stored */
+        return tl_py_not_own(self);   /* -W error or a warning hook: nothing stored */
     }
 
     /* INCREF object (engine-owned reference) */
@@ -2269,7 +2298,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|$p:extend", kwlist,
                                      &iterable, &mostly_ordered)) {
-        return NULL;
+        return tl_py_not_own(self);   /* mostly_ordered's __bool__ */
     }
 
     /* Fast path for concrete sequences. Snapshot the outer list/tuple so later
@@ -2355,13 +2384,13 @@ error_seq:
         free(records);
         free(objs);
         Py_DECREF(seq);
-        return NULL;
+        return tl_py_not_own(self);   /* a row's __iter__ or __index__, a warning hook */
     }
 
     /* Streaming path for non-sequence iterables (generator-friendly). */
     PyObject* it = PyObject_GetIter(iterable);
     if (it == NULL) {
-        return NULL;
+        return tl_py_not_own(self);
     }
 
     const size_t chunk_cap = 1024;
@@ -2476,6 +2505,9 @@ error_stream:
     free(records);
     free(objs);
     Py_DECREF(it);
+    /* The stream raises its own TimelogBusyError only at the end, never here:
+     * one here came from the input or a signal handler (F-265, F-266). */
+    tl_py_not_own(self);
     if (committed > 0) {
         /* PEP 678 note: the records committed before this error (F-007).
          * No internal lock is held: add_note may run Python code. If adding
@@ -2557,7 +2589,7 @@ tl_py_buffer_fmt_is_native_i64(const char* fmt)
 }
 
 static PyObject*
-bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
+bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
 {
     CHECK_CLOSED(self);
 
@@ -2801,6 +2833,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             return NULL;
         }
         st = tl_append_batch(self->tl, records, (size_t)bn, flags);
+        *stored = 1;
         st = tl_py_unlock_after_write(self, st);
 
         if (st == TL_OK || st == TL_EBUSY) {
@@ -2879,7 +2912,7 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
     long long t1_ll, t2_ll;
     if (tl_py_parse_ts_args("delete_range", args, nargs,
                             "t1", &t1_ll, "t2", &t2_ll) < 0) {
-        return NULL;
+        return tl_py_not_own(self);   /* a bound's __index__ (F-265) */
     }
 
     tl_status_t st;
@@ -2905,7 +2938,7 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     long long cutoff_ll;
     if (tl_py_parse_ts_args("delete_before", args, nargs,
                             "cutoff", &cutoff_ll, NULL, NULL) < 0) {
-        return NULL;
+        return tl_py_not_own(self);   /* a bound's __index__ (F-265) */
     }
 
     tl_status_t st;
@@ -3803,9 +3836,12 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     if (held == NULL) {
         return NULL;
     }
-    PyObject* r = bulk_append_impl(self, args, kwds ? held : NULL);
+    int stored = 0;
+    PyObject* r = bulk_append_impl(self, args, kwds ? held : NULL, &stored);
     tl_py_release_held(held);
-    return r;
+    /* F-265: an error before the engine call came from the caller's objects
+     * sequence, buffer or mostly_ordered, or a warning hook. */
+    return r == NULL && !stored ? tl_py_not_own(self) : r;
 }
 
 static PyObject*

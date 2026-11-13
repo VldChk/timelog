@@ -143,6 +143,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   2262-04-11, because the value is first built in int64 nanoseconds.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
   When the error itself cannot be allocated, the write returns normally instead, and `busy_events` counts it.
+  A write raises it only for its own backpressure. When code the write calls before it stores anything, or between
+  `extend()`'s chunks (an `extend()` input, a sized input's `__iter__`, a `bulk_append()` objects sequence, a
+  timestamp's `__index__`), lets another write's `TimelogBusyError` out, the write raises `TimelogError` from it: that
+  write is stored, and this one stored nothing but the rows an `extend()` note names.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64

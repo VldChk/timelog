@@ -3491,6 +3491,14 @@ mut("F-264", "py", "killed",
     kills="test_f264_extend_never_notes_a_memory_error_cpython_shares",
     why="extend() notes CPython's shared MemoryError, and a later extend() that stored nothing raises it with the old "
         "count (test_f264_extend_never_notes_a_memory_error_cpython_shares)")
+# ---- verify-dur-d2: a write passes on no other write's busy error (F-265); an extend() note is the call's own (F-266);
+# a Ctrl-C stops extend()'s C stream at a chunk, with its note (F-267)
+mut("F-265", "py", "killed",
+    (PYT, "    if (st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {\n",
+     "    if (0 && st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {   /* MUTANT */\n"),
+    kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
+    why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
+        "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
 
 
 def failures(out: str, rc: int) -> list[str]:

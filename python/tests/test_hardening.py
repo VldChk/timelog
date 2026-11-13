@@ -401,6 +401,84 @@ def test_f264_extend_never_notes_a_memory_error_cpython_shares():
     assert stored2 == 0 and notes2 == [], f"an extend that stored nothing carries a note: {out}"
 
 
+_NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+
+
+def test_f265_a_write_never_passes_on_another_write_s_busy_error():
+    """F-265 (dur-d-5): TimelogBusyError means "stored, never retry". A write let out unchanged the TimelogBusyError of
+    another write that code it called made (an extend() input, a sized input's __iter__, an objects sequence, a
+    timestamp's __index__), so the caller dropped rows the write never stored, and took a delete for applied. The write
+    now raises TimelogError from it, with extend()'s note."""
+    from array import array
+
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def other_write():
+        busy.append(0, 0)   # stored, and raises TimelogBusyError: no worker drains the full sealed queue
+
+    with pytest.raises(TimelogBusyError):
+        other_write()       # trigger reached
+
+    class Ts:
+        def __index__(self):
+            other_write()
+            return 5
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                other_write()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(10)
+
+    class Objects:
+        def __len__(self):
+            return 3000
+
+        def __getitem__(self, i):
+            if i >= 3000:
+                raise IndexError
+            if i == 10:
+                other_write()
+            return i
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(2500)), 2048),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("bulk_append", lambda log: log.bulk_append(array("q", range(3000)), Objects()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("log[ts] = obj", lambda log: log.__setitem__(Ts(), "x"), 0),
+              ("delete", lambda log: log.delete(0, Ts()), 2),
+              ("cutoff", lambda log: log.cutoff(Ts()), 2),
+              ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts())), 2),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete_before", lambda log: log.delete_before(Ts()), 2)]
+    for name, write, left in writes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        if name.startswith(("del", "cut")):
+            log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+        with pytest.raises(TimelogError) as ei:
+            write(log)
+        err = ei.value
+        assert type(err) is TimelogError and type(err.__cause__) is TimelogBusyError, f"{name}: {err!r}"
+        notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+        assert (len(log), getattr(err, "__notes__", [])) == (left, notes), name
+        log.close()
+    busy.close()
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
