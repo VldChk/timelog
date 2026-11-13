@@ -335,7 +335,8 @@ L1 segment it covers.
 Trigger check → Selection (window-based) → K-way merge (OFF-LOCK) → Publication (brief lock)
 ```
 **Triggers**: L0 count >= `max_delta_segments`; L0 tombstone intervals >= `TL_COMPACT_TOMBSTONE_TRIGGER` (4096, a
-compile-time constant, 64 in the oracle builds; F-102); delete debt (when configured).
+compile-time constant, 64 in the oracle builds, 2 in enum_ops' small build; F-102, F-261); delete debt (when
+configured).
 
 **L1 selection (F-045)**: the L1 segment whose window holds an input L0 record (`tl_manifest_l1_find_window`), and
 each L1 segment whose records an input tombstone newer than its `applied_seq` covers. Never every L1 inside the
