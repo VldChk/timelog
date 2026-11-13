@@ -27,8 +27,8 @@
  * Configurations: E0 memtable 96 B, out-of-order budget 72 B, pages of 2, one sealed slot, 2 L0 segments, window 2
  * (backpressure, the head flush, the run limit); E1 E0 with 1 L0 segment (every flush makes compaction due: L1 reuse,
  * page sharing); E2 memtable 48 B, pages of 1, two sealed slots (full pages, the queue's wrap); E3 the window from the
- * data, target 1, minimum 1, timestamps 0, 1, 2, 64 and a 4-record batch (the picker, epoch switches, the cut, the
- * freeze); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the shipped constants with 256-byte
+ * data, target 1, minimum 1, timestamps 0, 1, 2, 64, a 4-record batch and 1 L0 segment (the picker, epoch switches,
+ * the cut, the freeze); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the shipped constants with 256-byte
  * memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS: TL_MIN_PAGE_ROWS=1
  * TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2 TL_POINT_EAGER_MAX=1), E5 a build
  * without them. Single-threaded and manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
@@ -47,6 +47,9 @@
 #include "internal/tl_timelog_internal.h"   /* the split compaction's window and grid; TL_MIN_PAGE_ROWS */
 #include "maint/tl_compaction.h"
 #include "query/tl_pagespan_iter.h"
+
+uint32_t tl_test_grid(tl_timelog_t* tl, tl_ts_t* origin, tl_ts_t* start, tl_ts_t* size, uint32_t cap);   /* hooks */
+extern tl_atomic_u64 tl_test_cuts;
 
 #define MAXK 12
 #define MAXR (12 * MAXK)   /* records per log: MAXK operations of at most 12 */
@@ -334,7 +337,7 @@ static void open_log(void) {
     c.sealed_wait_ms = 0;
     c.memtable_max_bytes = 96, c.ooo_budget_bytes = 72, c.target_page_bytes = 80;
     c.sealed_max_runs = 1, c.max_delta_segments = 2, c.window_size = 2;
-    if (CFG == 1 || CFG == 2) c.max_delta_segments = 1;
+    if (CFG == 1 || CFG == 2 || CFG == 3) c.max_delta_segments = 1;
     if (CFG == 2) c.memtable_max_bytes = 48, c.target_page_bytes = 64, c.sealed_max_runs = 2;
     if (CFG == 3) c.window_size = 0, c.adaptive.target_records = 1, c.adaptive.min_window = 1;
     if (CFG == 4) c.delete_debt_threshold = 0.05, c.max_compaction_inputs = 1, c.max_compaction_windows = 1;
@@ -366,7 +369,19 @@ static int run_seq(uint64_t at, bool sticky, uint64_t* allocs) {
             check();
             if (op_run(SEQ[i], i ? SEQ[i - 1] : -1) != RAN) bad("%s fails again without a fault", NAME[SEQ[i]]);
         }
-        if (trace) printf("  model: %zu records\n", mn);
+        if (trace) {   /* the engine's shape: where the records sit, and the window grid's epochs */
+            tl_snapshot_t* sn = NULL;
+            tl_stats_t st = {0};
+            tl_ts_t o, start[4], size[4];
+            uint32_t ne = tl_test_grid(tl, &o, start, size, 4);
+            if (tl_snapshot_acquire(tl, &sn) == TL_OK) tl_stats(sn, &st), tl_snapshot_release(sn);
+            printf("  model: %zu records; engine: active %" PRIu64 " ooo %" PRIu64 " sealed %" PRIu64 " l0 %" PRIu64 " l1 %"
+                   PRIu64 " tombstones %" PRIu64 " cuts %" PRIu64 "; grid:", mn, st.memtable_active_records,
+                   st.memtable_ooo_records, st.memtable_sealed_runs, st.segments_l0, st.segments_l1, st.tombstone_count,
+                   tl_atomic_load_u64(&tl_test_cuts, TL_MO_RELAXED));
+            for (uint32_t e = 0; e < ne && e < 4; e++) printf(" [%" PRId64 ": %" PRId64 "]", start[e], size[e]);
+            printf("\n");
+        }
     }
     if (pruned < 0) check();
     if (ctx_held) tl_compact_ctx_destroy(&CTX);
