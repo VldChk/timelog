@@ -1339,9 +1339,12 @@ class Program:
                     out.append((lo, self.win[1], n, h))
             except BaseException as e:   # noqa: BLE001 - reported by the writer
                 errs.append(f"{type(e).__name__}: {e}")
-        def collector():
-            while not stop.wait(0.002):
+        def collector():   # at most a fifth of the time: on a big heap each collection stops the world for long
+            pause = 0.002
+            while not stop.wait(pause):
+                t0 = time.perf_counter()
                 gc.collect()
+                pause = max(0.002, 4 * (time.perf_counter() - t0))
         ts = [threading.Thread(target=reader, args=(i,)) for i in range(r.randint(1, 3))]
         if FT:
             ts.append(threading.Thread(target=collector))
