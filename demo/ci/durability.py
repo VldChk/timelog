@@ -1244,51 +1244,59 @@ class Program:
             signal.signal(signal.SIGALRM, old)
 
     def wait_ki(self, busyflush):
-        """F-002's windows, on a log of their own: a drop callback parks the flush (TL_PY_TEST_DROP_HOLD_US), a write
-        waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there. The write's record is stored."""
-        r = self.rng
+        """F-002's windows, on a log of their own: its drop callback parks the flush (TL_PY_TEST_DROP_HOLD_US, read at
+        each drop), a write waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there (one that
+        comes after the write returned is dropped). The write's record is stored."""
+        r, done = self.rng, threading.Event()
+
+        def handler(signum, frame):
+            if self.inflight:
+                self.inflight = False
+                raise KeyboardInterrupt
         os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(r.choice((50_000, 200_000)))
+        old = signal.signal(signal.SIGINT, handler)
         try:
             t = Store(Timelog(busy_policy="silent" if not busyflush else "flush", sealed_max_runs=1,
                               memtable_max_bytes=64 << 10, sealed_wait_ms=20_000,
                               maintenance="disabled" if busyflush else "background"), {})
+            self.stores.append(t)
+            if not busyflush:
+                t.log.stop_maintenance()
+            d = self.pay("p")
+            self.write(t, [(0, d)], lambda: t.log.append(0, d))
+            del d
+            ts = 1
+            while t.log.stats()["memtable"]["sealed_runs"] == 0:
+                rows = [(x, None) for x in range(ts, ts + 1000)]
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+                ts += 1000
+            self.delete(t, 0, 1, lambda: t.log.delete_range(0, 1))   # the flush of that run drops record 0: it parks
+            ev = "busy_events" if busyflush else "backpressure_waits"
+
+            def kick():
+                while not done.wait(0.001):
+                    if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
+                        time.sleep(0.02)
+                        signal.pthread_kill(MAIN, signal.SIGINT)
+                        return
+            holds = Timelog._test_holds()
+            k = threading.Thread(target=kick)
+            k.start()
+            if not busyflush:
+                t.log.start_maintenance()
+            try:
+                for i in range(20_000):
+                    o = self.pay()
+                    self.write(t, [(ts + i, o)], lambda: t.log.append(ts + i, o))
+                    if t.log.stats()["operational"][ev]:
+                        break
+            finally:
+                done.set()
+                k.join()
+                o = None
         finally:
             del os.environ["TL_PY_TEST_DROP_HOLD_US"]
-        self.stores.append(t)
-        if not busyflush:
-            t.log.stop_maintenance()
-        d = self.pay("p")
-        self.write(t, [(0, d)], lambda: t.log.append(0, d))
-        del d
-        ts = 1
-        while t.log.stats()["memtable"]["sealed_runs"] == 0:
-            rows = [(x, None) for x in range(ts, ts + 1000)]
-            self.write(t, rows, lambda: t.log.extend(rows), extend=True)
-            ts += 1000
-        self.delete(t, 0, 1, lambda: t.log.delete_range(0, 1))
-        ev = "busy_events" if busyflush else "backpressure_waits"
-
-        def kick():
-            for _ in range(20_000):
-                if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
-                    time.sleep(0.02)
-                    signal.pthread_kill(MAIN, signal.SIGINT)
-                    return
-                time.sleep(0.001)
-        holds = Timelog._test_holds()
-        k = threading.Thread(target=kick)
-        k.start()
-        if not busyflush:
-            t.log.start_maintenance()
-        try:
-            for i in range(20_000):
-                o = self.pay()
-                self.write(t, [(ts + i, o)], lambda: t.log.append(ts + i, o))
-                if t.log.stats()["operational"][ev]:
-                    break
-        finally:
-            k.join()
-            o = None
+            signal.signal(signal.SIGINT, old)
         self.check()
         self.stores.remove(t)
         self.close(t)
