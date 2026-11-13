@@ -3349,7 +3349,7 @@ _DUR_REUSED = ("iter-drops-every-second delete-wipes-all F-136-raising-row-rolle
                "F-087-compaction-drops-on-failure enomem-wipes-data M01 M02 M03 M07 M08a M08c F-087-ts-min-until "
                "F-087-ts-min-range F-087-ts-min-batch M06 M06b M06c S1 S2 F-089-oracle F-089-count-oracle "
                "F-102-active-oracle F-228-oracle F-006 F-170-carry F-245-drain-guard F-092").split()
-_DUR_TIMED = {"S8", "F-087-stop-loses-sealed", "F-087-stop-drops-next"}   # the worker's timing decides
+_DUR_TIMED = {"S8", "F-087-stop-loses-sealed", "F-087-stop-drops-next", "M09a", "M09b"}   # the worker's timing decides
 for _n in _DUR_REUSED:
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-ft" if _n == "F-092" else "durability", "killed",
@@ -3378,9 +3378,14 @@ for _name, _suite, _why, *_edits in [
     ("PL-11", "durability", "the publish leaves out the last output window",
      (CMP, "    for (size_t i = 0; i < ctx->output_l1_len; i++) {\n        st = tl_manifest_builder_add_l1(&builder, ctx->output_l1[i]);\n",
       "    for (size_t i = 0; i + 1 < ctx->output_l1_len; i++) {   /* MUTANT */\n        st = tl_manifest_builder_add_l1(&builder, ctx->output_l1[i]);\n")),
+    # review.md's edit of the second test alone is dead code: the loop stops only at an interval whose end lies above ts
     ("PL-13", "durability", "the delete cursor counts an interval's end as covered",
-     (IV, "    const tl_interval_t* iv = &cur->data[cur->pos];\n    if (ts >= iv->start && (iv->end_unbounded || ts < iv->end)) {\n",
-      "    const tl_interval_t* iv = &cur->data[cur->pos];\n    if (ts >= iv->start && (iv->end_unbounded || ts <= iv->end)) {   /* MUTANT */\n")),
+     (IV, "        if (ts < iv->end) {\n            break;\n        }\n\n        cur->pos++;\n    }\n\n    if (cur->pos >= cur->len) {\n"
+          "        return 0;\n    }\n\n    const tl_interval_t* iv = &cur->data[cur->pos];\n"
+          "    if (ts >= iv->start && (iv->end_unbounded || ts < iv->end)) {\n",
+      "        if (ts <= iv->end) {   /* MUTANT */\n            break;\n        }\n\n        cur->pos++;\n    }\n\n"
+      "    if (cur->pos >= cur->len) {\n        return 0;\n    }\n\n    const tl_interval_t* iv = &cur->data[cur->pos];\n"
+      "    if (ts >= iv->start && (iv->end_unbounded || ts <= iv->end)) {   /* MUTANT */\n")),
     ("PL-14", "durability", "touching delete fragments join whatever their max_seq",
      (IV, "        if (prev->max_seq == max_seq && prev->end == start) {\n", "        if (prev->end == start) {   /* MUTANT */\n")),
     ("PL-15", "durability", "the compaction drops a record on any covering delete, also one written after it",
