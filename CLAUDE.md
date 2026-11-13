@@ -762,6 +762,10 @@ before the load and `start_maintenance()` after it.
 16. Closing span with exported buffer — must raise `BufferError`
 17. DECREF before INCREF on borrowed ref — UAF
 18. Rollback INCREF on `TL_EBUSY` — wrong (record IS in log)
+19. Raising after a commit with `PyErr_Format`: a failed build reports the stored write as
+    `MemoryError`; `tl_py_raise_busy` returns it as stored instead (F-263)
+20. A note on an exception the binding did not create: CPython hands one `MemoryError` to
+    every failing call once 16 are alive; extend notes a fresh one (F-264)
 
 ---
 
