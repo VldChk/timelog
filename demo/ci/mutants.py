@@ -77,8 +77,8 @@ import sys
 import time
 from pathlib import Path
 
-from validate_matrix import (ENUM_CFLAGS, JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals, nopreload,  # same dir
-                             run, tsan_findings)
+from validate_matrix import (ENUM_CFLAGS, ENUM_DEEP, JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals,  # same dir
+                             nopreload, run, tsan_findings)
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -99,10 +99,12 @@ ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["
 # enum_ops <cfg> <depth> [fault depth [shard nshards [prefix]]]: E0-E4 to depth 5, faults on E1 and E2 to depth 4, and
 # depth 4 from three deep states: one L0 segment due for compaction ("a0,F": a flush between X's halves, the rebase of
 # PL-19, whose shortest witness "a0 F a1 X F X" is 6 operations long), one L1 segment ("a0,F,M": page sharing, the
-# kept segment of PL-09, which needs 7) and on E3 a window of 64 a dense estimate cuts ("bm,F,M": the picker's switch).
-# The matrix's oracle leg runs the volume. lf_ops over every file of core/tests/oracle/lf_seeds.
+# kept segment of PL-09, which needs 7) and on E3 a window of 64 a dense estimate cuts ("bm,F,M": the picker's switch);
+# then the matrix's ENUM_DEEP runs. The matrix's oracle leg runs the volume. lf_ops over every file of
+# core/tests/oracle/lf_seeds.
 ENUM_RUNS = [["oracle_enum_ops", c, 5] for c in (1, 2, 0, 3, 4)] + [["oracle_enum_ops", c, 4, 4] for c in (1, 2)]
-ENUM_RUNS += [["oracle_enum_ops", c, 4, 0, 0, 1, p] for c, p in ((1, "a0,F"), (1, "a0,F,M"), (2, "a0,F,M"), (3, "bm,F,M"))]
+ENUM_RUNS += [["oracle_enum_ops", c, 4, 0, 0, 1, p]
+              for c, p in ((1, "a0,F"), (1, "a0,F,M"), (2, "a0,F,M"), (3, "bm,F,M"), *ENUM_DEEP)]
 LF_RUNS = [["oracle_lf_ops", "lf_seeds"]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
@@ -3497,6 +3499,9 @@ mut("DB-1", "enum", "killed",
      "                /* MUTANT: the inner segments' deduction is gone */\n"),
     why="a count over 5 or more L1 segments keeps what a delete newer than all of them covers in the inner ones (E3: "
         "bs F M dall)")
+mut("DC-P1", "enum", "killed", (CMP, "start <= s->max_ts", "start < s->max_ts /* MUTANT */"),
+    why="page sharing keeps the page whose last record a newer delete starts at: the deleted record comes back (lens "
+        "c's resurrection; E3 from bm,F,M,a1,F,M: d13 a2 F M)")
 
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",

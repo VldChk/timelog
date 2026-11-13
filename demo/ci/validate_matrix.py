@@ -790,6 +790,10 @@ ORACLE_CFLAGS = "-DTL_COMPACT_TOMBSTONE_TRIGGER=64 -DTL_POINT_EAGER_MAX=8"
 # within 8 operations (a point result grows at 2 matches and streams at 3: dur-b-3)
 ENUM_CFLAGS = ("-DTL_MIN_PAGE_ROWS=1 -DTL_OOO_CHUNK_MIN_RECORDS=2 -DTL_DEFAULT_OOO_RUN_LIMIT=2 "
                "-DTL_COMPACT_TOMBSTONE_TRIGGER=2 -DTL_POINT_EAGER_MAX=2 -DTL_POINT_INIT_CAP=1")
+# enum_ops from a deep state, depth 4 after its prefix, in every tier and the ratchet (dur-b-1): on E3 an L1
+# segment of 0 and 1 in a window of 64, whose last record a newer delete starts at (DC-P1's witness is 10 operations
+# long)
+ENUM_DEEP = [(3, "bm,F,M,a1,F,M")]
 
 
 def leg_oracle(L: Leg) -> None:
@@ -802,8 +806,9 @@ def leg_oracle(L: Leg) -> None:
     7.4) in rigor. L3: fuzz_ops with reader threads checked against the model at their snapshot's op_seq, with the
     every-op check and held iterators (l3), on every configuration, cfg 15 (the flush storm) and 16 (every option
     drawn), also with faults; readers under TSan too; diff_model with its every-op check. L2: enum_ops, every sequence
-    up to a depth on E0-E4 in the small build (ENUM_CFLAGS) under ASan, its fault sweep, E5 on the oracle build; in
-    rigor also depth 8 on E1 and E2 and 7 on E0, E3 and E4 in a Release small build, split in shards."""
+    up to a depth on E0-E4 in the small build (ENUM_CFLAGS) under ASan, its fault sweep, E5 on the oracle build, and
+    the ENUM_DEEP runs; in rigor also depth 8 on E1 and E2 and 7 on E0, E3 and E4 in a Release small build, split in
+    shards."""
     rigor = L.a.tier == "rigor"
     trigger = lambda c: inside({"CFLAGS": ORACLE_CFLAGS}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
     small = lambda c: inside({"CFLAGS": ENUM_CFLAGS}, c)  # noqa: E731
@@ -852,15 +857,16 @@ def leg_oracle(L: Leg) -> None:
         enum = ([("rel", c, 8 if c in (1, 2) else 7, 0, 28 if c in (1, 2) else 4) for c in range(5)]
                 + [("rel", c, 6, 6, 4) for c in range(5)] + [("enum", c, 6, 0, 4) for c in range(5)]
                 + [("enum", 2, 7, 0, 14), ("enum", 1, 5, 5, 1), ("enum", 2, 5, 5, 1), ("oracle", 5, 6, 0, 4)])
-    for b, c, k, fd, n in enum:
+    enum += [("enum", c, 4, 0, 1, p) for c, p in ENUM_DEEP]
+    for b, c, k, fd, n, *pre in enum:
         for i in range(n):
-            runs[f"enum-{b}-E{c}-k{k}-f{fd}-{i}of{n}"] = (
-                nopreload([builds[b][0] / "oracle_enum_ops", c, k, fd, i, n]), 4 * 3600)
+            runs[f"enum-{b}-E{c}-k{k}-f{fd}-{i}of{n}" + "".join(f"-{p}" for p in pre)] = (
+                nopreload([builds[b][0] / "oracle_enum_ops", c, k, fd, i, n, *pre]), 4 * 3600)
     bad = harness_runs(L, runs, env)
     L.notes.append(f"{len(runs) - len(bad)}/{len(runs)} runs clean: diff_model {2000 * x} logs, fuzz_ops 15 "
                    f"configurations x {20000 * x} ops (cfg 4 over 9 seeds) + 15 with faults; seed base {base}")
     L.notes.append(f"F-261: {sum(len(c) * n for c, n, *_ in fuzz)} fuzz_ops runs with readers or l3, "
-                   f"{sum(n for *_, n in enum)} enum_ops runs; " + enum_total(L))
+                   f"{sum(e[4] for e in enum)} enum_ops runs; " + enum_total(L))
     if bad:
         L.notes.append(bad[0])
         raise Fail(f"{len(bad)} oracle runs failed")
