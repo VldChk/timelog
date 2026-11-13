@@ -367,7 +367,9 @@ class Timelog(_CTimelog):
     # ------------------------------------------------------------------
 
     # Not a subclass extension point: extend() calls Timelog._valid_pairs
-    # explicitly, and every write path checks the C-owned min_ts floor.
+    # explicitly. The C-owned min_ts floor is checked by append() and
+    # bulk_append() in C and by extend() here; the raw _timelog extend()
+    # does not check it.
 
     def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None) -> Generator[tuple[int, object]]:
         """Yield the validated (ts, obj) pairs of rows, for extend().
