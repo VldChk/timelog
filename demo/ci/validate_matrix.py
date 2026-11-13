@@ -414,6 +414,7 @@ def leg_py_314t_hooks(L: Leg) -> None:
     pkg = L.stage("314t-hooks", L.build("py-314t-hooks", "Release", py=py, wrap=seams))
     L.pytest(py, pkg, {"PYTHON_GIL": "0", "TL_REQUIRE_TEST_HOOKS": "1", "TIMELOG_STRESS_TESTS": "1"},
              ["python/tests", "-m", "freethreading or stress"])
+    L.pytest(py, pkg, {"PYTHON_GIL": "0"}, ["python/tests/test_durability.py"])  # F-261's slice, with faults here
 
 
 def leg_py_313_hooks(L: Leg) -> None:
@@ -423,7 +424,8 @@ def leg_py_313_hooks(L: Leg) -> None:
     seams = lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c)  # noqa: E731  (seeds CMAKE_C_FLAGS)
     pkg = L.stage("313-hooks", L.build("py-313-hooks", "Release", py=py, wrap=seams))
     L.pytest(py, pkg, {"TL_REQUIRE_TEST_HOOKS": "1"},
-             ["python/tests/test_concurrency_stalls.py", "python/tests/test_ft_deadlocks.py"])
+             ["python/tests/test_concurrency_stalls.py", "python/tests/test_ft_deadlocks.py",
+              "python/tests/test_durability.py"])  # F-261's slice, with faults here
 
 
 def leg_py_asan(L: Leg) -> None:
