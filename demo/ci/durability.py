@@ -1167,13 +1167,15 @@ class Program:
         before = s.log.alloc_failures
         try:
             for _ in range(r.randint(5, 25)):
-                f = r.randrange(9)
+                f = r.randrange(10)
                 if f < 5:
                     getattr(self, "p_" + ("append", "extend", "bulk", "delete", "upsert")[f])()
                 elif f == 5:
                     self.maint(s, s.log.flush)
                 elif f == 6:
                     self.p_compact()
+                elif f == 9:
+                    self.held_seal(s)
                 else:
                     a, b = sorted((self.pick(s), self.pick(s)))
                     try:
@@ -1186,6 +1188,22 @@ class Program:
         finally:
             self.faulting = 0
         s.leaks += s.log.alloc_failures - before
+
+    def held_seal(self, s):
+        """A seal under a held reader with a delete over some rows of the active run, which the reader shares: the
+        copy of the rows the seal keeps can fail (300 permille for that flush); a failed seal keeps the run whole."""
+        rows = [(t, self.pay()) for t in self.tss(self.rng.randint(4, 200))]
+        self.write(s, rows, lambda: s.log.extend(rows), extend=True)
+        it = s.log[:]
+        next(it, None)
+        t = rows[-2][0]
+        self.delete(s, t, t + 1, lambda: s.log.delete(t, t + 1))
+        pm, self.faulting = self.faulting, 300
+        try:
+            self.maint(s, s.log.flush)
+        finally:
+            self.faulting = pm
+            it.close()
 
     def p_ki(self):
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
