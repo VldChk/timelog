@@ -729,9 +729,15 @@ def test_f270_a_held_error_at_the_skip_warning_stays_as_it_was():
         warnings.showwarning = shown
 
 
+class _CopyOther(Exception):   # dur-f-6: its __copy__ gives another type, which a handler of its own type misses
+    def __copy__(self):
+        return ValueError("another type")
+
+
 def test_f270_a_shared_error_that_cannot_be_copied_comes_as_timelog_error():
-    """F-270: a shared error copy.copy cannot rebuild, whose __init__ takes other arguments than its args, comes as
-    TimelogError with the call's note, raised from it, in the C stream and the facade; the error stays as it was."""
+    """F-270: a shared error copy.copy cannot rebuild, whose __init__ takes other arguments than its args, or whose
+    copy has another type, comes as TimelogError with the call's note, raised from it, in the C stream and the facade;
+    the error stays as it was."""
     import copy
 
     from timelog import TimelogError
@@ -742,6 +748,8 @@ def test_f270_a_shared_error_that_cannot_be_copied_comes_as_timelog_error():
         copy.copy(held)                        # trigger: no copy can be made
     kept = _FetchError("s3://bucket/y", 500)   # a kept error with another extend()'s note
     kept.add_note(_NOTE.format(2048))
+    other = _CopyOther("upstream down")        # the same, its copy of another type
+    other.add_note(_NOTE.format(2048))
 
     def rows(at, raise_it):
         for i in range(3000):
@@ -749,26 +757,35 @@ def test_f270_a_shared_error_that_cannot_be_copied_comes_as_timelog_error():
                 raise_it()
             yield (i, i)
 
-    def again():
-        raise kept
+    def raiser(err):
+        def raise_it():
+            raise err
+        return raise_it
 
     class Sized:
+        def __init__(self, err):
+            self.err = err
+
         def __len__(self):
             return 3000
 
         def __iter__(self):
-            return rows(2500, again)
+            return rows(2500, raiser(self.err))
 
-    for name, load, stored, cause in (("iterator", lambda log: log.extend(rows(1500, fut.result)), 1024, held),
-                                      ("sized", lambda log: log.extend(Sized()), 0, kept)):
+    for name, load, stored, cause in (
+            ("iterator", lambda log: log.extend(rows(1500, fut.result)), 1024, held),
+            ("sized", lambda log: log.extend(Sized(kept)), 0, kept),
+            ("iterator, a copy of another type", lambda log: log.extend(rows(1500, raiser(other))), 1024, other),
+            ("sized, a copy of another type", lambda log: log.extend(Sized(other)), 0, other)):
         log = Timelog(maintenance="disabled", busy_policy="silent")
-        with pytest.raises(TimelogError) as ei:
+        with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
             load(log)
         notes = [_NOTE.format(stored)] if stored else []
         assert (type(ei.value), ei.value.__cause__ is cause, len(log), ei.value.__notes__) == \
             (TimelogError, True, stored, notes), name
         log.close()
-    assert (getattr(held, "__notes__", []), kept.__notes__) == ([], [_NOTE.format(2048)]), "a shared error changed"
+    assert (getattr(held, "__notes__", []), kept.__notes__, other.__notes__) == \
+        ([], [_NOTE.format(2048)], [_NOTE.format(2048)]), "a shared error changed"
 
 
 def test_f270_an_error_only_the_input_holds_is_raised_itself_with_its_note():

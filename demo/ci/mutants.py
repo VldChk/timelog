@@ -3624,6 +3624,12 @@ mut("F-270-facade-fallback", "py", "killed",
     ("python/timelog/_api.py", "        c = TimelogError(_SHARED)\n", "        return e   # MUTANT: no TimelogError\n"),
     kills=_F270_FB,
     why=f"the facade raises a shared error it cannot copy with another extend()'s note on it ({_F270_FB})")
+mut("F-270-q1", "py", "killed",   # dur-f-6: lens f's plant Q1
+    (PYT, "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)))) {\n",
+     "    if (c != NULL && c == exc) {   /* MUTANT: a copy of another type */\n"),
+    kills=_F270_FB,
+    why="a shared error whose __copy__ gives another type comes as that type, which neither a handler of its own type "
+        f"nor except TimelogError catches ({_F270_FB})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
