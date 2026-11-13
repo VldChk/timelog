@@ -764,8 +764,9 @@ before the load and `start_maintenance()` after it.
 18. Rollback INCREF on `TL_EBUSY` — wrong (record IS in log)
 19. Raising after a commit with `PyErr_Format`: a failed build reports the stored write as
     `MemoryError`; `tl_py_raise_busy` returns it as stored instead (F-263)
-20. A note on an exception the binding did not create: CPython hands one `MemoryError` to
-    every failing call once 16 are alive; extend notes a fresh one (F-264)
+20. A change to an exception other code can hold: a failed Future raises one object to every
+    caller, CPython one `MemoryError` once 16 are alive; `tl_py_not_own` changes it only when it
+    holds the only reference, else raises a copy from it (F-264, F-270)
 21. Passing on an error of code a write calls as the write's own: another write's
     `TimelogBusyError` or `extend()` note; `tl_py_not_own` converts both (F-265, F-266)
 22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
