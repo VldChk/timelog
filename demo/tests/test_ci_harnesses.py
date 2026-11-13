@@ -2018,7 +2018,8 @@ class MatrixMachineryTests(unittest.TestCase):
         text = "\n".join(t.read_text(errors="replace") for t in tests)
         names = set(re.findall(r"\bdef (test_\w+)|\bclass (Test\w+)|\bRUN_TEST(?:_OR_EXIT)?\((\w+)|^TEST\((\w+)|add_test\(NAME (\w+)", text, re.M))
         names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
-        names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS} | {"oracle_fuzz_ops:14:"}
+        names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS + mutants.ENUM_RUNS + mutants.LF_RUNS}
+        names |= {"oracle_fuzz_ops:14:"}
         # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
         rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
         self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
@@ -2225,9 +2226,9 @@ class SeededOracleStepTests(unittest.TestCase):
         run = step.get("run", "")
         self.assertIn(mutants.ORACLE_CFLAGS, run)
         self.assertIn("--target oracle_diff_model oracle_fuzz_ops", run)
-        self.assertEqual(sorted(re.findall(r'"\$d"/(oracle_\w+ [\d ]+)', run)),
+        self.assertEqual(sorted(re.findall(r'"\$d"/(oracle_\w+ [\d ]+)', run)),   # seeded: a run's whole name (F-261)
                          sorted(" ".join(map(str, c)) for c in mutants.ORACLE_RUNS
-                                if re.match(mutants.ORACLE_SEEDED, f"{c[0]}:{c[1]}:")))
+                                if re.match(mutants.ORACLE_SEEDED, ":".join(map(str, c)))))
 
 
 if __name__ == "__main__":
