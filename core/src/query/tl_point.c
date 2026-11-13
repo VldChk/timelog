@@ -13,7 +13,9 @@
  * Constants
  *===========================================================================*/
 
+#ifndef TL_POINT_INIT_CAP   /* the enumerator's build shrinks it below TL_POINT_EAGER_MAX: a result grows */
 #define TL_POINT_INIT_CAP 8
+#endif
 
 /*===========================================================================
  * Internal Helpers

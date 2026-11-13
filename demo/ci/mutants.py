@@ -77,8 +77,8 @@ import sys
 import time
 from pathlib import Path
 
-from validate_matrix import (ENUM_CFLAGS, JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals, nopreload,  # same dir
-                             run, tsan_findings)
+from validate_matrix import (ENUM_CFLAGS, ENUM_DEEP, JOBS, ORACLE_CFLAGS, heavy_slot, kill_live_on_signals,  # same dir
+                             nopreload, run, tsan_findings)
 
 SRC = Path(__file__).resolve().parents[2]
 SUITES = {"core": (None, {}), "oracle": (None, {}), "py": ("313", {}), "py-ft": ("314T", {"PYTHON_GIL": "0"}),
@@ -99,10 +99,12 @@ ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["
 # enum_ops <cfg> <depth> [fault depth [shard nshards [prefix]]]: E0-E4 to depth 5, faults on E1 and E2 to depth 4, and
 # depth 4 from three deep states: one L0 segment due for compaction ("a0,F": a flush between X's halves, the rebase of
 # PL-19, whose shortest witness "a0 F a1 X F X" is 6 operations long), one L1 segment ("a0,F,M": page sharing, the
-# kept segment of PL-09, which needs 7) and on E3 a window of 64 a dense estimate cuts ("bm,F,M": the picker's switch).
-# The matrix's oracle leg runs the volume. lf_ops over every file of core/tests/oracle/lf_seeds.
+# kept segment of PL-09, which needs 7) and on E3 a window of 64 a dense estimate cuts ("bm,F,M": the picker's switch);
+# then the matrix's ENUM_DEEP runs. The matrix's oracle leg runs the volume. lf_ops over every file of
+# core/tests/oracle/lf_seeds.
 ENUM_RUNS = [["oracle_enum_ops", c, 5] for c in (1, 2, 0, 3, 4)] + [["oracle_enum_ops", c, 4, 4] for c in (1, 2)]
-ENUM_RUNS += [["oracle_enum_ops", c, 4, 0, 0, 1, p] for c, p in ((1, "a0,F"), (1, "a0,F,M"), (2, "a0,F,M"), (3, "bm,F,M"))]
+ENUM_RUNS += [["oracle_enum_ops", c, 4, 0, 0, 1, p]
+              for c, p in ((1, "a0,F"), (1, "a0,F,M"), (2, "a0,F,M"), (3, "bm,F,M"), *ENUM_DEEP)]
 LF_RUNS = [["oracle_lf_ops", "lf_seeds"]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
@@ -3478,6 +3480,33 @@ for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-04
     _r, _stop = next(r for r in ROWS if r["name"] == _n), _n.startswith("F-087-stop")
     mut(_n, "oracle", "killed", *[e for e in _r["edits"] if e[0].startswith("core/src/")], why=f"F-261, reused: {_r['why']}",
         kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
+
+# ---- verify-dur-b: lens b's planted losses that every enum_ops run missed (dur-b-1 to dur-b-5), each now killed there
+mut("DC-P1", "enum", "killed", (CMP, "start <= s->max_ts", "start < s->max_ts /* MUTANT */"),
+    why="page sharing keeps the page whose last record a newer delete starts at: the deleted record comes back (lens "
+        "c's resurrection; E3 from bm,F,M,a1,F,M: d13 a2 F M)")
+mut("DB-1", "enum", "killed",
+    ("core/src/query/tl_snapshot.c", "                total -= m->l1_prefix[b - 1] - m->l1_prefix[i + 1];\n",
+     "                /* MUTANT: the inner segments' deduction is gone */\n"),
+    why="a count over 5 or more L1 segments keeps what a delete newer than all of them covers in the inner ones (E3: "
+        "bs F M dall)")
+mut("DB-2", "enum", "killed",
+    (MT, "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n\n    tl_status_t st = TL_OK;\n    tl_memrun_t* mr = NULL;\n",
+     "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n    mt->last_inorder_ts = TL_TS_MIN;   /* MUTANT: reset first */\n\n"
+     "    tl_status_t st = TL_OK;\n    tl_memrun_t* mr = NULL;\n"),
+    (MT, "    mt->last_inorder_ts = TL_TS_MIN;\n    mt->active_bytes_est = 0;\n    mt->epoch++;\n",
+     "    mt->active_bytes_est = 0;\n    mt->epoch++;\n"), kills=_ENUM_FAULT,
+    why="a seal resets the run's in-order bound before its allocations: one that fails on memory leaves it at TL_TS_MIN, "
+        "and the next earlier append lands at the run's end (E2: bs a0, the fault on bs)")
+mut("DB-3", "enum", "killed",
+    ("core/src/query/tl_point.c", "        memcpy(new_arr, result->records, result->count * sizeof(tl_record_t));\n",
+     "        memcpy(new_arr, result->records, (result->count - 1) * sizeof(tl_record_t));   /* MUTANT */\n"),
+    why="a point result's growth copies one record fewer: its first match is garbage (E0: a0 a0)")
+mut("DB-4", "enum", "killed",
+    ("core/src/query/tl_segment_iter.c", "    if (first_page >= it->page_end) {\n",
+     "    if (first_page + 1 >= it->page_end) {   /* MUTANT */\n"),
+    why="a merge input that keeps all but its last page counts as fully kept: that page is neither kept nor merged (E2 "
+        "from a0,a1,F,M: a1 F M)")
 
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",

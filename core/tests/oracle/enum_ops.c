@@ -2,7 +2,7 @@
  * after its last operation (F-261: the exhaustive layer of the no-data-loss campaign).
  *
  *   enum_ops <cfg 0-5> <K> [fault_depth [shard nshards [prefix]]]
- *   enum_ops <cfg 0-5> replay "<op> <op> ..." [k | ks]
+ *   enum_ops <cfg 0-5> replay "<op> <op> ..." [k | ks | k@p | ks@p]
  *
  * The alphabet, 14 operations: a0..a3 append at TS[0..3] with a fresh handle (in order or to the out-of-order head, as
  * the state has it); bs a sorted batch (the fast path), bm an unsorted one; d13 deletes [1, 3), across the window edge
@@ -21,17 +21,20 @@
  * never one handed to on_drop, none twice; with the memtable empty, every live record); every held snapshot against
  * the model of its capture. on_drop: a stored record, at most once, deleted by the next check. Status: a write or delete takes effect on
  * TL_OK or TL_EBUSY; anything else must leave the log unchanged, and is legal only under an injected fault.
- * Faults: at depth <= fault_depth the last operation runs again once per allocation it makes, the k-th failing, then
- * from the k-th on (sticky); the log after it must match the model, and after a failure the operation runs again
- * without one and the log is checked once more. The `replay` form runs one sequence with a trace, k or ks its fault.
+ * Faults: at depth <= fault_depth the last operation, then the one before it, runs again once per allocation it makes,
+ * the k-th failing, then from the k-th on (sticky); the log after it must match the model, and after a failure the
+ * operation runs again without one and the log is checked once more. A fault before the last operation leaves the last
+ * to run on what the fault left: a call that failed inside, or stored and failed later, and broke the next call. The
+ * `replay` form runs one sequence with a trace, k or ks its fault on the last operation, k@p or ks@p on the p-th.
  * Configurations: E0 memtable 96 B, out-of-order budget 72 B, pages of 2, one sealed slot, 2 L0 segments, window 2
  * (backpressure, the head flush, the run limit); E1 E0 with 1 L0 segment (every flush makes compaction due: L1 reuse,
  * page sharing); E2 memtable 48 B, pages of 1, two sealed slots (full pages, the queue's wrap); E3 the window from the
- * data, target 1, minimum 1, timestamps 0, 1, 2, 64, a 4-record batch and 1 L0 segment (the picker, epoch switches,
- * the cut, the freeze); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the shipped constants with 256-byte
- * memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS: TL_MIN_PAGE_ROWS=1
- * TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2 TL_POINT_EAGER_MAX=1), E5 a build
- * without them. Single-threaded and manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
+ * data, target 1, minimum 1, timestamps 0, 1, 2, 64, a 5-record batch of 0 to 3 and 64, 1 L0 segment (the picker, epoch
+ * switches, the cut, the freeze, 5 L1 segments); E4 E0 with delete debt 0.05 and caps of 1 input and 1 window; E5 the
+ * shipped constants with 256-byte memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS:
+ * TL_MIN_PAGE_ROWS=1 TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2
+ * TL_POINT_EAGER_MAX=2 TL_POINT_INIT_CAP=1), E5 a build without them (the matrix: the oracle build, ORACLE_CFLAGS).
+ * Single-threaded and manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
  * ponytail: replay from scratch per sequence, no state hashing: slower, but a wrong digest would prune real states. */
 #include <inttypes.h>
 #include <signal.h>
@@ -57,7 +60,7 @@ enum { A0, A1, A2, A3, BS, BM, D13, DB2, DALL, OF, OM, OC, OS, OX, NOPS };
 static const char* NAME[NOPS] = {"a0", "a1", "a2", "a3", "bs", "bm", "d13", "db2", "dall", "F", "M", "C", "S", "X"};
 enum { RAN, PRUNED, FAILED };
 
-static int CFG, K, FD, SHARD, NSHARD = 1, SEQ[MAXK], depth, npre, prune_at = -1;   /* SEQ[0..npre): the prefix */
+static int CFG, K, FD, SHARD, NSHARD = 1, SEQ[MAXK], depth, npre, prune_at = -1, fault_op;   /* SEQ[0..npre): the prefix */
 static tl_ts_t TS[4], GRID[12];
 static tl_record_t BSR[12], BMR[12];
 static size_t nbs, nbm, ngrid;
@@ -71,7 +74,7 @@ static uint8_t deleted[MAXR + 1], dropped[MAXR + 1];
 static tl_handle_t next_h;
 static tl_compact_ctx_t CTX;
 static bool ctx_held, trace;
-static uint64_t n_seq, n_pruned, n_fault_runs, n_faults, n_checks, n_reads, n_bad, fault_at;
+static uint64_t n_seq, n_pruned, n_fault_runs, n_faults, n_checks, n_reads, n_bad, fault_at, calls[MAXK];
 static bool fault_sticky;
 
 /* The failing allocator: while armed it counts allocations and fails the at-th, or from the at-th on when sticky. */
@@ -90,7 +93,8 @@ static void e_free(void* c, void* p) { (void)c; free(p); }
 static void seq_str(char* b, size_t n) {
     int w = snprintf(b, n, "cfg=E%d seq=", CFG);
     for (int i = 0; i < depth && w > 0 && (size_t)w < n; i++) w += snprintf(b + w, n - (size_t)w, "%s%s", i ? " " : "", NAME[SEQ[i]]);
-    if (fault_at && w > 0 && (size_t)w < n) snprintf(b + w, n - (size_t)w, " fault=%" PRIu64 "%s", fault_at, fault_sticky ? "s" : "");
+    if (fault_at && w > 0 && (size_t)w < n)
+        snprintf(b + w, n - (size_t)w, " fault=%" PRIu64 "%s@%d", fault_at, fault_sticky ? "s" : "", fault_op + 1);
 }
 static void bad(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void bad(const char* fmt, ...) {
@@ -349,21 +353,21 @@ static void open_log(void) {
     memset(dropped, 0, sizeof dropped);
 }
 
-/* SEQ[0..depth) on a fresh log, then the check; under a fault plan the last operation fails that allocation, the log is
- * checked, and a failed operation runs again without one. Returns the index of an operation that does not apply (the
- * prefix up to it is pruned), else -1; *allocs: the allocations the last operation made. */
-static int run_seq(uint64_t at, bool sticky, uint64_t* allocs) {
+/* SEQ[0..depth) on a fresh log, then the check; under a fault plan operation fop fails that allocation, the log is
+ * checked, a failed operation runs again without one, and the rest run. Returns the index of an operation that does not
+ * apply (the prefix up to it is pruned), else -1; without a fault, calls[i]: the allocations operation i made. */
+static int run_seq(int fop, uint64_t at, bool sticky) {
     int pruned = -1;
-    fault_at = at, fault_sticky = sticky;
+    fault_op = fop, fault_at = at, fault_sticky = sticky;
     open_log();
     for (int i = 0; i < depth && pruned < 0 && !n_bad; i++) {
-        bool last = i == depth - 1;
         memset(&F, 0, sizeof F);
-        F.armed = last;
-        if (trace) printf("%s%s\n", NAME[SEQ[i]], last && at ? " (under the fault)" : "");
+        F.armed = !at || i == fop;   /* without a fault it only counts */
+        if (trace) printf("%s%s\n", NAME[SEQ[i]], i == fop && at ? " (under the fault)" : "");
         int r = op_run(SEQ[i], i ? SEQ[i - 1] : -1);
         F.armed = false;
-        if (last) *allocs = F.calls, n_faults += F.fired;
+        if (!at) calls[i] = F.calls;
+        n_faults += F.fired;
         if (r == PRUNED) pruned = i;
         if (r == FAILED && !n_bad) {   /* the log as before; then the operation without a fault */
             check();
@@ -392,11 +396,11 @@ static int run_seq(uint64_t at, bool sticky, uint64_t* allocs) {
 }
 
 static void leaf(void) {
-    uint64_t allocs = 0, unused;
-    if ((prune_at = run_seq(0, false, &allocs)) >= 0) { n_pruned++; return; }
+    if ((prune_at = run_seq(-1, 0, false)) >= 0) { n_pruned++; return; }
     n_seq++;
-    for (uint64_t k = 1; depth - npre <= FD && k <= allocs && !n_bad; k++)
-        for (int s = 0; s < 2 && !n_bad; s++, n_fault_runs++) run_seq(k, s, &unused);
+    for (int p = depth - 1; depth - npre <= FD && p >= npre && p >= depth - 2; p--)   /* the last, then the one before */
+        for (uint64_t k = 1; k <= calls[p] && !n_bad; k++)
+            for (int s = 0; s < 2 && !n_bad; s++, n_fault_runs++) run_seq(p, k, s);
 }
 static void dfs(int level) {
     for (int op = 0; op < NOPS && !n_bad; op++) {
@@ -419,9 +423,9 @@ static void setup(void) {
     if (CFG == 5) {   /* 12-record batches: 0, 0, 0, 1, 1, 1, ... sorted, and 3, 2, 1, 0, 3, ... */
         nbs = nbm = 12;
         for (int i = 0; i < 12; i++) BSR[i].ts = i / 3, BMR[i].ts = 3 - i % 4;
-    } else if (CFG == 3) {
-        nbs = 4, nbm = 2;
-        for (int i = 0; i < 4; i++) BSR[i].ts = T3[i];
+    } else if (CFG == 3) {   /* bs 0, 1, 2, 3, 64: windows of 1 give 5 L1 segments, a count's inner ones (dur-b-4) */
+        nbs = 5, nbm = 2;
+        for (int i = 0; i < 5; i++) BSR[i].ts = i < 4 ? i : 64;
         BMR[0].ts = 64, BMR[1].ts = 0;
     } else {
         nbs = nbm = 2;
@@ -446,7 +450,7 @@ static int parse(char* ops) {   /* SEQ[depth..] from "op op" or "op,op" */
 int main(int argc, char** argv) {
     bool replay = argc > 2 && !strcmp(argv[2], "replay");
     if (argc < 3 || (replay && argc < 4)) {
-        fprintf(stderr, "usage: %s <cfg 0-5> <K> [fault_depth [shard nshards [prefix]]]\n       %s <cfg> replay \"<ops>\" [k|ks]\n",
+        fprintf(stderr, "usage: %s <cfg 0-5> <K> [fault_depth [shard nshards [prefix]]]\n       %s <cfg> replay \"<ops>\" [k|ks][@p]\n",
                 argv[0], argv[0]);
         return 2;
     }
@@ -460,10 +464,12 @@ int main(int argc, char** argv) {
     if (replay) {
         trace = true;
         if (parse(argv[3])) return 2;
-        uint64_t allocs = 0;
-        int p = run_seq(argc > 4 ? strtoull(argv[4], NULL, 10) : 0, argc > 4 && strchr(argv[4], 's'), &allocs);
-        printf("replay: %s, the last operation made %" PRIu64 " allocations, %" PRIu64 " mismatches\n",
-               p >= 0 ? "pruned" : "ran", allocs, n_bad);
+        uint64_t at = argc > 4 ? strtoull(argv[4], NULL, 10) : 0;
+        char* on = argc > 4 ? strchr(argv[4], '@') : NULL;
+        int p = run_seq(on ? atoi(on + 1) - 1 : depth - 1, at, argc > 4 && strchr(argv[4], 's'));
+        printf("replay: %s, %" PRIu64 " mismatches", p >= 0 ? "pruned" : "ran", n_bad);
+        for (int i = 0; i < depth && !at; i++) printf("%s%" PRIu64, i ? " " : "; allocations by operation: ", calls[i]);
+        printf("\n");
         return n_bad ? 1 : 0;
     }
     K = atoi(argv[2]), FD = argc > 3 ? atoi(argv[3]) : 0;
