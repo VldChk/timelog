@@ -529,7 +529,8 @@ static PyMethodDef PyTimelogIter_methods[] = {
      "next_batch($self, n, /)\n--\n\n"
      "Return up to n (ts, obj) records. Empty list on exhaustion."},
     {"view", (PyCFunction)PyTimelogIter_view, METH_NOARGS,
-     "view($self, /)\n--\n\nReturn a PageSpanIter for the same time range."},
+     "view($self, /)\n--\n\nReturn a PageSpanIter for the same time range. It takes a new snapshot, not\n"
+     "this iterator's: call view() when the reader opens to read one state."},
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
      "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyTimelogIter_exit, METH_VARARGS,

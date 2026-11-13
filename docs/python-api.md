@@ -156,8 +156,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
   inserted`. For one all-or-nothing engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
-  `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row whose timestamp is not a plain
-  `int` (such as `numpy.int64`), about 97 bytes in all; `extend(timestamps, objects)` only the checked timestamps,
+  `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row that is not a tuple, such as a list
+  from `json.loads`, about 65 bytes in all, or whose timestamp is not a plain `int` (such as `numpy.int64`), about
+  97 bytes in all; `extend(timestamps, objects)` only the checked timestamps,
   about 8 bytes, or 40 for a converted one (with the deprecated `insert_on_error=True` a pair per row, about 65).
   The free-threaded 3.14t build holds up to twice as much. An iterator holds no row beyond the chunk being
   stored.

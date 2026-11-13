@@ -102,7 +102,10 @@ def test_snapshot_and_pagespan_lifecycle_harness(compat_runtime):
 # rebases, maintenance failures] every 250k appends.
 _STREAMING_RETENTION = dedent(
     """
-    import faulthandler, json, sys, threading
+    import faulthandler, json, os, sys, threading
+    # F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL)
+    threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), sys.stderr.flush(),
+                                      os._exit(70))
     faulthandler.dump_traceback_later(280, exit=True)
     from timelog import Timelog, TimelogBusyError
 

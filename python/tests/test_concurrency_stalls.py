@@ -23,6 +23,10 @@ from timelog import _timelog
 pytestmark = [pytest.mark.freethreading]
 
 HOLD = 1.0   # seconds a seam stretches the long call
+# F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL).
+_THREADS_FAIL = ("import os, sys, threading\n"
+                 "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+                 "sys.stderr.flush(), os._exit(70))\n")
 
 
 def _require_hooks() -> None:
@@ -38,8 +42,8 @@ def _run_child(script: str, package_root: str, seams: dict) -> dict:
     if package_root:
         env["PYTHONPATH"] = package_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
-        p = subprocess.run([sys.executable, "-c", script], capture_output=True, env=env, text=True, timeout=60,
-                           check=False)
+        p = subprocess.run([sys.executable, "-c", _THREADS_FAIL + script], capture_output=True, env=env, text=True,
+                           timeout=60, check=False)
     except subprocess.TimeoutExpired:
         pytest.fail("the child hung")
     assert p.returncode == 0, f"crash (rc={p.returncode}); child stderr:\n{p.stderr[-6000:]}"

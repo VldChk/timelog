@@ -82,7 +82,8 @@ class LayerAStaticCheckTests(unittest.TestCase):
     def test_f145_flags_column_0_typedef_and_thread_local_globals(self) -> None:
         # cp2b-v-2: the verifier's four lines passed (only Python object pointers were caught at column 0)
         for line in ("tl_py_module_state_t *g = NULL;", "int g = 0;", "static PyThread_type_lock g = NULL;",
-                     "static _Thread_local PyObject *g;"):
+                     "static _Thread_local PyObject *g;",
+                     "static _Atomic(PyObject *) g;", "static _Atomic(tl_py_module_state_t *) g;"):  # bl-build-3
             with self.subTest(line=line):
                 self.assertTrue(layer_a.scan_c_text("m.c", line + "\n"), "not flagged")
         # allowed: py_iter.c's two test failpoints (TL_PY_ITER_TEST_HOOKS only) and a column-0 prototype

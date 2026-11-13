@@ -32,6 +32,7 @@ class Rule:
 # Where a declaration is process-global (F-145): static anywhere, or at column 0 (file scope) with or without extern,
 # thread-local included, as one OS thread runs several interpreters (cp2b-a-1, cp2b-v-2).
 GLOBAL = r"^(?:\s*static\s+|(?:extern\s+)?)(?:(?:volatile|_Thread_local|thread_local|__thread|TL_THREAD_LOCAL)\s+)*"
+GLOBAL += r"(?:_Atomic\s*\(\s*)?"  # _Atomic(T *) g, the binding's spelling of an atomic, closes with [\s*)]* below
 
 RULES = (
     Rule(
@@ -93,11 +94,11 @@ RULES = (
     # so does a by-value struct, enum or other typedef (static PyMutex g;, a function pointer typedef).
     Rule(
         "process-global Python object",
-        re.compile(GLOBAL + r"(?:const\s+)?Py\w*Object\s*\*[\s*]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
+        re.compile(GLOBAL + r"(?:const\s+)?Py\w*Object\s*\*[\s*)]*(?:const\s+)?\w+\s*(?:=|;|\[|,)"),
     ),
     Rule(
         "process-global mutable pointer",
-        re.compile(GLOBAL + r"(?!const\b|Py\w*Object\b)(?:(?:struct\s+)?\w+\s*\*[\s*]*|PyThread_type_lock\s+)"
+        re.compile(GLOBAL + r"(?!const\b|Py\w*Object\b)(?:(?:struct\s+)?\w+\s*\*[\s*)]*|PyThread_type_lock\s+)"
                    r"\w+\s*(?:=|;|,)"),
     ),
     Rule(

@@ -22,8 +22,9 @@ shifts them. Point lookups and counts no longer grow with the L1 segments. A ful
 collection with 1M dicts in a log now costs about what it costs with a list. A single
 `append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
 into memory the process has not used, it is 11 to 15 % faster, since that table takes
-fewer page faults. On a log at a steady size an append does about 2 % more work than
-in 1.4.0. Other calls are slower than in 1.4.0. `delete_before()` is 11 to 18 %
+fewer page faults. On a log at a steady size an append runs about 80 more
+instructions in the extension than in 1.4.0. Other calls are slower than in
+1.4.0. `delete_before()` is 11 to 18 %
 slower, `len()` and `stats()` 5 to 11 %, and `next_ts()` up to 4 %. A count over
 sealed memruns that hold out-of-order runs is 10 to 20 % slower, where 1.4.0 counted
 wrong. The maintenance of a dense stream after a sparse history is 6 to 8 % slower.
@@ -116,8 +117,9 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
   has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
-  faults on either version, and there an append does about 2 % more work (`docs/performance.md`). Batch writes cost
-  less: `bulk_append()` 1.51 times, `extend()` of an iterator 1.63 times. To do: on a hot path that holds rows
+  faults on either version, and there an append runs about 80 more instructions in the extension
+  (`docs/performance.md`). Batch writes cost less: `bulk_append()` 1.51 times, `extend()` of an iterator 1.63
+  times. To do: on a hot path that holds rows
   anyway, use `bulk_append()`.
 
 ```python
@@ -267,9 +269,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword. Checking a sized input whole holds it for the call, where 1.4.0
   held no row (Python heap per row, 64-bit CPython 3.13; up to twice as much
-  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, and about 97 when
-  each timestamp needs converting (`numpy.int64`), which takes a new pair per
-  row; `extend(timestamps, objects)` about 8 bytes, the checked timestamps
+  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, about 65 when the
+  rows are lists, not tuples, and about 97 when each timestamp needs
+  converting (`numpy.int64`): both take a new pair per row;
+  `extend(timestamps, objects)` about 8 bytes, the checked timestamps
   only, or 40 for converted ones.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
   raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
@@ -323,7 +326,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   since that table takes fewer page faults. That is the case
   `benchmarks/accepted.txt` signs at a ceiling of 1.10. A log at a steady size
   takes no page faults on either version, and there an append runs about 80
-  more instructions in the extension, about 2 % of the call. `bulk_append()`
+  more instructions in the extension. `bulk_append()`
   is 1.51 times faster on 3.13 and 1.38 on 3.14t.
 
 #### L1 windows
@@ -524,7 +527,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `TL_TS_MAX`, adds no count.
 - Reads find the pending deletes over their range with a binary search instead
   of walking all of them. When those deletes sit in one place, such as the
-  memtable, a read uses them where they are and copies nothing. A count
+  memtable, a read uses them where they are and copies nothing. When they sit
+  in two or more places, as when some are flushed and later ones are still in
+  the memtable, a read copies those over its range once when it opens, so
+  `since()`, `min_ts()` and `next_ts()` over the whole log still grow with
+  them. A count
   deducts from each part of the log only the deletes over its records. With
   100,000 point deletes pending in the memtable, a narrow count or iterator,
   `next_ts()` and `since()` do as much work as with 10,000; 1.4.0 walked them

@@ -41,6 +41,7 @@ FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314"
         "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
 FULL += ["py-314t-hooks", "py-313-hooks"]
+FULL += ["c-bind-312"]  # F-259: the only leg that links a static libpython
 FT_KEYS = {"314t", "dbgft"}
 # Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
@@ -363,6 +364,12 @@ def leg_c_asan(L: Leg) -> None:
 def leg_c_bind_314t(L: Leg) -> None:
     """The binding C tests on free-threaded 3.14t (F-071's local part); the core tests do not depend on Python."""
     c_tests(L, "314t", core=False)
+
+
+def leg_c_bind_312(L: Leg) -> None:
+    """The binding C tests on TL_PY_312, a static libpython: its test programs need libdl, libm and exported
+    symbols (F-259), which the shared interpreters of the other binding legs never show."""
+    c_tests(L, "312", core=False)
 
 
 def leg_c_tsan(L: Leg) -> None:
@@ -871,7 +878,7 @@ LEGS = {"c-asan": leg_c_asan, "c-bind-314t": leg_c_bind_314t, "c-tsan": leg_c_ts
         "py-asan": leg_py_asan, "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static,
         "typing": leg_typing, "pkg": leg_pkg, "mutation": leg_mutation, "perf": leg_perf,
         "oracle": leg_oracle, "fuzz": leg_fuzz, "py-314t-hooks": leg_py_314t_hooks,
-        "py-313-hooks": leg_py_313_hooks,
+        "py-313-hooks": leg_py_313_hooks, "c-bind-312": leg_c_bind_312,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
