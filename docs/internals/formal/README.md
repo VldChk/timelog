@@ -87,7 +87,11 @@ Two variants change no read, so no bound can catch them:
   Released in `DG_live.cfg`.
 - `Drain2.tla`: the drain in PlusCal, one payload per record. Invariants Safe, NoDouble and NoStrand.
 - `Drain3.tla`: Drain2 with payload objects shared between records, the insert epoch kept per object, and a closer that
-  force-drains at the last reference. It adds ForceClean.
+  force-drains at the last reference. It adds ForceClean. With WorkerK the remover is the background worker, which
+  pushes and never drains; with NoSpecial the second reader exits as the first does, so the closer runs once every
+  reader is gone. The model has no live table: in the C, `tl_py_live_release_all` then releases every payload
+  reference still counted (`bindings/cpython/src/py_handle.c:594`), so a force drain that skips nodes leaks the
+  nodes, not the payloads.
 - `FlushPublish.tla`: the flush_mu hand-off between `tl_flush`, the worker's flushes and the compaction publish.
   Invariants TypeOK, HandOff and WaitGivesUp; liveness FFinishes and WaitEnds.
 
@@ -119,7 +123,9 @@ Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` re
 | `Drain3_fsl_noNS.cfg` | the force drain with limited drains; NoStrand is left out, it fails by design there | no error, 1,172,517 states, depth 60 |
 | `Drain3_newest_ins.cfg` | the gate reads the object's newest insert epoch, not its oldest (F-170) | Safe fails, 19-state trace, 119,200 states |
 | `Drain3_fnl_noNS.cfg` | the force drain skips the retired stack, with limited drains | ForceClean fails, 50-state trace, 1,172,316 states |
-| `Drain3_force_noretired.cfg` | the same bug with unlimited drains | no error, 4,553,735 states: equivalent there, every unlimited drain empties the stack before the closer runs |
+| `Drain3_force_noretired.cfg` | the same bug with unlimited drains | no error, 4,553,735 states: there the remover drains after its pushes, so the closer finds the stack empty |
+| `Drain3_worker.cfg` | the closer's force drain after the worker's pushes, every reader gone | no error, 18,984,580 states, depth 69 |
+| `Drain3_fnr_worker.cfg` | the force drain skips the retired stack, after the worker's pushes | ForceClean fails, 34-state trace, 4,473,744 states |
 | `MC_FP.cfg` | 3 flush publishes, 3 compactions, 2 worker flushes | no error, 1,190 states, depth 38 |
 | `FP_landed_big.cfg` | 5, 4 and 4, with spurious wakeups | no error, 3,902 states, depth 55 |
 | `FP_landed_wf_nospur.cfg` | 5, 4 and 4 under weak fairness, no spurious wakeups | no error, 3,512 states, depth 55 |
