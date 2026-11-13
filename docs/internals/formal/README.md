@@ -47,26 +47,30 @@ joins three October models, TombWatermark, SnapshotConsistency and CompactionSaf
 
 | Configuration | Bounds | Result |
 |---|---|---|
-| `RL_data.cfg` | 5 ops, 2 timestamps, 2 windows, 2 sealed memruns, 3 L0 segments, no cached reader | no error, 22,444,591 states, depth 26 |
-| `RL_conc.cfg` | 4 ops, 2 timestamps, 1 window, 1 sealed memrun, 3 L0 segments, one cached reader | no error, 8,285,486 states, depth 24 |
-| `RL_cache.cfg` | 3 ops, 2 timestamps, 2 windows, 2 sealed memruns, 2 L0 segments, two cached readers | no error, 3,529,573 states, depth 21 |
+| `RL_data.cfg` | 5 ops, 2 timestamps, 2 windows, 2 sealed memruns, no cached reader | no error, 28,766,278 states, depth 26 |
+| `RL_conc.cfg` | 4 ops, 2 timestamps, 1 window, 1 sealed memrun, one cached reader | no error, 9,026,590 states, depth 24 |
+| `RL_cache.cfg` | 3 ops, 2 timestamps, 2 windows, 2 sealed memruns, two cached readers | no error, 4,270,508 states, depth 21 |
+
+L0 has no bound of its own: every L0 segment needs a seal, and every seal an op since the last, so the op count bounds
+it.
 
 Each `RLv_<variant>.cfg` plants one bug through the constant Variant, at the bounds of the configuration named.
 
 | Variant | Planted bug | Bounds | Result |
 |---|---|---|---|
-| pop_after | PL-39: the flush publish swaps the manifest, then pops the memrun in a second hold | data | LiveExact fails, 5-state trace, 640 states |
-| pop_before | PL-38: the pop, then the swap in a second hold | data | LiveExact fails, 5-state trace, 788 states |
-| rebase_stale | PL-19: the compaction publishes the manifest built on its stale base | data | LiveExact fails, 11-state trace, 654,708 states; `RLv_rebase_stale_nlr.cfg` checks NoLostRebase alone: fails, 11-state trace, 677,114 states |
-| seal_ignores_seq | PL-03: the seal drops every run record a delete covers | data | LiveExact fails, 4-state trace, 172 states |
-| flush_skips_one | PL-01: the flush keeps one record fewer | data | LiveExact fails, 5-state trace, 737 states |
-| publish_skips_window | PL-11: the last output window is not added | data | LiveExact fails, 7-state trace, 22,983 states |
-| select_by_records | L1 inputs chosen by record range, not by window | conc | NoRefusal fails, 13-state trace, 1,317,421 states |
-| pop_no_epoch | the pop leaves the memtable epoch alone | cache | SnapExact fails, 8-state trace, 48,527 states |
-| install_no_check | the cache install skips its epoch recheck | cache | no error, 12,178,141 states: equivalent, below |
-| drop_at_merge | `on_drop` fires at the merge, before the publish | data | DropSafe fails, 7-state trace, 17,636 states |
-| wm_from_input | the L1 output takes the oldest input watermark, not the snapshot's op_seq | data | no error, 19,427,561 states: equivalent, below |
-| keep_cache | PL-40: an append keeps the cached memview, and a cache is reused whatever its epoch | conc | SnapExact fails, 5-state trace, 2,594 states |
+| pop_after | PL-39: the flush publish swaps the manifest, then pops the memrun in a second hold | data | LiveExact fails, 5-state trace, 752 states |
+| pop_before | PL-38: the pop, then the swap in a second hold | data | LiveExact fails, 5-state trace, 734 states |
+| rebase_stale | PL-19: the compaction publishes the manifest built on its stale base | data | LiveExact fails, 11-state trace, 677,313 states; `RLv_rebase_stale_nlr.cfg` checks NoLostRebase alone: fails, 11-state trace, 660,577 states |
+| seal_ignores_seq | PL-03: the seal drops every run record a delete covers | data | LiveExact fails, 4-state trace, 187 states |
+| flush_skips_one | PL-01: the flush keeps one record fewer | data | LiveExact fails, 5-state trace, 532 states |
+| publish_skips_window | PL-11: the last output window is not added | data | LiveExact fails, 7-state trace, 19,607 states |
+| select_by_records | L1 inputs chosen by record range, not by window | conc | NoRefusal fails, 13-state trace, 1,347,873 states |
+| pop_no_epoch | the pop leaves the memtable epoch alone | cache | SnapExact fails, 8-state trace, 49,162 states |
+| install_no_check | the cache install skips its epoch recheck | cache | no error, 14,918,644 states: equivalent, below |
+| drop_at_merge | `on_drop` fires at the merge, before the publish | data | DropSafe fails, 7-state trace, 17,264 states |
+| wm_from_input | the L1 output takes the oldest input watermark, not the snapshot's op_seq | data | no error, 25,031,212 states: equivalent, below |
+| keep_cache | PL-40: an append keeps the cached memview, and a cache is reused whatever its epoch | conc | SnapExact fails, 5-state trace, 2,959 states |
+| phantom_del | a delete also stores its own seq as a record, a row never appended | data | LiveExact fails, 2-state trace, 7 states |
 
 Two variants change no read, so no bound can catch them:
 
