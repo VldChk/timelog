@@ -58,7 +58,7 @@ gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
 FAMILIES = ("stream", "ooo", "bulk", "retention", "upsert", "lifecycle", "policies", "readers", "hostile", "errors")
 PHASES = {"append": 6, "ooo": 2, "extend": 4, "bulk": 3, "edge": 1, "delete": 4, "upsert": 2, "cutoff": 1,
           "flush": 3, "compact": 2, "stopstart": 1, "gc": 1, "hold": 2, "finish": 2, "reads": 2, "spans": 1,
-          "reopen": .3, "with": .2, "finalize": .2, "second": .3, "hostile": 0, "errors": .5}
+          "reopen": .3, "with": .2, "finalize": .2, "second": .3, "hostile": 0, "errors": .5, "share": 1}
 BOOST = {"stream": {"append": 10, "hold": 3, "finish": 3}, "ooo": {"ooo": 12, "extend": 3},
          "bulk": {"bulk": 10, "extend": 6, "compact": 4, "flush": 4},
          "retention": {"cutoff": 6, "append": 6, "hold": 2}, "upsert": {"upsert": 10, "delete": 6},
@@ -72,7 +72,8 @@ MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts":
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
-          ("stopstart", .05, ""), ("worker_races", .04, ""), ("capture_races", .04, ""), ("g6_effects", .02, ""),
+          ("stopstart", .05, ""), ("worker_races", .04, ""), ("capture_races", .04, ""), ("pop_races", .04, ""),
+          ("flush_races", .04, ""), ("shares", .1, ""), ("g6_effects", .02, ""),
           ("seals", 3, ""), ("flushes", 3, ""),
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit")]
@@ -592,9 +593,8 @@ class Program:
         payloads whose drop node could not be allocated, E10)."""
         gc.collect()   # a caught exception's traceback can keep a payload in a cycle for a while
         table: Counter = Counter()
-        for s in self.stores:
-            if not s.log.closed:
-                table.update(map(id, gc.get_referents(s.log)))
+        for s in self.stores:   # a log a finalizer closed under an open reader still reports its payloads (V-MEM-6)
+            table.update(map(id, gc.get_referents(s.log)))
         for k, base in self.base.items():
             got = _rc(self.pays, k) - base
             if got != table[id(self.pays[k])]:
@@ -984,6 +984,10 @@ class Program:
             self.worker_race()
         if r.random() < .3:
             self.capture_race()
+        if r.random() < .3:
+            self.pop_race()
+        if r.random() < .3:
+            self.flush_race()
         if s.mode != "background":
             return self.p_compact()
         self.c["stopstart"] += 1
@@ -1045,6 +1049,115 @@ class Program:
             self.exact(t)   # each read a capture of its own, or the cached one
             self.exact(t)
             base += n + 1
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
+
+    def pop_race(self):
+        """M09a's race on a log of its own: the worker flushes a sealed memrun while reads, each after a write, capture
+        an unsorted out-of-order head and sort it off the writer lock; no later read may use a capture that the
+        flush's pop overtook, which still holds the memrun. Half the trials hit it on a mutant. 2 to 6 times."""
+        r = self.rng
+        t = Store(Timelog(busy_policy="silent", memtable_max_bytes=1 << 20, ooo_budget_bytes=8 << 20), {})
+        self.stores.append(t)
+        self.c["pop_races"] += 1
+        ts = 0
+        for _ in range(r.randint(2, 6)):
+            t.log.stop_maintenance()
+            while not t.log.stats()["memtable"]["sealed_runs"]:   # a sealed memrun of in-order rows
+                rows = [(ts + i, None) for i in range(4096)]
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+                ts += 4096
+            n = r.randint(4000, 16000)
+            self.write(t, [(ts + n, None)], lambda: t.log.append(ts + n, None))
+            rows = [(ts + n - 1 - i, None) for i in range(n)]   # descending: the head stays unsorted
+            self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+            ts += n + 1
+            t.log.start_maintenance()
+            for _ in range(10_000):
+                self.write(t, [(ts, None)], lambda: t.log.append(ts, None))   # the next read captures afresh
+                ts += 1
+                if len(t.log) != t.L.n or len(t.log) != t.L.n:
+                    raise Loss(f"a read beside the worker's flush counts {len(t.log)} rows, the ledger {t.L.n}")
+                if not t.log.stats()["memtable"]["sealed_runs"]:
+                    break
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
+
+    def flush_race(self):
+        """PL-38's and PL-39's race on a log of its own: reader threads count while the worker flushes 256 or 1024 small
+        sealed memruns and nothing is written, so every count is the ledger's; a flush whose swap and pop take two
+        writer-lock holds shows a memrun twice or not at all to a read between them. 2 to 5 times."""
+        r = self.rng
+        runs = r.choice((256, 1024))
+        t = Store(Timelog(busy_policy="silent", memtable_max_bytes=256, sealed_max_runs=runs), {})
+        self.stores.append(t)
+        self.c["flush_races"] += 1
+        ts = 0
+        for _ in range(r.randint(2, 5)):
+            t.log.stop_maintenance()
+            while t.log.stats()["memtable"]["sealed_runs"] < runs:
+                rows = [(ts + i, None) for i in range(4)]
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+                ts += 4
+            stop, bad = threading.Event(), []
+
+            def reader():
+                try:
+                    while not stop.is_set() and not bad:
+                        n = len(t.log)
+                        if n != t.L.n:
+                            bad.append(f"counts {n} rows, the ledger {t.L.n}")
+                except BaseException as e:   # noqa: BLE001 - reported by the main thread
+                    bad.append(f"raised {type(e).__name__}: {e}")
+            rs = [threading.Thread(target=reader) for _ in range(r.randint(1, 3))]
+            for x in rs:
+                x.start()
+            t.log.start_maintenance()
+            try:
+                for _ in range(1_000_000):
+                    if not t.log.stats()["memtable"]["sealed_runs"] or bad:
+                        break
+                else:
+                    raise Loss(f"the worker did not flush {runs} sealed memruns")
+            finally:
+                stop.set()
+                for x in rs:
+                    x.join()
+            if bad:
+                raise Loss(f"a read beside the worker's flushes {bad[0]}")
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
+
+    def p_share(self):
+        """F-103's shared pages on a log of its own, as its C tests build them: an L1 segment of full pages (256 bytes,
+        16 rows each), then rows past it in its window that a delete removes before the compaction (the window gets
+        no row: the segment stays), or a delete of exactly its first row and rows past it (no page may be kept)."""
+        r = self.rng
+        t = Store(Timelog(maintenance="disabled", window_size=1000, target_page_bytes=256, busy_policy="silent"), {})
+        self.stores.append(t)
+        self.c["shares"] += 1
+
+        def compact():
+            t.log.flush()
+            t.log.compact()
+            while t.log.maint_step():
+                pass
+        rows = [(100 + i, self.pay(r.choice(("p", "hp")))) for i in range(16 * r.randint(1, 4))]
+        late = [(200 + i, self.pay(r.choice(("p", "hp")))) for i in range(r.randint(1, 10))]
+        self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+        compact()
+        if r.random() < .5:
+            self.write(t, late, lambda: t.log.extend(late), extend=True)
+            t.log.flush()
+            self.delete(t, 200, 300, lambda: t.log.delete(200, 300))
+        else:
+            self.delete(t, 100, 101, lambda: t.log.delete(100))
+            self.write(t, late, lambda: t.log.extend(late), extend=True)
+        rows = late = []   # the log holds the only references to the unheld payloads
+        compact()
         self.check(full=False)
         self.stores.remove(t)
         self.close(t)
@@ -1120,6 +1233,7 @@ class Program:
         self.c["finalizer_closes"] += 1
         gc.collect()
         self.check_freed()
+        self.check_refs()
         self.p_finish(h)
         s.log.close()
         self.after_close(s)
@@ -1534,11 +1648,13 @@ class Program:
 
     # ---- the program --------------------------------------------------------------------------------------------
     def fold(self, s):
-        """Flush, compact and let maintenance finish: no memtable row, no L0 segment, no pending delete (G2)."""
+        """Flush, compact and let maintenance finish: no memtable row, no L0 segment, no pending delete (G2). No fault
+        is armed here: a worker step that fails, but for one an earlier fault left in flight, fails the program."""
         log = s.log
         if s.stopped:
             log.start_maintenance()
             s.stopped = False
+        limit = log.stats()["operational"]["maintenance_failures"] + 1 if self.faulted else 0
         log.flush()
         log.compact()
         for i in range(100_000):
@@ -1546,16 +1662,18 @@ class Program:
                 if not log.maint_step():
                     break
             else:
-                st = log.stats()["storage"]
-                if not st["segments_l0"] and not st["tombstone_count"]:
+                st = log.stats()
+                folded = not st["storage"]["segments_l0"] and not st["storage"]["tombstone_count"]
+                if folded or st["operational"]["maintenance_failures"] > limit:
                     break
+                log.compact()   # the worker drops a request whose compaction failed
                 time.sleep(min(0.05, 0.0001 * (i + 1)))
         if s.mode == "background":   # joins the worker: its last publish's drop callbacks have all run
             log.stop_maintenance()
             s.stopped = True
         st = log.stats()
         bad = {k: st["storage"][k] for k in ("segments_l0", "tombstone_count") if st["storage"][k]}
-        if not self.faulted and st["operational"]["maintenance_failures"]:
+        if st["operational"]["maintenance_failures"] > limit:
             bad["maintenance_failures"] = st["operational"]["maintenance_failures"]
         if bad:
             raise Loss(f"maintenance did not fold the log: {bad}")
