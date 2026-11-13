@@ -494,7 +494,7 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
  * its MemoryError would say the write stored nothing (F-263): the write
  * returns as stored instead, its busy event counted. Built here, not by
  * PyErr_Format, whose failed build notes the MemoryError, which CPython may
- * share (dur-d-2). Returns 0, or -1 with the busy error set.
+ * share (F-264). Returns 0, or -1 with the busy error set.
  */
 static int tl_py_raise_busy(PyTimelog* self, const char* msg)
 {
@@ -2479,18 +2479,26 @@ error_stream:
     if (committed > 0) {
         /* PEP 678 note: the records committed before this error (F-007).
          * No internal lock is held: add_note may run Python code. If adding
-         * the note fails, the original exception is raised without it. */
+         * the note fails, the original exception is raised without it.
+         * F-264: once 16 MemoryErrors are alive, CPython hands one shared
+         * MemoryError to every failing call, and a note on it would stay for
+         * the next. A MemoryError's note goes on a fresh one, raised from it. */
         PyObject* exc = PyErr_GetRaisedException();
-        PyObject* note = PyUnicode_FromFormat(
+        PyObject* own = exc != NULL && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)
+            ? PyObject_CallNoArgs(PyExc_MemoryError) : Py_XNewRef(exc);
+        PyObject* note = own == NULL ? NULL : PyUnicode_FromFormat(
             "extend(): %zu record(s) from this iterable were committed "
             "before this error; later records were not inserted", committed);
-        PyObject* r = (exc != NULL && note != NULL)
-            ? PyObject_CallMethod(exc, "add_note", "O", note) : NULL;
+        PyObject* r = note != NULL ? PyObject_CallMethod(own, "add_note", "O", note) : NULL;
         if (r == NULL) {
             PyErr_Clear();
+        } else if (own != exc) {
+            PyException_SetCause(own, exc);   /* steals exc */
+            exc = Py_NewRef(own);
         }
         Py_XDECREF(r);
         Py_XDECREF(note);
+        Py_XDECREF(own);
         PyErr_SetRaisedException(exc);
     }
     return NULL;

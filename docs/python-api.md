@@ -156,7 +156,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
-  inserted`. Under memory exhaustion the note can be missing:
+  inserted`. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as CPython can hand one
+  `MemoryError` object to many calls. Under memory exhaustion the note can be missing:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
   engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of

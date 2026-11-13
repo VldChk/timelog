@@ -3478,14 +3478,19 @@ for _n in ("F-087-ts-min-until", "F-087-ts-min-range", "F-103-tomb-first", "F-04
     mut(_n, "oracle", "killed", *[e for e in _r["edits"] if e[0].startswith("core/src/")], why=f"F-261, reused: {_r['why']}",
         kills=r"oracle_fuzz_ops:(10|14|15|16):" if _stop else "", threaded=_stop)
 
-# ---- verify-dur-d: a stored write reports no MemoryError (F-263)
+# ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",
     (PYT, "    if (exc == NULL) {\n        PyErr_Clear();\n        return 0;\n    }\n    PyErr_SetObject(",
      "    if (exc == NULL) {\n        return -1;   /* MUTANT: the MemoryError stands */\n    }\n    PyErr_SetObject("),
     kills="test_f263_a_stored_write_never_raises_memory_error",
     why="a write stored on a busy log raises MemoryError when its TimelogBusyError cannot be built: the retry table "
         "reads it as nothing stored (test_f263_a_stored_write_never_raises_memory_error)")
-
+mut("F-264", "py", "killed",
+    (PYT, "exc != NULL && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)",
+     "0 && exc != NULL   /* MUTANT: the note goes on any MemoryError */"),
+    kills="test_f264_extend_never_notes_a_memory_error_cpython_shares",
+    why="extend() notes CPython's shared MemoryError, and a later extend() that stored nothing raises it with the old "
+        "count (test_f264_extend_never_notes_a_memory_error_cpython_shares)")
 
 
 def failures(out: str, rc: int) -> list[str]:

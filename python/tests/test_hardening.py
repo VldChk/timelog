@@ -349,6 +349,58 @@ def test_f263_a_stored_write_never_raises_memory_error():
         assert seen.get("returned"), f"trigger not reached, no busy error failed to build: {name} {seen}"
 
 
+# 16 live MemoryErrors empty CPython's free list: then PyErr_NoMemory() hands out one shared last-resort object.
+_DUR_D2_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog
+
+    def rows(fail_at):
+        for i in range(3000):
+            if i == fail_at:
+                _testcapi.set_nomemory(0, 1)    # the next allocation fails
+            yield (i, i)
+
+    def main():
+        kept = []
+        for _ in range(20):
+            try:
+                _testcapi.set_nomemory(0, 1)
+                bytearray(1 << 20)
+            except MemoryError as e:
+                kept.append(e)
+            finally:
+                _testcapi.remove_mem_hooks()
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        calls = []
+        for fail_at in (1500, 10):              # the first commits a chunk of 1,024, the second nothing
+            before, err = len(log), None
+            try:
+                log.extend(rows(fail_at))
+            except MemoryError as e:
+                err = e
+                kept.append(e)                  # kept, as a loader keeps its errors for a report
+            finally:
+                _testcapi.remove_mem_hooks()
+            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")]])
+        print(json.dumps({"shared": kept[16] is kept[19], "calls": calls}))
+
+    main()
+""")
+
+
+def test_f264_extend_never_notes_a_memory_error_cpython_shares():
+    """F-264: extend() wrote its note onto CPython's shared last-resort MemoryError, so a later extend() that stored
+    nothing raised it with the earlier call's count, and a loader resuming after that count lost those rows. The note
+    now goes on a fresh MemoryError raised from the original."""
+    _need_set_nomemory()
+    out = _child(_DUR_D2_SCRIPT)
+    assert out["shared"], f"trigger not reached, CPython handed out fresh MemoryErrors: {out}"
+    (stored1, notes1), (stored2, notes2) = out["calls"]
+    assert stored1 == 1024 and notes1 == ["extend(): 1024 record(s) from this iterable were committed before this "
+                                          "error; later records were not inserted"], out
+    assert stored2 == 0 and notes2 == [], f"an extend that stored nothing carries a note: {out}"
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
