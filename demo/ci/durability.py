@@ -72,7 +72,8 @@ MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts":
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
-          ("stopstart", .05, ""), ("g6_effects", .02, ""), ("seals", 3, ""), ("flushes", 3, ""),
+          ("stopstart", .05, ""), ("worker_races", .04, ""), ("capture_races", .04, ""), ("g6_effects", .02, ""),
+          ("seals", 3, ""), ("flushes", 3, ""),
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit")]
 
@@ -981,6 +982,8 @@ class Program:
         s, r = self.s, self.rng
         if r.random() < .3:
             self.worker_race()
+        if r.random() < .3:
+            self.capture_race()
         if s.mode != "background":
             return self.p_compact()
         self.c["stopstart"] += 1
@@ -1016,6 +1019,32 @@ class Program:
             time.sleep(r.choice((0, 0.00005, 0.0002, 0.001)))
             t.log.stop_maintenance()
             t.log.start_maintenance()
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
+
+    def capture_race(self):
+        """M09b's race on a log of its own: the worker's capture for a compaction sorts a fresh unsorted out-of-order
+        head off the writer lock, and a delete lands there; no later read may use that capture, which lacks the
+        delete. A Python read holds core_lock through its whole capture and a delete waits for it, so only the
+        worker's capture can be overtaken. 3 to 10 times."""
+        r = self.rng
+        t = Store(Timelog(busy_policy="silent", memtable_max_bytes=64 << 20, ooo_budget_bytes=8 << 20), {})
+        self.stores.append(t)
+        self.c["capture_races"] += 1
+        base = 0
+        for _ in range(r.randint(3, 10)):
+            t.log.flush()   # an empty head, which takes up to 16,384 rows
+            n = r.randint(1000, 16000)
+            self.write(t, [(base + n, None)], lambda: t.log.append(base + n, None))
+            rows = [(base + n - 1 - i, None) for i in range(n)]   # descending: the head stays unsorted
+            self.write(t, rows, lambda: t.log.extend(rows), extend=True)
+            t.log.compact()   # the worker wakes, captures and sorts its copy of the head
+            time.sleep(r.choice((0, 0, 0.0001, 0.0005, 0.002)))
+            self.delete(t, base, base + n, lambda: t.log.delete(base, base + n))
+            self.exact(t)   # each read a capture of its own, or the cached one
+            self.exact(t)
+            base += n + 1
         self.check(full=False)
         self.stores.remove(t)
         self.close(t)
