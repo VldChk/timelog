@@ -5,13 +5,20 @@
  *     :1104-1117);
  *  B6 tl_filter_iter_next (core/src/query/tl_filter.c:26-93) with its skip
  *     past a delete: tl_kmerge_iter_can_skip (core/src/query/tl_merge_iter.h:
- *     122-125) and tl_kmerge_iter_l1_stop (tl_merge_iter.c:242-261).
+ *     122-125). tl_kmerge_iter_l1_stop (tl_merge_iter.c:242-261) never
+ *     enters its loop here: every compaction flushes first and merges all of
+ *     L0, so a read never meets a live delete with an L1 segment at least as
+ *     new as it. No check in this folder covers that loop.
  * Their inputs are segments and snapshots that only the engine builds, so the
  * enumeration is over the operations that build them: every sequence of up to
  * NOPS operations from a 16-record batch at 0..15 (one full page: pages hold 16
- * records at target_page_bytes 256), appends at 20 and 40, deletes [20, 21)
- * and [0, 8), tl_flush, and a compaction (tl_flush, tl_compact, tl_maint_step),
- * with L1 windows of 32 in manual maintenance.
+ * records at target_page_bytes 256), appends at 20 and 40, deletes [20, 21),
+ * [0, 8) and [15, 16), tl_flush, and a compaction (tl_flush, tl_compact,
+ * tl_maint_step), with L1 windows of 32 in manual maintenance. The batch fills
+ * the memtable (memtable_max_bytes 256), so it seals in the write path and a
+ * delete can land between that seal and the flush, which clips the deletes to
+ * the memrun's range (tl_timelog.c:985-999). [15, 16) starts at the last
+ * record of the batch's page and memrun: a keep or clip one short misses it.
  * Oracle, the contract: after every operation, iteration over each of NR
  * ranges yields exactly the stored records no later delete covers, each once,
  * with its timestamp and handle; on_drop gets only deleted records, each once.
@@ -131,7 +138,7 @@ void harness(void) {
     CHECK(tl_config_init_defaults(&cfg) == TL_OK);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     cfg.target_page_bytes = 256;      /* 16 records a page */
-    cfg.memtable_max_bytes = 1 << 16;
+    cfg.memtable_max_bytes = 256;     /* the batch seals itself */
     cfg.ooo_budget_bytes = 1 << 16;
     cfg.window_size = 32;             /* explicit, and no adaptive target: one fixed grid */
     cfg.adaptive.target_records = 0;
@@ -145,13 +152,14 @@ void harness(void) {
     unsigned nops = choose(NOPS + 1);
     for (unsigned k = 0; k < nops; k++) {
         tl_status_t st;
-        switch (choose(7)) {
+        switch (choose(8)) {
         case 0: batch16(tl); break;
         case 1: append(tl, 20); break;
         case 2: append(tl, 40); break;
         case 3: del(tl, 20, 21); break;
         case 4: del(tl, 0, 8); break;
-        case 5: CHECK(tl_flush(tl) == TL_OK); break;
+        case 5: del(tl, 15, 16); break;
+        case 6: CHECK(tl_flush(tl) == TL_OK); break;
         default:
             CHECK(tl_flush(tl) == TL_OK);
             CHECK(tl_compact(tl) == TL_OK);

@@ -3,9 +3,12 @@
    interval gate (pins, pin_epoch, insert epochs), the retired stack, the
    reader exit's hand-back and the drain_guard / drain_again second pass.
    Every label names the C lines it stands for. Abstractions: one payload per
-   record (live count 1 while unreleased), no OOM (pending stays empty), no
-   tp_traverse walker (ready stays empty), drain_batch_limit 0 unless
-   Unlimited = FALSE (then the loop's (force || limit == 0) is false).
+   record (live count 1 while unreleased), no OOM and no tp_traverse walker,
+   drain_batch_limit 0 unless Unlimited = FALSE. Unlimited = FALSE takes away
+   only the loop's second pass ((force || limit == 0) is false): a pass's
+   budget, at most max(limit, chunk) nodes gated and limit released
+   (L930-935, L1022-1026), is not modeled, so pending and ready, which keep
+   what a limited pass leaves (L1057-1063), stay empty here.
    Variant: "landed" = the code; seeded bugs: "prefix" (9ea9f3e: one
    test-and-set, no drain_again), "no_retry" (no second test-and-set),
    "xchg_first" (exchange drain_again before clearing the guard),

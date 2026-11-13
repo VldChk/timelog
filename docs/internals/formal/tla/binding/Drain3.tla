@@ -3,9 +3,12 @@
    interval gate (pins, pin_epoch, insert epochs), the retired stack, the
    reader exit's hand-back and the drain_guard / drain_again second pass.
    Every label names the C lines it stands for. Abstractions: one payload per
-   record (live count 1 while unreleased), no OOM (pending stays empty), no
-   tp_traverse walker (ready stays empty), drain_batch_limit 0 unless
-   Unlimited = FALSE (then the loop's (force || limit == 0) is false).
+   record (live count 1 while unreleased), no OOM and no tp_traverse walker,
+   drain_batch_limit 0 unless Unlimited = FALSE. Unlimited = FALSE takes away
+   only the loop's second pass ((force || limit == 0) is false): a pass's
+   budget, at most max(limit, chunk) nodes gated and limit released
+   (L930-935, L1022-1026), is not modeled, so pending and ready, which keep
+   what a limited pass leaves (L1057-1063), stay empty here.
    Variant: "landed" = the code; seeded bugs: "prefix" (9ea9f3e: one
    test-and-set, no drain_again), "no_retry" (no second test-and-set),
    "xchg_first" (exchange drain_again before clearing the guard),
@@ -14,10 +17,14 @@
    the insert epoch per object (its first live insert, F-170), the live count
    and the free per object; and with Force a closer that force-drains after
    every other process ends (tl_py_handle_ctx_decref's last reference,
-   py_handle.c L591-594: pins 0, nobody else holds the context). *)
+   py_handle.c L591-594: pins 0, nobody else holds the context).
+   WorkerK (review dur-c): the remover K is the background worker, whose
+   on_drop pushes from tl__flush_one and tl_compact_one and never drains, so
+   its nodes can wait in the retired stack for the closer. NoSpecial: R2 exits
+   as R1 does, so every reader is gone and the closer force-drains. *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
-CONSTANTS Recs, PreIns, SpecialRec, Variant, Unlimited, Drainers, Obj, Force
+CONSTANTS Recs, PreIns, SpecialRec, Variant, Unlimited, Drainers, Obj, Force, WorkerK, NoSpecial
 
 Objs == {Obj[r] : r \in Recs}
 
@@ -86,7 +93,7 @@ DRel:       \* L1023-1055 release loop, no lock held
     \* stored the object for the last time, has stored it in every record that holds it
     if (cnt[Obj[cur.rec]] = 0 /\ \A r \in Recs : Obj[r] = Obj[cur.rec] => inserted[r]) { freed[Obj[cur.rec]] := TRUE; };
     if (Obj[cur.rec] = Obj[SpecialRec] /\ cnt[Obj[cur.rec]] = 0 /\ (\A r \in Recs : Obj[r] = Obj[cur.rec] => inserted[r])
-        /\ live[SpecialReader]) {
+        /\ ~NoSpecial /\ live[SpecialReader]) {
 DNestExit:  \* the payload's dealloc closes a reader: L700-728 tl_py_pins_exit_and_maybe_drain, pin_lock part L701-727 (push L717)
       pins := Without(pins, SpecialReader);
       retired := blocked[SpecialReader] \o retired;
@@ -146,8 +153,8 @@ KPush:      \* L797 tl_py_retired_push (CAS acq_rel)
     retired := <<[rec |-> ki, stamp |-> kst]>> \o retired;
     ki := ki + 1;
   };
-KDrain:     \* the flush() caller drains after its call (py_timelog.c:806-815)
-  call Drain(FALSE);
+KDrain:     \* the flush() caller drains after its call (py_timelog.c:806-815); the worker never does
+  if (~WorkerK) { call Drain(FALSE); };
 }
 
 process (R \in Readers)
@@ -158,7 +165,7 @@ PEnter:     \* L664-691 tl_py_pins_enter under core_lock and pin_lock
   pins := Append(pins, self); live[self] := TRUE;
 PSnap:      \* tl_snapshot_acquire in the same core_lock hold (py_timelog.c:918-922)
   snap[self] := {r \in Recs : pub[r]}; core := "free";
-  if (self = SpecialReader) { goto Done; };
+  if (self = SpecialReader /\ ~NoSpecial) { goto Done; };
 PExit:      \* L700-728 tl_py_pins_exit_and_maybe_drain, pin_lock part L701-727 (push L717)
   pins := Without(pins, self);
   retired := blocked[self] \o retired; blocked[self] := <<>>;
@@ -359,7 +366,7 @@ DRel(self) == /\ pc[self] = "DRel"
                                ELSE /\ TRUE
                                     /\ freed' = freed
                          /\ IF Obj[cur'[self].rec] = Obj[SpecialRec] /\ cnt'[Obj[cur'[self].rec]] = 0 /\ (\A r \in Recs : Obj[r] = Obj[cur'[self].rec] => inserted[r])
-                               /\ live[SpecialReader]
+                               /\ ~NoSpecial /\ live[SpecialReader]
                                THEN /\ pc' = [pc EXCEPT ![self] = "DNestExit"]
                                ELSE /\ pc' = [pc EXCEPT ![self] = "DRel"]
                     ELSE /\ pc' = [pc EXCEPT ![self] = "DEnd"]
@@ -547,22 +554,26 @@ KPush == /\ pc["K"] = "KPush"
                          wi, kst >>
 
 KDrain == /\ pc["K"] = "KDrain"
-          /\ /\ force' = [force EXCEPT !["K"] = FALSE]
-             /\ stack' = [stack EXCEPT !["K"] = << [ procedure |->  "Drain",
-                                                     pc        |->  "Done",
-                                                     todo      |->  todo["K"],
-                                                     slots     |->  slots["K"],
-                                                     rel       |->  rel["K"],
-                                                     cur       |->  cur["K"],
-                                                     hadAgain  |->  hadAgain["K"],
-                                                     force     |->  force["K"] ] >>
-                                                 \o stack["K"]]
-          /\ todo' = [todo EXCEPT !["K"] = <<>>]
-          /\ slots' = [slots EXCEPT !["K"] = <<>>]
-          /\ rel' = [rel EXCEPT !["K"] = <<>>]
-          /\ cur' = [cur EXCEPT !["K"] = [rec |-> 0, stamp |-> 0]]
-          /\ hadAgain' = [hadAgain EXCEPT !["K"] = 0]
-          /\ pc' = [pc EXCEPT !["K"] = "DFast"]
+          /\ IF ~WorkerK
+                THEN /\ /\ force' = [force EXCEPT !["K"] = FALSE]
+                        /\ stack' = [stack EXCEPT !["K"] = << [ procedure |->  "Drain",
+                                                                pc        |->  "Done",
+                                                                todo      |->  todo["K"],
+                                                                slots     |->  slots["K"],
+                                                                rel       |->  rel["K"],
+                                                                cur       |->  cur["K"],
+                                                                hadAgain  |->  hadAgain["K"],
+                                                                force     |->  force["K"] ] >>
+                                                            \o stack["K"]]
+                     /\ todo' = [todo EXCEPT !["K"] = <<>>]
+                     /\ slots' = [slots EXCEPT !["K"] = <<>>]
+                     /\ rel' = [rel EXCEPT !["K"] = <<>>]
+                     /\ cur' = [cur EXCEPT !["K"] = [rec |-> 0, stamp |-> 0]]
+                     /\ hadAgain' = [hadAgain EXCEPT !["K"] = 0]
+                     /\ pc' = [pc EXCEPT !["K"] = "DFast"]
+                ELSE /\ pc' = [pc EXCEPT !["K"] = "Done"]
+                     /\ UNCHANGED << stack, force, todo, slots, rel, cur, 
+                                     hadAgain >>
           /\ UNCHANGED << epoch, core, pub, inserted, insEp, cnt, freed, 
                           released, retired, pins, stamp, snap, live, blocked, 
                           guard, again, wi, ki, kst >>
@@ -585,7 +596,7 @@ PEnter(self) == /\ pc[self] = "PEnter"
 PSnap(self) == /\ pc[self] = "PSnap"
                /\ snap' = [snap EXCEPT ![self] = {r \in Recs : pub[r]}]
                /\ core' = "free"
-               /\ IF self = SpecialReader
+               /\ IF self = SpecialReader /\ ~NoSpecial
                      THEN /\ pc' = [pc EXCEPT ![self] = "Done"]
                      ELSE /\ pc' = [pc EXCEPT ![self] = "PExit"]
                /\ UNCHANGED << epoch, pub, inserted, insEp, cnt, freed, 

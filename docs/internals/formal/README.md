@@ -14,18 +14,22 @@ bug. Every action and every harness names the C lines it stands for at 5476c3e. 
 
 ## Tools
 
-TLC 2.19 from `tla2tools.jar` on Java 21. CBMC 6.11. GCC with ASan and UBSan for the enumerations.
+TLC 2.19, the `tla2tools.jar` of the TLA+ tools release v1.7.4
+(https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), on Java 21. CBMC 6.11. GCC with ASan and UBSan for the
+enumerations.
 
 ## TLA+ models
 
-Run one configuration from its folder. TLC writes its state files under the metadir; delete it after the run.
+Run one configuration from its folder. Set TLA2TOOLS to the jar's path and TLC_STATES to a folder on disk for TLC's
+state files, and delete that folder after the run. Not a tmpfs /tmp: there the state queue sits in memory beside
+the 3 GB heap.
 
     cd docs/internals/formal/tla
-    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar tla2tools.jar -workers 2 \
-        -metadir /tmp/tlc-states -config RL_data.cfg RecordLife.tla
+    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar "$TLA2TOOLS" -workers 2 \
+        -metadir "$TLC_STATES" -config RL_data.cfg RecordLife.tla
 
-The binding models run the same way from `tla/binding`. Counts below are distinct states. With these flags no run
-went above 3.4 GB of memory.
+The binding models run the same way from `tla/binding`. Counts below are distinct states. With these flags and the
+state files on disk, no run went above 3.4 GB of memory.
 
 ### RecordLife.tla
 
@@ -43,26 +47,30 @@ joins three October models, TombWatermark, SnapshotConsistency and CompactionSaf
 
 | Configuration | Bounds | Result |
 |---|---|---|
-| `RL_data.cfg` | 5 ops, 2 timestamps, 2 windows, 2 sealed memruns, 3 L0 segments, no cached reader | no error, 22,444,591 states, depth 26 |
-| `RL_conc.cfg` | 4 ops, 2 timestamps, 1 window, 1 sealed memrun, 3 L0 segments, one cached reader | no error, 8,285,486 states, depth 24 |
-| `RL_cache.cfg` | 3 ops, 2 timestamps, 2 windows, 2 sealed memruns, 2 L0 segments, two cached readers | no error, 3,529,573 states, depth 21 |
+| `RL_data.cfg` | 5 ops, 2 timestamps, 2 windows, 2 sealed memruns, no cached reader | no error, 28,766,278 states, depth 26 |
+| `RL_conc.cfg` | 4 ops, 2 timestamps, 1 window, 1 sealed memrun, one cached reader | no error, 9,026,590 states, depth 24 |
+| `RL_cache.cfg` | 3 ops, 2 timestamps, 2 windows, 2 sealed memruns, two cached readers | no error, 4,270,508 states, depth 21 |
+
+L0 has no bound of its own: every L0 segment needs a seal, and every seal an op since the last, so the op count bounds
+it.
 
 Each `RLv_<variant>.cfg` plants one bug through the constant Variant, at the bounds of the configuration named.
 
 | Variant | Planted bug | Bounds | Result |
 |---|---|---|---|
-| pop_after | PL-39: the flush publish swaps the manifest, then pops the memrun in a second hold | data | LiveExact fails, 5-state trace, 640 states |
-| pop_before | PL-38: the pop, then the swap in a second hold | data | LiveExact fails, 5-state trace, 788 states |
-| rebase_stale | PL-19: the compaction publishes the manifest built on its stale base | data | LiveExact fails, 11-state trace, 654,708 states; `RLv_rebase_stale_nlr.cfg` checks NoLostRebase alone: fails, 11-state trace, 677,114 states |
-| seal_ignores_seq | PL-03: the seal drops every run record a delete covers | data | LiveExact fails, 4-state trace, 172 states |
-| flush_skips_one | PL-01: the flush keeps one record fewer | data | LiveExact fails, 5-state trace, 737 states |
-| publish_skips_window | PL-11: the last output window is not added | data | LiveExact fails, 7-state trace, 22,983 states |
-| select_by_records | L1 inputs chosen by record range, not by window | conc | NoRefusal fails, 13-state trace, 1,317,421 states |
-| pop_no_epoch | the pop leaves the memtable epoch alone | cache | SnapExact fails, 8-state trace, 48,527 states |
-| install_no_check | the cache install skips its epoch recheck | cache | no error, 12,178,141 states: equivalent, below |
-| drop_at_merge | `on_drop` fires at the merge, before the publish | data | DropSafe fails, 7-state trace, 17,636 states |
-| wm_from_input | the L1 output takes the oldest input watermark, not the snapshot's op_seq | data | no error, 19,427,561 states: equivalent, below |
-| keep_cache | PL-40: an append keeps the cached memview, and a cache is reused whatever its epoch | conc | SnapExact fails, 5-state trace, 2,594 states |
+| pop_after | PL-39: the flush publish swaps the manifest, then pops the memrun in a second hold | data | LiveExact fails, 5-state trace, 752 states |
+| pop_before | PL-38: the pop, then the swap in a second hold | data | LiveExact fails, 5-state trace, 734 states |
+| rebase_stale | PL-19: the compaction publishes the manifest built on its stale base | data | LiveExact fails, 11-state trace, 677,313 states; `RLv_rebase_stale_nlr.cfg` checks NoLostRebase alone: fails, 11-state trace, 660,577 states |
+| seal_ignores_seq | PL-03: the seal drops every run record a delete covers | data | LiveExact fails, 4-state trace, 187 states |
+| flush_skips_one | PL-01: the flush keeps one record fewer | data | LiveExact fails, 5-state trace, 532 states |
+| publish_skips_window | PL-11: the last output window is not added | data | LiveExact fails, 7-state trace, 19,607 states |
+| select_by_records | L1 inputs chosen by record range, not by window | conc | NoRefusal fails, 13-state trace, 1,347,873 states |
+| pop_no_epoch | the pop leaves the memtable epoch alone | cache | SnapExact fails, 8-state trace, 49,162 states |
+| install_no_check | the cache install skips its epoch recheck | cache | no error, 14,918,644 states: equivalent, below |
+| drop_at_merge | `on_drop` fires at the merge, before the publish | data | DropSafe fails, 7-state trace, 17,264 states |
+| wm_from_input | the L1 output takes the oldest input watermark, not the snapshot's op_seq | data | no error, 25,031,212 states: equivalent, below |
+| keep_cache | PL-40: an append keeps the cached memview, and a cache is reused whatever its epoch | conc | SnapExact fails, 5-state trace, 2,959 states |
+| phantom_del | a delete also stores its own seq as a record, a row never appended | data | LiveExact fails, 2-state trace, 7 states |
 
 Two variants change no read, so no bound can catch them:
 
@@ -83,7 +91,11 @@ Two variants change no read, so no bound can catch them:
   Released in `DG_live.cfg`.
 - `Drain2.tla`: the drain in PlusCal, one payload per record. Invariants Safe, NoDouble and NoStrand.
 - `Drain3.tla`: Drain2 with payload objects shared between records, the insert epoch kept per object, and a closer that
-  force-drains at the last reference. It adds ForceClean.
+  force-drains at the last reference. It adds ForceClean. With WorkerK the remover is the background worker, which
+  pushes and never drains; with NoSpecial the second reader exits as the first does, so the closer runs once every
+  reader is gone. The model has no live table: in the C, `tl_py_live_release_all` then releases every payload
+  reference still counted (`bindings/cpython/src/py_handle.c:594`), so a force drain that skips nodes leaks the
+  nodes, not the payloads.
 - `FlushPublish.tla`: the flush_mu hand-off between `tl_flush`, the worker's flushes and the compaction publish.
   Invariants TypeOK, HandOff and WaitGivesUp; liveness FFinishes and WaitEnds.
 
@@ -115,7 +127,9 @@ Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` re
 | `Drain3_fsl_noNS.cfg` | the force drain with limited drains; NoStrand is left out, it fails by design there | no error, 1,172,517 states, depth 60 |
 | `Drain3_newest_ins.cfg` | the gate reads the object's newest insert epoch, not its oldest (F-170) | Safe fails, 19-state trace, 119,200 states |
 | `Drain3_fnl_noNS.cfg` | the force drain skips the retired stack, with limited drains | ForceClean fails, 50-state trace, 1,172,316 states |
-| `Drain3_force_noretired.cfg` | the same bug with unlimited drains | no error, 4,553,735 states: equivalent there, every unlimited drain empties the stack before the closer runs |
+| `Drain3_force_noretired.cfg` | the same bug with unlimited drains | no error, 4,553,735 states: there the remover drains after its pushes, so the closer finds the stack empty |
+| `Drain3_worker.cfg` | the closer's force drain after the worker's pushes, every reader gone | no error, 18,984,580 states, depth 69 |
+| `Drain3_fnr_worker.cfg` | the force drain skips the retired stack, after the worker's pushes | ForceClean fails, 34-state trace, 4,473,744 states |
 | `MC_FP.cfg` | 3 flush publishes, 3 compactions, 2 worker flushes | no error, 1,190 states, depth 38 |
 | `FP_landed_big.cfg` | 5, 4 and 4, with spurious wakeups | no error, 3,902 states, depth 55 |
 | `FP_landed_wf_nospur.cfg` | 5, 4 and 4 under weak fairness, no spurious wakeups | no error, 3,512 states, depth 55 |
@@ -131,20 +145,23 @@ Each harness in `proofs/` is one C file over the real code, compiled unmodified.
 with GCC instead, the same file becomes BEU, a bounded exhaustive enumeration: it replays every sequence of choices
 depth first, under ASan, UBSan and `TL_DEBUG`, and stops at the first failed check with the choices that reach it.
 
-`proofs/beu.sh TREE HARNESS [-DNAME=V ...]` copies this checkout's `core/` to `OUT/src-TREE`, plants the bug named by
-TREE with `proofs/mutants.py` unless TREE is `tip`, builds it and runs the harness. OUT defaults to
-`/tmp/timelog-beu`. Set WRAP to a command prefix if sanitizers need one on your machine.
+`proofs/beu.sh TREE HARNESS [-DNAME=V ...]` builds the harness against `proofs/tree.sh`'s copy of this checkout's
+`core/`, `OUT/src-TREE-KEY`, with the bug named by TREE planted by `proofs/mutants.py` unless TREE is `tip`, and runs
+it. KEY hashes every file under `core/` and `mutants.py`, so an edited checkout gets a fresh copy: a proof never
+runs on older code. OUT defaults to `/tmp/timelog-beu`. Set WRAP to a command prefix if sanitizers need one on your
+machine.
 
     docs/internals/formal/proofs/beu.sh tip mem_harness -DNOPS=6 -DNEXTRA=2
     docs/internals/formal/proofs/beu.sh PL-01 mem_harness -DNOPS=6 -DNEXTRA=2
 
-`proofs/cbmc.sh TREE HARNESS TIMEOUT [-DNAME=V ... cbmc args]` runs CBMC on a tree that `beu.sh` prepared. Set CBMC to
-the binary and CAP to a command prefix that caps memory.
+`proofs/cbmc.sh TREE HARNESS TIMEOUT [-DNAME=V ... cbmc args]` runs CBMC on `tree.sh`'s copy, the same one. Set CBMC
+to the binary and CAP to a command prefix that caps memory.
 
     docs/internals/formal/proofs/cbmc.sh tip filter_harness 3600 -DNREC=4 --unwind 6
 
-A PL row is a planted loss: a one-line bug in the C that loses, doubles or wrongly hides a record. `proofs/mutants.py`
-plants each one by exact source text, so a moved line fails loudly instead of planting nothing.
+A PL row is a planted loss: a one-line bug in the C that loses, doubles or wrongly hides a record. A DC row is one
+the formal layer's review planted. `proofs/mutants.py` plants each one by exact source text, so a moved line fails
+loudly instead of planting nothing.
 
 ### The six functions
 
@@ -156,9 +173,11 @@ plants each one by exact source text, so a moved line fails loudly instead of pl
 | | | | PL-04: the drop branch falls through, kept and dropped | fails: a record in two places |
 | Flush build, `tl_flush_build` (`core/src/delta/tl_flush.c:10-261`) | the same run | | PL-01: the flush keeps one record fewer | fails: a record neither kept nor dropped |
 | | | | PL-02: an OOO run's end one short | fails: the same |
-| Interval insert and union (`core/src/internal/tl_intervals.c:106-220`, `:306-443`) | `iv_harness.c -DNINS1=2 -DNINS2=2`, then `-DNINS1=3 -DNINS2=1`, BEU: inserts into a shared set a reader may hold and into a plain set; endpoints at both ends of the int64 range, seqs 1 to 3, allocation faults, then the union | 24,526,453 cases, then 39,782,095, every check held | PL-13: the interval end counts as covered | fails: the cursor's seq at a probe |
+| Interval insert and union (`core/src/internal/tl_intervals.c:106-220`, `:306-443`) | `iv_harness.c -DNINS1=2 -DNINS2=2`, then `-DNINS1=3 -DNINS2=1`, then `-DNINS1=4 -DNINS2=0`, BEU: inserts into a shared set a reader may hold and into a plain set; endpoints at both ends of the int64 range, seqs 1 to 3, allocation faults, then the union. Only the last bound has an insert that touches more than 3 intervals, the splice's heap path (`:148-151`, `:174-176`) | 24,537,295 cases, then 40,122,397, then 42,279,133, every check held | PL-13: the interval end counts as covered | fails: the cursor's seq at a probe |
 | | | | PL-14: touching pieces join whatever their seq | fails: the lookup's seq at a probe |
-| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:744-886`, `:1104-1117`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, reads of 5 ranges after each | 137,257 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
+| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:744-886`, `:1104-1117`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, a batch that seals in the write path, a delete at the page's last record, reads of 5 ranges after each | 299,593 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
+| | | | DC-P1: a newer delete that starts at the segment's last record is missed, and its page kept | fails: a read yields a deleted record, 5 operations |
+| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:985-999`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
 | Read filter's skip, `tl_filter_iter_next` (`core/src/query/tl_filter.c:26-93`) | `filter_harness.c -DNREC=4 --unwind 6`, CBMC: 4 records | 0 of 1,973 properties fail | PL-16: `tl_kmerge_iter_can_skip` always true | 2 of 1,961 properties fail |
 | | `filter_harness.c -DNREC=3`, BEU: 3 records | 730,460,160 cases, every check held | PL-16 | fails: the filter ends early |
 | | `eng_harness.c`, the run above | | PL-16 | fails: a read misses a record, 3 operations |
@@ -175,7 +194,8 @@ tried on `eng_harness.c`, which drives the whole engine through its public API.
 ### CBMC proofs: `proofs/cbmc/`
 
 The CP12 review's CBMC proofs, written at e36001e and rerun at 5476c3e, with the bounds, pointer, signed and unsigned
-overflow, conversion, division and unwinding checks:
+overflow, conversion, division and unwinding checks. `proofs/cbmc/run.sh HARNESS FUNCTION [cbmc args]` runs one on
+this checkout's `core/` itself; CBMC and CAP as above:
 
     docs/internals/formal/proofs/cbmc/run.sh lb_harness.c harness_lb --unwind 10
 
@@ -209,7 +229,10 @@ CBMC in the CP12 review and were not rerun. `proofs/iv_harness.c` covers insert 
   own seal into a standalone seal in a later hold. Each action's comment says which C lines it stands for.
 - The flusher and the compactor read live state for their snapshots: their capture is one writer_mu hold, so it reads
   what a reader would read there.
+- RecordLife's flush filters with every live delete, unclipped. The clip to the memrun's range is in
+  `proofs/eng_harness.c`, where a delete can land between a seal and its flush.
 - `proofs/filter_harness.c` runs the real filter over a stub merge iterator with the real one's contract;
-  `proofs/eng_harness.c` runs the real merge iterator at smaller bounds.
+  `proofs/eng_harness.c` runs the real merge iterator at smaller bounds. Neither runs the loop of
+  `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
 - The binding models cover the payload drain and its gate only. The Python facade, `extend`, the exports and the
   iterators are outside these models.

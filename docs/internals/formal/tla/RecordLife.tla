@@ -56,6 +56,11 @@
 (*  keep_cache         PL-40 tl_timelog.c:694 an append keeps the cached  *)
 (*                     memview and tl_snapshot.c:114 a cache is reused    *)
 (*                     whatever its epoch                                 *)
+(*  phantom_del        a delete also stores its own seq as a record: a    *)
+(*                     row that was never appended                        *)
+(*                                                                        *)
+(* No bound on L0: every L0 segment needs a seal, and every seal an op    *)
+(* since the last one, so MaxSeq bounds L0 as it bounds the C.            *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences
 
@@ -63,7 +68,6 @@ CONSTANTS MaxSeq,   \* op seqs: every append and delete takes the next one
           NT,       \* timestamps 1..NT
           WinSize,  \* L1 window width: ts x is in window (x - 1) \div WinSize
           Cap,      \* sealed_max_runs
-          MaxL0,    \* a bound on L0 segments for the search, not a C limit
           Slots,    \* reader slots that use the memview cache; {} for none
           Variant
 
@@ -135,9 +139,10 @@ LivePl == MvPl(LiveMv) \cup ManPl
 
 \* the contract: visible iff no delete issued after the record covers it
 AbsVisible == {r \in 1..seq : ts[r] > 0 /\ ~\E d \in dels : Covers(d, ts[r]) /\ d.s > r}
-Exact(P, T) == \A r \in 1..seq :
-                 ts[r] > 0 => Cardinality({p \in P : p[1] = r /\ ~Hidden(T, ts[r], p[2])})
-                                = IF r \in AbsVisible THEN 1 ELSE 0
+Exact(P, T) == /\ \A p \in P : p[1] \in 1..seq /\ ts[p[1]] > 0      \* nothing that was not stored
+               /\ \A r \in 1..seq :
+                    ts[r] > 0 => Cardinality({p \in P : p[1] = r /\ ~Hidden(T, ts[r], p[2])})
+                                   = IF r \in AbsVisible THEN 1 ELSE 0
 \* a snapshot: the manifest it pins and the memview it captures or reuses
 SnapOK(mv) == Exact(MvPl(mv) \cup ManPl, mv.atombs \cup QTombs(mv.queue) \cup L0Tombs)
 
@@ -183,8 +188,9 @@ Del(rg) ==
   /\ seq < MaxSeq
   /\ LET t == [lo |-> rg.lo, hi |-> rg.hi, s |-> seq + 1]
      IN /\ seq' = seq + 1 /\ atombs' = atombs \cup {t} /\ dels' = dels \cup {t}
+  /\ run' = IF Variant = "phantom_del" THEN run \cup {seq + 1} ELSE run
   /\ EpochMoves(TRUE)
-  /\ UNCHANGED <<ts, run, head, oruns, lastts, pend, queue, Man, Fl, Co, dropped, bad>>
+  /\ UNCHANGED <<ts, head, oruns, lastts, pend, queue, Man, Fl, Co, dropped, bad>>
 
 \* try_seal_once (tl_timelog.c:517-542) in a write's hold (:582), after the in-write
 \* wait (:627), from tl_wait_backpressure (:825-826) or tl_flush (:1097-1124):
@@ -254,7 +260,7 @@ FlushDiscard ==
 \* flush_publish (tl_timelog.c:858-924): flush_mu makes the compare :894 pass; the
 \* swap :902-903 and the pop :911-914 in one writer_mu hold
 FlushPublish ==
-  /\ fpc = "built" /\ ~FlushEmpty /\ Len(l0) < MaxL0
+  /\ fpc = "built" /\ ~FlushEmpty
   /\ CASE Variant = "pop_after" ->
             /\ l0' = Append(l0, fseg) /\ fpc' = "swapped"
             /\ UNCHANGED <<queue, Ca, fseg, fdrop, dropped, bad>>
@@ -368,7 +374,7 @@ Next ==
   \/ \E rg \in Ranges : Del(rg)
   \/ Seal
   \/ FlushBuild \/ FlushDiscard \/ FlushPublish \/ FlushSecond
-  \/ \E k \in 1..MaxL0 : CompactSelect(k)
+  \/ \E k \in 1..Len(l0) : CompactSelect(k)
   \/ CompactPublish
   \/ \E k \in Slots : Acquire(k) \/ CacheInstall(k)
 
