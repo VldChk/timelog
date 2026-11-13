@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mutation ratchet: plant one known defect per row and check that the test suites kill it.
 
-    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--skip-unanchored] [--jobs N] [--repeat N]
-                               [--parallel N]
+    python3 demo/ci/mutants.py --work DIR [--src TREE] [--only NAME,...] [--suites S,...] [--skip-unanchored]
+                               [--jobs N] [--repeat N] [--parallel N]
 
 Every row names a suite and an expectation: "killed", or "survives:F-xxx" for a survivor that the review ledger
 documents. The run passes only when every row meets its expectation, so the table is a ratchet: the
@@ -35,6 +35,9 @@ per row:
   e2e     Release extension on TL_PY_313: demo/tests/test_correctness_ci.py (the Correctness E2E driver and checker)
   consumer  Release library without Python: core/tests/consumer/smoke.py, as tests-pr runs it (the installed archive
           linked with clang -fno-lto, then Debug and no-build-type parents that embed timelog)
+  durability  Release extension with the test seams on TL_PY_313: demo/ci/durability.py's programs 1-300 with faults
+          and interrupts, up to the first that fails (F-261); a row dies when one does, and the kill names its seed
+  durability-ft  the same on TL_PY_314T with PYTHON_GIL=0: programs 1-150 with reader and writer threads (threaded)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
 message it expects, and a failed build that prints it is the kill; any other mutant that does not build is a harness
 error. Each row names its killer (F-227): "kills", a regex searched in the names failures() reads from a run (pytest -rfE ids,
@@ -56,7 +59,8 @@ pytest-timeout (120 s per test); a whole test command is cut off only at 3x its 
 which counts as a TIMEOUT.
 Exit 0: every row as expected (KILLED, or an accepted KILLED-OTHER or TIMEOUT); 1: a row differs; 2: harness error (a pristine suite fails twice, an anchor does not
 occur exactly once, a mutant does not build). Writes DIR/mutants.json (with the commit of TREE and the --only rows, for
-revert_check.py --ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run).
+revert_check.py --ratchet), DIR/mutants.md and one log per row in DIR/logs (fresh each run). --suites keeps the rows of
+those suites only, a partial run as --only is.
 """
 from __future__ import annotations
 
@@ -86,13 +90,16 @@ SUITES["consumer"] = (None, {})
 SUITES["py-san"] = ("313", {"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
                             "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"})
 SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"})
-THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san"}
+SUITES["durability"] = ("313", {})                         # F-261: demo/ci/durability.py on a hook build
+SUITES["durability-ft"] = ("314T", {"PYTHON_GIL": "0"})
+DURABILITY = {"durability": ("faults,interrupts", 300), "durability-ft": ("threads", 150)}   # modes, programs
+THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san", "durability-ft"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
 PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x the pristine run, at least 600 s
 ROWS: list[dict] = []
 TIMED_OUT = " (timeout)"  # the end of a failure's name, when it ended by a timeout
-STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle"}  # stop at the first failure
+STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle", *DURABILITY}  # stop at the first failure
 # An oracle row dies in a seeded run. Configurations 10 and 14 run the worker, so timing can fail them: only rows that
 # name them may die there.
 ORACLE_SEEDED = r"oracle_diff_model|oracle_fuzz_ops:(?!10:|14:)"
@@ -181,8 +188,9 @@ def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", thread
     named_tests() cannot read them; accept: why it may die by another test or a timeout."""
     ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
                  "threaded": threaded or suite in THREADED, "build_kills": build_kills,
-                 "kills": kills or KILLS.get(suite, {}).get(name) or
-                 (ORACLE_SEEDED if suite == "oracle" else named_tests(name, edits, why)),
+                 "kills": kills or KILLS.get(suite, {}).get(name) or (ORACLE_SEEDED if suite == "oracle" else
+                                                                     "^durability:" if suite in DURABILITY else
+                                                                     named_tests(name, edits, why)),
                  "accept": accept or ACCEPT.get((suite, name), "")})
 
 
@@ -3327,6 +3335,138 @@ mut("cp12f-a-3-count", "py-hooks", "killed",
     why="a Ctrl-C during a write's backpressure wait that times out leaves the busy event out of busy_events "
         "(test_f002_a_ctrl_c_in_a_writes_wait_raises_from_the_write[waitbusy]; cp12f-a-3, cp12f-d-2)")
 
+# ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
+# review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,
+# each with the edits of its own row (a core test filter left out). durability runs the harness's programs with faults
+# and interrupts on a hook build of 3.13, durability-ft its threads on 3.14t; a row dies when a program fails, and its
+# first kill names the program's seed (durability:<seed>:<family>:<phase>). Rows whose kill needs the background
+# worker's timing run three times.
+_DUR_REUSED = ("iter-drops-every-second delete-wipes-all F-136-raising-row-rolled-back F-091 F-136-extend-busy-rolled-back "
+               "F-017-note-miscounts F-087-sweep-batch-enomem-busy F-046-oracle M05x M05e F-043-seal-oracle "
+               "F-043-grow-oracle F-087-sweep-held-kept F-087-stop-loses-sealed F-087-stop-drops-next M09a M09b M17 M18 "
+               "F-048-merge F-102-slice-oracle F-087-ts-min-delete S8 F-044-presence M08b F-103-stay S7b F-045-seek "
+               "F-045-records-oracle F-045-tombs-oracle F-087-ts-min-compact F-103-tomb-first F-103-iter-oracle M10d "
+               "F-087-compaction-drops-on-failure enomem-wipes-data M01 M02 M03 M07 M08a M08c F-087-ts-min-until "
+               "F-087-ts-min-range F-087-ts-min-batch M06 M06b M06c S1 S2 F-089-oracle F-089-count-oracle "
+               "F-102-active-oracle F-228-oracle F-006 F-170-carry F-245-drain-guard F-092").split()
+_DUR_TIMED = {"S8", "F-087-stop-loses-sealed", "F-087-stop-drops-next"}   # the worker's timing decides
+for _n in _DUR_REUSED:
+    _r = next(r for r in ROWS if r["name"] == _n)
+    mut(_n, "durability-ft" if _n == "F-092" else "durability", "killed",
+        *[e for e in _r["edits"] if not e[0].startswith("core/tests/")], why=_r["why"], threaded=_n in _DUR_TIMED)
+FL, PYI, PYS = "core/src/delta/tl_flush.c", "bindings/cpython/src/py_iter.c", "bindings/cpython/src/py_span_objects.c"
+_SWAP = "    tl_manifest_t* old = tl->manifest;\n    tl->manifest = new_manifest;\n\n"
+_POP = ("    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */\n    TL_LOCK_MEMTABLE(tl);\n"
+        "    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n"
+        "    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);\n")
+for _name, _suite, _why, *_edits in [
+    ("PL-01", "durability", "the flush keeps one record fewer",
+     (FL, "    size_t kept = i;\n", "    size_t kept = i - (i > 1);   /* MUTANT */\n")),
+    ("PL-03", "durability", "the seal drops a record on any covering delete, also one written after it",
+     (MT, "        tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, records[i].ts);\n        if (tomb_seq > seqs[i]) {\n",
+      "        tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, records[i].ts);\n        if (tomb_seq > 0) {   /* MUTANT */\n"),
+     (MT, "            tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, src[i].ts);\n            if (tomb_seq > seqs[i]) {\n",
+      "            tl_seq_t tomb_seq = tl_intervals_cursor_max_seq(&cur, src[i].ts);\n            if (tomb_seq > 0) {   /* MUTANT */\n")),
+    ("PL-04", "durability", "the seal's drop branch falls through: a deleted record is kept and its payload dropped",
+     (MT, "                if (st != TL_OK) {\n                    goto cleanup;\n                }\n                continue;\n            }\n"
+          "            TL_ASSERT(dst != NULL);\n",
+      "                if (st != TL_OK) {\n                    goto cleanup;\n                }\n                /* MUTANT: no continue */\n"
+      "            }\n            TL_ASSERT(dst != NULL);\n")),
+    ("PL-10", "durability", "the merge starts one page past the pages an L1 input keeps",
+     (CMP, "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i]);\n",
+      "        tl_segment_iter_init_pages(&iters[iter_idx], ctx->input_l1[i], keep[i] + 1);   /* MUTANT */\n")),
+    ("PL-11", "durability", "the publish leaves out the last output window",
+     (CMP, "    for (size_t i = 0; i < ctx->output_l1_len; i++) {\n        st = tl_manifest_builder_add_l1(&builder, ctx->output_l1[i]);\n",
+      "    for (size_t i = 0; i + 1 < ctx->output_l1_len; i++) {   /* MUTANT */\n        st = tl_manifest_builder_add_l1(&builder, ctx->output_l1[i]);\n")),
+    ("PL-13", "durability", "the delete cursor counts an interval's end as covered",
+     (IV, "    const tl_interval_t* iv = &cur->data[cur->pos];\n    if (ts >= iv->start && (iv->end_unbounded || ts < iv->end)) {\n",
+      "    const tl_interval_t* iv = &cur->data[cur->pos];\n    if (ts >= iv->start && (iv->end_unbounded || ts <= iv->end)) {   /* MUTANT */\n")),
+    ("PL-14", "durability", "touching delete fragments join whatever their max_seq",
+     (IV, "        if (prev->max_seq == max_seq && prev->end == start) {\n", "        if (prev->end == start) {   /* MUTANT */\n")),
+    ("PL-15", "durability", "the compaction drops a record on any covering delete, also one written after it",
+     (CMP, "        if (tomb_seq > min_entry.watermark) {\n", "        if (tomb_seq > 0) {   /* MUTANT */\n")),
+    ("PL-16", "durability", "a read skips past a delete over records written after it (can_skip always true)",
+     ("core/src/query/tl_merge_iter.h", "    return !it->has_variable_watermark && tomb_seq > it->max_watermark;\n",
+      "    (void)it; (void)tomb_seq; return true;   /* MUTANT */\n")),
+    ("PL-17", "durability", "a point delete also covers ts + 1",
+     (PYF, "        super().delete_range(ts, ts + 1)\n", "        super().delete_range(ts, ts + 2)   # MUTANT\n")),
+    ("PL-18", "durability", "a record on a window's end stays in the window: the release validation refuses the "
+                            "publish, and maintenance fails (G2)",
+     (CMP, "        if (!current_end_unbounded && min_entry.ts >= current_window_end) {\n",
+      "        if (!current_end_unbounded && min_entry.ts > current_window_end) {   /* MUTANT */\n")),
+    ("PL-20", "durability", "the compaction's drop branch falls through: a deleted record is kept and its payload dropped",
+     (CMP, "                st = tl__push_dropped_record(ctx, min_entry.ts, min_entry.handle);\n                if (st != TL_OK) {\n"
+           "                    goto cleanup;\n                }\n            }\n            continue;\n",
+      "                st = tl__push_dropped_record(ctx, min_entry.ts, min_entry.handle);\n                if (st != TL_OK) {\n"
+      "                    goto cleanup;\n                }\n            }\n            /* MUTANT: no continue */\n")),
+    ("PL-21", "durability", "the drain gate never holds a node back from an open reader",
+     (PYH, "                if (p != NULL && p->stamp > slots[i].ins) {\n",
+      "                if (0 && p != NULL && p->stamp > slots[i].ins) {   /* MUTANT */\n")),
+    ("PL-21", "durability-ft", "the drain gate never holds a node back from an open reader",
+     (PYH, "                if (p != NULL && p->stamp > slots[i].ins) {\n",
+      "                if (0 && p != NULL && p->stamp > slots[i].ins) {   /* MUTANT */\n")),
+    ("PL-22", "durability", "one extra release of a payload another reference holds, once per drain",
+     (PYH, "        Py_DECREF(node->obj);\n        free(node);\n        count++;\n",
+      "        if (count == 0 && Py_REFCNT(node->obj) > 1 && !_Py_IsImmortal(node->obj)) {   /* MUTANT */\n"
+      "            Py_DECREF(node->obj);\n        }\n        Py_DECREF(node->obj);\n        free(node);\n        count++;\n")),
+    ("PL-23", "durability", "the teardown releases the live table before the force drain: a retired payload is released "
+                            "twice (G1)",
+     (PYH, "        (void)tl_py_drain_retired(ctx, 1);\n        tl_py_live_release_all(ctx);\n",
+      "        tl_py_live_release_all(ctx);   /* MUTANT: swapped */\n        (void)tl_py_drain_retired(ctx, 1);\n")),
+    ("PL-24", "durability", "a re-insert keeps the payload's newest epoch: the gate releases what an older reader yields",
+     (PYH, "        if (ins_epoch < e->epoch) {\n            e->epoch = ins_epoch;   /* keep the oldest (most conservative) */\n        }\n",
+      "        e->epoch = ins_epoch;   /* MUTANT: the newest */\n")),
+    ("PL-25", "durability", "tp_traverse visits each payload twice: gc.get_referents counts each reference twice (G1)",
+     (PYH, "            for (; c > 0 && rc == 0; c--) {\n                rc = visit(obj, arg);\n            }\n",
+      "            for (; c > 0 && rc == 0; c--) {\n                rc = visit(obj, arg);\n                rc = rc ? rc : visit(obj, arg);   /* MUTANT */\n            }\n")),
+    ("PL-26", "durability", "bulk_append keeps only TL_OK: a busy batch is rolled back while stored",
+     (PYT, "        if (st == TL_OK || st == TL_EBUSY) {\n            PyMem_Free(records);\n            if (st == TL_EBUSY) {\n",
+      "        if (st == TL_OK) {   /* MUTANT */\n            PyMem_Free(records);\n            if (st == TL_EBUSY) {\n")),
+    ("PL-27", "durability", "a busy append raises MemoryError: a stored row reported failed",
+     (PYT, "    if (st == TL_EBUSY) {\n        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */\n",
+      "    if (st == TL_EBUSY) {\n        tl_py_handle_ctx_decref(hctx);\n        return TL_PY_RAISE_STATUS(self, TL_ENOMEM);   /* MUTANT */\n"
+      "        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */\n")),
+    ("PL-28", "durability", "a Ctrl-C in the backpressure wait returns a failure: the stored write is rolled back",
+     (PYT, "            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);\n        }\n        return TL_EBUSY;\n",
+      "            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);\n        }\n        return TL_ENOMEM;   /* MUTANT */\n")),
+    ("PL-30", "durability", "extend()'s stream counts its second chunk without inserting it",
+     (PYT, "        if (n == chunk_cap) {\n            tl_status_t st;\n",
+      "        if (n == chunk_cap && committed == chunk_cap) {   /* MUTANT: counted, not inserted */\n"
+      "            for (size_t i = 0; i < n; i++) {\n                Py_DECREF(objs[i]);\n            }\n"
+      "            committed += n;\n            n = 0;\n            continue;\n        }\n        if (n == chunk_cap) {\n            tl_status_t st;\n")),
+    ("PL-31", "durability", "a sized extend() drops its last row",
+     (PYF, "            super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)\n",
+      "            super().extend(iter(tuple(pairs)[:-1]), mostly_ordered=mostly_ordered)   # MUTANT\n")),
+    ("PL-32", "durability", "to_numpy() reads one row short", (PYF, "            n = len(it)\n", "            n = max(0, len(it) - 1)   # MUTANT\n")),
+    ("PL-33", "durability", "to_dict() stops one row early", (PYF, "            while len(it):\n", "            while len(it) > 1:   # MUTANT\n")),
+    ("PL-34", "durability", "an iterator counts two rows consumed per row: len(it) and the exports run short",
+     (PYI, "            self->consumed++;\n", "            self->consumed += 2;   /* MUTANT */\n")),
+    ("PL-35", "durability", "next_batch() skips the row after each full batch",
+     (PYI, "            PyList_SET_ITEM(list, i, tup);  /* steals ref */\n",
+      "            PyList_SET_ITEM(list, i, tup);  /* steals ref */\n            if (i == n - 1) {   /* MUTANT */\n"
+      "                int s2 = 0;\n                Py_XDECREF(pytimelogiter_step(self, NULL, &s2));\n            }\n")),
+    ("PL-36", "durability", "a span's objects view yields its neighbour's payload",
+     (PYS, "        obj = Py_NewRef(tl_py_handle_decode(span->h[index]));\n",
+      "        obj = Py_NewRef(tl_py_handle_decode(span->h[index + (index + 1 < (Py_ssize_t)span->len)]));   /* MUTANT */\n")),
+    ("PL-37", "durability", "an engine error ends iteration as StopIteration (G3: a read under faults that returns is exact)",
+     (PYI, "        if (st == TL_EOF) {\n            *out_stop = 1;\n            return NULL;  /* StopIteration */\n        }\n"
+           "        return TlPy_RaiseFromObject((PyObject*)self, st);\n",
+      "        *out_stop = 1;   /* MUTANT: an error is the end */\n        return NULL;\n")),
+    ("PL-38", "durability-ft", "the flush pops its memrun, then swaps the manifest in a second writer_mu hold",
+     (TL, _SWAP, "    tl__drop_memview_cache(tl);\n    TL_LOCK_MEMTABLE(tl);\n    tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);\n"
+                 "    TL_UNLOCK_MEMTABLE(tl);\n    TL_UNLOCK_WRITER(tl);   /* MUTANT: a second hold */\n    TL_LOCK_WRITER(tl);\n" + _SWAP),
+     (TL, _POP, "    TL_UNLOCK_WRITER(tl);\n\n    tl_manifest_release(base);\n")),
+    ("PL-39", "durability-ft", "the flush swaps the manifest, then pops its memrun in a second writer_mu hold",
+     (TL, _SWAP, _SWAP + "    TL_UNLOCK_WRITER(tl);   /* MUTANT: a second hold */\n    TL_LOCK_WRITER(tl);\n")),
+    ("PL-40", "durability", "an append keeps the cached memview and a capture ignores its epoch: reads miss new rows",
+     (TL, "    tl__drop_memview_cache(tl);\n    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);\n",
+      "    tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);   /* MUTANT: the cache kept */\n"),
+     ("core/src/query/tl_snapshot.c", "    if (tl->memview_cache != NULL && tl->memview_cache_epoch == epoch) {\n",
+      "    if (tl->memview_cache != NULL) {   /* MUTANT */\n")),
+]:
+    mut(_name, _suite, "killed", *_edits, why=_why)
+
+
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
     own FAILED line), the C runner's tests that printed no PASSED (they failed or died), the binding C tests' FAIL and
@@ -3398,7 +3538,7 @@ class Suite:
                f"-DTIMELOG_STAGE_PYTHON_MODULE={on(python)}"]  # the private tree's python/ is the package
         if self.py:
             cfg.append(f"-DPython3_EXECUTABLE={self.py}")
-        if self.name in ("py-ft-hooks", "py-hooks"):  # the test seams; wheels never define them
+        if self.name in ("py-ft-hooks", "py-hooks", *DURABILITY):  # the test seams; wheels never define them
             cfg.append("-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS")
         if self.name == "oracle":  # F-102, F-049: compile-time values within reach of a log, as in the oracle leg
             cfg.append(f"-DCMAKE_C_FLAGS={ORACLE_CFLAGS}")
@@ -3458,6 +3598,10 @@ class Suite:
                 return failed
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1",
                "COLUMNS": "300"}  # -rfE keeps a failure's reason: TimeoutExpired
+        if self.name in DURABILITY:  # the harness's programs by seed, up to the first that fails
+            modes, n = DURABILITY[self.name]
+            return run([self.py, "demo/ci/durability.py", "--first", "1", "--count", n, "--modes", modes,
+                        *["--stop"] * stop], log, env=env, cwd=self.tree, timeout=to)[0]
         if self.name == "py-tsanft":  # exitcode=0: a counted report (below) fails the run even when pytest passes
             env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
@@ -3561,6 +3705,7 @@ def main() -> int:
     ap.add_argument("--work", type=Path, required=True, help="scratch dir: private trees, builds, logs, results")
     ap.add_argument("--src", type=Path, default=SRC, help="git checkout under test (default: this one)")
     ap.add_argument("--only", default="", help="comma list of row names")
+    ap.add_argument("--suites", default="", help="comma list: only the rows of these suites")
     ap.add_argument("--skip-unanchored", action="store_true",
                     help="report rows whose anchor is not found once as NOANCHOR instead of failing (older trees)")
     ap.add_argument("--jobs", default=JOBS, help="build jobs per suite")
@@ -3574,7 +3719,9 @@ def main() -> int:
     only = [n for n in a.only.split(",") if n]
     if set(only) - {r["name"] for r in ROWS}:
         ap.error(f"unknown rows: {sorted(set(only) - {r['name'] for r in ROWS})}")
-    rows = [dict(r) for r in ROWS if not only or r["name"] in only]
+    suites = [x for x in a.suites.split(",") if x]
+    rows = [dict(r) for r in ROWS if (not only or r["name"] in only) and (not suites or r["suite"] in suites)]
+    only = only or ([r["name"] for r in rows] if suites else [])   # a partial run: revert_check.py refuses it
     files = subprocess.run(["git", "-C", a.src, "ls-files", "-z"], capture_output=True, text=True,
                            check=True).stdout.split("\0")
     if not any(f.startswith("lab/") for f in files):  # the private lab is not in this tree (strip_lab.py): nothing to plant
