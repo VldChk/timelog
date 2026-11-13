@@ -422,7 +422,7 @@ mut("F-092", "py-ft", "killed",
     (PYT, "        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);", "        tl_status_t st = TL_OK; (void)grow;   /* MUTANT: registered after the engine call */"),
     (PYT, "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n", "    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n    if (st == TL_OK || st == TL_EBUSY) {\n        " + _NOTE.format("obj") + "\n    }\n"),
     (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        for (size_t i = 0; i < n; i++) {\n            " + _NOTE.format("objs[i]") + "\n        }"),
-    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
+    (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released (re-anchored by bind/U8: the registration moved "
         "into the insert's hold, the unlock into tl_py_unlock_after_write)")
 mut("F-152", "py", "killed",
@@ -1199,8 +1199,8 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 # ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
 # overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
 PYF = "python/timelog/__init__.py"
-mut("F-007", "py", "killed", (PYF, "            super().extend(iter(tuple(pairs)), mostly_ordered=mostly_ordered)",
-                              "            super().extend(pairs, mostly_ordered=mostly_ordered)   # MUTANT"),
+mut("F-007", "py", "killed", (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
+                              "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
 mut("F-007-note", "py", "killed", (PYT, "    if (committed > 0) {\n        /* PEP 678 note",
                                    "    if (0 && committed > 0) {   /* MUTANT */\n        /* PEP 678 note"),
@@ -1230,7 +1230,8 @@ mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (st
 
 # ---- facade/extend-like-append (CP3, owner D2 and D3 of 26 Oct): an iterator streams up to its bad row (F-007 under
 # D3); insert_on_error, which 2.0 removes, warns. F-019's row above is re-expressed for the new default --------------
-mut("F-007-stream", "py", "killed", (PYF, "        if sized:\n", "        if True:   # MUTANT: every input is read whole\n"),
+mut("F-007-stream", "py", "killed", (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
+                                     "        return iter(tuple(pairs))   # MUTANT: every input is read whole\n"),
     why="extend() reads an iterator whole before storing it; D3 streams it, so a bad row keeps the chunks before it "
         "(test_f007_an_iterator_streams_up_to_its_invalid_timestamp)")
 mut("F-019-deprecated", "py", "killed", (PYF, "        if insert_on_error is not None:\n            import os\n",
@@ -3157,8 +3158,8 @@ mut("F-017-bulk-busy-unreported", "py", "killed",
     why="bulk_append swallows backpressure the retry table names "
         "(test_f017_a_write_that_raises_busy_stands_in_every_form_of_the_retry_table)")
 mut("F-017-note-miscounts", "py", "killed",
-    (PYT, "            committed += n;\n            n = 0;\n            continue;\n",
-     "            committed += n + 1;   /* MUTANT */\n            n = 0;\n            continue;\n"),
+    (PYT, "            committed += n;\n            n = 0;\n            /* F-267: a C input",
+     "            committed += n + 1;   /* MUTANT */\n            n = 0;\n            /* F-267: a C input"),
     why="extend()'s note names one row too many per chunk: a retry as the table says loses rows "
         "(test_f017_extend_retried_as_the_table_says_stores_every_row_once)")
 mut("F-129-default-policy", "py", "killed",
