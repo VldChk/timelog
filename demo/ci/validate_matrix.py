@@ -36,11 +36,11 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 JOBS = str(max(2, len(os.sched_getaffinity(0)) // 4))  # build jobs: a quarter of the CPUs this run may use
-QUICK = ["c-asan", "py-313", "py-314t", "static"]
+QUICK = ["c-asan", "py-313", "py-314t", "static", "durability"]
 FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314", "py-314t", "py-dbg", "py-dbgft",
         "py-asan", "ft-tsan", "ft-tsan-full", "lab-313", "lab-314t", "static", "typing", "pkg", "mutation", "perf"]
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
-FULL += ["py-314t-hooks", "py-313-hooks"]
+FULL += ["py-314t-hooks", "py-313-hooks", "durability"]
 FT_KEYS = {"314t", "dbgft"}
 # Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
@@ -744,6 +744,8 @@ def leg_pkg(L: Leg) -> None:
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(SRC / "pyproject.toml", tests)  # pytest's markers; tests that read the version find it two levels up
     shutil.copy2(SRC / "README.md", tests)  # test_f053 runs its examples against this install; the sdist ships the file
+    (tests / "demo" / "ci").mkdir(parents=True)  # test_durability.py's harness (F-261, D5): the slice on each install
+    shutil.copy2(SRC / "demo" / "ci" / "durability.py", tests / "demo" / "ci")
     for key, art in (("313", sdist), ("314t", wheel)):
         vpy = venv(f"test-{key}", pys[key], f"{proj['project']['name']}[test] @ {art.as_uri()}")
         env = {"PYTHONDONTWRITEBYTECODE": "1", **({"PYTHON_GIL": "0"} if key in FT_KEYS else {})}
@@ -755,6 +757,14 @@ def leg_pkg(L: Leg) -> None:
         L.notes.append(f"{key} from {art.name}: {L.tail(r'(passed|failed|error)')}")
         if rc:
             raise Fail(f"pytest against the {key} install rc={rc}")
+        if L.a.tier == "rigor":  # review.md 7.4's sdist row (F-261): 1,000 harness programs on each install
+            n = max(1, round(1000 * L.a.dur_scale))
+            rc, out = run([vpy, "demo/ci/durability.py", "--first", 1, "--count", n, "--jobs", L.a.jobs, "--modes",
+                           "threads" if key in FT_KEYS else "", *["--floors"] * (n >= 200)], L.log, env=env, cwd=tests,
+                          timeout=86400)
+            L.notes.append(f"{key} durability: {(re.findall(r'^durability: .*$', out, re.M) or [f'rc={rc}'])[-1]}")
+            if rc:
+                raise Fail(f"durability against the {key} install rc={rc}")
 
 
 def harness_runs(L: Leg, runs: dict, env: dict) -> list[str]:
@@ -867,11 +877,72 @@ def leg_fuzz(L: Leg) -> None:
         raise Fail("; ".join(bad))
 
 
+# F-261: demo/ci/durability.py. (interpreter, build, modes, programs): the slice of the quick and full tiers, and the
+# rigor tier's campaign, review.md 7.4's L1 rows (a third of the programs draw the every-op check themselves).
+DUR_SLICE = [("313", "rel", "", 40), ("314t", "rel", "threads", 40), ("313", "hooks", "faults,interrupts", 40)]
+DUR_CAMPAIGN = [("313", "rel", "", 10000), ("312", "rel", "", 2000), ("314", "rel", "", 2000), ("315", "rel", "", 2000),
+                ("314t", "rel", "threads", 8000), ("313", "rel", "threads", 1500), ("314", "asan", "", 4000),
+                ("dbg", "dbg", "", 1500), ("dbgft", "dbg", "threads", 1500), ("tsanft", "tsan", "threads", 300),
+                ("313", "hooks", "faults,interrupts", 1500), ("314t", "hooks", "faults,interrupts,threads", 1500),
+                ("314", "rel", "subinterp", 1500), ("314t", "rel", "subinterp", 1500),
+                ("315", "rel", "subinterp", 1000), ("313", "rel", "soak", 1), ("314t", "rel", "soak", 1),
+                ("314", "asan", "soak", 1), ("313", "rel", "rlimit", 200)]
+
+
+def leg_durability(L: Leg) -> None:
+    """F-261's harness: its slice on 3.13, on 3.14t with threads and on a 3.13 hook build with faults and interrupts
+    (quick, full); rigor runs DUR_CAMPAIGN, seeds from a base taken from the tip's commit, every reach counter at its
+    floor (--floors). Each run's counts go to the notes. A missing interpreter fails the leg: the campaign is whole."""
+    rigor, builds, bad = L.a.tier == "rigor", {}, []
+    head = subprocess.run(["git", "-C", SRC, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    base = int(head[:7], 16) % 100_000 * 1000 if rigor else 1
+    for key, flavour, modes, n in DUR_CAMPAIGN if rigor else DUR_SLICE:
+        try:
+            py = interp(key)
+        except Skip as e:
+            raise Fail(f"{e}: the durability campaign needs every interpreter it names") from None
+        if (key, flavour) not in builds:
+            env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
+            wrap = lambda c: c  # noqa: E731
+            if flavour == "asan":
+                env.update(PYTHONMALLOC="malloc", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
+                           UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1")
+                pre = {"LD_PRELOAD": f"{gcc_lib('libasan.so')}:{gcc_lib('libubsan.so')}"}
+                wrap = lambda c, pre=pre: nopreload(inside(pre, c))  # noqa: E731
+            elif flavour == "tsan":
+                shutil.rmtree(L.a.root / "logs" / "tsan-dur", ignore_errors=True)
+                (L.a.root / "logs" / "tsan-dur").mkdir(parents=True)
+                env["TSAN_OPTIONS"] = (f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
+                                       f"log_path={L.a.root / 'logs' / 'tsan-dur'}/report")
+                wrap = lambda c: nopreload(["setarch", "-R", *c])  # noqa: E731
+            seams = (lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c)) if flavour == "hooks" else wrap
+            bd = L.build(f"dur-{key}-{flavour}", {"rel": "Release", "hooks": "Release", "asan": "Debug",
+                                                 "dbg": "Debug", "tsan": "RelWithDebInfo"}[flavour], py=py,
+                         san={"asan": "address-undefined", "tsan": "thread"}.get(flavour, "none"), wrap=seams)
+            pkg = L.stage(f"dur-{key}-{flavour}", bd)
+            env["PYTHONPATH"] = str(pkg)
+            L.check_module(py, pkg, env, wrap=wrap)
+            builds[key, flavour] = env, wrap
+        env, wrap = builds[key, flavour]
+        n = max(1, round(n * L.a.dur_scale)) if rigor else n
+        rc, out = run(wrap([py, SRC / "demo" / "ci" / "durability.py", "--first", base, "--count", n, "--modes", modes,
+                            "--jobs", L.a.jobs, *["--floors"] * (rigor and n >= 200)]), L.log, env=env, timeout=86400)
+        summary = re.findall(r"^durability: .*$", out, re.M)
+        L.notes.append(f"{key} {flavour} {modes or 'plain'}: {summary[-1] if summary else f'no summary, rc={rc}'}")
+        if rc:
+            bad.append(f"{key} {flavour} {modes or 'plain'} rc={rc}: "
+                       + "; ".join(re.findall(r"^FAILED .*$", out, re.M)[:2]))
+    if (L.a.root / "logs" / "tsan-dur").is_dir() and tsan_count(L, L.a.root / "logs" / "tsan-dur", stock=False):
+        bad.append("TSan findings")
+    if bad:
+        raise Fail("; ".join(bad))
+
+
 LEGS = {"c-asan": leg_c_asan, "c-bind-314t": leg_c_bind_314t, "c-tsan": leg_c_tsan, "c-rel": leg_c_rel,
         "py-asan": leg_py_asan, "ft-tsan": leg_ft_tsan, "ft-tsan-full": leg_ft_tsan_full, "static": leg_static,
         "typing": leg_typing, "pkg": leg_pkg, "mutation": leg_mutation, "perf": leg_perf,
         "oracle": leg_oracle, "fuzz": leg_fuzz, "py-314t-hooks": leg_py_314t_hooks,
-        "py-313-hooks": leg_py_313_hooks,
+        "py-313-hooks": leg_py_313_hooks, "durability": leg_durability,
         **{f"py-{k}": (lambda L, k=k: leg_py(L, k)) for k in ["312", "313", "314", "314t", "dbg", "dbgft"]},
         **{f"lab-{k}": (lambda L, k=k: leg_lab(L, k)) for k in ["313", "314t"]}}
 
@@ -953,6 +1024,8 @@ def main() -> int:
     ap.add_argument("--perf-base", help="perf leg: A/B this checkout against this tree or git ref, or ref A against "
                                          "ref B with A..B (else SKIP)")
     ap.add_argument("--perf-reps", default="7", help="perf leg: interleaved repetitions per benchmark")
+    ap.add_argument("--dur-scale", type=float, default=1.0,
+                    help="rigor: a share of the durability campaign (the durability leg, pkg's sdist row)")
     a = ap.parse_args()
     kill_live_on_signals()
     a.root = a.root.resolve()
