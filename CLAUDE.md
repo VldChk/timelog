@@ -652,7 +652,7 @@ may hold around its timelog calls; `tl_on_drop_fn` in `timelog.h` is the contrac
 3. **Tombstone correctness**: Coalescing, filtering, edge overlaps
 4. **Concurrency**: Multiple readers, reader vs writer, background worker
 5. **Error paths**: `ENOMEM` recovery, cleanup on failure
-6. **Invariant preservation**: Run validators after every operation (debug)
+6. **Invariant preservation**: Run validators after every operation (`tl_validate`, compiled into every build)
 
 ### Sanitizers (Non-Negotiable)
 
