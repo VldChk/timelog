@@ -148,8 +148,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   When the error itself cannot be allocated, the write returns normally instead, and `busy_events` counts it.
   A write raises it only for its own backpressure. When code the write calls before it stores anything, or between
   `extend()`'s chunks (an `extend()` input, a sized input's `__iter__`, a `bulk_append()` objects sequence, a
-  timestamp's `__index__`), lets another write's `TimelogBusyError` out, the write raises `TimelogError` from it: that
-  write is stored, and this one stored nothing but the rows an `extend()` note names.
+  timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
+  `TimelogBusyError` out, the write raises `TimelogError` from it: that write is stored, and this one stored nothing
+  but the rows an `extend()` note names. A signal handler's `TimelogBusyError` in the backpressure wait of a stored
+  `append`, `log[ts] = obj`, `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
@@ -164,9 +166,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
   inserted`. The note is always the call's own: one that an `extend()` run by the input left on its error is
-  dropped. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as CPython can hand one
-  `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be another
-  `extend()`'s:
+  dropped. An error other code can hold, such as the exception a failed `concurrent.futures.Future` raises to every
+  caller, is never changed: a copy of its type takes the note, raised from it, or `TimelogError` does when
+  `copy.copy` cannot make one. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as
+  CPython can hand one `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be
+  another `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
   engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of

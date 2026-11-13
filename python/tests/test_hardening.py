@@ -381,7 +381,9 @@ _DUR_D2_SCRIPT = textwrap.dedent("""
                 kept.append(e)                  # kept, as a loader keeps its errors for a report
             finally:
                 _testcapi.remove_mem_hooks()
-            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")]])
+            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")],
+                          err is kept[16], getattr(err, "__cause__", None) is kept[16],
+                          getattr(kept[16], "__notes__", [])])
         print(json.dumps({"shared": kept[16] is kept[19], "calls": calls}))
 
     main()
@@ -395,9 +397,11 @@ def test_f264_extend_never_notes_a_memory_error_cpython_shares():
     _need_set_nomemory()
     out = _child(_DUR_D2_SCRIPT)
     assert out["shared"], f"trigger not reached, CPython handed out fresh MemoryErrors: {out}"
-    (stored1, notes1), (stored2, notes2) = out["calls"]
+    (stored1, notes1, *shared1), (stored2, notes2, *_) = out["calls"]
     assert stored1 == 1024 and notes1 == ["extend(): 1024 record(s) from this iterable were committed before this "
                                           "error; later records were not inserted"], out
+    # dur-e-2: seen at once, before the second call, whose note drop (F-266) would wipe a note on the shared object
+    assert shared1 == [False, True, []], f"[raised it, raised from it, its notes]: the note went on it: {out}"
     assert stored2 == 0 and notes2 == [], f"an extend that stored nothing carries a note: {out}"
 
 
@@ -431,6 +435,11 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
             other_write()
             return 5
 
+    class Step(int):        # dur-e-4: del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            other_write()
+            return int(self) != other
+
     def gen(at):
         for i in range(3000):
             if i == at:
@@ -463,6 +472,7 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
               ("delete", lambda log: log.delete(0, Ts()), 2),
               ("cutoff", lambda log: log.cutoff(Ts()), 2),
               ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts())), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2),
               ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
               ("delete_before", lambda log: log.delete_before(Ts()), 2)]
     for name, write, left in writes:
@@ -486,37 +496,67 @@ def test_f266_an_extend_note_is_only_ever_the_call_s_own():
     class SourceDown(Exception):
         pass
 
-    def archive_load():     # another log's extend(): commits 2,048 rows, then raises with its note
+    def archive_load(err):  # another log's extend(): commits 2,048 rows, then raises with its note
         def batch():
             yield from ((10_000 + j, j) for j in range(2500))
-            raise SourceDown
+            raise err
         archive = Timelog(maintenance="disabled", busy_policy="silent")
         try:
             archive.extend(batch())
         finally:
             archive.close()
 
-    def gen(at):
+    def gen(at, err=SourceDown):
         for i in range(3000):
             if i == at:
-                archive_load()
+                archive_load(err)
             yield (i, i)
 
     class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __init__(self, err=SourceDown):
+            self.err = err
+
         def __len__(self):
             return 3000
 
         def __iter__(self):
-            return gen(2500)
+            return gen(2500, self.err)
 
-    for name, load, stored in (("after a chunk", lambda log: log.extend(gen(1500)), 1024),
-                               ("before a chunk", lambda log: log.extend(gen(500)), 0),
-                               ("sized", lambda log: log.extend(Sized()), 0)):
+    for name, load, stored, err in (("after a chunk", lambda log: log.extend(gen(1500)), 1024, SourceDown),
+                                    ("before a chunk", lambda log: log.extend(gen(500)), 0, SourceDown),
+                                    ("sized", lambda log: log.extend(Sized()), 0, SourceDown),
+                                    # dur-e-3: a Ctrl-C in the archive's load, a BaseException the drop must take too
+                                    ("sized, Ctrl-C", lambda log: log.extend(Sized(KeyboardInterrupt)), 0,
+                                     KeyboardInterrupt)):
         log = Timelog(maintenance="disabled", busy_policy="silent")
-        with pytest.raises(SourceDown) as ei:
+        with pytest.raises(err) as ei:
             load(log)
         notes = [n for n in getattr(ei.value, "__notes__", []) if n.startswith("extend(): ")]
         assert (len(log), notes) == (stored, [_NOTE.format(stored)] if stored else []), name
+        log.close()
+
+    # dur-e-5: the caller's own note that only starts as timelog's does stays, in the C stream and the facade's drop
+    mine = "extend(): failed in batch 7 of source s3://bucket/x"
+
+    def rows():
+        yield from ((i, i) for i in range(1500))
+        e = SourceDown()
+        e.add_note(mine)
+        raise e
+
+    class Mine:
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows()
+
+    for name, load, notes in (("iterator", lambda log: log.extend(rows()), [mine, _NOTE.format(1024)]),
+                              ("sized", lambda log: log.extend(Mine()), [mine])):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(SourceDown) as ei:
+            load(log)
+        assert ei.value.__notes__ == notes, f"{name}: the caller's own note is dropped"
         log.close()
 
 
@@ -571,6 +611,189 @@ def test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note():
                 log.extend(rows(unit_at), insert_on_error=True)
         notes = [_NOTE.format(stored)] if stored else []
         assert (len(log), getattr(ei.value, "__notes__", [])) == (stored, notes), f"{stored} rows stored"
+        log.close()
+
+
+class _SourceDown(Exception):
+    pass
+
+
+class _FetchError(Exception):   # copy.copy rebuilds an error from its args: this __init__ takes others
+    def __init__(self, url, status):
+        super().__init__(f"{url}: {status}")
+
+
+def _failed_future(exc):
+    import concurrent.futures as cf
+
+    fut = cf.Future()
+    fut.set_exception(exc)
+    return fut
+
+
+def test_f270_a_shared_error_is_copied_with_the_call_s_own_note():
+    """F-270 (dur-e-1): a failed concurrent.futures.Future raises one stored exception to every caller of result().
+    extend() wrote its note on that object, and the next extend() whose input raised it dropped the note or swapped in
+    its own: a loader that resumed after the note it read lost or doubled rows. An error other code can hold now comes
+    as a copy of its type with the call's own note, raised from it, and stays as it was; with no note to add or drop,
+    as it is."""
+    fut = _failed_future(_SourceDown("upstream down"))
+    held = fut.exception()
+
+    def rows(name, fail_at, start=0):
+        for i in range(start, 3000):
+            if i == fail_at:
+                fut.result()
+            yield (i, (name, i))
+
+    logs, errors = {}, {}
+    for name, fail_at in (("a", 1500), ("b", 500)):   # a stores a chunk of 1,024 first, b nothing
+        logs[name] = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(_SourceDown) as ei:
+            logs[name].extend(rows(name, fail_at))
+        errors[name] = ei.value
+    assert getattr(held, "__notes__", []) == [], "the Future's exception changed"
+    for name, stored in (("a", 1024), ("b", 0)):
+        err, notes = errors[name], [_NOTE.format(stored)] if stored else []
+        assert (err is held, err.__cause__ is held, len(logs[name]), getattr(err, "__notes__", [])) == \
+            (not stored, bool(stored), stored, notes), name
+        logs[name].extend(rows(name, None, stored))   # the documented resume, after the note's count
+        assert sorted(ts for ts, _ in logs[name]) == list(range(3000)), f"{name}: rows lost or doubled"
+        logs[name].close()
+
+    kept = _SourceDown("kept for a report")   # an error a caller kept and its input raises again
+    kept.add_note(_NOTE.format(2048))         # with the note of the extend() that raised it first
+
+    def again(at):
+        for i in range(3000):
+            if i == at:
+                raise kept
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return again(2500)
+
+    for name, load, stored in (("iterator", lambda log: log.extend(again(1500)), 1024),
+                               ("sized", lambda log: log.extend(Sized()), 0)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(_SourceDown) as ei:
+            load(log)
+        err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+        assert (err is kept, err.__cause__ is kept, len(log), err.__notes__) == (False, True, stored, notes), name
+        assert kept.__notes__ == [_NOTE.format(2048)], f"{name}: the kept error changed"
+        log.close()
+
+
+def test_f270_a_held_error_at_the_skip_warning_stays_as_it_was():
+    """F-270 with F-269: extend() wrote the stream's note onto the error that closing its input raised. A warning hook
+    can raise an object it holds there: the next call raised it with the old count, and the documented resume lost
+    those rows. The note now goes on a copy raised from it."""
+    import warnings
+
+    held = RuntimeError("held by the caller's module")
+
+    def hook(message, category, filename, lineno, file=None, line=None):
+        if category is RuntimeWarning:
+            raise held
+
+    def rows(unit_at):
+        yield ("bad", 0)                       # skipped under insert_on_error=True, warned when extend() closes it
+        for i in range(3000):
+            yield (i, i)
+            if i == unit_at:
+                yield (10**15, "us")           # the time-unit warning, an error here, stops the C stream
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("error", UserWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = hook
+            for unit_at, stored in ((2099, 2048), (499, 0)):   # after two chunks; before the first
+                log = Timelog(maintenance="disabled", busy_policy="silent")
+                with pytest.raises(RuntimeError) as ei:
+                    log.extend(rows(unit_at), insert_on_error=True)
+                err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+                assert (err is held, err.__cause__ is held, len(log), getattr(err, "__notes__", [])) == \
+                    (not stored, bool(stored), stored, notes), f"{stored} rows stored"
+                assert getattr(held, "__notes__", []) == [], "the held error changed"
+                log.extend((i, i) for i in range(stored, 3000))   # the documented resume
+                assert sorted(ts for ts, _ in log) == list(range(3000)), f"{stored}: rows lost or doubled"
+                log.close()
+    finally:
+        warnings.showwarning = shown
+
+
+def test_f270_a_shared_error_that_cannot_be_copied_comes_as_timelog_error():
+    """F-270: a shared error copy.copy cannot rebuild, whose __init__ takes other arguments than its args, comes as
+    TimelogError with the call's note, raised from it, in the C stream and the facade; the error stays as it was."""
+    import copy
+
+    from timelog import TimelogError
+
+    fut = _failed_future(_FetchError("s3://bucket/x", 503))
+    held = fut.exception()
+    with pytest.raises(TypeError):
+        copy.copy(held)                        # trigger: no copy can be made
+    kept = _FetchError("s3://bucket/y", 500)   # a kept error with another extend()'s note
+    kept.add_note(_NOTE.format(2048))
+
+    def rows(at, raise_it):
+        for i in range(3000):
+            if i == at:
+                raise_it()
+            yield (i, i)
+
+    def again():
+        raise kept
+
+    class Sized:
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(2500, again)
+
+    for name, load, stored, cause in (("iterator", lambda log: log.extend(rows(1500, fut.result)), 1024, held),
+                                      ("sized", lambda log: log.extend(Sized()), 0, kept)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(TimelogError) as ei:
+            load(log)
+        notes = [_NOTE.format(stored)] if stored else []
+        assert (type(ei.value), ei.value.__cause__ is cause, len(log), ei.value.__notes__) == \
+            (TimelogError, True, stored, notes), name
+        log.close()
+    assert (getattr(held, "__notes__", []), kept.__notes__) == ([], [_NOTE.format(2048)]), "a shared error changed"
+
+
+def test_f270_an_error_only_the_input_holds_is_raised_itself_with_its_note():
+    """F-270: the common failures, a bad row or an error of the input after a commit, raise the input's own error with
+    the note, as before: only an error other code can hold is copied."""
+    made = []
+
+    def bad_source():
+        e = _SourceDown("source down")
+        made.append(id(e))                     # an id holds no reference
+        return e
+
+    def rows(bad):
+        yield from ((i, i) for i in range(1500))
+        if bad:
+            yield ("bad", 0)                   # the facade's check raises TypeError
+        raise bad_source()
+
+    for name, bad, err_type in (("bad row", True, TypeError), ("input's error", False, _SourceDown)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(err_type) as ei:
+            log.extend(rows(bad))
+        assert (ei.value.__cause__, len(log), ei.value.__notes__) == (None, 1024, [_NOTE.format(1024)]), name
+        if not bad:
+            assert id(ei.value) == made[-1], "the input's error was copied"
         log.close()
 
 

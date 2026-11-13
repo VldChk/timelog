@@ -62,7 +62,8 @@ from timelog._api import (
     CompactionConfig,
     TimelogOptions,
     _coerce_ts,
-    _drop_extend_notes,
+    _is_extend_note,
+    _renote,
     _slice_to_iter,
 )
 
@@ -492,8 +493,10 @@ class Timelog(_CTimelog):
         except TimelogBusyError as e:   # another write's, from the input: no row is stored (F-265)
             raise TimelogError(_NOT_OWN) from e
         except BaseException as e:      # an extend() the input ran left its note (F-266)
-            _drop_extend_notes(e)
-            raise
+            r = _renote(e)
+            if r is e:
+                raise
+            raise r from e
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         except BaseException as e:
@@ -501,10 +504,10 @@ class Timelog(_CTimelog):
                 try:
                     stream.close()
                 except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-                    own = [n for n in getattr(e, "__notes__", ()) if isinstance(n, str) and n.startswith("extend(): ")]
-                    if own and type(c) is not MemoryError:   # never on one CPython may share (F-264)
-                        c.__notes__ = [*getattr(c, "__notes__", ()), *own]
-                    raise
+                    r = _renote(c, next((n for n in getattr(e, "__notes__", ()) if _is_extend_note(n)), None))
+                    if r is c:
+                        raise
+                    raise r from c
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.
@@ -741,8 +744,12 @@ class Timelog(_CTimelog):
             ValueError: If slice step is not None or 1, or point delete at TL_TS_MAX.
         """
         if isinstance(key, slice):
-            if key.step is not None and (isinstance(key.step, bool) or not isinstance(key.step, int) or key.step != 1):
-                raise ValueError(f"slice step must be None or 1, not {key.step!r}")
+            step = key.step
+            try:
+                if step is not None and (isinstance(step, bool) or not isinstance(step, int) or step != 1):
+                    raise ValueError(f"slice step must be None or 1, not {step!r}")
+            except TimelogBusyError as e:   # another write's, from an int subclass step's __ne__ or __repr__ (F-265)
+                raise TimelogError(_NOT_OWN) from e
             t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)
             t2 = TL_TS_MAX if key.stop is None else _coerce_ts(key.stop)
             super().delete_range(t1, t2)
