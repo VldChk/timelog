@@ -14,18 +14,22 @@ bug. Every action and every harness names the C lines it stands for at 5476c3e. 
 
 ## Tools
 
-TLC 2.19 from `tla2tools.jar` on Java 21. CBMC 6.11. GCC with ASan and UBSan for the enumerations.
+TLC 2.19, the `tla2tools.jar` of the TLA+ tools release v1.7.4
+(https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), on Java 21. CBMC 6.11. GCC with ASan and UBSan for the
+enumerations.
 
 ## TLA+ models
 
-Run one configuration from its folder. TLC writes its state files under the metadir; delete it after the run.
+Run one configuration from its folder. Set TLA2TOOLS to the jar's path and TLC_STATES to a folder on disk for TLC's
+state files, and delete that folder after the run. Not a tmpfs /tmp: there the state queue sits in memory beside
+the 3 GB heap.
 
     cd docs/internals/formal/tla
-    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar tla2tools.jar -workers 2 \
-        -metadir /tmp/tlc-states -config RL_data.cfg RecordLife.tla
+    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar "$TLA2TOOLS" -workers 2 \
+        -metadir "$TLC_STATES" -config RL_data.cfg RecordLife.tla
 
-The binding models run the same way from `tla/binding`. Counts below are distinct states. With these flags no run
-went above 3.4 GB of memory.
+The binding models run the same way from `tla/binding`. Counts below are distinct states. With these flags and the
+state files on disk, no run went above 3.4 GB of memory.
 
 ### RecordLife.tla
 
@@ -131,15 +135,17 @@ Each harness in `proofs/` is one C file over the real code, compiled unmodified.
 with GCC instead, the same file becomes BEU, a bounded exhaustive enumeration: it replays every sequence of choices
 depth first, under ASan, UBSan and `TL_DEBUG`, and stops at the first failed check with the choices that reach it.
 
-`proofs/beu.sh TREE HARNESS [-DNAME=V ...]` copies this checkout's `core/` to `OUT/src-TREE`, plants the bug named by
-TREE with `proofs/mutants.py` unless TREE is `tip`, builds it and runs the harness. OUT defaults to
-`/tmp/timelog-beu`. Set WRAP to a command prefix if sanitizers need one on your machine.
+`proofs/beu.sh TREE HARNESS [-DNAME=V ...]` builds the harness against `proofs/tree.sh`'s copy of this checkout's
+`core/`, `OUT/src-TREE-KEY`, with the bug named by TREE planted by `proofs/mutants.py` unless TREE is `tip`, and runs
+it. KEY hashes every file under `core/` and `mutants.py`, so an edited checkout gets a fresh copy: a proof never
+runs on older code. OUT defaults to `/tmp/timelog-beu`. Set WRAP to a command prefix if sanitizers need one on your
+machine.
 
     docs/internals/formal/proofs/beu.sh tip mem_harness -DNOPS=6 -DNEXTRA=2
     docs/internals/formal/proofs/beu.sh PL-01 mem_harness -DNOPS=6 -DNEXTRA=2
 
-`proofs/cbmc.sh TREE HARNESS TIMEOUT [-DNAME=V ... cbmc args]` runs CBMC on a tree that `beu.sh` prepared. Set CBMC to
-the binary and CAP to a command prefix that caps memory.
+`proofs/cbmc.sh TREE HARNESS TIMEOUT [-DNAME=V ... cbmc args]` runs CBMC on `tree.sh`'s copy, the same one. Set CBMC
+to the binary and CAP to a command prefix that caps memory.
 
     docs/internals/formal/proofs/cbmc.sh tip filter_harness 3600 -DNREC=4 --unwind 6
 
@@ -175,7 +181,8 @@ tried on `eng_harness.c`, which drives the whole engine through its public API.
 ### CBMC proofs: `proofs/cbmc/`
 
 The CP12 review's CBMC proofs, written at e36001e and rerun at 5476c3e, with the bounds, pointer, signed and unsigned
-overflow, conversion, division and unwinding checks:
+overflow, conversion, division and unwinding checks. `proofs/cbmc/run.sh HARNESS FUNCTION [cbmc args]` runs one on
+this checkout's `core/` itself; CBMC and CAP as above:
 
     docs/internals/formal/proofs/cbmc/run.sh lb_harness.c harness_lb --unwind 10
 
