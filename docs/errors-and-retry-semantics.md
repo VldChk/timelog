@@ -80,6 +80,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
 | `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion and Ctrl-C below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
+| `extend` | `TimelogError` raised from the input's error, with or without a note | That error is one other code can hold and no copy of its type can be made, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
@@ -92,6 +93,12 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
   `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
   the request.
+- `extend()` never changes an error that other code can hold, such as the exception a failed
+  `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
+  call's, it raises a copy of the same type, with the call's own note only and the original as its `__cause__`. When
+  `copy.copy` cannot make one, such as for an exception whose `__init__` takes other arguments than its `args`, it
+  raises `TimelogError` with that note, from the original. An error that only the input holds, such as one it
+  raises as it builds it, is raised itself with the note.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

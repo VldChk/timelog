@@ -101,12 +101,35 @@ def _is_extend_note(n: object) -> bool:
     return count.isascii() and count.isdigit()
 
 
-def _drop_extend_notes(e: BaseException) -> None:
-    """F-266: drop the notes another extend() left on an error of code extend() called, so an extend() note on it is
-    the call's own. The list is replaced, never edited: CPython can share a MemoryError between threads (F-264)."""
+_SHARED = "the error of code this write called is shared and cannot be copied: it is this error's __cause__"
+
+
+def _renote(e: BaseException, note: str | None = None) -> BaseException:
+    """The error extend() raises for e, an error of code it called, as the C binding's tl_py_not_own makes it: without
+    another extend()'s note (F-266), with the call's own note when given (F-269). e itself when no note comes or goes.
+    Else a copy with the notes in a new list, which the caller raises from e: its except clause holds e, so a change
+    to e could reach other code (F-270). A plain MemoryError's copy is a fresh one (F-264). When no copy of e's type
+    can be made, TimelogError takes the notes, but a MemoryError goes as it is (D6)."""
     notes = getattr(e, "__notes__", None)
-    if isinstance(notes, list) and any(_is_extend_note(n) for n in notes):
-        e.__notes__ = [n for n in notes if not _is_extend_note(n)]
+    if notes is not None and not isinstance(notes, list):
+        return e
+    keep = [n for n in notes or () if not _is_extend_note(n)]
+    if note is None and len(keep) == len(notes or ()):
+        return e
+    try:
+        import copy
+        c = MemoryError() if type(e) is MemoryError else copy.copy(e)
+    except Exception:  # noqa: BLE001 - any copy failure takes the fallback
+        c = e
+    if c is e or type(c) is not type(e):
+        if type(e) is MemoryError:
+            return e
+        c = TimelogError(_SHARED)
+    try:
+        c.__notes__ = keep if note is None else [*keep, note]
+    except Exception:  # noqa: BLE001 - notes that cannot be set: e goes as it is
+        return e
+    return c
 
 
 def _coerce_ts(x: object) -> int:
