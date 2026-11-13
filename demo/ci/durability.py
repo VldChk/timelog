@@ -53,6 +53,8 @@ MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
 PIDS = itertools.count(1)    # payload ids, unique in the process: a program's payloads can die in a later one
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
+GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
+gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
 FAMILIES = ("stream", "ooo", "bulk", "retention", "upsert", "lifecycle", "policies", "readers", "hostile", "errors")
 PHASES = {"append": 6, "ooo": 2, "extend": 4, "bulk": 3, "edge": 1, "delete": 4, "upsert": 2, "cutoff": 1,
           "flush": 3, "compact": 2, "stopstart": 1, "gc": 1, "hold": 2, "finish": 2, "reads": 2, "spans": 1,
@@ -101,7 +103,7 @@ class H(P):
     def __del__(self):
         FREED.append(self.k)
         act = ACT[0]
-        if act is not None and threading.get_ident() == MAIN:
+        if act is not None and not GC[0] and threading.get_ident() == MAIN:   # from a drain: after the engine work
             act(self.k)
 
 
@@ -324,7 +326,7 @@ class Program:
         r = self.rng
         if self.every_op:
             return r.randint(1, 30)
-        if self.family == "bulk" and r.random() < 1 / 40:
+        if self.family == "bulk" and r.random() < 1 / 10:
             return 300_000          # past 2**18 records: the branchy lower_bound of one run
         return int(math.exp(r.uniform(0, math.log(3000))))
 
@@ -560,6 +562,7 @@ class Program:
 
     def check(self, full=True, fold=False):
         ACT[0] = None
+        self.flushq(self.s)   # the effects of an armed read are booked by no write
         self.c["checks"] += 1
         self.check_freed()
         if full or fold:
@@ -827,6 +830,8 @@ class Program:
         objs = [o for _, o in rows]
         objs = tuple(objs) if r.random() < .3 else objs
         self.write(s, rows, lambda: s.log.bulk_append(ts, objs, mostly_ordered=r.choice((None, True, False))))
+        if len(rows) > 1 << 18:   # point reads inside that one run, before a flush cuts it into pages
+            self.surfaces(s)
 
     def p_edge(self):
         """Rows at TL_TS_MIN and TL_TS_MAX - 1 through each write; TL_TS_MAX and a row below the floor refused."""
@@ -1093,10 +1098,11 @@ class Program:
     # ---- adversity ----------------------------------------------------------------------------------------------
     def hostile(self, k):
         """What a payload's __del__ does while a call drains it: write, delete or read in the band HB, flush, collect,
-        open a reader, raise. Effects are queued: they happened after the engine work of the call."""
+        open a reader, raise. Effects are queued: a drain runs after the engine work of its call, and the drain guard
+        runs no drain inside it (a collection's __del__ is idle, GC)."""
         s, r = self.s, random.Random(self.seed * 1_000_003 + k)
         self.c["reentrant_del"] += 1
-        a = r.randrange(8)
+        a, was, self.inflight = r.randrange(8), self.inflight, False   # a timer's Ctrl-C waits for the call
         try:
             if a < 2:
                 rows = [(HB + r.randrange(1 << 20), self.pay("p")) for _ in range(1 if a == 0 else r.randint(2, 40))]
@@ -1128,6 +1134,8 @@ class Program:
                 raise ValueError("a hostile __del__ raised")
         except (MemoryError, TimelogError):
             pass
+        finally:
+            self.inflight = was
 
     def p_hostile(self):
         """Payloads whose __del__ calls back into the log, in cycles and through the log, then their rows deleted and
