@@ -691,7 +691,7 @@ python/timelog/                    # Pure Python facade (_api.py + __init__.py)
 python/tests/                      # Python facade tests (pytest)
 lab/                               # Resilience lab (private, on local branches only): oracle-driven concurrency/property harness
 demo/                              # Benchmark harnesses: timelog_benchmark.py (methodology), bench_api.py (API micro-benchmark), the native benchmark
-demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner, validation matrix, mutation ratchet)
+demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner, validation matrix, mutation ratchet, durability harness)
 benchmarks/                        # Interleaved A/B runner ab.py and its micro benchmarks micro.py, micro.c (see docs/PERFORMANCE_METHODOLOGY.md)
 ```
 
@@ -941,12 +941,13 @@ there needs `git add -f`. In manual mode `Differential.compact()` drains `maint_
 ### Validation Matrix
 
 ```bash
-python3 demo/ci/validate_matrix.py --root DIR --tier quick         # c-asan, py-313, py-314t, static
+python3 demo/ci/validate_matrix.py --root DIR --tier quick         # c-asan, py-313, py-314t, static, durability
 python3 demo/ci/validate_matrix.py --root DIR --tier full          # every leg
 python3 demo/ci/validate_matrix.py --root DIR --legs lab-313,lab-314t
 ```
 
-Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`). A leg whose
+Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`; the rigor tier's
+durability campaign also needs `315`). A leg whose
 prerequisite is missing is SKIP with its reason, and any tier then exits 3. A checkout
 without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 `docs/testing-and-ci.md`.
