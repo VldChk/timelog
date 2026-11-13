@@ -1014,7 +1014,13 @@ class Program:
         gc.collect()
         self.check_freed()
         self.check_refs()
-        kept = {i for t in self.stores if t is not s and not t.log.closed for i in map(id, gc.get_referents(t.log))}
+        kept = {id(o): o for t in self.stores if t is not s and not t.log.closed for o in gc.get_referents(t.log)}
+        todo = list(kept.values())
+        while todo:   # a hostile payload's peer lives as long as the payload
+            p = getattr(todo.pop(), "peer", None)
+            if p is not None and id(p) not in kept:
+                kept[id(p)] = p
+                todo.append(p)
         for k, o in list(self.pays.items()):
             if type(o) is weakref.ref:
                 if o() is not None and id(o()) not in kept and not any(k in h.pids for h in self.held):
@@ -1182,6 +1188,7 @@ class Program:
                     self.held_seal(s)
                 else:
                     a, b = sorted((self.pick(s), self.pick(s)))
+                    self.flushq(s)   # what earlier reads' drains did came before this read's snapshot
                     try:
                         got = self.armed(lambda: self.read(s, a, b))
                     except MemoryError:
