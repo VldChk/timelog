@@ -479,6 +479,47 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
     busy.close()
 
 
+def test_f266_an_extend_note_is_only_ever_the_call_s_own():
+    """F-266 (dur-d-8): an extend() input that ran a failing extend() of another log let that call's note out with its
+    error, and the outer extend() added its own after it, or none: a caller that resumed after the first note skipped
+    rows never stored. The error now carries only the call's own note, or none when it stored nothing."""
+    class SourceDown(Exception):
+        pass
+
+    def archive_load():     # another log's extend(): commits 2,048 rows, then raises with its note
+        def batch():
+            yield from ((10_000 + j, j) for j in range(2500))
+            raise SourceDown
+        archive = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            archive.extend(batch())
+        finally:
+            archive.close()
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                archive_load()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(2500)
+
+    for name, load, stored in (("after a chunk", lambda log: log.extend(gen(1500)), 1024),
+                               ("before a chunk", lambda log: log.extend(gen(500)), 0),
+                               ("sized", lambda log: log.extend(Sized()), 0)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(SourceDown) as ei:
+            load(log)
+        notes = [n for n in getattr(ei.value, "__notes__", []) if n.startswith("extend(): ")]
+        assert (len(log), notes) == (stored, [_NOTE.format(stored)] if stored else []), name
+        log.close()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
 def test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note():
     """F-267 (dur-d-3): the C stream that stores the facade's checked rows runs no bytecode, so a Ctrl-C waited until

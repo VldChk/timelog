@@ -89,6 +89,14 @@ _NOT_OWN = ("another write's TimelogBusyError, raised in code this write called:
             "this write stored nothing but the rows an extend() note names")
 
 
+def _drop_extend_notes(e: BaseException) -> None:
+    """F-266: drop the notes another extend() left on an error of code extend() called, so an extend() note on it is
+    the call's own. The list is replaced, never edited: CPython can share a MemoryError between threads (F-264)."""
+    notes = getattr(e, "__notes__", None)
+    if isinstance(notes, list) and any(isinstance(n, str) and n.startswith("extend(): ") for n in notes):
+        e.__notes__ = [n for n in notes if not (isinstance(n, str) and n.startswith("extend(): "))]
+
+
 def _coerce_ts(x: object) -> int:
     """Coerce x to an int64 timestamp via ``__index__``.
 

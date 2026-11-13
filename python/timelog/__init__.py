@@ -62,6 +62,7 @@ from timelog._api import (
     CompactionConfig,
     TimelogOptions,
     _coerce_ts,
+    _drop_extend_notes,
     _slice_to_iter,
 )
 
@@ -490,6 +491,9 @@ class Timelog(_CTimelog):
             stream = Timelog._stream(self, rows, objects, insert_on_error)
         except TimelogBusyError as e:   # another write's, from the input: no row is stored (F-265)
             raise TimelogError(_NOT_OWN) from e
+        except BaseException as e:      # an extend() the input ran left its note (F-266)
+            _drop_extend_notes(e)
+            raise
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         finally:

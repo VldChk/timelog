@@ -516,7 +516,10 @@ static int tl_py_raise_busy(PyTimelog* self, const char* msg)
  * - F-265: another write's TimelogBusyError (stored, never retry) is raised as
  *   TimelogError from it: this write stored nothing but the rows an extend()
  *   note names. If that cannot be built, its MemoryError says the same.
- * Returns NULL, the error set.
+ * - F-266: another extend()'s note goes, so an extend() note on the error is
+ *   the call's own, which extend() adds after this.
+ * The notes are replaced from a snapshot, never edited in place: CPython can
+ * share a MemoryError between threads (F-264). Returns NULL, the error set.
  */
 static PyObject* tl_py_not_own(PyTimelog* self)
 {
@@ -534,6 +537,27 @@ static PyObject* tl_py_not_own(PyTimelog* self)
         PyException_SetCause(err, exc);   /* steals exc */
         exc = err;
     }
+    PyObject* notes = exc != NULL ? PyObject_GetAttrString(exc, "__notes__") : NULL;
+    PyObject* seq = notes != NULL && PyList_Check(notes) ? PySequence_Tuple(notes) : NULL;
+    PyObject* keep = seq != NULL ? PyList_New(0) : NULL;
+    int drop = 0;
+    for (Py_ssize_t i = 0; keep != NULL && i < PyTuple_GET_SIZE(seq); i++) {
+        PyObject* note = PyTuple_GET_ITEM(seq, i);
+        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
+        PyErr_Clear();   /* a note UTF-8 cannot hold is kept */
+        if (s != NULL && strncmp(s, "extend(): ", 10) == 0) {
+            drop = 1;
+        } else if (PyList_Append(keep, note) < 0) {
+            Py_CLEAR(keep);
+        }
+    }
+    if (drop && keep != NULL) {
+        (void)PyObject_SetAttrString(exc, "__notes__", keep);
+    }
+    Py_XDECREF(keep);
+    Py_XDECREF(seq);
+    Py_XDECREF(notes);
+    PyErr_Clear();
     PyErr_SetRaisedException(exc);
     return NULL;
 }

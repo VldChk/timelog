@@ -3499,6 +3499,11 @@ mut("F-265", "py", "killed",
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
+mut("F-266", "py", "killed",
+    (PYT, "    if (drop && keep != NULL) {\n", "    if (0 && drop && keep != NULL) {   /* MUTANT: other notes stay */\n"),
+    kills="test_f266_an_extend_note_is_only_ever_the_call_s_own",
+    why="an extend() run by the input leaves its note on the error, before the call's own or alone: a caller resuming "
+        "after it skips rows never stored (test_f266_an_extend_note_is_only_ever_the_call_s_own)")
 mut("F-267", "py", "killed",
     (PYT, "            if (!PyGen_Check(it) && PyErr_CheckSignals() < 0) {\n                goto error_stream;\n            }\n"
           "            continue;\n",
