@@ -3484,6 +3484,14 @@ mut("DB-3", "enum", "killed",
     ("core/src/query/tl_point.c", "        memcpy(new_arr, result->records, result->count * sizeof(tl_record_t));\n",
      "        memcpy(new_arr, result->records, (result->count - 1) * sizeof(tl_record_t));   /* MUTANT */\n"),
     why="a point result's growth copies one record fewer: its first match is garbage (E0: a0 a0)")
+mut("DB-2", "enum", "killed",
+    (MT, "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n\n    tl_status_t st = TL_OK;\n    tl_memrun_t* mr = NULL;\n",
+     "    TL_UNLOCK(mu, TL_LOCK_MEMTABLE_MU);\n    mt->last_inorder_ts = TL_TS_MIN;   /* MUTANT: reset first */\n\n"
+     "    tl_status_t st = TL_OK;\n    tl_memrun_t* mr = NULL;\n"),
+    (MT, "    mt->last_inorder_ts = TL_TS_MIN;\n    mt->active_bytes_est = 0;\n    mt->epoch++;\n",
+     "    mt->active_bytes_est = 0;\n    mt->epoch++;\n"), kills=_ENUM_FAULT,
+    why="a seal resets the run's in-order bound before its allocations: one that fails on memory leaves it at TL_TS_MIN, "
+        "and the next earlier append lands at the run's end (E2: bs a0, the fault on bs)")
 
 # ---- verify-dur-d: a stored write reports no MemoryError (F-263); extend's note never goes on a shared one (F-264)
 mut("F-263", "py", "killed",
