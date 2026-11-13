@@ -381,7 +381,9 @@ _DUR_D2_SCRIPT = textwrap.dedent("""
                 kept.append(e)                  # kept, as a loader keeps its errors for a report
             finally:
                 _testcapi.remove_mem_hooks()
-            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")]])
+            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")],
+                          err is kept[16], getattr(err, "__cause__", None) is kept[16],
+                          getattr(kept[16], "__notes__", [])])
         print(json.dumps({"shared": kept[16] is kept[19], "calls": calls}))
 
     main()
@@ -395,9 +397,11 @@ def test_f264_extend_never_notes_a_memory_error_cpython_shares():
     _need_set_nomemory()
     out = _child(_DUR_D2_SCRIPT)
     assert out["shared"], f"trigger not reached, CPython handed out fresh MemoryErrors: {out}"
-    (stored1, notes1), (stored2, notes2) = out["calls"]
+    (stored1, notes1, *shared1), (stored2, notes2, *_) = out["calls"]
     assert stored1 == 1024 and notes1 == ["extend(): 1024 record(s) from this iterable were committed before this "
                                           "error; later records were not inserted"], out
+    # dur-e-2: seen at once, before the second call, whose note drop (F-266) would wipe a note on the shared object
+    assert shared1 == [False, True, []], f"[raised it, raised from it, its notes]: the note went on it: {out}"
     assert stored2 == 0 and notes2 == [], f"an extend that stored nothing carries a note: {out}"
 
 
