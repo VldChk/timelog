@@ -2021,6 +2021,8 @@ class MatrixMachineryTests(unittest.TestCase):
         names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
         names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS + mutants.ENUM_RUNS + mutants.LF_RUNS}
         names |= {"oracle_fuzz_ops:14:"}
+        if (REPO_ROOT / "demo" / "ci" / "durability.py").is_file():   # F-261: a failed program is durability:<seed>:...
+            names.add("durability:")
         # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
         rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
         self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
