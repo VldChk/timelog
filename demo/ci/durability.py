@@ -1034,11 +1034,12 @@ class Program:
 
     def caller(self):
         """Code a write calls lets an error out (dur-d-6), at each site of caller_site in turn. The error: another
-        write's TimelogBusyError (F-265); a failing extend() of another log with its note, or its source's Ctrl-C
-        (F-266); the input's own, with a note of the caller's that starts as extend()'s (F-266); one other code holds:
-        a failed Future's or one copy.copy cannot rebuild, maybe kept with another extend()'s note, or CPython's shared
-        MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another write's busy
-        error comes as TimelogError raised from it, and an error other code holds stays as it was."""
+        write's TimelogBusyError, alone or two exception groups deep (F-265, F-276); a failing extend() of another log
+        with its note, or its source's Ctrl-C (F-266); the input's own, with a note of the caller's that starts as
+        extend()'s (F-266); one other code holds: a failed Future's or one copy.copy cannot rebuild, maybe kept with
+        another extend()'s note, or CPython's shared MemoryError (F-264, F-270). The write stores nothing but the rows
+        its own note names, another write's busy error comes as TimelogError raised from it, and an error other code
+        holds stays as it was."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
         a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
@@ -1052,6 +1053,12 @@ class Program:
             bt[0] += 1
             b.L.add(bt[0], none)
             b.log.append(bt[0], None)
+
+        def group():   # the tasks that ran that write let out a group, its busy error two groups deep (F-276)
+            try:
+                busy()
+            except TimelogBusyError as e:
+                raise ExceptionGroup("tasks failed", [GenError("a lookup"), ExceptionGroup("writes", [e])]) from None
 
         def nested():   # another log's extend() stores a chunk of 1,500 rows, then its source fails
             rows = [(a.L.n + k, None) for k in range(1500)]
@@ -1073,13 +1080,14 @@ class Program:
 
         def throw():
             raise held
-        for kind in ("busy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory"):
+        for kind in ("busy", "group", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory"):
             self.c["caller_" + kind] += 1
             held = fut = then = None
             stop = self.rng.choice((GenError, KeyboardInterrupt))
-            if kind == "busy":
-                act, ok = busy, (TimelogError,)
-                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is TimelogBusyError,
+            if kind in ("busy", "group"):
+                act, ok, cause = (busy, (TimelogError,), TimelogBusyError) if kind == "busy" else (
+                    group, (TimelogError,), ExceptionGroup)
+                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is cause,
                                            f"another write's busy error came as {type(e).__name__}")
             elif kind == "nested":
                 act, ok = nested, (GenError,)
@@ -1099,7 +1107,7 @@ class Program:
                 notes = list(getattr(held, "__notes__", ()))
                 ok = (Fetch, TimelogError) if type(held) is Fetch else (type(held),)
                 then = lambda e, m: kept(held, notes, e, m)
-            for site in (0, 1, 2, 3, 4, 5) if kind == "busy" else (0, 1, 2, 3, 5):
+            for site in (0, 1, 2, 3, 4, 5, 6) if kind in ("busy", "group") else (0, 1, 2, 3, 5, 6):
                 side += self.caller_site(site, act, ok, then)
                 if held is not None:   # its traceback holds the frames of that write and their rows
                     held.__traceback__ = held.__context__ = None
@@ -1113,8 +1121,9 @@ class Program:
         """One write of the main log whose code runs act() at row i: an extend() generator (0: the chunks before i
         are stored, its note says how many), a sized input's __iter__ (1: checked whole, nothing stored), a bulk_append
         objects sequence (2), a timestamp's __index__ (3), del log[a:b:step] with an int subclass step, whose __ne__
-        it runs (4), or the time-unit warning's hook inside the C stream of a log without time_unit (5, a log of its
-        own, returned for the caller to close)."""
+        it runs (4), or on a log of its own without time_unit, returned for the caller to close, the time-unit
+        warning's hook inside the C stream (5) or, under insert_on_error=True, the hook of the warning of a skipped
+        row at extend()'s close, after the unit warning, an error, stopped the stream at row i (6, F-269, F-271)."""
         s, r = self.s, self.rng
         rows = [(t, self.pay()) for t in self.tss(r.randint(1, 3 * CHUNK))]
         i = r.randrange(len(rows))
@@ -1170,10 +1179,15 @@ class Program:
 
             def call():
                 with warnings.catch_warnings():
-                    warnings.simplefilter("always", UserWarning)
+                    warnings.simplefilter("ignore", DeprecationWarning)   # insert_on_error's own
+                    warnings.simplefilter("always" if site == 5 else "error", UserWarning)
+                    warnings.simplefilter("always", RuntimeWarning)       # the skip's, which extend()'s close warns
                     warnings.showwarning = lambda *x, **k: act()
                     try:
-                        u.log.extend(urows)
+                        if site == 5:
+                            u.log.extend(urows)
+                        else:
+                            u.log.extend(iter([(None, P(-1))] + urows), insert_on_error=True)
                     finally:
                         warnings.showwarning = shown
             self.write(u, urows, call, extend=True, ok=ok, then=then)
