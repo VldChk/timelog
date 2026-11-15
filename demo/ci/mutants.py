@@ -3659,6 +3659,13 @@ mut("F-274", "py", "killed",
     why="a KeyboardInterrupt or SystemExit raised while extend() copies a shared error is cleared, and TimelogError "
         "comes: the Ctrl-C is lost, and a service does not stop on SIGTERM "
         "(test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note)")
+# ---- verify-dur-g: lens g's plant P4 (dur-g-6)
+mut("F-273-p4", "py", "killed",   # dur-g-6: lens g's plant P4
+    (PYT, _COPY_TEST,
+     "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || Py_REFCNT(c) > 2)) {   /* MUTANT: P4 */\n"),
+    kills="test_f273_a_copy_other_code_holds_never_takes_the_note",
+    why="the copy's test allows one more reference, copy.copy's say: a cached instance only its module holds takes the "
+        "note, and the next call raises it with that count (test_f273_a_copy_other_code_holds_never_takes_the_note)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

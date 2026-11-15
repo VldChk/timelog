@@ -952,7 +952,8 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
     """F-273 (dur-f-3): a __copy__ or __reduce_ex__ can give one cached instance of the type, and extend() wrote its
     note on it: every call raised that shared object with the last call's note, and a loader that resumed after the
     note it read lost rows. A copy counts only when this code holds its only reference; else TimelogError takes the
-    note, raised from the error."""
+    note, raised from the error. dur-g-6: only the module holds the cached instance during the calls, so a test that
+    allows the copy one more reference, copy.copy's say, takes it."""
     from timelog import TimelogError
 
     def rows(err, at, start=0):
@@ -961,7 +962,7 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
                 raise err
             yield (i, i)
 
-    for cls, cached in ((_CopyCached, _CACHED), (_ReduceCached, _CACHED_TOO)):
+    for cls in (_CopyCached, _ReduceCached):
         held = cls("upstream down")
         logs, errors = {}, {}
         for name, at in (("a", 1500), ("b", 2500)):   # a stores 1,024 rows, b 2,048
@@ -969,6 +970,7 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
             with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
                 logs[name].extend(rows(held, at))
             errors[name] = ei.value
+        cached = _CACHED if cls is _CopyCached else _CACHED_TOO   # fetched now: no local held it during the calls
         assert getattr(cached, "__notes__", []) == [], f"{cls.__name__}: the cached instance changed"
         for name, stored in (("a", 1024), ("b", 2048)):
             err = errors[name]
