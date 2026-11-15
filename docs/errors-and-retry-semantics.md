@@ -121,9 +121,10 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   object to many calls. When the note cannot be built, the error comes without it, and a note that an
   `extend()` run by the input left on its error can stay.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
-  `MemoryError`, and may drop the original: a `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an
-  `extend()` error with its note. So a `MemoryError` from a write under `busy_policy="raise"` or from a write a Ctrl-C
-  interrupted, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any
+  `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
+  `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. So a
+  `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and
+  an `extend()` error without its note, do not prove that nothing changed. Check the log before any
   other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Then retry only
   what is missing.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
