@@ -127,6 +127,14 @@ class Fetch(Exception):
         super().__init__(f"{url}: {status}")
 
 
+class Halt(BaseException):
+    """A framework's stop, not an Exception, that copy.copy cannot rebuild either (F-275)."""
+
+    def __init__(self, why, code):
+        super().__init__(why)
+        self.code = code
+
+
 class CopyOther(Exception):
     """An error whose copy has another type, which a handler of its own type misses (F-270-q1)."""
 
@@ -150,6 +158,18 @@ class Reduced(Cached):
 
 
 Cached.one, Reduced.one = Cached("the cached instance"), Reduced("the cached instance")
+
+
+class CopyStops(Exception):
+    """An error whose copy raises stop, as a Ctrl-C or a SIGTERM handler can there: a class, so one made there (F-274),
+    or an instance other code keeps (F-275)."""
+
+    def __init__(self, msg, stop):
+        super().__init__(msg)
+        self.stop = stop
+
+    def __copy__(self):
+        raise self.stop
 
 
 @dataclasses.dataclass(frozen=True)
@@ -204,9 +224,9 @@ def same(held, notes):
 
 
 def kept(held, notes, e, m, want):
-    """F-264, F-270, F-272, F-273: timelog changes no error other code holds. A note to add (the call stored m rows) or
-    another extend()'s to drop goes on a copy of its type raised from it or a fresh MemoryError, or, when no copy can
-    take it, on TimelogError raised from it: want; else the error itself is raised."""
+    """F-264, F-270, F-272, F-273, F-275: timelog changes no error other code holds. A note to add (the call stored m
+    rows) or another extend()'s to drop goes on a copy of its type raised from it or a fresh MemoryError, or, when no
+    copy can take it, on TimelogError raised from it: want; else the error itself is raised."""
     same(held, notes)
     if not (m or any(NOTE_RE.fullmatch(n) for n in notes)):
         expect(e is held, f"{type(e).__name__} raised, not the input's error, with no note to add or drop")
@@ -1094,9 +1114,10 @@ class Program:
         with its note, or its source's Ctrl-C (F-266); the input's own, with a note of the caller's that starts as
         extend()'s (F-266); one that cannot take a note, made in the raise or held (F-272); one other code holds: a
         failed Future's or one copy.copy cannot rebuild, with a note of its own (F-270-q4) or kept with another
-        extend()'s, one whose copy has another type (F-270-q1) or is a cached instance (F-273), or CPython's shared
-        MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another write's busy
-        error comes as TimelogError raised from it, and an error other code holds stays as it was."""
+        extend()'s, one whose copy has another type (F-270-q1), is a cached instance (F-273) or raises a Ctrl-C or an
+        exit, made there or kept (F-274, F-275), or CPython's shared MemoryError (F-264, F-270). The write stores
+        nothing but the rows its own note names, another write's busy error comes as TimelogError raised from it, and
+        an error other code holds stays as it was."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
         a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
@@ -1141,9 +1162,9 @@ class Program:
         def made():   # only the input holds it: it takes a note in place, if it can (F-272)
             raise make("upstream down")
         for kind in ("busy", "group", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory", "other+",
-                     "cached+", "noteless"):
+                     "cached+", "noteless", "stop+", "kept+"):
             self.c["caller_" + kind] += 1
-            held = fut = then = None
+            held = fut = then = keep = None   # keep: a stop other code holds, which held's copy raises (F-275)
             r, stop = self.rng, self.rng.choice((GenError, KeyboardInterrupt))
             if kind in ("busy", "group"):
                 act, ok, cause = (busy, (TimelogError,), TimelogBusyError) if kind == "busy" else (
@@ -1179,6 +1200,12 @@ class Program:
                     held = r.choice((Cached, Reduced))("upstream down")
                 elif kind == "noteless":
                     held = r.choice(NOTELESS)("upstream down")
+                elif kind == "stop+":   # its copy raises a Ctrl-C or an exit made there (F-274)
+                    held = CopyStops("upstream down", r.choice((KeyboardInterrupt, SystemExit)))
+                else:   # its copy raises one other code keeps, with the note of the call it stopped (F-275)
+                    keep = r.choice((KeyboardInterrupt(), SystemExit(3), Halt("shutting down", 3)))
+                    keep.add_note(NOTE.format(2048))
+                    held = CopyStops("upstream down", keep)
                 if kind.endswith("+"):   # kept for a report, with the note of the extend() that raised it first
                     held.add_note(NOTE.format(2048))
                 elif kind in ("future", "fetch"):   # with a note of its own, a list its copy shares (F-270-q4)
@@ -1188,14 +1215,27 @@ class Program:
                 # type (F-270-q1) or is shared (F-273), or no note can go on it (F-272)
                 want = type(held) if type(held) in (GenError, MemoryError) else TimelogError
                 ok, then = (type(held), want), lambda e, m: kept(held, notes, e, m, want)
+                if kind == "stop+":   # in its place, chained to it
+                    ok, then = (held.stop,), lambda e, m: (same(held, notes), expect(
+                        type(e) is held.stop and e.__context__ is held,
+                        f"{type(e).__name__} came for the {held.stop.__name__} the copy raised"))
+                elif keep is not None:   # in its place, as any error other code holds
+                    knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
+                    ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
             for site in (0, 1, 2, 3, 4, 5, 6) if kind in ("busy", "group") else (0, 1, 2, 3, 5, 6):
                 side += self.caller_site(site, act, ok, then)
-                # a raise left the frames of that write and their rows on it; object's setattr, as an error's own may
+                # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clause (1, 6) the
+                # copy's own raise of it chains it, as Python does
+                if keep is not None and site not in (1, 6):
+                    expect(keep.__context__ is None,
+                           f"a stop other code holds changed: its __context__ became {keep.__context__!r}")
+                # a raise left the frames of that write and their rows on them; object's setattr, as an error's own may
                 # refuse or drop the write (F-272)
-                if held is not None:
-                    object.__setattr__(held, "__traceback__", None)
-                    object.__setattr__(held, "__context__", None)
-        held = fut = act = then = None
+                for x in (held, keep):
+                    if x is not None:
+                        object.__setattr__(x, "__traceback__", None)
+                        object.__setattr__(x, "__context__", None)
+        held = fut = act = then = keep = None
         self.check(full=False)
         for t in side:
             self.stores.remove(t)
