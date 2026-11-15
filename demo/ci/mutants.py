@@ -3764,6 +3764,63 @@ for _name, _suite, _why, *_edits in [
       "    if (tl->memview_cache != NULL) {   /* MUTANT */\n")),
 ]:
     mut(_name, _suite, "killed", *_edits, why=_why)
+# verify-dur-a: lens a's and lens d's plants that the harness kills since its fixes, lens c's DC-P1 (p_share's last-row
+# delete), and the ratchet rows of F-263 to F-270, the product bugs found after the harness was written. A row whose
+# kill waits on wait_ki's kick thread or stream_ki's timer runs three times.
+for _name, _why, *_edits in [
+    ("dA-2", "equal(ts) is built as the range [ts, ts): the documented read yields nothing (dur-a-2)",
+     (PYT, "            st = tl_iter_equal(snap, t1, &it);\n",
+      "            st = tl_iter_range(snap, t1, t1, &it);   /* MUTANT: [ts, ts] read as half-open */\n")),
+    ("dA-6", "append() waits for relief before its insert: a Ctrl-C in that wait stores nothing (dur-a-1)",
+     (PYT, "    if (tl_py_prenote_and_lock(self, &obj, 1, &hctx) < 0) {\n        Py_DECREF(obj);\n        return NULL;\n"
+           "    }\n    st = tl_append(self->tl, ts, h);\n    st = tl_py_unlock_after_write(self, st);\n",
+      "    if (tl_py_prenote_and_lock(self, &obj, 1, &hctx) < 0) {\n        Py_DECREF(obj);\n        return NULL;\n    }\n"
+      "    if (self->bp_wait_ms != 0) {   /* MUTANT: relief first, then the insert */\n"
+      "        (void)tl_py_unlock_after_write(self, TL_EBUSY);\n"
+      "        if (PyErr_Occurred() || tl_py_lock_writable(self, 1) < 0) {\n"
+      "            tl_py_live_unnote_n(hctx, &obj, 1);\n            Py_DECREF(obj);\n"
+      "            tl_py_handle_ctx_decref(hctx);\n            return NULL;\n        }\n    }\n"
+      "    st = tl_append(self->tl, ts, h);\n    TL_PY_UNLOCK(self);   /* MUTANT: no wait after the insert */\n")),
+    ("dA-7b", "bulk_append waits for relief, detached, before it takes core_lock and inserts: a Ctrl-C in that wait "
+              "stores nothing (dur-a-1)",
+     (PYT, "        if (tl_py_prenote_and_lock(self, items, (size_t)bn, &hctx) < 0) {\n"
+           "            for (Py_ssize_t i = 0; i < bn; i++) {\n                Py_DECREF(PyTuple_GET_ITEM(seq, i));\n"
+           "            }\n            PyMem_Free(records);\n            Py_DECREF(seq);\n            return NULL;\n"
+           "        }\n        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n"
+           "        st = tl_py_unlock_after_write(self, st);\n",
+      "        if (self->bp_wait_ms != 0 && self->tl != NULL) {   /* MUTANT: relief first, detached */\n"
+      "            tl_timelog_t* tl_ = self->tl;\n            uint32_t w_ = self->bp_wait_ms;\n"
+      "            Py_BEGIN_ALLOW_THREADS\n            (void)tl_wait_backpressure(tl_, w_);\n            Py_END_ALLOW_THREADS\n"
+      "            if (PyErr_CheckSignals() < 0) {   /* a Ctrl-C in the wait: nothing stored */\n"
+      "                for (Py_ssize_t i = 0; i < bn; i++) {\n                    Py_DECREF(PyTuple_GET_ITEM(seq, i));\n"
+      "                }\n                PyMem_Free(records);\n                Py_DECREF(seq);\n                return NULL;\n"
+      "            }\n        }\n"
+      "        if (tl_py_prenote_and_lock(self, items, (size_t)bn, &hctx) < 0) {\n"
+      "            for (Py_ssize_t i = 0; i < bn; i++) {\n                Py_DECREF(PyTuple_GET_ITEM(seq, i));\n"
+      "            }\n            PyMem_Free(records);\n            Py_DECREF(seq);\n            return NULL;\n"
+      "        }\n        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n"
+      "        TL_PY_UNLOCK(self);   /* MUTANT: no wait after the insert */\n")),
+    ("dd4", "extend() adds no note when its error is a Ctrl-C: a caller resumes from row 0 and doubles every chunk "
+            "(dur-d-4)",
+     (PYT, "    PyObject* own = committed > 0 && keep != NULL\n",
+      "    PyObject* own = committed > 0 && keep != NULL\n"
+      "        && !PyErr_GivenExceptionMatches(exc, PyExc_KeyboardInterrupt)   /* MUTANT */\n")),
+    ("dd7", "close() marks the log closed after its teardown: the rows a __del__ wrote after reopening it are out of "
+            "reach (dur-d-7)",
+     (PYT, "        TL_PY_PRESERVE_EXC_END;\n    }\n\n    if (!finalizing && alloc_failures > 0) {\n",
+      "        TL_PY_PRESERVE_EXC_END;\n    }\n\n    atomic_store_explicit(&self->closed, 1, memory_order_release);   /* MUTANT */\n\n"
+      "    if (!finalizing && alloc_failures > 0) {\n")),
+    ("dd9", "append(obj) returns as stored and stores nothing (dur-d-9)",
+     (PYT, "    if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {\n",
+      "    if (!ts_given) {   /* MUTANT: append(obj) returns as stored and stores nothing */\n        Py_RETURN_NONE;\n"
+      "    }\n    if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {\n")),
+]:
+    mut(_name, "durability", "killed", *_edits, why=_why, threaded=_name in ("dA-6", "dA-7b"))
+for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-266-whole-facade F-269 F-270 "
+           "F-270-ft F-270-common F-270-copy F-270-fallback F-270-facade F-270-facade-fallback").split():
+    _r = next(r for r in ROWS if r["name"] == _n)
+    mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
+        threaded=_n == "F-267")
 
 
 def failures(out: str, rc: int) -> list[str]:
