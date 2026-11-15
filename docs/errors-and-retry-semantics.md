@@ -59,10 +59,12 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
   or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
   `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a
-  warning or signal handler. When that code lets it out, the write raises `TimelogError` from it, its `__cause__`:
-  the other write is stored, and this one stored nothing but the rows an `extend()` note names. One case passes it
-  on as is: a signal handler that raises it while `append`, `log[ts] = obj`, `bulk_append` or a delete waits for
-  backpressure relief, or runs the flush of `busy_policy="flush"`. That write is stored or applied too.
+  warning or signal handler. When that code lets it out, alone or in an exception group such as `asyncio.TaskGroup`
+  raises, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one stored
+  nothing but the rows an `extend()` note names. So `except* TimelogBusyError` never takes another write's for
+  this one's. One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
+  `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
+  stored or applied too.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
@@ -80,13 +82,13 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
 | `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion and Ctrl-C below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
-| `extend` | `TimelogError` raised from the input's error, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
+| `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
-| Any write | `TimelogError` raised from a `TimelogBusyError` | Code the write called made another write, which is stored. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one | Code the write called made another write, which is stored. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
@@ -104,8 +106,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. A `KeyboardInterrupt`
-  or `SystemExit` raised while the copy is made comes in the error's place, with the note.
+  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it.
+- An exception that is not an `Exception`, such as `KeyboardInterrupt`, `SystemExit` or `asyncio.CancelledError`,
+  raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
+  `extend()` holds it, else a copy of it, else `TimelogError` raised from it. An `Exception` raised there, such as a
+  signal handler's `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

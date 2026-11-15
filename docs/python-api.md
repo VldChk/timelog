@@ -149,9 +149,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   A write raises it only for its own backpressure. When code the write calls before it stores anything, or between
   `extend()`'s chunks (an `extend()` input, a sized input's `__iter__`, a `bulk_append()` objects sequence, a
   timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
-  `TimelogBusyError` out, the write raises `TimelogError` from it: that write is stored, and this one stored nothing
-  but the rows an `extend()` note names. A signal handler's `TimelogBusyError` in the backpressure wait of a stored
-  `append`, `log[ts] = obj`, `bulk_append` or delete passes as is: that write is stored or applied too.
+  `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
+  `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
+  A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
+  `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
@@ -172,10 +173,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
-  that is not a list does. A `KeyboardInterrupt` or `SystemExit` raised while the copy is made comes in the error's
-  place, with the note. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as
-  CPython can hand one `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be
-  another `extend()`'s:
+  that is not a list does. An exception that is not an `Exception`, such as `KeyboardInterrupt` or `SystemExit`,
+  raised while the copy is made comes in the error's place and takes the note by the same rules; an `Exception`
+  raised there is the `__context__` of the `TimelogError` that comes. A plain `MemoryError` gets its note on a fresh
+  `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
+  the note can be missing, or be another `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
   engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of

@@ -857,6 +857,16 @@ def test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_erro
     busy.close()
 
 
+def test_f271_renote_s_arity_error_names_its_arity():
+    """dur-g-3: Timelog._renote, the facade's way into the one notes core, said "err must be an exception" when it got
+    a wrong number of arguments."""
+    log = Timelog(maintenance="disabled")
+    for args in ((ValueError(),), (ValueError(), None, None)):
+        with pytest.raises(TypeError, match=rf"takes exactly 2 arguments \({len(args)} given\)"):
+            log._renote(*args)
+    log.close()
+
+
 @dataclasses.dataclass(frozen=True)
 class _Frozen(Exception):   # every setattr raises FrozenInstanceError, add_note()'s too
     source: str
@@ -952,7 +962,8 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
     """F-273 (dur-f-3): a __copy__ or __reduce_ex__ can give one cached instance of the type, and extend() wrote its
     note on it: every call raised that shared object with the last call's note, and a loader that resumed after the
     note it read lost rows. A copy counts only when this code holds its only reference; else TimelogError takes the
-    note, raised from the error."""
+    note, raised from the error. dur-g-6: only the module holds the cached instance during the calls, so a test that
+    allows the copy one more reference, copy.copy's say, takes it."""
     from timelog import TimelogError
 
     def rows(err, at, start=0):
@@ -961,7 +972,7 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
                 raise err
             yield (i, i)
 
-    for cls, cached in ((_CopyCached, _CACHED), (_ReduceCached, _CACHED_TOO)):
+    for cls in (_CopyCached, _ReduceCached):
         held = cls("upstream down")
         logs, errors = {}, {}
         for name, at in (("a", 1500), ("b", 2500)):   # a stores 1,024 rows, b 2,048
@@ -969,6 +980,7 @@ def test_f273_a_copy_other_code_holds_never_takes_the_note():
             with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
                 logs[name].extend(rows(held, at))
             errors[name] = ei.value
+        cached = _CACHED if cls is _CopyCached else _CACHED_TOO   # fetched now: no local held it during the calls
         assert getattr(cached, "__notes__", []) == [], f"{cls.__name__}: the cached instance changed"
         for name, stored in (("a", 1024), ("b", 2048)):
             err = errors[name]
@@ -991,7 +1003,13 @@ class _CopyStops(Exception):   # a Ctrl-C, or a SIGTERM handler's SystemExit, ta
 def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
     """F-274 (dur-f-4): extend()'s C stream cleared a KeyboardInterrupt or SystemExit raised while it copied a shared
     error, and raised TimelogError: the Ctrl-C was lost, and a service did not stop on SIGTERM. It now comes in the
-    error's place, with the call's note when rows were stored, as the facade's path lets it out."""
+    error's place, with the call's note when rows were stored, as the facade's path lets it out; so does any error that
+    is not an Exception, such as a cancelled task's. dur-g-2: an Exception raised there, such as a watchdog's
+    TimeoutError, was cleared without trace; it is now the __context__ of the TimelogError that takes the note."""
+    import asyncio
+
+    from timelog import TimelogError
+
     def rows(err, at):
         for i in range(3000):
             if i == at:
@@ -1008,19 +1026,175 @@ def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
         def __iter__(self):
             return rows(self.err, 2500)
 
-    for stop in (KeyboardInterrupt, SystemExit):
+    for stop in (KeyboardInterrupt, SystemExit, asyncio.CancelledError, TimeoutError):
         held = _CopyStops("upstream down", stop)
         held.add_note(_NOTE.format(2048))   # another call's note, which the call must drop: it copies the error
+        # in the error's place with the held error as its context; an Exception makes no copy: TimelogError comes
+        chain = (TimelogError, held, stop) if issubclass(stop, Exception) else (stop, None, _CopyStops)
         for name, load, stored in (("iterator", lambda log, held=held: log.extend(rows(held, 1500)), 1024),
                                    ("sized", lambda log, held=held: log.extend(Sized(held)), 0)):
             log = Timelog(maintenance="disabled", busy_policy="silent")
             with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
                 load(log)
-            notes = [_NOTE.format(stored)] if stored else []
-            assert (type(ei.value), ei.value.__context__ is held, len(log), getattr(ei.value, "__notes__", [])) == \
-                (stop, True, stored, notes), f"{stop.__name__}, {name}"
+            err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+            assert ((type(err), err.__cause__, type(err.__context__)), len(log), getattr(err, "__notes__", [])) == \
+                (chain, stored, notes), f"{stop.__name__}, {name}"
             assert held.__notes__ == [_NOTE.format(2048)], "the held error changed"
             log.close()
+
+
+class _Stop(BaseException):   # a framework's stop, not an Exception, which copy.copy cannot rebuild from its args
+    def __init__(self, why, code):
+        super().__init__(why)
+        self.code = code
+
+
+class _CopyRaises(Exception):   # its copy runs raise_it, as a SIGTERM handler or an __init__ copy.copy calls can
+    def __init__(self, msg, raise_it):
+        super().__init__(msg)
+        self.raise_it = raise_it
+
+    def __copy__(self):
+        self.raise_it()
+
+
+def _bound_exit():
+    exc = SystemExit(3)   # named before it is raised, as handlers often do: its frame, which its traceback keeps, holds it
+    raise exc
+
+
+def test_f275_a_held_ctrl_c_or_exit_in_the_copy_comes_with_the_call_s_own_note():
+    """F-275 (dur-g-1): a KeyboardInterrupt, SystemExit or other error that is not an Exception, raised while extend()
+    copied an error, came as it was when other code held it: a prebuilt one, one bound to a local first, one an
+    earlier call noted. After a commit it had no note, so a retry doubled the rows, or the earlier call's, so a resume
+    lost them. It now takes the same steps as any held error: a copy with the call's own note, raised from it, else
+    TimelogError, and stays as it was (dur-g-5: timelog sets no __context__ on it)."""
+    from timelog import TimelogError
+
+    exit3 = SystemExit(3)                      # a SIGTERM handler's prebuilt exit
+    ctrl_c = KeyboardInterrupt()               # a Ctrl-C a retry loop kept, with the note of the call it stopped
+    ctrl_c.add_note(_NOTE.format(2048))
+    stop = _Stop("shutting down", 3)
+
+    def raiser(obj):
+        def raise_it():
+            raise obj
+        return raise_it
+
+    def rows(held, at):
+        for i in range(3000):
+            if i == at:
+                raise held
+            yield (i, i)
+
+    class Sized:   # the facade checks a sized input whole, before a row is stored
+        def __init__(self, held):
+            self.held = held
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(self.held, 2500)
+
+    for what, raise_it, obj in (("a prebuilt SystemExit", raiser(exit3), exit3),
+                                ("a Ctrl-C an earlier call noted", raiser(ctrl_c), ctrl_c),
+                                ("a SystemExit bound to a local", _bound_exit, None),
+                                ("a stop copy.copy cannot rebuild", raiser(stop), stop)):
+        before = (getattr(obj, "__notes__", None), obj.__context__) if obj is not None else None
+        held = _CopyRaises("upstream down", raise_it)
+        held.add_note(_NOTE.format(2048))      # another call's note, which the call must drop: it copies the error
+        for path, load, stored in (("iterator", lambda log, h=held: log.extend(rows(h, 1500)), 1024),
+                                   ("iterator, before a chunk", lambda log, h=held: log.extend(rows(h, 500)), 0),
+                                   ("sized", lambda log, h=held: log.extend(Sized(h)), 0),
+                                   ("at the skip warning", None, 2048)):
+            if load is None:
+                log, err = _extend_with_skip_hook(raiser(held), 2099)
+            else:
+                log = Timelog(maintenance="disabled", busy_policy="silent")
+                with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                    load(log)
+                err = ei.value
+            kind = TimelogError if obj is stop and stored else type(obj) if obj is not None else SystemExit
+            ours = [n for n in getattr(err, "__notes__", []) if str(n).startswith("extend(): ")]
+            assert (type(err), len(log), ours) == (kind, stored, [_NOTE.format(stored)] if stored else []), \
+                f"{what}, {path}"
+            assert obj is None or err is obj or err.__cause__ is obj, f"{what}, {path}: not raised from it"
+            if obj is not None:   # the copy hook's own raise chains it when a facade except clause runs it
+                now = (getattr(obj, "__notes__", None), obj.__context__)
+                assert now[0] == before[0] and (now[1] is before[1] or not path.startswith("iterator")), \
+                    f"{what}, {path}: the held object changed"
+            log.close()
+
+
+def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_error():
+    """F-276 (dur-g-4): code that runs tasks, as asyncio.TaskGroup does, lets out an ExceptionGroup, which holds the
+    TimelogBusyError of a task's write that met backpressure. A write let the group out as it was, so except*
+    TimelogBusyError took it for the write's own and never retried: the rows the write did not store were lost, and a
+    delete not applied read as applied. A group that holds one at any depth now comes as TimelogError from it, with
+    the call's note, at every site."""
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def tasks_failed():   # one task's write is stored and raises TimelogBusyError: no worker drains the sealed queue
+        try:
+            busy.append(0, 0)
+        except TimelogBusyError as e:
+            raise ExceptionGroup("tasks failed", [ValueError("a lookup"), ExceptionGroup("writes", [e])]) from None
+
+    with pytest.raises(ExceptionGroup):
+        tasks_failed()      # trigger reached
+
+    class Ts:
+        def __index__(self):
+            tasks_failed()
+            return 5
+
+    class Step(int):        # del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            tasks_failed()
+            return int(self) != other
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                tasks_failed()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(10)
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(1500)), 1024),
+              ("extend(generator), before a chunk", lambda log: log.extend(gen(500)), 0),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete", lambda log: log.delete(0, Ts()), 2),
+              ("cutoff", lambda log: log.cutoff(Ts()), 2),
+              ("del log[ts]", lambda log: log.__delitem__(Ts()), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2)]
+    for name, write, left in writes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        if name.startswith(("del", "cut")):
+            log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+            write(log)
+        err = ei.value
+        notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+        assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+            (TimelogError, ExceptionGroup, left, notes), name
+        log.close()
+    busy.close()
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)

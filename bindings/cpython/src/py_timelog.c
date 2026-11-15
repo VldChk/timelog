@@ -534,8 +534,8 @@ static int tl_py_unshared(PyObject* obj)
 #endif
 }
 
-/* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273). The copy's
- * Exception is cleared; a KeyboardInterrupt or SystemExit, such as a Ctrl-C its bytecode takes, stays set (F-274). */
+/* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273), with the
+ * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275). */
 static PyObject* tl_py_copy(PyObject* exc)
 {
     PyObject* mod = PyImport_ImportModule("copy");
@@ -544,10 +544,30 @@ static PyObject* tl_py_copy(PyObject* exc)
     if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {
         Py_CLEAR(c);
     }
-    if (PyErr_ExceptionMatches(PyExc_Exception)) {
-        PyErr_Clear();
-    }
     return c;
+}
+
+/* Another write's TimelogBusyError: one, or an exception group that holds one at any depth, which except* takes for
+ * the write's own (F-265, F-276). The group's own tuple is read, so no code of a subclass runs; one too deep counts. */
+static int tl_py_busy(PyObject* exc, PyObject* busy)
+{
+    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)) {
+        return 1;
+    }
+    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {
+        return 0;
+    }
+    if (Py_EnterRecursiveCall(" in a busy check")) {
+        PyErr_Clear();
+        return 1;
+    }
+    PyObject* excs = ((PyBaseExceptionGroupObject*)exc)->excs;
+    int found = 0;
+    for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
+        found = tl_py_busy(PyTuple_GET_ITEM(excs, i), busy);
+    }
+    Py_LeaveRecursiveCall();
+    return found;
 }
 
 /* err when its __notes__ reads back as notes, or as none when notes is NULL: a change that took. A setattr that fails
@@ -575,9 +595,10 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  * input, a timestamp's __index__, an objects sequence, a buffer, a warning or
  * a signal handler), with own, extend()'s note of the rows stored, when not
  * NULL. It must not read as the write's own outcome:
- * - F-265: another write's TimelogBusyError (stored, never retry) becomes
- *   TimelogError from it: this write stored nothing but the rows the note
- *   names. If that cannot be built, its MemoryError says the same.
+ * - F-265: another write's TimelogBusyError (stored, never retry), or a group
+ *   that holds one (F-276), becomes TimelogError from it: this write stored
+ *   nothing but the rows the note names. If that cannot be built, its
+ *   MemoryError says the same.
  * - F-266: another extend()'s note goes; own comes last (F-007).
  * - F-270: timelog changes no object other code can hold, such as a Future's
  *   stored exception, which every caller of result() raises, or CPython's
@@ -587,17 +608,19 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  *   MemoryError for a plain one. A change counts only when it reads back
  *   (F-272). When no error of its type takes the notes, or its __notes__ is
  *   not a list, TimelogError does, but a MemoryError goes as it is (D6).
- *   Nothing changes when no note comes or goes.
- * - F-274: a KeyboardInterrupt or SystemExit raised in the copy takes the
- *   error's place, with the notes when only this code holds it (sig: exc is
- *   that error, so no copy and no TimelogError).
+ *   An Exception the copy raised is that TimelogError's __context__. Nothing
+ *   changes when no note comes or goes.
+ * - F-274: an error that is not an Exception, such as a KeyboardInterrupt or
+ *   SystemExit, raised in the copy takes the error's place and the same steps
+ *   once (F-275; sig: exc is that error, so what its copy raises goes on the
+ *   TimelogError).
  * The notes go in a new list, never edited in place: a copy shares the list.
  * No internal lock is held: the copy runs Python code. Steals exc; returns
  * the error to raise.
  */
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
-    if (st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {
+    if (st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
             "another write's TimelogBusyError, raised in code this write called: "
             "this write stored nothing but the rows an extend() note names");
@@ -633,28 +656,34 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
     }
     PyErr_Clear();   /* no note added: it is missing (D6) */
     PyObject* err = NULL;   /* the error that takes keep, or loses its notes when there is none */
+    PyObject* raised = NULL;   /* what the copy raised */
     if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {
         err = tl_py_noted(PyObject_CallNoArgs(PyExc_MemoryError), keep);   /* F-264 */
     } else if (change) {
         if (listed && tl_py_unshared(exc)) {
             err = Py_NewRef(exc);
-        } else if (listed && !sig) {
+        } else if (listed) {
             err = tl_py_copy(exc);
+            raised = err == NULL ? PyErr_GetRaisedException() : NULL;
         }
-        if (err == NULL && PyErr_Occurred()) {   /* F-274: the copy's Ctrl-C or SystemExit, in exc's place */
-            PyObject* s = PyErr_GetRaisedException();
-            if (tl_py_unshared(s)) {
-                PyException_SetContext(s, exc);   /* steals exc */
+        if (raised != NULL && !sig && !PyErr_GivenExceptionMatches(raised, PyExc_Exception)) {   /* F-274 */
+            if (tl_py_unshared(raised)) {
+                PyException_SetContext(raised, exc);   /* steals exc */
             } else {
                 Py_DECREF(exc);
             }
-            exc = tl_py_renote(st, s, own, 1);
-        } else if ((err = tl_py_noted(err, keep)) == NULL && !sig && st != NULL) {
+            exc = tl_py_renote(st, raised, own, 1);   /* steals raised; held, it gets a copy (F-275) */
+            raised = NULL;
+        } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {
             err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "
                 "it is this error's __cause__"), keep);
+            if (err != NULL && raised != NULL) {
+                PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
+            }
         }
     }
+    Py_XDECREF(raised);
     PyErr_Clear();
     if (err != NULL && err != exc) {
         PyException_SetCause(err, exc);   /* steals exc */
@@ -3340,11 +3369,18 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
 /* _renote(err, noted): the error the facade's extend() raises for err, an error
  * of code it ran, as tl_py_renote makes the C stream's, with noted's extend()
  * note when noted is not None (F-269). One implementation for both: the
- * facade's except clause holds err, so a change goes on a copy. */
+ * facade's except clause holds err, so a change goes on a copy. Returns err
+ * when it is that error, else raises the error here, as the C stream does: a
+ * raise in the facade's except clause would replace its __context__, such as
+ * what the copy raised (F-274), on an object other code may hold. */
 static PyObject*
 PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
-    if (nargs != 2 || !PyExceptionInstance_Check(args[0])) {
+    if (nargs != 2) {
+        PyErr_Format(PyExc_TypeError, "_renote() takes exactly 2 arguments (%zd given)", nargs);
+        return NULL;
+    }
+    if (!PyExceptionInstance_Check(args[0])) {
         PyErr_SetString(PyExc_TypeError, "_renote(err, noted): err must be an exception");
         return NULL;
     }
@@ -3365,6 +3401,10 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
     PyErr_Clear();   /* no module state: no busy error of ours to convert */
     PyObject* err = tl_py_renote(st, Py_NewRef(args[0]), own, 0);
     Py_XDECREF(own);
+    if (err != args[0]) {
+        PyErr_SetRaisedException(err);   /* steals err */
+        return NULL;
+    }
     return err;
 }
 
