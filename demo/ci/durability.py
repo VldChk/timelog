@@ -53,6 +53,8 @@ MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
 PIDS = itertools.count(1)    # payload ids, unique in the process: a program's payloads can die in a later one
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
+DELIBERATE = "a hostile __del__ raised"
+UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
 GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
 gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
 FAMILIES = ("stream", "ooo", "bulk", "retention", "upsert", "lifecycle", "policies", "readers", "hostile", "errors")
@@ -68,7 +70,8 @@ BOOST = {"stream": {"append": 10, "hold": 3, "finish": 3}, "ooo": {"ooo": 12, "e
          "errors": {"errors": 8, "edge": 6}}
 MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts": {"ki": 5}}
 # Reach floors per program of a batch (--floors), about a third of the lowest rate measured in 100 to 200 programs of
-# each mode: (counter, rate, the mode that must reach it)
+# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build). A run of fewer than
+# 100 programs, the slice, checks only the floors of ten events or more (dur-a-4).
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
@@ -76,7 +79,10 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("flush_races", .04, ""), ("shares", .1, ""), ("g6_effects", .02, ""),
           ("seals", 3, ""), ("flushes", 3, ""),
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
-          ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit")]
+          ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
+          ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
+          ("skip_warnings", .005, ""), ("nomem", 2, "faults"), ("stream_ki", .05, "interrupts"),
+          ("ki_wait", .08, "interrupts+hooks")]
 
 
 class Loss(AssertionError):
@@ -113,17 +119,70 @@ class GenError(Exception):
     """Raised by an extend() input on purpose."""
 
 
+class Fetch(Exception):
+    """An input's error copy.copy cannot rebuild: its __init__ takes other arguments than its args."""
+
+    def __init__(self, url, status):
+        super().__init__(f"{url}: {status}")
+
+
+MINE = "extend(): the source went away"   # a note of the caller's own that starts as extend()'s
+
+
+def shared_memory_error():
+    """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264)."""
+    keep = [MemoryError() for _ in range(16)]
+    try:
+        bytearray(1 << 62)
+    except MemoryError as e:
+        return e
+    finally:
+        del keep
+
+
+def expect(ok, why):
+    if not ok:
+        raise Loss(why)
+
+
+def kept(held, notes, e, m):
+    """F-264, F-270: timelog changes no error other code holds. A note to add (the call stored m rows) or another
+    extend()'s to drop goes on a copy of its type raised from it, a fresh MemoryError, or TimelogError when copy.copy
+    cannot rebuild it; else the error itself is raised."""
+    expect(list(getattr(held, "__notes__", ())) == notes,
+           f"an error other code holds changed: notes {notes} became {getattr(held, '__notes__', None)}")
+    if not (m or any(NOTE_RE.fullmatch(n) for n in notes)):
+        expect(e is held, f"{type(e).__name__} raised, not the input's error, with no note to add or drop")
+    else:
+        want = TimelogError if type(held) is Fetch else type(held)
+        expect(type(e) is want and e is not held and e.__cause__ is held,
+               f"{type(e).__name__} raised from {e.__cause__!r}: want a {want.__name__} raised from {held!r}")
+
+
 def _rc(d, k):
     return sys.getrefcount(d[k])   # one expression for every measurement: the same temporaries each time
 
 
+def unraisable(u):
+    """sys.unraisablehook: CPython prints and ignores what a __del__ lets out. Expected are the deliberate ValueError,
+    a Ctrl-C a timer or a kick landed there and a MemoryError; anything else fails the program at its next check."""
+    e = u.exc_value
+    if not (isinstance(e, (KeyboardInterrupt, MemoryError)) or (type(e) is ValueError and str(e) == DELIBERATE)):
+        UNRAISABLE.append(f"{type(e).__name__}: {e}")
+        sys.__unraisablehook__(u)
+
+
+NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+NOTE_RE = re.compile(re.escape(NOTE).replace(r"\{\}", r"(\d+)"))
+
+
 def note_of(e):
-    """N of extend()'s note 'extend(): N record(s) ... were committed before this error', else None."""
-    for n in getattr(e, "__notes__", ()):
-        m = re.match(r"extend\(\): (\d+) record", n)
-        if m:
-            return int(m.group(1))
-    return None
+    """N of extend()'s note, matched whole, else None. An error carries only its call's own (7.1.1, F-266): two are a
+    loss."""
+    ns = [int(m.group(1)) for n in getattr(e, "__notes__", ()) if isinstance(n, str) and (m := NOTE_RE.fullmatch(n))]
+    if len(ns) > 1:
+        raise Loss(f"{type(e).__name__} carries {len(ns)} extend() notes: {ns}")
+    return ns[0] if ns else None
 
 
 class Ledger:
@@ -181,6 +240,7 @@ class Store:
         self.mode = log.maintenance_mode
         self.policy = log.busy_policy
         self.stopped = False
+        self.closed = False     # the harness's view, never the flag of the log under test (dur-a-5)
         self.leaks = 0          # drop callbacks whose node allocation failed: a payload kept until close (E10)
 
 
@@ -213,6 +273,8 @@ class Program:
         self.queue: list = []          # effects of hostile __del__, booked after the call that ran them
         self.faulting, self.faulted = 0, False   # the seam's permille in a faults phase
         self.inflight = False
+        self.waitki = False            # wait_ki's writes: a Ctrl-C comes from their wait or busy flush
+        self.closing = False           # close() runs: a hostile __del__ of its teardown may reopen the log
         self.states = None             # threads phases: (n, h) per commit, and the window [done, started]
         self.win = [0, 0]
         self.ok: tuple = ()            # exceptions the running write may raise by design
@@ -328,8 +390,10 @@ class Program:
         r = self.rng
         if self.every_op:
             return r.randint(1, 30)
-        if self.family == "bulk" and r.random() < 1 / 10:
-            return 300_000          # past 2**18 records: the branchy lower_bound of one run
+        # past 2**18 records: the branchy lower_bound of one run. Not under faults: 300,000 armed appends can each wait
+        # for a flush the seam fails, and a correct program then outlives its limit (dur-a-10)
+        if self.family == "bulk" and r.random() < 1 / 10 and not self.faulting:
+            return 300_000
         return int(math.exp(r.uniform(0, math.log(3000))))
 
     def tss(self, n, ooo=False):
@@ -355,14 +419,24 @@ class Program:
 
     # ---- outcomes -----------------------------------------------------------------------------------------------
     def flushq(self, s):
-        """Book the hostile __del__ effects queued so far: they ran after the engine work of the call before."""
-        q, self.queue = self.queue, []
+        """Book the hostile __del__ effects queued so far: they ran after the engine work of the call before. A close
+        empties the log, and the harness reopens one a __del__ left closed."""
+        q, self.queue, s = self.queue, [], self.s
         for what, a, b in q:
             if what == "add":
-                self.s.L.add(a, b)
-            else:
-                self.s.L.delete(a, b)
-            self.commit(self.s)
+                s.L.add(a, b)
+            elif what == "del":
+                s.L.delete(a, b)
+            elif what == "close":
+                s.L, s.closed, s.leaks = Ledger(), True, 0
+            else:   # "open"
+                s.closed = False
+            self.commit(s)
+        if s.closed and not self.closing:   # a __del__ closed it, its reopen failed
+            if not s.log.closed:
+                raise Loss("the log reads open, the harness and the __del__ effects it booked left it closed")
+            s.log.reopen()
+            s.closed = False
 
     def announce(self, k):
         if self.states is not None:
@@ -381,10 +455,11 @@ class Program:
             self.c["every_op"] += 1
             self.exact(s)
 
-    def write(self, s, rows, call, extend=False, valid=True, ok=(), done=None):
+    def write(self, s, rows, call, extend=False, valid=True, ok=(), done=None, then=None):
         """Run one write and book what it stored: every row on return or TimelogBusyError; after an error, for extend()
         the prefix its note names, else nothing. A valid write may fail only by design: MemoryError under faults or
-        rlimit, a Ctrl-C (read back), or what ok= names; an invalid one must raise and store nothing."""
+        rlimit, a Ctrl-C (read back), or what ok= names; an invalid one must raise and store nothing. then(error,
+        rows stored) checks an error further."""
         done = done or [0]
         self.flushq(s)
         self.announce(max(1, -(-len(rows) // CHUNK)) if extend else 1)
@@ -400,6 +475,8 @@ class Program:
             raise
         except BaseException as e:
             m = self.stored(s, rows, e, extend, valid, ok, done[0])
+            if then is not None:
+                then(e, m)
         for i in range(done[0], m, CHUNK if extend else max(1, m)):
             for ts, o in rows[i:min(m, i + (CHUNK if extend else m))]:
                 s.L.add(ts, self.pid_of(o))
@@ -414,16 +491,26 @@ class Program:
         if isinstance(e, KeyboardInterrupt):
             self.c["ki"] += 1
             m = self.readback(s, rows, booked)
-            if (note is not None and m != note) or (not extend and m not in (0, n)) or (m % CHUNK and m != n):
-                raise Loss(f"a Ctrl-C left {m} of {n} rows stored, note {note}: not a whole prefix")
+            # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
+            # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
+            # is stored, an extend() at least to the chunk that waited (dur-a-1).
+            if extend:
+                bad = (m != note if note is not None else m not in (0, n)) or (self.waitki and not m)
+            else:
+                bad = m != n if self.waitki else m not in (0, n)
+            if bad or (m % CHUNK and m != n):
+                raise Loss(f"a Ctrl-C{' in a wait' * self.waitki} left {m} of {n} rows stored, note {note}")
+            self.c["ki_wait"] += self.waitki
             return m
+        if isinstance(e, MemoryError) and isinstance(e.__context__, TimelogBusyError):
+            return n   # CPython could not build a stored write's busy error's traceback (F-263): stored
+        allowed = ok + ((MemoryError,) if self.faulting else ()) + (
+            () if valid else (ValueError, TypeError, OverflowError))
+        if not isinstance(e, allowed):   # before its note: a note on the wrong error is the wrong outcome (F-270)
+            raise Loss(f"a write of {n} row(s) raised {type(e).__name__}: {e}") from e
         if extend and note is not None:
             self.c["notes"] += 1
             return note
-        allowed = ok + ((MemoryError,) if self.faulting else ()) + (
-            () if valid else (ValueError, TypeError, OverflowError))
-        if not isinstance(e, allowed):
-            raise Loss(f"a write of {n} row(s) raised {type(e).__name__}: {e}") from e
         if extend and isinstance(e, MemoryError):   # D6: the note itself can fail to allocate
             self.c["d6"] += 1
             m = self.readback(s, rows, booked)
@@ -448,9 +535,9 @@ class Program:
             raise Loss(f"a call's rows are stored out of order or twice: {sorted(+have)[:3]}")
         return m
 
-    def delete(self, s, t1, t2, call, valid=True):
-        """Run one delete and apply it when it returned or raised TimelogBusyError (MemoryError under faults: not
-        applied; Ctrl-C: read back, half applied is a loss)."""
+    def delete(self, s, t1, t2, call, valid=True, ok=()):
+        """Run one delete and apply it when it returned or raised TimelogBusyError (MemoryError under faults or what
+        ok= names: not applied; Ctrl-C: read back, half applied is a loss)."""
         self.flushq(s)
         self.announce(1)
         applied = True
@@ -469,7 +556,7 @@ class Program:
                 if got and got != want:
                     raise Loss(f"a Ctrl-C half applied delete [{t1}, {t2}): {len(got)} of {len(want)} rows left")
                 applied = not got
-            elif (isinstance(e, MemoryError) and self.faulting) or (
+            elif (isinstance(e, MemoryError) and self.faulting) or isinstance(e, ok) or (
                     not valid and isinstance(e, (ValueError, TypeError, OverflowError))):
                 applied = False
             else:
@@ -553,7 +640,10 @@ class Program:
             it.close()
 
     def exact(self, s):
-        if s.log.closed:
+        if s.log.closed != s.closed:   # dur-a-5: what the harness and the __del__ effects it booked left
+            raise Loss(f"the log reads {('open', 'closed')[s.log.closed]}, the harness left it "
+                       f"{('open', 'closed')[s.closed]}")
+        if s.closed:
             return
         want, got = s.L.state(), self.read(s, TL_TS_MIN, TL_TS_MAX)
         if got != want:
@@ -564,6 +654,8 @@ class Program:
 
     def check(self, full=True, fold=False):
         ACT[0] = None
+        if UNRAISABLE:
+            raise Loss(f"a __del__ let out {UNRAISABLE[0]}")
         self.flushq(self.s)   # the effects of an armed read are booked by no write
         self.c["checks"] += 1
         self.check_freed()
@@ -579,11 +671,11 @@ class Program:
         freed = FREED[:]
         del FREED[:len(freed)]
         for k in freed:
-            n = sum(s.L.live[k] for s in self.stores if not s.log.closed)
+            n = sum(s.L.live[k] for s in self.stores if not s.closed)
             if n or any(k in h.pids for h in self.held):
                 raise Loss(f"payload {k} was freed while {n} live row(s) or an open reader hold it")
         for s in self.stores:
-            for k, n in s.L.live.items() if not s.log.closed else ():
+            for k, n in s.L.live.items() if not s.closed else ():
                 if n and type(self.pays.get(k)) is weakref.ref and self.pays[k]() is None:
                     raise Loss(f"payload {k} of {n} live row(s) is dead")
 
@@ -605,7 +697,7 @@ class Program:
             o = self.obj(k)
             if o is None or k in self.imm_pids:
                 continue
-            n, t = sum(s.L.live[k] for s in self.stores if not s.log.closed), table[id(o)]
+            n, t = sum(s.L.live[k] for s in self.stores if not s.closed), table[id(o)]
             if t < n:
                 raise Loss(f"payload {k} has {n} live row(s), the log holds {t} references")
             excess += t - n
@@ -617,7 +709,7 @@ class Program:
     def surfaces(self, s):
         """Every read surface, sampled, against the ledger."""
         log, L, r = s.log, s.L, self.rng
-        if log.closed:
+        if s.closed:
             return
         ks = L.keys()
         probes = {TL_TS_MIN, TL_TS_MAX - 1} | {min(max(self.pick(s), TL_TS_MIN), TL_TS_MAX - 1) for _ in range(3)}
@@ -625,8 +717,9 @@ class Program:
             want = sorted(L.rows.get(ts, ()))
             if sorted(map(self.pid_of, log[ts] if r.random() < .5 else log.at(ts))) != want:
                 raise Loss(f"log[{ts}] differs from the ledger's {want}")
-            if (ts in log) != bool(want) or [p for _, p in self.consume(log.point(ts))] != want:
-                raise Loss(f"`{ts} in log` or point({ts}) differs from the ledger's {want}")
+            if (ts in log) != bool(want) or [p for _, p in self.consume(log.point(ts))] != want or [
+                    p for _, p in self.consume(log.equal(ts))] != want:
+                raise Loss(f"`{ts} in log`, point({ts}) or equal({ts}) differs from the ledger's {want}")
             d = log.to_dict(ts, ts + 1) if ts < TL_TS_MAX - 1 or r.random() < .5 else log.to_dict(ts, None)
             if list(d) != [ts] * bool(want) or (want and self.pid_of(d[ts]) not in want):
                 raise Loss(f"to_dict over the point {ts} is {d}, the ledger holds {want}")
@@ -739,10 +832,11 @@ class Program:
     # ---- write phases -------------------------------------------------------------------------------------------
     def p_append(self, ooo=False):
         s, r = self.s, self.rng
-        if r.random() < .03 and self.states is None:   # append(obj): the clock stamps it; find it to book it
+        if r.random() < .03 and self.states is None:   # append(obj): the clock stamps it, read around the call
             o = self.pay("p")
-            k = o.k
+            k, unit = o.k, 10 ** {"s": 9, "ms": 6, "us": 3, "ns": 0}[s.log.time_unit]
             self.flushq(s)
+            lo, stored = (time.time_ns() - 10 ** 9) // unit, True   # a second of slack: CLOCK_REALTIME can step
             try:
                 s.log.append(o)
             except TimelogBusyError:
@@ -750,12 +844,16 @@ class Program:
             except (MemoryError, ValueError) as e:   # the clock in the log's unit can lie below the min_ts floor
                 if not (self.faulting if isinstance(e, MemoryError) else self.floor is not None):
                     raise
+                stored = False
+            hi = (time.time_ns() + 10 ** 9) // unit
             del o
             got = [t for t, p in self.rows_of(s.log[TL_TS_MIN:]) if p == k]
-            if len(got) > 1:
-                raise Loss(f"append(obj) stored its payload {len(got)} times")
+            if len(got) != stored or not all(lo <= t <= hi for t in got):   # dur-d-9: returned means stored
+                raise Loss(f"append(obj) {'returned' if stored else 'raised'} and stored its payload at {got}, the "
+                           f"clock read [{lo}, {hi}]")
             for t in got:
                 s.L.add(t, k)
+            self.c["append_obj"] += 1
             return self.settle(s)
         for ts in self.tss(self.size(), ooo):
             o, f = self.pay(), r.random()
@@ -857,28 +955,37 @@ class Program:
     def p_errors(self):
         """Refused inputs store nothing; an iterator's bad row keeps the chunks before it, as its note says."""
         s, r = self.s, self.rng
+        f = r.randrange(10)
+        if f >= 6:   # on logs of their own, which close (the G1 check) before this phase holds a payload
+            return self.caller() if f < 9 else self.skip_warning()
         rows = [(t, self.pay()) for t in self.tss(r.randint(1, 3 * CHUNK))]
         i = r.randrange(len(rows))
         bad = r.choice((1.5, True, "x", None, 2 ** 63, TL_TS_MAX, "pair"))
         broken = rows[:i] + [bad if bad == "pair" else (bad, P(-1))] + rows[i:]
-        f = r.randrange(6)
         if f == 0:   # sized: checked whole, nothing stored
             self.write(s, rows, lambda: s.log.extend(broken), extend=True, valid=False)
         elif f == 1:   # an iterator: the chunks before the bad row stay, the note says how many
             self.write(s, rows[:i], lambda: s.log.extend(iter(broken)), extend=True,
                        ok=(ValueError, TypeError, OverflowError))
-        elif f == 2:   # a generator that raises
+        elif f == 2:   # a generator that raises an error only it holds: that very error comes, the note on it (F-270)
+            made = []
+
+            def fresh():   # no frame of the input keeps it: a local of gen would make it shared
+                e = GenError("the input failed")
+                made.append(id(e))   # an id holds no reference
+                return e
+
             def gen():
                 yield from rows[:i]
-                raise GenError("the input failed")
-            self.write(s, rows[:i], lambda: s.log.extend(gen()), extend=True, ok=(GenError,))
+                raise fresh()
+            self.write(s, rows[:i], lambda: s.log.extend(gen()), extend=True, ok=(GenError,),
+                       then=lambda e, m: expect(id(e) == made[0], "the input's own error was copied"))
         elif f == 3 and bad not in ("pair",):   # deprecated insert_on_error=True skips a non-integer timestamp
             def call():
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     s.log.extend(broken, insert_on_error=True)
-            if bad in ("x", None, True, 1.5, 2 ** 63, TL_TS_MAX):
-                self.write(s, rows, call, extend=True)
+            self.write(s, rows, call, extend=True)
         elif f == 4:   # two containers whose len() lies: the chunks before the mismatch stay
             class Lying(list):
                 def __len__(self):
@@ -886,7 +993,7 @@ class Program:
             objs = Lying(o for _, o in rows)
             self.write(s, rows, lambda: s.log.extend([t for t, _ in rows] + [self.cur + 1], objs), extend=True,
                        ok=(ValueError,))
-        else:   # bad appends and deletes
+        elif f in (3, 5):   # bad appends and deletes
             o, ts = self.pay(), self.cur
             for call in (lambda: s.log.append(1.5, o), lambda: s.log.append(TL_TS_MAX, o),
                          lambda: s.log.append(ts, o, ts=ts), lambda: s.log.bulk_append(array("q", [ts, ts]), [o]),
@@ -901,6 +1008,177 @@ class Program:
                     warnings.simplefilter("error", UserWarning)
                     s.log.append(ts, o)
             self.write(s, [(ts, o)], warned, ok=(UserWarning,))
+
+    def skip_warning(self):
+        """F-269, on a log of its own without time_unit: under insert_on_error=True the time-unit warning, an error
+        here, stops the C stream at row j. extend() then closes its input, and the skip's warning, an error too, takes
+        the stream's error: it must carry the stream's note."""
+        r = self.rng
+        u = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
+        self.stores.append(u)
+        bad, j = r.choice((1.5, True, "x", None, 2 ** 63, TL_TS_MAX)), r.randrange(3 * CHUNK)
+        rows = [(1 << 50 if k == j else k, self.pay()) for k in range(j + 1)]
+
+        def call():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                warnings.simplefilter("error", UserWarning)
+                warnings.simplefilter("error", RuntimeWarning)
+                u.log.extend(iter([(bad, P(-1))] + rows), insert_on_error=True)
+        self.write(u, rows, call, extend=True, ok=(RuntimeWarning,))
+        self.c["skip_warnings"] += 1
+        rows = None
+        self.check(full=False)
+        self.stores.remove(u)
+        self.close(u)
+
+    def caller(self):
+        """Code a write calls lets an error out (dur-d-6), at each site of caller_site in turn. The error: another
+        write's TimelogBusyError (F-265); a failing extend() of another log with its note, or its source's Ctrl-C
+        (F-266); the input's own, with a note of the caller's that starts as extend()'s (F-266); one other code holds:
+        a failed Future's or one copy.copy cannot rebuild, maybe kept with another extend()'s note, or CPython's shared
+        MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another write's busy
+        error comes as TimelogError raised from it, and an error other code holds stays as it was."""
+        none, bt = self.pid_of(None), [0]
+        b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
+        a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
+        self.stores += [b, a]
+        side = [b, a]   # and a log per warning hook: closed at the end, when no frame holds a payload of this phase
+        while not b.log.busy_events:   # its sealed queue full, no worker: each append is stored and raises busy
+            bt[0] += 1
+            self.write(b, [(bt[0], None)], lambda: b.log.append(bt[0], None))
+
+        def busy():
+            bt[0] += 1
+            b.L.add(bt[0], none)
+            b.log.append(bt[0], None)
+
+        def nested():   # another log's extend() stores a chunk of 1,500 rows, then its source fails
+            rows = [(a.L.n + k, None) for k in range(1500)]
+
+            def source():
+                yield from rows
+                raise stop("the archive's source failed")
+            try:
+                a.log.extend(source())
+            except BaseException as e:
+                for t, _ in rows[:note_of(e) or 0]:
+                    a.L.add(t, none)
+                raise
+
+        def mine():
+            e = GenError("the source went away")
+            e.add_note(MINE)
+            raise e
+
+        def throw():
+            raise held
+        for kind in ("busy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory"):
+            self.c["caller_" + kind] += 1
+            held = fut = then = None
+            stop = self.rng.choice((GenError, KeyboardInterrupt))
+            if kind == "busy":
+                act, ok = busy, (TimelogError,)
+                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is TimelogBusyError,
+                                           f"another write's busy error came as {type(e).__name__}")
+            elif kind == "nested":
+                act, ok = nested, (GenError,)
+            elif kind == "mine":
+                act, ok = mine, (GenError,)
+                then = lambda e, m: expect(MINE in getattr(e, "__notes__", ()), "the caller's own note is gone")
+            else:
+                if kind.startswith("future"):   # every caller of result() raises the one stored exception
+                    fut = cf.Future()
+                    fut.set_exception(GenError("upstream down"))
+                    held, act = fut.exception(), fut.result
+                else:
+                    held = Fetch("s3://bucket/x", 503) if kind.startswith("fetch") else shared_memory_error()
+                    act = throw
+                if kind.endswith("+"):   # kept for a report, with the note of the extend() that raised it first
+                    held.add_note(NOTE.format(2048))
+                notes = list(getattr(held, "__notes__", ()))
+                ok = (Fetch, TimelogError) if type(held) is Fetch else (type(held),)
+                then = lambda e, m: kept(held, notes, e, m)
+            for site in (0, 1, 2, 3, 4, 5) if kind == "busy" else (0, 1, 2, 3, 5):
+                side += self.caller_site(site, act, ok, then)
+                if held is not None:   # its traceback holds the frames of that write and their rows
+                    held.__traceback__ = held.__context__ = None
+        held = fut = act = then = None
+        self.check(full=False)
+        for t in side:
+            self.stores.remove(t)
+            self.close(t)
+
+    def caller_site(self, site, act, ok, then):
+        """One write of the main log whose code runs act() at row i: an extend() generator (0: the chunks before i
+        are stored, its note says how many), a sized input's __iter__ (1: checked whole, nothing stored), a bulk_append
+        objects sequence (2), a timestamp's __index__ (3), del log[a:b:step] with an int subclass step, whose __ne__
+        it runs (4), or the time-unit warning's hook inside the C stream of a log without time_unit (5, a log of its
+        own, returned for the caller to close)."""
+        s, r = self.s, self.rng
+        rows = [(t, self.pay()) for t in self.tss(r.randint(1, 3 * CHUNK))]
+        i = r.randrange(len(rows))
+        self.c[f"caller_site{site}"] += 1
+        if site == 0:
+            def gen():
+                yield from rows[:i]
+                act()
+                yield from rows[i:]
+            g = gen()
+            self.write(s, rows, lambda: s.log.extend(g), extend=True, ok=ok, then=then)
+            g.close()
+        elif site == 1:
+            class Sized:
+                def __len__(self):
+                    return len(rows)
+
+                def __iter__(self):
+                    yield from rows[:i]
+                    act()
+            self.write(s, rows, lambda: s.log.extend(Sized()), extend=True, ok=ok, then=then)
+        elif site == 2:
+            class Objects:
+                def __len__(self):
+                    return len(rows)
+
+                def __getitem__(self, k):
+                    if k >= len(rows):
+                        raise IndexError(k)
+                    if k == i:
+                        act()
+                    return rows[k][1]
+            tl = array("q", [t for t, _ in rows])
+            self.write(s, rows, lambda: s.log.bulk_append(tl, Objects()), ok=ok, then=then)
+        elif site == 3:
+            class Ts:
+                def __index__(self):
+                    act()
+                    return rows[0][0]
+            self.write(s, rows[:1], lambda: s.log.append(Ts(), rows[0][1]), ok=ok, then=then)
+        elif site == 4:
+            class Step(int):
+                def __ne__(self, other):
+                    act()
+                    return int(self) != other
+            x, y = sorted((self.pick(s), self.pick(s)))
+            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, Step(1))), ok=ok)
+        else:
+            u = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})   # its time-unit warning: once
+            self.stores.append(u)
+            urows = [(1 << 50 if k == i else k, o) for k, (_, o) in enumerate(rows)]
+            shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t
+
+            def call():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("always", UserWarning)
+                    warnings.showwarning = lambda *x, **k: act()
+                    try:
+                        u.log.extend(urows)
+                    finally:
+                        warnings.showwarning = shown
+            self.write(u, urows, call, extend=True, ok=ok, then=then)
+            return [u]
+        return []
 
     # ---- deletes ------------------------------------------------------------------------------------------------
     def p_delete(self):
@@ -1134,7 +1412,8 @@ class Program:
     def p_share(self):
         """F-103's shared pages on a log of its own, as its C tests build them: an L1 segment of full pages (256 bytes,
         16 rows each), then rows past it in its window that a delete removes before the compaction (the window gets
-        no row: the segment stays), or a delete of exactly its first row and rows past it (no page may be kept)."""
+        no row: the segment stays), or a delete of exactly its first or its last row (DC-P1: the page that holds it
+        must not be kept) and rows past it."""
         r = self.rng
         t = Store(Timelog(maintenance="disabled", window_size=1000, target_page_bytes=256, busy_policy="silent"), {})
         self.stores.append(t)
@@ -1149,12 +1428,14 @@ class Program:
         late = [(200 + i, self.pay(r.choice(("p", "hp")))) for i in range(r.randint(1, 10))]
         self.write(t, rows, lambda: t.log.extend(rows), extend=True)
         compact()
-        if r.random() < .5:
+        f = r.randrange(3)
+        if f == 0:
             self.write(t, late, lambda: t.log.extend(late), extend=True)
             t.log.flush()
             self.delete(t, 200, 300, lambda: t.log.delete(200, 300))
         else:
-            self.delete(t, 100, 101, lambda: t.log.delete(100))
+            x = 100 if f == 1 else rows[-1][0]
+            self.delete(t, x, x + 1, lambda: t.log.delete(x))
             self.write(t, late, lambda: t.log.extend(late), extend=True)
         rows = late = []   # the log holds the only references to the unheld payloads
         compact()
@@ -1167,18 +1448,35 @@ class Program:
         self.c["collections"] += 1
 
     def close(self, s):
-        """close(), then the G1 check: every held payload back at its baseline plus what the open logs hold."""
+        """close(), then the G1 check: every held payload back at its baseline plus what the open logs hold. A hostile
+        __del__ its teardown runs may reopen the log and write (dur-d-7): then it must be open with those rows, and
+        closes again."""
         for h in [h for h in self.held if h.s is s]:
             self.p_finish(h)
         self.flushq(s)
-        s.log.close()
+        if s is self.s:
+            self.queue.append(("close", 0, 0))   # booked before the effects of its teardown
+        ACT[0], self.closing = self.act, True
+        try:
+            s.log.close()
+        finally:
+            ACT[0] = None
+        s.closed = True
+        try:
+            self.flushq(s)
+        finally:
+            self.closing = False
+        if not s.closed:
+            self.exact(s)
+            s.log.close()
+            s.closed = True
         self.after_close(s)
 
     def after_close(self, s):
         gc.collect()
         self.check_freed()
         self.check_refs()
-        kept = {id(o): o for t in self.stores if t is not s and not t.log.closed for o in gc.get_referents(t.log)}
+        kept = {id(o): o for t in self.stores if not t.closed for o in gc.get_referents(t.log)}
         todo = list(kept.values())
         while todo:   # a hostile payload's peer lives as long as the payload
             p = getattr(todo.pop(), "peer", None)
@@ -1210,6 +1508,7 @@ class Program:
         self.finish_all()
         with s.log:
             self.p_append()
+        s.closed = True
         self.after_close(s)
         self.c["reopens"] += 1
         s.log.reopen()
@@ -1230,6 +1529,7 @@ class Program:
             pass
         if not s.log.closed:
             raise Loss("a with-block that raised under an open reader left the log open")
+        s.closed = True
         self.c["finalizer_closes"] += 1
         gc.collect()
         self.check_freed()
@@ -1271,21 +1571,39 @@ class Program:
 
     # ---- adversity ----------------------------------------------------------------------------------------------
     def hostile(self, k):
-        """What a payload's __del__ does while a call drains it: write, delete or read in the band HB, flush, collect,
-        open a reader, raise. Effects are queued in the engine's order: a drain runs after the engine work of its
-        call, and one nests only in another log's drain (the guard is per log); a collection's __del__ is idle (GC)."""
+        """What a payload's __del__ does while a call or close() drains it: write, delete or read in the band HB,
+        flush, collect, open a reader, raise, stop and start the worker, close and reopen the log (dur-d-7). Effects are
+        queued in the engine's order: a drain runs after the engine work of its call, a close's teardown after the
+        close, and one nests only in another log's drain (the guard is per log); a collection's __del__ is idle (GC)."""
         s, r = self.s, random.Random(self.seed * 1_000_003 + k)
         self.c["reentrant_del"] += 1
-        a, was, self.inflight = r.randrange(8), self.inflight, False   # a timer's Ctrl-C waits for the call
-        at = len(self.queue)   # a drain this effect runs in another log runs its effects after it: they queue behind
-        try:
-            if a < 2:
+        a, was, self.inflight = 10 if r.random() < 1 / 32 else r.randrange(10), self.inflight, False   # a timer's
+        at = len(self.queue)   # Ctrl-C waits for the call. A drain this effect runs in another log runs its effects
+        try:                   # after it: they queue behind
+            if a in (0, 1, 8):
                 rows = [(HB + r.randrange(1 << 20), self.pay("p")) for _ in range(1 if a == 0 else r.randint(2, 40))]
+                tl, objs = array("q", [t for t, _ in rows]), [o for _, o in rows]
                 try:
-                    s.log.append(*rows[0]) if a == 0 else s.log.extend(rows)
+                    s.log.append(*rows[0]) if a == 0 else s.log.extend(rows) if a == 1 else s.log.bulk_append(tl, objs)
                 except TimelogBusyError:
                     pass
                 self.queue[at:at] = [("add", ts, self.pid_of(o)) for ts, o in rows]
+                del objs
+            elif a == 9:
+                if s.mode == "background" and not s.stopped and not self.faulting:
+                    s.log.stop_maintenance()
+                    s.log.start_maintenance()
+            elif a == 10:
+                self.c["teardown_reopens" if self.closing else "del_reopens"] += 1
+                self.queue.insert(at, ("close", 0, 0))   # before the effects of its teardown
+                try:
+                    s.log.close()
+                except TimelogError:   # refused: open readers pin the log
+                    del self.queue[at]
+                    raise
+                if s.log.closed:   # a __del__ of the teardown may have reopened it
+                    s.log.reopen()
+                    self.queue.append(("open", 0, 0))
             elif a == 2:
                 t1 = HB + r.randrange(1 << 20)
                 t2 = t1 + r.randrange(1, 1 << 16)
@@ -1306,7 +1624,7 @@ class Program:
                 next(it, None)
                 it.close()
             else:
-                raise ValueError("a hostile __del__ raised")
+                raise ValueError(DELIBERATE)
         except (MemoryError, TimelogError):
             pass
         finally:
@@ -1339,10 +1657,9 @@ class Program:
             raise Loss("faults mode needs a hook build (-DTL_PY_MODULE_TEST_HOOKS)")
         s, r = self.s, self.rng
         self.faulting, self.faulted = r.choice((2, 5, 10, 20)), True   # permille
-        before = s.log.alloc_failures
         try:
             for _ in range(r.randint(5, 25)):
-                f = r.randrange(10)
+                f = r.randrange(11)
                 if f < 5:
                     getattr(self, "p_" + ("append", "extend", "bulk", "delete", "upsert")[f])()
                 elif f == 5:
@@ -1351,6 +1668,8 @@ class Program:
                     self.p_compact()
                 elif f == 9:
                     self.held_seal(s)
+                elif f == 10:
+                    self.nomem_busy()
                 else:
                     a, b = sorted((self.pick(s), self.pick(s)))
                     self.flushq(s)   # what earlier reads' drains did came before this read's snapshot
@@ -1363,7 +1682,47 @@ class Program:
                                    + diff(got, s.L.state(a, b)))
         finally:
             self.faulting = 0
-        s.leaks += s.log.alloc_failures - before
+        s.leaks = s.log.alloc_failures   # the engine's own count: a hostile reopen starts it again
+
+    def nomem_busy(self):
+        """F-263: one failed Python allocation (_testcapi.set_nomemory) inside a write to a busy log of its own under
+        busy_policy="raise". A stored write returns, raises TimelogBusyError, or a MemoryError whose __context__ is
+        that error (CPython could not build its traceback); a plain MemoryError means nothing stored."""
+        try:
+            from _testcapi import remove_mem_hooks, set_nomemory
+        except ImportError:
+            return
+        r = self.rng
+        b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
+        self.stores.append(b)
+        pm, self.faulting, t = self.faulting, 0, 0   # the seam stays off: a failure here is CPython's
+        try:
+            while not b.log.busy_events:
+                t += 1
+                self.write(b, [(t, None)], lambda: b.log.append(t, None))
+            for _ in range(3):
+                t, k, f = t + 1, r.randrange(6), r.randrange(3)
+                tl, objs = array("q", [t]), [None]
+
+                def failing():   # no frame between the hook and the write, and this one's object exists: CPython
+                    sys._getframe()   # drops the error it unwinds when it cannot allocate a frame object
+                    set_nomemory(k, k + 1)
+                    try:
+                        if f == 0:
+                            b.log.append(t, None)
+                        elif f == 1:
+                            b.log[t] = None
+                        else:
+                            b.log.bulk_append(tl, objs)
+                    finally:
+                        remove_mem_hooks()
+                self.write(b, [(t, None)], failing, ok=(MemoryError,))
+                self.c["nomem"] += 1
+        finally:
+            self.faulting = pm
+        self.check(full=False)
+        self.stores.remove(b)
+        self.close(b)
 
     def held_seal(self, s):
         """A seal under a held reader with a delete over some rows of the active run, which the reader shares: the
@@ -1385,8 +1744,9 @@ class Program:
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
         in a backpressure wait and in the flush of busy_policy="flush"."""
         s, r = self.s, self.rng
-        f = r.choice([0, 2] + [1] * hasattr(signal, "setitimer") + [3, 4] * HOOKS)
-        self.say(f"Ctrl-C {('in a generator', 'at a timer', 'in a read', 'in a wait', 'in a busy flush')[f]}")
+        f = r.choice([0, 2] + [1, 5] * hasattr(signal, "setitimer") + [3, 4] * HOOKS)
+        where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream")[f]
+        self.say(f"Ctrl-C {where}")
         if f == 0:
             rows = [(t, self.pay()) for t in self.tss(r.randint(1, 4 * CHUNK))]
             k = r.randrange(len(rows) + 1)
@@ -1411,10 +1771,43 @@ class Program:
                         _thread.interrupt_main()
                 time.sleep(0)   # takes a pending Ctrl-C here, inside the try
             except KeyboardInterrupt:
-                self.c["ki"] += 1
+                self.c["ki_read"] += 1   # no write: not in the ki floor (dur-a-7)
             it.close()
+        elif f == 5:
+            self.stream_ki()
         else:
             self.wait_ki(busyflush=f == 4)
+
+    def stream_ki(self):
+        """F-267: a Ctrl-C while a sized extend()'s C stream runs, which runs no bytecode, stops it at its next chunk,
+        with its note. On a log of its own without time_unit, the time-unit warning's hook runs inside the stream at
+        row j and sets a timer of a tenth of a millisecond: the stream must stop long before its 64th chunk."""
+        r = self.rng
+        t = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
+        self.stores.append(t)
+        j, n = r.randrange(4 * CHUNK), 64 * CHUNK
+        rows = [(1 << 50 if k == j else k, None) for k in range(n)]
+
+        def handler(signum, frame):
+            if self.inflight:
+                self.inflight = False
+                raise KeyboardInterrupt
+        old, shown = signal.signal(signal.SIGALRM, handler), warnings.showwarning
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("always", UserWarning)
+                warnings.showwarning = lambda *x, **k: signal.setitimer(signal.ITIMER_REAL, 1e-4)
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True,
+                           then=lambda e, m: expect(m < n // 2, f"a Ctrl-C near row {j} stopped extend() at {m}"))
+        finally:
+            warnings.showwarning = shown   # catch_warnings does not restore it on 3.14t
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+        self.c["stream_ki"] += 1
+        rows = None
+        self.check(full=False)
+        self.stores.remove(t)
+        self.close(t)
 
     def timer_ki(self, s):
         """A Ctrl-C at a random moment of a write or a delete: it lands only inside the call (armed)."""
@@ -1448,8 +1841,10 @@ class Program:
     def wait_ki(self, busyflush):
         """F-002's windows, on a log of their own: its drop callback parks the flush (TL_PY_TEST_DROP_HOLD_US, read at
         each drop), a write waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there (one that
-        comes after the write returned is dropped). The write's record is stored."""
+        comes after the write returned is dropped). The write, an append, a bulk_append or an extend(), is stored, an
+        extend() up to its note (stored())."""
         r, done = self.rng, threading.Event()
+        n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
 
         def handler(signum, frame):
             if self.inflight:
@@ -1487,15 +1882,21 @@ class Program:
             if not busyflush:
                 t.log.start_maintenance()
             try:
-                for i in range(20_000):
-                    o = self.pay()
-                    self.write(t, [(ts + i, o)], lambda: t.log.append(ts + i, o))
+                self.waitki = True
+                for _ in range(20_000):
+                    rows = [(ts + j, self.pay()) for j in range(n)]
+                    tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                    self.write(t, rows, (lambda: t.log.append(*rows[0])) if n == 1 else
+                               (lambda: t.log.bulk_append(tl, objs)) if n == 64 else (lambda: t.log.extend(rows)),
+                               extend=n == 1500)
+                    ts += n
                     if t.log.stats()["operational"][ev]:
                         break
             finally:
+                self.waitki = False
                 done.set()
                 k.join()
-                o = None
+                rows = objs = None
         finally:
             del os.environ["TL_PY_TEST_DROP_HOLD_US"]
             signal.signal(signal.SIGINT, old)
@@ -1518,7 +1919,7 @@ class Program:
             try:
                 while not stop.is_set():
                     lo = self.win[0]
-                    if rr.random() < .125:
+                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8)
                         n = h = 0
                         it = s.log[:]
                         pause = rr.randrange(1000)
@@ -1850,6 +2251,8 @@ def rlimit(seed):
 def run_one(seed, modes=(), verbose=False):
     """One program: ('', counters), or (the failure line, counters)."""
     p, modes = None, tuple(m for m in modes if m != "subinterp")
+    UNRAISABLE.clear()
+    sys.unraisablehook = unraisable
     try:
         if "soak" in modes:
             p = soak(seed)
@@ -1858,6 +2261,8 @@ def run_one(seed, modes=(), verbose=False):
         else:
             p = Program(seed, modes, verbose)
             p.run()
+        if UNRAISABLE:
+            raise Loss(f"a __del__ let out {UNRAISABLE[0]}")
         return "", p.c
     except BaseException as e:   # noqa: BLE001 - every failure is reported with its seed
         tb = traceback.extract_tb(e.__traceback__)
@@ -1955,8 +2360,10 @@ def batch(a, modes):
           + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own = modes & {"soak", "rlimit"}   # not programs: only their own floors
+    small = len(done) < 100   # the slice (dur-a-4): only floors of ten events or more, which a seam that fires meets
     low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
-           if (m in own if own else not m or m in modes) and total[k] < math.ceil(rate * len(done))]
+           if (m in own if own else all(x in modes or x == "hooks" and HOOKS for x in m.split("+") if x))
+           and (not small or rate * len(done) >= 10) and total[k] < math.ceil(rate * len(done))]
     if a.floors and low:
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
     return 1 if fails or (a.floors and low) else 0

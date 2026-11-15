@@ -101,7 +101,8 @@ python3 demo/ci/durability.py --first 1 --count 2000 --jobs 4         # counts o
 
 Modes add adversity: `threads` (reader threads; writer threads on 3.14t), `faults` and `interrupts` (on a build with
 `-DTL_PY_MODULE_TEST_HOOKS`, `Timelog._test_alloc_faults` fails a seeded share of allocations and iterator steps),
-`subinterp` (3.14+), `soak` and `rlimit`. `python/tests/test_durability.py` runs 40 programs in every py leg. The
+`subinterp` (3.14+), `soak` and `rlimit`. `python/tests/test_durability.py` runs 40 programs in every py leg, with
+`--floors`: a mode whose seam never fires fails it. The
 matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with faults and interrupts;
 the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant losses it must find.
 

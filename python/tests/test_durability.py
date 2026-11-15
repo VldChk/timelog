@@ -21,6 +21,7 @@ def test_durability_slice(compat_package_root):
     modes += ["threads"] * (not getattr(sys, "_is_gil_enabled", lambda: True)())
     env = {**os.environ,
            "PYTHONPATH": os.pathsep.join(filter(None, [compat_package_root, os.environ.get("PYTHONPATH")]))}
-    p = subprocess.run([sys.executable, str(HARNESS), "--first", "1", "--count", "40", "--modes", ",".join(modes)],
-                       capture_output=True, text=True, env=env, timeout=3500, check=False)
+    # --floors: a mode whose seam never fires fails the slice (dur-a-4)
+    p = subprocess.run([sys.executable, str(HARNESS), "--first", "1", "--count", "40", "--modes", ",".join(modes),
+                        "--floors"], capture_output=True, text=True, env=env, timeout=3500, check=False)
     assert p.returncode == 0, p.stdout[-8000:] + p.stderr[-2000:]
