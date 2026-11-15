@@ -107,7 +107,7 @@ def test_f095_retention_window_over_wandering_payloads_keeps_rss_flat(run_isolat
     assert out["grown"] < 10e6, f"RSS peaked {out['grown'] / 1e6:.1f} MB over round 20 with 100000 live records (F-095)"
 
 
-def test_f194_bytes_per_distinct_payload(run_isolated, compat_runtime):
+def test_f194_bytes_per_distinct_payload(run_isolated, compat_runtime, monkeypatch):
     """F-194, F-095: memory per distinct payload, the RSS delta of a bulk_append of distinct objects with no deletes
     and no maintenance (review probe livetable_mem.py: 1.4.0 124.5 B at 2M, 1.4.1 158.1 B, a 32-byte slot per table
     slot and every replaced table kept). Now 24 B per entry plus 4-byte index slots, and a replaced table is freed: with
@@ -115,8 +115,13 @@ def test_f194_bytes_per_distinct_payload(run_isolated, compat_runtime):
     where its index per payload is largest and the replaced tables would weigh most (about 59 B). Measured there in a
     fresh process: 59.7 to 60.1 B on 3.12, 3.13, 3.14 and debug 3.14, 66.2 B on 3.14t, 54.9 B on debug 3.14t; the bound
     of 75 B fails a table that touches every entry it reserves (84 B, CP6C-B-4). F-194's own cause, the epoch's 8 more
-    bytes per slot, is held exactly by the _Static_assert on the entry's size in py_handle.c."""
+    bytes per slot, is held exactly by the _Static_assert on the entry's size in py_handle.c.
+
+    F-278: on a free-threaded build PyMem_Malloc is mimalloc, which purges a freed block only after a delay, so
+    bulk_append's 16 B per record of input copy could still be resident at the read: 82.2 B on 3.14t in a warm run,
+    66.2 B in a cold one. The child purges at once: 68.0 B on 3.14t in five runs; a build without mimalloc ignores it."""
     compat_runtime.require_stress_enabled()
+    monkeypatch.setenv("MIMALLOC_PURGE_DELAY", "0")   # F-278: read the table, not a freed block mimalloc keeps
     out = run_isolated(_BYTES, 700_000, timeout=300)
     assert out["stored"] == 700_000, f"trigger not reached: {out['stored']} of 700000 records stored"
     assert out["per"] <= 75, f"{out['per']:.1f} B per distinct payload (F-194)"
