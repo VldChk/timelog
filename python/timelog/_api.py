@@ -89,6 +89,19 @@ _NOT_OWN = ("another write's TimelogBusyError, raised in code this write called:
             "this write stored nothing but the rows an extend() note names")
 
 
+def _busy(e: BaseException) -> bool:
+    """Another write's TimelogBusyError: one, or an exception group that holds one at any depth, which except* takes
+    for the write's own (F-276). The C binding's tl_py_busy tests the same."""
+    todo = [e]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, TimelogBusyError):
+            return True
+        if isinstance(x, BaseExceptionGroup):
+            todo.extend(x.exceptions)
+    return False
+
+
 def _coerce_ts(x: object) -> int:
     """Coerce x to an int64 timestamp via ``__index__``.
 
@@ -118,7 +131,9 @@ def _coerce_ts(x: object) -> int:
                 "time_unit='ms' (UTC-aware recommended)"
             ) from None
         raise
-    except TimelogBusyError as e:   # another write's, from x's __index__ (F-265)
+    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)
+        if not _busy(e):
+            raise
         raise TimelogError(_NOT_OWN) from e
     if ts < TL_TS_MIN or ts > TL_TS_MAX:
         raise OverflowError(

@@ -61,6 +61,7 @@ from timelog._api import (
     AdaptiveConfig,
     CompactionConfig,
     TimelogOptions,
+    _busy,
     _coerce_ts,
     _slice_to_iter,
 )
@@ -747,7 +748,9 @@ class Timelog(_CTimelog):
             try:
                 if step is not None and (isinstance(step, bool) or not isinstance(step, int) or step != 1):
                     raise ValueError(f"slice step must be None or 1, not {step!r}")
-            except TimelogBusyError as e:   # another write's, from an int subclass step's __ne__ or __repr__ (F-265)
+            except BaseException as e:   # another write's busy error, from the step's __ne__ or __repr__ (F-265)
+                if not _busy(e):
+                    raise
                 raise TimelogError(_NOT_OWN) from e
             t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)
             t2 = TL_TS_MAX if key.stop is None else _coerce_ts(key.stop)

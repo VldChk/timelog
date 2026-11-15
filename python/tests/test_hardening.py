@@ -1035,6 +1035,76 @@ def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
             log.close()
 
 
+def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_error():
+    """F-276 (dur-g-4): code that runs tasks, as asyncio.TaskGroup does, lets out an ExceptionGroup, which holds the
+    TimelogBusyError of a task's write that met backpressure. A write let the group out as it was, so except*
+    TimelogBusyError took it for the write's own and never retried: the rows the write did not store were lost, and a
+    delete not applied read as applied. A group that holds one at any depth now comes as TimelogError from it, with
+    the call's note, at every site."""
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def tasks_failed():   # one task's write is stored and raises TimelogBusyError: no worker drains the sealed queue
+        try:
+            busy.append(0, 0)
+        except TimelogBusyError as e:
+            raise ExceptionGroup("tasks failed", [ValueError("a lookup"), ExceptionGroup("writes", [e])]) from None
+
+    with pytest.raises(ExceptionGroup):
+        tasks_failed()      # trigger reached
+
+    class Ts:
+        def __index__(self):
+            tasks_failed()
+            return 5
+
+    class Step(int):        # del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            tasks_failed()
+            return int(self) != other
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                tasks_failed()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(10)
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(1500)), 1024),
+              ("extend(generator), before a chunk", lambda log: log.extend(gen(500)), 0),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete", lambda log: log.delete(0, Ts()), 2),
+              ("cutoff", lambda log: log.cutoff(Ts()), 2),
+              ("del log[ts]", lambda log: log.__delitem__(Ts()), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2)]
+    for name, write, left in writes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        if name.startswith(("del", "cut")):
+            log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+            write(log)
+        err = ei.value
+        notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+        assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+            (TimelogError, ExceptionGroup, left, notes), name
+        log.close()
+    busy.close()
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the

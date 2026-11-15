@@ -550,6 +550,29 @@ static PyObject* tl_py_copy(PyObject* exc)
     return c;
 }
 
+/* Another write's TimelogBusyError: one, or an exception group that holds one at any depth, which except* takes for
+ * the write's own (F-265, F-276). The group's own tuple is read, so no code of a subclass runs; one too deep counts. */
+static int tl_py_busy(PyObject* exc, PyObject* busy)
+{
+    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)) {
+        return 1;
+    }
+    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {
+        return 0;
+    }
+    if (Py_EnterRecursiveCall(" in a busy check")) {
+        PyErr_Clear();
+        return 1;
+    }
+    PyObject* excs = ((PyBaseExceptionGroupObject*)exc)->excs;
+    int found = 0;
+    for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
+        found = tl_py_busy(PyTuple_GET_ITEM(excs, i), busy);
+    }
+    Py_LeaveRecursiveCall();
+    return found;
+}
+
 /* err when its __notes__ reads back as notes, or as none when notes is NULL: a change that took. A setattr that fails
  * or does nothing, as a frozen dataclass, a property or a __setattr__ makes it, gives NULL (F-272). Steals err. */
 static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
@@ -575,9 +598,10 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  * input, a timestamp's __index__, an objects sequence, a buffer, a warning or
  * a signal handler), with own, extend()'s note of the rows stored, when not
  * NULL. It must not read as the write's own outcome:
- * - F-265: another write's TimelogBusyError (stored, never retry) becomes
- *   TimelogError from it: this write stored nothing but the rows the note
- *   names. If that cannot be built, its MemoryError says the same.
+ * - F-265: another write's TimelogBusyError (stored, never retry), or a group
+ *   that holds one (F-276), becomes TimelogError from it: this write stored
+ *   nothing but the rows the note names. If that cannot be built, its
+ *   MemoryError says the same.
  * - F-266: another extend()'s note goes; own comes last (F-007).
  * - F-270: timelog changes no object other code can hold, such as a Future's
  *   stored exception, which every caller of result() raises, or CPython's
@@ -597,7 +621,7 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  */
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
-    if (st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {
+    if (st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
             "another write's TimelogBusyError, raised in code this write called: "
             "this write stored nothing but the rows an extend() note names");

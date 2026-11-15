@@ -3533,14 +3533,14 @@ mut("F-264", "py", "killed",
 # ---- verify-dur-d2: a write passes on no other write's busy error (F-265); an extend() note is the call's own (F-266);
 # a Ctrl-C stops extend()'s C stream at a chunk, with its note (F-267)
 mut("F-265", "py", "killed",
-    (PYT, "    if (st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {\n",
-     "    if (0 && st != NULL && PyErr_GivenExceptionMatches(exc, st->exc_timelog_busy_error)) {   /* MUTANT */\n"),
+    (PYT, "    if (st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {\n",
+     "    if (0 && st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {   /* MUTANT */\n"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
 mut("F-265-step", "py", "killed",   # dur-e-4
-    (PYF, "            except TimelogBusyError as e:   # another write's, from an int subclass step's __ne__ or __repr__",
-     "            except ZeroDivisionError as e:   # MUTANT: the step's busy error passes as the delete's own"),
+    (PYF, "            except BaseException as e:   # another write's busy error, from the step's __ne__ or __repr__ (F-265)\n",
+     "            except ZeroDivisionError as e:   # MUTANT: the step's busy error passes as the delete's own\n"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="del log[a:b:step] lets out the TimelogBusyError of another write that its int subclass step's __ne__ made, "
         "with the delete not applied: the caller reads the delete as applied "
@@ -3666,6 +3666,25 @@ mut("F-273-p4", "py", "killed",   # dur-g-6: lens g's plant P4
     kills="test_f273_a_copy_other_code_holds_never_takes_the_note",
     why="the copy's test allows one more reference, copy.copy's say: a cached instance only its module holds takes the "
         "note, and the next call raises it with that count (test_f273_a_copy_other_code_holds_never_takes_the_note)")
+# ---- verify-dur-g: a group that holds another write's busy error converts at every site (F-276)
+_F276 = "test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_error"
+mut("F-276", "py", "killed",
+    (PYT, "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {\n",
+     "    if (exc != NULL) {   /* MUTANT: a group never holds another write's busy error */\n"),
+    kills=_F276,
+    why="an extend() input that lets out an ExceptionGroup holding another write's TimelogBusyError passes it as is: "
+        f"except* TimelogBusyError takes it for the write's own and never retries ({_F276})")
+mut("F-276-depth", "py", "killed",
+    (PYT, "        found = tl_py_busy(PyTuple_GET_ITEM(excs, i), busy);\n",
+     "        found = PyObject_TypeCheck(PyTuple_GET_ITEM(excs, i), (PyTypeObject*)busy);   /* MUTANT: one level */\n"),
+    kills=_F276,
+    why=f"a busy error two groups deep, as nested task groups raise it, passes as the write's own ({_F276})")
+mut("F-276-facade", "py", "killed",
+    ("python/timelog/_api.py", "        if isinstance(x, BaseExceptionGroup):\n",
+     "        if False:   # MUTANT: a group never holds another write's busy error\n"),
+    kills=_F276,
+    why="delete(), cutoff() and del log[...] let out a group holding another write's TimelogBusyError from a bound's "
+        f"__index__: except* TimelogBusyError reads the delete as applied ({_F276})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
