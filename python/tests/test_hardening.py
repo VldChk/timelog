@@ -1003,7 +1003,13 @@ class _CopyStops(Exception):   # a Ctrl-C, or a SIGTERM handler's SystemExit, ta
 def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
     """F-274 (dur-f-4): extend()'s C stream cleared a KeyboardInterrupt or SystemExit raised while it copied a shared
     error, and raised TimelogError: the Ctrl-C was lost, and a service did not stop on SIGTERM. It now comes in the
-    error's place, with the call's note when rows were stored, as the facade's path lets it out."""
+    error's place, with the call's note when rows were stored, as the facade's path lets it out; so does any error that
+    is not an Exception, such as a cancelled task's. dur-g-2: an Exception raised there, such as a watchdog's
+    TimeoutError, was cleared without trace; it is now the __context__ of the TimelogError that takes the note."""
+    import asyncio
+
+    from timelog import TimelogError
+
     def rows(err, at):
         for i in range(3000):
             if i == at:
@@ -1020,18 +1026,104 @@ def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
         def __iter__(self):
             return rows(self.err, 2500)
 
-    for stop in (KeyboardInterrupt, SystemExit):
+    for stop in (KeyboardInterrupt, SystemExit, asyncio.CancelledError, TimeoutError):
         held = _CopyStops("upstream down", stop)
         held.add_note(_NOTE.format(2048))   # another call's note, which the call must drop: it copies the error
+        # in the error's place with the held error as its context; an Exception makes no copy: TimelogError comes
+        chain = (TimelogError, held, stop) if issubclass(stop, Exception) else (stop, None, _CopyStops)
         for name, load, stored in (("iterator", lambda log, held=held: log.extend(rows(held, 1500)), 1024),
                                    ("sized", lambda log, held=held: log.extend(Sized(held)), 0)):
             log = Timelog(maintenance="disabled", busy_policy="silent")
             with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
                 load(log)
-            notes = [_NOTE.format(stored)] if stored else []
-            assert (type(ei.value), ei.value.__context__ is held, len(log), getattr(ei.value, "__notes__", [])) == \
-                (stop, True, stored, notes), f"{stop.__name__}, {name}"
+            err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+            assert ((type(err), err.__cause__, type(err.__context__)), len(log), getattr(err, "__notes__", [])) == \
+                (chain, stored, notes), f"{stop.__name__}, {name}"
             assert held.__notes__ == [_NOTE.format(2048)], "the held error changed"
+            log.close()
+
+
+class _Stop(BaseException):   # a framework's stop, not an Exception, which copy.copy cannot rebuild from its args
+    def __init__(self, why, code):
+        super().__init__(why)
+        self.code = code
+
+
+class _CopyRaises(Exception):   # its copy runs raise_it, as a SIGTERM handler or an __init__ copy.copy calls can
+    def __init__(self, msg, raise_it):
+        super().__init__(msg)
+        self.raise_it = raise_it
+
+    def __copy__(self):
+        self.raise_it()
+
+
+def _bound_exit():
+    exc = SystemExit(3)   # named before it is raised, as handlers often do: its frame, which its traceback keeps, holds it
+    raise exc
+
+
+def test_f275_a_held_ctrl_c_or_exit_in_the_copy_comes_with_the_call_s_own_note():
+    """F-275 (dur-g-1): a KeyboardInterrupt, SystemExit or other error that is not an Exception, raised while extend()
+    copied an error, came as it was when other code held it: a prebuilt one, one bound to a local first, one an
+    earlier call noted. After a commit it had no note, so a retry doubled the rows, or the earlier call's, so a resume
+    lost them. It now takes the same steps as any held error: a copy with the call's own note, raised from it, else
+    TimelogError, and stays as it was (dur-g-5: timelog sets no __context__ on it)."""
+    from timelog import TimelogError
+
+    exit3 = SystemExit(3)                      # a SIGTERM handler's prebuilt exit
+    ctrl_c = KeyboardInterrupt()               # a Ctrl-C a retry loop kept, with the note of the call it stopped
+    ctrl_c.add_note(_NOTE.format(2048))
+    stop = _Stop("shutting down", 3)
+
+    def raiser(obj):
+        def raise_it():
+            raise obj
+        return raise_it
+
+    def rows(held, at):
+        for i in range(3000):
+            if i == at:
+                raise held
+            yield (i, i)
+
+    class Sized:   # the facade checks a sized input whole, before a row is stored
+        def __init__(self, held):
+            self.held = held
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(self.held, 2500)
+
+    for what, raise_it, obj in (("a prebuilt SystemExit", raiser(exit3), exit3),
+                                ("a Ctrl-C an earlier call noted", raiser(ctrl_c), ctrl_c),
+                                ("a SystemExit bound to a local", _bound_exit, None),
+                                ("a stop copy.copy cannot rebuild", raiser(stop), stop)):
+        before = (getattr(obj, "__notes__", None), obj.__context__) if obj is not None else None
+        held = _CopyRaises("upstream down", raise_it)
+        held.add_note(_NOTE.format(2048))      # another call's note, which the call must drop: it copies the error
+        for path, load, stored in (("iterator", lambda log, h=held: log.extend(rows(h, 1500)), 1024),
+                                   ("iterator, before a chunk", lambda log, h=held: log.extend(rows(h, 500)), 0),
+                                   ("sized", lambda log, h=held: log.extend(Sized(h)), 0),
+                                   ("at the skip warning", None, 2048)):
+            if load is None:
+                log, err = _extend_with_skip_hook(raiser(held), 2099)
+            else:
+                log = Timelog(maintenance="disabled", busy_policy="silent")
+                with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                    load(log)
+                err = ei.value
+            kind = TimelogError if obj is stop and stored else type(obj) if obj is not None else SystemExit
+            ours = [n for n in getattr(err, "__notes__", []) if str(n).startswith("extend(): ")]
+            assert (type(err), len(log), ours) == (kind, stored, [_NOTE.format(stored)] if stored else []), \
+                f"{what}, {path}"
+            assert obj is None or err is obj or err.__cause__ is obj, f"{what}, {path}: not raised from it"
+            if obj is not None:   # the copy hook's own raise chains it when a facade except clause runs it
+                now = (getattr(obj, "__notes__", None), obj.__context__)
+                assert now[0] == before[0] and (now[1] is before[1] or not path.startswith("iterator")), \
+                    f"{what}, {path}: the held object changed"
             log.close()
 
 

@@ -82,7 +82,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
 | `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion and Ctrl-C below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
-| `extend` | `TimelogError` raised from the input's error, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
+| `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
@@ -106,8 +106,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. A `KeyboardInterrupt`
-  or `SystemExit` raised while the copy is made comes in the error's place, with the note.
+  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it.
+- An exception that is not an `Exception`, such as `KeyboardInterrupt`, `SystemExit` or `asyncio.CancelledError`,
+  raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
+  `extend()` holds it, else a copy of it, else `TimelogError` raised from it. An `Exception` raised there, such as a
+  signal handler's `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

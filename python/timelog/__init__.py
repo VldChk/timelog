@@ -489,14 +489,13 @@ class Timelog(_CTimelog):
             mostly_ordered = self._mostly_ordered_default
         # An error of code this call ran goes through _renote, as the C stream's does: another write's busy error comes
         # as TimelogError from it (F-265), another extend()'s note goes (F-266), and a change goes on a copy raised
-        # from it, as this except clause holds it (F-270); r carries its cause or context.
+        # from it, as this except clause holds it (F-270). _renote raises any error in its place itself, as the C stream
+        # does: a raise here would replace that error's __context__, such as what the copy raised (F-274).
         try:
             stream = Timelog._stream(self, rows, objects, insert_on_error)
         except BaseException as e:      # an extend() the input ran left its note (F-266)
-            r = _CTimelog._renote(self, e, None)
-            if r is e:
-                raise
-            raise r
+            _CTimelog._renote(self, e, None)
+            raise
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         except BaseException as e:
@@ -504,10 +503,8 @@ class Timelog(_CTimelog):
                 try:
                     stream.close()
                 except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-                    r = _CTimelog._renote(self, c, e)
-                    if r is c:
-                        raise
-                    raise r
+                    _CTimelog._renote(self, c, e)
+                    raise
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.

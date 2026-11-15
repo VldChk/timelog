@@ -173,10 +173,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
-  that is not a list does. A `KeyboardInterrupt` or `SystemExit` raised while the copy is made comes in the error's
-  place, with the note. A plain `MemoryError` gets its note on a fresh `MemoryError` raised from it, as
-  CPython can hand one `MemoryError` object to many calls. Under memory exhaustion the note can be missing, or be
-  another `extend()`'s:
+  that is not a list does. An exception that is not an `Exception`, such as `KeyboardInterrupt` or `SystemExit`,
+  raised while the copy is made comes in the error's place and takes the note by the same rules; an `Exception`
+  raised there is the `__context__` of the `TimelogError` that comes. A plain `MemoryError` gets its note on a fresh
+  `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
+  the note can be missing, or be another `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
   engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
