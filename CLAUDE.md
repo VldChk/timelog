@@ -952,7 +952,8 @@ Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`; the r
 durability campaign also needs `315`). A leg whose
 prerequisite is missing is SKIP with its reason, and any tier then exits 3. A checkout
 without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
-`docs/testing-and-ci.md`.
+`docs/testing-and-ci.md`. A `demo/ci/durability.py` shape that opens logs of its own checks them before it closes
+them, and no local list or held error's traceback may then keep a payload alive: the G1 refcount check counts it.
 
 ### CMake Options
 
