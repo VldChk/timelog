@@ -3344,7 +3344,11 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
 static PyObject*
 PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
-    if (nargs != 2 || !PyExceptionInstance_Check(args[0])) {
+    if (nargs != 2) {
+        PyErr_Format(PyExc_TypeError, "_renote() takes exactly 2 arguments (%zd given)", nargs);
+        return NULL;
+    }
+    if (!PyExceptionInstance_Check(args[0])) {
         PyErr_SetString(PyExc_TypeError, "_renote(err, noted): err must be an exception");
         return NULL;
     }

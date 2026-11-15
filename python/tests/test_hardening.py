@@ -857,6 +857,16 @@ def test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_erro
     busy.close()
 
 
+def test_f271_renote_s_arity_error_names_its_arity():
+    """dur-g-3: Timelog._renote, the facade's way into the one notes core, said "err must be an exception" when it got
+    a wrong number of arguments."""
+    log = Timelog(maintenance="disabled")
+    for args in ((ValueError(),), (ValueError(), None, None)):
+        with pytest.raises(TypeError, match=rf"takes exactly 2 arguments \({len(args)} given\)"):
+            log._renote(*args)
+    log.close()
+
+
 @dataclasses.dataclass(frozen=True)
 class _Frozen(Exception):   # every setattr raises FrozenInstanceError, add_note()'s too
     source: str
