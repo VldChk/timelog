@@ -115,8 +115,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   in that group.
 - An exception that is not an `Exception`, such as `KeyboardInterrupt`, `SystemExit` or `asyncio.CancelledError`,
   raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
-  `extend()` holds it, else a copy of it, else `TimelogError` raised from it. An `Exception` raised there, such as a
-  signal handler's `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes.
+  `extend()` holds it, else a copy of it, else `TimelogError` raised from it. The stop that only `extend()` holds,
+  or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
+  `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

@@ -691,13 +691,21 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             raised = err == NULL ? PyErr_GetRaisedException() : NULL;
         }
         if (raised != NULL && !sig && !PyErr_GivenExceptionMatches(raised, PyExc_Exception)) {   /* F-274 */
+            PyObject* in = NULL;   /* the input's error, for a copy or TimelogError that comes in raised's place */
             if (tl_py_unshared(raised)) {
                 PyException_SetContext(raised, exc);   /* steals exc */
             } else {
-                Py_DECREF(exc);
+                in = exc;
             }
             exc = tl_py_renote(st, raised, own, 1);   /* steals raised; held, it gets a copy (F-275) */
             raised = NULL;
+            PyObject* ctx = NULL;   /* what comes keeps a context of its own, such as what its copy raised */
+            if (in != NULL && tl_py_unshared(exc) && (ctx = PyException_GetContext(exc)) == NULL) {
+                PyException_SetContext(exc, in);   /* steals in: only this code holds what comes (dur-h-4) */
+                in = NULL;
+            }
+            Py_XDECREF(ctx);
+            Py_XDECREF(in);
         } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {
             err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "

@@ -3685,7 +3685,7 @@ mut("F-274-facade", "py", "killed",   # dur-g-2, on the facade's paths
         f"in place of the TimeoutError the copy raised ({_F274})")
 mut("F-274-p2", "py", "killed",   # dur-g-5: lens g's plant P2
     (PYT, "            if (tl_py_unshared(raised)) {\n                PyException_SetContext(raised, exc);   /* steals exc */\n"
-          "            } else {\n                Py_DECREF(exc);\n            }\n",
+          "            } else {\n                in = exc;\n            }\n",
      "            PyException_SetContext(raised, exc);   /* MUTANT: P2, a held one takes the context too */\n"),
     kills=_F275,
     why="a SystemExit other code holds, raised while extend() copies a held error, gets that error as its __context__: "
@@ -3767,6 +3767,22 @@ mut("F-276-bound", "py", "killed",   # dur-h-5
     kills=_F276,
     why="a group nested deeper than the walk's bound is searched to its end, so a build's recursion guard decides: 3.13 "
         f"and 3.14 give two answers for one group ({_F276})")
+# ---- verify-dur-h: a held stop's copy keeps its arguments (dur-h-8, lens h's plant P3) and the input's error as its
+# context (dur-h-4)
+mut("F-275-args", "py", "killed",   # dur-h-8: lens h's plant P3
+    (PYT, "        } else if (listed) {\n            err = tl_py_copy(exc);\n",
+     "        } else if (listed) {\n"
+     "            err = sig ? PyObject_CallNoArgs((PyObject*)Py_TYPE(exc)) : tl_py_copy(exc);   /* MUTANT: P3 */\n"),
+    kills=_F275,
+    why="a held SystemExit(3) raised while extend() copies a held error comes as SystemExit() with no code: the process "
+        f"exits 0, and a supervisor reads the stop as a clean exit ({_F275})")
+mut("F-275-context", "py", "killed",   # dur-h-4
+    (PYT, "                PyException_SetContext(exc, in);   /* steals in: only this code holds what comes (dur-h-4) */\n"
+          "                in = NULL;\n",
+     "                (void)0;   /* MUTANT: the input's error is in no chain */\n"),
+    kills=_F275,
+    why="a held stop raised while extend() copies the input's error comes as a copy whose chain holds only the stop: "
+        f"why the load stopped is lost ({_F275})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

@@ -1068,11 +1068,12 @@ def test_f275_a_held_ctrl_c_or_exit_in_the_copy_comes_with_the_call_s_own_note()
     copied an error, came as it was when other code held it: a prebuilt one, one bound to a local first, one an
     earlier call noted. After a commit it had no note, so a retry doubled the rows, or the earlier call's, so a resume
     lost them. It now takes the same steps as any held error: a copy with the call's own note, raised from it, else
-    TimelogError, and stays as it was (dur-g-5: timelog sets no __context__ on it)."""
+    TimelogError, and stays as it was (dur-g-5: timelog sets no __context__ on it). The copy keeps its arguments, so
+    a SystemExit its exit status (dur-h-8), and the input's error as its __context__ (dur-h-4)."""
     from timelog import TimelogError
 
     exit3 = SystemExit(3)                      # a SIGTERM handler's prebuilt exit
-    ctrl_c = KeyboardInterrupt()               # a Ctrl-C a retry loop kept, with the note of the call it stopped
+    ctrl_c = KeyboardInterrupt("kept")         # a Ctrl-C a retry loop kept, with the note of the call it stopped
     ctrl_c.add_note(_NOTE.format(2048))
     stop = _Stop("shutting down", 3)
 
@@ -1120,6 +1121,10 @@ def test_f275_a_held_ctrl_c_or_exit_in_the_copy_comes_with_the_call_s_own_note()
             assert (type(err), len(log), ours) == (kind, stored, [_NOTE.format(stored)] if stored else []), \
                 f"{what}, {path}"
             assert obj is None or err is obj or err.__cause__ is obj, f"{what}, {path}: not raised from it"
+            if kind is not TimelogError:   # dur-h-8: a copy keeps the stop's arguments, so a SystemExit its code
+                assert err.args == (obj.args if obj is not None else (3,)), f"{what}, {path}: its arguments changed"
+                # dur-h-4: a copy only timelog holds keeps the input's error, why the load stopped, in its chain
+                assert err.__cause__ is None or err.__context__ is held, f"{what}, {path}: the input's error is lost"
             if obj is not None:   # the copy hook's own raise chains it when a facade except clause runs it
                 now = (getattr(obj, "__notes__", None), obj.__context__)
                 assert now[0] == before[0] and (now[1] is before[1] or not path.startswith("iterator")), \
