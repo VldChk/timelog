@@ -767,12 +767,14 @@ before the load and `start_maintenance()` after it.
 20. A change to an exception other code can hold: a failed Future raises one object to every
     caller, CPython one `MemoryError` once 16 are alive; `tl_py_renote`, the one notes core of
     the C stream and the facade's `Timelog._renote`, changes it only when it holds the only
-    reference, else a copy only it holds, and a change counts only when it reads back; a
-    `KeyboardInterrupt` or `SystemExit` the copy raises takes the same steps (F-264, F-270,
-    F-272, F-273, F-275)
+    reference, else a copy only it holds, and a change counts only when it reads back; an
+    input's error bound to a name counts as held; an error that is not an `Exception` the copy
+    raises takes the same steps (F-264, F-270, F-272, F-273, F-275, F-279)
 21. Passing on an error of code a write calls as the write's own: another write's
-    `TimelogBusyError`, alone or in an exception group, or `extend()` note; `tl_py_not_own`
-    converts both (F-265, F-266, F-276)
+    `TimelogBusyError`, alone or in an exception group, or another `extend()`'s note, on the
+    error or on a group's member; `tl_py_foreign` is the one test, which `tl_py_not_own` and the
+    facade's `Timelog._foreign` run; it reads a group's own tuple, to its own depth bound, and
+    no caller code runs before it (F-265, F-266, F-276, F-281, F-282)
 22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
     input, then raises with no note; extend's stream checks per chunk (F-267)
 23. A cleanup that raises after a noted extend() error, such as closing the input that warns
