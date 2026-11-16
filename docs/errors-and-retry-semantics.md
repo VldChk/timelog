@@ -100,14 +100,20 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
   call's own, and has the original as its `__cause__`. Making it runs the type's `__copy__` or `__reduce_ex__`,
-  `__init__` and `__setstate__` once more. An error that only the input holds, such as one it raises as it builds
-  it, is raised itself with the note. A free-threaded build also counts as held by other code an error that another
+  `__init__` and `__setstate__` once more. An error that only the input holds, such as one it builds in its
+  `raise` statement, is raised itself with the note. One it binds to a name before the raise, as in
+  `err = FetchError(url, 503); raise err`, counts as held: its traceback keeps the input's frame, which holds the
+  name. It comes as a copy, or as `TimelogError` when its class cannot be copied. To keep its type, raise it
+  unbound, or give its class an `__init__` that passes its arguments on to `Exception.__init__`, so its `args`
+  rebuild it. A free-threaded build also counts as held by other code an error that another
   thread made or that a weak reference names. Before 3.14 it cannot tell at all, so there an error that must change
   comes as `TimelogError`, but a plain `MemoryError` as a fresh one.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it.
+  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. An exception that is
+  not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be copied comes as
+  `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
   `extend()` of another log, comes as `TimelogError` raised from it, with the call's own note, as a group with
   another write's `TimelogBusyError` does: `except*` hands a handler that member, and its note is not this call's.
