@@ -956,6 +956,9 @@ prerequisite is missing is SKIP with its reason, and any tier then exits 3. A ch
 without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 `docs/testing-and-ci.md`. A `demo/ci/durability.py` shape that opens logs of its own checks them before it closes
 them, and no local list or held error's traceback may then keep a payload alive: the G1 refcount check counts it.
+`caller()` clears a held error's traceback with `object.__setattr__`: an error that refuses a note can refuse that
+write too (F-272). A finding's ratchet rows join the durability suite's list in `demo/ci/mutants.py` once a shape
+draws it, and a row no program can fail stays out with its reason.
 
 ### CMake Options
 
