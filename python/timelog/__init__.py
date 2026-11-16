@@ -61,7 +61,6 @@ from timelog._api import (
     AdaptiveConfig,
     CompactionConfig,
     TimelogOptions,
-    _busy,
     _coerce_ts,
     _slice_to_iter,
 )
@@ -740,13 +739,13 @@ class Timelog(_CTimelog):
         Raises:
             ValueError: If slice step is not None or 1, or point delete at TL_TS_MAX.
         """
-        if isinstance(key, slice):
+        if type(key) is slice:   # no code of key's runs: a __class__ property can make another write (F-282)
             step = key.step
             try:
                 if step is not None and (isinstance(step, bool) or not isinstance(step, int) or step != 1):
                     raise ValueError(f"slice step must be None or 1, not {step!r}")
             except BaseException as e:   # another write's busy error, from the step's __ne__ or __repr__ (F-265)
-                if not _busy(e):
+                if not _CTimelog._foreign(e):
                     raise
                 raise TimelogError(_NOT_OWN) from e
             t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)

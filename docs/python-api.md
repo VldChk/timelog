@@ -151,6 +151,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
   `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
   `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
+  A group nested more than 100 deep is not searched and comes as `TimelogError` too.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
   `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
@@ -167,14 +168,21 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
   inserted`. The note is always the call's own: one that an `extend()` run by the input left on its error is
-  dropped. An error other code can hold, such as the exception a failed `concurrent.futures.Future` raises to every
-  caller, is never changed: a copy of its type that only `extend()` holds takes the note, with the error's other
-  notes, raised from it. Making it runs the type's copy hooks and `__init__` once more. On a free-threaded build an
+  dropped, and an exception group whose member carries one, at any depth, comes as `TimelogError` raised from it
+  with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
+  else on the error in that group. An error other code can hold, such as the exception a failed
+  `concurrent.futures.Future` raises to every caller, is never changed: a copy of its type that only `extend()` holds
+  takes the note, with the error's other notes, raised from it. Making it runs the type's copy hooks and `__init__`
+  once more. An error the input binds to a name before it raises it counts as held, as its traceback keeps the
+  name: to keep its type, raise it unbound, or give its class an `__init__` that passes its arguments on to
+  `Exception.__init__`. On a free-threaded build an
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
-  that is not a list does. An exception that is not an `Exception`, such as `KeyboardInterrupt` or `SystemExit`,
-  raised while the copy is made comes in the error's place and takes the note by the same rules; an `Exception`
+  that is not a list does. A stop that is not an `Exception` takes the same steps, so one that cannot be copied
+  comes as `TimelogError`, which `except Exception` takes. An exception that is not an `Exception`, such as
+  `KeyboardInterrupt` or `SystemExit`, raised while the copy is made comes in the error's place and takes the note by
+  the same rules; an `Exception`
   raised there is the `__context__` of the `TimelogError` that comes. A plain `MemoryError` gets its note on a fresh
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, or be another `extend()`'s:
@@ -441,7 +449,8 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - `views(t1=None, t2=None, *, kind="segment")`: both bounds or neither; one alone raises `ValueError`, and so does
   `t1 > t2`
 - `page_spans(t1, t2, kind="segment")`: `t2=None` is the open end `[t1, +inf)`; `t1 > t2` raises `ValueError`
-- `TimelogIter.view()`: the spans of the iterator's own range, from a snapshot of its own
+- `TimelogIter.view()`: the spans of the iterator's own range, from a new snapshot taken when `view()` is called, not
+  the iterator's
 
 `Contract`
 - Bounded forms (`views(t1, t2)`, `page_spans(t1, t2)`, `range(t1, t2).view()`)

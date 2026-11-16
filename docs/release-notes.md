@@ -114,6 +114,19 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   the rest.
 - `inspect.signature(Timelog)` shows `(**kwargs: 'Unpack[TimelogOptions]') -> 'None'`. To do: read the option names
   from the keys of `TimelogOptions`.
+- A write whose own code, such as an `extend()` input or a timestamp's `__index__`, lets out another write's
+  `TimelogBusyError`, alone or in an exception group, raises `TimelogError` from it, its `__cause__` (F-265, F-276).
+  That other write is stored; this one stored nothing but the rows an `extend()` note names, and
+  `except* TimelogBusyError` no longer takes it. To do: catch `TimelogError` around such a write and resume after the
+  note's N; never retry the other write.
+- `extend()` never changes an error other code can hold, such as a failed `Future`'s. When it must add its note, it
+  raises a copy of the error's type, or `TimelogError` when no copy can take the note, raised from the error (F-270,
+  F-272, F-273). An error the input binds to a name before it raises it counts as held (F-279). To do: catch
+  `TimelogError` beside your own types around `extend()`, read the note on what comes and the original in
+  `__cause__`. To keep a type, raise the error unbound, or give its class an `__init__` that passes its arguments on.
+- An exception group from `extend()`'s input whose member carries another `extend()`'s note comes as `TimelogError`
+  raised from it, with the call's own note (F-281). To do: read N from what `extend()` raised, never from a member of
+  its `__cause__`.
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
   has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
@@ -328,6 +341,43 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   takes no page faults on either version, and there an append runs about 80
   more instructions in the extension. `bulk_append()`
   is 1.51 times faster on 3.13 and 1.38 on 3.14t.
+- Under `busy_policy="raise"`, a write whose `TimelogBusyError` cannot be built returns as stored, and
+  `busy_events` counts it. 1.4.0 raised `MemoryError`, which reads as nothing stored, so a retry doubled the write
+  (F-263, `docs/errors-and-retry-semantics.md`).
+- The note of a plain `MemoryError` from `extend()` goes on a fresh `MemoryError` raised from it. CPython can hand
+  one `MemoryError` object to many calls, so 1.4.0's note on it reached later calls (F-264,
+  `docs/errors-and-retry-semantics.md`).
+- Another write's `TimelogBusyError` that a write's own code lets out comes as `TimelogError` raised from it. 1.4.0
+  passed it on as the write's own, so rows never stored read as stored (F-265,
+  `docs/errors-and-retry-semantics.md`).
+- An `extend()` error carries only the call's own note: a note that an `extend()` run by the input left on it is
+  dropped (F-266, `docs/errors-and-retry-semantics.md`).
+- `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at the input's end, with the note of the
+  rows stored. 1.4.0 held it until a sized input was stored whole, then raised it with no note (F-267,
+  `docs/errors-and-retry-semantics.md`).
+- Under `insert_on_error=True`, the skip warning raised as an error while `extend()` closes its input carries the
+  call's note (F-269, `docs/errors-and-retry-semantics.md`).
+- `extend()` changes no error other code can hold: it raises a copy of its type with the call's note, or
+  `TimelogError`, raised from the error (F-270, `docs/errors-and-retry-semantics.md`).
+- A warning hook's `TimelogBusyError` at `extend()`'s close comes as `TimelogError` raised from it, as at every
+  other site (F-271, `docs/errors-and-retry-semantics.md`).
+- An error that cannot take the note, such as a frozen dataclass or one whose `__notes__` is not a list, comes as
+  `TimelogError` raised from it, with the note. 1.4.0 raised it with no note, which reads as nothing stored (F-272,
+  `docs/errors-and-retry-semantics.md`).
+- A copy that `copy.copy` hands back from a cache counts as held, so the note never goes on it (F-273,
+  `docs/errors-and-retry-semantics.md`).
+- A Ctrl-C or `SystemExit` raised while `extend()` copies an error comes in its place, with the note. An
+  `Exception` raised there is the `__context__` of the `TimelogError` that comes (F-274,
+  `docs/errors-and-retry-semantics.md`).
+- Such a stop that other code holds takes the steps of any held error: a copy with the call's note, raised from it,
+  else `TimelogError` (F-275, `docs/errors-and-retry-semantics.md`).
+- An exception group that holds another write's `TimelogBusyError` at any depth comes as `TimelogError` raised from
+  it, so `except* TimelogBusyError` never takes it (F-276). The facade's deletes use the C binding's test and run no
+  code of a timestamp or a group before it (F-282, `docs/errors-and-retry-semantics.md`).
+- Under memory exhaustion a stored write can still end in `MemoryError` or in `SystemError: error return without
+  exception set`: check the log before a retry (F-277, `docs/errors-and-retry-semantics.md`).
+- An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
+  call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 
 #### L1 windows
 
