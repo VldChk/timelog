@@ -1132,7 +1132,10 @@ def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_
     TimelogBusyError of a task's write that met backpressure. A write let the group out as it was, so except*
     TimelogBusyError took it for the write's own and never retried: the rows the write did not store were lost, and a
     delete not applied read as applied. A group that holds one at any depth now comes as TimelogError from it, with
-    the call's note, at every site."""
+    the call's note, at every site. dur-h-6: a BaseExceptionGroup too, as a cancelled task beside it makes one.
+    dur-h-5: a group nested deeper than the busy walk searches counts, on every build; 3.13 counted it, 3.14 not."""
+    import asyncio
+
     from timelog import TimelogBusyError, TimelogError
 
     busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
@@ -1142,11 +1145,21 @@ def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_
         except TimelogBusyError:
             pass
 
+    deep = ValueError("no busy error in here")
+    for _ in range(1000):
+        deep = ExceptionGroup("nested", [deep])
+    shapes = [(ExceptionGroup, lambda e: ExceptionGroup("tasks failed", [ValueError("a lookup"),
+                                                                         ExceptionGroup("writes", [e])])),
+              (BaseExceptionGroup, lambda e: BaseExceptionGroup("tasks", [asyncio.CancelledError(),
+                                                                          ExceptionGroup("writes", [e])])),
+              (ExceptionGroup, lambda e: deep)]
+    shape = [shapes[0][1]]
+
     def tasks_failed():   # one task's write is stored and raises TimelogBusyError: no worker drains the sealed queue
         try:
             busy.append(0, 0)
         except TimelogBusyError as e:
-            raise ExceptionGroup("tasks failed", [ValueError("a lookup"), ExceptionGroup("writes", [e])]) from None
+            raise shape[0](e) from None
 
     with pytest.raises(ExceptionGroup):
         tasks_failed()      # trigger reached
@@ -1183,9 +1196,74 @@ def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_
               ("cutoff", lambda log: log.cutoff(Ts()), 2),
               ("del log[ts]", lambda log: log.__delitem__(Ts()), 2),
               ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2)]
+    for n, (group, make) in enumerate(shapes):
+        shape[0] = make
+        for name, write, left in writes:
+            log = Timelog(maintenance="disabled", time_unit="ms")
+            if name.startswith(("del", "cut")):
+                log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                write(log)
+            err = ei.value
+            notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+            assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+                (TimelogError, group, left, notes), f"shape {n}, {name}"
+            log.close()
+    busy.close()
+
+
+def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
+    """F-281 (dur-h-1): code that runs tasks, as asyncio.TaskGroup does, lets out an exception group whose member is
+    the error of another log's failed extend(), with that call's note. The write dropped another call's note only on
+    the error itself, so the member kept it, and an except* loader, which reads the note on the error it is handed,
+    resumed after rows never stored. A group that holds such a member at any depth now comes as TimelogError from it,
+    with the call's own note, as a group with another write's busy error does (F-276)."""
+    from timelog import TimelogError
+
+    def archive_load():   # a task: another log's extend() commits 2,048 rows, then a bad row raises with its note
+        archive = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            archive.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+        finally:
+            archive.close()
+
+    def tasks_failed():
+        try:
+            archive_load()
+        except ValueError as e:
+            raise ExceptionGroup("tasks failed", [KeyError("a lookup"), ExceptionGroup("loads", [e])]) from None
+
+    with pytest.raises(ExceptionGroup) as ei:
+        tasks_failed()      # trigger reached: the member two groups down carries the archive's note
+    assert ei.value.exceptions[1].exceptions[0].__notes__ == [_NOTE.format(2048)]
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                tasks_failed()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(2500)
+
+    class Ts:
+        def __index__(self):
+            tasks_failed()
+            return 5
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(1500)), 1024),
+              ("extend(generator), before a chunk", lambda log: log.extend(gen(500)), 0),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete", lambda log: log.delete(0, Ts()), 2)]
     for name, write, left in writes:
-        log = Timelog(maintenance="disabled", time_unit="ms")
-        if name.startswith(("del", "cut")):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        if name.startswith("del"):
             log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
         with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
             write(log)
@@ -1194,6 +1272,99 @@ def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_
         assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
             (TimelogError, ExceptionGroup, left, notes), name
         log.close()
+
+
+def test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test():
+    """F-282 (dur-h-2): the facade's deletes read a timestamp's __class__ through isinstance() before their busy test,
+    ran a float's __repr__ outside it, and walked a group's exceptions, which a subclass can redefine. So another
+    write's TimelogBusyError from such code came out plain with the delete not applied, which reads as applied; a
+    group that hides its members, or is also a TypeError, passed to except* as the delete's own; and a group whose
+    exceptions names itself never ended. The facade now runs that code inside its busy test, which is the C one."""
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def other_write():
+        busy.append(0, 0)   # stored, and raises TimelogBusyError: no worker drains the full sealed queue
+
+    with pytest.raises(TimelogBusyError):
+        other_write()       # trigger reached
+
+    class ClassProp:        # its __class__ makes the other write; the C deletes never read it
+        @property
+        def __class__(self):
+            other_write()
+            return ClassProp
+
+        def __index__(self):
+            return 5
+
+    class Float(float):     # no __index__: the facade's hint shows its repr, which makes the other write
+        def __repr__(self):
+            other_write()
+            return "1.5"
+
+    deletes = [("delete", lambda log, ts: log.delete(ts)), ("cutoff", lambda log, ts: log.cutoff(ts)),
+               ("del log[ts]", lambda log, ts: log.__delitem__(ts)),
+               ("del log[a:b]", lambda log, ts: log.__delitem__(slice(0, ts)))]
+    for name, delete in deletes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        log.extend([(1, "a"), (5, "b")])
+        delete(log, ClassProp())   # applied, as delete_range(0, ClassProp()) is
+        assert len(log) == 1, f"{name}: a __class__ property ran"
+        with pytest.raises(TimelogError) as ei:
+            delete(log, Float(1.5))
+        assert (type(ei.value), type(ei.value.__cause__), len(log)) == (TimelogError, TimelogBusyError, 1), name
+        log.close()
+
+    def busy_error():
+        try:
+            other_write()
+        except TimelogBusyError as e:
+            return e
+
+    class Hidden(ExceptionGroup):   # its exceptions hides its members; except* reads the group's own
+        @property
+        def exceptions(self):
+            return ()
+
+    class TypeGroup(ExceptionGroup, TypeError):
+        pass
+
+    class Itself(ExceptionGroup):   # its exceptions names itself: a walk of it never ends
+        reads = 0
+
+        @property
+        def exceptions(self):
+            Itself.reads += 1
+            if Itself.reads > 100:
+                raise RecursionError("the walk never ends")
+            return (self,)
+
+    group = [None]
+
+    class Ts:
+        def __index__(self):
+            raise group[0]
+
+    for make, want in ((lambda: Hidden("tasks", [busy_error()]), TimelogError),
+                       (lambda: TypeGroup("tasks", [busy_error()]), TimelogError),
+                       (lambda: Itself("tasks", [ValueError("a lookup")]), Itself)):
+        for name, delete in deletes:
+            group[0] = make()
+            log = Timelog(maintenance="disabled", time_unit="ms")
+            log.extend([(1, "a"), (5, "b")])
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                delete(log, Ts())
+            got = (type(ei.value), ei.value.__cause__ if want is TimelogError else ei.value, len(log))
+            assert got == (want, group[0], 2), f"{type(group[0]).__name__}, {name}"
+            log.close()
+    assert Itself.reads == 0, "the facade walked a group's exceptions"
     busy.close()
 
 

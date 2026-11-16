@@ -151,6 +151,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
   `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
   `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
+  A group nested more than 100 deep is not searched and comes as `TimelogError` too.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
   `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
@@ -167,9 +168,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
   inserted`. The note is always the call's own: one that an `extend()` run by the input left on its error is
-  dropped. An error other code can hold, such as the exception a failed `concurrent.futures.Future` raises to every
-  caller, is never changed: a copy of its type that only `extend()` holds takes the note, with the error's other
-  notes, raised from it. Making it runs the type's copy hooks and `__init__` once more. On a free-threaded build an
+  dropped, and an exception group whose member carries one, at any depth, comes as `TimelogError` raised from it
+  with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
+  else on the error in that group. An error other code can hold, such as the exception a failed
+  `concurrent.futures.Future` raises to every caller, is never changed: a copy of its type that only `extend()` holds
+  takes the note, with the error's other notes, raised from it. Making it runs the type's copy hooks and `__init__`
+  once more. On a free-threaded build an
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`

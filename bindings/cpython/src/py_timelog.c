@@ -547,26 +547,49 @@ static PyObject* tl_py_copy(PyObject* exc)
     return c;
 }
 
-/* Another write's TimelogBusyError: one, or an exception group that holds one at any depth, which except* takes for
- * the write's own (F-265, F-276). The group's own tuple is read, so no code of a subclass runs; one too deep counts. */
-static int tl_py_busy(PyObject* exc, PyObject* busy)
+/* True when e's __notes__, read as an except* handler reads them, hold an extend() note. */
+static int tl_py_has_extend_note(PyObject* e)
 {
-    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)) {
+    PyObject* notes = PyObject_GetAttrString(e, "__notes__");
+    PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
+    PyErr_Clear();   /* none, or not a sequence: no note */
+    int found = 0;
+    for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
+        PyObject* note = PyTuple_GET_ITEM(seq, i);
+        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
+        PyErr_Clear();
+        found = s != NULL && tl_py_is_extend_note(s);
+    }
+    Py_XDECREF(seq);
+    Py_XDECREF(notes);
+    return found;
+}
+
+/* The deepest exception group tl_py_foreign searches: a deeper one counts, so every build gives one answer, whatever
+ * its recursion guard allows (dur-h-5). */
+#define TL_PY_GROUP_DEPTH 100
+
+/* Another call's outcome, which except* would take for this one's: another write's TimelogBusyError, or an exception
+ * group that holds one or an error with an extend() note at any depth (F-265, F-276, F-281). The group's own tuple is
+ * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH counts. The one test of
+ * the C writes and the facade's (F-282). */
+static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth)
+{
+    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {
         return 1;
     }
     if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {
         return 0;
     }
-    if (Py_EnterRecursiveCall(" in a busy check")) {
-        PyErr_Clear();
+    if (depth == TL_PY_GROUP_DEPTH) {
         return 1;
     }
-    PyObject* excs = ((PyBaseExceptionGroupObject*)exc)->excs;
+    PyObject* excs = Py_XNewRef(((PyBaseExceptionGroupObject*)exc)->excs);   /* held: a note's read runs code */
     int found = 0;
     for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
-        found = tl_py_busy(PyTuple_GET_ITEM(excs, i), busy);
+        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1);
     }
-    Py_LeaveRecursiveCall();
+    Py_XDECREF(excs);
     return found;
 }
 
@@ -596,9 +619,9 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  * a signal handler), with own, extend()'s note of the rows stored, when not
  * NULL. It must not read as the write's own outcome:
  * - F-265: another write's TimelogBusyError (stored, never retry), or a group
- *   that holds one (F-276), becomes TimelogError from it: this write stored
- *   nothing but the rows the note names. If that cannot be built, its
- *   MemoryError says the same.
+ *   that holds one (F-276) or another extend()'s note (F-281), becomes
+ *   TimelogError from it: this write stored nothing but the rows the note
+ *   names. If that cannot be built, its MemoryError says the same.
  * - F-266: another extend()'s note goes; own comes last (F-007).
  * - F-270: timelog changes no object other code can hold, such as a Future's
  *   stored exception, which every caller of result() raises, or CPython's
@@ -620,9 +643,10 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  */
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
-    if (st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {
+    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
-            "another write's TimelogBusyError, raised in code this write called: "
+            "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
+            "or nests too deep to search, raised in code this write called: "
             "this write stored nothing but the rows an extend() note names");
         if (err == NULL) {
             Py_SETREF(exc, PyErr_GetRaisedException());
@@ -3408,6 +3432,18 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
     return err;
 }
 
+/* _foreign(err): tl_py_foreign for the facade, which raises TimelogError from err when it is true, as tl_py_renote
+ * does. One test for both, which runs no code of err's type but a member's __notes__ read (F-282). */
+static PyObject*
+PyTimelog__foreign(PyObject* cls, PyObject* err)
+{
+    tl_py_module_state_t* st = TlPy_StateFromType((PyTypeObject*)cls);
+    if (st == NULL) {
+        return NULL;
+    }
+    return PyBool_FromLong(PyExceptionInstance_Check(err) && tl_py_foreign(err, st->exc_timelog_busy_error, 0));
+}
+
 static PyObject*
 PyTimelog_next_ts(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
 {
@@ -4205,6 +4241,10 @@ static PyMethodDef PyTimelog_methods[] = {
     {"_renote", (PyCFunction)(void(*)(void))PyTimelog__renote, METH_FASTCALL,
      "_renote($self, err, noted, /)\n--\n\n"
      "Internal: the error extend() raises for err, an error of code it ran, with noted's extend() note."},
+
+    {"_foreign", (PyCFunction)PyTimelog__foreign, METH_O | METH_CLASS,
+     "_foreign($cls, err, /)\n--\n\n"
+     "Internal: whether err, an error of code a call ran, is another call's outcome that the call must not pass on."},
 
     {"max_ts", (PyCFunction)PyTimelog_max_ts, METH_NOARGS,
      "max_ts($self, /)\n--\n\n"

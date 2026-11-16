@@ -1812,8 +1812,8 @@ mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a 
     why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
         "(test_f019_a_closed_log_raises_before_checking_a_row)")
 mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
-                                   "        if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
-                                   "        if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
+                                   "            if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
+                                   "            if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
                                    "   # MUTANT: the 1.4.0 test, isinstance(x, datetime.datetime)\n"),
     why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
         "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
@@ -3533,8 +3533,8 @@ mut("F-264", "py", "killed",
 # ---- verify-dur-d2: a write passes on no other write's busy error (F-265); an extend() note is the call's own (F-266);
 # a Ctrl-C stops extend()'s C stream at a chunk, with its note (F-267)
 mut("F-265", "py", "killed",
-    (PYT, "    if (st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {\n",
-     "    if (0 && st != NULL && tl_py_busy(exc, st->exc_timelog_busy_error)) {   /* MUTANT */\n"),
+    (PYT, "    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {\n",
+     "    if (0 && st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {   /* MUTANT */\n"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
@@ -3716,16 +3716,57 @@ mut("F-276", "py", "killed",
     why="an extend() input that lets out an ExceptionGroup holding another write's TimelogBusyError passes it as is: "
         f"except* TimelogBusyError takes it for the write's own and never retries ({_F276})")
 mut("F-276-depth", "py", "killed",
-    (PYT, "        found = tl_py_busy(PyTuple_GET_ITEM(excs, i), busy);\n",
+    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1);\n",
      "        found = PyObject_TypeCheck(PyTuple_GET_ITEM(excs, i), (PyTypeObject*)busy);   /* MUTANT: one level */\n"),
     kills=_F276,
     why=f"a busy error two groups deep, as nested task groups raise it, passes as the write's own ({_F276})")
 mut("F-276-facade", "py", "killed",
-    ("python/timelog/_api.py", "        if isinstance(x, BaseExceptionGroup):\n",
-     "        if False:   # MUTANT: a group never holds another write's busy error\n"),
+    ("python/timelog/_api.py", "        if _CTimelog._foreign(e):\n",
+     "        if _CTimelog._foreign(e) and not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"),
     kills=_F276,
     why="delete(), cutoff() and del log[...] let out a group holding another write's TimelogBusyError from a bound's "
         f"__index__: except* TimelogBusyError reads the delete as applied ({_F276})")
+
+# ---- verify-dur-h: a group whose member carries another extend()'s note converts (F-281); the facade runs no code of
+# a timestamp or a group before its busy test, which is the C one (F-282); lens h's plant P1 (dur-h-6); a group too
+# deep to search counts on every build (dur-h-5)
+_F281 = "test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error"
+_F282 = "test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test"
+_WALK = "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {\n"
+mut("F-281", "py", "killed",
+    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {\n",
+     "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth < 0 && tl_py_has_extend_note(exc))) {"
+     "   /* MUTANT: a member's extend() note passes */\n"),
+    kills=_F281,
+    why="an extend() input lets out a group whose member is another log's failed extend() error with that call's "
+        f"note: an except* loader reads it on the member and resumes after rows never stored ({_F281})")
+mut("F-282", "py", "killed",
+    ("python/timelog/_api.py",
+     "    try:   # every line that runs code of x's, its __index__, __repr__ or type's, runs in here (F-282)\n"
+     "        if type(x) is bool:\n            raise TypeError(\"timestamp must be int (bool not allowed)\")\n",
+     "    if isinstance(x, bool):   # MUTANT: its __class__ runs before the busy test\n"
+     "        raise TypeError(\"timestamp must be int (bool not allowed)\")\n    try:\n"),
+    kills=_F282,
+    why="delete(ts), whose __class__ property makes another write, lets that write's TimelogBusyError out plain with the "
+        f"delete not applied: the caller reads it as applied ({_F282})")
+mut("F-282-slice", "py", "killed",
+    (PYF, "        if type(key) is slice:   # no code of key's runs: a __class__ property can make another write (F-282)\n",
+     "        if isinstance(key, slice):   # MUTANT: key's __class__ runs\n"),
+    kills=_F282,
+    why="del log[ts], whose __class__ property makes another write, lets that write's TimelogBusyError out plain with "
+        f"the delete not applied: the caller reads it as applied ({_F282})")
+mut("F-276-base-group", "py", "killed",   # dur-h-6: lens h's plant P1
+    (PYT, _WALK,
+     "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
+     "        || !PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_Exception)) {   /* MUTANT: P1, a busy error is an Exception */\n"),
+    kills=_F276,
+    why="a BaseExceptionGroup, as a cancelled task beside a write that met backpressure makes it, passes as is: except* "
+        f"TimelogBusyError takes it for the write's own and never retries ({_F276})")
+mut("F-276-bound", "py", "killed",   # dur-h-5
+    (PYT, "    if (depth == TL_PY_GROUP_DEPTH) {\n", "    if (depth == -1) {   /* MUTANT: no bound of the walk's own */\n"),
+    kills=_F276,
+    why="a group nested deeper than the walk's bound is searched to its end, so a build's recursion guard decides: 3.13 "
+        f"and 3.14 give two answers for one group ({_F276})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

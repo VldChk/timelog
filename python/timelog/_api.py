@@ -5,7 +5,8 @@ from __future__ import annotations
 import operator
 from typing import TYPE_CHECKING, Literal, SupportsIndex, TypedDict, cast
 
-from timelog._timelog import TimelogBusyError, TimelogError
+from timelog._timelog import Timelog as _CTimelog
+from timelog._timelog import TimelogError
 
 if TYPE_CHECKING:
     from timelog import Timelog, TimelogIter
@@ -83,23 +84,12 @@ class TimelogOptions(TypedDict, total=False):
 # Note: auto-timestamping now lives in C (tl_py_now_ts); the former Python
 # _now_ts/_UNIT_DIVISORS helpers were removed when append folded into C.
 
-# F-265: a write raises TimelogBusyError only for its own backpressure. Another write's, which code the write called let
-# out, comes as TimelogError with this text, raised from it, as the C binding's tl_py_not_own does.
-_NOT_OWN = ("another write's TimelogBusyError, raised in code this write called: "
-            "this write stored nothing but the rows an extend() note names")
-
-
-def _busy(e: BaseException) -> bool:
-    """Another write's TimelogBusyError: one, or an exception group that holds one at any depth, which except* takes
-    for the write's own (F-276). The C binding's tl_py_busy tests the same."""
-    todo = [e]
-    while todo:
-        x = todo.pop()
-        if isinstance(x, TimelogBusyError):
-            return True
-        if isinstance(x, BaseExceptionGroup):
-            todo.extend(x.exceptions)
-    return False
+# F-265: a write raises TimelogBusyError only for its own backpressure. Another write's, which code the call ran let
+# out, comes as TimelogError with this text, raised from it, as the C binding's tl_py_not_own does. The test is the C
+# one, Timelog._foreign (F-282), and a read takes it too.
+_NOT_OWN = ("another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
+            "or nests too deep to search, raised in code this call ran: "
+            "this call stored nothing but the rows an extend() note names")
 
 
 def _coerce_ts(x: object) -> int:
@@ -109,32 +99,36 @@ def _coerce_ts(x: object) -> int:
         TypeError: If x is bool or lacks ``__index__``.
         OverflowError: If value is outside signed int64 range.
     """
-    if isinstance(x, bool):
-        raise TypeError("timestamp must be int (bool not allowed)")
-    try:
-        ts = operator.index(cast(SupportsIndex, x))
-    except TypeError:
-        # The two mistakes every user makes once: teach, don't scold. The
-        # tests and texts of the C tl_py_coerce_ts, so append() and extend()
-        # give one hint (CP3-B-13). A datetime is told by its type's name,
-        # as C does: importing datetime crashes CPython 3.12 and 3.13 in a
-        # second isolated interpreter (F-251).
-        if isinstance(x, float):
-            raise TypeError(
-                f"timestamps are integers in the log's time_unit, not float "
-                f"({x!r}); use int(x), or a finer time_unit"
-            ) from None
-        if type(x).__module__ == "datetime" and type(x).__qualname__ in ("datetime", "date"):
-            raise TypeError(
-                "timestamps are integers in the log's time_unit; for a "
-                "datetime use int(dt.timestamp() * 1000) with "
-                "time_unit='ms' (UTC-aware recommended)"
-            ) from None
-        raise
-    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)
-        if not _busy(e):
+    try:   # every line that runs code of x's, its __index__, __repr__ or type's, runs in here (F-282)
+        if type(x) is bool:
+            raise TypeError("timestamp must be int (bool not allowed)")
+        try:
+            ts = operator.index(cast(SupportsIndex, x))
+        except TypeError as e:
+            # The two mistakes every user makes once: teach, don't scold. The
+            # tests and texts of the C tl_py_coerce_ts, so append() and extend()
+            # give one hint (CP3-B-13). A datetime is told by its type's name,
+            # as C does: importing datetime crashes CPython 3.12 and 3.13 in a
+            # second isolated interpreter (F-251). A TypeError of another type,
+            # such as a group, goes to the busy test below.
+            if type(e) is not TypeError:
+                raise
+            if issubclass(type(x), float):
+                raise TypeError(
+                    f"timestamps are integers in the log's time_unit, not float "
+                    f"({x!r}); use int(x), or a finer time_unit"
+                ) from None
+            if type(x).__module__ == "datetime" and type(x).__qualname__ in ("datetime", "date"):
+                raise TypeError(
+                    "timestamps are integers in the log's time_unit; for a "
+                    "datetime use int(dt.timestamp() * 1000) with "
+                    "time_unit='ms' (UTC-aware recommended)"
+                ) from None
             raise
-        raise TimelogError(_NOT_OWN) from e
+    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)
+        if _CTimelog._foreign(e):
+            raise TimelogError(_NOT_OWN) from e
+        raise
     if ts < TL_TS_MIN or ts > TL_TS_MAX:
         raise OverflowError(
             f"timestamp {ts} is outside int64 range [{TL_TS_MIN}, {TL_TS_MAX}]"

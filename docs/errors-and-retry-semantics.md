@@ -62,7 +62,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   warning or signal handler. When that code lets it out, alone or in an exception group such as `asyncio.TaskGroup`
   raises, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one stored
   nothing but the rows an `extend()` note names. So `except* TimelogBusyError` never takes another write's for
-  this one's. One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
+  this one's. A group nested more than 100 deep is not searched and comes as `TimelogError` too, on every build.
+  One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
@@ -88,7 +89,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
-| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one | Code the write called made another write, which is stored. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note | Code the write called made another write, which is stored, or ran another `extend()`. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
@@ -107,6 +108,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
   read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it.
+- An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
+  `extend()` of another log, comes as `TimelogError` raised from it, with the call's own note, as a group with
+  another write's `TimelogBusyError` does: `except*` hands a handler that member, and its note is not this call's.
+  An `except*` handler finds the call's note on the group it gets when `extend()` raised a group, else on the error
+  in that group.
 - An exception that is not an `Exception`, such as `KeyboardInterrupt`, `SystemExit` or `asyncio.CancelledError`,
   raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
   `extend()` holds it, else a copy of it, else `TimelogError` raised from it. An `Exception` raised there, such as a
