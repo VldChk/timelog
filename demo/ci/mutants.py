@@ -3918,8 +3918,12 @@ for _name, _why, *_edits in [
       "    }\n    if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {\n")),
 ]:
     mut(_name, "durability", "killed", *_edits, why=_why, threaded=_name in ("dA-6", "dA-7b"))
+# The facade rows went with verify-dur-f's one core. u-dur-shapes: the rows of F-270-q1 to F-276, whose shapes caller()
+# draws since. Left out: F-274-context and F-274-facade, which change only the __context__ of the TimelogError timelog
+# builds, where 7.1 states no rule: no row, note or error other code holds changes, so no program can fail on them.
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
-           "F-270-ft F-270-common F-270-copy F-270-fallback").split():   # the facade rows went with verify-dur-f's one core
+           "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
+           "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade").split():
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
         threaded=_n == "F-267")
