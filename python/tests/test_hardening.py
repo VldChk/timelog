@@ -413,7 +413,8 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
     """F-265 (dur-d-5): TimelogBusyError means "stored, never retry". A write let out unchanged the TimelogBusyError of
     another write that code it called made (an extend() input, a sized input's __iter__, an objects sequence, a
     timestamp's __index__), so the caller dropped rows the write never stored, and took a delete for applied. The write
-    now raises TimelogError from it, with extend()'s note."""
+    now raises TimelogError from it, with extend()'s note. dur-h-7: also from the repr of a bad step, which the
+    facade's ValueError text runs."""
     from array import array
 
     from timelog import TimelogBusyError, TimelogError
@@ -440,6 +441,11 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
         def __ne__(self, other):
             other_write()
             return int(self) != other
+
+    class BadStep(int):     # dur-h-7: a step that is not 1, whose repr the facade's ValueError text runs
+        def __repr__(self):
+            other_write()
+            return "BadStep(2)"
 
     def gen(at):
         for i in range(3000):
@@ -474,6 +480,7 @@ def test_f265_a_write_never_passes_on_another_write_s_busy_error():
               ("cutoff", lambda log: log.cutoff(Ts()), 2),
               ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts())), 2),
               ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2),
+              ("del log[a:b:bad step]", lambda log: log.__delitem__(slice(0, 10, BadStep(2))), 2),
               ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
               ("delete_before", lambda log: log.delete_before(Ts()), 2)]
     for name, write, left in writes:

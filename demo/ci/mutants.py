@@ -3783,7 +3783,19 @@ mut("F-275-context", "py", "killed",   # dur-h-4
     kills=_F275,
     why="a held stop raised while extend() copies the input's error comes as a copy whose chain holds only the stop: "
         f"why the load stopped is lost ({_F275})")
-
+# ---- verify-dur-h: a bad step's repr runs inside the busy test (dur-h-7, lens h's plant P2)
+mut("F-265-step-repr", "py", "killed",   # dur-h-7: lens h's plant P2
+    (PYF, "            try:\n                if step is not None and (isinstance(step, bool) or not isinstance(step, int) "
+          "or step != 1):\n                    raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n",
+     "            try:\n                bad = step is not None and (isinstance(step, bool) or not isinstance(step, int) "
+     "or step != 1)   # MUTANT: P2\n"),
+    (PYF, "                raise TimelogError(_NOT_OWN) from e\n            t1 = TL_TS_MIN if key.start is None",
+     "                raise TimelogError(_NOT_OWN) from e\n            if bad:   # MUTANT: P2, its repr after the busy test\n"
+     "                raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n"
+     "            t1 = TL_TS_MIN if key.start is None"),
+    kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
+    why="del log[a:b:step] whose bad step's __repr__ makes another write lets that write's TimelogBusyError out plain, "
+        "the delete not applied: the caller reads it as applied (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
 # review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,
