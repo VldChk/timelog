@@ -565,16 +565,22 @@ static int tl_py_has_extend_note(PyObject* e)
     return found;
 }
 
-/* The deepest exception group tl_py_foreign searches: a deeper one counts, so every build gives one answer, whatever
- * its recursion guard allows (dur-h-5). */
+/* The deepest exception group tl_py_foreign searches, and the most errors one walk visits: a deeper or larger group
+ * counts, so every build gives one answer, whatever its recursion guard allows (dur-h-5), and a group whose tuples
+ * share a member, walked once per path as except* walks it, ends (dur-i-4). */
 #define TL_PY_GROUP_DEPTH 100
+#define TL_PY_GROUP_VISITS 1000000
 
 /* Another call's outcome, which except* would take for this one's: another write's TimelogBusyError, or an exception
  * group that holds one or an error with an extend() note at any depth (F-265, F-276, F-281). The group's own tuple is
- * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH counts. The one test of
- * the C writes and the facade's (F-282). */
-static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth)
+ * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH, one whose walk visits
+ * more than *visits errors, or one the recursion guard refuses counts. The guard stays: a member's __notes__ read can
+ * make a write whose walk starts again (dur-i-2). The one test of the C writes and the facade's (F-282). */
+static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth, Py_ssize_t* visits)
 {
+    if (--*visits < 0) {
+        return 1;
+    }
     if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {
         return 1;
     }
@@ -584,12 +590,17 @@ static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth)
     if (depth == TL_PY_GROUP_DEPTH) {
         return 1;
     }
+    if (Py_EnterRecursiveCall(" in an exception group walk")) {
+        PyErr_Clear();   /* its RecursionError */
+        return 1;
+    }
     PyObject* excs = Py_XNewRef(((PyBaseExceptionGroupObject*)exc)->excs);   /* held: a note's read runs code */
     int found = 0;
     for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
-        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1);
+        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);
     }
     Py_XDECREF(excs);
+    Py_LeaveRecursiveCall();
     return found;
 }
 
@@ -643,10 +654,11 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  */
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
-    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {
+    Py_ssize_t visits = TL_PY_GROUP_VISITS;
+    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
             "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
-            "or nests too deep to search, raised in code this write called: "
+            "or is too deep or too large to search, raised in code this write called: "
             "this write stored nothing but the rows an extend() note names");
         if (err == NULL) {
             Py_SETREF(exc, PyErr_GetRaisedException());
@@ -3449,7 +3461,9 @@ PyTimelog__foreign(PyObject* cls, PyObject* err)
     if (st == NULL) {
         return NULL;
     }
-    return PyBool_FromLong(PyExceptionInstance_Check(err) && tl_py_foreign(err, st->exc_timelog_busy_error, 0));
+    Py_ssize_t visits = TL_PY_GROUP_VISITS;
+    return PyBool_FromLong(PyExceptionInstance_Check(err)
+                           && tl_py_foreign(err, st->exc_timelog_busy_error, 0, &visits));
 }
 
 static PyObject*

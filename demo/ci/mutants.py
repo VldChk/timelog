@@ -3114,8 +3114,8 @@ mut("F-053", "py", "killed",
     ("docs/getting-started.md", "    ts_view.release()               # a span cannot close while its buffer is exported\n", ""),
     why="the views() example keeps its memoryview across span.close(): BufferError, as on v1.4.0")
 mut("F-090", "py", "killed",
-    (PYF, "            super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n",
-     "            if t1 <= t2:  # MUTANT\n                super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n"),
+    (PYF, "            super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key, self)\n",
+     "            if t1 <= t2:  # MUTANT\n                super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key, self)\n"),
     why="del log[8:7] silently does nothing, while docs/python-api.md says it raises")
 mut("F-131", "py", "killed",
     (PYF, "t2: SupportsIndex | None = None, *,\n              kind: str = \"segment\") -> PageSpanIter:",
@@ -3533,8 +3533,8 @@ mut("F-264", "py", "killed",
 # ---- verify-dur-d2: a write passes on no other write's busy error (F-265); an extend() note is the call's own (F-266);
 # a Ctrl-C stops extend()'s C stream at a chunk, with its note (F-267)
 mut("F-265", "py", "killed",
-    (PYT, "    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {\n",
-     "    if (0 && st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {   /* MUTANT */\n"),
+    (PYT, "    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {\n",
+     "    if (0 && st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {   /* MUTANT */\n"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
@@ -3716,16 +3716,20 @@ mut("F-276", "py", "killed",
     why="an extend() input that lets out an ExceptionGroup holding another write's TimelogBusyError passes it as is: "
         f"except* TimelogBusyError takes it for the write's own and never retries ({_F276})")
 mut("F-276-depth", "py", "killed",
-    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1);\n",
+    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);\n",
      "        found = PyObject_TypeCheck(PyTuple_GET_ITEM(excs, i), (PyTypeObject*)busy);   /* MUTANT: one level */\n"),
     kills=_F276,
     why=f"a busy error two groups deep, as nested task groups raise it, passes as the write's own ({_F276})")
 mut("F-276-facade", "py", "killed",
-    ("python/timelog/_api.py", "        if _CTimelog._foreign(e):\n",
-     "        if _CTimelog._foreign(e) and not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"),
+    ("python/timelog/_api.py", "            _CTimelog._renote(log, e, None)\n",
+     "            if not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"
+     "                _CTimelog._renote(log, e, None)\n"),
+    (PYF, "                _CTimelog._renote(self, e, None)   # the notes core, as the C deletes' errors take it (F-283)\n",
+     "                if not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"
+     "                    _CTimelog._renote(self, e, None)\n"),
     kills=_F276,
     why="delete(), cutoff() and del log[...] let out a group holding another write's TimelogBusyError from a bound's "
-        f"__index__: except* TimelogBusyError reads the delete as applied ({_F276})")
+        f"__index__ or a step's __ne__: except* TimelogBusyError reads the delete as applied ({_F276})")
 
 # ---- verify-dur-h: a group whose member carries another extend()'s note converts (F-281); the facade runs no code of
 # a timestamp or a group before its busy test, which is the C one (F-282); lens h's plant P1 (dur-h-6); a group too
@@ -3755,6 +3759,22 @@ mut("F-282-slice", "py", "killed",
     kills=_F282,
     why="del log[ts], whose __class__ property makes another write, lets that write's TimelogBusyError out plain with "
         f"the delete not applied: the caller reads it as applied ({_F282})")
+# ---- verify-dur-i: the facade's deletes take the notes core, as the C deletes do (F-283)
+_F283 = "test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do"
+mut("F-283", "py", "killed",
+    ("python/timelog/_api.py", "            _CTimelog._renote(log, e, None)\n",
+     "            if _CTimelog._foreign(e):   # MUTANT: the busy test alone\n"
+     "                raise TimelogError(_NOT_OWN) from e\n"),
+    kills=_F283,
+    why="delete() and cutoff() pass on another extend()'s note on an error of a bound's __index__, where the C deletes "
+        f"drop it ({_F283})")
+mut("F-283-step", "py", "killed",
+    (PYF, "                _CTimelog._renote(self, e, None)   # the notes core, as the C deletes' errors take it (F-283)\n",
+     "                if _CTimelog._foreign(e):   # MUTANT: the busy test alone\n"
+     "                    raise TimelogError(\"another write's busy error\") from e\n"),
+    kills=_F283,
+    why="del log[a:b:step] passes on another extend()'s note on an error of the step's __ne__, where the C deletes "
+        f"drop it ({_F283})")
 mut("F-276-base-group", "py", "killed",   # dur-h-6: lens h's plant P1
     (PYT, _WALK,
      "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
@@ -3789,13 +3809,60 @@ mut("F-265-step-repr", "py", "killed",   # dur-h-7: lens h's plant P2
           "or step != 1):\n                    raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n",
      "            try:\n                bad = step is not None and (isinstance(step, bool) or not isinstance(step, int) "
      "or step != 1)   # MUTANT: P2\n"),
-    (PYF, "                raise TimelogError(_NOT_OWN) from e\n            t1 = TL_TS_MIN if key.start is None",
-     "                raise TimelogError(_NOT_OWN) from e\n            if bad:   # MUTANT: P2, its repr after the busy test\n"
+    (PYF, "                raise\n            t1 = TL_TS_MIN if key.start is None",
+     "                raise\n            if bad:   # MUTANT: P2, its repr after the busy test\n"
      "                raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n"
      "            t1 = TL_TS_MIN if key.start is None"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="del log[a:b:step] whose bad step's __repr__ makes another write lets that write's TimelogBusyError out plain, "
         "the delete not applied: the caller reads it as applied (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
+
+# ---- verify-dur-i: the walk's recursion guard is back beside its bound (dur-i-2) and it visits at most a million errors
+# (dur-i-4); lens i's plants P1 to P3 (dur-i-6 to dur-i-8)
+mut("F-281-guard", "py", "killed",   # dur-i-2
+    (PYT, "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
+          "        return 1;\n    }\n",
+     "    /* MUTANT: no recursion guard */\n"),
+    (PYT, "    Py_XDECREF(excs);\n    Py_LeaveRecursiveCall();\n    return found;\n", "    Py_XDECREF(excs);\n    return found;\n"),
+    kills="test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk",
+    why="a member's __notes__ read that makes another write, whose error is such a group again, nests walks of 100 C "
+        "frames each until 3.13 overflows its C stack: the process dies, and every log in it "
+        "(test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk)")
+mut("F-276-visits", "py", "killed",   # dur-i-4
+    (PYT, "    if (--*visits < 0) {\n        return 1;\n    }\n",
+     "    if (*visits < -1) {   /* MUTANT: the budget never runs out */\n        return 1;\n    }\n"),
+    kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
+    why="a group whose tuples share a member is walked once per path, 2**40 reads for 40 levels: the write never ends "
+        "(test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
+mut("F-281-last-note", "py", "killed",   # dur-i-6: lens i's plant P1
+    (PYT, "    for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {\n"
+          "        PyObject* note = PyTuple_GET_ITEM(seq, i);\n"
+          "        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;\n"
+          "        PyErr_Clear();\n        found = s != NULL && tl_py_is_extend_note(s);\n    }\n",
+     "    if (seq != NULL && PyTuple_GET_SIZE(seq) > 0) {   /* MUTANT: P1, extend()'s note comes last (F-007) */\n"
+     "        PyObject* note = PyTuple_GET_ITEM(seq, PyTuple_GET_SIZE(seq) - 1);\n"
+     "        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;\n"
+     "        PyErr_Clear();\n        found = s != NULL && tl_py_is_extend_note(s);\n    }\n"),
+    kills=_F281,
+    why="a task that adds a note of its own after another log's extend() note hides that note from the walk: an "
+        f"except* loader resumes after rows never stored ({_F281})")
+mut("F-281-group-depth", "py", "killed",   # dur-i-7: lens i's plant P2
+    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);\n",
+     "        PyObject* m = PyTuple_GET_ITEM(excs, i);   /* MUTANT: P2, the bound counts nested groups, not members */\n"
+     "        found = tl_py_foreign(m, busy, PyObject_TypeCheck(m, (PyTypeObject*)PyExc_BaseExceptionGroup) ? depth + 1 "
+     ": depth, visits);\n"),
+    kills=_F281,
+    why="another log's failed extend() error right in the group, as asyncio.TaskGroup raises it, keeps its note: an "
+        f"except* loader resumes after rows never stored ({_F281})")
+mut("F-281-leaf-notes", "py", "killed",   # dur-i-8: lens i's plant P3
+    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {\n",
+     "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)\n"
+     "        || (depth > 0 && !PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
+     "            && tl_py_has_extend_note(exc))) {   /* MUTANT: P3, a group's own notes are F-266's */\n"),
+    kills=_F281,
+    why="a member group that another extend() noted, as its input ran tasks too, passes: except* copies its notes onto "
+        f"the group it hands over, and a loader resumes after rows never stored ({_F281})")
+
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
 # review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,
