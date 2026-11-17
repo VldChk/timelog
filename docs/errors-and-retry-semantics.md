@@ -91,7 +91,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
-| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note | Code the write called made another write, which is stored, or ran another `extend()`. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
@@ -125,7 +125,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
   `extend()` holds it, else a copy of it, else `TimelogError` raised from it. The stop that only `extend()` holds,
   or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
-  `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes.
+  `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes. The copy and that
+  `TimelogError` also have a `__cause__`, so a traceback or `logging.exception` prints the cause and not this
+  `__context__`: read the attribute.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

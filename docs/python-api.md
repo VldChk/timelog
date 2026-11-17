@@ -184,7 +184,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   comes as `TimelogError`, which `except Exception` takes. An exception that is not an `Exception`, such as
   `KeyboardInterrupt` or `SystemExit`, raised while the copy is made comes in the error's place and takes the note by
   the same rules; an `Exception`
-  raised there is the `__context__` of the `TimelogError` that comes. A plain `MemoryError` gets its note on a fresh
+  raised there is the `__context__` of the `TimelogError` that comes. That error has a `__cause__` too, so a
+  traceback or `logging.exception` does not print this `__context__`: read the attribute. A plain `MemoryError` gets
+  its note on a fresh
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, or be another `extend()`'s:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
