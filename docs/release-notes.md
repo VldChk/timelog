@@ -372,8 +372,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Such a stop that other code holds takes the steps of any held error: a copy with the call's note, raised from it,
   else `TimelogError` (F-275, `docs/errors-and-retry-semantics.md`).
 - An exception group that holds another write's `TimelogBusyError` at any depth comes as `TimelogError` raised from
-  it, so `except* TimelogBusyError` never takes it (F-276). The facade's deletes use the C binding's test and run no
-  code of a timestamp or a group before it (F-282, `docs/errors-and-retry-semantics.md`).
+  it, so `except* TimelogBusyError` never takes it (F-276). The facade's deletes take the C binding's notes core,
+  so another `extend()`'s note on an error of a bound or a step goes, as from the C deletes, and run no code of a
+  timestamp or a group before its test (F-282, F-283, `docs/errors-and-retry-semantics.md`).
 - Under memory exhaustion a stored write can still end in `MemoryError` or in `SystemError: error return without
   exception set`: check the log before a retry (F-277, `docs/errors-and-retry-semantics.md`).
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the

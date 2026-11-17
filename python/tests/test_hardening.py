@@ -1473,6 +1473,41 @@ def test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_te
     busy.close()
 
 
+def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
+    """F-283 (verify-dur-h's v04): the facade's deletes gave an error of a bound's or a step's code only the busy test,
+    so another extend()'s note on it passed on, where the C deletes drop it. They now take the notes core,
+    Timelog._renote, as the C deletes do: what comes carries no other call's note, and the error the caller's code
+    holds keeps its own."""
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    noted = ei.value
+    assert noted.__notes__ == [_NOTE.format(2048)]   # trigger reached
+
+    class Ts:
+        def __index__(self):
+            raise noted
+
+    class Step(int):
+        def __ne__(self, other):
+            raise noted
+
+    deletes = [("delete_range", lambda log: log.delete_range(0, Ts())), ("delete", lambda log: log.delete(0, Ts())),
+               ("delete(ts)", lambda log: log.delete(Ts())), ("cutoff", lambda log: log.cutoff(Ts())),
+               ("del log[ts]", lambda log: log.__delitem__(Ts())),
+               ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts()))),
+               ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))))]
+    for name, delete in deletes:
+        log = Timelog(maintenance="disabled")
+        log.extend([(1, "a"), (2, "b")])
+        with pytest.raises(ValueError) as ei:
+            delete(log)
+        assert (getattr(ei.value, "__notes__", []), ei.value.__cause__ is noted, len(log)) == ([], True, 2), name
+        log.close()
+    assert noted.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the

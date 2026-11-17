@@ -55,7 +55,6 @@ except ImportError as e:
     ) from e
 
 from timelog._api import (
-    _NOT_OWN,
     TL_TS_MAX,
     TL_TS_MIN,
     AdaptiveConfig,
@@ -717,7 +716,7 @@ class Timelog(_CTimelog):
 
     def cutoff(self, ts: SupportsIndex) -> None:
         """Delete all records before ts (tombstone over ``[TL_TS_MIN, ts)``)."""
-        super().delete_before(_coerce_ts(ts))
+        super().delete_before(_coerce_ts(ts, self))
 
     def delete(self, t1: SupportsIndex, t2: SupportsIndex | None = None) -> None:
         """Delete records at a point (``delete(ts)``) or range (``delete(t1, t2)``).
@@ -727,11 +726,11 @@ class Timelog(_CTimelog):
         Raises:
             ValueError: If point delete at TL_TS_MAX (not representable as half-open).
         """
-        t1 = _coerce_ts(t1)
+        t1 = _coerce_ts(t1, self)
         if t2 is None:
             self._delete_point_checked(t1)
         else:
-            super().delete_range(t1, _coerce_ts(t2))
+            super().delete_range(t1, _coerce_ts(t2, self))
 
     def __delitem__(self, key: slice | SupportsIndex, /) -> None:
         """Delete records: ``del log[ts]`` or ``del log[t1:t2]``.
@@ -745,14 +744,13 @@ class Timelog(_CTimelog):
                 if step is not None and (isinstance(step, bool) or not isinstance(step, int) or step != 1):
                     raise ValueError(f"slice step must be None or 1, not {step!r}")
             except BaseException as e:   # another write's busy error, from the step's __ne__ or __repr__ (F-265)
-                if not _CTimelog._foreign(e):
-                    raise
-                raise TimelogError(_NOT_OWN) from e
-            t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)
-            t2 = TL_TS_MAX if key.stop is None else _coerce_ts(key.stop)
+                _CTimelog._renote(self, e, None)   # the notes core, as the C deletes' errors take it (F-283)
+                raise
+            t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start, self)
+            t2 = TL_TS_MAX if key.stop is None else _coerce_ts(key.stop, self)
             super().delete_range(t1, t2)
         else:
-            ts = _coerce_ts(key)
+            ts = _coerce_ts(key, self)
             self._delete_point_checked(ts)
 
     # ------------------------------------------------------------------

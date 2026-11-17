@@ -3114,8 +3114,8 @@ mut("F-053", "py", "killed",
     ("docs/getting-started.md", "    ts_view.release()               # a span cannot close while its buffer is exported\n", ""),
     why="the views() example keeps its memoryview across span.close(): BufferError, as on v1.4.0")
 mut("F-090", "py", "killed",
-    (PYF, "            super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n",
-     "            if t1 <= t2:  # MUTANT\n                super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key)\n"),
+    (PYF, "            super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key, self)\n",
+     "            if t1 <= t2:  # MUTANT\n                super().delete_range(t1, t2)\n        else:\n            ts = _coerce_ts(key, self)\n"),
     why="del log[8:7] silently does nothing, while docs/python-api.md says it raises")
 mut("F-131", "py", "killed",
     (PYF, "t2: SupportsIndex | None = None, *,\n              kind: str = \"segment\") -> PageSpanIter:",
@@ -3721,11 +3721,15 @@ mut("F-276-depth", "py", "killed",
     kills=_F276,
     why=f"a busy error two groups deep, as nested task groups raise it, passes as the write's own ({_F276})")
 mut("F-276-facade", "py", "killed",
-    ("python/timelog/_api.py", "        if _CTimelog._foreign(e):\n",
-     "        if _CTimelog._foreign(e) and not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"),
+    ("python/timelog/_api.py", "            _CTimelog._renote(log, e, None)\n",
+     "            if not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"
+     "                _CTimelog._renote(log, e, None)\n"),
+    (PYF, "                _CTimelog._renote(self, e, None)   # the notes core, as the C deletes' errors take it (F-283)\n",
+     "                if not isinstance(e, BaseExceptionGroup):   # MUTANT: a group passes\n"
+     "                    _CTimelog._renote(self, e, None)\n"),
     kills=_F276,
     why="delete(), cutoff() and del log[...] let out a group holding another write's TimelogBusyError from a bound's "
-        f"__index__: except* TimelogBusyError reads the delete as applied ({_F276})")
+        f"__index__ or a step's __ne__: except* TimelogBusyError reads the delete as applied ({_F276})")
 
 # ---- verify-dur-h: a group whose member carries another extend()'s note converts (F-281); the facade runs no code of
 # a timestamp or a group before its busy test, which is the C one (F-282); lens h's plant P1 (dur-h-6); a group too
@@ -3755,6 +3759,22 @@ mut("F-282-slice", "py", "killed",
     kills=_F282,
     why="del log[ts], whose __class__ property makes another write, lets that write's TimelogBusyError out plain with "
         f"the delete not applied: the caller reads it as applied ({_F282})")
+# ---- verify-dur-i: the facade's deletes take the notes core, as the C deletes do (F-283)
+_F283 = "test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do"
+mut("F-283", "py", "killed",
+    ("python/timelog/_api.py", "            _CTimelog._renote(log, e, None)\n",
+     "            if _CTimelog._foreign(e):   # MUTANT: the busy test alone\n"
+     "                raise TimelogError(_NOT_OWN) from e\n"),
+    kills=_F283,
+    why="delete() and cutoff() pass on another extend()'s note on an error of a bound's __index__, where the C deletes "
+        f"drop it ({_F283})")
+mut("F-283-step", "py", "killed",
+    (PYF, "                _CTimelog._renote(self, e, None)   # the notes core, as the C deletes' errors take it (F-283)\n",
+     "                if _CTimelog._foreign(e):   # MUTANT: the busy test alone\n"
+     "                    raise TimelogError(\"another write's busy error\") from e\n"),
+    kills=_F283,
+    why="del log[a:b:step] passes on another extend()'s note on an error of the step's __ne__, where the C deletes "
+        f"drop it ({_F283})")
 mut("F-276-base-group", "py", "killed",   # dur-h-6: lens h's plant P1
     (PYT, _WALK,
      "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
@@ -3789,8 +3809,8 @@ mut("F-265-step-repr", "py", "killed",   # dur-h-7: lens h's plant P2
           "or step != 1):\n                    raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n",
      "            try:\n                bad = step is not None and (isinstance(step, bool) or not isinstance(step, int) "
      "or step != 1)   # MUTANT: P2\n"),
-    (PYF, "                raise TimelogError(_NOT_OWN) from e\n            t1 = TL_TS_MIN if key.start is None",
-     "                raise TimelogError(_NOT_OWN) from e\n            if bad:   # MUTANT: P2, its repr after the busy test\n"
+    (PYF, "                raise\n            t1 = TL_TS_MIN if key.start is None",
+     "                raise\n            if bad:   # MUTANT: P2, its repr after the busy test\n"
      "                raise ValueError(f\"slice step must be None or 1, not {step!r}\")\n"
      "            t1 = TL_TS_MIN if key.start is None"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",

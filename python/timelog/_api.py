@@ -92,8 +92,11 @@ _NOT_OWN = ("another write's TimelogBusyError, or an exception group that holds 
             "this call stored nothing but the rows an extend() note names")
 
 
-def _coerce_ts(x: object) -> int:
+def _coerce_ts(x: object, log: _CTimelog | None = None) -> int:
     """Coerce x to an int64 timestamp via ``__index__``.
+
+    A delete passes its log: an error of x then goes through the notes core,
+    Timelog._renote, as the C deletes' errors do (F-283).
 
     Raises:
         TypeError: If x is bool or lacks ``__index__``.
@@ -126,7 +129,9 @@ def _coerce_ts(x: object) -> int:
                 ) from None
             raise
     except BaseException as e:   # another write's busy error, from x's __index__ (F-265)
-        if _CTimelog._foreign(e):
+        if log is not None:   # it runs the busy test first, and drops another extend()'s note too (F-283)
+            _CTimelog._renote(log, e, None)
+        elif _CTimelog._foreign(e):
             raise TimelogError(_NOT_OWN) from e
         raise
     if ts < TL_TS_MIN or ts > TL_TS_MAX:
