@@ -1224,30 +1224,87 @@ def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_
     busy.close()
 
 
+def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
+    """F-276 (dur-i-4): the walk reads a group's tuples as except* does, once per path, so a group whose tuple holds
+    one group twice at each of 40 levels cost 2**40 reads, and a write never ended. The walk now visits at most a
+    million errors: a larger group counts as another call's outcome, as one nested too deep does. 20 levels ended
+    before, after 2**20 reads, with the group as it was."""
+    from timelog import TimelogError
+
+    reads = [0]
+
+    class Leaf(ValueError):     # counts the walk's reads of its notes
+        @property
+        def __notes__(self):
+            reads[0] += 1
+            raise AttributeError("__notes__")
+
+    group = ExceptionGroup("tasks", [Leaf("a lookup")])
+    for _ in range(20):
+        group = ExceptionGroup("shared", [group, group])
+
+    class Ts:
+        def __index__(self):
+            raise group
+
+    for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
+                         ("delete", lambda log: log.delete(0, Ts()))):
+        reads[0] = 0
+        log = Timelog(maintenance="disabled")
+        log.extend([(1, "a"), (2, "b")])
+        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+            delete(log)
+        got = (type(ei.value).__name__, ei.value.__cause__ is group, len(log), reads[0] <= 1_000_000)
+        assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
+        log.close()
+
+
 def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
     """F-281 (dur-h-1): code that runs tasks, as asyncio.TaskGroup does, lets out an exception group whose member is
     the error of another log's failed extend(), with that call's note. The write dropped another call's note only on
     the error itself, so the member kept it, and an except* loader, which reads the note on the error it is handed,
     resumed after rows never stored. A group that holds such a member at any depth now comes as TimelogError from it,
-    with the call's own note, as a group with another write's busy error does (F-276)."""
+    with the call's own note, as a group with another write's busy error does (F-276). dur-i-6 to dur-i-8: the
+    member right in the group, as asyncio.TaskGroup raises it; with a note of the task's own after the archive's; a
+    member group the archive's extend() noted, as its input ran tasks too."""
     from timelog import TimelogError
 
-    def archive_load():   # a task: another log's extend() commits 2,048 rows, then a bad row raises with its note
+    def bad_row():
+        yield from ((10_000 + j, j) for j in range(2500))
+        yield 7             # the archive's own ValueError
+
+    def tasks_out():
+        yield from ((10_000 + j, j) for j in range(2500))
+        raise ExceptionGroup("archive tasks", [ValueError("an archive lookup")])   # extend() notes this group
+
+    def annotated(e):
+        e.add_note("while loading the archive")   # after the archive's note
+        return e
+
+    shapes = [("two groups down", bad_row, lambda e: [KeyError("a lookup"), ExceptionGroup("loads", [e])]),
+              ("in the group", bad_row, lambda e: [e]),
+              ("a later note", bad_row, lambda e: [KeyError("a lookup"), ExceptionGroup("loads", [annotated(e)])]),
+              ("a noted member group", tasks_out, lambda e: [KeyError("a lookup"), e])]
+    shape = list(shapes[0])
+
+    def tasks_failed():   # a task: another log's extend() commits 2,048 rows, then its input fails, with its note
         archive = Timelog(maintenance="disabled", busy_policy="silent")
         try:
-            archive.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+            archive.extend(shape[1]())
+        except Exception as e:
+            raise ExceptionGroup("tasks failed", shape[2](e)) from None
         finally:
             archive.close()
 
-    def tasks_failed():
-        try:
-            archive_load()
-        except ValueError as e:
-            raise ExceptionGroup("tasks failed", [KeyError("a lookup"), ExceptionGroup("loads", [e])]) from None
+    def notes_in(g):        # every note of the group's members, at any depth
+        return [n for m in g.exceptions for n in [*getattr(m, "__notes__", []),
+                                                  *(notes_in(m) if isinstance(m, BaseExceptionGroup) else [])]]
 
-    with pytest.raises(ExceptionGroup) as ei:
-        tasks_failed()      # trigger reached: the member two groups down carries the archive's note
-    assert ei.value.exceptions[1].exceptions[0].__notes__ == [_NOTE.format(2048)]
+    for s in shapes:
+        shape[:] = s
+        with pytest.raises(ExceptionGroup) as ei:
+            tasks_failed()  # trigger reached: a member carries the archive's note
+        assert _NOTE.format(2048) in notes_in(ei.value), s[0]
 
     def gen(at):
         for i in range(3000):
@@ -1273,17 +1330,53 @@ def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
               ("append", lambda log: log.append(Ts(), "x"), 0),
               ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
               ("delete", lambda log: log.delete(0, Ts()), 2)]
-    for name, write, left in writes:
+    for s in shapes:
+        shape[:] = s
+        for name, write, left in writes:
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            if name.startswith("del"):
+                log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                write(log)
+            err = ei.value
+            notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+            assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+                (TimelogError, ExceptionGroup, left, notes), f"{s[0]}, {name}"
+            log.close()
+
+
+def test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk(run_isolated):
+    """F-281 (dur-i-2): the walk reads a member's __notes__, as except* does, and that read can make another write
+    whose error is such a group again, so walks nest, each up to 100 C frames deep. dur-h-5 had dropped the recursion
+    guard for the depth bound, and 3.13 crashed on groups 95 deep. The guard is back beside the bound, and its refusal
+    counts as another call's outcome. A child process: a crash must fail the test, not end pytest."""
+    assert run_isolated(textwrap.dedent("""
+        import json
+        from timelog import Timelog
         log = Timelog(maintenance="disabled", busy_policy="silent")
-        if name.startswith("del"):
-            log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
-        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
-            write(log)
-        err = ei.value
-        notes = [_NOTE.format(left)] if name == "extend(generator)" else []
-        assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
-            (TimelogError, ExceptionGroup, left, notes), name
-        log.close()
+        reads = [0]
+
+        class Member(ValueError):
+            @property
+            def __notes__(self):
+                reads[0] += 1
+                log.append(Ts(), "nested")   # another write, whose timestamp lets out such a group again
+                return []
+
+        class Ts:
+            def __index__(self):
+                g = Member("a lookup")
+                for _ in range(99):
+                    g = ExceptionGroup("tasks", [g])
+                raise g
+
+        try:
+            log.append(Ts(), "outer")
+            got = "returned"
+        except BaseException as e:
+            got = type(e).__name__
+        print(json.dumps([got, len(log), reads[0] > 1]))
+    """)) == ["ExceptionGroup", 0, True]
 
 
 def test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test():

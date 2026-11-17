@@ -3533,8 +3533,8 @@ mut("F-264", "py", "killed",
 # ---- verify-dur-d2: a write passes on no other write's busy error (F-265); an extend() note is the call's own (F-266);
 # a Ctrl-C stops extend()'s C stream at a chunk, with its note (F-267)
 mut("F-265", "py", "killed",
-    (PYT, "    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {\n",
-     "    if (0 && st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0)) {   /* MUTANT */\n"),
+    (PYT, "    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {\n",
+     "    if (0 && st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {   /* MUTANT */\n"),
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="a write lets out as its own the TimelogBusyError of another write that its input or a timestamp's __index__ "
         "made: the caller reads rows never stored as stored (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
@@ -3716,7 +3716,7 @@ mut("F-276", "py", "killed",
     why="an extend() input that lets out an ExceptionGroup holding another write's TimelogBusyError passes it as is: "
         f"except* TimelogBusyError takes it for the write's own and never retries ({_F276})")
 mut("F-276-depth", "py", "killed",
-    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1);\n",
+    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);\n",
      "        found = PyObject_TypeCheck(PyTuple_GET_ITEM(excs, i), (PyTypeObject*)busy);   /* MUTANT: one level */\n"),
     kills=_F276,
     why=f"a busy error two groups deep, as nested task groups raise it, passes as the write's own ({_F276})")
@@ -3796,6 +3796,53 @@ mut("F-265-step-repr", "py", "killed",   # dur-h-7: lens h's plant P2
     kills="test_f265_a_write_never_passes_on_another_write_s_busy_error",
     why="del log[a:b:step] whose bad step's __repr__ makes another write lets that write's TimelogBusyError out plain, "
         "the delete not applied: the caller reads it as applied (test_f265_a_write_never_passes_on_another_write_s_busy_error)")
+
+# ---- verify-dur-i: the walk's recursion guard is back beside its bound (dur-i-2) and it visits at most a million errors
+# (dur-i-4); lens i's plants P1 to P3 (dur-i-6 to dur-i-8)
+mut("F-281-guard", "py", "killed",   # dur-i-2
+    (PYT, "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
+          "        return 1;\n    }\n",
+     "    /* MUTANT: no recursion guard */\n"),
+    (PYT, "    Py_XDECREF(excs);\n    Py_LeaveRecursiveCall();\n    return found;\n", "    Py_XDECREF(excs);\n    return found;\n"),
+    kills="test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk",
+    why="a member's __notes__ read that makes another write, whose error is such a group again, nests walks of 100 C "
+        "frames each until 3.13 overflows its C stack: the process dies, and every log in it "
+        "(test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk)")
+mut("F-276-visits", "py", "killed",   # dur-i-4
+    (PYT, "    if (--*visits < 0) {\n        return 1;\n    }\n",
+     "    if (*visits < -1) {   /* MUTANT: the budget never runs out */\n        return 1;\n    }\n"),
+    kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
+    why="a group whose tuples share a member is walked once per path, 2**40 reads for 40 levels: the write never ends "
+        "(test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
+mut("F-281-last-note", "py", "killed",   # dur-i-6: lens i's plant P1
+    (PYT, "    for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {\n"
+          "        PyObject* note = PyTuple_GET_ITEM(seq, i);\n"
+          "        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;\n"
+          "        PyErr_Clear();\n        found = s != NULL && tl_py_is_extend_note(s);\n    }\n",
+     "    if (seq != NULL && PyTuple_GET_SIZE(seq) > 0) {   /* MUTANT: P1, extend()'s note comes last (F-007) */\n"
+     "        PyObject* note = PyTuple_GET_ITEM(seq, PyTuple_GET_SIZE(seq) - 1);\n"
+     "        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;\n"
+     "        PyErr_Clear();\n        found = s != NULL && tl_py_is_extend_note(s);\n    }\n"),
+    kills=_F281,
+    why="a task that adds a note of its own after another log's extend() note hides that note from the walk: an "
+        f"except* loader resumes after rows never stored ({_F281})")
+mut("F-281-group-depth", "py", "killed",   # dur-i-7: lens i's plant P2
+    (PYT, "        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);\n",
+     "        PyObject* m = PyTuple_GET_ITEM(excs, i);   /* MUTANT: P2, the bound counts nested groups, not members */\n"
+     "        found = tl_py_foreign(m, busy, PyObject_TypeCheck(m, (PyTypeObject*)PyExc_BaseExceptionGroup) ? depth + 1 "
+     ": depth, visits);\n"),
+    kills=_F281,
+    why="another log's failed extend() error right in the group, as asyncio.TaskGroup raises it, keeps its note: an "
+        f"except* loader resumes after rows never stored ({_F281})")
+mut("F-281-leaf-notes", "py", "killed",   # dur-i-8: lens i's plant P3
+    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {\n",
+     "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)\n"
+     "        || (depth > 0 && !PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
+     "            && tl_py_has_extend_note(exc))) {   /* MUTANT: P3, a group's own notes are F-266's */\n"),
+    kills=_F281,
+    why="a member group that another extend() noted, as its input ran tasks too, passes: except* copies its notes onto "
+        f"the group it hands over, and a loader resumes after rows never stored ({_F281})")
+
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
 # review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,

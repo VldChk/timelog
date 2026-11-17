@@ -88,7 +88,7 @@ class TimelogOptions(TypedDict, total=False):
 # out, comes as TimelogError with this text, raised from it, as the C binding's tl_py_not_own does. The test is the C
 # one, Timelog._foreign (F-282), and a read takes it too.
 _NOT_OWN = ("another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
-            "or nests too deep to search, raised in code this call ran: "
+            "or is too deep or too large to search, raised in code this call ran: "
             "this call stored nothing but the rows an extend() note names")
 
 
