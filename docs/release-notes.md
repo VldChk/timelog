@@ -117,16 +117,17 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - A write whose own code, such as an `extend()` input or a timestamp's `__index__`, lets out another write's
   `TimelogBusyError`, alone or in an exception group, raises `TimelogError` from it, its `__cause__` (F-265, F-276).
   That other write is stored; this one stored nothing but the rows an `extend()` note names, and
-  `except* TimelogBusyError` no longer takes it. To do: catch `TimelogError` around such a write and resume after the
-  note's N; never retry the other write.
+  `except* TimelogBusyError` no longer takes it. To do: around such a write, catch `TimelogBusyError` first, which
+  means the write stands, then `TimelogError`, and resume after the note's N; never retry the other write.
 - `extend()` never changes an error other code can hold, such as a failed `Future`'s. When it must add its note, it
   raises a copy of the error's type, or `TimelogError` when no copy can take the note, raised from the error (F-270,
-  F-272, F-273). An error the input binds to a name before it raises it counts as held (F-279). To do: catch
-  `TimelogError` beside your own types around `extend()`, read the note on what comes and the original in
-  `__cause__`. To keep a type, raise the error unbound, or give its class an `__init__` that passes its arguments on.
+  F-272, F-273). An error the input binds to a name before it raises it counts as held (F-279). To do: around
+  `extend()`, catch `TimelogBusyError` first, which means the write stands, then `TimelogError` beside your own
+  types; read the note on what comes and the original in `__cause__`. To keep a type, raise the error unbound, or
+  give its class an `__init__` that passes its arguments on.
 - An exception group from `extend()`'s input whose member carries another `extend()`'s note comes as `TimelogError`
-  raised from it, with the call's own note (F-281). To do: read N from what `extend()` raised, never from a member of
-  its `__cause__`.
+  raised from it, with the call's own note (F-281). To do: catch `TimelogBusyError` first, which means the write
+  stands; read N from what `extend()` raised, never from a member of its `__cause__`.
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
   has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
