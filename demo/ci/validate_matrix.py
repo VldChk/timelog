@@ -769,7 +769,7 @@ def leg_pkg(L: Leg) -> None:
         if L.a.tier == "rigor":  # review.md 7.4's sdist row (F-261): 1,000 harness programs on each install
             n = max(1, round(1000 * L.a.dur_scale))
             rc, out = run([vpy, "demo/ci/durability.py", "--first", 1, "--count", n, "--jobs", L.a.jobs, "--modes",
-                           "threads" if key in FT_KEYS else "", *["--floors"] * (n >= 200)], L.log, env=env, cwd=tests,
+                           "threads" if key in FT_KEYS else "", "--floors"], L.log, env=env, cwd=tests,
                           timeout=86400)
             L.notes.append(f"{key} durability: {(re.findall(r'^durability: .*$', out, re.M) or [f'rc={rc}'])[-1]}")
             if rc:
@@ -998,7 +998,7 @@ def leg_durability(L: Leg) -> None:
         env, wrap = builds[key, flavour]
         n = max(1, round(n * L.a.dur_scale)) if rigor else n
         rc, out = run(wrap([py, SRC / "demo" / "ci" / "durability.py", "--first", base, "--count", n, "--modes", modes,
-                            "--jobs", L.a.jobs, *["--floors"] * (rigor and n >= 200)]), L.log, env=env, timeout=86400)
+                            "--jobs", L.a.jobs, *["--floors"] * rigor]), L.log, env=env, timeout=86400)
         summary = re.findall(r"^durability: .*$", out, re.M)
         L.notes.append(f"{key} {flavour} {modes or 'plain'}: {summary[-1] if summary else f'no summary, rc={rc}'}")
         if rc:

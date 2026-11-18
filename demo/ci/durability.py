@@ -72,8 +72,10 @@ BOOST = {"stream": {"append": 10, "hold": 3, "finish": 3}, "ooo": {"ooo": 12, "e
          "errors": {"errors": 8, "edge": 6}}
 MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts": {"ki": 5}}
 # Reach floors per program of a batch (--floors), about a third of the lowest rate measured in 100 to 200 programs of
-# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build). A run of fewer than
-# 100 programs, the slice, checks only the floors of ten events or more (dur-a-4).
+# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build). Every run checks each
+# floor at its rate times the programs, rounded up, the slice too: a seam that never fires fails it (dur-j-6). A run
+# of fewer than 100 programs skips the floors SLICE_SKIP names: an unmutated slice missed each on some build, or
+# worker_races, drawn as the other races are. A counter counts outcomes, not draws (dur-j-9).
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
@@ -84,8 +86,10 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
-          ("skip_warnings", .005, ""), ("nomem", 2, "faults"), ("stream_ki", .05, "interrupts"),
-          ("ki_wait", .08, "interrupts+hooks")]
+          ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts"),
+          ("ki_wait", .05, "interrupts+hooks")]
+SLICE_SKIP = {"teardown_reopens", "pop_races", "capture_races", "flush_races", "worker_races", "append_obj",
+              "skip_warnings"}
 
 
 class Loss(AssertionError):
@@ -120,6 +124,10 @@ class H(P):
 
 class GenError(Exception):
     """Raised by an extend() input on purpose."""
+
+
+class Signal(Exception):
+    """What a signal handler of the program raises in place of a Ctrl-C (dur-j-13)."""
 
 
 class Fetch(Exception):
@@ -252,9 +260,11 @@ def _rc(d, k):
 
 def unraisable(u):
     """sys.unraisablehook: CPython prints and ignores what a __del__ lets out. Expected are the deliberate ValueError,
-    a Ctrl-C a timer or a kick landed there and a MemoryError; anything else fails the program at its next check."""
+    what a timer's or a kick's handler raised there and a MemoryError; anything else fails the program at its next
+    check."""
     e = u.exc_value
-    if not (isinstance(e, (KeyboardInterrupt, MemoryError)) or (type(e) is ValueError and str(e) == DELIBERATE)):
+    if not (isinstance(e, (KeyboardInterrupt, SystemExit, Signal, MemoryError))
+            or (type(e) is ValueError and str(e) == DELIBERATE)):
         UNRAISABLE.append(f"{type(e).__name__}: {e}")
         sys.__unraisablehook__(u)
 
@@ -589,19 +599,19 @@ class Program:
 
     def stored(self, s, rows, e, extend, valid, ok, booked):
         n, note = len(rows), note_of(e)
-        if isinstance(e, KeyboardInterrupt):
+        if isinstance(e, KeyboardInterrupt) or self.waitki and isinstance(e, (SystemExit, Signal)):
             self.c["ki"] += 1
             m = self.readback(s, rows, booked)
             # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
             # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
-            # is stored, an extend() at least to the chunk that waited (dur-a-1).
+            # is stored, an extend() at least to the chunk that waited (dur-a-1). A handler's own exception there is
+            # one too (dur-j-13).
             if extend:
                 bad = (m != note if note is not None else m not in (0, n)) or (self.waitki and not m)
             else:
                 bad = m != n if self.waitki else m not in (0, n)
             if bad or (m % CHUNK and m != n):
-                raise Loss(f"a Ctrl-C{' in a wait' * self.waitki} left {m} of {n} rows stored, note {note}")
-            self.c["ki_wait"] += self.waitki
+                raise Loss(f"a {type(e).__name__}{' in a wait' * self.waitki} left {m} of {n} rows stored, note {note}")
             return m
         if isinstance(e, MemoryError) and isinstance(e.__context__, TimelogBusyError):
             return n   # CPython could not build a stored write's busy error's traceback (F-263): stored
@@ -1979,6 +1989,8 @@ class Program:
             while not b.log.busy_events:
                 t += 1
                 self.write(b, [(t, None)], lambda: b.log.append(t, None))
+            def failed(e, m):   # an outcome, not a draw: the failed allocation fell inside the write (dur-j-9)
+                self.c["nomem"] += isinstance(e, MemoryError)
             for _ in range(3):
                 t, k, f = t + 1, r.randrange(6), r.randrange(3)
                 tl, objs = array("q", [t]), [None]
@@ -1995,8 +2007,7 @@ class Program:
                             b.log.bulk_append(tl, objs)
                     finally:
                         remove_mem_hooks()
-                self.write(b, [(t, None)], failing, ok=(MemoryError,))
-                self.c["nomem"] += 1
+                self.write(b, [(t, None)], failing, ok=(MemoryError,), then=failed)
         finally:
             self.faulting = pm
         self.check(full=False)
@@ -2072,18 +2083,19 @@ class Program:
             if self.inflight:
                 self.inflight = False
                 raise KeyboardInterrupt
+        def stopped(e, m):   # stored() took only a Ctrl-C: count it, an outcome, not a draw (dur-j-9)
+            expect(m < n // 2, f"a Ctrl-C near row {j} stopped extend() at {m}")
+            self.c["stream_ki"] += 1
         old, shown = signal.signal(signal.SIGALRM, handler), warnings.showwarning
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("always", UserWarning)
                 warnings.showwarning = lambda *x, **k: signal.setitimer(signal.ITIMER_REAL, 1e-4)
-                self.write(t, rows, lambda: t.log.extend(rows), extend=True,
-                           then=lambda e, m: expect(m < n // 2, f"a Ctrl-C near row {j} stopped extend() at {m}"))
+                self.write(t, rows, lambda: t.log.extend(rows), extend=True, then=stopped)
         finally:
             warnings.showwarning = shown   # catch_warnings does not restore it on 3.14t
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, old)
-        self.c["stream_ki"] += 1
         rows = None
         self.check(full=False)
         self.stores.remove(t)
@@ -2121,15 +2133,17 @@ class Program:
     def wait_ki(self, busyflush):
         """F-002's windows, on a log of their own: its drop callback parks the flush (TL_PY_TEST_DROP_HOLD_US, read at
         each drop), a write waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there (one that
-        comes after the write returned is dropped). The write, an append, a bulk_append or an extend(), is stored, an
-        extend() up to its note (stored())."""
-        r, done = self.rng, threading.Event()
+        comes after the write returned is dropped), or what a server's handler raises: SystemExit, or an error of its
+        own (dur-j-13). The write, an append, a bulk_append or an extend(), is stored, an extend() up to its note
+        (stored())."""
+        r, done, errs = self.rng, threading.Event(), []
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
+        stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal))
 
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
-                raise KeyboardInterrupt
+                raise stop
         os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(r.choice((50_000, 200_000)))
         old = signal.signal(signal.SIGINT, handler)
         try:
@@ -2151,11 +2165,17 @@ class Program:
             ev = "busy_events" if busyflush else "backpressure_waits"
 
             def kick():
-                while not done.wait(0.001):
-                    if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
-                        time.sleep(0.02)
-                        signal.pthread_kill(MAIN, signal.SIGINT)
-                        return
+                try:
+                    while not done.wait(0.001):
+                        if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
+                            time.sleep(0.02)
+                            signal.pthread_kill(MAIN, signal.SIGINT)
+                            return
+                except BaseException as e:   # noqa: BLE001 - reported by the main thread (dur-j-7)
+                    errs.append(f"{type(e).__name__}: {e}")
+
+            def waited(e, m):   # an outcome, not a draw: the call it interrupted waited (dur-j-9)
+                self.c["ki_wait"] += t.log.stats()["operational"][ev] > ev0
             holds = Timelog._test_holds()
             k = threading.Thread(target=kick)
             k.start()
@@ -2166,9 +2186,10 @@ class Program:
                 for _ in range(20_000):
                     rows = [(ts + j, self.pay()) for j in range(n)]
                     tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                    ev0 = t.log.stats()["operational"][ev]
                     self.write(t, rows, (lambda: t.log.append(*rows[0])) if n == 1 else
                                (lambda: t.log.bulk_append(tl, objs)) if n == 64 else (lambda: t.log.extend(rows)),
-                               extend=n == 1500)
+                               extend=n == 1500, then=waited)
                     ts += n
                     if t.log.stats()["operational"][ev]:
                         break
@@ -2177,6 +2198,8 @@ class Program:
                 done.set()
                 k.join()
                 rows = objs = None
+            if errs:
+                raise Loss(f"wait_ki's kick thread raised {errs[0]}")
         finally:
             del os.environ["TL_PY_TEST_DROP_HOLD_US"]
             signal.signal(signal.SIGINT, old)
@@ -2295,22 +2318,26 @@ class Program:
 
     def p_trim(self):
         """F-092's shape, 3.14t: a second thread deletes the tail of a large bulk_append the moment it is visible and
-        flushes. Each payload's refcount must stay its baseline plus the log's references."""
+        flushes. Each payload's refcount must stay its baseline plus the log's references, and the log must hold
+        exactly the rows before the tail, each with its object (dur-j-7)."""
         s, r = self.s, self.rng
         n, tail = 200_000, 1000
         tl = self.tss(n)
         objs = [object() for _ in range(n)]
         before = [sys.getrefcount(o) for o in objs]
-        want, back = s.L.n + n, threading.Event()
+        want, back, errs = s.L.n + n, threading.Event(), []
 
         def trimmer():
-            while len(s.log) < want and not back.is_set():
-                pass
             try:
-                s.log.delete_range(tl[-tail], tl[-1] + 1)
-            except TimelogBusyError:   # applied
-                pass
-            s.log.flush()
+                while len(s.log) < want and not back.is_set():
+                    pass
+                try:
+                    s.log.delete_range(tl[-tail], tl[-1] + 1)
+                except TimelogBusyError:   # applied
+                    pass
+                s.log.flush()
+            except BaseException as e:   # noqa: BLE001 - reported by the main thread (dur-j-7)
+                errs.append(f"{type(e).__name__}: {e}")
         t = threading.Thread(target=trimmer)
         t.start()
         try:
@@ -2320,11 +2347,24 @@ class Program:
         finally:
             back.set()
             t.join()
+        if errs:
+            raise Loss(f"the trimmer thread raised {errs[0]}")
         table = Counter(map(id, gc.get_referents(s.log)))
         after = [sys.getrefcount(o) for o in objs]
         bad = sum(1 for o, a, b in zip(objs, after, before) if a - b != table[id(o)])
         if bad:
             raise Loss(f"{bad} payloads of a trimmed bulk_append are off their baseline plus the log's references")
+        mine, cut = {id(o) for o in objs}, tl[-tail]   # the tail's first timestamp: the trimmer deleted from there
+        rows = list(s.log[tl[0]:tl[-1] + 1])
+        stay = sorted((x, id(o)) for x, o in zip(tl, objs) if x < cut)
+        if (sorted((x, id(o)) for x, o in rows if id(o) in mine) != stay
+                or self.rows_of((x, o) for x, o in rows if id(o) not in mine) != s.L.state(tl[0], tl[-1] + 1)):
+            raise Loss(f"after a trim the log holds {len(rows)} rows of [{tl[0]}, {tl[-1] + 1}), not the rows below "
+                       f"{cut} with their objects")
+        rows = None
+        for x in tl:   # booked, so the delete below takes them as the log does
+            if x < cut:
+                s.L.add(x, 0)
         self.delete(s, tl[0], tl[-1] + 1, lambda: s.log.delete(tl[0], tl[-1] + 1))
         s.L.dead.update((t, 0) for t in tl)   # untracked payloads (pid 0): spans may show them until a compaction
         self.c["trims"] += 1
@@ -2643,10 +2683,9 @@ def batch(a, modes):
           + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own = modes & {"soak", "rlimit"}   # not programs: only their own floors
-    small = len(done) < 100   # the slice (dur-a-4): only floors of ten events or more, which a seam that fires meets
     low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
            if (m in own if own else all(x in modes or x == "hooks" and HOOKS for x in m.split("+") if x))
-           and (not small or rate * len(done) >= 10) and total[k] < math.ceil(rate * len(done))]
+           and not (len(done) < 100 and k in SLICE_SKIP) and total[k] < math.ceil(rate * len(done))]
     if a.floors and low:
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
     return 1 if fails or (a.floors and low) else 0
