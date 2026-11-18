@@ -965,6 +965,10 @@ them, and no local list or held error's traceback may then keep a payload alive:
 `caller()` clears a held error's traceback with `object.__setattr__`: an error that refuses a note can refuse that
 write too (F-272). A finding's ratchet rows join the durability suite's list in `demo/ci/mutants.py` once a shape
 draws it, and a row no program can fail stays out with its reason.
+A check compares every count and length a read reports, not only its rows: `len()` of an iterator, a span's
+length, `view()` (dur-j-1, dur-j-3); under faults each read surface is armed on its own (dur-j-2). A reach
+counter counts an outcome, not a draw (dur-j-9). Every run checks each floor at its rate times the programs; a
+run under 100 programs skips only `SLICE_SKIP`'s, which an unmutated slice missed on some build (dur-j-6).
 
 ### CMake Options
 
