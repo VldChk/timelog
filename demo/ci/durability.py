@@ -38,6 +38,7 @@ import traceback
 import warnings
 import weakref
 from array import array
+from asyncio import CancelledError
 from bisect import bisect_left, bisect_right
 from collections import Counter
 
@@ -203,6 +204,15 @@ NOTELESS = (Frozen, Tupled, lambda msg: Tupled(msg, "the caller's context"), Rea
 MINE = "extend(): the source went away"   # a note of the caller's own that starts as extend()'s
 
 
+class Hidden(ExceptionGroup):
+    """A group whose `exceptions` hides its members from code that reads the attribute (F-282)."""
+    exceptions = property(lambda self: ())
+
+
+class TypeGroup(ExceptionGroup, TypeError):
+    """A group that is also a TypeError, which an `except TypeError` takes first (F-282)."""
+
+
 def shared_memory_error():
     """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264)."""
     keep = [MemoryError() for _ in range(16)]
@@ -254,9 +264,15 @@ NOTE_RE = re.compile(re.escape(NOTE).replace(r"\{\}", r"(\d+)"))
 
 
 def note_of(e):
-    """N of extend()'s note, matched whole, else None. An error carries only its call's own (7.1.1, F-266): two are a
-    loss."""
-    ns = [int(m.group(1)) for n in getattr(e, "__notes__", ()) if isinstance(n, str) and (m := NOTE_RE.fullmatch(n))]
+    """N of extend()'s note, matched whole, else None, read on the error and every member of a group, as an except*
+    loader reads them. An error carries only its call's own (7.1.1, F-266, F-281): two are a loss."""
+    ns, todo = [], [e]
+    while todo:
+        x = todo.pop()
+        ns += [int(m.group(1)) for n in getattr(x, "__notes__", ())
+               if isinstance(n, str) and (m := NOTE_RE.fullmatch(n))]
+        if isinstance(x, BaseExceptionGroup):   # its own tuple, which a subclass's `exceptions` cannot hide
+            todo += BaseExceptionGroup.exceptions.__get__(x)
     if len(ns) > 1:
         raise Loss(f"{type(e).__name__} carries {len(ns)} extend() notes: {ns}")
     return ns[0] if ns else None
@@ -1173,14 +1189,16 @@ class Program:
 
     def caller(self):
         """Code a write calls lets an error out (dur-d-6), at each site of caller_site in turn. The error: another
-        write's TimelogBusyError, alone or two exception groups deep (F-265, F-276); a failing extend() of another log
-        with its note, or its source's Ctrl-C (F-266); the input's own, with a note of the caller's that starts as
-        extend()'s (F-266); one that cannot take a note, made in the raise or held (F-272); one other code holds: a
-        failed Future's or one copy.copy cannot rebuild, with a note of its own (F-270-q4) or kept with another
-        extend()'s, one whose copy has another type (F-270-q1), is a cached instance (F-273) or raises a Ctrl-C or an
-        exit, made there or kept (F-274, F-275), or CPython's shared MemoryError (F-264, F-270). The write stores
-        nothing but the rows its own note names, another write's busy error comes as TimelogError raised from it, and
-        an error other code holds stays as it was."""
+        write's TimelogBusyError, alone or two exception groups deep (F-265, F-276), in a group subclass that hides
+        its members or is also a TypeError (F-282), or beside a cancelled task (dur-h-6); a failing extend() of another
+        log with its note, or its source's Ctrl-C (F-266), alone or in a task group as lens i's i07 draws it (F-281);
+        the input's own, with a note of the caller's that starts as extend()'s (F-266); one that cannot take a note,
+        made in the raise or held (F-272); one other code holds: a failed Future's or one copy.copy cannot rebuild,
+        with a note of its own (F-270-q4) or kept with another extend()'s, one whose copy has another type (F-270-q1),
+        is a cached instance (F-273) or raises a Ctrl-C or an exit, made there or kept (F-274, F-275), or CPython's
+        shared MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another write's
+        busy error or a group with another extend()'s note comes as TimelogError raised from it, and an error other
+        code holds stays as it was."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
         a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
@@ -1195,24 +1213,37 @@ class Program:
             b.L.add(bt[0], none)
             b.log.append(bt[0], None)
 
-        def group():   # the tasks that ran that write let out a group, its busy error two groups deep (F-276)
-            try:
+        def group():   # the tasks that ran that write let out a group, its busy error two groups deep (F-276): a
+            try:       # subclass that hides its members or is also a TypeError (F-282), or beside a cancelled task
                 busy()
             except TimelogBusyError as e:
-                raise ExceptionGroup("tasks failed", [GenError("a lookup"), ExceptionGroup("writes", [e])]) from None
+                g = self.rng.randrange(4)
+                first = CancelledError() if g == 3 else GenError("a lookup")
+                raise (ExceptionGroup, Hidden, TypeGroup, BaseExceptionGroup)[g](
+                    "tasks failed", [first, ExceptionGroup("writes", [e])]) from None
 
-        def nested():   # another log's extend() stores a chunk of 1,500 rows, then its source fails
+        def nested(grouped=False):   # another log's extend() stores a chunk of 1,500 rows, then its source fails
             rows = [(a.L.n + k, None) for k in range(1500)]
 
             def source():
                 yield from rows
-                raise stop("the archive's source failed")
+                e = stop("the archive's source failed")
+                raise BaseExceptionGroup("lookups", [e]) if grouped else e   # its own tasks failed (i07 p3)
             try:
                 a.log.extend(source())
             except BaseException as e:
                 for t, _ in rows[:note_of(e) or 0]:
                     a.L.add(t, none)
                 raise
+
+        def groupnote():   # F-281, lens i's i07: the tasks that ran that extend() let out a group whose member, or a
+            shape = self.rng.randrange(3)   # member group, carries that call's note, maybe with a later one
+            try:
+                nested(shape == 2)
+            except BaseException as e:   # noqa: BLE001 - raised again, in a group
+                if shape == 1:
+                    e.add_note("while loading archive 7")   # the task's own note, after the archive's
+                raise BaseExceptionGroup("tasks failed", [e]) from None
 
         def mine():
             e = GenError("the source went away")
@@ -1224,16 +1255,16 @@ class Program:
 
         def made():   # only the input holds it: it takes a note in place, if it can (F-272)
             raise make("upstream down")
-        for kind in ("busy", "group", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory", "other+",
-                     "cached+", "noteless", "stop+", "kept+"):
-            self.c["caller_" + kind] += 1
+        for kind in ("busy", "group", "groupnote", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory",
+                     "other+", "cached+", "noteless", "stop+", "kept+"):
             held = fut = then = keep = None   # keep: a stop other code holds, which held's copy raises (F-275)
             r, stop = self.rng, self.rng.choice((GenError, KeyboardInterrupt))
-            if kind in ("busy", "group"):
-                act, ok, cause = (busy, (TimelogError,), TimelogBusyError) if kind == "busy" else (
-                    group, (TimelogError,), ExceptionGroup)
-                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is cause,
-                                           f"another write's busy error came as {type(e).__name__}")
+            if kind in ("busy", "group", "groupnote"):
+                act, ok, cause = {"busy": (busy, (TimelogError,), TimelogBusyError),
+                                  "group": (group, (TimelogError,), BaseExceptionGroup),
+                                  "groupnote": (groupnote, (TimelogError,), BaseExceptionGroup)}[kind]
+                then = lambda e, m: expect(type(e) is TimelogError and isinstance(e.__cause__, cause),
+                                           f"another call's outcome came as {type(e).__name__} from {e.__cause__!r}")
             elif kind == "nested":
                 act, ok = nested, (GenError,)
             elif kind == "mine":
@@ -1285,8 +1316,9 @@ class Program:
                 elif keep is not None:   # in its place, as any error other code holds
                     knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
                     ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
-            for site in (0, 1, 2, 3, 4, 5, 6) if kind in ("busy", "group") else (0, 1, 2, 3, 5, 6):
-                side += self.caller_site(site, act, ok, then)
+            act = self.counted("caller_" + kind, act)
+            for site in range(8) if kind in ("busy", "group", "groupnote") else (0, 1, 2, 3, 5, 6):
+                side += self.caller_site(site, self.counted(f"caller_site{site}", act), ok, then)
                 # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clause (1, 6) the
                 # copy's own raise of it chains it, as Python does
                 if keep is not None and site not in (1, 6):
@@ -1304,17 +1336,25 @@ class Program:
             self.stores.remove(t)
             self.close(t)
 
+    def counted(self, key, f):
+        """f, counted under key each time it runs: a reach counter of outcomes, not draws (dur-j-9)."""
+        def run():
+            self.c[key] += 1
+            return f()
+        return run
+
     def caller_site(self, site, act, ok, then):
         """One write of the main log whose code runs act() at row i: an extend() generator (0: the chunks before i
         are stored, its note says how many), a sized input's __iter__ (1: checked whole, nothing stored), a bulk_append
         objects sequence (2), a timestamp's __index__ (3), del log[a:b:step] with an int subclass step, whose __ne__
-        it runs (4), or on a log of its own without time_unit, returned for the caller to close, the time-unit
-        warning's hook inside the C stream (5) or, under insert_on_error=True, the hook of the warning of a skipped
-        row at extend()'s close, after the unit warning, an error, stopped the stream at row i (6, F-269, F-271)."""
+        it runs, or for a step of 2 its __repr__ (4, dur-h-7), or on a log of its own without time_unit, returned for
+        the caller to close, the time-unit warning's hook inside the C stream (5) or, under insert_on_error=True, the
+        hook of the warning of a skipped row at extend()'s close, after the unit warning, an error, stopped the stream
+        at row i (6, F-269, F-271); or a facade delete whose bound runs it from its __class__, which isinstance()
+        reads, or its __index__ (7, F-282)."""
         s, r = self.s, self.rng
         rows = [(t, self.pay()) for t in self.tss(r.randint(1, 3 * CHUNK))]
         i = r.randrange(len(rows))
-        self.c[f"caller_site{site}"] += 1
         if site == 0:
             def gen():
                 yield from rows[:i]
@@ -1354,10 +1394,45 @@ class Program:
         elif site == 4:
             class Step(int):
                 def __ne__(self, other):
-                    act()
+                    if int(self) == 1:
+                        act()
                     return int(self) != other
+
+                def __repr__(self):   # a bad step's, in the delete's ValueError
+                    act()
+                    return int.__repr__(self)
             x, y = sorted((self.pick(s), self.pick(s)))
-            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, Step(1))), ok=ok)
+            step = Step(r.choice((1, 2)))
+            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, step)), ok=ok)
+        elif site == 7:
+            how = r.randrange(2)
+
+            class Bound:
+                def __init__(self, v):
+                    self.v = v
+
+                def __index__(self):
+                    if how:
+                        act()
+                    return self.v
+
+                @property
+                def __class__(self):
+                    if not how:
+                        act()
+                    return Bound
+            x, y = sorted((self.pick(s), self.pick(s)))
+            f = r.randrange(5)
+            if f == 0:
+                self.delete(s, x, y, lambda: s.log.delete(Bound(x), y), ok=ok)
+            elif f == 1:
+                self.delete(s, x, x + 1, lambda: s.log.delete(Bound(x)), ok=ok)
+            elif f == 2:
+                self.delete(s, TL_TS_MIN, y, lambda: s.log.cutoff(Bound(y)), ok=ok)
+            elif f == 3:
+                self.delete(s, x, x + 1, lambda: operator.delitem(s.log, Bound(x)), ok=ok)
+            else:
+                self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, Bound(y))), ok=ok)
         else:
             u = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})   # its time-unit warning: once
             self.stores.append(u)
