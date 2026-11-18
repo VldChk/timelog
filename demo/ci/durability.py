@@ -79,6 +79,7 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("stopstart", .05, ""), ("worker_races", .04, ""), ("capture_races", .04, ""), ("pop_races", .04, ""),
           ("flush_races", .04, ""), ("shares", .1, ""), ("g6_effects", .02, ""),
           ("seals", 3, ""), ("flushes", 3, ""),
+          ("point_wide", .05, ""),
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
@@ -365,6 +366,7 @@ class Program:
         self.imms = list(self.pays.values())[:3 if self.numeric else 4]
         self.start = r.choice((0, 0, 1_700_000_000_000, -(1 << 40), TL_TS_MIN + 10))
         self.cur = self.start
+        self.hot = None                # the timestamp of the last burst tss() drew, which surfaces() reads (dur-j-8)
         self.floor = None
         self.nphases = r.randint(10, 25 if self.every_op else 40)
         w = Counter(PHASES)
@@ -473,14 +475,21 @@ class Program:
         return int(math.exp(r.uniform(0, math.log(3000))))
 
     def tss(self, n, ooo=False):
-        """n timestamps: in order with small steps from cur, or out of order back to the start."""
+        """n timestamps: in order with small steps from cur, or out of order back to the start. Now and then a burst
+        of up to 1,000 on one timestamp: past 256 matches a point lookup streams (TL_POINT_EAGER_MAX, dur-j-8)."""
         r, lo = self.rng, self.start if self.floor is None else max(self.floor, self.start)
         if ooo:
-            return [r.randint(lo, max(lo, self.cur)) for _ in range(n)]
-        out = []
-        for _ in range(n):
-            self.cur += r.choice((0, 1, 1, 2, 3))
-            out.append(self.cur)
+            out = [r.randint(lo, max(lo, self.cur)) for _ in range(n)]
+        else:
+            out = []
+            for _ in range(n):
+                self.cur += r.choice((0, 1, 1, 2, 3))
+                out.append(self.cur)
+        if n > 1 and r.random() < .1:   # in order stays in order: the burst takes its first timestamp
+            k = min(n, r.choice((r.randint(2, 256), r.randint(257, 1000))))
+            i = r.randrange(n - k + 1)
+            out[i:i + k] = [out[i]] * k
+            self.hot = out[i]
         return out
 
     @property
@@ -602,7 +611,7 @@ class Program:
         if not rows:
             return 0
         a, b = min(t for t, _ in rows), max(t for t, _ in rows) + 1
-        have = Counter((t, self.pid_of(o)) for t, o in s.log[a:b]) - Counter(s.L.state(a, b))
+        have = Counter(self.rows_of(s.log[a:b])) - Counter(s.L.state(a, b))
         m = booked
         while m < len(rows) and have[(rows[m][0], self.pid_of(rows[m][1]))] > 0:
             have[(rows[m][0], self.pid_of(rows[m][1]))] -= 1
@@ -674,6 +683,11 @@ class Program:
 
     # ---- the checks ---------------------------------------------------------------------------------------------
     def rows_of(self, rows):
+        """A read's rows as sorted (ts, pid). The read yields them by timestamp, equal ones in any order (dur-j-12)."""
+        rows = list(rows)
+        i = next((i for i, (x, y) in enumerate(itertools.pairwise(rows)) if x[0] > y[0]), None)
+        if i is not None:
+            raise Loss(f"a read yields timestamp {rows[i + 1][0]} after {rows[i][0]}, its row {i + 2}")
         return sorted((ts, self.pid_of(o)) for ts, o in rows)
 
     def consume(self, it, k=None):
@@ -789,16 +803,19 @@ class Program:
             return
         ks = L.keys()
         probes = {TL_TS_MIN, TL_TS_MAX - 1} | {min(max(self.pick(s), TL_TS_MIN), TL_TS_MAX - 1) for _ in range(3)}
-        for ts in probes:
+        for ts in probes | ({self.hot} if self.hot is not None else set()):   # and the last burst (dur-j-8)
             want = sorted(L.rows.get(ts, ()))
             if sorted(map(self.pid_of, log[ts] if r.random() < .5 else log.at(ts))) != want:
-                raise Loss(f"log[{ts}] differs from the ledger's {want}")
+                raise Loss(f"log[{ts}] differs from the ledger's {len(want)} rows {want[:5]}")
             if (ts in log) != bool(want) or [p for _, p in self.consume(log.point(ts))] != want or [
                     p for _, p in self.consume(log.equal(ts))] != want:
-                raise Loss(f"`{ts} in log`, point({ts}) or equal({ts}) differs from the ledger's {want}")
+                raise Loss(f"`{ts} in log`, point({ts}) or equal({ts}) differs from the ledger's {len(want)} rows "
+                           f"{want[:5]}")
+            if len(log.point(ts)) != len(want) or len(log.equal(ts)) != len(want):   # dur-j-1
+                raise Loss(f"len() of point({ts}) or equal({ts}) differs from the ledger's {len(want)} rows")
             d = log.to_dict(ts, ts + 1) if ts < TL_TS_MAX - 1 or r.random() < .5 else log.to_dict(ts, None)
             if list(d) != [ts] * bool(want) or (want and self.pid_of(d[ts]) not in want):
-                raise Loss(f"to_dict over the point {ts} is {d}, the ledger holds {want}")
+                raise Loss(f"to_dict over the point {ts} is {d}, the ledger holds {len(want)} rows {want[:5]}")
             del d
             i = bisect_right(ks, ts)
             if log.next_ts(ts) != (ks[i] if i < len(ks) else None):
@@ -806,6 +823,7 @@ class Program:
             j = bisect_left(ks, ts)
             if log.prev_ts(ts) != (ks[j - 1] if j else None):
                 raise Loss(f"prev_ts({ts}) is {log.prev_ts(ts)}")
+            self.c["point_wide"] += len(want) > 256   # read past TL_POINT_EAGER_MAX: the lookup streams (F-049)
         if (log.min_ts(), log.max_ts()) != ((ks[0], ks[-1]) if ks else (None, None)):
             raise Loss(f"min_ts, max_ts are {log.min_ts()}, {log.max_ts()}")
         a, b = sorted((self.pick(s), self.pick(s)))
@@ -815,28 +833,65 @@ class Program:
         if r.random() < .3:
             t1, t2 = (None, None) if r.random() < .3 else (a, b if r.random() < .8 else TL_TS_MAX)
             want = L.state(TL_TS_MIN if t1 is None else t1, TL_TS_MAX if t2 is None else t2)
-            d = log.to_dict(t1, t2)
-            if sorted(d) != sorted({t for t, _ in want}) or any(
-                    self.pid_of(o) not in L.rows.get(t, ()) for t, o in d.items()):
+            if self.exported(L, log.to_dict(t1, t2)) != [(t, True) for t in dict.fromkeys(t for t, _ in want)]:
                 raise Loss(f"to_dict({t1}, {t2}) differs from the ledger")
-            del d
             np = numpy()
-            if np is not None and self.numeric:
-                ts, vals = log.to_numpy(t1, t2)
-                wv = [(t, float("nan") if self.obj(p) is None else float(self.obj(p))) for t, p in want]
-                if ts.tolist() != [t for t, _ in wv] or sorted(zip(ts.tolist(), map(nan0, vals.tolist()))) != sorted(
-                        (t, nan0(v)) for t, v in wv):
-                    raise Loss(f"to_numpy({t1}, {t2}) differs from the ledger's {len(want)} rows")
+            if np is not None and self.numeric and self.numpy_rows(*log.to_numpy(t1, t2)) != self.numpy_want(want):
+                raise Loss(f"to_numpy({t1}, {t2}) differs from the ledger's {len(want)} rows")
+
+    def exported(self, L, d):
+        """to_dict's items in its order, by timestamp (dur-j-12), as (ts, its payload is one of the ledger's there)."""
+        return [(t, self.pid_of(o) in L.rows.get(t, ())) for t, o in d.items()]
+
+    def numpy_rows(self, ts, vals):
+        """to_numpy's timestamps in order, and its (ts, value) pairs sorted: equal timestamps have no order."""
+        return ts.tolist(), sorted(zip(ts.tolist(), map(nan0, vals.tolist())))
+
+    def numpy_want(self, want):
+        wv = [(t, float("nan") if self.obj(p) is None else float(self.obj(p))) for t, p in want]
+        return [t for t, _ in wv], sorted((t, nan0(v)) for t, v in wv)
+
+    def fault_reads(self, s):
+        """G3 under the seam (dur-j-2): each read surface armed on its own, so a fault can meet each where it counts or
+        exports. It returns exact or raises MemoryError. No hostile drain writes between two of them."""
+        log, L, r = s.log, s.L, self.rng
+        a, b = sorted((self.pick(s), self.pick(s)))
+        t = self.hot if self.hot is not None and r.random() < .3 else self.pick(s)
+        ks, want, at = L.keys(), L.state(a, b), sorted(L.rows.get(t, ()))
+        i, j = bisect_right(ks, t), bisect_left(ks, t)
+        reads = {"read": (lambda: self.read(s, a, b), want), "len": (lambda: len(log[a:b]), len(want)),
+                 "len of point and equal": (lambda: (len(log.point(t)), len(log.equal(t))), (len(at),) * 2),
+                 "to_dict": (lambda: self.exported(L, log.to_dict(a, b)),
+                             [(x, True) for x in dict.fromkeys(x for x, _ in want)]),
+                 "next_ts and prev_ts": (lambda: (log.next_ts(t), log.prev_ts(t)),
+                                         (ks[i] if i < len(ks) else None, ks[j - 1] if j else None)),
+                 "in": (lambda: t in log, bool(at)), "log[ts]": (lambda: sorted(map(self.pid_of, log[t])), at)}
+        if self.numeric and numpy() is not None:
+            reads["to_numpy"] = (lambda: self.numpy_rows(*log.to_numpy(a, b)), self.numpy_want(want))
+        act, self.act = self.act, None
+        try:
+            for name, (read, w) in reads.items():
+                try:
+                    got = self.armed(read)
+                except MemoryError:
+                    continue
+                if got != w:
+                    raise Loss(f"{name} of [{a}, {b}) or at {t} under faults differs from the ledger")
+        finally:
+            self.act = act
 
     def spans(self, s, exact):
         """Page spans: after a flush every live row with its payload, extras only deleted rows not yet reclaimed;
         after a fold exactly the live rows."""
         r, got = self.rng, []
-        full = r.random() < .6
+        full, f = r.random() < .6, r.randrange(5)
         a, b = (TL_TS_MIN, TL_TS_MAX) if full else sorted((self.pick(s), self.pick(s)))
-        f = r.randrange(4)
+        if f == 4:   # a point's view, one timestamp's rows (dur-j-1)
+            a = self.hot if self.hot is not None and r.random() < .5 else self.pick(s)
+            b = a + 1
         it = (s.log.views() if full and f == 0 else s.log.views(a, b) if f < 2 else
-              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else s.log.range(a, b).view())
+              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else s.log.range(a, b).view() if f == 3
+              else (s.log.point if r.random() < .5 else s.log.equal)(a).view())
         with it:
             for span in it:
                 with span:
@@ -844,9 +899,17 @@ class Program:
                         ts = mv.tolist() if r.random() < .5 else span.copy_timestamps()
                     v = span.objects()
                     objs = [v[i] for i in range(len(v))] if r.random() < .5 else (v.copy(), list(v))[r.random() < .5]
-                    got += zip(ts, map(self.pid_of, objs))
+                    got += self.span_rows(span, ts, objs)
         self.c["spans"] += 1
         self.compare_spans(sorted(got), s.L.state(a, b), None if exact else s.L.dead, f"spans [{a}, {b})")
+
+    def span_rows(self, span, ts, objs):
+        """A span's rows. Its timestamps, objects and length agree, and its timestamps are sorted, before any compare:
+        zip() would cut off a timestamp past its rows (dur-j-3)."""
+        if not len(ts) == len(objs) == len(span) or any(x > y for x, y in itertools.pairwise(ts)):
+            raise Loss(f"a span of {len(span)} rows shows {len(ts)} timestamps and {len(objs)} objects, or its "
+                       f"timestamps out of order")
+        return zip(ts, map(self.pid_of, objs))
 
     def compare_spans(self, got, want, dead, what):
         if dead is None:
@@ -889,7 +952,7 @@ class Program:
             with h.it:
                 for span in h.it:
                     with span:
-                        got += zip(span.copy_timestamps(), map(self.pid_of, span.objects().copy()))
+                        got += self.span_rows(span, span.copy_timestamps(), span.objects().copy())
             self.compare_spans(sorted(got), h.want, h.dead, "held spans")
         else:
             left = len(h.it)
@@ -1808,6 +1871,9 @@ class Program:
                     self.held_seal(s)
                 elif f == 10:
                     self.nomem_busy()
+                elif f == 8:
+                    self.flushq(s)
+                    self.fault_reads(s)
                 else:
                     a, b = sorted((self.pick(s), self.pick(s)))
                     self.flushq(s)   # what earlier reads' drains did came before this read's snapshot
@@ -1867,8 +1933,9 @@ class Program:
         copy of the rows the seal keeps can fail (300 permille for that flush); a failed seal keeps the run whole."""
         rows = [(t, self.pay()) for t in self.tss(self.rng.randint(4, 200))]
         self.write(s, rows, lambda: s.log.extend(rows), extend=True)
-        it = s.log[:]
-        next(it, None)
+        h = Held("iter", s.log[:], s, TL_TS_MIN, TL_TS_MAX, s.L.state())
+        h.got = self.consume(h.it, 1)
+        self.held.append(h)
         t = rows[-2][0]
         self.delete(s, t, t + 1, lambda: s.log.delete(t, t + 1))
         pm, self.faulting = self.faulting, 300
@@ -1876,7 +1943,7 @@ class Program:
             self.maint(s, s.log.flush)
         finally:
             self.faulting = pm
-            it.close()
+        self.p_finish(h)   # the reader still yields its state at opening (dur-j-11)
 
     def p_ki(self):
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
@@ -2057,13 +2124,16 @@ class Program:
             try:
                 while not stop.is_set():
                     lo = self.win[0]
-                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8)
+                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8), in order (dur-j-12)
                         n = h = 0
-                        it = s.log[:]
+                        it, last = s.log[:], TL_TS_MIN
                         pause = rr.randrange(1000)
                         for j, (ts, o) in enumerate(it):
                             n += 1
                             h = (h + hash((ts, self.pid_of(o)))) & M64
+                            if ts < last:
+                                errs.append(f"a full read yields timestamp {ts} after {last}")
+                            last = ts
                             if j == pause:
                                 time.sleep(0.0005)
                         it.close()
