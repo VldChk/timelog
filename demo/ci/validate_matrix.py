@@ -446,7 +446,8 @@ def leg_py_asan(L: Leg) -> None:
     pkg = L.stage("asan", L.build("py-asan", "Debug", py=py))
     pre = {"LD_PRELOAD": f"{gcc_lib('libasan.so')}:{gcc_lib('libubsan.so')}"}
     env = {"PYTHONMALLOC": "malloc", "PYTHONPATH": str(pkg), "PYTHONDONTWRITEBYTECODE": "1",
-           "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}
+           "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1:allocator_may_return_null=1",
+           "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}
     L.check_module(py, pkg, env, wrap=lambda c: nopreload(inside(pre, c)))
     rc = L.sh(nopreload(inside(pre, [py, *PYTEST, "--timeout=1800",
                                      "python/tests", "-m", "not timing"])), env={**env, "TIMELOG_STRESS_TESTS": ""})
@@ -977,7 +978,7 @@ def leg_durability(L: Leg) -> None:
             env = {"PYTHON_GIL": "0"} if key in FT_KEYS else {}
             wrap = lambda c: c  # noqa: E731
             if flavour == "asan":
-                env.update(PYTHONMALLOC="malloc", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
+                env.update(PYTHONMALLOC="malloc", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:allocator_may_return_null=1",
                            UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1")
                 pre = {"LD_PRELOAD": f"{gcc_lib('libasan.so')}:{gcc_lib('libubsan.so')}"}
                 wrap = lambda c, pre=pre: nopreload(inside(pre, c))  # noqa: E731

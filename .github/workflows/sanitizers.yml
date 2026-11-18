@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+  # allocator_may_return_null: an allocation too large returns NULL, as libc does, so CPython raises MemoryError
+  # where the durability harness asks for one; ASan's default aborts the process (F-261).
+  ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:allocator_may_return_null=1
   UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
 
 permissions:
