@@ -4057,12 +4057,51 @@ for _name, _why, *_edits in [
 # The facade rows went with verify-dur-f's one core. u-dur-shapes: the rows of F-270-q1 to F-276, whose shapes caller()
 # draws since. Left out: F-274-context and F-274-facade, which change only the __context__ of the TimelogError timelog
 # builds, where 7.1 states no rule: no row, note or error other code holds changes, so no program can fail on them.
+# verify-dur-j: the rows of F-281 and F-282 and lens h's plants P1 and P2 (F-276-base-group, F-265-step-repr), whose
+# shapes caller() draws since: groupnote, site 7, the group subclasses, a cancelled task's group and a step of 2; and
+# F-049-oracle, whose fallback past 256 matches tss()'s bursts reach (dur-j-8). At the merge with verify-dur-i: lens i's
+# plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach.
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
            "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
-           "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade").split():
+           "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
+           "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
+           "F-281-last-note F-281-group-depth F-281-leaf-notes").split():
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
         threaded=_n == "F-267")
+# verify-dur-j: lens j's plants, each dead since its check. j3's kill waits on wait_ki's kick thread or a timer, so it
+# runs three times; j4 needs a free-threaded build.
+for _name, _suite, _why, *_edits in [
+    ("j1-pointlen", "durability", "point(ts) and equal(ts) count and view [ts, ts): len() and view() read no row (dur-j-1)",
+     (PYT, "            pyit->range_t2 = (t1 < TL_TS_MAX) ? t1 + 1 : TL_TS_MAX;\n",
+      "            pyit->range_t2 = t1;   /* MUTANT: the point's range written [t1, t1) */\n")),
+    ("j2-countzero", "durability", "a failed count reads as no rows left: under memory pressure to_dict() and to_numpy() "
+                                   "return empty (dur-j-2)",
+     (PYI, "    if (st != TL_OK) {\n        (void)TlPy_RaiseFromObject((PyObject*)self, st);\n        return -1;\n    }\n"
+           "    if (count > (uint64_t)PY_SSIZE_T_MAX) {\n",
+      "    if (st != TL_OK) {\n        return 0;   /* MUTANT: a failed count reads as no rows left */\n    }\n"
+      "    if (count > (uint64_t)PY_SSIZE_T_MAX) {\n")),
+    ("j3-busynote", "durability", "extend()'s note leaves out a chunk the engine took with backpressure when a Ctrl-C "
+                                  "ends the call in its wait or busy flush: a caller that resumes at the note doubles it",
+     (PYT, "                 * DECREF it again. */\n                committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;\n",
+      "                 * DECREF it again. */\n                committed += (st == TL_OK) ? n : 0;   /* MUTANT */\n"),
+     (PYT, "                                      /*drain_now=*/1, &busy_seen) < 0) {\n"
+           "            committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;\n",
+      "                                      /*drain_now=*/1, &busy_seen) < 0) {\n"
+      "            committed += (st == TL_OK) ? n : 0;   /* MUTANT */\n")),
+    ("j4-livelock", "durability-ft", "the drain drops live-table entries without live_lock, one drainer at a time: a "
+                                     "writer's note or the table's rebuild races it on a free-threaded build",
+     (PYH, "    TL_PY_MUTEX_LOCK(&ctx->live_lock);\n    tl_py_live_drop_locked(ctx, obj);\n"
+           "    TL_PY_MUTEX_UNLOCK(&ctx->live_lock);\n",
+      "    tl_py_live_drop_locked(ctx, obj);   /* MUTANT: one drainer at a time, no live_lock */\n")),
+    ("j5-spants", "durability", "copy_timestamps() reads one timestamp past the span's rows: a phantom row (dur-j-3)",
+     ("bindings/cpython/src/py_span.c", "        n = (Py_ssize_t)self->len;\n        ts_local = self->ts;\n",
+      "        n = (Py_ssize_t)self->len + 1;   /* MUTANT: through the span's end inclusive */\n"
+      "        ts_local = self->ts;\n")),
+]:
+    mut(_name, _suite, "killed", *_edits, why=_why, threaded=_name == "j3-busynote",
+        accept="the race frees a payload a row holds, so a later read can spin: its kill may be a hang"
+        if _name == "j4-livelock" else "")
 
 
 def failures(out: str, rc: int) -> list[str]:
