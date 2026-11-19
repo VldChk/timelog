@@ -84,7 +84,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
 | `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored, but see memory exhaustion below | After freeing memory |
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
-| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion and Ctrl-C below | After fixing the cause |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion, the stack's end and Ctrl-C below | After fixing the cause |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
 | `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
@@ -110,7 +110,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   unbound, or give its class an `__init__` that passes its arguments on to `Exception.__init__`, so its `args`
   rebuild it. A free-threaded build also counts as held by other code an error that another
   thread made or that a weak reference names. Before 3.14 it cannot tell at all, so there an error that must change
-  comes as `TimelogError`, but a plain `MemoryError` as a fresh one.
+  comes as `TimelogError`, but a plain `MemoryError` as a fresh one. A delete whose bound or step raises a held error
+  with another `extend()`'s note drops that note by the same steps: a copy without it, or `TimelogError`, raised
+  from the error.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
@@ -145,6 +147,10 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   an `extend()` error without its note, do not prove that nothing changed. Check the log before any
   other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Then retry only
   what is missing.
+- The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
+  would raise, with the call's note or without it. So a `RecursionError` or `MemoryError` from a write does not
+  prove that nothing was stored: check the log as above before a retry. On 3.13 a thread with a stack of about 1 MiB
+  can still crash when an error's `__notes__` property makes another write, as before 1.5.0.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
   the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
   finished, while it frees its input or returns: the write is then stored, and no note says so. So a
