@@ -55,6 +55,7 @@ FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
 PIDS = [itertools.count(1)]  # payload ids, from the seed: a program draws the same alone or in a batch (run_one)
+EXPORT_CHUNK = timelog._EXPORT_CHUNK   # the rows an export reads per step; odd seeds read 7 (run_one)
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
 TIMER = "timer_ki's Ctrl-C"  # the args of the KeyboardInterrupt timer_ki's handler raises: counted apart (dur-l-12)
@@ -331,6 +332,10 @@ class Ledger:
                 self.dead[(ts, pid)] += 1
         if i < j:
             self._keys = ks[:i] + ks[j:]
+
+    def count(self, t1=TL_TS_MIN, t2=TL_TS_MAX):
+        ks = self.keys()
+        return sum(len(self.rows[ts]) for ts in ks[bisect_left(ks, t1):bisect_left(ks, t2)])
 
     def state(self, t1=TL_TS_MIN, t2=TL_TS_MAX):
         """Sorted (ts, pid) of the rows in [t1, t2)."""
@@ -731,8 +736,8 @@ class Program:
     def consume(self, it, k=None):
         """Rows of an iterator through list(), next(), or next_batch() of a drawn size."""
         r, out = self.rng.random(), []
-        if r < .3:
-            n = self.rng.choice((1, 7, 1000))
+        if r < .3:   # past 4096 a batch outgrows its preallocated rows (dur-l-3)
+            n = self.rng.choice((1, 7, 1000, 5000, sys.maxsize))
             while k is None or len(out) < k:
                 b = it.next_batch(n if k is None else min(n, k - len(out)))
                 if not b:
@@ -747,25 +752,31 @@ class Program:
                     break
         return self.rows_of(out)
 
-    def read(self, s, t1, t2):
-        """The rows of [t1, t2) through a drawn read form, sorted (ts, pid)."""
+    def form(self, s, t1, t2):
+        """An iterator over [t1, t2) in a drawn form; an end at TL_TS_MIN or TL_TS_MAX draws the open forms too."""
         log, f = s.log, self.rng.randrange(7)
         if f == 0 and t1 == TL_TS_MIN and t2 == TL_TS_MAX:
-            it = iter(log) if self.rng.random() < .5 else log.all()
-        elif f == 1 and t1 == TL_TS_MIN:
-            it = log[:t2] if t2 != TL_TS_MAX else log[:]
-        elif f == 2 and t2 == TL_TS_MAX:
-            it = log[t1:] if self.rng.random() < .5 else log.since(t1)
-        elif f == 3:
-            it = log.until(t2) if t1 == TL_TS_MIN else log.range(t1, t2)
-        elif f == 4:
-            it = log.range(t1, t2)
-        else:
-            it = log[t1:t2]
+            return iter(log) if self.rng.random() < .5 else log.all()
+        if f == 1 and t1 == TL_TS_MIN:
+            return log[:t2] if t2 != TL_TS_MAX else log[:]
+        if f == 2 and t2 == TL_TS_MAX:
+            return log[t1:] if self.rng.random() < .5 else log.since(t1)
+        if f == 3:
+            return log.until(t2) if t1 == TL_TS_MIN else log.range(t1, t2)
+        return log.range(t1, t2) if f == 4 else log[t1:t2]
+
+    def read(self, s, t1, t2):
+        """The rows of [t1, t2) through a drawn read form, sorted (ts, pid)."""
+        it = self.form(s, t1, t2)
         try:
             return self.consume(it)
         finally:
             it.close()
+
+    def ends(self, s, a, b):
+        """[a, b) and its two open ends, [a, TL_TS_MAX) and [TL_TS_MIN, b): since(), until() and the open slices count,
+        export and view them only with an end inside the data (dur-l-6)."""
+        return self.rng.choice(((a, b), (a, TL_TS_MAX), (TL_TS_MIN, b)))
 
     def exact(self, s):
         if s.log.closed != s.closed:   # dur-a-5: what the harness and the __del__ effects it booked left
@@ -865,11 +876,15 @@ class Program:
         if (log.min_ts(), log.max_ts()) != ((ks[0], ks[-1]) if ks else (None, None)):
             raise Loss(f"min_ts, max_ts are {log.min_ts()}, {log.max_ts()}")
         a, b = sorted((self.pick(s), self.pick(s)))
-        want = L.state(a, b)
-        if len(log[a:b]) != len(want) or self.read(s, a, b) != want:
-            raise Loss(f"[{a}, {b}) differs from the ledger's {len(want)} rows")
+        for t1, t2 in ((a, b), (a, TL_TS_MAX), (TL_TS_MIN, b)):   # ends inside the data, open ones too (dur-l-6)
+            if len(self.form(s, t1, t2)) != L.count(t1, t2):
+                raise Loss(f"len() of [{t1}, {t2}) differs from the ledger's {L.count(t1, t2)} rows")
+        t1, t2 = self.ends(s, a, b)
+        want = L.state(t1, t2)
+        if self.read(s, t1, t2) != want:
+            raise Loss(f"[{t1}, {t2}) differs from the ledger's {len(want)} rows")
         if r.random() < .3:
-            t1, t2 = (None, None) if r.random() < .3 else (a, b if r.random() < .8 else TL_TS_MAX)
+            t1, t2 = r.choice(((None, None), (a, b), (a, TL_TS_MAX), (None, b), (a, None)))
             want = L.state(TL_TS_MIN if t1 is None else t1, TL_TS_MAX if t2 is None else t2)
             if self.exported(L, log.to_dict(t1, t2)) != [(t, True) for t in dict.fromkeys(t for t, _ in want)]:
                 raise Loss(f"to_dict({t1}, {t2}) differs from the ledger")
@@ -893,43 +908,61 @@ class Program:
         """G3 under the seam (dur-j-2): each read surface armed on its own, so a fault can meet each where it counts or
         exports. It returns exact or raises MemoryError. No hostile drain writes between two of them."""
         log, L, r = s.log, s.L, self.rng
-        a, b = sorted((self.pick(s), self.pick(s)))
+        a, b = self.ends(s, *sorted((self.pick(s), self.pick(s))))   # an end open now and then (dur-l-6)
+        e1, e2 = None if a == TL_TS_MIN else a, None if b == TL_TS_MAX else b   # the exports' open ends
         t = self.hot if self.hot is not None and r.random() < .3 else self.pick(s)
         ks, want, at = L.keys(), L.state(a, b), sorted(L.rows.get(t, ()))
         i, j = bisect_right(ks, t), bisect_left(ks, t)
-        reads = {"read": (lambda: self.read(s, a, b), want), "len": (lambda: len(log[a:b]), len(want)),
+        reads = {"read": (lambda: self.read(s, a, b), want), "len": (lambda: len(self.form(s, a, b)), len(want)),
                  "len of point and equal": (lambda: (len(log.point(t)), len(log.equal(t))), (len(at),) * 2),
-                 "to_dict": (lambda: self.exported(L, log.to_dict(a, b)),
+                 "to_dict": (lambda: self.exported(L, log.to_dict(e1, e2)),
                              [(x, True) for x in dict.fromkeys(x for x, _ in want)]),
                  "next_ts and prev_ts": (lambda: (log.next_ts(t), log.prev_ts(t)),
                                          (ks[i] if i < len(ks) else None, ks[j - 1] if j else None)),
-                 "in": (lambda: t in log, bool(at)), "log[ts]": (lambda: sorted(map(self.pid_of, log[t])), at)}
+                 "in": (lambda: t in log, bool(at)), "log[ts]": (lambda: sorted(map(self.pid_of, log[t])), at),
+                 "min_ts and max_ts": (lambda: (log.min_ts(), log.max_ts()), (ks[0], ks[-1]) if ks else (None,) * 2),
+                 "len and bool of the log": (lambda: (len(log), bool(log)), (L.n, L.n > 0))}   # dur-l-5
         if self.numeric and numpy() is not None:
-            reads["to_numpy"] = (lambda: self.numpy_rows(*log.to_numpy(a, b)), self.numpy_want(want))
-        act, self.act = self.act, None
+            reads["to_numpy"] = (lambda: self.numpy_rows(*log.to_numpy(e1, e2)), self.numpy_want(want))
+        if r.random() < .3:   # page spans show flushed rows (dur-l-5)
+            log.flush()
+
+            def views():   # every live row, and as extras only deleted rows a compaction has not reclaimed
+                g, w = Counter(self.views_of(s, a, b)), Counter(want)
+                return not (w - g or (g - w) - L.dead)
+            reads["views"] = (views, True)
+        act, self.act, pm = self.act, None, self.faulting
         try:
             for name, (read, w) in reads.items():
-                try:
+                self.faulting = r.choice((pm, 200))   # a read changes nothing: half of them meet 200 permille, where
+                try:                                  # a count's or an open's own allocation fails too
                     got = self.armed(read)
                 except MemoryError:
                     continue
                 if got != w:
                     raise Loss(f"{name} of [{a}, {b}) or at {t} under faults differs from the ledger")
         finally:
-            self.act = act
+            self.act, self.faulting = act, pm
 
     def spans(self, s, exact):
         """Page spans: after a flush every live row with its payload, extras only deleted rows not yet reclaimed;
         after a fold exactly the live rows."""
-        r, got = self.rng, []
-        full, f = r.random() < .6, r.randrange(5)
-        a, b = (TL_TS_MIN, TL_TS_MAX) if full else sorted((self.pick(s), self.pick(s)))
-        if f == 4:   # a point's view, one timestamp's rows (dur-j-1)
+        r = self.rng
+        a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .6 else self.ends(s, *sorted((self.pick(s), self.pick(s))))
+        if r.random() < .2:   # a point's view, one timestamp's rows (dur-j-1)
             a = self.hot if self.hot is not None and r.random() < .5 else self.pick(s)
             b = a + 1
-        it = (s.log.views() if full and f == 0 else s.log.views(a, b) if f < 2 else
-              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else s.log.range(a, b).view() if f == 3
-              else (s.log.point if r.random() < .5 else s.log.equal)(a).view())
+        self.c["spans"] += 1
+        self.compare_spans(self.views_of(s, a, b), s.L.state(a, b), None if exact else s.L.dead, f"spans [{a}, {b})")
+
+    def views_of(self, s, a, b):
+        """The rows of [a, b)'s page spans, sorted, through a drawn form: views(), page_spans(), the view() of an
+        iterator over [a, b), of point(a) or equal(a) for a point; each span's own counts and bounds checked."""
+        r, got, f = self.rng, [], self.rng.randrange(4)
+        it = (s.log.views() if f == 0 and (a, b) == (TL_TS_MIN, TL_TS_MAX) else s.log.views(a, b) if f < 2 else
+              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else
+              ((s.log.point if r.random() < .5 else s.log.equal)(a) if b == a + 1 and r.random() < .5
+               else self.form(s, a, b)).view())
         with it:
             for span in it:
                 with span:
@@ -938,15 +971,15 @@ class Program:
                     v = span.objects()
                     objs = [v[i] for i in range(len(v))] if r.random() < .5 else (v.copy(), list(v))[r.random() < .5]
                     got += self.span_rows(span, ts, objs)
-        self.c["spans"] += 1
-        self.compare_spans(sorted(got), s.L.state(a, b), None if exact else s.L.dead, f"spans [{a}, {b})")
+        return sorted(got)
 
     def span_rows(self, span, ts, objs):
-        """A span's rows. Its timestamps, objects and length agree, and its timestamps are sorted, before any compare:
-        zip() would cut off a timestamp past its rows (dur-j-3)."""
-        if not len(ts) == len(objs) == len(span) or any(x > y for x, y in itertools.pairwise(ts)):
-            raise Loss(f"a span of {len(span)} rows shows {len(ts)} timestamps and {len(objs)} objects, or its "
-                       f"timestamps out of order")
+        """A span's rows. Its timestamps, objects and length agree, its timestamps are sorted and start_ts and end_ts
+        name its first and last, before any compare: zip() would cut off a timestamp past its rows (dur-j-3)."""
+        if not len(ts) == len(objs) == len(span) or any(x > y for x, y in itertools.pairwise(ts)) or ts and (
+                span.start_ts, span.end_ts, span.last_ts) != (ts[0], ts[-1], ts[-1]):
+            raise Loss(f"a span of {len(span)} rows shows {len(ts)} timestamps and {len(objs)} objects, its timestamps "
+                       f"out of order, or its start_ts and end_ts not its first and last")
         return zip(ts, map(self.pid_of, objs))
 
     def compare_spans(self, got, want, dead, what):
@@ -964,16 +997,16 @@ class Program:
         s, r = self.s, self.rng
         if len(self.held) >= 3:
             return self.p_finish()
+        # all the log, or [a, b) or one of its open ends with an end inside the data (dur-l-6)
+        a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .3 else self.ends(s, *sorted((self.pick(s), self.pick(s))))
         if r.random() < .25 and not self.faulting:   # page spans of the state right after a flush
             self.flushq(s)
             s.log.flush()
-            h = Held("span", s.log.views(), s, TL_TS_MIN, TL_TS_MAX, s.L.state(), Counter(s.L.dead))
+            it = (s.log.views() if (a, b) == (TL_TS_MIN, TL_TS_MAX) else s.log.views(a, b) if r.random() < .5 else
+                  self.form(s, a, b).view())
+            h = Held("span", it, s, a, b, s.L.state(a, b), Counter(s.L.dead))
         else:
-            a, b = sorted((self.pick(s), self.pick(s)))
-            a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .3 else (a, b)
-            f = r.randrange(4)
-            it = (s.log.range(a, b) if f == 1 else (s.log[:] if b == TL_TS_MAX else s.log[:b])
-                  if f == 2 and a == TL_TS_MIN else s.log.since(a) if f == 3 and b == TL_TS_MAX else s.log[a:b])
+            it = self.form(s, a, b)
             h = Held("iter", it, s, a, b, s.L.state(a, b))
             if r.random() < .5:
                 h.got = self.consume(it, r.randrange(len(h.want) + 1))
@@ -1102,14 +1135,27 @@ class Program:
 
     def p_bulk(self, ooo=False):
         s, r = self.s, self.rng
-        rows = [(t, self.pay()) for t in self.tss(self.size(), ooo)]
+        # under faults now and then past 4096 rows: their payloads registered before the insert's lock (F-211)
+        rows = [(t, self.pay()) for t in self.tss(r.randint(4097, 6000) if self.faulting and r.random() < .1
+                                                  else self.size(), ooo)]
         tl = [t for t, _ in rows]
-        np, f = numpy(), r.randrange(3)
-        ts = np.array(tl, dtype=np.int64) if f == 0 and np is not None else (
-            memoryview(array("q", tl)) if f == 1 else array("q", tl))
+        np, f = numpy(), r.randrange(5)
+        ts = np.array(tl, dtype=np.int64) if f in (0, 3) and np is not None else (
+            memoryview(array("q", tl)) if f in (1, 3) else array("q", tl))
+        if f == 3:   # read-only, stored as any other (dur-l-4)
+            ts = memoryview(ts).toreadonly()
+        elif f == 4:   # every second item: refused, nothing stored, but one row, which is contiguous (dur-l-4)
+            w = array("q", [x for t in tl for x in (t, 0)])
+            ts = memoryview(w)[::2] if np is None or r.random() < .5 else np.frombuffer(w, dtype=np.int64)[::2]
         objs = [o for _, o in rows]
         objs = tuple(objs) if r.random() < .3 else objs
-        self.write(s, rows, lambda: s.log.bulk_append(ts, objs, mostly_ordered=r.choice((None, True, False))))
+        if len(rows) > 4096 and self.faulting and r.random() < .5:   # its second registration chunk fails
+            os.environ["TL_PY_TEST_NOTE_FAIL_CHUNK"] = "2"                # (F-211's seam): nothing may stay
+        try:
+            self.write(s, rows, lambda: s.log.bulk_append(ts, objs, mostly_ordered=r.choice((None, True, False))),
+                       valid=f != 4 or len(rows) == 1, ok=(BufferError,) * (f == 4 and len(rows) > 1))
+        finally:
+            os.environ.pop("TL_PY_TEST_NOTE_FAIL_CHUNK", None)
         if len(rows) > 1 << 18:   # point reads inside that one run, before a flush cuts it into pages
             self.surfaces(s)
 
@@ -2239,11 +2285,14 @@ class Program:
             try:
                 while not stop.is_set():
                     lo = self.win[0]
-                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8), in order (dur-j-12)
-                        n = h = 0
-                        it, last = s.log[:], TL_TS_MIN
-                        pause = rr.randrange(1000)
-                        for j, (ts, o) in enumerate(it):
+                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8), in order (dur-j-12),
+                        n = h = 0           # in a form and by batches the main thread draws (dur-l-9)
+                        f, last = rr.randrange(5), TL_TS_MIN
+                        it = (s.log[:] if f == 0 else s.log.all() if f == 1 else s.log.since(TL_TS_MIN) if f == 2 else
+                              s.log.until(TL_TS_MAX) if f == 3 else s.log.range(TL_TS_MIN, TL_TS_MAX))
+                        pause, k = rr.randrange(1000), rr.choice((0, 7, 1000, 5000, sys.maxsize))   # 0: by next()
+                        batches = iter(lambda: it.next_batch(k), [])   # read in this pass
+                        for j, (ts, o) in enumerate(itertools.chain.from_iterable(batches) if k else it):
                             n += 1
                             h = (h + hash((ts, self.pid_of(o)))) & M64
                             if ts < last:
@@ -2598,6 +2647,7 @@ def run_one(seed, modes=(), verbose=False):
     FREED.clear()
     UNRAISABLE.clear()
     sys.unraisablehook = unraisable
+    timelog._EXPORT_CHUNK = 7 if seed % 2 else EXPORT_CHUNK   # an export of more rows reads several chunks
     try:
         if "soak" in modes:
             p = soak(seed)
@@ -2616,6 +2666,7 @@ def run_one(seed, modes=(), verbose=False):
             traceback.print_exc()
     finally:
         ACT[0] = None
+        timelog._EXPORT_CHUNK = EXPORT_CHUNK
         if HOOKS:
             Timelog._test_alloc_faults(0, 0)
     fam = p.family if p else FAMILIES[seed * 7 % 240 % 10]
