@@ -20,6 +20,7 @@ from __future__ import annotations
 import _thread
 import argparse
 import concurrent.futures as cf
+import ctypes
 import dataclasses
 import gc
 import itertools
@@ -53,9 +54,11 @@ HOOKS = bool(getattr(timelog._timelog, "_TEST_HOOKS", False))
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
-PIDS = itertools.count(1)    # payload ids, unique in the process: a program's payloads can die in a later one
+PIDS = [itertools.count(1)]  # payload ids, from the seed: a program draws the same alone or in a batch (run_one)
+EXPORT_CHUNK = timelog._EXPORT_CHUNK   # the rows an export reads per step; odd seeds read 7 (run_one)
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
+TIMER = "timer_ki's Ctrl-C"  # the args of the KeyboardInterrupt timer_ki's handler raises: counted apart (dur-l-12)
 UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
 GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
 gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
@@ -87,9 +90,11 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
           ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts"),
-          ("ki_wait", .05, "interrupts+hooks")]
+          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts")]
 SLICE_SKIP = {"teardown_reopens", "pop_races", "capture_races", "flush_races", "worker_races", "append_obj",
-              "skip_warnings"}
+              "skip_warnings", "del_reopens", "caller_busy", "second_logs"}   # the last three since verify-dur-l:
+# the 3.13 Release slice ran no hostile close outside a teardown (five, all refused); the 3.14t hook slice drew no
+# caller() phase in one run and no second log in another (its threads' timing moves the later draws)
 
 
 class Loss(AssertionError):
@@ -222,10 +227,11 @@ class TypeGroup(ExceptionGroup, TypeError):
 
 
 def shared_memory_error():
-    """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264)."""
+    """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264). Called
+    through ctypes, as no allocation too large then runs, which ASan reports (dur-l-10)."""
     keep = [MemoryError() for _ in range(16)]
     try:
-        bytearray(1 << 62)
+        ctypes.pythonapi.PyErr_NoMemory()
     except MemoryError as e:
         return e
     finally:
@@ -327,6 +333,10 @@ class Ledger:
         if i < j:
             self._keys = ks[:i] + ks[j:]
 
+    def count(self, t1=TL_TS_MIN, t2=TL_TS_MAX):
+        ks = self.keys()
+        return sum(len(self.rows[ts]) for ts in ks[bisect_left(ks, t1):bisect_left(ks, t2)])
+
     def state(self, t1=TL_TS_MIN, t2=TL_TS_MAX):
         """Sorted (ts, pid) of the rows in [t1, t2)."""
         ks, out = self.keys(), []
@@ -386,7 +396,7 @@ class Program:
         kinds = ["p", "p", "hp", "int", "imm", "h" if self.family == "hostile" else "p"]
         self.kinds = kinds if self.numeric else kinds + ["tuple", "str"]
         for o in (None, True, 7, ()):  # immortal: no lifetime to check, an identity to compare
-            k = next(PIDS)
+            k = next(PIDS[0])
             self.pays[k], self.idpid[id(o)] = o, k
         self.imm_pids = set(self.pays)
         self.imms = list(self.pays.values())[:3 if self.numeric else 4]
@@ -466,7 +476,7 @@ class Program:
         kind = kind or self.rng.choice(self.kinds)
         if kind == "imm":
             return self.rng.choice(self.imms)
-        k = next(PIDS)
+        k = next(PIDS[0])
         if kind in ("p", "h"):
             o = (H if kind == "h" else P)(k)
             self.pays[k] = weakref.ref(o)
@@ -601,6 +611,7 @@ class Program:
         n, note = len(rows), note_of(e)
         if isinstance(e, KeyboardInterrupt) or self.waitki and isinstance(e, (SystemExit, Signal)):
             self.c["ki"] += 1
+            self.c["ki_timer"] += TIMER in e.args
             m = self.readback(s, rows, booked)
             # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
             # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
@@ -661,8 +672,11 @@ class Program:
         except Loss:
             raise
         except BaseException as e:
+            if note_of(e) is not None:   # a delete has no note of its own: another call's (F-283, dur-l-7)
+                raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__} with an extend() note") from e
             if isinstance(e, KeyboardInterrupt):
                 self.c["ki"] += 1
+                self.c["ki_timer"] += TIMER in e.args
                 want, got = s.L.state(t1, t2), self.rows_of(s.log[t1:t2])
                 if got and got != want:
                     raise Loss(f"a Ctrl-C half applied delete [{t1}, {t2}): {len(got)} of {len(want)} rows left")
@@ -691,21 +705,24 @@ class Program:
             self.flushq(s)
         return True
 
-    def armed(self, call):
+    def armed(self, call, on=True):
         """Run the call under test with the hostile __del__ actions and, in a faults phase, the allocator seam armed
-        for it alone: the harness's own reads and bookkeeping never meet an injected fault."""
-        ACT[0] = self.act
-        if self.faulting:
-            Timelog._test_alloc_faults(self.seed * 7919 + self.c["arms"], self.faulting)
-            self.c["arms"] += 1
-        self.inflight = True   # a timer's Ctrl-C lands only in the call
+        for it alone: the harness's own reads and bookkeeping never meet an injected fault. on=False runs harness code
+        that a call under test runs, an extend() input's effect, unarmed. The state around it comes back after, so a
+        nested call leaves the outer one armed (dur-l-13)."""
+        was = ACT[0], self.inflight
+        self.arm(self.act if on else None, on)
         try:
             return call()
         finally:
-            self.inflight = False
-            ACT[0] = None
-            if self.faulting:
-                self.c["faults"] += Timelog._test_alloc_faults(0, 0)
+            self.arm(*was)
+
+    def arm(self, act, on):
+        ACT[0], self.inflight = act, on   # a timer's Ctrl-C lands only in the call
+        if self.faulting:   # on: a fresh seed; off: the faults it fired, counted
+            self.c["faults"] += Timelog._test_alloc_faults(self.seed * 7919 + self.c["arms"] if on else 0,
+                                                          self.faulting if on else 0)
+            self.c["arms"] += on
 
     # ---- the checks ---------------------------------------------------------------------------------------------
     def rows_of(self, rows):
@@ -719,8 +736,8 @@ class Program:
     def consume(self, it, k=None):
         """Rows of an iterator through list(), next(), or next_batch() of a drawn size."""
         r, out = self.rng.random(), []
-        if r < .3:
-            n = self.rng.choice((1, 7, 1000))
+        if r < .3:   # past 4096 a batch outgrows its preallocated rows (dur-l-3)
+            n = self.rng.choice((1, 7, 1000, 5000, sys.maxsize))
             while k is None or len(out) < k:
                 b = it.next_batch(n if k is None else min(n, k - len(out)))
                 if not b:
@@ -735,25 +752,31 @@ class Program:
                     break
         return self.rows_of(out)
 
-    def read(self, s, t1, t2):
-        """The rows of [t1, t2) through a drawn read form, sorted (ts, pid)."""
+    def form(self, s, t1, t2):
+        """An iterator over [t1, t2) in a drawn form; an end at TL_TS_MIN or TL_TS_MAX draws the open forms too."""
         log, f = s.log, self.rng.randrange(7)
         if f == 0 and t1 == TL_TS_MIN and t2 == TL_TS_MAX:
-            it = iter(log) if self.rng.random() < .5 else log.all()
-        elif f == 1 and t1 == TL_TS_MIN:
-            it = log[:t2] if t2 != TL_TS_MAX else log[:]
-        elif f == 2 and t2 == TL_TS_MAX:
-            it = log[t1:] if self.rng.random() < .5 else log.since(t1)
-        elif f == 3:
-            it = log.until(t2) if t1 == TL_TS_MIN else log.range(t1, t2)
-        elif f == 4:
-            it = log.range(t1, t2)
-        else:
-            it = log[t1:t2]
+            return iter(log) if self.rng.random() < .5 else log.all()
+        if f == 1 and t1 == TL_TS_MIN:
+            return log[:t2] if t2 != TL_TS_MAX else log[:]
+        if f == 2 and t2 == TL_TS_MAX:
+            return log[t1:] if self.rng.random() < .5 else log.since(t1)
+        if f == 3:
+            return log.until(t2) if t1 == TL_TS_MIN else log.range(t1, t2)
+        return log.range(t1, t2) if f == 4 else log[t1:t2]
+
+    def read(self, s, t1, t2):
+        """The rows of [t1, t2) through a drawn read form, sorted (ts, pid)."""
+        it = self.form(s, t1, t2)
         try:
             return self.consume(it)
         finally:
             it.close()
+
+    def ends(self, s, a, b):
+        """[a, b) and its two open ends, [a, TL_TS_MAX) and [TL_TS_MIN, b): since(), until() and the open slices count,
+        export and view them only with an end inside the data (dur-l-6)."""
+        return self.rng.choice(((a, b), (a, TL_TS_MAX), (TL_TS_MIN, b)))
 
     def exact(self, s):
         if s.log.closed != s.closed:   # dur-a-5: what the harness and the __del__ effects it booked left
@@ -853,11 +876,15 @@ class Program:
         if (log.min_ts(), log.max_ts()) != ((ks[0], ks[-1]) if ks else (None, None)):
             raise Loss(f"min_ts, max_ts are {log.min_ts()}, {log.max_ts()}")
         a, b = sorted((self.pick(s), self.pick(s)))
-        want = L.state(a, b)
-        if len(log[a:b]) != len(want) or self.read(s, a, b) != want:
-            raise Loss(f"[{a}, {b}) differs from the ledger's {len(want)} rows")
+        for t1, t2 in ((a, b), (a, TL_TS_MAX), (TL_TS_MIN, b)):   # ends inside the data, open ones too (dur-l-6)
+            if len(self.form(s, t1, t2)) != L.count(t1, t2):
+                raise Loss(f"len() of [{t1}, {t2}) differs from the ledger's {L.count(t1, t2)} rows")
+        t1, t2 = self.ends(s, a, b)
+        want = L.state(t1, t2)
+        if self.read(s, t1, t2) != want:
+            raise Loss(f"[{t1}, {t2}) differs from the ledger's {len(want)} rows")
         if r.random() < .3:
-            t1, t2 = (None, None) if r.random() < .3 else (a, b if r.random() < .8 else TL_TS_MAX)
+            t1, t2 = r.choice(((None, None), (a, b), (a, TL_TS_MAX), (None, b), (a, None)))
             want = L.state(TL_TS_MIN if t1 is None else t1, TL_TS_MAX if t2 is None else t2)
             if self.exported(L, log.to_dict(t1, t2)) != [(t, True) for t in dict.fromkeys(t for t, _ in want)]:
                 raise Loss(f"to_dict({t1}, {t2}) differs from the ledger")
@@ -881,43 +908,61 @@ class Program:
         """G3 under the seam (dur-j-2): each read surface armed on its own, so a fault can meet each where it counts or
         exports. It returns exact or raises MemoryError. No hostile drain writes between two of them."""
         log, L, r = s.log, s.L, self.rng
-        a, b = sorted((self.pick(s), self.pick(s)))
+        a, b = self.ends(s, *sorted((self.pick(s), self.pick(s))))   # an end open now and then (dur-l-6)
+        e1, e2 = None if a == TL_TS_MIN else a, None if b == TL_TS_MAX else b   # the exports' open ends
         t = self.hot if self.hot is not None and r.random() < .3 else self.pick(s)
         ks, want, at = L.keys(), L.state(a, b), sorted(L.rows.get(t, ()))
         i, j = bisect_right(ks, t), bisect_left(ks, t)
-        reads = {"read": (lambda: self.read(s, a, b), want), "len": (lambda: len(log[a:b]), len(want)),
+        reads = {"read": (lambda: self.read(s, a, b), want), "len": (lambda: len(self.form(s, a, b)), len(want)),
                  "len of point and equal": (lambda: (len(log.point(t)), len(log.equal(t))), (len(at),) * 2),
-                 "to_dict": (lambda: self.exported(L, log.to_dict(a, b)),
+                 "to_dict": (lambda: self.exported(L, log.to_dict(e1, e2)),
                              [(x, True) for x in dict.fromkeys(x for x, _ in want)]),
                  "next_ts and prev_ts": (lambda: (log.next_ts(t), log.prev_ts(t)),
                                          (ks[i] if i < len(ks) else None, ks[j - 1] if j else None)),
-                 "in": (lambda: t in log, bool(at)), "log[ts]": (lambda: sorted(map(self.pid_of, log[t])), at)}
+                 "in": (lambda: t in log, bool(at)), "log[ts]": (lambda: sorted(map(self.pid_of, log[t])), at),
+                 "min_ts and max_ts": (lambda: (log.min_ts(), log.max_ts()), (ks[0], ks[-1]) if ks else (None,) * 2),
+                 "len and bool of the log": (lambda: (len(log), bool(log)), (L.n, L.n > 0))}   # dur-l-5
         if self.numeric and numpy() is not None:
-            reads["to_numpy"] = (lambda: self.numpy_rows(*log.to_numpy(a, b)), self.numpy_want(want))
-        act, self.act = self.act, None
+            reads["to_numpy"] = (lambda: self.numpy_rows(*log.to_numpy(e1, e2)), self.numpy_want(want))
+        if r.random() < .3:   # page spans show flushed rows (dur-l-5)
+            log.flush()
+
+            def views():   # every live row, and as extras only deleted rows a compaction has not reclaimed
+                g, w = Counter(self.views_of(s, a, b)), Counter(want)
+                return not (w - g or (g - w) - L.dead)
+            reads["views"] = (views, True)
+        act, self.act, pm = self.act, None, self.faulting
         try:
             for name, (read, w) in reads.items():
-                try:
+                self.faulting = r.choice((pm, 200))   # a read changes nothing: half of them meet 200 permille, where
+                try:                                  # a count's or an open's own allocation fails too
                     got = self.armed(read)
                 except MemoryError:
                     continue
                 if got != w:
                     raise Loss(f"{name} of [{a}, {b}) or at {t} under faults differs from the ledger")
         finally:
-            self.act = act
+            self.act, self.faulting = act, pm
 
     def spans(self, s, exact):
         """Page spans: after a flush every live row with its payload, extras only deleted rows not yet reclaimed;
         after a fold exactly the live rows."""
-        r, got = self.rng, []
-        full, f = r.random() < .6, r.randrange(5)
-        a, b = (TL_TS_MIN, TL_TS_MAX) if full else sorted((self.pick(s), self.pick(s)))
-        if f == 4:   # a point's view, one timestamp's rows (dur-j-1)
+        r = self.rng
+        a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .6 else self.ends(s, *sorted((self.pick(s), self.pick(s))))
+        if r.random() < .2:   # a point's view, one timestamp's rows (dur-j-1)
             a = self.hot if self.hot is not None and r.random() < .5 else self.pick(s)
             b = a + 1
-        it = (s.log.views() if full and f == 0 else s.log.views(a, b) if f < 2 else
-              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else s.log.range(a, b).view() if f == 3
-              else (s.log.point if r.random() < .5 else s.log.equal)(a).view())
+        self.c["spans"] += 1
+        self.compare_spans(self.views_of(s, a, b), s.L.state(a, b), None if exact else s.L.dead, f"spans [{a}, {b})")
+
+    def views_of(self, s, a, b):
+        """The rows of [a, b)'s page spans, sorted, through a drawn form: views(), page_spans(), the view() of an
+        iterator over [a, b), of point(a) or equal(a) for a point; each span's own counts and bounds checked."""
+        r, got, f = self.rng, [], self.rng.randrange(4)
+        it = (s.log.views() if f == 0 and (a, b) == (TL_TS_MIN, TL_TS_MAX) else s.log.views(a, b) if f < 2 else
+              s.log.page_spans(a, None if b == TL_TS_MAX else b) if f == 2 else
+              ((s.log.point if r.random() < .5 else s.log.equal)(a) if b == a + 1 and r.random() < .5
+               else self.form(s, a, b)).view())
         with it:
             for span in it:
                 with span:
@@ -926,15 +971,15 @@ class Program:
                     v = span.objects()
                     objs = [v[i] for i in range(len(v))] if r.random() < .5 else (v.copy(), list(v))[r.random() < .5]
                     got += self.span_rows(span, ts, objs)
-        self.c["spans"] += 1
-        self.compare_spans(sorted(got), s.L.state(a, b), None if exact else s.L.dead, f"spans [{a}, {b})")
+        return sorted(got)
 
     def span_rows(self, span, ts, objs):
-        """A span's rows. Its timestamps, objects and length agree, and its timestamps are sorted, before any compare:
-        zip() would cut off a timestamp past its rows (dur-j-3)."""
-        if not len(ts) == len(objs) == len(span) or any(x > y for x, y in itertools.pairwise(ts)):
-            raise Loss(f"a span of {len(span)} rows shows {len(ts)} timestamps and {len(objs)} objects, or its "
-                       f"timestamps out of order")
+        """A span's rows. Its timestamps, objects and length agree, its timestamps are sorted and start_ts and end_ts
+        name its first and last, before any compare: zip() would cut off a timestamp past its rows (dur-j-3)."""
+        if not len(ts) == len(objs) == len(span) or any(x > y for x, y in itertools.pairwise(ts)) or ts and (
+                span.start_ts, span.end_ts, span.last_ts) != (ts[0], ts[-1], ts[-1]):
+            raise Loss(f"a span of {len(span)} rows shows {len(ts)} timestamps and {len(objs)} objects, its timestamps "
+                       f"out of order, or its start_ts and end_ts not its first and last")
         return zip(ts, map(self.pid_of, objs))
 
     def compare_spans(self, got, want, dead, what):
@@ -952,16 +997,16 @@ class Program:
         s, r = self.s, self.rng
         if len(self.held) >= 3:
             return self.p_finish()
+        # all the log, or [a, b) or one of its open ends with an end inside the data (dur-l-6)
+        a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .3 else self.ends(s, *sorted((self.pick(s), self.pick(s))))
         if r.random() < .25 and not self.faulting:   # page spans of the state right after a flush
             self.flushq(s)
             s.log.flush()
-            h = Held("span", s.log.views(), s, TL_TS_MIN, TL_TS_MAX, s.L.state(), Counter(s.L.dead))
+            it = (s.log.views() if (a, b) == (TL_TS_MIN, TL_TS_MAX) else s.log.views(a, b) if r.random() < .5 else
+                  self.form(s, a, b).view())
+            h = Held("span", it, s, a, b, s.L.state(a, b), Counter(s.L.dead))
         else:
-            a, b = sorted((self.pick(s), self.pick(s)))
-            a, b = (TL_TS_MIN, TL_TS_MAX) if r.random() < .3 else (a, b)
-            f = r.randrange(4)
-            it = (s.log.range(a, b) if f == 1 else (s.log[:] if b == TL_TS_MAX else s.log[:b])
-                  if f == 2 and a == TL_TS_MIN else s.log.since(a) if f == 3 and b == TL_TS_MAX else s.log[a:b])
+            it = self.form(s, a, b)
             h = Held("iter", it, s, a, b, s.L.state(a, b))
             if r.random() < .5:
                 h.got = self.consume(it, r.randrange(len(h.want) + 1))
@@ -1062,21 +1107,25 @@ class Program:
         r, done = self.rng, [0]
         fx = set(r.sample(range(len(rows)), min(len(rows), r.randint(0, 3)))) if self.states is None else set()
 
+        def effect(i):   # harness code inside the call, unarmed; its delete, flush or read armed as calls of its own
+            for ts, o in rows[done[0]:i // CHUNK * CHUNK]:
+                s.L.add(ts, self.pid_of(o))
+            done[0] = max(done[0], i // CHUNK * CHUNK)
+            self.c["g6_effects"] += 1
+            e = r.randrange(3)
+            if e == 0:
+                a, b = sorted((self.pick(s), self.pick(s)))
+                self.delete(s, a, b, lambda: s.log.delete(a, b))
+            elif e == 1:
+                self.maint(s, s.log.flush)
+            else:   # what its drain's __del__ did comes before the chunks still to commit, a close too (dur-l-1)
+                self.armed(lambda: len(s.log))
+                self.flushq(s)
+
         def gen():
             for i, row in enumerate(rows):
                 if i in fx:
-                    for ts, o in rows[done[0]:i // CHUNK * CHUNK]:
-                        s.L.add(ts, self.pid_of(o))
-                    done[0] = max(done[0], i // CHUNK * CHUNK)
-                    self.c["g6_effects"] += 1
-                    e = r.randrange(3)
-                    if e == 0:
-                        a, b = sorted((self.pick(s), self.pick(s)))
-                        self.delete(s, a, b, lambda: s.log.delete(a, b))
-                    elif e == 1:
-                        self.maint(s, s.log.flush)
-                    else:
-                        len(s.log)
+                    self.armed(lambda: effect(i), on=False)
                 yield row
         g = gen()
         try:
@@ -1086,14 +1135,27 @@ class Program:
 
     def p_bulk(self, ooo=False):
         s, r = self.s, self.rng
-        rows = [(t, self.pay()) for t in self.tss(self.size(), ooo)]
+        # under faults now and then past 4096 rows: their payloads registered before the insert's lock (F-211)
+        rows = [(t, self.pay()) for t in self.tss(r.randint(4097, 6000) if self.faulting and r.random() < .1
+                                                  else self.size(), ooo)]
         tl = [t for t, _ in rows]
-        np, f = numpy(), r.randrange(3)
-        ts = np.array(tl, dtype=np.int64) if f == 0 and np is not None else (
-            memoryview(array("q", tl)) if f == 1 else array("q", tl))
+        np, f = numpy(), r.randrange(5)
+        ts = np.array(tl, dtype=np.int64) if f in (0, 3) and np is not None else (
+            memoryview(array("q", tl)) if f in (1, 3) else array("q", tl))
+        if f == 3:   # read-only, stored as any other (dur-l-4)
+            ts = memoryview(ts).toreadonly()
+        elif f == 4:   # every second item: refused, nothing stored, but one row, which is contiguous (dur-l-4)
+            w = array("q", [x for t in tl for x in (t, 0)])
+            ts = memoryview(w)[::2] if np is None or r.random() < .5 else np.frombuffer(w, dtype=np.int64)[::2]
         objs = [o for _, o in rows]
         objs = tuple(objs) if r.random() < .3 else objs
-        self.write(s, rows, lambda: s.log.bulk_append(ts, objs, mostly_ordered=r.choice((None, True, False))))
+        if len(rows) > 4096 and self.faulting and r.random() < .5:   # its second registration chunk fails
+            os.environ["TL_PY_TEST_NOTE_FAIL_CHUNK"] = "2"                # (F-211's seam): nothing may stay
+        try:
+            self.write(s, rows, lambda: s.log.bulk_append(ts, objs, mostly_ordered=r.choice((None, True, False))),
+                       valid=f != 4 or len(rows) == 1, ok=(BufferError,) * (f == 4 and len(rows) > 1))
+        finally:
+            os.environ.pop("TL_PY_TEST_NOTE_FAIL_CHUNK", None)
         if len(rows) > 1 << 18:   # point reads inside that one run, before a flush cuts it into pages
             self.surfaces(s)
 
@@ -1327,7 +1389,8 @@ class Program:
                     knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
                     ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
             act = self.counted("caller_" + kind, act)
-            for site in range(8) if kind in ("busy", "group", "groupnote") else (0, 1, 2, 3, 5, 6):
+            # nested at the delete sites 4 and 7 too: a delete's error never carries its note (F-283, dur-l-7)
+            for site in range(8) if kind in ("busy", "group", "groupnote", "nested") else (0, 1, 2, 3, 5, 6):
                 side += self.caller_site(site, self.counted(f"caller_site{site}", act), ok, then)
                 # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clause (1, 6) the
                 # copy's own raise of it chains it, as Python does
@@ -1880,13 +1943,13 @@ class Program:
                     s.log.stop_maintenance()
                     s.log.start_maintenance()
             elif a == 10:
-                self.c["teardown_reopens" if self.closing else "del_reopens"] += 1
                 self.queue.insert(at, ("close", 0, 0))   # before the effects of its teardown
                 try:
                     s.log.close()
                 except TimelogError:   # refused: open readers pin the log
                     del self.queue[at]
                     raise
+                self.c["teardown_reopens" if self.closing else "del_reopens"] += 1   # a close that ran (dur-l-8)
                 if s.log.closed:   # a __del__ of the teardown may have reopened it
                     s.log.reopen()
                     self.queue.append(("open", 0, 0))
@@ -2108,7 +2171,7 @@ class Program:
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
-                raise KeyboardInterrupt
+                raise KeyboardInterrupt(TIMER)
         old = signal.signal(signal.SIGALRM, handler)
         try:
             for _ in range(r.randint(1, 5)):
@@ -2222,11 +2285,14 @@ class Program:
             try:
                 while not stop.is_set():
                     lo = self.win[0]
-                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8), in order (dur-j-12)
-                        n = h = 0
-                        it, last = s.log[:], TL_TS_MIN
-                        pause = rr.randrange(1000)
-                        for j, (ts, o) in enumerate(it):
+                    if rr.random() < .25:   # a full read, its multiset hash compared (dur-a-8), in order (dur-j-12),
+                        n = h = 0           # in a form and by batches the main thread draws (dur-l-9)
+                        f, last = rr.randrange(5), TL_TS_MIN
+                        it = (s.log[:] if f == 0 else s.log.all() if f == 1 else s.log.since(TL_TS_MIN) if f == 2 else
+                              s.log.until(TL_TS_MAX) if f == 3 else s.log.range(TL_TS_MIN, TL_TS_MAX))
+                        pause, k = rr.randrange(1000), rr.choice((0, 7, 1000, 5000, sys.maxsize))   # 0: by next()
+                        batches = iter(lambda: it.next_batch(k), [])   # read in this pass
+                        for j, (ts, o) in enumerate(itertools.chain.from_iterable(batches) if k else it):
                             n += 1
                             h = (h + hash((ts, self.pid_of(o)))) & M64
                             if ts < last:
@@ -2572,10 +2638,16 @@ def rlimit(seed):
 
 
 def run_one(seed, modes=(), verbose=False):
-    """One program: ('', counters), or (the failure line, counters)."""
+    """One program: ('', counters), or (the failure line, counters). It draws the same alone or after other programs
+    of a batch child: its payload ids start from its seed, and what earlier programs left dies before it starts, with
+    no hostile action armed (dur-l-2)."""
     p, modes = None, tuple(m for m in modes if m != "subinterp")
+    PIDS[0] = itertools.count((seed << 32) + 1)
+    gc.collect()
+    FREED.clear()
     UNRAISABLE.clear()
     sys.unraisablehook = unraisable
+    timelog._EXPORT_CHUNK = 7 if seed % 2 else EXPORT_CHUNK   # an export of more rows reads several chunks
     try:
         if "soak" in modes:
             p = soak(seed)
@@ -2594,6 +2666,7 @@ def run_one(seed, modes=(), verbose=False):
             traceback.print_exc()
     finally:
         ACT[0] = None
+        timelog._EXPORT_CHUNK = EXPORT_CHUNK
         if HOOKS:
             Timelog._test_alloc_faults(0, 0)
     fam = p.family if p else FAMILIES[seed * 7 % 240 % 10]
@@ -2604,8 +2677,9 @@ def replay(seed, modes):
     return f"replay: python3 demo/ci/durability.py --seed {seed}" + " --modes " * bool(modes) + ",".join(sorted(modes))
 
 
-def child(modes, seeds):
-    """A batch's child: START, then DONE with the counters or the FAILED line, per program."""
+def child(modes, seeds, stop):
+    """A batch's child: START, then DONE with the counters or the FAILED line, per program; past a failure the next
+    program, unless stop (dur-l-11)."""
     if "subinterp" in modes:
         from concurrent import interpreters   # 3.14+
         os.environ["TL_DUR_NO_NUMPY"] = "1"
@@ -2631,14 +2705,18 @@ def child(modes, seeds):
             print(f"{line}\n{replay(seed, modes)}" if line else f"DONE {seed} {json.dumps(c)}", flush=True)
             rc = rc or bool(line)
         return rc
+    rc = 0
     for seed in seeds:
         print(f"START {seed}", flush=True)
         line, c = run_one(seed, modes)
         if line:
             print(f"{line}\n{replay(seed, modes)}", flush=True)
-            return 1
-        print(f"DONE {seed} {json.dumps(c)}", flush=True)
-    return 0
+            if stop:
+                return 1
+            rc = 1
+        else:
+            print(f"DONE {seed} {json.dumps(c)}", flush=True)
+    return rc
 
 
 def batch(a, modes):
@@ -2647,28 +2725,36 @@ def batch(a, modes):
     seeds = list(range(a.first, a.first + a.count))
     per = 2 if "subinterp" in modes else 1 if modes & {"soak", "rlimit"} else 10   # subinterp: 2 at once per child
     chunks = [seeds[i:i + per] for i in range(0, len(seeds), per)]
-    total, fails, done, stop = Counter(), [], [], threading.Event()
+    total, fails, done, failed, stop = Counter(), [], [], [], threading.Event()
 
     def go(ch):
         if stop.is_set():
             return
-        cmd = [sys.executable, os.path.abspath(__file__), "--child", ",".join(sorted(modes)) or "-", *map(str, ch)]
+        cmd = [sys.executable, os.path.abspath(__file__), "--child", ",".join(sorted(modes)) or "-", str(int(a.stop)),
+               *map(str, ch)]
         try:
             p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.timeout * len(ch))
             out, rc = p.stdout.decode(errors="replace"), p.returncode
         except subprocess.TimeoutExpired as e:
             out, rc = (e.stdout or b"").decode(errors="replace"), "hung"
-        lines = out.splitlines()
+        lines, ended = out.splitlines(), []
         for ln in lines:
             if ln.startswith("DONE "):
                 _, seed, js = ln.split(" ", 2)
                 total.update(json.loads(js))
                 done.append(int(seed))
+                ended.append(done[-1])
+            elif ln.startswith("FAILED durability:"):
+                failed.append(int(ln.split(":")[1]))
+                ended.append(failed[-1])
         bad = [ln for ln in lines if ln.startswith(("FAILED ", "replay: "))]
-        if rc and not bad:
-            seed = int(next((ln.split()[1] for ln in reversed(lines) if ln.startswith("START ")), ch[0]))
+        started = [int(x) for ln in lines if ln.startswith("START ") for x in ln.split()[1:]]
+        running = next((x for x in started if x not in ended), None)
+        if rc and (running is not None or not bad):   # a child that died or hung names the program it was running
+            seed = running if running is not None else started[-1] if started else ch[0]
             how = "hung" if rc == "hung" else f"the process died (rc {rc})"
-            bad = [f"FAILED durability:{seed}:{FAMILIES[seed * 7 % 240 % 10]}:crash - {how}", replay(seed, modes)]
+            bad += [f"FAILED durability:{seed}:{FAMILIES[seed * 7 % 240 % 10]}:crash - {how}", replay(seed, modes)]
+            failed.append(seed)
         if bad:
             fails.append("\n".join(bad + ["  " + ln for ln in lines[-12:] if not ln.startswith(("DONE", "START"))]))
             if a.stop:
@@ -2677,10 +2763,15 @@ def batch(a, modes):
         list(ex.map(go, chunks))
     for f in fails:
         print(f, flush=True)
+    # a child that ends early, with any exit status, leaves programs that never ran (dur-l-11); --stop skips them
+    ended = {*done, *failed}
+    unrun = [x for x in seeds if x not in ended]
+    if unrun and not (a.stop and failed):
+        print(f"FAILED durability:batch - {len(unrun)} of {len(seeds)} programs never finished: {unrun[:10]}")
     fams = Counter(FAMILIES[s * 7 % 240 % 10] for s in done)
-    print(f"durability: {len(done)} programs passed, {len(fails)} failed, modes {','.join(sorted(modes)) or 'plain'}, "
-          f"build {'free-threaded' if FT else 'GIL'}{' with hooks' if HOOKS else ''}; families "
-          + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
+    print(f"durability: {len(done)} programs passed, {len(set(failed))} failed, modes "
+          f"{','.join(sorted(modes)) or 'plain'}, build {'free-threaded' if FT else 'GIL'}"
+          f"{' with hooks' if HOOKS else ''}; families " + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own = modes & {"soak", "rlimit"}   # not programs: only their own floors
     low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
@@ -2688,12 +2779,13 @@ def batch(a, modes):
            and not (len(done) < 100 and k in SLICE_SKIP) and total[k] < math.ceil(rate * len(done))]
     if a.floors and low:
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
-    return 1 if fails or (a.floors and low) else 0
+    return 1 if fails or unrun and not (a.stop and failed) or (a.floors and low) else 0
 
 
 def main():
     if sys.argv[1:2] == ["--child"]:
-        return child({m for m in sys.argv[2].split(",") if m != "-"}, [int(x) for x in sys.argv[3:]])
+        return child({m for m in sys.argv[2].split(",") if m != "-"}, [int(x) for x in sys.argv[4:]],   # MODES STOP
+                     sys.argv[3] == "1")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--seed", type=int, help="replay one program in this process, its phases printed")
     ap.add_argument("--first", type=int, default=1)

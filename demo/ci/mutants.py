@@ -4098,12 +4098,14 @@ for _name, _why, *_edits in [
 # verify-dur-j: the rows of F-281 and F-282 and lens h's plants P1 and P2 (F-276-base-group, F-265-step-repr), whose
 # shapes caller() draws since: groupnote, site 7, the group subclasses, a cancelled task's group and a step of 2; and
 # F-049-oracle, whose fallback past 256 matches tss()'s bursts reach (dur-j-8). At the merge with verify-dur-i: lens i's
-# plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach.
+# plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach. At
+# verify-dur-l: F-283 and F-283-step, since the nested kind reaches the delete sites 4 and 7 and a delete's error must
+# carry no extend() note (dur-l-7).
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
            "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
            "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
            "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
-           "F-281-last-note F-281-group-depth F-281-leaf-notes").split():
+           "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step").split():
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
         threaded=_n == "F-267")
@@ -4140,6 +4142,42 @@ for _name, _suite, _why, *_edits in [
     mut(_name, _suite, "killed", *_edits, why=_why, threaded=_name == "j3-busynote",
         accept="the race frees a payload a row holds, so a later read can spin: its kill may be a hang"
         if _name == "j4-livelock" else "")
+# verify-dur-l: lens l's plants, each dead since the harness reads its surface: batches past 4096 rows, strided buffers,
+# navigation under faults, open ends inside the data (dur-l-3 to dur-l-6); l4 died already, in caller().
+for _name, _why, *_edits in [
+    ("l1-batchcap", "next_batch() past its 4096 preallocated rows ends the batch and drops the row it fetched (dur-l-3)",
+     (PYI, "        } else {\n            int rc = PyList_Append(list, tup);\n            Py_DECREF(tup);\n"
+           "            if (rc < 0) {\n                goto fail;\n            }\n        }\n",
+      "        } else {\n            Py_DECREF(tup);   /* MUTANT: a batch holds its preallocated rows */\n"
+      "            break;\n        }\n")),
+    ("l2-strided", "bulk_append takes a strided buffer and reads it as contiguous: rows at timestamps never given "
+                   "(dur-l-4)",
+     (PYT, "    if (PyObject_GetBuffer(ts_obj, &ts_view,\n                           PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) {\n",
+      "    if (PyObject_GetBuffer(ts_obj, &ts_view,\n"
+      "                           PyBUF_FORMAT | PyBUF_STRIDES) < 0) {   /* MUTANT: any 1-D buffer */\n")),
+    ("l3-navnone", "min_ts() and max_ts() read a query that failed as no record: under memory pressure a loader that "
+                   "resumes from max_ts() sees an empty log (dur-l-5)",
+     (PYT, "    tl_status_t st = fn(snap, &out);\n    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);\n\n"
+           "    if (st == TL_EOF) {\n",
+      "    tl_status_t st = fn(snap, &out);\n    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);\n\n"
+      "    if (st != TL_OK) {   /* MUTANT: no answer reads as no record */\n")),
+    ("l4-sysexit", "a SystemExit passes extend() as it is, with no note: an extend() a SIGTERM handler stopped reads as "
+                   "whole",
+     (PYT, "static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)\n{\n",
+      "static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)\n{\n"
+      "    if (PyErr_GivenExceptionMatches(exc, PyExc_SystemExit)) {   /* MUTANT: an exit passes as it is */\n"
+      "        return exc;\n    }\n")),
+    ("l5-untilzero", "until() shares range()'s case: its len(), view() and to_numpy() start at the dummy 0, not "
+                     "TL_TS_MIN (dur-l-6)",
+     (PYT, "        case ITER_MODE_RANGE:\n            pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;\n"
+           "            break;\n        case ITER_MODE_SINCE:\n",
+      "        case ITER_MODE_RANGE:\n        case ITER_MODE_UNTIL:   /* MUTANT: one case for both */\n"
+      "            pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;\n"
+      "            break;\n        case ITER_MODE_SINCE:\n"),
+     (PYT, "        case ITER_MODE_UNTIL:\n            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2; "
+           "pyit->range_unbounded = 0;\n            break;\n", "")),
+]:
+    mut(_name, "durability", "killed", *_edits, why=_why)
 
 
 def failures(out: str, rc: int) -> list[str]:
