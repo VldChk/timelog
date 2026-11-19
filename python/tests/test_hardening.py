@@ -358,7 +358,8 @@ _DUR_D2_SCRIPT = textwrap.dedent("""
     def rows(fail_at):
         for i in range(3000):
             if i == fail_at:
-                _testcapi.set_nomemory(0, 1)    # the next allocation fails
+                _testcapi.set_nomemory(0, 1)    # the next allocation fails: this one, at this row on every version,
+                bytearray(8)                    # as on 3.15.2 the rows allocated nothing until the first chunk stored
             yield (i, i)
 
     def main():
