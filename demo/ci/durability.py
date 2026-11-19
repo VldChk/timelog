@@ -691,21 +691,24 @@ class Program:
             self.flushq(s)
         return True
 
-    def armed(self, call):
+    def armed(self, call, on=True):
         """Run the call under test with the hostile __del__ actions and, in a faults phase, the allocator seam armed
-        for it alone: the harness's own reads and bookkeeping never meet an injected fault."""
-        ACT[0] = self.act
-        if self.faulting:
-            Timelog._test_alloc_faults(self.seed * 7919 + self.c["arms"], self.faulting)
-            self.c["arms"] += 1
-        self.inflight = True   # a timer's Ctrl-C lands only in the call
+        for it alone: the harness's own reads and bookkeeping never meet an injected fault. on=False runs harness code
+        that a call under test runs, an extend() input's effect, unarmed. The state around it comes back after, so a
+        nested call leaves the outer one armed (dur-l-13)."""
+        was = ACT[0], self.inflight
+        self.arm(self.act if on else None, on)
         try:
             return call()
         finally:
-            self.inflight = False
-            ACT[0] = None
-            if self.faulting:
-                self.c["faults"] += Timelog._test_alloc_faults(0, 0)
+            self.arm(*was)
+
+    def arm(self, act, on):
+        ACT[0], self.inflight = act, on   # a timer's Ctrl-C lands only in the call
+        if self.faulting:   # on: a fresh seed; off: the faults it fired, counted
+            self.c["faults"] += Timelog._test_alloc_faults(self.seed * 7919 + self.c["arms"] if on else 0,
+                                                          self.faulting if on else 0)
+            self.c["arms"] += on
 
     # ---- the checks ---------------------------------------------------------------------------------------------
     def rows_of(self, rows):
@@ -1062,21 +1065,25 @@ class Program:
         r, done = self.rng, [0]
         fx = set(r.sample(range(len(rows)), min(len(rows), r.randint(0, 3)))) if self.states is None else set()
 
+        def effect(i):   # harness code inside the call, unarmed; its delete, flush or read armed as calls of its own
+            for ts, o in rows[done[0]:i // CHUNK * CHUNK]:
+                s.L.add(ts, self.pid_of(o))
+            done[0] = max(done[0], i // CHUNK * CHUNK)
+            self.c["g6_effects"] += 1
+            e = r.randrange(3)
+            if e == 0:
+                a, b = sorted((self.pick(s), self.pick(s)))
+                self.delete(s, a, b, lambda: s.log.delete(a, b))
+            elif e == 1:
+                self.maint(s, s.log.flush)
+            else:   # what its drain's __del__ did comes before the chunks still to commit, a close too (dur-l-1)
+                self.armed(lambda: len(s.log))
+                self.flushq(s)
+
         def gen():
             for i, row in enumerate(rows):
                 if i in fx:
-                    for ts, o in rows[done[0]:i // CHUNK * CHUNK]:
-                        s.L.add(ts, self.pid_of(o))
-                    done[0] = max(done[0], i // CHUNK * CHUNK)
-                    self.c["g6_effects"] += 1
-                    e = r.randrange(3)
-                    if e == 0:
-                        a, b = sorted((self.pick(s), self.pick(s)))
-                        self.delete(s, a, b, lambda: s.log.delete(a, b))
-                    elif e == 1:
-                        self.maint(s, s.log.flush)
-                    else:
-                        len(s.log)
+                    self.armed(lambda: effect(i), on=False)
                 yield row
         g = gen()
         try:
