@@ -722,6 +722,18 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "
                 "it is this error's __cause__"), keep);
+            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */
+                PyObject* why = PyErr_GetRaisedException();   /* what that call raised, else what the copy raised */
+                if (why == NULL) {
+                    why = raised;
+                    raised = NULL;
+                }
+                if (why != NULL && tl_py_unshared(why)) {
+                    err = tl_py_noted(why, keep);   /* only this code holds it: it takes the notes */
+                } else {
+                    Py_XDECREF(why);   /* CPython's shared MemoryError stays as it is (F-264, D6) */
+                }
+            }
             if (err != NULL && raised != NULL) {
                 PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
             }

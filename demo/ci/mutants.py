@@ -3828,6 +3828,15 @@ mut("F-281-guard", "py", "killed",   # dur-i-2
     why="a member's __notes__ read that makes another write, whose error is such a group again, nests walks of 100 C "
         "frames each until 3.13 overflows its C stack: the process dies, and every log in it "
         "(test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk)")
+mut("F-285-refusal", "py", "killed",   # dur-k-3: lens k's plant P1
+    (PYT, "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
+          "        return 1;\n    }\n",
+     "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
+     "        return 0;   /* MUTANT: P1, not searched, so not known to be another call's */\n    }\n"),
+    kills="test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error",
+    why="near the stack's end, a group the recursion guard refuses counts as nothing found: one that holds another "
+        "write's busy error 50 groups down passes, and except* TimelogBusyError reads a write that stored nothing, "
+        "or a delete not applied, as standing (test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error)")
 mut("F-276-visits", "py", "killed",   # dur-i-4
     (PYT, "    if (--*visits < 0) {\n        return 1;\n    }\n",
      "    if (*visits < -1) {   /* MUTANT: the budget never runs out */\n        return 1;\n    }\n"),
@@ -3862,6 +3871,23 @@ mut("F-281-leaf-notes", "py", "killed",   # dur-i-8: lens i's plant P3
     kills=_F281,
     why="a member group that another extend() noted, as its input ran tasks too, passes: except* copies its notes onto "
         f"the group it hands over, and a loader resumes after rows never stored ({_F281})")
+
+# ---- verify-dur-k: extend()'s except clause runs no code that can raise before its raise (F-286); when neither a copy
+# nor TimelogError can be built, what that call raised takes the notes (F-287)
+mut("F-286", "py", "killed",   # dur-k-1
+    (PYF, "            if type(stream) is _GeneratorType:\n",
+     "            if isinstance(stream, Generator):   # MUTANT: an ABC's check, which can raise near the stack's end\n"),
+    kills="test_f286_extend_keeps_its_note_at_the_stack_s_end",
+    why="near the stack's end, extend()'s except clause raises RecursionError from an ABC's isinstance() in place of "
+        "its noted error: a loader that reads no note sends the 1,024 rows stored again "
+        "(test_f286_extend_keeps_its_note_at_the_stack_s_end)")
+mut("F-287", "py-ft", "killed",   # dur-k-5
+    (PYT, "            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */\n",
+     "            if (0 && err == NULL) {   /* MUTANT: the error goes on as it came */\n"),
+    kills="test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end",
+    why="near the stack's end on 3.14, a delete whose bound raises a held error with another extend()'s note raises "
+        "it as it is, when neither its copy nor TimelogError can be built: a loader resumes after rows never stored "
+        "(test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
