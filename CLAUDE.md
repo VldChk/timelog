@@ -973,6 +973,12 @@ A check compares every count and length a read reports, not only its rows: `len(
 length, `view()` (dur-j-1, dur-j-3); under faults each read surface is armed on its own (dur-j-2). A reach
 counter counts an outcome, not a draw (dur-j-9). Every run checks each floor at its rate times the programs; a
 run under 100 programs skips only `SLICE_SKIP`'s, which an unmutated slice missed on some build (dur-j-6).
+Each parameter class of a documented surface is drawn where its neighbours are, compared with the ledger and met
+by armed faults: sizes past an internal bound such as `next_batch(5000)`, open ends and ends inside the data,
+strided and read-only buffers (dur-l-3 to dur-l-6). A program draws the same alone or in a batch child: its
+payload ids start from its seed and earlier garbage is collected first (dur-l-2). A batch fails when a program
+never finished (dur-l-11). A nested `armed()` restores the outer call's state, and harness code that a call under
+test runs goes through `armed(..., on=False)` (dur-l-1, dur-l-13).
 
 ### CMake Options
 
