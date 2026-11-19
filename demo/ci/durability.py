@@ -667,6 +667,8 @@ class Program:
         except Loss:
             raise
         except BaseException as e:
+            if note_of(e) is not None:   # a delete has no note of its own: another call's (F-283, dur-l-7)
+                raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__} with an extend() note") from e
             if isinstance(e, KeyboardInterrupt):
                 self.c["ki"] += 1
                 self.c["ki_timer"] += TIMER in e.args
@@ -1341,7 +1343,8 @@ class Program:
                     knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
                     ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
             act = self.counted("caller_" + kind, act)
-            for site in range(8) if kind in ("busy", "group", "groupnote") else (0, 1, 2, 3, 5, 6):
+            # nested at the delete sites 4 and 7 too: a delete's error never carries its note (F-283, dur-l-7)
+            for site in range(8) if kind in ("busy", "group", "groupnote", "nested") else (0, 1, 2, 3, 5, 6):
                 side += self.caller_site(site, self.counted(f"caller_site{site}", act), ok, then)
                 # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clause (1, 6) the
                 # copy's own raise of it chains it, as Python does

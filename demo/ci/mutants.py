@@ -4060,12 +4060,14 @@ for _name, _why, *_edits in [
 # verify-dur-j: the rows of F-281 and F-282 and lens h's plants P1 and P2 (F-276-base-group, F-265-step-repr), whose
 # shapes caller() draws since: groupnote, site 7, the group subclasses, a cancelled task's group and a step of 2; and
 # F-049-oracle, whose fallback past 256 matches tss()'s bursts reach (dur-j-8). At the merge with verify-dur-i: lens i's
-# plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach.
+# plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach. At
+# verify-dur-l: F-283 and F-283-step, since the nested kind reaches the delete sites 4 and 7 and a delete's error must
+# carry no extend() note (dur-l-7).
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
            "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
            "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
            "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
-           "F-281-last-note F-281-group-depth F-281-leaf-notes").split():
+           "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step").split():
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
         threaded=_n == "F-267")
