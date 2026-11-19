@@ -151,8 +151,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
   `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
   `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
-  A group nested more than 100 deep, or one whose search would visit more than a million errors, is not searched
-  to its end and comes as `TimelogError` too.
+  A group nested more than 100 deep, one whose search would read more than a million errors and notes, or one met
+  when the stack is nearly used up, is not searched to its end and comes as `TimelogError` too.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
   `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.

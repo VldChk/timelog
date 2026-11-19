@@ -3738,8 +3738,8 @@ _F281 = "test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_erro
 _F282 = "test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test"
 _WALK = "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {\n"
 mut("F-281", "py", "killed",
-    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {\n",
-     "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth < 0 && tl_py_has_extend_note(exc))) {"
+    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc, visits))) {\n",
+     "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth < 0 && tl_py_has_extend_note(exc, visits))) {"
      "   /* MUTANT: a member's extend() note passes */\n"),
     kills=_F281,
     why="an extend() input lets out a group whose member is another log's failed extend() error with that call's "
@@ -3849,6 +3849,12 @@ mut("F-276-visits", "py", "killed",   # dur-i-4
     kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
     why="a group whose tuples share a member is walked once per path, 2**40 reads for 40 levels: the write never ends "
         "(test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
+mut("F-276-notes", "py", "killed",   # dur-k-6
+    (PYT, "    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;\n",
+     "    int found = 0;   /* MUTANT: a member's notes cost no visits */\n"),
+    kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
+    why="the walk reads every note of each member it visits, so a million visits of a member with 10,000 notes read "
+        "ten billion: the write does not end (test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
 mut("F-281-last-note", "py", "killed",   # dur-i-6: lens i's plant P1
     (PYT, "    for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {\n"
           "        PyObject* note = PyTuple_GET_ITEM(seq, i);\n"
@@ -3870,10 +3876,10 @@ mut("F-281-group-depth", "py", "killed",   # dur-i-7: lens i's plant P2
     why="another log's failed extend() error right in the group, as asyncio.TaskGroup raises it, keeps its note: an "
         f"except* loader resumes after rows never stored ({_F281})")
 mut("F-281-leaf-notes", "py", "killed",   # dur-i-8: lens i's plant P3
-    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {\n",
+    (PYT, "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc, visits))) {\n",
      "    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy)\n"
      "        || (depth > 0 && !PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"
-     "            && tl_py_has_extend_note(exc))) {   /* MUTANT: P3, a group's own notes are F-266's */\n"),
+     "            && tl_py_has_extend_note(exc, visits))) {   /* MUTANT: P3, a group's own notes are F-266's */\n"),
     kills=_F281,
     why="a member group that another extend() noted, as its input ran tasks too, passes: except* copies its notes onto "
         f"the group it hands over, and a loader resumes after rows never stored ({_F281})")

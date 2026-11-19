@@ -1228,7 +1228,8 @@ def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
     """F-276 (dur-i-4): the walk reads a group's tuples as except* does, once per path, so a group whose tuple holds
     one group twice at each of 40 levels cost 2**40 reads, and a write never ended. The walk now visits at most a
     million errors: a larger group counts as another call's outcome, as one nested too deep does. 20 levels ended
-    before, after 2**20 reads, with the group as it was."""
+    before, after 2**20 reads, with the group as it was. dur-k-6: each note read counts as a visit, so 2,000 slots of
+    one error with 1,000 notes end too, where they read 2,000,000 notes before."""
     from timelog import TimelogError
 
     reads = [0]
@@ -1239,24 +1240,30 @@ def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
             reads[0] += 1
             raise AttributeError("__notes__")
 
+    class Noted(ValueError):    # counts them too, and has 1,000 notes of its own
+        @property
+        def __notes__(self):
+            reads[0] += 1
+            return [f"retry {i}" for i in range(1000)]
+
     group = ExceptionGroup("tasks", [Leaf("a lookup")])
     for _ in range(20):
         group = ExceptionGroup("shared", [group, group])
+    for shape, limit in ((group, 1_000_000), (ExceptionGroup("tasks", [Noted("a lookup")] * 2000), 1000)):
+        class Ts:
+            def __index__(self):
+                raise shape
 
-    class Ts:
-        def __index__(self):
-            raise group
-
-    for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
-                         ("delete", lambda log: log.delete(0, Ts()))):
-        reads[0] = 0
-        log = Timelog(maintenance="disabled")
-        log.extend([(1, "a"), (2, "b")])
-        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
-            delete(log)
-        got = (type(ei.value).__name__, ei.value.__cause__ is group, len(log), reads[0] <= 1_000_000)
-        assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
-        log.close()
+        for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
+                             ("delete", lambda log: log.delete(0, Ts()))):
+            reads[0] = 0
+            log = Timelog(maintenance="disabled")
+            log.extend([(1, "a"), (2, "b")])
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                delete(log)
+            got = (type(ei.value).__name__, ei.value.__cause__ is shape, len(log), reads[0] <= limit)
+            assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
+            log.close()
 
 
 def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
