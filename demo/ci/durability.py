@@ -56,6 +56,7 @@ FREED: list[int] = []        # pids of P payloads whose __del__ ran
 PIDS = [itertools.count(1)]  # payload ids, from the seed: a program draws the same alone or in a batch (run_one)
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
+TIMER = "timer_ki's Ctrl-C"  # the args of the KeyboardInterrupt timer_ki's handler raises: counted apart (dur-l-12)
 UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
 GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
 gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
@@ -87,9 +88,11 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
           ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts"),
-          ("ki_wait", .05, "interrupts+hooks")]
+          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts")]
 SLICE_SKIP = {"teardown_reopens", "pop_races", "capture_races", "flush_races", "worker_races", "append_obj",
-              "skip_warnings"}
+              "skip_warnings", "del_reopens", "caller_busy", "second_logs"}   # the last three since verify-dur-l:
+# the 3.13 Release slice ran no hostile close outside a teardown (five, all refused); the 3.14t hook slice drew no
+# caller() phase in one run and no second log in another (its threads' timing moves the later draws)
 
 
 class Loss(AssertionError):
@@ -601,6 +604,7 @@ class Program:
         n, note = len(rows), note_of(e)
         if isinstance(e, KeyboardInterrupt) or self.waitki and isinstance(e, (SystemExit, Signal)):
             self.c["ki"] += 1
+            self.c["ki_timer"] += TIMER in e.args
             m = self.readback(s, rows, booked)
             # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
             # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
@@ -663,6 +667,7 @@ class Program:
         except BaseException as e:
             if isinstance(e, KeyboardInterrupt):
                 self.c["ki"] += 1
+                self.c["ki_timer"] += TIMER in e.args
                 want, got = s.L.state(t1, t2), self.rows_of(s.log[t1:t2])
                 if got and got != want:
                     raise Loss(f"a Ctrl-C half applied delete [{t1}, {t2}): {len(got)} of {len(want)} rows left")
@@ -1887,13 +1892,13 @@ class Program:
                     s.log.stop_maintenance()
                     s.log.start_maintenance()
             elif a == 10:
-                self.c["teardown_reopens" if self.closing else "del_reopens"] += 1
                 self.queue.insert(at, ("close", 0, 0))   # before the effects of its teardown
                 try:
                     s.log.close()
                 except TimelogError:   # refused: open readers pin the log
                     del self.queue[at]
                     raise
+                self.c["teardown_reopens" if self.closing else "del_reopens"] += 1   # a close that ran (dur-l-8)
                 if s.log.closed:   # a __del__ of the teardown may have reopened it
                     s.log.reopen()
                     self.queue.append(("open", 0, 0))
@@ -2115,7 +2120,7 @@ class Program:
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
-                raise KeyboardInterrupt
+                raise KeyboardInterrupt(TIMER)
         old = signal.signal(signal.SIGALRM, handler)
         try:
             for _ in range(r.randint(1, 5)):
