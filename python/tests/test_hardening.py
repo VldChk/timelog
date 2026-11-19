@@ -1228,7 +1228,8 @@ def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
     """F-276 (dur-i-4): the walk reads a group's tuples as except* does, once per path, so a group whose tuple holds
     one group twice at each of 40 levels cost 2**40 reads, and a write never ended. The walk now visits at most a
     million errors: a larger group counts as another call's outcome, as one nested too deep does. 20 levels ended
-    before, after 2**20 reads, with the group as it was."""
+    before, after 2**20 reads, with the group as it was. dur-k-6: each note read counts as a visit, so 2,000 slots of
+    one error with 1,000 notes end too, where they read 2,000,000 notes before."""
     from timelog import TimelogError
 
     reads = [0]
@@ -1239,24 +1240,30 @@ def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
             reads[0] += 1
             raise AttributeError("__notes__")
 
+    class Noted(ValueError):    # counts them too, and has 1,000 notes of its own
+        @property
+        def __notes__(self):
+            reads[0] += 1
+            return [f"retry {i}" for i in range(1000)]
+
     group = ExceptionGroup("tasks", [Leaf("a lookup")])
     for _ in range(20):
         group = ExceptionGroup("shared", [group, group])
+    for shape, limit in ((group, 1_000_000), (ExceptionGroup("tasks", [Noted("a lookup")] * 2000), 1000)):
+        class Ts:
+            def __index__(self):
+                raise shape
 
-    class Ts:
-        def __index__(self):
-            raise group
-
-    for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
-                         ("delete", lambda log: log.delete(0, Ts()))):
-        reads[0] = 0
-        log = Timelog(maintenance="disabled")
-        log.extend([(1, "a"), (2, "b")])
-        with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
-            delete(log)
-        got = (type(ei.value).__name__, ei.value.__cause__ is group, len(log), reads[0] <= 1_000_000)
-        assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
-        log.close()
+        for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
+                             ("delete", lambda log: log.delete(0, Ts()))):
+            reads[0] = 0
+            log = Timelog(maintenance="disabled")
+            log.extend([(1, "a"), (2, "b")])
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                delete(log)
+            got = (type(ei.value).__name__, ei.value.__cause__ is shape, len(log), reads[0] <= limit)
+            assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
+            log.close()
 
 
 def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
@@ -1477,7 +1484,7 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
     """F-283 (verify-dur-h's v04): the facade's deletes gave an error of a bound's or a step's code only the busy test,
     so another extend()'s note on it passed on, where the C deletes drop it. They now take the notes core,
     Timelog._renote, as the C deletes do: what comes carries no other call's note, and the error the caller's code
-    holds keeps its own."""
+    holds keeps its own. dur-k-4: a slice's start bound too."""
     side = Timelog(maintenance="disabled", busy_policy="silent")
     with pytest.raises(ValueError) as ei:
         side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
@@ -1497,6 +1504,8 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
                ("delete(ts)", lambda log: log.delete(Ts())), ("cutoff", lambda log: log.cutoff(Ts())),
                ("del log[ts]", lambda log: log.__delitem__(Ts())),
                ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts()))),
+               ("del log[ts:b]", lambda log: log.__delitem__(slice(Ts(), 10))),
+               ("del log[ts:]", lambda log: log.__delitem__(slice(Ts(), None))),
                ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))))]
     for name, delete in deletes:
         log = Timelog(maintenance="disabled")
@@ -1506,6 +1515,176 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
         assert (getattr(ei.value, "__notes__", []), ei.value.__cause__ is noted, len(log)) == ([], True, 2), name
         log.close()
     assert noted.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+
+
+# Lens k's shape for the stack's end (dur-k-1, dur-k-3, dur-k-5): a write made in a json.dumps default hook nested
+# `depth` lists deep, at each of the last 60 depths json reaches, so the write meets the stack's end at every depth.
+# 3.13 counts C recursion: its main thread. 3.14 checks the stack itself: a 512 KiB thread, laid out alike every run.
+# The hook keeps what the write raised with a dict store, which runs no call that could raise there itself.
+_EDGE = textwrap.dedent("""
+    import json, re, sys, threading
+    from timelog import Timelog, TimelogBusyError
+
+    NOTE = re.compile(r"extend\\(\\): (\\d+) record")
+
+    def noted(e):   # the rows each extend() note on e names
+        return [int(m[1]) for n in getattr(e, "__notes__", None) or [] if isinstance(n, str) and (m := NOTE.match(n))]
+
+    def nest(depth, leaf):
+        for _ in range(depth):
+            leaf = [leaf]
+        return leaf
+
+    def fits(depth):
+        try:
+            json.dumps(nest(depth, 0))
+            return True
+        except RecursionError:
+            return False
+
+    def at_edge(rows, write):   # each (error, rows left) of write(log), log holding rows, at the last 60 depths
+        lo, hi = 1, 2
+        while fits(hi):
+            lo, hi = hi, 2 * hi
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+        out = []
+        for depth in range(lo - 60, lo + 1):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            log.extend(rows)
+            got = {}
+
+            def hook(_):
+                try:
+                    write(log)
+                    got["e"] = None
+                except BaseException as e:
+                    got["e"] = e
+                return 0
+            try:
+                json.dumps(nest(depth, object()), default=hook)
+            except RecursionError:
+                pass
+            if "e" in got:
+                out.append((got["e"], len(log)))
+            log.close()
+        return out
+
+    def run(main):
+        if sys.version_info < (3, 14):
+            return main()
+        threading.stack_size(512 * 1024)
+        out = []
+        t = threading.Thread(target=lambda: out.append(main()))
+        t.start()
+        t.join()
+        return out[0]
+""")
+
+
+def test_f286_extend_keeps_its_note_at_the_stack_s_end(run_isolated):
+    """F-286 (dur-k-1): extend()'s except clause ran isinstance(stream, Generator), an ABC's check, after the C stream
+    raised. Near the stack's end that check raised RecursionError in place of the noted error, so a loader that read
+    no note sent again the 1,024 rows stored, on 3.13 and 3.14. The clause runs no code that can raise before its
+    raise."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            raise ValueError("source row 1100 bad")
+
+        def main():
+            return [(type(e).__name__, n, noted(e)) for e, n in at_edge([], lambda log: log.extend(rows()))]
+        print(json.dumps(run(main)))
+    """))
+    assert any(n == 1024 for _, n, _ in out), "trigger not reached: no extend() stored a chunk"
+    assert any(t == "RecursionError" for t, _, _ in out), "trigger not reached: no write met the stack's end"
+    assert [s for s in out if s[2] != ([s[1]] if s[1] else [])] == []
+
+
+def test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end(run_isolated):
+    """F-287 (dur-k-5): near the stack's end on 3.14, the copy of a held error with another extend()'s note failed, and
+    so did its TimelogError, and the write raised the error itself with that note: a delete not applied read as one
+    that stored 2,048 rows, and a loader resumed after rows never stored. What the failed call raised, which only the
+    write holds, now takes the notes, raised from the error."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        def held():   # another log's extend(): 2,048 rows, then a bad row; its error, with that call's note
+            side = Timelog(maintenance="disabled", busy_policy="silent")
+            try:
+                side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+            except ValueError as e:
+                return e
+            finally:
+                side.close()
+
+        def main():
+            err = held()
+
+            class Ts:
+                def __index__(self):
+                    raise err
+            out = [noted(err)]
+            two = [(1, "a"), (2, "b")]
+            for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                      ("delete_range", two, lambda log: log.delete_range(0, Ts())),
+                                      ("delete", two, lambda log: log.delete(0, Ts())),
+                                      ("del log[a:b]", two, lambda log: log.__delitem__(slice(0, Ts())))):
+                out += [(name, type(e).__name__, n == len(rows), noted(e)) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert out[0] == [2048], "trigger not reached: the held error has no extend() note"
+    assert [s for s in out[1:] if s[2:] != [True, []]] == []
+
+
+def test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error(run_isolated):
+    """F-285 (dur-k-3): near the stack's end the walk's recursion guard refuses to search a group further. The refusal
+    counts as another call's outcome, as the depth and visit bounds do. Counted as nothing found, a group that holds
+    another write's busy error 50 groups down passed, and except* TimelogBusyError read a write that stored nothing,
+    or a delete not applied, as standing."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+        for i in range(2000):
+            try:
+                busy.append(i, i)
+            except TimelogBusyError:
+                pass
+
+        def group():   # a task's ValueError and, 50 groups down, another write's busy error
+            try:
+                busy.append(0, 0)
+            except TimelogBusyError as e:
+                g = e
+            for _ in range(49):
+                g = ExceptionGroup("writes", [g])
+            return ExceptionGroup("tasks", [ValueError("a lookup"), g])
+
+        class Ts:
+            def __index__(self):
+                raise group()
+
+        def taken(e):   # except* TimelogBusyError runs for e: the write reads as standing
+            ran = []
+            try:
+                raise e
+            except* TimelogBusyError:
+                ran.append(1)
+            except* BaseException:
+                pass
+            return bool(ran)
+
+        def main():
+            out = []
+            for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                      ("delete_range", [(1, "a"), (2, "b")], lambda log: log.delete_range(0, Ts())),
+                                      ("delete", [(1, "a"), (2, "b")], lambda log: log.delete(0, Ts()))):
+                out += [(name, type(e).__name__, n == len(rows), taken(e)) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert any(t == "TimelogError" for _, t, _, _ in out), "trigger not reached: no group converted"
+    assert any(t == "RecursionError" for _, t, _, _ in out), "trigger not reached: no write met the stack's end"
+    assert [s for s in out if s[2:] != [True, False]] == []
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)

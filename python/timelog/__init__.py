@@ -21,6 +21,7 @@ from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
 from itertools import repeat as _repeat
 from operator import itemgetter as _itemgetter
+from types import GeneratorType as _GeneratorType
 from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
 
 if TYPE_CHECKING:
@@ -497,7 +498,10 @@ class Timelog(_CTimelog):
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         except BaseException as e:
-            if isinstance(stream, Generator):   # count and warn the skips now; a return ran the input to its end
+            # No code that can raise runs before the raise: an ABC's isinstance() can raise RecursionError near the
+            # stack's end, in place of e and its note (F-286). Count and warn the skips now; a return ran the input
+            # to its end.
+            if type(stream) is _GeneratorType:
                 try:
                     stream.close()
                 except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)

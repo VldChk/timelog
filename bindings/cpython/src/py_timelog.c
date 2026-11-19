@@ -547,13 +547,14 @@ static PyObject* tl_py_copy(PyObject* exc)
     return c;
 }
 
-/* True when e's __notes__, read as an except* handler reads them, hold an extend() note. */
-static int tl_py_has_extend_note(PyObject* e)
+/* True when e's __notes__, read as an except* handler reads them, hold an extend() note, or are more than the walk's
+ * visit budget has left: each note counts as a visit, so a member with many notes ends the walk too (dur-k-6). */
+static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
 {
     PyObject* notes = PyObject_GetAttrString(e, "__notes__");
     PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
     PyErr_Clear();   /* none, or not a sequence: no note */
-    int found = 0;
+    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;
     for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
@@ -565,23 +566,25 @@ static int tl_py_has_extend_note(PyObject* e)
     return found;
 }
 
-/* The deepest exception group tl_py_foreign searches, and the most errors one walk visits: a deeper or larger group
- * counts, so every build gives one answer, whatever its recursion guard allows (dur-h-5), and a group whose tuples
- * share a member, walked once per path as except* walks it, ends (dur-i-4). */
+/* The deepest exception group tl_py_foreign searches, and the most errors and notes one walk reads: a deeper or larger
+ * group counts, so every build gives one answer, whatever its recursion guard allows (dur-h-5), and a group whose
+ * tuples share a member, walked once per path as except* walks it, ends (dur-i-4), as does one whose members hold
+ * many notes (dur-k-6). */
 #define TL_PY_GROUP_DEPTH 100
 #define TL_PY_GROUP_VISITS 1000000
 
 /* Another call's outcome, which except* would take for this one's: another write's TimelogBusyError, or an exception
  * group that holds one or an error with an extend() note at any depth (F-265, F-276, F-281). The group's own tuple is
- * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH, one whose walk visits
- * more than *visits errors, or one the recursion guard refuses counts. The guard stays: a member's __notes__ read can
- * make a write whose walk starts again (dur-i-2). The one test of the C writes and the facade's (F-282). */
+ * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH, one whose walk reads
+ * more than *visits errors and notes, or one the recursion guard refuses, as near the stack's end, counts. The guard
+ * stays: a member's __notes__ read can make a write whose walk starts again (dur-i-2). The one test of the C writes
+ * and the facade's (F-282). */
 static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth, Py_ssize_t* visits)
 {
     if (--*visits < 0) {
         return 1;
     }
-    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc))) {
+    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc, visits))) {
         return 1;
     }
     if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {
@@ -722,6 +725,18 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "
                 "it is this error's __cause__"), keep);
+            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */
+                PyObject* why = PyErr_GetRaisedException();   /* what that call raised, else what the copy raised */
+                if (why == NULL) {
+                    why = raised;
+                    raised = NULL;
+                }
+                if (why != NULL && tl_py_unshared(why)) {
+                    err = tl_py_noted(why, keep);   /* only this code holds it: it takes the notes */
+                } else {
+                    Py_XDECREF(why);   /* CPython's shared MemoryError stays as it is (F-264, D6) */
+                }
+            }
             if (err != NULL && raised != NULL) {
                 PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
             }
