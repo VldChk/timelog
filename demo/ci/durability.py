@@ -20,6 +20,7 @@ from __future__ import annotations
 import _thread
 import argparse
 import concurrent.futures as cf
+import ctypes
 import dataclasses
 import gc
 import itertools
@@ -225,10 +226,11 @@ class TypeGroup(ExceptionGroup, TypeError):
 
 
 def shared_memory_error():
-    """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264)."""
+    """CPython's last-resort MemoryError: PyErr_NoMemory() hands it out while 16 MemoryErrors live (F-264). Called
+    through ctypes, as no allocation too large then runs, which ASan reports (dur-l-10)."""
     keep = [MemoryError() for _ in range(16)]
     try:
-        bytearray(1 << 62)
+        ctypes.pythonapi.PyErr_NoMemory()
     except MemoryError as e:
         return e
     finally:
