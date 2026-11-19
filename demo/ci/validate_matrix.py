@@ -653,10 +653,11 @@ def leg_mutation(L: Leg) -> None:
     """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents; skipped rows make
     the leg a listed SKIP, never a PASS."""
     out = L.a.root / "mutation"
-    # ponytail: a fixed 4 h. 446 rows took 6,905 s at --jobs 2 on 4 Nov and the table grows with every unit;
-    # raise it again, or split the leg by suite, when a run comes near it.
+    # ponytail: a fixed cap. 446 rows took 6,905 s at --jobs 2 on 4 Nov; on 18 Nov the rigor tier had run 557 rows,
+    # short of the table, when the old 4 h cap stopped it: the durability rows run hundreds of programs each. So 24 h;
+    # mutants.py cuts off each row on its own. Split the leg by suite if a run comes near this cap.
     rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs,
-               "--parallel", L.a.parallel], timeout=14400)
+               "--parallel", L.a.parallel], timeout=24 * 3600)
     L.notes.append(L.tail(r"^mutants:"))
     if rc:
         raise Fail(f"mutants.py rc={rc}, see {out / 'mutants.md'}")
