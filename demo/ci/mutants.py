@@ -3775,6 +3775,12 @@ mut("F-283-step", "py", "killed",
     kills=_F283,
     why="del log[a:b:step] passes on another extend()'s note on an error of the step's __ne__, where the C deletes "
         f"drop it ({_F283})")
+mut("F-283-start", "py", "killed",   # dur-k-4: lens k's plant P2
+    (PYF, "            t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start, self)\n",
+     "            t1 = TL_TS_MIN if key.start is None else _coerce_ts(key.start)   # MUTANT: P2, as the reads coerce it\n"),
+    kills=_F283,
+    why="del log[ts:b] passes on another extend()'s note on an error of its start bound's __index__: a loader that "
+        f"replaces a window resumes after rows never stored ({_F283})")
 mut("F-276-base-group", "py", "killed",   # dur-h-6: lens h's plant P1
     (PYT, _WALK,
      "    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)\n"

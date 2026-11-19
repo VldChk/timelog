@@ -1477,7 +1477,7 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
     """F-283 (verify-dur-h's v04): the facade's deletes gave an error of a bound's or a step's code only the busy test,
     so another extend()'s note on it passed on, where the C deletes drop it. They now take the notes core,
     Timelog._renote, as the C deletes do: what comes carries no other call's note, and the error the caller's code
-    holds keeps its own."""
+    holds keeps its own. dur-k-4: a slice's start bound too."""
     side = Timelog(maintenance="disabled", busy_policy="silent")
     with pytest.raises(ValueError) as ei:
         side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
@@ -1497,6 +1497,8 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
                ("delete(ts)", lambda log: log.delete(Ts())), ("cutoff", lambda log: log.cutoff(Ts())),
                ("del log[ts]", lambda log: log.__delitem__(Ts())),
                ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts()))),
+               ("del log[ts:b]", lambda log: log.__delitem__(slice(Ts(), 10))),
+               ("del log[ts:]", lambda log: log.__delitem__(slice(Ts(), None))),
                ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))))]
     for name, delete in deletes:
         log = Timelog(maintenance="disabled")
