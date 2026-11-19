@@ -53,7 +53,7 @@ HOOKS = bool(getattr(timelog._timelog, "_TEST_HOOKS", False))
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
-PIDS = itertools.count(1)    # payload ids, unique in the process: a program's payloads can die in a later one
+PIDS = [itertools.count(1)]  # payload ids, from the seed: a program draws the same alone or in a batch (run_one)
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
 UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
@@ -386,7 +386,7 @@ class Program:
         kinds = ["p", "p", "hp", "int", "imm", "h" if self.family == "hostile" else "p"]
         self.kinds = kinds if self.numeric else kinds + ["tuple", "str"]
         for o in (None, True, 7, ()):  # immortal: no lifetime to check, an identity to compare
-            k = next(PIDS)
+            k = next(PIDS[0])
             self.pays[k], self.idpid[id(o)] = o, k
         self.imm_pids = set(self.pays)
         self.imms = list(self.pays.values())[:3 if self.numeric else 4]
@@ -466,7 +466,7 @@ class Program:
         kind = kind or self.rng.choice(self.kinds)
         if kind == "imm":
             return self.rng.choice(self.imms)
-        k = next(PIDS)
+        k = next(PIDS[0])
         if kind in ("p", "h"):
             o = (H if kind == "h" else P)(k)
             self.pays[k] = weakref.ref(o)
@@ -2579,8 +2579,13 @@ def rlimit(seed):
 
 
 def run_one(seed, modes=(), verbose=False):
-    """One program: ('', counters), or (the failure line, counters)."""
+    """One program: ('', counters), or (the failure line, counters). It draws the same alone or after other programs
+    of a batch child: its payload ids start from its seed, and what earlier programs left dies before it starts, with
+    no hostile action armed (dur-l-2)."""
     p, modes = None, tuple(m for m in modes if m != "subinterp")
+    PIDS[0] = itertools.count((seed << 32) + 1)
+    gc.collect()
+    FREED.clear()
     UNRAISABLE.clear()
     sys.unraisablehook = unraisable
     try:
@@ -2611,8 +2616,9 @@ def replay(seed, modes):
     return f"replay: python3 demo/ci/durability.py --seed {seed}" + " --modes " * bool(modes) + ",".join(sorted(modes))
 
 
-def child(modes, seeds):
-    """A batch's child: START, then DONE with the counters or the FAILED line, per program."""
+def child(modes, seeds, stop):
+    """A batch's child: START, then DONE with the counters or the FAILED line, per program; past a failure the next
+    program, unless stop (dur-l-11)."""
     if "subinterp" in modes:
         from concurrent import interpreters   # 3.14+
         os.environ["TL_DUR_NO_NUMPY"] = "1"
@@ -2638,14 +2644,18 @@ def child(modes, seeds):
             print(f"{line}\n{replay(seed, modes)}" if line else f"DONE {seed} {json.dumps(c)}", flush=True)
             rc = rc or bool(line)
         return rc
+    rc = 0
     for seed in seeds:
         print(f"START {seed}", flush=True)
         line, c = run_one(seed, modes)
         if line:
             print(f"{line}\n{replay(seed, modes)}", flush=True)
-            return 1
-        print(f"DONE {seed} {json.dumps(c)}", flush=True)
-    return 0
+            if stop:
+                return 1
+            rc = 1
+        else:
+            print(f"DONE {seed} {json.dumps(c)}", flush=True)
+    return rc
 
 
 def batch(a, modes):
@@ -2654,28 +2664,36 @@ def batch(a, modes):
     seeds = list(range(a.first, a.first + a.count))
     per = 2 if "subinterp" in modes else 1 if modes & {"soak", "rlimit"} else 10   # subinterp: 2 at once per child
     chunks = [seeds[i:i + per] for i in range(0, len(seeds), per)]
-    total, fails, done, stop = Counter(), [], [], threading.Event()
+    total, fails, done, failed, stop = Counter(), [], [], [], threading.Event()
 
     def go(ch):
         if stop.is_set():
             return
-        cmd = [sys.executable, os.path.abspath(__file__), "--child", ",".join(sorted(modes)) or "-", *map(str, ch)]
+        cmd = [sys.executable, os.path.abspath(__file__), "--child", ",".join(sorted(modes)) or "-", str(int(a.stop)),
+               *map(str, ch)]
         try:
             p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.timeout * len(ch))
             out, rc = p.stdout.decode(errors="replace"), p.returncode
         except subprocess.TimeoutExpired as e:
             out, rc = (e.stdout or b"").decode(errors="replace"), "hung"
-        lines = out.splitlines()
+        lines, ended = out.splitlines(), []
         for ln in lines:
             if ln.startswith("DONE "):
                 _, seed, js = ln.split(" ", 2)
                 total.update(json.loads(js))
                 done.append(int(seed))
+                ended.append(done[-1])
+            elif ln.startswith("FAILED durability:"):
+                failed.append(int(ln.split(":")[1]))
+                ended.append(failed[-1])
         bad = [ln for ln in lines if ln.startswith(("FAILED ", "replay: "))]
-        if rc and not bad:
-            seed = int(next((ln.split()[1] for ln in reversed(lines) if ln.startswith("START ")), ch[0]))
+        started = [int(x) for ln in lines if ln.startswith("START ") for x in ln.split()[1:]]
+        running = next((x for x in started if x not in ended), None)
+        if rc and (running is not None or not bad):   # a child that died or hung names the program it was running
+            seed = running if running is not None else started[-1] if started else ch[0]
             how = "hung" if rc == "hung" else f"the process died (rc {rc})"
-            bad = [f"FAILED durability:{seed}:{FAMILIES[seed * 7 % 240 % 10]}:crash - {how}", replay(seed, modes)]
+            bad += [f"FAILED durability:{seed}:{FAMILIES[seed * 7 % 240 % 10]}:crash - {how}", replay(seed, modes)]
+            failed.append(seed)
         if bad:
             fails.append("\n".join(bad + ["  " + ln for ln in lines[-12:] if not ln.startswith(("DONE", "START"))]))
             if a.stop:
@@ -2684,10 +2702,15 @@ def batch(a, modes):
         list(ex.map(go, chunks))
     for f in fails:
         print(f, flush=True)
+    # a child that ends early, with any exit status, leaves programs that never ran (dur-l-11); --stop skips them
+    ended = {*done, *failed}
+    unrun = [x for x in seeds if x not in ended]
+    if unrun and not (a.stop and failed):
+        print(f"FAILED durability:batch - {len(unrun)} of {len(seeds)} programs never finished: {unrun[:10]}")
     fams = Counter(FAMILIES[s * 7 % 240 % 10] for s in done)
-    print(f"durability: {len(done)} programs passed, {len(fails)} failed, modes {','.join(sorted(modes)) or 'plain'}, "
-          f"build {'free-threaded' if FT else 'GIL'}{' with hooks' if HOOKS else ''}; families "
-          + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
+    print(f"durability: {len(done)} programs passed, {len(set(failed))} failed, modes "
+          f"{','.join(sorted(modes)) or 'plain'}, build {'free-threaded' if FT else 'GIL'}"
+          f"{' with hooks' if HOOKS else ''}; families " + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own = modes & {"soak", "rlimit"}   # not programs: only their own floors
     low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
@@ -2695,12 +2718,13 @@ def batch(a, modes):
            and not (len(done) < 100 and k in SLICE_SKIP) and total[k] < math.ceil(rate * len(done))]
     if a.floors and low:
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
-    return 1 if fails or (a.floors and low) else 0
+    return 1 if fails or unrun and not (a.stop and failed) or (a.floors and low) else 0
 
 
 def main():
     if sys.argv[1:2] == ["--child"]:
-        return child({m for m in sys.argv[2].split(",") if m != "-"}, [int(x) for x in sys.argv[3:]])
+        return child({m for m in sys.argv[2].split(",") if m != "-"}, [int(x) for x in sys.argv[4:]],   # MODES STOP
+                     sys.argv[3] == "1")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--seed", type=int, help="replay one program in this process, its phases printed")
     ap.add_argument("--first", type=int, default=1)
