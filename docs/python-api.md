@@ -61,7 +61,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
   the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt` just after it
   finished, while it frees its input or returns: it is then stored, and no note says so. After a `KeyboardInterrupt`
-  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call").
+  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
+  window before the call: the rows a failed call stored are the first ones of its input, the count now minus the
+  count before.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
@@ -193,8 +195,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, or be another `extend()`'s. Near the stack's end a write can end in `RecursionError`, with
   the note or without it. So a `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
-  `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
-  engine batch, use `bulk_append()`.
+  `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
+  the call: the rows a failed call stored are the first ones of its input, the count now minus the count before. For
+  one all-or-nothing engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
   `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row that is not a tuple, such as a list
   from `json.loads`, about 65 bytes in all, or whose timestamp is not a plain `int` (such as `numpy.int64`), about

@@ -55,6 +55,13 @@ def test_f053_getting_started_examples_run():
 
 
 @needs_docs
+def test_f290_the_retry_recipe_counts_the_window_before_the_call():
+    """F-290 (dur-m-3): the recipe for an error that does not prove nothing was stored resumes after the rows the call
+    stored, the window's count now minus its count before the call, not after the count now."""
+    assert run_examples(DOCS / "errors-and-retry-semantics.md")["stored"] == 1024, "trigger not reached"
+
+
+@needs_docs
 def test_rel150_the_upgrade_steps_run():  # 2.0 removes what this block shows: that release deletes the block's old steps
     """The 1.5.0 entry's upgrade block does what its lines say; 1.4.0 fails its first print."""
     assert "hourly" in run_examples(DOCS / "release-notes.md"), "trigger not reached: the block stopped early"

@@ -148,13 +148,43 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. So a
   `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and
   an `extend()` error without its note, do not prove that nothing changed. Check the log before any
-  other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Then retry only
-  what is missing.
+  other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Count the window
+  before the call too: the rows a failed call stored are the first ones of its input, the count now minus the count
+  before, so retry only the rest, as the example at the end of this page does.
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
   would raise, with the call's note or without it. So a `RecursionError` or `MemoryError` from a write does not
-  prove that nothing was stored: check the log as above before a retry. On 3.13 a thread with a stack of about 1 MiB
-  can still crash when an error's `__notes__` property makes another write, as before 1.5.0.
+  prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a
+  failed call stored are the first ones of its input, the count now minus the count before. On 3.13 a thread with a
+  stack of about 1 MiB can still crash when an error's `__notes__` property makes another write, as before 1.5.0.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
   the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
   finished, while it frees its input or returns: the write is then stored, and no note says so. So a
   `KeyboardInterrupt` with no note does not prove that nothing changed: check the log as above before any retry.
+  Count the window before the call: the rows a failed call stored are the first ones of its input, the count now
+  minus the count before.
+
+A loader that may meet such an error counts the window before each call, then retries only the rest of its input:
+
+```python
+from timelog import Timelog
+
+log = Timelog(maintenance="disabled")
+log.extend((t, "earlier") for t in range(1, 3000, 2))   # the window already holds 1,500 rows
+rows = [(t, "new") for t in range(0, 3000, 2)]          # this call's input: 1,500 rows
+
+
+def source():   # an input that fails after 1,100 rows
+    yield from rows[:1100]
+    raise ConnectionError("source lost")
+
+
+before = len(log[0:3000])   # count the window before the call
+try:
+    log.extend(source())
+except ConnectionError:
+    stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
+    print(stored)  # 1024
+    log.extend(rows[stored:])            # retry only the rest
+print(len(log[0:3000]))  # 3000
+log.close()
+```
