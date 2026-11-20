@@ -1677,12 +1677,24 @@ def test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end(run_is
             class Ts:
                 def __index__(self):
                     raise err
+            def queued():   # dur-m-2: an error only the raise holds, as a queue's pop() gives, whose tuple of notes
+                q = ValueError("a queued task's error")   # takes no note (F-272): when TimelogError cannot be
+                q.__notes__ = tuple(err.__notes__)   # built either, F-287's fallback, not the copy's, drops it
+                return q
+
+            class Queued:
+                def __index__(self):
+                    raise queued()
             out = [noted(err)]
             two = [(1, "a"), (2, "b")]
             for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
                                       ("delete_range", two, lambda log: log.delete_range(0, Ts())),
                                       ("delete", two, lambda log: log.delete(0, Ts())),
-                                      ("del log[a:b]", two, lambda log: log.__delitem__(slice(0, Ts())))):
+                                      ("del log[a:b]", two, lambda log: log.__delitem__(slice(0, Ts()))),
+                                      ("append, queued", [], lambda log: log.append(Queued(), "x")),
+                                      ("delete_range, queued", two, lambda log: log.delete_range(0, Queued())),
+                                      ("delete, queued", two, lambda log: log.delete(0, Queued())),
+                                      ("del log[a:b], queued", two, lambda log: log.__delitem__(slice(0, Queued())))):
                 out += [(name, type(e).__name__, n == len(rows), noted(e)) for e, n in at_edge(rows, write)]
             return out
         print(json.dumps(run(main)))

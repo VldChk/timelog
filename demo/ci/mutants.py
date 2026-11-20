@@ -3928,6 +3928,13 @@ mut("F-287", "py-ft", "killed",   # dur-k-5
     why="near the stack's end on 3.14, a delete whose bound raises a held error with another extend()'s note raises "
         "it as it is, when neither its copy nor TimelogError can be built: a loader resumes after rows never stored "
         "(test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end)")
+mut("F-287-raised", "py-ft", "killed",   # dur-m-2: lens m's plant P3
+    (PYT, "            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */\n",
+     "            if (err == NULL && raised != NULL) {   /* MUTANT: P3, only when the copy failed too */\n"),
+    kills="test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end",
+    why="near the stack's end on 3.14, an error only the raise holds, whose tuple of notes holds another extend()'s "
+        "note, is never copied; when TimelogError cannot be built it passes as it is: a delete not applied reads as one "
+        "that stored 2,048 rows (test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
