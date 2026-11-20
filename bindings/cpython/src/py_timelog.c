@@ -547,14 +547,22 @@ static PyObject* tl_py_copy(PyObject* exc)
     return c;
 }
 
-/* True when e's __notes__, read as an except* handler reads them, hold an extend() note, or are more than the walk's
- * visit budget has left: each note counts as a visit, so a member with many notes ends the walk too (dur-k-6). */
+/* True when the pending error says a read did not run, not that it found nothing: the stack's end, or memory
+ * exhaustion. Notes such a read missed are unknown, not none (dur-m-1). */
+static int tl_py_unread(void)
+{
+    return PyErr_ExceptionMatches(PyExc_RecursionError) || PyErr_ExceptionMatches(PyExc_MemoryError);
+}
+
+/* True when e's __notes__, read as an except* handler reads them, hold an extend() note, could not be read, as near
+ * the stack's end, or are more than the walk's visit budget has left: each note counts as a visit, so a member with
+ * many notes ends the walk too (dur-k-6). */
 static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
 {
     PyObject* notes = PyObject_GetAttrString(e, "__notes__");
     PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
+    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);
     PyErr_Clear();   /* none, or not a sequence: no note */
-    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;
     for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
@@ -658,6 +666,7 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
     Py_ssize_t visits = TL_PY_GROUP_VISITS;
+    int fresh = 0;   /* exc is the TimelogError built here, which has no notes to read */
     if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
             "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
@@ -669,16 +678,19 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
         }
         PyException_SetCause(err, exc);   /* steals exc */
         exc = err;
+        fresh = 1;
     }
     /* The notes the error raised carries: its own but extend()'s, then the call's. */
-    PyObject* notes = PyObject_GetAttrString(exc, "__notes__");
-    PyErr_Clear();   /* none: no notes */
-    int listed = notes == NULL || PyList_Check(notes);   /* else it takes no note, as add_note() says (F-272) */
+    PyObject* notes = fresh ? NULL : PyObject_GetAttrString(exc, "__notes__");
     PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
+    int unread = tl_py_unread();   /* as near the stack's end: they may hold another call's note (dur-m-1) */
+    PyErr_Clear();   /* none: no notes */
+    int listed = !unread && (notes == NULL || PyList_Check(notes));   /* else it takes no note (F-272) */
     PyObject* keep = PyList_New(0);
     PyErr_Clear();
-    /* Notes it cannot read or keep go, so another call's does not stay (D6: one can be missing). */
-    int change = notes != NULL && listed && (seq == NULL || keep == NULL);
+    /* Notes it cannot read or keep go, so another call's does not stay (D6: one can be missing). An error whose notes
+     * are unknown takes none: TimelogError, or F-287's fallback, takes the call's, raised from it. */
+    int change = unread || (notes != NULL && listed && (seq == NULL || keep == NULL));
     for (Py_ssize_t i = 0; keep != NULL && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;

@@ -1517,6 +1517,60 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
     assert noted.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
 
 
+class _Wrapper(ValueError):   # a task wrapper that shows its inner error's notes, as code that wraps a cause can
+    def __init__(self, inner, fail=None):
+        super().__init__(inner)
+        self.inner, self.fail = inner, fail
+
+    @property
+    def __notes__(self):
+        fail, self.fail = self.fail, None
+        if fail is not None:   # its first read fails, as at the stack's end or under memory exhaustion
+            raise fail
+        return self.inner.__notes__
+
+
+def test_f288_a_notes_read_that_fails_hides_no_other_extend_s_note():
+    """F-288 (dur-m-1): near the stack's end a wrapper's __notes__ property cannot run, and its read fails with
+    RecursionError, or with MemoryError under memory exhaustion. The notes core took that for no note, so a held
+    wrapper of another extend()'s error, or a group holding one, passed as is: a loader that read its notes later
+    resumed after rows never stored. Notes a read missed are unknown now: such a group counts as another call's
+    outcome, and such an error takes no note, so either comes as TimelogError raised from it, with no other note."""
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    inner = ei.value
+    assert inner.__notes__ == [_NOTE.format(2048)]   # trigger reached
+
+    def notes(e):   # each extend() note a loader can read on e, or on a member of it at any depth
+        return [n for n in getattr(e, "__notes__", []) if n.startswith("extend()")] + [
+            n for x in getattr(e, "exceptions", ()) for n in notes(x)]
+
+    writes = {"append": lambda log, ts: log.append(ts, "x"), "delete_range": lambda log, ts: log.delete_range(0, ts),
+              "delete": lambda log, ts: log.delete(0, ts)}
+    for shape in ("wrapper", "group"):
+        for fail in (RecursionError, MemoryError):
+            for name, write in writes.items():
+                held = _Wrapper(inner, fail())
+                held = held if shape == "wrapper" else ExceptionGroup("tasks", [held])
+
+                class Ts:
+                    def __index__(self, held=held):
+                        raise held
+
+                log = Timelog(maintenance="disabled")
+                log.extend([(1, "a"), (2, "b")])
+                try:
+                    write(log, Ts())
+                    got = ("returned",)
+                except BaseException as e:   # noqa: BLE001 - what the write raised, whatever it is
+                    got = (type(e).__name__, e.__cause__ is held, notes(e), len(log))
+                assert got == ("TimelogError", True, [], 2), (shape, fail.__name__, name, got)
+                log.close()
+    assert inner.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+
+
 # Lens k's shape for the stack's end (dur-k-1, dur-k-3, dur-k-5): a write made in a json.dumps default hook nested
 # `depth` lists deep, at each of the last 60 depths json reaches, so the write meets the stack's end at every depth.
 # 3.13 counts C recursion: its main thread. 3.14 checks the stack itself: a 512 KiB thread, laid out alike every run.
@@ -1637,11 +1691,65 @@ def test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end(run_is
     assert [s for s in out[1:] if s[2:] != [True, []]] == []
 
 
+def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isolated):
+    """F-288 (dur-m-1), lens m's m02: a task wrapper whose __notes__ property shows another extend()'s note, held,
+    alone or in a group as asyncio.TaskGroup raises it, is raised by a write's bound at each of the last 60 depths.
+    Near the stack's end the property could not run, and the write passed the error on as is with that note. Now no
+    outcome carries it, nothing is stored or applied, and a TimelogError comes from the error itself."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        class Proxy(ValueError):   # a task wrapper that shows its inner error's notes
+            def __init__(self, inner):
+                super().__init__(inner)
+                self.inner = inner
+
+            @property
+            def __notes__(self):
+                return self.inner.__notes__
+
+        def held():   # another log's extend(): 2,048 rows, then a bad row; its error, with that call's note
+            side = Timelog(maintenance="disabled", busy_policy="silent")
+            try:
+                side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+            except ValueError as e:
+                return e
+            finally:
+                side.close()
+
+        def deep(e):   # each extend() note a loader can read on e, or on a member of it at any depth
+            return noted(e) + [n for x in getattr(e, "exceptions", ()) for n in deep(x)]
+
+        def main():
+            inner = held()
+            out = [noted(inner)]
+            two = [(1, "a"), (2, "b")]
+            for shape in ("wrapper", "group", "deep group"):
+                err = Proxy(inner)
+                if shape != "wrapper":
+                    err = ExceptionGroup("tasks", [err] if shape == "group" else
+                                         [ValueError("a lookup"), ExceptionGroup("loads", [err])])
+
+                class Ts:
+                    def __index__(self, err=err):
+                        raise err
+                for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                          ("delete_range", two, lambda log: log.delete_range(0, Ts())),
+                                          ("delete", two, lambda log: log.delete(0, Ts()))):
+                    out += [(shape, name, type(e).__name__, n == len(rows), deep(e),
+                             type(e).__name__ != "TimelogError" or e.__cause__ is err) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert out[0] == [2048], "trigger not reached: the held error has no extend() note"
+    assert any(s[2] == "RecursionError" for s in out[1:]), "trigger not reached: no write met the stack's end"
+    assert [s for s in out[1:] if s[3:] != [True, [], True]] == []
+
+
 def test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error(run_isolated):
     """F-285 (dur-k-3): near the stack's end the walk's recursion guard refuses to search a group further. The refusal
     counts as another call's outcome, as the depth and visit bounds do. Counted as nothing found, a group that holds
     another write's busy error 50 groups down passed, and except* TimelogBusyError read a write that stored nothing,
-    or a delete not applied, as standing."""
+    or a delete not applied, as standing. Each group and error carries a note, read with no code run and no
+    exception made: a notes read that fails there counts too (F-288), so only the guard may stop the walk."""
     out = run_isolated(_EDGE + textwrap.dedent("""
         busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
         for i in range(2000):
@@ -1657,7 +1765,12 @@ def test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error(run_iso
                 g = e
             for _ in range(49):
                 g = ExceptionGroup("writes", [g])
-            return ExceptionGroup("tasks", [ValueError("a lookup"), g])
+                g.add_note("a level")
+            v = ValueError("a lookup")
+            v.add_note("a lookup's note")
+            top = ExceptionGroup("tasks", [v, g])
+            top.add_note("a task's note")
+            return top
 
         class Ts:
             def __index__(self):

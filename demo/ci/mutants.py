@@ -3850,8 +3850,8 @@ mut("F-276-visits", "py", "killed",   # dur-i-4
     why="a group whose tuples share a member is walked once per path, 2**40 reads for 40 levels: the write never ends "
         "(test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
 mut("F-276-notes", "py", "killed",   # dur-k-6
-    (PYT, "    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;\n",
-     "    int found = 0;   /* MUTANT: a member's notes cost no visits */\n"),
+    (PYT, "    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
+     "    int found = tl_py_unread();   /* MUTANT: a member's notes cost no visits */\n"),
     kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
     why="the walk reads every note of each member it visits, so a million visits of a member with 10,000 notes read "
         "ten billion: the write does not end (test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
@@ -3893,6 +3893,34 @@ mut("F-286", "py", "killed",   # dur-k-1
     why="near the stack's end, extend()'s except clause raises RecursionError from an ABC's isinstance() in place of "
         "its noted error: a loader that reads no note sends the 1,024 rows stored again "
         "(test_f286_extend_keeps_its_note_at_the_stack_s_end)")
+# ---- verify-dur-m: notes a read missed, as near the stack's end or under memory exhaustion, are unknown, not none
+# (dur-m-1)
+_F288 = "test_f288_a_notes_read_that_fails_hides_no_other_extend_s_note"
+mut("F-288", "py", "killed",   # dur-m-1, the walk
+    (PYT, "    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
+     "    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;   /* MUTANT: a missed read found none */\n"),
+    kills=_F288,
+    why="near the stack's end a group member's __notes__ property cannot run: its read failed and counted as no note, "
+        f"so a group holding another extend()'s error passed, and an except* loader resumed after rows never stored ({_F288})")
+mut("F-288-renote", "py", "killed",   # dur-m-1, the renote
+    (PYT, "    int unread = tl_py_unread();   /* as near the stack's end: they may hold another call's note (dur-m-1) */\n",
+     "    int unread = 0;   /* MUTANT: notes a read missed are none */\n"),
+    kills=_F288,
+    why="near the stack's end a held error's __notes__ property cannot run: the error passed as it is, and a loader "
+        f"that read its notes later resumed after another extend()'s 2,048 rows, never stored ({_F288})")
+mut("F-288-memory", "py", "killed",   # dur-m-1: memory exhaustion fails a notes read as the stack's end does
+    (PYT, "    return PyErr_ExceptionMatches(PyExc_RecursionError) || PyErr_ExceptionMatches(PyExc_MemoryError);\n",
+     "    return PyErr_ExceptionMatches(PyExc_RecursionError);   /* MUTANT: a read that ran out of memory found none */\n"),
+    kills=_F288,
+    why="a __notes__ read that fails with MemoryError counts as no note: a held error with another extend()'s note "
+        f"passes as it is, and a loader resumes after rows never stored ({_F288})")
+mut("F-288-fresh", "py-ft", "killed",   # dur-m-1's side effect, seen in the edge sweep on 3.14t
+    (PYT, "    PyObject* notes = fresh ? NULL : PyObject_GetAttrString(exc, \"__notes__\");\n",
+     "    PyObject* notes = fresh < 0 ? NULL : PyObject_GetAttrString(exc, \"__notes__\");   /* MUTANT: read its own too */\n"),
+    kills="test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s",
+    why="near the stack's end on 3.14 the read of the TimelogError the renote just built fails too: a converted group comes as "
+        "TimelogError raised from a TimelogError, so its __cause__ is not the group "
+        "(test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s)")
 mut("F-287", "py-ft", "killed",   # dur-k-5
     (PYT, "            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */\n",
      "            if (0 && err == NULL) {   /* MUTANT: the error goes on as it came */\n"),

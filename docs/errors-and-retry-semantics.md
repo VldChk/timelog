@@ -65,7 +65,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
   notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
   `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
-  recursion guard refuses; where that happens differs by build and thread.
+  recursion guard refuses, or whose member's `__notes__` it cannot read there; where that happens differs by build
+  and thread. The bounds hold for one search: a member's `__notes__` that makes another write starts that write's
+  own search, so members that do so in groups nested within each other multiply the reads.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too.
@@ -116,7 +118,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. An exception that is
+  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. So does one whose
+  `__notes__` cannot be read near the stack's end: its notes are unknown. An exception that is
   not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be copied comes as
   `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
