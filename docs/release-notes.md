@@ -377,7 +377,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   so another `extend()`'s note on an error of a bound or a step goes, as from the C deletes, and run no code of a
   timestamp or a group before its test (F-282, F-283, `docs/errors-and-retry-semantics.md`).
 - Under memory exhaustion a stored write can still end in `MemoryError` or in `SystemError: error return without
-  exception set`: check the log before a retry (F-277, `docs/errors-and-retry-semantics.md`).
+  exception set`, or, near the stack's end, in `RecursionError`: check the log before a retry (F-277,
+  `docs/errors-and-retry-semantics.md`). Count the window before the call: the rows a failed call stored are the
+  first ones of its input, the count now minus the count before.
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 

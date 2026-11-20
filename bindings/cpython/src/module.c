@@ -154,6 +154,7 @@ static int timelog_traverse(PyObject* module, visitproc visit, void* arg)
 
     Py_VISIT(st->exc_timelog_error);
     Py_VISIT(st->exc_timelog_busy_error);
+    Py_VISIT(st->copy_module);
     for (size_t i = 0; i < TIMELOG_TYPE_COUNT; i++) {
         PyObject* type_obj = timelog_type_value(st, &timelog_type_table[i]);
         Py_VISIT(type_obj);
@@ -184,6 +185,7 @@ static void timelog_clear_state_refs(tl_py_module_state_t* st)
 
     timelog_clear_types(st);
     TlPy_ClearErrors(st);
+    Py_CLEAR(st->copy_module);
 }
 
 static int timelog_clear(PyObject* module)
@@ -455,6 +457,10 @@ static int timelog_exec(PyObject* module)
         return -1;
     }
 #endif
+    /* The notes core copies an error with it (tl_py_copy): imported here, not by a write (F-289). */
+    if (st->copy_module == NULL && (st->copy_module = PyImport_ImportModule("copy")) == NULL) {
+        return -1;
+    }
 
     if (timelog_state_is_invalid(st)) {
         timelog_remove_managed_exports(module);

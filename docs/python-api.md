@@ -61,7 +61,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
   the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt` just after it
   finished, while it frees its input or returns: it is then stored, and no note says so. After a `KeyboardInterrupt`
-  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call").
+  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
+  window before the call: the rows a failed call stored are the first ones of its input, the count now minus the
+  count before.
 - A reader waits at most for one write's engine insert and the registration of at most 4,096 of its payloads; a
   larger batch registers its payloads before it takes the log's lock. One `bulk_append()` is one insert, and it grows
   with the batch: its out-of-order records are sorted inside it, with the thread state attached, so on GIL builds no
@@ -152,7 +154,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
   `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
   A group nested more than 100 deep, one whose search would read more than a million errors and notes, or one met
-  when the stack is nearly used up, is not searched to its end and comes as `TimelogError` too.
+  when the stack is nearly used up, is not searched to its end and comes as `TimelogError` too. The bounds hold for
+  one search: a member's `__notes__` that makes another write starts that write's own search, so members that do so
+  in groups nested within each other multiply the reads.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
   `bulk_append` or delete passes as is: that write is stored or applied too.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
@@ -180,7 +184,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
-  that is not a list does. A stop that is not an `Exception` takes the same steps, so one that cannot be copied
+  that is not a list does, or one that cannot be read near the stack's end. A stop that is not an `Exception` takes
+  the same steps, so one that cannot be copied
   comes as `TimelogError`, which `except Exception` takes. An exception that is not an `Exception`, such as
   `KeyboardInterrupt` or `SystemExit`, raised while the copy is made comes in the error's place and takes the note by
   the same rules; an `Exception`
@@ -190,8 +195,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, or be another `extend()`'s. Near the stack's end a write can end in `RecursionError`, with
   the note or without it. So a `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
-  `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. For one all-or-nothing
-  engine batch, use `bulk_append()`.
+  `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
+  the call: the rows a failed call stored are the first ones of its input, the count now minus the count before. For
+  one all-or-nothing engine batch, use `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
   `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row that is not a tuple, such as a list
   from `json.loads`, about 65 bytes in all, or whose timestamp is not a plain `int` (such as `numpy.int64`), about

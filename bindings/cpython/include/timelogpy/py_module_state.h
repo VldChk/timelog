@@ -19,6 +19,7 @@ typedef struct {
     PyObject* type_pagespan_iter;
     PyObject* type_pagespan_objects_view;
     PyObject* type_pagespan_objects_view_iter;
+    PyObject* copy_module;   /* Python's copy, imported at exec: no write imports a module (F-289) */
 } tl_py_module_state_t;
 
 /* The project floor is Python 3.12 (pyproject requires-python >= 3.12), so the
