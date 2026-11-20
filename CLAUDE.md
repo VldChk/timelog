@@ -770,23 +770,30 @@ before the load and `start_maintenance()` after it.
     reference, else a copy only it holds, and a change counts only when it reads back; an
     input's error bound to a name counts as held; an error that is not an `Exception` the copy
     raises takes the same steps; when neither a copy nor `TimelogError` can be built, as near the
-    stack's end, the fresh error that call raised takes the notes (F-264, F-270, F-272, F-273,
-    F-275, F-279, F-287)
+    stack's end, what that call or the copy raised takes the notes, when only it holds it (F-264,
+    F-270, F-272, F-273, F-275, F-279, F-287)
 21. Passing on an error of code a write calls as the write's own: another write's
     `TimelogBusyError`, alone or in an exception group, or another `extend()`'s note;
     `tl_py_renote` drops such a note on the error itself (F-266), and `tl_py_foreign` tests a
     group's members: it reads each group's own tuple and each member's `__notes__`, which can make
     a write that walks again, so it keeps the recursion guard beside its depth and visit bounds,
-    each counting as another call's outcome, and a member's notes count as visits;
+    each counting as another call's outcome, and a member's notes count as visits; a `__notes__`
+    read that did not run, as near the stack's end or under memory exhaustion, means notes
+    unknown, not none: the walk counts that member as another call's, and the renote gives that
+    error no note, so `TimelogError` takes the call's (F-288);
     `tl_py_not_own` runs both, the facade's extend and deletes run them through
     `Timelog._renote`, `_coerce_ts` without a log runs `Timelog._foreign` alone, and no caller
-    code runs before the test (F-265, F-266, F-276, F-281, F-282, F-283, F-285)
+    code runs before the test (F-265, F-266, F-276, F-281, F-282, F-283, F-285, F-288)
 22. A C loop that commits chunks with no `PyErr_CheckSignals()`: a Ctrl-C waits for the whole
     input, then raises with no note; extend's stream checks per chunk (F-267)
 23. A cleanup that raises after a noted extend() error, such as closing the input that warns
     its skips: its error replaces the note; extend copies the note over (F-269), and runs no
     code that can raise before it does: `type(stream) is GeneratorType`, as an ABC's
     `isinstance()` raises RecursionError near the stack's end (F-286)
+24. An import after module init, such as `PyImport_ImportModule` on an error path or an
+    `import` inside a facade function: made near the stack's end, it can leave CPython's import
+    lock held, and the process hangs at its exit; `copy` is imported at module exec into the
+    module state, the facade's modules at its top, and only `to_numpy()` imports numpy (F-289)
 
 ---
 
