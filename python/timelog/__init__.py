@@ -17,6 +17,8 @@ Example::
 
 from __future__ import annotations
 
+import os
+import warnings  # here, not in a write: an import near the stack's end can hang the process at its exit (F-289)
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
 from itertools import repeat as _repeat
@@ -96,8 +98,6 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
     dead = [key for key in _DEAD if key in group] if isinstance(group, dict) else []
     if not flat and not dead:
         return options
-    import os
-    import warnings
     warnings.warn("Timelog(): deprecated keyword(s): " + ", ".join(
         [f"{name} -> {_FLAT[name][0]}={{'{_FLAT[name][1]}': ...}}"
          + (", which does nothing since 1.5" if _FLAT[name][1] in _DEAD else "") for name in flat]
@@ -421,8 +421,6 @@ class Timelog(_CTimelog):
         finally:
             if skipped:
                 self._extend_skipped += skipped
-                import os
-                import warnings
                 # The caller's line, through any facade frame.
                 warnings.warn(f"extend() skipped {skipped} record(s) with invalid timestamps "
                               "(insert_on_error=True)", RuntimeWarning,
@@ -514,8 +512,6 @@ class Timelog(_CTimelog):
         """What extend() hands the C stream: a sized input checked whole here, before any row is stored, any other one
         checked as the stream reads it. The C stream handles the errors of what it reads; extend() those of this call."""
         if insert_on_error is not None:
-            import os
-            import warnings
             warnings.warn("extend(): insert_on_error is deprecated and timelog 2.0 removes it; "
                           "without it an invalid timestamp raises, as in append()", DeprecationWarning,
                           skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
@@ -608,7 +604,6 @@ class Timelog(_CTimelog):
         site, so a long-running ingest loop sees it once; this counter makes
         recurring drops monitorable.
         """
-        import warnings
         warnings.warn("extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error",
                       DeprecationWarning, stacklevel=2)
         return self._extend_skipped

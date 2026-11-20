@@ -535,12 +535,12 @@ static int tl_py_unshared(PyObject* obj)
 }
 
 /* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273), with the
- * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275). */
-static PyObject* tl_py_copy(PyObject* exc)
+ * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275).
+ * The module comes from the module state: an import here, near the stack's end, can leave CPython's import lock held,
+ * and the process then hangs at its exit (F-289). */
+static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
 {
-    PyObject* mod = PyImport_ImportModule("copy");
-    PyObject* c = mod != NULL ? PyObject_CallMethod(mod, "copy", "O", exc) : NULL;
-    Py_XDECREF(mod);
+    PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
     if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {
         Py_CLEAR(c);
     }
@@ -714,7 +714,7 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
         if (listed && tl_py_unshared(exc)) {
             err = Py_NewRef(exc);
         } else if (listed) {
-            err = tl_py_copy(exc);
+            err = tl_py_copy(st, exc);
             raised = err == NULL ? PyErr_GetRaisedException() : NULL;
         }
         if (raised != NULL && !sig && !PyErr_GivenExceptionMatches(raised, PyExc_Exception)) {   /* F-274 */

@@ -1245,8 +1245,8 @@ mut("F-007-stream", "py", "killed", (PYF, "        return iter(tuple(pairs)) if 
                                      "        return iter(tuple(pairs))   # MUTANT: every input is read whole\n"),
     why="extend() reads an iterator whole before storing it; D3 streams it, so a bad row keeps the chunks before it "
         "(test_f007_an_iterator_streams_up_to_its_invalid_timestamp)")
-mut("F-019-deprecated", "py", "killed", (PYF, "        if insert_on_error is not None:\n            import os\n",
-                                         "        if False:   # MUTANT: no warning\n            import os\n"),
+mut("F-019-deprecated", "py", "killed", (PYF, "        if insert_on_error is not None:\n            warnings.warn(",
+                                         "        if False:   # MUTANT: no warning\n            warnings.warn("),
     why="extend(insert_on_error=...) is accepted without a DeprecationWarning, though 2.0 removes the keyword "
         "(test_f019_insert_on_error_true_skips_with_a_deprecation_warning)")
 
@@ -3597,9 +3597,16 @@ mut("F-270-common", "py", "killed",
     why="the common failure, a bad row after a commit, raises a copy of the input's error, not the error itself "
         "(test_f270_an_error_only_the_input_holds_is_raised_itself_with_its_note)")
 mut("F-270-copy", "py", "killed",
-    (PYT, "    PyObject* c = mod != NULL ? PyObject_CallMethod(mod, \"copy\", \"O\", exc) : NULL;\n",
+    (PYT, "    PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, \"copy\", \"O\", exc) : NULL;\n",
      "    PyObject* c = NULL;   /* MUTANT: no copy */\n"),
     kills=_F270, why=f"a shared error that copy.copy can rebuild comes as TimelogError, not as its own type ({_F270})")
+mut("F-289-lazy-copy", "py", "killed",   # MC-L-1
+    (PYT, "    PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, \"copy\", \"O\", exc) : NULL;\n",
+     "    PyObject* mod = st != NULL ? PyImport_ImportModule(\"copy\") : NULL;   /* MUTANT: a copy imports its module */\n"
+     "    PyObject* c = mod != NULL ? PyObject_CallMethod(mod, \"copy\", \"O\", exc) : NULL;\n    Py_XDECREF(mod);\n"),
+    kills="test_f289_a_write_imports_no_module",
+    why="the process's first copy imports Python's copy module: made near the stack's end, the import can leave "
+        "CPython's import lock held, and the process hangs at its exit (test_f289_a_write_imports_no_module)")
 mut("F-270-fallback", "py", "killed",
     (PYT, "        } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {\n",
      "        } else if ((err = tl_py_noted(err, keep)) == NULL && 0 && st != NULL) {   /* MUTANT */\n"),
@@ -3697,9 +3704,9 @@ mut("F-273-p4", "py", "killed",   # dur-g-6: lens g's plant P4
     why="the copy's test allows one more reference, copy.copy's say: a cached instance only its module holds takes the "
         "note, and the next call raises it with that count (test_f273_a_copy_other_code_holds_never_takes_the_note)")
 mut("F-275", "py", "killed",
-    (PYT, "        } else if (listed) {\n            err = tl_py_copy(exc);\n",
+    (PYT, "        } else if (listed) {\n            err = tl_py_copy(st, exc);\n",
      "        } else if (listed && !sig) {   /* MUTANT: a held Ctrl-C or exit is never copied */\n"
-     "            err = tl_py_copy(exc);\n"),
+     "            err = tl_py_copy(st, exc);\n"),
     kills=_F275,
     why="a SystemExit other code holds, raised while extend() copies a held error, comes as TimelogError, not as a "
         f"SystemExit with its code ({_F275})")
@@ -3796,9 +3803,9 @@ mut("F-276-bound", "py", "killed",   # dur-h-5
 # ---- verify-dur-h: a held stop's copy keeps its arguments (dur-h-8, lens h's plant P3) and the input's error as its
 # context (dur-h-4)
 mut("F-275-args", "py", "killed",   # dur-h-8: lens h's plant P3
-    (PYT, "        } else if (listed) {\n            err = tl_py_copy(exc);\n",
+    (PYT, "        } else if (listed) {\n            err = tl_py_copy(st, exc);\n",
      "        } else if (listed) {\n"
-     "            err = sig ? PyObject_CallNoArgs((PyObject*)Py_TYPE(exc)) : tl_py_copy(exc);   /* MUTANT: P3 */\n"),
+     "            err = sig ? PyObject_CallNoArgs((PyObject*)Py_TYPE(exc)) : tl_py_copy(st, exc);   /* MUTANT: P3 */\n"),
     kills=_F275,
     why="a held SystemExit(3) raised while extend() copies a held error comes as SystemExit() with no code: the process "
         f"exits 0, and a supervisor reads the stop as a clean exit ({_F275})")

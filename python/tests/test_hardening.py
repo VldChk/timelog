@@ -1812,6 +1812,51 @@ def test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error(run_iso
     assert [s for s in out if s[2:] != [True, False]] == []
 
 
+def test_f289_a_write_imports_no_module(run_isolated):
+    """F-289 (MC-L-1): the notes core imported Python's copy module on the process's first copy. Made near the stack's
+    end, that import could leave CPython's import lock held, and the process hung at its exit. Copy is imported with
+    the module now: a write whose error takes the copy path, through C or the facade, adds no module to sys.modules,
+    even in a process that never kept copy. No function of the facade imports a module but to_numpy() numpy."""
+    out = run_isolated(textwrap.dedent("""
+        import json, sys
+        from timelog import Timelog
+
+        side = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows
+        except ValueError as e:
+            held = e   # held, so a write copies it to drop that note
+        side.close()
+
+        class Ts:
+            def __index__(self):
+                raise held
+
+        sys.modules.pop("copy", None)   # as a process that never imported it
+        before = set(sys.modules)
+        out = []
+        for name, write in (("append", lambda log: log.append(Ts(), "x")), ("delete", lambda log: log.delete(0, Ts()))):
+            log = Timelog(maintenance="disabled")
+            try:
+                write(log)
+            except ValueError as e:
+                out.append([name, type(e) is ValueError and e is not held and e.__cause__ is held, e.__notes__])
+            log.close()
+        out.append(sorted(set(sys.modules) - before))
+        print(json.dumps(out))
+    """))
+    assert out[:2] == [["append", True, []], ["delete", True, []]], f"trigger not reached: no copy made: {out}"
+    assert out[2] == [], f"a write imported {out[2]}"
+    import ast
+    import pathlib
+
+    import timelog
+    for path in pathlib.Path(timelog.__file__).parent.glob("*.py"):
+        late = [(f.name, [a.name for a in n.names]) for f in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(f, ast.FunctionDef) for n in ast.walk(f) if isinstance(n, (ast.Import, ast.ImportFrom))]
+        assert late in ([], [("to_numpy", ["numpy"])]), f"{path.name}: a function imports a module: {late}"
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
 def test_f011_extreme_config_values_are_honoured_or_rejected():
     # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
