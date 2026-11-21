@@ -36,6 +36,14 @@ static inline int tl_py_dict_get_string_ref(PyObject* dict, const char* key, PyO
 #endif
 }
 
+/* PyObject_GetOptionalAttr (3.13+) is 3.12's exported _PyObject_LookupAttr: 1 and a new reference in *out when found,
+ * 0 when absent, which makes no AttributeError, -1 with an exception set on error. */
+#if PY_VERSION_HEX >= 0x030D0000
+#define TL_PY_GET_OPTIONAL_ATTR(obj, name, out) PyObject_GetOptionalAttr((obj), (name), (out))
+#else
+#define TL_PY_GET_OPTIONAL_ATTR(obj, name, out) _PyObject_LookupAttr((obj), (name), (out))
+#endif
+
 #ifndef TL_PY_TSAN_ENABLED
 #  if defined(__has_feature)
 #    if __has_feature(thread_sanitizer)

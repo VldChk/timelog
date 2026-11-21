@@ -908,7 +908,7 @@ def test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it(
     stored, so a retry doubled every row stored: a frozen dataclass error, a __notes__ that is not a list, a read-only
     one, a __setattr__ that drops the write. A change now counts only when it reads back; else TimelogError takes the
     note, raised from the error, which stays as it was. Built in the raise, or held, in the C stream and at the skip
-    warning (F-269)."""
+    warning (F-269). F-294: notes that are not an exact list are unknown, so TimelogError takes only the call's."""
     from timelog import TimelogError
 
     def rows(raise_it):
@@ -942,8 +942,66 @@ def test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it(
 
     log, err = _extend_with_skip_hook(hook, 2099)
     assert (type(err), type(err.__cause__), len(log), err.__notes__) == \
-        (TimelogError, _TupleNotes, 2048, ["the caller's context", _NOTE.format(2048)]), "at the skip warning"
+        (TimelogError, _TupleNotes, 2048, [_NOTE.format(2048)]), "at the skip warning"
     log.close()
+
+
+# One allocation failure at a time (k = 0..299) after the raise, in a child: an allocation failure can upset the
+# interpreter itself, and the parent must survive to report it.
+_F272_SWEEP = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog
+
+    NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+
+    def boom():
+        e = ValueError("upstream down")
+        e.add_note(NOTE.format(2048))   # another extend()'s note
+        return e
+
+    def run(k, held):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        keep = [boom()] if held else None
+
+        def rows():
+            for i in range(1100):
+                yield (i, i)
+            box = [keep[0] if held else boom()]
+            _testcapi.set_nomemory(k, k + 1)
+            raise box.pop()   # alone, only the raise holds it: its notes change in place
+        got = None
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        foreign = any("2048 record(s)" in str(n) for n in (getattr(got, "__notes__", None) or []))
+        log.close()
+        return type(got).__name__ + (" with note 2048" if foreign else "")
+
+    out = {}
+    for held in (False, True):
+        seen = {}
+        for k in range(300):
+            kind = run(k, held)
+            seen[kind] = seen.get(kind, 0) + 1
+        out["held" if held else "alone"] = seen
+    print(json.dumps(out))
+""")
+
+
+def test_f272_a_failed_write_never_leaves_another_call_s_note():
+    """F-272 under F-294: no error whose assignment can refuse a note reaches a write now, so the guard catches a write
+    that fails, as under memory exhaustion. An extend() stores 1,024 rows, then its input raises a ValueError carrying
+    another extend()'s note 2048: alone, so its notes change in place, or held, so a copy takes them. One allocation
+    fails at a time after the raise: no outcome may carry note 2048, which a loader reads as this call's."""
+    _need_set_nomemory()
+    out = _child(_F272_SWEEP)
+    for how, seen in out.items():
+        assert not [kind for kind in seen if kind.endswith("with note 2048")], f"{how}: {seen}"
+        assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
 
 
 class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type
@@ -1230,40 +1288,27 @@ def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
     one group twice at each of 40 levels cost 2**40 reads, and a write never ended. The walk now visits at most a
     million errors: a larger group counts as another call's outcome, as one nested too deep does. 20 levels ended
     before, after 2**20 reads, with the group as it was. dur-k-6: each note read counts as a visit, so 2,000 slots of
-    one error with 1,000 notes end too, where they read 2,000,000 notes before."""
-    from timelog import TimelogError
-
-    reads = [0]
-
-    class Leaf(ValueError):     # counts the walk's reads of its notes
-        @property
-        def __notes__(self):
-            reads[0] += 1
-            raise AttributeError("__notes__")
-
-    class Noted(ValueError):    # counts them too, and has 1,000 notes of its own
-        @property
-        def __notes__(self):
-            reads[0] += 1
-            return [f"retry {i}" for i in range(1000)]
-
-    group = ExceptionGroup("tasks", [Leaf("a lookup")])
+    one error with 1,000 notes end too, where they read 2,000,000 notes before. F-294: the walk runs no code, so
+    plain errors with notes in a list make the shapes, and the outcome alone shows that the walk ended at its budget:
+    walked to its end, either group finds nothing and passes as it is."""
+    noted = ValueError("a lookup")
+    noted.__notes__ = [f"retry {i}" for i in range(1000)]
+    group = ExceptionGroup("tasks", [ValueError("a lookup")])
     for _ in range(20):
         group = ExceptionGroup("shared", [group, group])
-    for shape, limit in ((group, 1_000_000), (ExceptionGroup("tasks", [Noted("a lookup")] * 2000), 1000)):
+    for shape in (group, ExceptionGroup("tasks", [noted] * 2000)):
         class Ts:
             def __index__(self):
                 raise shape
 
         for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
                              ("delete", lambda log: log.delete(0, Ts()))):
-            reads[0] = 0
             log = Timelog(maintenance="disabled")
             log.extend([(1, "a"), (2, "b")])
             with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
                 delete(log)
-            got = (type(ei.value).__name__, ei.value.__cause__ is shape, len(log), reads[0] <= limit)
-            assert got == ("TimelogError", True, 2, True), f"{name}: {reads[0]:,} reads"   # no repr of the group
+            got = (type(ei.value).__name__, ei.value.__cause__ is shape, len(log))
+            assert got == ("TimelogError", True, 2), f"{len(shape.exceptions)} members, {name}"   # no repr of it
             log.close()
 
 
@@ -1354,10 +1399,11 @@ def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
 
 
 def test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk(run_isolated):
-    """F-281 (dur-i-2): the walk reads a member's __notes__, as except* does, and that read can make another write
-    whose error is such a group again, so walks nest, each up to 100 C frames deep. dur-h-5 had dropped the recursion
-    guard for the depth bound, and 3.13 crashed on groups 95 deep. The guard is back beside the bound, and its refusal
-    counts as another call's outcome. A child process: a crash must fail the test, not end pytest."""
+    """F-281 (dur-i-2): the walk read a member's __notes__, as except* does, and that read could make another write
+    whose error is such a group again, so walks nested, each up to 100 C frames deep. dur-h-5 had dropped the recursion
+    guard for the depth bound, and 3.13 crashed on groups 95 deep. F-294 (dur-o-4): the walk runs no code now, so no
+    walk nests: a member whose class defines __notes__ counts unread as another call's outcome, and the group comes as
+    TimelogError raised from it. A child process: a crash must fail the test, not end pytest."""
     assert run_isolated(textwrap.dedent("""
         import json
         from timelog import Timelog
@@ -1382,9 +1428,9 @@ def test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk(run
             log.append(Ts(), "outer")
             got = "returned"
         except BaseException as e:
-            got = type(e).__name__
-        print(json.dumps([got, len(log), reads[0] > 1]))
-    """)) == ["ExceptionGroup", 0, True]
+            got = f"{type(e).__name__} from {type(e.__cause__).__name__}"
+        print(json.dumps([got, len(log), reads[0]]))
+    """)) == ["TimelogError from ExceptionGroup", 0, 0]
 
 
 def test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test():
@@ -1485,7 +1531,10 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
     """F-283 (verify-dur-h's v04): the facade's deletes gave an error of a bound's or a step's code only the busy test,
     so another extend()'s note on it passed on, where the C deletes drop it. They now take the notes core,
     Timelog._renote, as the C deletes do: what comes carries no other call's note, and the error the caller's code
-    holds keeps its own. dur-k-4: a slice's start bound too."""
+    holds keeps its own. dur-k-4: a slice's start bound too. dur-o-5: another extend()'s TimelogError, which a busy
+    error its input let out made, with that call's note: the renote reads the notes of every error it did not build."""
+    from timelog import TimelogBusyError, TimelogError
+
     side = Timelog(maintenance="disabled", busy_policy="silent")
     with pytest.raises(ValueError) as ei:
         side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
@@ -1493,13 +1542,33 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
     noted = ei.value
     assert noted.__notes__ == [_NOTE.format(2048)]   # trigger reached
 
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def busy_rows():   # 1,100 rows, then another write's busy error: no worker drains the full sealed queue
+        yield from ((10_000 + j, j) for j in range(1100))
+        busy.append(0, 0)
+
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(TimelogError) as ei:
+        side.extend(busy_rows())
+    side.close()
+    busy.close()
+    ours = ei.value
+    assert ours.__notes__ == [_NOTE.format(1024)]   # trigger reached
+    raised = [noted]
+
     class Ts:
         def __index__(self):
-            raise noted
+            raise raised[0]
 
     class Step(int):
         def __ne__(self, other):
-            raise noted
+            raise raised[0]
 
     deletes = [("delete_range", lambda log: log.delete_range(0, Ts())), ("delete", lambda log: log.delete(0, Ts())),
                ("delete(ts)", lambda log: log.delete(Ts())), ("cutoff", lambda log: log.cutoff(Ts())),
@@ -1508,14 +1577,17 @@ def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
                ("del log[ts:b]", lambda log: log.__delitem__(slice(Ts(), 10))),
                ("del log[ts:]", lambda log: log.__delitem__(slice(Ts(), None))),
                ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))))]
-    for name, delete in deletes:
-        log = Timelog(maintenance="disabled")
-        log.extend([(1, "a"), (2, "b")])
-        with pytest.raises(ValueError) as ei:
-            delete(log)
-        assert (getattr(ei.value, "__notes__", []), ei.value.__cause__ is noted, len(log)) == ([], True, 2), name
-        log.close()
-    assert noted.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+    for held, kind, note in ((noted, ValueError, 2048), (ours, TimelogError, 1024)):
+        raised[0] = held
+        for name, delete in deletes:
+            log = Timelog(maintenance="disabled")
+            log.extend([(1, "a"), (2, "b")])
+            with pytest.raises(kind) as ei:
+                delete(log)
+            assert (getattr(ei.value, "__notes__", []), ei.value.__cause__ is held, len(log)) == ([], True, 2), \
+                f"{kind.__name__}, {name}"
+            log.close()
+        assert held.__notes__ == [_NOTE.format(note)], "the error the caller holds changed"
 
 
 class _Wrapper(ValueError):   # a task wrapper that shows its inner error's notes, as code that wraps a cause can
@@ -1570,6 +1642,86 @@ def test_f288_a_notes_read_that_fails_hides_no_other_extend_s_note():
                 assert got == ("TimelogError", True, [], 2), (shape, fail.__name__, name, got)
                 log.close()
     assert inner.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+
+
+def test_f294_a_write_reads_notes_only_where_no_code_runs():
+    """F-294 (dur-o-4): the notes core read an input error's __notes__ through its class's own code: a property, a
+    __getattr__, a __getattribute__ or a list subclass's __iter__. Near the stack's end such code can answer [] or
+    another error, and a held wrapper of another extend()'s error passed as is: a loader that read its notes later
+    resumed after rows never stored. Notes are read only from an exact list in the error's own __dict__, under the
+    generic attribute access; any other error's notes are unknown, so it, or a group holding it, comes as TimelogError
+    raised from it, and no code of it runs, which each class here counts at a normal depth."""
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    inner = ei.value
+    assert inner.__notes__ == [_NOTE.format(2048)]   # trigger reached
+    calls = [0]
+
+    class Prop(ValueError):         # a task wrapper that shows its inner error's notes
+        @property
+        def __notes__(self):
+            calls[0] += 1
+            return inner.__notes__
+
+    class GetAttr(ValueError):      # one that delegates what it lacks
+        def __getattr__(self, name):
+            calls[0] += 1
+            return getattr(inner, name)
+
+    class GetAttribute(ValueError):
+        def __getattribute__(self, name):
+            calls[0] += 1
+            return inner.__notes__ if name == "__notes__" else super().__getattribute__(name)
+
+    class SetAttr(ValueError):      # its notes in its own dict, and a __setattr__ that logs each change
+        def __setattr__(self, name, value):
+            calls[0] += 1
+            super().__setattr__(name, value)
+
+    class IterNotes(list):          # notes a loader reads through a Python __iter__
+        def __iter__(self):
+            calls[0] += 1
+            return iter(inner.__notes__)
+
+    def setattr_err():
+        e = SetAttr("a lookup")
+        e.__dict__["__notes__"] = list(inner.__notes__)
+        return e
+
+    def iter_err():
+        e = ValueError("a lookup")
+        e.__notes__ = IterNotes()
+        return e
+
+    makers = {"property": lambda: Prop("a lookup"), "__getattr__": lambda: GetAttr("a lookup"),
+              "__getattribute__": lambda: GetAttribute("a lookup"), "__setattr__": setattr_err,
+              "a list subclass": iter_err}
+    writes = {"append": lambda log, ts: log.append(ts, "x"), "delete_range": lambda log, ts: log.delete_range(0, ts),
+              "delete": lambda log, ts: log.delete(0, ts)}
+    for shape, make in makers.items():
+        for group in (False, True):
+            for name, write in writes.items():
+                held = make()
+                held = ExceptionGroup("tasks", [held]) if group else held
+
+                class Ts:
+                    def __index__(self, held=held):
+                        raise held
+
+                rows = [] if name == "append" else [(1, "a"), (2, "b")]
+                log = Timelog(maintenance="disabled")
+                log.extend(rows)
+                calls[0] = 0
+                try:
+                    write(log, Ts())
+                    got = ("returned",)
+                except BaseException as e:   # noqa: BLE001 - what the write raised, whatever it is
+                    got = (type(e).__name__, e.__cause__ is held, getattr(e, "__notes__", []), len(log) == len(rows),
+                           calls[0])
+                assert got == ("TimelogError", True, [], True, 0), (shape, group, name, got)
+                log.close()
 
 
 # Lens k's shape for the stack's end (dur-k-1, dur-k-3, dur-k-5): a write made in a json.dumps default hook nested
@@ -1708,7 +1860,9 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
     """F-288 (dur-m-1), lens m's m02: a task wrapper whose __notes__ property shows another extend()'s note, held,
     alone or in a group as asyncio.TaskGroup raises it, is raised by a write's bound at each of the last 60 depths.
     Near the stack's end the property could not run, and the write passed the error on as is with that note. Now no
-    outcome carries it, nothing is stored or applied, and a TimelogError comes from the error itself."""
+    outcome carries it, nothing is stored or applied, and a TimelogError comes from the error itself. F-294 (dur-o-4,
+    dur-o-5): lens o's wrappers, whose property answers [] or LookupError there, and notes in a list subclass whose
+    __iter__ is Python code, which a read that runs it can take for none."""
     out = run_isolated(_EDGE + textwrap.dedent("""
         class Proxy(ValueError):   # a task wrapper that shows its inner error's notes
             def __init__(self, inner):
@@ -1718,6 +1872,33 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
             @property
             def __notes__(self):
                 return self.inner.__notes__
+
+        class Quiet(Proxy):   # a defensive one: [] when anything fails, as at the stack's end
+            @property
+            def __notes__(self):
+                try:
+                    str(self.inner)
+                    return self.inner.__notes__
+                except Exception:
+                    return []
+
+        class Lookup(Proxy):   # one that reports a failure as its own error type
+            @property
+            def __notes__(self):
+                try:
+                    str(self.inner)
+                    return self.inner.__notes__
+                except RecursionError as e:
+                    raise LookupError("notes unavailable") from e
+
+        class IterNotes(list):   # notes kept in a list subclass whose __iter__ is Python code
+            def __iter__(self):
+                return super().__iter__()
+
+        def listed(inner):
+            e = ValueError("a lookup")
+            e.__notes__ = IterNotes(inner.__notes__)
+            return e
 
         def held():   # another log's extend(): 2,048 rows, then a bad row; its error, with that call's note
             side = Timelog(maintenance="disabled", busy_policy="silent")
@@ -1735,10 +1916,11 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
             inner = held()
             out = [noted(inner)]
             two = [(1, "a"), (2, "b")]
-            for shape in ("wrapper", "group", "deep group"):
-                err = Proxy(inner)
-                if shape != "wrapper":
-                    err = ExceptionGroup("tasks", [err] if shape == "group" else
+            leaves = {"wrapper": Proxy, "quiet": Quiet, "lookup": Lookup, "list subclass": listed}
+            for shape in (*leaves, *(f"{k} in a group" for k in leaves), "wrapper in a deep group"):
+                err = leaves[shape.split(" in a ")[0]](inner)
+                if " in a " in shape:
+                    err = ExceptionGroup("tasks", [err] if shape.endswith(" a group") else
                                          [ValueError("a lookup"), ExceptionGroup("loads", [err])])
 
                 class Ts:

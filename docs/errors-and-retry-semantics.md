@@ -65,9 +65,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
   notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
   `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
-  recursion guard refuses, or whose member's `__notes__` it cannot read there; where that happens differs by build
-  and thread. The bounds hold for one search: a member's `__notes__` that makes another write starts that write's
-  own search, so members that do so in groups nested within each other multiply the reads.
+  recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
+  notes the search cannot read without running the member's code, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too.
@@ -118,10 +117,12 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. So does one whose
-  `__notes__` cannot be read near the stack's end: its notes are unknown. An exception that is
-  not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be copied comes as
-  `TimelogError`, which an `except Exception` clause takes.
+  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. Any write reads an
+  error's notes only from a list in its own `__dict__`, where none of its code runs, so an error whose class
+  overrides attribute access or defines `__notes__`, or whose `__notes__` is not a list, comes as `TimelogError`
+  raised from it, alone or in a group, even with no note to add or drop.
+  An exception that is not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be
+  copied comes as `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
   `extend()` of another log, comes as `TimelogError` raised from it, with the call's own note, as a group with
   another write's `TimelogBusyError` does: `except*` hands a handler that member, and its note is not this call's.
@@ -158,8 +159,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a
   failed call stored are the first ones of its input, the count now minus the count before. That holds only when no
   row was skipped and no other write or delete changed the window between the counts: hold what serializes your
-  writes from the first count to the second. On 3.13 a thread with a stack of about 1 MiB can still crash when an
-  error's `__notes__` property makes another write, as before 1.5.0.
+  writes from the first count to the second.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
   the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
   finished, while it frees its input or returns: the write is then stored, and no note says so. So a
