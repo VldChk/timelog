@@ -677,10 +677,13 @@ class Program:
             if isinstance(e, KeyboardInterrupt):
                 self.c["ki"] += 1
                 self.c["ki_timer"] += TIMER in e.args
-                want, got = s.L.state(t1, t2), self.rows_of(s.log[t1:t2])
-                if got and got != want:
-                    raise Loss(f"a Ctrl-C half applied delete [{t1}, {t2}): {len(got)} of {len(want)} rows left")
-                applied = not got
+                # whole or not at all, each followed by what its drain queued, which ran after it (dur-n-1)
+                got = self.rows_of(s.log[t1:t2])
+                gone, kept = self.queued([], t1, t2), self.queued(s.L.state(t1, t2), t1, t2)
+                if got not in (gone, kept):
+                    raise Loss(f"a Ctrl-C half applied delete [{t1}, {t2}): {len(got)} rows read, {len(gone)} if "
+                               f"applied, {len(kept)} if not")
+                applied = got == gone
             elif (isinstance(e, MemoryError) and self.faulting) or isinstance(e, ok) or (
                     not valid and isinstance(e, (ValueError, TypeError, OverflowError))):
                 applied = False
@@ -692,6 +695,19 @@ class Program:
             self.commit(s)
         self.flushq(s)
         self.settle(s)
+
+    def queued(self, rows, t1, t2):
+        """rows, sorted (ts, pid) of [t1, t2), after the hostile effects queued so far, in their order."""
+        c = Counter(rows)
+        for what, a, b in self.queue:
+            if what == "add" and t1 <= a < t2:
+                c[(a, b)] += 1
+            elif what == "del":
+                for k in [k for k in c if a <= k[0] < b]:
+                    del c[k]
+            elif what == "close":
+                c.clear()
+        return sorted(c.elements())
 
     def maint(self, s, call):
         """flush(), compact(), maint_step(): never a change of rows; MemoryError only under faults."""
@@ -714,7 +730,8 @@ class Program:
         self.arm(self.act if on else None, on)
         try:
             return call()
-        finally:
+        finally:   # no Ctrl-C of a timer's lands in the restore: it would leave the hostile action armed (dur-n-1)
+            self.inflight = False
             self.arm(*was)
 
     def arm(self, act, on):
@@ -2616,22 +2633,29 @@ def rlimit(seed):
         pass
     finally:
         resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
-    for i in range(c):
-        part = rows[i * blk:(i + 1) * blk]
+    def book(i, m):
+        p.c["rlimit_memerrors"] += outcome[i] != 1
+        for ts, pid in [(t, p.pid_of(o)) for t, o in rows[i * blk:i * blk + m]]:   # no loop variable keeps a payload
+            s.L.add(ts, pid)                                                       # alive
+
+    late = []   # extend() calls with a MemoryError and no note (D6): read back once every other call is booked, as
+    for i in range(c):   # the next call's first row can share their last timestamp (dur-n-13)
         if outcome[i] == 1:
-            m = blk
+            book(i, blk)
         elif outcome[i] < 0:   # appends: the ones before the failing row
-            m = -outcome[i]
+            book(i, -outcome[i])
         elif i % 3 == 1:
             note = note_of(type("E", (), {"__notes__": notes[i] or ()})())
-            m = note if note is not None else p.readback(s, part, 0)
             p.c["notes"] += note is not None
+            if note is None:
+                late.append(i)
+            else:
+                book(i, note)
         else:
-            m = 0
-        p.c["rlimit_memerrors"] += outcome[i] != 1
-        for ts, pid in [(t, p.pid_of(o)) for t, o in part[:m]]:   # no loop variable keeps a payload alive
-            s.L.add(ts, pid)
-    del rows, objs, part
+            book(i, 0)
+    for i in late:
+        book(i, p.readback(s, rows[i * blk:(i + 1) * blk], 0))
+    del rows, objs
     p.check()
     p.close(s)
     return p
