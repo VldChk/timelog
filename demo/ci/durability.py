@@ -1414,6 +1414,18 @@ class Program:
                 self.write(s, [(ts, o)], call, valid=False)
             self.delete(s, 5, 4, lambda: s.log.delete(5, 4), valid=False)
             self.delete(s, TL_TS_MAX, TL_TS_MAX, lambda: s.log.delete(TL_TS_MAX), valid=False)
+        for form, call in (("append()", lambda u: u.append(1 << 48, None)),   # the unit warning as an error on a log
+                           ("bulk_append()", lambda u: u.bulk_append(array("q", [1 << 48, 1 << 48]), [None] * 2))):
+            u = Timelog(maintenance="disabled", busy_policy="silent")   # of its own: no draw, and it fires once per
+            try:                                                        # open log: the program's may have spent it
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", UserWarning)
+                    call(u)
+            except UserWarning:
+                expect(len(u) == 0, f"{form} raised the time-unit warning as an error with {len(u)} row(s) stored "
+                                    "(dur-n-8)")
+            finally:
+                u.close()
         if self.s.opts.get("time_unit") is None and r.random() < .3:   # the unit warning raised under -W error, by
             o, f = self.pay(), r.randrange(3)   # each write (dur-n-8)
             rows = [(1 << 48, o), ((1 << 48) + 1, o)][:1 if f == 0 else 2]
