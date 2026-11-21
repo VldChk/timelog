@@ -1817,9 +1817,12 @@ def test_f289_a_write_imports_no_module(run_isolated):
     """F-289 (MC-L-1): the notes core imported Python's copy module on the process's first copy. Made near the stack's
     end, that import could leave CPython's import lock held, and the process hung at its exit. Copy is imported with
     the module now: a write whose error takes the copy path, through C or the facade, adds no module to sys.modules,
-    even in a process that never kept copy. No function of the facade imports a module but to_numpy() numpy."""
+    even in a process that never kept copy. No function of the facade imports a module but to_numpy() numpy.
+    F-292 (dur-o-1): CPython's display of a write's warning imports linecache and tokenize, the same hang on 3.14; the
+    package imports both, so no warning write adds a module either."""
     out = run_isolated(textwrap.dedent("""
-        import json, sys
+        import json, sys, warnings
+        from array import array
         from timelog import Timelog
 
         side = Timelog(maintenance="disabled", busy_policy="silent")
@@ -1844,10 +1847,28 @@ def test_f289_a_write_imports_no_module(run_isolated):
                 out.append([name, type(e) is ValueError and e is not held and e.__cause__ is held, e.__notes__])
             log.close()
         out.append(sorted(set(sys.modules) - before))
+
+        warnings.simplefilter("always")   # each warning is shown by CPython's own display, which a hook only counts
+        show, shown = warnings.showwarning, []
+        warnings.showwarning = lambda *a, **k: shown.append(a[1].__name__) or show(*a, **k)
+        for name, write in (("append's time-unit warning", lambda log: log.append(10**16, "us-like")),
+                            ("bulk_append's", lambda log: log.bulk_append(array("q", [10**16]), ["us-like"])),
+                            ("extend's stream's", lambda log: log.extend(iter([(10**16, "us-like")]))),
+                            ("insert_on_error", lambda log: log.extend([(1, "a"), ("x", "b")], insert_on_error=True)),
+                            ("extend_skipped", lambda log: log.extend_skipped),
+                            ("a deprecated keyword",
+                             lambda log: Timelog(maintenance="disabled", adaptive_target_records=1000).close())):
+            log = Timelog(maintenance="disabled")   # no time_unit: a us-like timestamp warns, once per log
+            before, shown[:] = set(sys.modules), []
+            write(log)
+            out.append([name, bool(shown), sorted(set(sys.modules) - before)])
+            log.close()
         print(json.dumps(out))
     """))
     assert out[:2] == [["append", True, []], ["delete", True, []]], f"trigger not reached: no copy made: {out}"
     assert out[2] == [], f"a write imported {out[2]}"
+    assert [w for w in out[3:] if not w[1]] == [], f"trigger not reached: no warning shown: {out[3:]}"
+    assert [w for w in out[3:] if w[2]] == [], f"a write's warning imported modules: {out[3:]}"
     import ast
     import pathlib
 
