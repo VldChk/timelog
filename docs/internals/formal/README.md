@@ -1,26 +1,73 @@
 # Formal models and bounded proofs
 
-The formal half of timelog's no-data-loss checks (F-261). TLA+ models, checked by TLC, follow a record from its insert
-to every later read and its payload to its release. Bounded proofs run the real C of six functions over every input
-within a bound, by CBMC or by an exhaustive enumeration. Each model and each proof was first shown to fail on a planted
-bug. Every action and every harness names the C lines it stands for at 5476c3e; the outcome model's name them at
-2e4d8dd. CI builds and runs none of this.
+The formal half of timelog's no-data-loss checks, for the C engine, the payload drain, a Python write's outcome and
+its waits, each within the bounds its section states. TLA+ models, checked by TLC, follow a record from the engine's
+acceptance, TL_OK or TL_EBUSY, to every later read, its payload to its release, and a Python write to the end of its
+waits and to what it tells its caller. Bounded proofs run the real C of six functions over every input within a
+bound, by CBMC or by an exhaustive enumeration. Each model and each proof was first shown to fail on a planted bug.
 
-## The guarantee checked
+Every result holds within its bound only: the operation counts, timestamps, windows, threads and queue lengths each
+configuration and harness names. Reads through the exports and the iterators are outside every model here, and so are
+the log's close and reopen.
 
-- A snapshot taken at op_seq s yields each stored record r with r <= s exactly once when no delete d with r < d <= s
-  covers its timestamp. It yields such a record not at all when one does, and it yields nothing else.
-- `on_drop` gets a record at most once, and only once it is deleted and held by no live source.
-- The binding never releases a payload while a live reader's snapshot can still yield it.
-- A write tells its caller what it stored: a loader that follows `docs/errors-and-retry-semantics.md` counts each
-  call's rows as the log holds them, no raised error carries another call's `extend()` note, and no write changes an
-  error other code holds. This holds while no signal handler lets out a `TimelogBusyError`, see `OCp_*` below.
+A rule for every claim made from these checks: a "no loss" sentence names its layer, its bound and what it leaves
+out, in the same sentence. A summary that drops one of the three is wrong, however it travels.
+
+## The guarantee as a chain
+
+A row a program writes is kept when every link below holds. Each link names its layer, the checks behind it, their
+bound and the gap they leave.
+
+1. A call's outcome. A write tells its caller what it stored: a loader that follows
+   `docs/errors-and-retry-semantics.md` counts each call's rows as the log holds them, no raised error carries another
+   call's `extend()` note, and no write changes an error other code holds. Layer: the binding and the facade. Checks:
+   `tla/binding/Outcome.tla`, and `demo/ci/durability.py`, the harness L1. Bound: one loader, one call with up to 4
+   failures or two calls with one each, inputs of up to 3 chunks; L1 checks the programs it draws, 40 in every py leg
+   of the test matrix. Gap: threads beside the loader, CPython's internals beyond the failures the model lists, and a
+   signal handler that lets out another write's `TimelogBusyError`, which the docs forbid: F-296, `OCp_*` below.
+2. A write's waits. A write that waits for a lock or for room in the sealed queue ends, and then reports its rows as
+   the docs say; a busy flush stores no row twice and drops none. Layer: the binding's locks, the engine's
+   backpressure and `tl_flush`'s hand-off. Checks: `tla/binding/WriterLock.tla`, `tla/binding/Backpressure.tla` and
+   `tla/binding/FlushPublish.tla`. Bound: one writer beside one long call and one read on free-threaded builds, and
+   beside both without bound on GIL builds; a sealed queue of one memrun, waits of 2 ticks, 3 calls of up to 2
+   chunks. Gap: real time, two timing assumptions of the free-threaded retry loop, and FW-1: a memrun that a failed
+   `tl_flush` sealed waits for the worker's timed wake-up.
+3. Engine acceptance to every read. A snapshot taken at op_seq s yields each stored record r with r <= s exactly once
+   when no delete d with r < d <= s covers its timestamp. It yields such a record not at all when one does, and it
+   yields nothing else. `on_drop` gets a record at most once, and only once it is deleted and held by no live source.
+   Layer: the C engine. Checks: `tla/RecordLife.tla` and the bounded proofs. Bound: up to 5 operations, 2 timestamps,
+   2 windows and 2 sealed memruns; each proof's bound in its table. Gap: allocation failure in RecordLife, pages and
+   the order inside a source, and the loop of `tl_kmerge_iter_l1_stop`; "What the models leave out" lists the rest.
+4. Payload life. The binding never releases a payload while a live reader's snapshot can still yield it. Layer: the
+   binding's payload drain. Checks: `tla/binding/DrainGate.tla`, `tla/binding/Drain2.tla` and
+   `tla/binding/Drain3.tla`. Bound: 2 or 3 records, 1 or 2 readers. Gap: allocation failure and `tp_traverse`.
+5. The docs' advice. The examples and the retry recipe a user copies run as written. Layer: the docs. Checks:
+   `python/tests/test_docs_examples.py`. Bound: each example once. Gap: the recipe runs on a log no second writer
+   changes.
+
+The links leave out the log's close and reopen; of interpreter exit, only WriterLock's finalization step is modelled.
 
 ## Tools
 
 TLC 2.19, the `tla2tools.jar` of the TLA+ tools release v1.7.4
 (https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4), on Java 21. CBMC 6.11. GCC with ASan and UBSan for the
 enumerations.
+
+## CI and the cited lines
+
+`.github/workflows/formal-models.yml` runs two checks on every pull request that changes the code or these files, and
+on main. `cite_check.py` fails when the text under a citation has changed: `cited-lines.txt` holds a hash of each
+cited range's text at 6ce7dbb. `run_models.py` runs each configuration of `ci-models.txt` and fails when one gives
+another result than its line: a pass, or the property its planted bug must break. The list holds RL_cache and the
+other configurations of up to 1.4 million states; the larger ones run by hand. Run the list with TLA2TOOLS and
+TLC_STATES set as below, `python3 docs/internals/formal/run_models.py`, or name configurations to run only those.
+
+RecordLife and the proofs were mapped at 5476c3e, and every line they cite is the same at 6ce7dbb. The drain and
+flush models' line numbers were moved to 6ce7dbb over unchanged code. Outcome was checked at 2e4d8dd, whose code
+6ce7dbb shares. WriterLock and Backpressure were written at 6ce7dbb. When the code under a citation changes, move the
+citation to the code it stands for, rerun the models that cite it, then record the new text:
+
+    python3 docs/internals/formal/cite_check.py --update COMMIT
 
 ## TLA+ models
 
@@ -34,6 +81,12 @@ the 3 GB heap.
 
 The binding models run the same way from `tla/binding`. Counts below are distinct states. With these flags and the
 state files on disk, no run went above 3.4 GB of memory.
+
+A run with no error finds the same count with any number of workers. A run that stops at an error does not: its count
+and its trace depend on the workers. With 2 workers phantom_del's trace has 3 states, not 2, and FP_bug_dec_spur's 32,
+not 23. A liveness error's count varies even with one worker, as TLC checks liveness at intervals: WL_ft_wide
+stopped at 9,103 states in one run and 7,345 in another. `ci-models.txt` lists one worker's counts from one run; a
+table below gives the count of the run that first checked it.
 
 ### RecordLife.tla
 
@@ -98,12 +151,18 @@ Two variants change no read, so no bound can catch them:
   force-drains at the last reference. It adds ForceClean. With WorkerK the remover is the background worker, which
   pushes and never drains; with NoSpecial the second reader exits as the first does, so the closer runs once every
   reader is gone. The model has no live table: in the C, `tl_py_live_release_all` then releases every payload
-  reference still counted (`bindings/cpython/src/py_handle.c:594`), so a force drain that skips nodes leaks the
+  reference still counted (`bindings/cpython/src/py_handle.c:648`), so a force drain that skips nodes leaks the
   nodes, not the payloads.
 - `Outcome.tla`: what a write tells its caller, the error it raises and its `extend()` note, as a loader that follows
   the docs reads them. Invariants LoaderExact, NoForeignNote and HeldUnchanged; its own section follows the table.
 - `FlushPublish.tla`: the flush_mu hand-off between `tl_flush`, the worker's flushes and the compaction publish.
   Invariants TypeOK, HandOff and WaitGivesUp; liveness FFinishes and WaitEnds.
+- `WriterLock.tla`: the writer's lock waits, `core_lock`'s free-threaded retry loop and the op token, beside a long
+  call, a reader, the GIL, stop-the-world and finalization. Invariants WaitsOnlyForWork and GcTraverseConsistent;
+  liveness WriterFinishes. Its own section follows the outcome model's.
+- `Backpressure.tla`: a write's wait for room in the sealed queue, the busy policies and the busy flush, the worker
+  and its stop and start, on a tick clock. Invariants RowsAsDocs, BusyAsDocs and WaitEndsByRelief; liveness
+  WriterCallEnds and WriterGetsRoom. Its own section follows WriterLock's.
 
 Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` regenerates it.
 
@@ -254,6 +313,123 @@ after the input's raise, k from 0 to 299, with CPython's `MemoryError` free list
 per call and build. Every outcome is one the model allows for that shape and that failure, and none broke an
 invariant.
 
+### Liveness names the waiting party
+
+October's model of the GIL build checked that an unrelated thread kept running, and it passed the F-001 fix that
+later starved writers. Each liveness property here names the party that waits. WriterFinishes, WriterCallEnds and
+WriterGetsRoom name the writer. FlushPublish's FFinishes and WaitEnds name the thread in `tl_flush`: the writer's own
+`flush()` or its busy flush. DrainGate's Released names the payload whose release it claims. No other model states
+liveness.
+
+### The writer's lock waits: `tla/binding/WriterLock.tla`
+
+The lock waits of a writer W in the binding at 6ce7dbb, after October's M1. On free-threaded builds `core_lock` is
+taken by F-001's retry loop: try, else wait detached until the lock is free, re-attach and try again. A long call
+holds the op token: `flush`, `compact`, `maint_step`, `stop_maintenance`, a backpressure wait or a busy flush. Beside
+W run L, which makes long calls, and R, which reads. The runtime is in the model: the GIL on GIL builds, collections
+that stop the world on free-threaded builds, `tp_traverse` read without a lock, and interpreter finalization, which
+freezes a daemon thread when it next attaches. Each engine call is one step.
+
+- WriterFinishes, liveness: a call of W's that starts ends.
+- WaitsOnlyForWork: W never waits for a lock whose owner is itself waiting to attach, for the GIL, for a stop's end or
+  after finalization froze it.
+- GcTraverseConsistent: `tp_traverse` reports the log's payload edges the same way in both passes of one collection.
+
+W's lock waits, its attaches and a stop's suspensions are strongly fair; the other steps of a call are weakly fair.
+Starting a call, releasing a snapshot, a collection and finalization have no fairness: the program chooses them.
+
+| Configuration | What it runs | Result |
+|---|---|---|
+| `WL_gil.cfg` | GIL build; L and R call without bound; finalization | no error, 342 states, depth 30 |
+| `WL_ft.cfg` | free-threaded; one long call, one read, one collection; finalization | no error, 19,805 states, depth 39 |
+| `WL_ft_wide.cfg` | `WL_ft.cfg` without InstantAtomic | WriterFinishes fails, 20-state lasso, 9,103 states |
+| `WL_ft_unbounded.cfg` | free-threaded; R reads without bound | WriterFinishes fails, 15-state lasso, 103 states |
+
+The two failures are the retry loop's limits. InstantAtomic says a try never lands inside another waiter's
+back-to-back acquire and release; without it two waiters can trade the lock without end. A reader without bound can
+take the lock in every gap between W's wait and W's next try. No queue orders the waiters, so only the scheduler ends
+either run. No real build was run to show either one.
+
+Each `WLv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's header names each one.
+
+| Configuration | Planted bug | Result |
+|---|---|---|
+| `WLv_fourline.cfg` | V-FIX-2: the 4-line change, the free-threaded waits on GIL builds too | WriterFinishes fails, 33-state lasso, 74 states |
+| `WLv_aswritten_fin.cfg` | FIXSTACK-1: F-001's first fix re-attaches owning `core_lock`; finalization freezes it | WriterFinishes fails, 17-state lasso, 2,486 states |
+| `WLv_aswritten_v140.cfg` | FIXSTACK-2: the same fix beside 1.4.0's long calls on a GIL build, a convoy | WaitsOnlyForWork fails, 15-state trace, 115 states |
+| `WLv_opafter.cfg` | CP4-C-2: the op token given back after re-attaching | WriterFinishes fails, 17-state lasso, 33 states |
+| `WLv_attachedwait_park.cfg` | F-001 as in 1.4.0: `core_lock` waited for attached, and `pin_lock` parks | WriterFinishes fails, 23-state lasso, 9,632 states |
+| `WLv_park_fin.cfg` | F-167 and V-FIX-1: `pin_lock` parks under `core_lock`; finalization freezes its owner | WriterFinishes fails, 21-state lasso, 4,805 states |
+| `WLv_trylocktrav.cfg` | F-001's traverse half: `tp_traverse` try-locks `core_lock` | GcTraverseConsistent fails, 16-state trace, 2,801 states |
+| `WLv_attachedwait.cfg` | F-001's lock half alone | no error, 5,975 states: since F-167, `pin_lock` never parks, so either half alone breaks the cycle, as CP3-A-1 found |
+| `WLv_v140.cfg` | F-002 alone: a long call holds `core_lock` detached, GIL build | no error, 132 states: W's own wait is the same; F-002's harm is the other threads' freeze |
+
+What WriterLock leaves out: the engine, payloads and the drain's work beyond its `pin_lock` hold, close and reopen,
+and time. F-003's harm, a wait that held the GIL and `core_lock`, fell on other threads; the writer waits the same.
+
+### The write's backpressure wait: `tla/binding/Backpressure.tla`
+
+A write's wait for room in the sealed queue at 6ce7dbb, after October's M6. The binding opens the engine with
+`sealed_wait_ms` 0, so a write whose seal finds the queue full returns TL_EBUSY at once. The binding then waits in
+`tl_wait_backpressure` up to the configured `sealed_wait_ms`, under the op token and detached, and applies its busy
+policy: raise, silent, or flush by a busy flush, `tl_flush`. A call is an `append` or an `extend()` of 2 chunks. The
+worker flushes and compacts with its backoff, wakes on a request or on its timer, and can be stopped and started; a
+stop ends a wait at once. A flush or a compaction may fail for a while, an insert may be busy on its own, and Ctrl-C
+may come during a wait or a busy flush. Time is a tick clock that moves only when every thread waits.
+
+- RowsAsDocs: a finished call reports its rows as `docs/errors-and-retry-semantics.md` reads it. A return or a
+  `TimelogBusyError` means every row is stored, so a busy flush that stored a row twice or dropped one fails it.
+- BusyAsDocs: under `busy_policy="raise"` a call raises `TimelogBusyError` exactly when one of its chunks was busy.
+- WaitEndsByRelief: a wait ends with room, with a stop at once, or at its deadline only when a flush failed during it
+  or just before it.
+- WriterCallEnds, liveness: a call ends.
+- WriterGetsRoom, liveness: a writer that waits again and again gets room at one of its waits, once the worker runs
+  for good and transient flush failures have stopped.
+
+The writer's steps are strongly fair, so a stop that comes and goes still ends its wait. The worker's steps are weakly
+fair. Time is strongly fair, so calls without end do not stop the clock. FlushHeals says a flush retried without end
+succeeds in the end. Calls, signals, stops and starts have no fairness: the program chooses them. Every configuration
+has a queue of one memrun, waits and wake-ups of 2 ticks and backoffs of 2.
+
+| Configuration | What it runs | Result |
+|---|---|---|
+| `BP_raise.cfg` | raise; 3 calls; stops, failing flushes and compactions, busy inserts, Ctrl-C | no error, 144,614 states, depth 47 |
+| `BP_silent.cfg` | the same under silent | no error, 143,571 states, depth 50 |
+| `BP_flush.cfg` | the same under flush | no error, 184,966 states, depth 50 |
+| `BP_live.cfg` | flush; calls without bound; flushes fail for a while | no error, 60,858 states, depth 53 |
+| `BP_live_persist.cfg` | raise; calls without bound; flushes may fail for good | no error, 14,584 states, depth 47 |
+| `BPi_fw1.cfg` | `BP_flush.cfg` with a busy flush that may fail: FW-1 | WaitEndsByRelief fails, 14-state trace, 7,052 states |
+
+Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's header names each one.
+
+| Configuration | Planted bug | Result |
+|---|---|---|
+| `BPv_cp2aa4.cfg` | CP2A-A-4: a stop neither signals the wait nor ends its loop | WaitEndsByRelief fails, 13-state trace, 5,279 states |
+| `BPv_f031cp2aa4.cfg` | F-031 as found: 1.4.0's wait, with no worker and no stop check | WaitEndsByRelief fails, 13-state trace, 5,039 states |
+| `BPv_f196.cfg` | F-196: a restart leaves queued memruns to the timed wake-up | WaitEndsByRelief fails, 19-state trace, 26,744 states |
+| `BPv_f198.cfg` | F-198: a failed compaction sleeps the worker | WaitEndsByRelief fails, 21-state trace, 26,908 states |
+| `BPv_f022.cfg` | F-022: a failed delete leaves a memrun whose flush fails for good | WriterGetsRoom fails, 27-state lasso, 78,422 states |
+| `BPv_f209.cfg` | F-209: a write whose own insert was busy waits for nothing and reports success | BusyAsDocs fails, 6-state trace, 183 states |
+| `BPv_cpv41.cfg` | CP4-V-1: after a relieved wait the insert's busy is dropped | BusyAsDocs fails, 12-state trace, 3,817 states |
+| `BPv_cp4b3.cfg` | CP4-B-3's mutant: a timed-out wait reports success | BusyAsDocs fails, 16-state trace, 12,838 states |
+| `BPv_f091.cfg` | F-091: a busy chunk under raise ends `extend()` with the message that every row is stored | RowsAsDocs fails, 5-state trace, 111 states |
+| `BPv_retry.cfg` | a plant: the busy path writes the chunk again after the busy flush | RowsAsDocs fails, 9-state trace, 786 states |
+| `BPv_f036.cfg` | F-036: on Windows `sealed_wait_ms` = UINT32_MAX waits without end | WriterCallEnds fails, 17-state lasso, 14,018 states |
+| `BPv_f031.cfg` | F-031's own diff alone | no error, 137,978 states: the stop check in the wait's loop, CP2A-A-4's fix, ends the same wait at once |
+
+FW-1, open, a NIT: a `tl_flush` that fails after its own seal asks the worker for nothing, so its memrun waits for
+the worker's timed wake-up. With `sealed_max_runs=1` the next sealing write finds the queue full and waits for an
+idle worker. A replay on a Release build of the tip's core, with one allocation of `tl_flush` failing: the wait
+returned TL_EBUSY with 0 flushes and 1 sealed memrun, and a later `tl_flush` stored all 14 rows. With
+`sealed_max_runs=2` the write's own seal woke the worker, and the wait returned TL_OK after 3 flushes. No row is lost
+or doubled. The tip's configurations keep the busy flush from failing, BFlushFails, so they leave FW-1 to
+`BPi_fw1.cfg`.
+
+What Backpressure leaves out: rows, the engine's flush and seal, which RecordLife checks, the locks, which WriterLock
+checks, and the length of a flush or a compaction, each of which takes no time. F-028's spin and F-199's header text
+cost the worker, not the writer's wait. The engine's own in-call wait, `sealed_wait_ms` above 0 for C callers, is not
+modelled.
+
 ## Bounded proofs
 
 Each harness in `proofs/` is one C file over the real code, compiled unmodified. Its inputs come from `choose(n)` in
@@ -332,8 +508,8 @@ CBMC in the CP12 review and were not rerun. `proofs/iv_harness.c` covers insert 
 
 ## What the models leave out
 
-- Every result holds within its bound only: the operation counts, timestamps, windows and queue lengths each
-  configuration and harness names.
+Beyond the bounds and the chain's gaps at the top, and each section's own list:
+
 - RecordLife abstracts pages and the order of records inside a source; the page sharing of compaction is in
   `proofs/eng_harness.c`. It keeps tombstones as a set of deletes; the canonical interval form is in
   `proofs/iv_harness.c`.

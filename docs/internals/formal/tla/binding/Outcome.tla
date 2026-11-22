@@ -1,9 +1,10 @@
 ------------------------------- MODULE Outcome -------------------------------
 (**************************************************************************)
-(* What a write tells its caller, at 2e4d8dd: whether it returned, the    *)
-(* exception it raised, that exception's type and extend() note, and      *)
-(* whether it changed an error other code holds. RecordLife checks what   *)
-(* the engine stores; this model checks what the caller is told about it. *)
+(* What a write tells its caller, at 2e4d8dd, whose code 6ce7dbb shares:  *)
+(* whether it returned, the exception it raised, that exception's type    *)
+(* and extend() note, and whether it changed an error other code holds.   *)
+(* RecordLife checks what the engine stores; this model checks what the   *)
+(* caller is told about it.                                               *)
 (*                                                                        *)
 (* One loader makes MaxCalls calls on one log, in order. A call is one    *)
 (* step: the code it runs, the engine, the binding's choice of the error  *)
@@ -473,7 +474,7 @@ Close(m, shape, k) ==
     ELSE Bind(FacadeRenote(c.m, c.r, s.r.out, TRUE), LAMBDA o : Done(o.m, o.r, k))))
 
 RunCall(m, kind, shape, k) ==
-  CASE kind \in {"append", "bulk", "delC"} ->   \* append :2365, :2380, :2411; bulk_append :4158; deletes :3162, :3188
+  CASE kind \in {"append", "bulk", "delC"} ->   \* append py_timelog.c:2365, :2380, :2411; bulk_append :4158; deletes :3162, :3188
          IF shape = "none" THEN Write1(m)
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(NotOwn(i.m, i.r, 0), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "delF" ->

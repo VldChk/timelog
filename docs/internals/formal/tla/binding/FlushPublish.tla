@@ -1,7 +1,8 @@
 ---------------------------- MODULE FlushPublish ----------------------------
 (***************************************************************************)
 (* tl_flush() waiting for a compaction publish (F-214 option C), beside   *)
-(* the worker's own flushes and publishes. Code at 5476c3e.               *)
+(* the worker's own flushes and publishes. Code at 5476c3e, the same at  *)
+(* 6ce7dbb in every cited line.                                           *)
 (*                                                                         *)
 (* F = the thread in tl_flush() (core/src/tl_timelog.c:1082-1166).        *)
 (* W = the maintenance worker (tl__maint_worker_entry, :1738-1885): its    *)
@@ -40,7 +41,7 @@ Init == /\ mu = "none" /\ waiting = 0 /\ cvF = "no"
         /\ fdone = 0 /\ cdone = 0 /\ wfdone = 0 /\ sinceReq = -1
 
 (* ---------------- F: tl_flush ---------------- *)
-\* :1087 TL_LOCK_FLUSH
+\* tl_timelog.c:1087 TL_LOCK_FLUSH
 FLock == /\ pcF = "lock" /\ mu = "none"
          /\ mu' = "F" /\ pcF' = "check"
          /\ UNCHANGED <<waiting, cvF, pcW, fdone, cdone, wfdone, sinceReq>>
@@ -82,14 +83,14 @@ Spurious == /\ SPUR /\ cvF = "wait" /\ cvF' = "woken"
             /\ UNCHANGED <<mu, waiting, pcF, pcW, fdone, cdone, wfdone, sinceReq>>
 
 (* ---------------- W: the worker ---------------- *)
-\* the worker's choice of step: a flush (:1824-1832) or a compaction (:1854-1858)
+\* the worker's choice of step: a flush (tl_timelog.c:1824-1832) or a compaction (:1854-1858)
 WIdle == /\ pcW = "idle"
          /\ \/ /\ wfdone < NWFlush /\ pcW' = "fl_lock"
             \/ /\ cdone < NComp /\ pcW' = "merge"
             \/ /\ wfdone = NWFlush /\ cdone = NComp /\ pcW' = "done"
          /\ UNCHANGED <<mu, waiting, cvF, pcF, fdone, cdone, wfdone, sinceReq>>
 
-\* tl__flush_one: :1061 TL_LOCK_FLUSH, publish, :1078 TL_UNLOCK_FLUSH (no hand-off wait)
+\* tl__flush_one: tl_timelog.c:1061 TL_LOCK_FLUSH, publish, :1078 TL_UNLOCK_FLUSH (no hand-off wait)
 WFlLock == /\ pcW = "fl_lock" /\ mu = "none"
            /\ mu' = "W" /\ pcW' = "fl_pub"
            /\ UNCHANGED <<waiting, cvF, pcF, fdone, cdone, wfdone, sinceReq>>

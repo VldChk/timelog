@@ -33,7 +33,8 @@ This documentation is the canonical, publishable reference for users and contrib
 6. `docs/internals/components/adaptive-segmentation.md`
 7. `docs/internals/components/python-binding-architecture.md`
 8. `docs/internals/components/tombstone-watermark-model.md`
-9. `docs/internals/formal/README.md`: TLA+ models and bounded proofs of no data loss
+9. `docs/internals/formal/README.md`: TLA+ models and bounded proofs of the C engine's record life, the payload
+   drain, a Python write's outcome and its waits, within stated bounds
 
 ## Quality and Delivery
 
