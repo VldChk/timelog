@@ -510,7 +510,7 @@ class Timelog(_CTimelog):
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.
-    def _stream(self, rows: Any, objects: Any, insert_on_error: bool | None) -> Iterator[tuple[int, object]]:
+    def _stream(self, rows: Any, objects: Any, insert_on_error: bool | None) -> Iterable[tuple[int, object]]:
         """What extend() hands the C stream: a sized input checked whole here, before any row is stored, any other one
         checked as the stream reads it. The C stream handles the errors of what it reads; extend() those of this call."""
         if insert_on_error is not None:
@@ -532,14 +532,20 @@ class Timelog(_CTimelog):
                 ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None)))
                 return zip(ts, objects, strict=True)
             rows = zip(rows, objects, strict=True)
-        pairs = Timelog._valid_pairs(self, rows, insert_on_error)
+        pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error)
         # Validate everything first: a bad row stores nothing (F-007). The
         # C stream then commits in bounded chunks (memtable bound,
-        # per-chunk backpressure), not as one engine batch.
+        # per-chunk backpressure), not as one engine batch. tuple() takes a
+        # list: 3.14's tuple() of a generator builds a PyList_New(16) list,
+        # which free-threaded CPython crashes in when its item array cannot
+        # be allocated (F-295).
         # ponytail: the tuple holds every row for the call (8 B/row, about
         # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
-        # 65 B/row for two-argument rows under insert_on_error=True); a
-        # second validating pass over a list avoids it if that matters.
+        # 65 B/row for two-argument rows under insert_on_error=True), and
+        # the list 8 to 9 B/row more until the tuple is built; a second
+        # validating pass over a list avoids both if that matters.
+        if sized:
+            pairs = list(pairs)
         return iter(tuple(pairs)) if sized else pairs
 
     if TYPE_CHECKING:
@@ -842,7 +848,9 @@ class Timelog(_CTimelog):
                 f"to_numpy() dtype must be a scalar numeric dtype "
                 f"(integer or float), not {value_dtype!r}"
             )
-        pair_dtype = np.dtype([("ts", np.int64), ("value", value_dtype)])
+        # list() of a tuple, not a list display: free-threaded CPython's PyList_New(2) crashes when its item array
+        # cannot be allocated (F-295)
+        pair_dtype = np.dtype(list((("ts", np.int64), ("value", value_dtype))))  # noqa: C410
         if _EXPORT_CHUNK < 1:
             raise ValueError("_EXPORT_CHUNK must be >= 1")
         it = _slice_to_iter(self, slice(t1, t2))

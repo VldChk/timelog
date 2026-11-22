@@ -287,7 +287,8 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
         return NULL;
     }
 
-    PyObject* list = PyList_New(len);
+    Py_ssize_t cap;
+    PyObject* list = tl_py_list_new(len, &cap);   /* F-295 */
     if (!list) {
         tl_pagespan_owner_decref(owner);
         return NULL;
@@ -295,7 +296,11 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
 
     for (Py_ssize_t i = 0; i < len; i++) {
         /* Decode of an encoded object pointer is never NULL. */
-        PyList_SET_ITEM(list, i, Py_NewRef(tl_py_handle_decode(h_local[i])));
+        if (tl_py_list_put(list, i, cap, Py_NewRef(tl_py_handle_decode(h_local[i]))) < 0) {
+            Py_DECREF(list);
+            tl_pagespan_owner_decref(owner);
+            return NULL;
+        }
     }
 
     tl_pagespan_owner_decref(owner);

@@ -395,7 +395,8 @@ static PyObject* PyPageSpan_copy_timestamps(PyPageSpan* self, PyObject* noargs)
         return NULL;
     }
 
-    PyObject* list = PyList_New(n);
+    Py_ssize_t cap;
+    PyObject* list = tl_py_list_new(n, &cap);   /* F-295 */
     if (list == NULL) {
         tl_pagespan_owner_decref(owner);
         return NULL;
@@ -403,12 +404,11 @@ static PyObject* PyPageSpan_copy_timestamps(PyPageSpan* self, PyObject* noargs)
 
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject* val = PyLong_FromLongLong((long long)ts_local[i]);
-        if (val == NULL) {
+        if (val == NULL || tl_py_list_put(list, i, cap, val) < 0) {
             Py_DECREF(list);
             tl_pagespan_owner_decref(owner);
             return NULL;
         }
-        PyList_SET_ITEM(list, i, val);
     }
 
     tl_pagespan_owner_decref(owner);

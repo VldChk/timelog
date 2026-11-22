@@ -537,9 +537,22 @@ static int tl_py_unshared(PyObject* obj)
 /* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273), with the
  * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275).
  * The module comes from the module state: an import here, near the stack's end, can leave CPython's import lock held,
- * and the process then hangs at its exit (F-289). */
+ * and the process then hangs at its exit (F-289). Called with no error set. */
 static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
 {
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030E0000
+    /* copy.copy builds a 2-item list, _reconstruct(x, None, *rv), and free-threaded CPython's PyList_New crashes when
+     * that list is not one its free list gives (F-295): empty lists freed first fill the free list, whose lists 3.14
+     * and 3.15 keep with the item pointer cleared, so the build fails cleanly. 3.13t keeps the old pointer. */
+    PyObject* warm[4];
+    for (int i = 0; i < 4; i++) {
+        warm[i] = PyList_New(0);
+    }
+    for (int i = 0; i < 4; i++) {
+        Py_XDECREF(warm[i]);
+    }
+    PyErr_Clear();   /* a list not made is one fewer in the free list */
+#endif
     PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
     if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {
         Py_CLEAR(c);
@@ -2531,7 +2544,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
 static int
 tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
 {
-    PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : PySequence_Tuple(item);
+    PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
     if (pair == NULL) {
         return -1;
     }
@@ -2800,7 +2813,8 @@ error_stream:
  * critical-section snapshot (PyList_AsTuple under the list's per-object
  * lock on free-threaded builds); for other sequences PySequence_Tuple
  * falls back to itemwise iteration, which is memory-safe via owned
- * references but not an atomic point-in-time copy. All later item reads
+ * references but not an atomic point-in-time copy, through a list on
+ * free-threaded builds (tl_py_sequence_tuple, F-295). All later item reads
  * go through our owned tuple.
  *===========================================================================*/
 
@@ -2871,7 +2885,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
     }
 
     /* Immutable snapshot (owned): FT-safe borrowed access from here on. */
-    PyObject* seq = PySequence_Tuple(objects);
+    PyObject* seq = tl_py_sequence_tuple(objects);   /* F-295 */
     if (seq == NULL) {
         return NULL;
     }

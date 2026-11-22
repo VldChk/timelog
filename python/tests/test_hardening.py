@@ -1068,6 +1068,89 @@ def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
     log.close()
 
 
+# One allocation failure at a time in each call that builds a list, in a child: a crash kills it. Lens r's layout: a
+# 3.14 list and a 1-tuple share a size class, and a freed tuple's cached hash, -1, lies where a list keeps its item
+# pointer; every other tuple stays, so the freed ones' bytes stay too.
+_F295_SCRIPT = textwrap.dedent("""
+    import collections, gc, json, sys, _testcapi
+    from array import array
+    from timelog import Timelog, _timelog
+
+    p = object()   # the payload: every reference a call takes it gives back
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log.extend([(i, p) for i in range(100)])
+    log.flush()
+    span = next(iter(log.views()))
+    objs = span.objects()
+    it = log.all()
+    w = Timelog(maintenance="disabled", busy_policy="silent")   # the writes' log
+    rows, ts, dq, row9 = [(i, p) for i in range(20)], array("q", range(20)), collections.deque([p] * 20), [
+        collections.deque([p] * 9)]
+    pre = [(i, p) for i in range(1100)]
+
+    def copied():
+        held = (ValueError("upstream down"),)   # an error other code holds: extend() copies it to note it; a
+        # tuple, as a list display here, under the failure, is itself free-threaded CPython's PyList_New
+        yield from pre
+        raise held[0]
+
+    calls = {"next_batch": lambda: it.next_batch(5), "copy_timestamps": span.copy_timestamps,
+             "objects().copy()": objs.copy, "extend(a list)": lambda: w.extend(rows),
+             "bulk_append(a deque)": lambda: w.bulk_append(ts, dq),
+             "a row that is not a tuple": lambda: _timelog.Timelog.extend(w, row9),
+             "extend()'s copy of a held error": lambda: w.extend(copied())}
+    try:
+        import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
+        nlog = Timelog(maintenance="disabled")
+        nlog.extend([(i, float(i)) for i in range(20)])
+        calls["to_numpy"] = nlog.to_numpy
+    except ImportError:
+        pass
+
+    def one(call, k):
+        tuples = [(object(),) for _ in range(40000)]
+        keep = tuples[::2]
+        del tuples
+        hold = [[] for _ in range(300)]   # empties the list free list: a list it gives has its item pointer cleared
+        err = None
+        gc.disable()   # a collection frees lists into the free list: its timing must not hide a crash
+        _testcapi.set_nomemory(k, k + 1)
+        try:
+            call()
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            err = e   # its name is read once the hooks are gone: type.__name__ allocates
+        finally:
+            _testcapi.remove_mem_hooks()
+            gc.enable()
+        del hold, keep
+        got = "returned" if err is None else type(err).__name__
+        del err
+        gc.collect()   # a held error's traceback cycle, before CPython runs out of MemoryErrors and shares one
+        return got
+
+    refs = sys.getrefcount(p)
+    out = {name: sorted({one(call, k) for k in range(64 if "copy of" in name else 8)}) for name, call in calls.items()}
+    w.close()
+    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs}))
+""")
+
+
+def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
+    """F-295 (dur-r-5): free-threaded CPython 3.13 to 3.15 releases a list that PyList_New(n > 0) could not take from
+    its free list before it sets the item pointer, when the item array cannot be allocated, and the process crashes,
+    losing every open log. next_batch(), copy_timestamps(), objects().copy(), extend() of a sized input, bulk_append()
+    of a deque, a raw extend() row that is not a tuple, to_numpy() and extend()'s copy of a held error reached it.
+    One allocation fails at a time in each, on every build: each raises MemoryError at least once, the process lives,
+    the log keeps its rows and every reference to the payload comes back, on 3.13 and later: 3.12's own copy.copy can
+    keep its argument alive after a failed allocation, with no timelog code involved."""
+    _need_set_nomemory()
+    got = _child(_F295_SCRIPT)
+    for name, seen in got["out"].items():
+        assert "MemoryError" in seen, f"{name}: the failure was not reached: {seen}"
+    assert got["rows"] == 100
+    assert got["refs"] == 0 or sys.version_info < (3, 13), got["refs"]
+
+
 class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type
     def __copy__(self):
         return _CACHED

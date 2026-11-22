@@ -293,6 +293,51 @@ static inline void tl_py_mutex_unlock(tl_py_mutex_t* m)
     }
 
 /*
+ * A list for n items that fails cleanly (F-295). Free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, releases a
+ * list it could not take from its free list before it sets the list's item pointer, when the item array cannot be
+ * allocated; list_dealloc then reads stale bytes as items, and the process crashes. There a list starts empty and
+ * grows by tl_py_list_put's appends, whose failure leaves it whole; GIL builds preallocate. *cap gets the slots that
+ * tl_py_list_put fills in place.
+ */
+static inline PyObject* tl_py_list_new(Py_ssize_t n, Py_ssize_t* cap)
+{
+#ifdef Py_GIL_DISABLED
+    n = 0;
+#endif
+    *cap = n;
+    return PyList_New(n);
+}
+
+/* Puts item, a new reference it steals, at index i of a tl_py_list_new list: in place below cap, else appended. -1
+ * with an error set when the append fails. */
+static inline int tl_py_list_put(PyObject* list, Py_ssize_t i, Py_ssize_t cap, PyObject* item)
+{
+    if (i < cap) {
+        PyList_SET_ITEM(list, i, item);
+        return 0;
+    }
+    int rc = PyList_Append(list, item);
+    Py_DECREF(item);
+    return rc;
+}
+
+/* PySequence_Tuple, which 3.14 and 3.15 build through PyList_New(16) for an iterable of more than 8 items that is not a
+ * list or a tuple (F-295): on free-threaded builds such an iterable goes through PySequence_List's list, which grows by
+ * appends, and that list's tuple. */
+static inline PyObject* tl_py_sequence_tuple(PyObject* v)
+{
+#ifdef Py_GIL_DISABLED
+    if (!PyList_CheckExact(v) && !PyTuple_CheckExact(v)) {
+        PyObject* list = PySequence_List(v);
+        PyObject* t = list != NULL ? PyList_AsTuple(list) : NULL;
+        Py_XDECREF(list);
+        return t;
+    }
+#endif
+    return PySequence_Tuple(v);
+}
+
+/*
  * Shared __enter__ for context-manager heap types whose entry is exactly
  * "return self" (PageSpan, TimelogIter, PageSpanIter). PyTimelog's __enter__
  * is deliberately NOT a user — it also restarts maintenance.
