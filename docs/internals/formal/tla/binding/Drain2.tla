@@ -110,7 +110,7 @@ DReTas2:    \* L443
 process (W = "W")
   variables wi = 1;
 {
-WIns:       \* a write: prenote + engine insert in one core_lock hold (py_timelog.c:1037-1071 tl_py_prenote_and_lock, the epoch and the note :1049, the insert in the same hold :2423-2428; F-152)
+WIns:       \* a write: prenote + engine insert in one core_lock hold (py_timelog.c:1050-1084 tl_py_prenote_and_lock, the epoch and the note :1062, the insert in the same hold :2436-2441; F-152)
   while (wi <= Cardinality(Recs)) {
     if (wi \notin PreIns) {
       await core = "free";
@@ -133,7 +133,7 @@ KPush:      \* L797 tl_py_retired_push (CAS acq_rel)
     retired := <<[rec |-> ki, stamp |-> kst]>> \o retired;
     ki := ki + 1;
   };
-KDrain:     \* the flush() caller drains after its call (py_timelog.c:1116-1125)
+KDrain:     \* the flush() caller drains after its call (py_timelog.c:1129-1138)
   call Drain();
 }
 
@@ -143,7 +143,7 @@ PEnter:     \* L664-691 tl_py_pins_enter under core_lock and pin_lock
   await core = "free";
   core := self; epoch := epoch + 1; stamp[self] := epoch;   \* PlusCal: sees the new epoch, as fetch_add + 1 does
   pins := Append(pins, self); live[self] := TRUE;
-PSnap:      \* tl_snapshot_acquire in the same core_lock hold (py_timelog.c:1228-1232)
+PSnap:      \* tl_snapshot_acquire in the same core_lock hold (py_timelog.c:1241-1245)
   snap[self] := {r \in Recs : pub[r]}; core := "free";
   if (self = SpecialReader) { goto Done; };
 PExit:      \* L700-728 tl_py_pins_exit_and_maybe_drain, pin_lock part L701-727 (push L717)
@@ -156,7 +156,7 @@ PDrain:     \* L731-733
 
 process (D \in Drainers)
 {
-DCall:      \* another thread's write or read drains (py_timelog.c:2453 after a write, :1079-1086 tl_py_drain_owned)
+DCall:      \* another thread's write or read drains (py_timelog.c:2466 after a write, :1092-1099 tl_py_drain_owned)
   call Drain();
 }
 } *)

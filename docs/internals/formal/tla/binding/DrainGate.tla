@@ -5,11 +5,11 @@
 (* (F-152, F-170, F-171, F-252), bindings/cpython/src/py_handle.c:        *)
 (*   pins_enter :718-745 (stamp = ++pin_epoch :733-734, seq_cst, under    *)
 (*     pin_lock), called with core_lock held, the snapshot taken in the   *)
-(*     same hold (py_timelog.c:1218-1232, py_span_iter.c:141-176)           *)
+(*     same hold (py_timelog.c:1231-1245, py_span_iter.c:141-176)           *)
 (*   writers: ins = pin_epoch sampled in the core_lock hold of the insert *)
 (*     and registered in the live table (tl_py_prenote_and_lock,          *)
-(*     py_timelog.c:1037-1071, :1049); a batch of more than 4,096 samples    *)
-(*     and registers before it takes core_lock (F-211, :986-1035)          *)
+(*     py_timelog.c:1050-1084, :1062); a batch of more than 4,096 samples    *)
+(*     and registers before it takes core_lock (F-211, :999-1048)          *)
 (*   live table: one entry per payload, epoch = the oldest live insert    *)
 (*     (tl_py_live_insert_locked py_handle.c:1167-1190, :1175-1176),      *)
 (*     dropped at count 0 (tl_py_live_drop_locked :1192-1214)             *)
@@ -73,13 +73,13 @@ LivePins == {i \in Rd : pst[i] \in {"stamped", "live"}}
 Visible(r) == rst[r] \in {"vis", "stamped"}
 
 (* ---------------- W: the writer, records in order ---------------- *)
-\* small write (py_timelog.c:1037-1071, :2423-2428): core_lock; sample + register (live_lock) :1049; insert; unlock
+\* small write (py_timelog.c:1050-1084, :2436-2441): core_lock; sample + register (live_lock) :1062; insert; unlock
 WLock == /\ wpc = "w_next" /\ wr <= NRec /\ core = None
          /\ IF LARGE THEN wpc' = "w_pre" /\ UNCHANGED core
             ELSE core' = "W" /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_ins" ELSE "w_reg"
          /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,
                         guard, pst, pstamp, psnap, pblk, wr, rpc, dpc, dret>>
-\* F-211 (py_timelog.c:986-1035): sample :996 and register :1010 before core_lock :1013
+\* F-211 (py_timelog.c:999-1048): sample :1009 and register :1023 before core_lock :1026
 WPre == /\ wpc = "w_pre"
         /\ Register(wr, epoch)
         /\ wpc' = "w_lock2"
@@ -93,13 +93,13 @@ WReg == /\ wpc = "w_reg"
         /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_drain" ELSE "w_ins"
         /\ UNCHANGED <<epoch, rst, nstamp, retired, fromExit, todo, slotins, ready, guard,
                        pst, pstamp, psnap, pblk, core, wr, rpc, dpc, dret>>
-\* tl_append under core_lock :2427, then the unlock :2428
+\* tl_append under core_lock :2440, then the unlock :2441
 WIns == /\ wpc = "w_ins" /\ core = "W"
         /\ rst' = [rst EXCEPT ![wr] = "vis"] /\ core' = None
         /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_reg" ELSE "w_drain"
         /\ UNCHANGED <<epoch, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready, guard,
                        pst, pstamp, psnap, pblk, wr, rpc, dpc, dret>>
-\* the opportunistic drain after the write (py_timelog.c:2453)
+\* the opportunistic drain after the write (py_timelog.c:2466)
 WDrain == /\ wpc = "w_drain" /\ dpc["W"] = "off"
           /\ dpc' = [dpc EXCEPT !["W"] = IF WDRAIN THEN "d_guard" ELSE "off"]
           /\ dret' = [dret EXCEPT !["W"] = "w_back"]
@@ -124,7 +124,7 @@ RStamp(i) == /\ rpc[i] = "r_stamp" /\ core = RD[i]
                 ELSE UNCHANGED core /\ rpc' = [rpc EXCEPT ![i] = "r_snap"]
              /\ UNCHANGED <<rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready, guard,
                             psnap, pblk, wpc, wr, dpc, dret>>
-\* tl_snapshot_acquire (writer_mu) in the same core_lock hold (py_timelog.c:1230-1232): what is published now; then unlock
+\* tl_snapshot_acquire (writer_mu) in the same core_lock hold (py_timelog.c:1243-1245): what is published now; then unlock
 RSnap(i) == /\ rpc[i] = "r_snap" /\ core = RD[i]
             /\ psnap' = [psnap EXCEPT ![i] = {r \in Recs : Visible(r)}]
             /\ pst' = [pst EXCEPT ![i] = "live"] /\ core' = None
@@ -221,7 +221,7 @@ DAgain(d) == /\ dpc[d] = "d_again" /\ again' = FALSE
                             pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
 Drain(d) == DAgain(d) \/ DGuard(d) \/ DClaim(d) \/ DLook(d) \/ DGate(d) \/ DRel(d) \/ DEnd(d)
 
-\* E: any later call into the log (it drains: py_timelog.c:1079-1086, :1116-1125, :2453)
+\* E: any later call into the log (it drains: py_timelog.c:1092-1099, :1129-1138, :2466)
 ECall == /\ dpc["E"] = "off" /\ (retired # {} \/ todo # {})
          /\ dpc' = [dpc EXCEPT !["E"] = "d_guard"]
          /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,

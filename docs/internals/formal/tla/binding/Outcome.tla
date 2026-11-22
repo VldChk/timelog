@@ -107,14 +107,14 @@ Fresh(cls) == Err(cls, <<>>, <<>>, "no")
 
 StopCls == {"KI", "Halt", "BGroup"}   \* not an Exception
 GroupCls == {"Group", "BGroup"}
-\* tl_py_notes (py_timelog.c:556-571): notes known only from an exact list in the error's own __dict__, under the
+\* tl_py_notes (py_timelog.c:569-584): notes known only from an exact list in the error's own __dict__, under the
 \* generic getattro and setattro, with no __notes__ in the MRO
 TipKnown(cls) == cls \notin {"Frozen", "Tupled", "ReadOnly", "Drops", "Proxy"}
-\* what the class does with tl_py_noted's setattr (py_timelog.c:635-637)
+\* what the class does with tl_py_noted's setattr (py_timelog.c:648-650)
 SetKind(cls) == CASE cls \in {"Frozen", "ReadOnly", "Proxy"} -> "fails"   \* frozen dataclass, read-only property
                   [] cls = "Drops" -> "drops"                             \* a __setattr__ that drops the write
                   [] OTHER -> "takes"
-\* what copy.copy does with an error of the class (tl_py_copy, py_timelog.c:543)
+\* what copy.copy does with an error of the class (tl_py_copy, py_timelog.c:556)
 CopyKind(cls) == CASE cls \in {"Fetch", "Halt", "Frozen"} -> "raisesExc"  \* __init__ takes other arguments
                    [] cls = "CopyRaises" -> "raisesDrops"   \* __copy__ raises a Drops error
                    [] cls = "Other" -> "other"              \* __copy__ returns another type
@@ -217,7 +217,7 @@ Unshared(m, e) ==
   IF UserHeld(e) \/ e.held = "facade" \/ Build = "ft313" THEN Ret(m, FALSE)
   ELSE Ret(m, TRUE) \cup (IF Build = "ft314" THEN {[m |-> f.m, r |-> FALSE] : f \in Faults(m, "unique", {"U"})} ELSE {})
 
-\* tl_py_copy (py_timelog.c:541-548): [c: copy.copy(exc) when it is a new object of exc's type that only this
+\* tl_py_copy (py_timelog.c:541-561): [c: copy.copy(exc) when it is a new object of exc's type that only this
 \* code holds, else NULL; raised: what the copy raised]. The copy shares exc's notes list and members.
 Copy(m, exc) ==
   LET x == Cur(m.pool, exc)
@@ -235,7 +235,7 @@ Copy(m, exc) ==
      \cup {[m |-> f.m, r |-> [none EXCEPT !.raised = Raised(f.r)]]
            : f \in Faults(m, "copy", {"A", "Ash", "S"} \cup SigKinds)}
 
-\* tl_py_noted (py_timelog.c:630-646): sets __notes__ to keep, or deletes it when keep is NULL, then reads it back.
+\* tl_py_noted (py_timelog.c:643-659): sets __notes__ to keep, or deletes it when keep is NULL, then reads it back.
 \* [r: err when the change took, else NULL; v: err as the write left it]. F272: no read-back (before 2faae34).
 Noted(m, err, keep) ==
   IF err = NULL THEN Ret(m, [r |-> NULL, v |-> NULL])
@@ -252,14 +252,14 @@ Noted(m, err, keep) ==
                            ELSE {})
                 ELSE {})
 
-\* A fresh error this code builds: TimelogError (PyObject_CallFunction, py_timelog.c:702, :765) or MemoryError
-\* (PyObject_CallNoArgs, :740, which fails only with CPython's free list empty). [ok, v: it, or what its build raised]
+\* A fresh error this code builds: TimelogError (PyObject_CallFunction, py_timelog.c:715, :778) or MemoryError
+\* (PyObject_CallNoArgs, :753, which fails only with CPython's free list empty). [ok, v: it, or what its build raised]
 Make(m, cls, p) ==
   {[m |-> m, r |-> [ok |-> TRUE, v |-> Fresh(cls)]]}
   \cup {[m |-> f.m, r |-> [ok |-> FALSE, v |-> Raised(f.r)]]
         : f \in Faults(m, p, IF cls = "Mem" THEN {"Ash", "S"} ELSE {"A", "Ash", "S"})}
 
-\* tl_py_made (py_timelog.c:654-666): [err: the error that takes keep in exc's place, or NULL; exc: exc, or CPython's
+\* tl_py_made (py_timelog.c:667-679): [err: the error that takes keep in exc's place, or NULL; exc: exc, or CPython's
 \* shared MemoryError in its place]. Built here, it takes keep or comes with none (D6); else what its build raised.
 Made(m, b, keep, exc) ==
   IF b.ok THEN Bind(Noted(Step(m, "the error built here takes the notes"), b.v, keep), LAMBDA n :
@@ -269,7 +269,7 @@ Made(m, b, keep, exc) ==
          ELSE Bind(Noted(Step(u.m, "what its build raised takes the notes"), b.v, keep), LAMBDA n :
                 Ret(n.m, [err |-> n.r.v, exc |-> exc])))
 
-\* The notes as the binding reads them: [listed, unread, ns]. The tip, tl_py_notes (py_timelog.c:556-571): unknown
+\* The notes as the binding reads them: [listed, unread, ns]. The tip, tl_py_notes (py_timelog.c:569-584): unknown
 \* unless an exact list in __dict__, and unknown when an allocation in the read fails.
 TipNotes(m, e) ==
   LET x == Cur(m.pool, e)
@@ -293,10 +293,10 @@ OldNotes(m, e) ==
            ELSE {})
 ReadNotes(m, e) == IF Variant \in {"F288", "F294"} THEN OldNotes(m, e) ELSE TipNotes(m, e)
 
-\* tl_py_has_extend_note (py_timelog.c:574-588)
+\* tl_py_has_extend_note (py_timelog.c:587-601)
 HasExtNote(m, e) == Bind(ReadNotes(m, e), LAMBDA n : Ret(n.m, n.r.unread \/ \E nt \in Range(n.r.ns) : IsExt(nt)))
 
-\* tl_py_foreign (py_timelog.c:601-627): another write's TimelogBusyError, or a group whose member, at any depth, is
+\* tl_py_foreign (py_timelog.c:614-640): another write's TimelogBusyError, or a group whose member, at any depth, is
 \* one or has an extend() note or unknown notes; the recursion guard refused counts. The walk's depth and visit
 \* bounds are not reached here.
 RECURSIVE Foreign(_, _, _), Members(_, _, _)
@@ -311,7 +311,7 @@ Members(m, ms, d) ==
   IF ms = <<>> THEN Ret(m, FALSE)
   ELSE Bind(Foreign(m, Head(ms), d), LAMBDA f : IF f.r THEN Ret(f.m, TRUE) ELSE Members(f.m, Tail(ms), d))
 
-\* tl_py_renote's loop (py_timelog.c:722-732): another call's extend() note goes (F266: stays), any other is kept;
+\* tl_py_renote's loop (py_timelog.c:735-745): another call's extend() note goes (F266: stays), any other is kept;
 \* a failed append clears keep. acc: [ok, ns, dropped, failed]
 RECURSIVE KeepLoop(_, _, _)
 KeepLoop(m, acc, ns) ==
@@ -320,19 +320,19 @@ KeepLoop(m, acc, ns) ==
   ELSE KeepLoop(m, [acc EXCEPT !.ns = Append(@, Head(ns))], Tail(ns))
        \cup {[m |-> f.m, r |-> [acc EXCEPT !.ok = FALSE, !.ns = <<>>, !.failed = TRUE]] : f \in Faults(m, "append", {"A"})}
 
-Finish(m, err, same) == IF same THEN Ret(m, err) ELSE Ret(Chain(m, err), err)   \* SetCause(err, exc) (:775-778)
+Finish(m, err, same) == IF same THEN Ret(m, err) ELSE Ret(Chain(m, err), err)   \* SetCause(err, exc) (:788-791)
 
-\* tl_py_renote (py_timelog.c:698-786): the error a write raises for exc, an error of code it called, with own,
+\* tl_py_renote (py_timelog.c:711-799): the error a write raises for exc, an error of code it called, with own,
 \* extend()'s note of the rows stored. sig: the second pass (F-274). close: the facade's close path (F271).
 RECURSIVE Renote(_, _, _, _, _), Body(_, _, _, _, _), Change(_, _, _, _, _, _, _), Fallback(_, _, _, _, _, _),
           TleFallback(_, _, _, _, _)
 Renote(m, exc, own, sig, close) ==
   Bind(IF Variant = "F271" /\ close THEN Ret(m, FALSE) ELSE Foreign(m, exc, 0), LAMBDA w :
     IF ~w.r THEN Body(w.m, exc, own, sig, close)
-    ELSE Bind(Make(Step(w.m, "another call's outcome"), "TLE", "TimelogError"), LAMBDA b :   \* :701-711
+    ELSE Bind(Make(Step(w.m, "another call's outcome"), "TLE", "TimelogError"), LAMBDA b :   \* :714-724
            IF b.r.ok THEN Body(b.m, b.r.v, own, sig, close)   \* TimelogError raised from exc
-           ELSE Ret(b.m, b.r.v)))                             \* :706-708: what its build raised, in exc's place
-\* :713-737: the notes read (:716), keep (:717), the loop (:722-732), own (:733-736), change (:721)
+           ELSE Ret(b.m, b.r.v)))                             \* :719-721: what its build raised, in exc's place
+\* :726-750: the notes read (:729), keep (:730), the loop (:735-745), own (:746-749), change (:734)
 Body(m, exc, own, sig, close) ==
   Bind(ReadNotes(m, exc), LAMBDA nr :
   Bind({[m |-> nr.m, r |-> TRUE]} \cup {[m |-> f.m, r |-> FALSE] : f \in Faults(nr.m, "keep list", {"A"})}, LAMBDA kl :
@@ -348,7 +348,7 @@ Body(m, exc, own, sig, close) ==
 Change(m, exc, own, sig, close, nr, keep) ==
   LET x == Cur(m.pool, exc)
       known == nr.listed /\ ~nr.unread
-  IN IF x.cls = "Mem"                                                                          \* :739-740, F-264
+  IN IF x.cls = "Mem"                                                                          \* :752-753, F-264
      THEN CASE Variant = "F264" -> Bind(Noted(m, exc, keep), LAMBDA n : Ret(n.m, n.r.v))   \* before 7b5f9a7: on exc
             [] Variant \in {"F287", "VFDURO4"} ->                                            \* before vf-dur-o-4.patch
                  Bind(Make(m, "Mem", "MemoryError"), LAMBDA b :
@@ -358,16 +358,16 @@ Change(m, exc, own, sig, close, nr, keep) ==
             [] OTHER -> Bind(Make(m, "Mem", "MemoryError"), LAMBDA b : Bind(Made(b.m, b.r, keep, exc), LAMBDA md :
                           IF md.r.err # NULL THEN Finish(md.m, md.r.err, FALSE) ELSE Ret(md.m, md.r.exc)))
      ELSE Bind(IF known THEN Unshared(m, exc) ELSE Ret(m, FALSE), LAMBDA u :
-            IF known /\ (u.r \/ Variant = "F270")                                               \* :742-743: in place
+            IF known /\ (u.r \/ Variant = "F270")                                               \* :755-756: in place
             THEN Fallback(Step(u.m, "in place"), exc, sig, keep, exc, NULL)
             ELSE IF known /\ ~(Variant = "F275" /\ sig)
-            THEN Bind(Copy(Step(u.m, "copy"), exc), LAMBDA cp :                                 \* :744-746
-                   IF cp.r.raised # NULL /\ ~sig /\ Cur(cp.m.pool, cp.r.raised).cls \in StopCls  \* :748-763, F-274
-                   THEN Bind(Unshared(cp.m, cp.r.raised), LAMBDA u2 :   \* :751-753: SetContext on it only when unshared
+            THEN Bind(Copy(Step(u.m, "copy"), exc), LAMBDA cp :                                 \* :757-759
+                   IF cp.r.raised # NULL /\ ~sig /\ Cur(cp.m.pool, cp.r.raised).cls \in StopCls  \* :761-776, F-274
+                   THEN Bind(Unshared(cp.m, cp.r.raised), LAMBDA u2 :   \* :764-766: SetContext on it only when unshared
                           Renote(Step(u2.m, "second pass"), cp.r.raised, own, TRUE, close))
                    ELSE Fallback(cp.m, exc, sig, keep, cp.r.c, cp.r.raised))
             ELSE Fallback(u.m, exc, sig, keep, NULL, NULL))
-\* :764-772: err (exc in place, a copy, or NULL) takes keep, else TimelogError does
+\* :777-785: err (exc in place, a copy, or NULL) takes keep, else TimelogError does
 Fallback(m, exc, sig, keep, err, raised) ==
   Bind(Noted(m, err, keep), LAMBDA n :
     IF n.r.r # NULL THEN Finish(n.m, n.r.r, err = exc)
@@ -387,19 +387,19 @@ TleFallback(m, b, keep, exc, raised) ==
                        IF ~u.r THEN Ret(u.m, exc)
                        ELSE Bind(Noted(u.m, why, keep), LAMBDA n2 :
                               IF n2.r.r # NULL THEN Finish(n2.m, n2.r.r, FALSE) ELSE Ret(n2.m, exc))))
-    [] OTHER -> Bind(Made(m, b, keep, exc), LAMBDA md :   \* tl_py_made (:765-767)
+    [] OTHER -> Bind(Made(m, b, keep, exc), LAMBDA md :   \* tl_py_made (:778-780)
                   IF md.r.err # NULL
-                  THEN Finish(IF raised # NULL THEN Chain(md.m, md.r.err) ELSE md.m, md.r.err, FALSE)  \* :768-770
+                  THEN Finish(IF raised # NULL THEN Chain(md.m, md.r.err) ELSE md.m, md.r.err, FALSE)  \* :781-783
                   ELSE Ret(md.m, md.r.exc))
 
 NoOwn == [ok |-> FALSE, note |-> Ext(0, 0)]
-\* tl_py_not_own (py_timelog.c:788-801): the note of the rows committed; its PyUnicode_FromFormat can fail (D6)
+\* tl_py_not_own (py_timelog.c:801-814): the note of the rows committed; its PyUnicode_FromFormat can fail (D6)
 NotOwn(m, exc, committed) ==
   Renote(m, exc, [ok |-> committed > 0, note |-> Ext(m.cid, committed)], FALSE, FALSE)
   \cup (IF committed > 0 THEN Bind(Faults(m, "own note", {"A"}), LAMBDA f : Renote(f.m, exc, NoOwn, FALSE, FALSE))
         ELSE {})
 
-\* _renote (py_timelog.c:3462-3495) as the facade calls it (__init__.py:496, :508, :748; _api.py:133): own is the last
+\* _renote (py_timelog.c:3476-3509) as the facade calls it (__init__.py:496, :508, :754; _api.py:133): own is the last
 \* extend() note on noted, read by tl_py_notes; x is held by the facade's except clause, so it never changes in
 \* place. The call itself can meet the stack's end: RecursionError in x's place.
 OwnOf(m, noted) ==
@@ -413,7 +413,7 @@ FacadeRenote(m, x, noted, close) ==
   IN {[m |-> f.m, r |-> Fresh("Rec")] : f \in Faults(m, "_renote call", {"S"})}
      \cup Bind(OwnOf(m, noted), LAMBDA o : Bind(Renote(o.m, pinned, o.r, FALSE, close), LAMBDA r : Ret(r.m, unpin(r.r))))
 
-\* The facade's deletes (_api.py:131-136, __init__.py:746-749). F283, before 790a94e: the busy test only.
+\* The facade's deletes (_api.py:131-136, __init__.py:752-755). F283, before 790a94e: the busy test only.
 FacadeDelete(m, x) ==
   IF Variant = "F283"
   THEN Bind(Foreign(m, x, 0), LAMBDA f :
@@ -438,9 +438,9 @@ OwnBusy(m, stored) ==
   \cup {[m |-> f.m, r |-> [out |-> OK, stored |-> stored]]
         : f \in Faults(Step(m, "own backpressure"), "busy error", {"A", "Ash", "S"})}
 
-\* A whole write with no error of its code: append (:2427-2449), bulk_append (:3082-3113), delete_range or
-\* delete_before (:3170, :3196, :3132-3151); TL_ENOMEM stores nothing; a signal in the backpressure wait
-\* (tl_py_unlock_after_write :1179) or as the call returns comes with the write stored.
+\* A whole write with no error of its code: append (:2440-2462), bulk_append (:3096-3127), delete_range or
+\* delete_before (:3184, :3210, :3146-3165); TL_ENOMEM stores nothing; a signal in the backpressure wait
+\* (tl_py_unlock_after_write :1192) or as the call returns comes with the write stored.
 Write1(m) ==
   Done(m, OK, 1) \cup OwnBusy(m, 1)
   \cup {[m |-> f.m, r |-> [out |-> Raised(f.r), stored |-> 0]] : f \in Faults(m, "engine", {"A", "Ash"})}
@@ -448,10 +448,10 @@ Write1(m) ==
         : f \in Faults(m, "signal after the store", SigKinds)}
 
 StreamErr(m, e, j) == Bind(NotOwn(m, e, j), LAMBDA o : Done(o.m, o.r, j))
-\* extend()'s C stream (PyTimelog_extend :2554-2783, its loop :2675-2783) over an input whose code raises at chunk k (shape) or that ends
-\* after NChunks chunks (none). Chunk i's batch can fail with TL_ENOMEM and store nothing (:2714, :2718). A signal
-\* can come after chunk i is stored: in its backpressure wait (:1179, tl_py_finish_batch_insert :2499-2504, the chunk
-\* counted at :2722), or at :2733 when the input is not a generator, as the checked tuple of a sized input is.
+\* extend()'s C stream (PyTimelog_extend :2567-2796, its loop :2688-2796) over an input whose code raises at chunk k (shape) or that ends
+\* after NChunks chunks (none). Chunk i's batch can fail with TL_ENOMEM and store nothing (:2727, :2731). A signal
+\* can come after chunk i is stored: in its backpressure wait (:1192, tl_py_finish_batch_insert :2512-2517, the chunk
+\* counted at :2735), or at :2746 when the input is not a generator, as the checked tuple of a sized input is.
 Stream(m, shape, k) ==
   LET last == IF shape = "none" THEN NChunks ELSE k
       early == UNION {Bind(Faults(m, "chunk " \o ToString(i), {"A", "Ash"}),
@@ -461,15 +461,15 @@ Stream(m, shape, k) ==
                       : i \in 1..last}
       input == IF shape = "none" THEN {} ELSE Bind(InputErr(m, shape), LAMBDA i : StreamErr(i.m, i.r, k))
       ends == IF shape # "none" THEN {}
-              ELSE Bind(Faults(m, "signal at the end", SigKinds),   \* :2679
+              ELSE Bind(Faults(m, "signal at the end", SigKinds),   \* :2692
                         LAMBDA f : StreamErr(f.m, Raised(f.r), NChunks))
-                   \cup Done(m, OK, NChunks) \cup OwnBusy(m, NChunks)   \* :2765
+                   \cup Done(m, OK, NChunks) \cup OwnBusy(m, NChunks)   \* :2778
                    \cup {[m |-> f.m, r |-> [out |-> Raised(f.r), stored |-> NChunks]]
                         : f \in Faults(m, "signal after the call", SigKinds)}
   IN early \cup input \cup ends
 
 \* extend()'s close path (__init__.py:498-510) under insert_on_error=True with a row skipped: the C stream's own
-\* error at chunk k, the unit warning raised as an error (py_timelog.c:2697), noted; then stream.close() runs the skip
+\* error at chunk k, the unit warning raised as an error (py_timelog.c:2710), noted; then stream.close() runs the skip
 \* warning (__init__.py:424-429), which as an error, or its showwarning hook's error, replaces it (F-269, F-271).
 Close(m, shape, k) ==
   Bind(StreamErr(m, Fresh("Gen"), k), LAMBDA s :
@@ -478,20 +478,20 @@ Close(m, shape, k) ==
     ELSE Bind(FacadeRenote(c.m, c.r, s.r.out, TRUE), LAMBDA o : Done(o.m, o.r, k))))
 
 RunCall(m, kind, shape, k) ==
-  CASE kind \in {"append", "bulk", "delC"} ->   \* append py_timelog.c:2365, :2380, :2411; bulk_append :4158; deletes :3162, :3188
+  CASE kind \in {"append", "bulk", "delC"} ->   \* append py_timelog.c:2378, :2393, :2424; bulk_append :4172; deletes :3176, :3202
          IF shape = "none" THEN Write1(m)
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(NotOwn(i.m, i.r, 0), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "delF" ->
          IF shape = "none" THEN Write1(m)
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeDelete(i.m, i.r), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extStream" -> Stream(m, shape, k)   \* the input's error through the facade's generator, or the unit
-                                                    \* warning's hook in the C stream (py_timelog.c:2697); extend()'s
+                                                    \* warning's hook in the C stream (py_timelog.c:2710); extend()'s
                                                     \* except clause re-raises it (__init__.py:498-510)
-    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:493-497, :543)
+    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:493-497, :549)
          Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeRenote(i.m, i.r, NULL, FALSE), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extClose" -> Close(m, shape, k)
 
-\* A signal in the facade's own frame (__init__.py:447-510, :718-760; _api.py:95-136), where its bytecode checks for
+\* A signal in the facade's own frame (__init__.py:447-510, :724-766; _api.py:95-136), where its bytecode checks for
 \* one: as it starts, before anything is stored, or in an except clause after the C part raised, between the calls
 \* there, before its raise. The handler's exception replaces the error; the rows stay as the C part stored them.
 FrameSig(m, kind, res) ==
@@ -521,7 +521,7 @@ Rows(kind, shape) == CASE kind = "extClose" -> NChunks + 1
 
 -----------------------------------------------------------------------------
 (* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:81-95), memory exhaustion, the stack's  *)
-(* end and Ctrl-C (:143-171), and the recipe (:173-202).                                                       *)
+(* end and Ctrl-C (:143-173), and the recipe (:175-204).                                                       *)
 
 RECURSIVE AllExt(_, _), MemExt(_, _), HasBusy(_, _)
 \* the extend() notes on e and on every member, as an except* loader reads them, the error's own first
@@ -529,10 +529,10 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
-\* The docs' observable rule (:143-171): with no extend() note, count the window after a MemoryError or
-\* SystemError (RelaxEdge, :149-153), a RecursionError (RelaxStack, :159-161), a KeyboardInterrupt or a signal
-\* handler's own exception (RelaxSig, :165-168), and after any other error of extend() (RelaxD6, :143-148 and
-\* :152-153). Each switch is one clause, split by class, so an outcome needs exactly one.
+\* The docs' observable rule (:143-173): with no extend() note, count the window after a MemoryError or
+\* SystemError (RelaxEdge, :149-154), a RecursionError (RelaxStack, :161-163), a KeyboardInterrupt or a signal
+\* handler's own exception (RelaxSig, :167-170), and after any other error of extend() (RelaxD6, :143-148 and
+\* :153-154). Each switch is one clause, split by class, so an outcome needs exactly one.
 Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
               \/ RelaxStack /\ x.cls = "Rec"
               \/ RelaxSig /\ x.cls \in {"KI", "SigGen"}
