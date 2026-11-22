@@ -17,7 +17,9 @@ Example::
 
 from __future__ import annotations
 
+import linecache  # noqa: F401 - CPython's display of a write's warning imports these two (F-292)
 import os
+import tokenize  # noqa: F401
 import warnings  # here, not in a write: an import near the stack's end can hang the process at its exit (F-289)
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice

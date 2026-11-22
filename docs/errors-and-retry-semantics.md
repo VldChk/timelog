@@ -65,9 +65,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
   notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
   `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
-  recursion guard refuses, or whose member's `__notes__` it cannot read there; where that happens differs by build
-  and thread. The bounds hold for one search: a member's `__notes__` that makes another write starts that write's
-  own search, so members that do so in groups nested within each other multiply the reads.
+  recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
+  notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too.
@@ -94,7 +93,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
-| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search, or from an error whose notes it does not read, see below | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group or error. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
@@ -118,10 +117,14 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. So does one whose
-  `__notes__` cannot be read near the stack's end: its notes are unknown. An exception that is
-  not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be copied comes as
-  `TimelogError`, which an `except Exception` clause takes.
+  read-only `__notes__`, a `__notes__` that is not exactly a list, or a `__setattr__` that drops it. Any write reads
+  an error's notes only from an exact list in its own `__dict__`, where none of its code runs, so an error whose
+  class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not exactly a list,
+  comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. This rule assumes
+  no code forges or hides a note on purpose, such as a `__dict__` key that equals `"__notes__"` only sometimes, or a
+  dropped note's `__del__`: such code could delete rows directly too.
+  An exception that is not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be
+  copied comes as `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
   `extend()` of another log, comes as `TimelogError` raised from it, with the call's own note, as a group with
   another write's `TimelogBusyError` does: `except*` hands a handler that member, and its note is not this call's.
@@ -141,36 +144,44 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   first N rows an `extend()` note names. A write that met backpressure under `busy_policy="raise"` is stored, so when
   its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The `extend()` note
   of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one `MemoryError`
-  object to many calls. When the note cannot be built, the error comes without it, and a note that an
-  `extend()` run by the input left on its error can stay.
+  object to many calls. When the note cannot be built, or no error can take it, the error comes without it, or
+  CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
   `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
   `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. So a
   `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and
-  an `extend()` error without its note, do not prove that nothing changed. Check the log before any
-  other write: `len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty. Count the window
-  before the call too: the rows a failed call stored are the first ones of its input, the count now minus the count
-  before, so retry only the rest, as the example at the end of this page does.
+  an `extend()` error without its note, do not prove that nothing changed. Check the log before any other write,
+  holding what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's timestamps, or
+  whether a delete's range is empty. Count the window before the call too: the rows a failed call stored are the first
+  ones of its input, the count now minus the count before, so retry only the rest, as the example at the end of this
+  page does. That holds only when no row was skipped and no other write or delete changed the window between the
+  counts: hold what serializes your writes from the first count to the second.
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
   would raise, with the call's note or without it. So a `RecursionError` or `MemoryError` from a write does not
   prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a
-  failed call stored are the first ones of its input, the count now minus the count before. On 3.13 a thread with a
-  stack of about 1 MiB can still crash when an error's `__notes__` property makes another write, as before 1.5.0.
+  failed call stored are the first ones of its input, the count now minus the count before. That holds only when no
+  row was skipped and no other write or delete changed the window between the counts: hold what serializes your
+  writes from the first count to the second.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
   the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
   finished, while it frees its input or returns: the write is then stored, and no note says so. So a
   `KeyboardInterrupt` with no note does not prove that nothing changed: check the log as above before any retry.
   Count the window before the call: the rows a failed call stored are the first ones of its input, the count now
-  minus the count before.
+  minus the count before. That holds only when no row was skipped and no other write or delete changed the window
+  between the counts: hold what serializes your writes from the first count to the second.
 
-A loader that may meet such an error counts the window before each call, then retries only the rest of its input:
+A loader that may meet such an error holds its writes' lock from the first count to the second, counts the window
+before each call, then retries only the rest of its input:
 
 ```python
+import threading
+
 from timelog import Timelog
 
 log = Timelog(maintenance="disabled")
 log.extend((t, "earlier") for t in range(1, 3000, 2))   # the window already holds 1,500 rows
 rows = [(t, "new") for t in range(0, 3000, 2)]          # this call's input: 1,500 rows
+lock = threading.Lock()   # a second writer of the log takes the same lock
 
 
 def source():   # an input that fails after 1,100 rows
@@ -178,13 +189,14 @@ def source():   # an input that fails after 1,100 rows
     raise ConnectionError("source lost")
 
 
-before = len(log[0:3000])   # count the window before the call
-try:
-    log.extend(source())
-except ConnectionError:
-    stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
-    print(stored)  # 1024
-    log.extend(rows[stored:])            # retry only the rest
+with lock:
+    before = len(log[0:3000])   # count the window before the call
+    try:
+        log.extend(source())
+    except ConnectionError:
+        stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
+        print(stored)  # 1024
+        log.extend(rows[stored:])            # retry only the rest
 print(len(log[0:3000]))  # 3000
 log.close()
 ```

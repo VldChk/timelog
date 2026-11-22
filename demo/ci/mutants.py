@@ -3525,7 +3525,7 @@ mut("F-263", "py", "killed",
     why="a write stored on a busy log raises MemoryError when its TimelogBusyError cannot be built: the retry table "
         "reads it as nothing stored (test_f263_a_stored_write_never_raises_memory_error)")
 mut("F-264", "py", "killed",
-    (PYT, "        err = tl_py_noted(PyObject_CallNoArgs(PyExc_MemoryError), keep);   /* F-264 */\n",
+    (PYT, "        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */\n",
      "        err = tl_py_noted(Py_NewRef(exc), keep);   /* MUTANT: the note goes on the MemoryError itself */\n"),
     kills="test_f264_extend_never_notes_a_memory_error_cpython_shares",
     why="extend() notes CPython's shared MemoryError, and a later extend() that stored nothing raises it with the old "
@@ -3618,6 +3618,7 @@ mut("F-270-fallback", "py", "killed",
 # properties rows F-270, F-270-fallback and F-266-whole now guard on both paths (F-271 to F-274)
 _F270_HELD = "test_f270_a_held_error_at_the_skip_warning_stays_as_it_was"
 _F272 = "test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it"
+_F272M = "test_f272_a_failed_write_never_leaves_another_call_s_note"
 _COPY_TEST = "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {\n"
 mut("F-270-q1", "py", "killed",   # dur-f-6: lens f's plant Q1
     (PYT, _COPY_TEST, "    if (c != NULL && (c == exc || !tl_py_unshared(c))) {   /* MUTANT: a copy of another type */\n"),
@@ -3626,9 +3627,12 @@ mut("F-270-q1", "py", "killed",   # dur-f-6: lens f's plant Q1
         f"nor except TimelogError catches ({_F270_FB})")
 mut("F-270-q4", "py", "killed",   # dur-f-7: lens f's plant Q4, in the core both paths share
     (PYT, "    if (own != NULL && keep != NULL && PyList_Append(keep, own) == 0) {\n",
-     "    if (own != NULL && keep != NULL && !change && notes != NULL && PyList_Check(notes)) {   /* MUTANT */\n"
-     "        Py_SETREF(keep, Py_NewRef(notes));   /* add_note()'s way: the list a copy shares with the error */\n"
+     "    PyObject* mine = own != NULL && keep != NULL && !change && seq != NULL\n"   # MUTANT
+     "        ? PyObject_GetAttrString(exc, \"__notes__\") : NULL;   /* MUTANT: add_note()'s way */\n"
+     "    if (mine != NULL) {   /* the list a copy shares with the error */\n"
+     "        Py_SETREF(keep, mine);\n"
      "    }\n"
+     "    PyErr_Clear();\n"
      "    if (own != NULL && keep != NULL && PyList_Append(keep, own) == 0) {\n"),
     kills=_F270_HELD,
     why="with no note to drop, the call's note goes on the error's own notes list, which its copy shares: a held error "
@@ -3644,15 +3648,19 @@ mut("F-271", "py", "killed",
         "(test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_error)")
 mut("F-272", "py", "killed",
     (PYT, "    if (now != notes) {\n        Py_CLEAR(err);\n    }\n", "    (void)notes;   /* MUTANT: a setattr that failed counts */\n"),
-    kills=_F272,
-    why="an error that refuses the note, such as a frozen dataclass error, comes after a commit with no note: a retry "
-        f"doubles the rows stored ({_F272})")
-mut("F-272-readback", "py", "killed",
+    kills=_F272M,
+    why="a write that fails, as under memory exhaustion, counts: the error keeps another extend()'s note, which a loader "
+        f"reads as this call's. Since F-294 no error that refuses a note reaches a write ({_F272M})")
+_F272R = "test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note"
+mut("F-272-readback", "py", "killed",   # VF-DUR-O-4: since F-294 only a copy whose code changes its class reaches it
     (PYT, "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n        PyErr_Clear();\n    }\n",
      "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n        PyErr_Clear();\n"
      "        Py_CLEAR(err);   /* MUTANT: the setattr's status alone decides */\n    }\n    return err;\n"),
-    kills=_F272,
-    why=f"a __setattr__ that drops the write counts as the note taken: the error comes with no note ({_F272})")
+    kills=_F272R,
+    why="a __setattr__ that drops the write counts as the note taken. Since F-294 every error written has the generic "
+        "setattr when its notes are read, and tl_py_made ignores what its write took, so only copy.copy's Python code "
+        "can reach the read-back: a __copy__ that gives the class a __setattr__ that drops writes. The copy then comes "
+        f"with another extend()'s note 2048, which a loader reads as this call's ({_F272R})")
 mut("F-273", "py", "killed",
     (PYT, _COPY_TEST, "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)))) {   /* MUTANT: a shared copy */\n"),
     kills="test_f273_a_copy_other_code_holds_never_takes_the_note",
@@ -3704,8 +3712,8 @@ mut("F-273-p4", "py", "killed",   # dur-g-6: lens g's plant P4
     why="the copy's test allows one more reference, copy.copy's say: a cached instance only its module holds takes the "
         "note, and the next call raises it with that count (test_f273_a_copy_other_code_holds_never_takes_the_note)")
 mut("F-275", "py", "killed",
-    (PYT, "        } else if (listed) {\n            err = tl_py_copy(st, exc);\n",
-     "        } else if (listed && !sig) {   /* MUTANT: a held Ctrl-C or exit is never copied */\n"
+    (PYT, "        } else if (known) {\n            err = tl_py_copy(st, exc);\n",
+     "        } else if (known && !sig) {   /* MUTANT: a held Ctrl-C or exit is never copied */\n"
      "            err = tl_py_copy(st, exc);\n"),
     kills=_F275,
     why="a SystemExit other code holds, raised while extend() copies a held error, comes as TimelogError, not as a "
@@ -3803,8 +3811,8 @@ mut("F-276-bound", "py", "killed",   # dur-h-5
 # ---- verify-dur-h: a held stop's copy keeps its arguments (dur-h-8, lens h's plant P3) and the input's error as its
 # context (dur-h-4)
 mut("F-275-args", "py", "killed",   # dur-h-8: lens h's plant P3
-    (PYT, "        } else if (listed) {\n            err = tl_py_copy(st, exc);\n",
-     "        } else if (listed) {\n"
+    (PYT, "        } else if (known) {\n            err = tl_py_copy(st, exc);\n",
+     "        } else if (known) {\n"
      "            err = sig ? PyObject_CallNoArgs((PyObject*)Py_TYPE(exc)) : tl_py_copy(st, exc);   /* MUTANT: P3 */\n"),
     kills=_F275,
     why="a held SystemExit(3) raised while extend() copies a held error comes as SystemExit() with no code: the process "
@@ -3832,15 +3840,9 @@ mut("F-265-step-repr", "py", "killed",   # dur-h-7: lens h's plant P2
 
 # ---- verify-dur-i: the walk's recursion guard is back beside its bound (dur-i-2) and it visits at most a million errors
 # (dur-i-4); lens i's plants P1 to P3 (dur-i-6 to dur-i-8)
-mut("F-281-guard", "py", "killed",   # dur-i-2
-    (PYT, "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
-          "        return 1;\n    }\n",
-     "    /* MUTANT: no recursion guard */\n"),
-    (PYT, "    Py_XDECREF(excs);\n    Py_LeaveRecursiveCall();\n    return found;\n", "    Py_XDECREF(excs);\n    return found;\n"),
-    kills="test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk",
-    why="a member's __notes__ read that makes another write, whose error is such a group again, nests walks of 100 C "
-        "frames each until 3.13 overflows its C stack: the process dies, and every log in it "
-        "(test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk)")
+# F-281-guard retired by verify-dur-o (F-294): the walk runs no code of an error's type, so no __notes__ property
+# makes a write whose walk nests, and its C frames stop at TL_PY_GROUP_DEPTH; the guard stays for the stack's end,
+# where F-285-refusal holds it, and the tuple hold this row's second edit anchored on is gone.
 mut("F-285-refusal", "py", "killed",   # dur-k-3: lens k's plant P1
     (PYT, "    if (Py_EnterRecursiveCall(\" in an exception group walk\")) {\n        PyErr_Clear();   /* its RecursionError */\n"
           "        return 1;\n    }\n",
@@ -3857,8 +3859,8 @@ mut("F-276-visits", "py", "killed",   # dur-i-4
     why="a group whose tuples share a member is walked once per path, 2**40 reads for 40 levels: the write never ends "
         "(test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
 mut("F-276-notes", "py", "killed",   # dur-k-6
-    (PYT, "    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
-     "    int found = tl_py_unread();   /* MUTANT: a member's notes cost no visits */\n"),
+    (PYT, "    int found = !tl_py_notes(e, &seq) || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
+     "    int found = !tl_py_notes(e, &seq);   /* MUTANT: a member's notes cost no visits */\n"),
     kills="test_f276_a_group_whose_tuples_share_members_ends_its_walk",
     why="the walk reads every note of each member it visits, so a million visits of a member with 10,000 notes read "
         "ten billion: the write does not end (test_f276_a_group_whose_tuples_share_members_ends_its_walk)")
@@ -3904,44 +3906,88 @@ mut("F-286", "py", "killed",   # dur-k-1
 # (dur-m-1)
 _F288 = "test_f288_a_notes_read_that_fails_hides_no_other_extend_s_note"
 mut("F-288", "py", "killed",   # dur-m-1, the walk
-    (PYT, "    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
-     "    int found = seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0;   /* MUTANT: a missed read found none */\n"),
+    (PYT, "    int found = !tl_py_notes(e, &seq) || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);\n",
+     "    int found = (tl_py_notes(e, &seq), seq != NULL) && (*visits -= PyTuple_GET_SIZE(seq)) < 0;"
+     "   /* MUTANT: unknown notes are none */\n"),
     kills=_F288,
-    why="near the stack's end a group member's __notes__ property cannot run: its read failed and counted as no note, "
-        f"so a group holding another extend()'s error passed, and an except* loader resumed after rows never stored ({_F288})")
+    why="a group member whose notes are unknown, as a __notes__ property makes them, counts as no note: near the "
+        "stack's end such a property can answer [] or fail, so a group holding another extend()'s error passed, and an "
+        f"except* loader resumed after rows never stored ({_F288})")
 mut("F-288-renote", "py", "killed",   # dur-m-1, the renote
-    (PYT, "    int unread = tl_py_unread();   /* as near the stack's end: they may hold another call's note (dur-m-1) */\n",
-     "    int unread = 0;   /* MUTANT: notes a read missed are none */\n"),
+    (PYT, "    int known = tl_py_notes(exc, &seq);\n",
+     "    int known = (tl_py_notes(exc, &seq), 1);   /* MUTANT: unknown notes are none */\n"),
     kills=_F288,
-    why="near the stack's end a held error's __notes__ property cannot run: the error passed as it is, and a loader "
-        f"that read its notes later resumed after another extend()'s 2,048 rows, never stored ({_F288})")
-mut("F-288-memory", "py", "killed",   # dur-m-1: memory exhaustion fails a notes read as the stack's end does
-    (PYT, "    return PyErr_ExceptionMatches(PyExc_RecursionError) || PyErr_ExceptionMatches(PyExc_MemoryError);\n",
-     "    return PyErr_ExceptionMatches(PyExc_RecursionError);   /* MUTANT: a read that ran out of memory found none */\n"),
-    kills=_F288,
-    why="a __notes__ read that fails with MemoryError counts as no note: a held error with another extend()'s note "
-        f"passes as it is, and a loader resumes after rows never stored ({_F288})")
-mut("F-288-fresh", "py-ft", "killed",   # dur-m-1's side effect, seen in the edge sweep on 3.14t
-    (PYT, "    PyObject* notes = fresh ? NULL : PyObject_GetAttrString(exc, \"__notes__\");\n",
-     "    PyObject* notes = fresh < 0 ? NULL : PyObject_GetAttrString(exc, \"__notes__\");   /* MUTANT: read its own too */\n"),
-    kills="test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s",
-    why="near the stack's end on 3.14 the read of the TimelogError the renote just built fails too: a converted group comes as "
-        "TimelogError raised from a TimelogError, so its __cause__ is not the group "
-        "(test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s)")
-mut("F-287", "py-ft", "killed",   # dur-k-5
-    (PYT, "            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */\n",
-     "            if (0 && err == NULL) {   /* MUTANT: the error goes on as it came */\n"),
-    kills="test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end",
+    why="a held error whose notes are unknown, as a __notes__ property makes them, takes the notes as none: near the "
+        "stack's end the error passed as it is, and a loader that read its notes later resumed after another "
+        f"extend()'s 2,048 rows, never stored ({_F288})")
+# F-288-memory and F-288-fresh retired by verify-dur-o (F-294): tl_py_unread and the renote's fresh flag are gone.
+# tl_py_notes counts any failed read as unknown, whatever its error, and a read of a type it may read makes no
+# AttributeError, so the TimelogError the renote just built reads as known near the stack's end too.
+_F287 = "test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end"
+_F287M = "test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call_s_note"
+_F287_CALL = ("            err = tl_py_made(PyObject_CallFunction(st->exc_timelog_error, \"s\",\n"
+              "                \"the error of code this write called, or a copy of it, could not take this call's notes: \"\n"
+              "                \"it is this error's __cause__\"), keep, &exc);\n")
+_F287_MADE = "            PyObject* made_ = PyObject_CallFunction(st->exc_timelog_error, \"s\", \"x\");\n"
+mut("F-287", "py-ft", "killed",   # dur-k-5; re-anchored by verify-dur-p (VF-DUR-O-4)
+    (PYT, _F287_CALL,
+     _F287_MADE + "            err = made_ != NULL ? tl_py_made(made_, keep, &exc) : NULL;   /* MUTANT: as it came */\n"),
+    kills=f"{_F287}|{_F287M}",
     why="near the stack's end on 3.14, a delete whose bound raises a held error with another extend()'s note raises "
-        "it as it is, when neither its copy nor TimelogError can be built: a loader resumes after rows never stored "
-        "(test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end)")
-mut("F-287-raised", "py-ft", "killed",   # dur-m-2: lens m's plant P3
-    (PYT, "            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */\n",
-     "            if (err == NULL && raised != NULL) {   /* MUTANT: P3, only when the copy failed too */\n"),
-    kills="test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end",
+        "it as it is, when neither its copy nor TimelogError can be built, and so does a write under memory "
+        f"exhaustion: a loader resumes after rows never stored ({_F287}, {_F287M})")
+mut("F-287-raised", "py-ft", "killed",   # dur-m-2: lens m's plant P3; re-anchored by verify-dur-p (VF-DUR-O-4)
+    (PYT, _F287_CALL,
+     _F287_MADE + "            err = made_ != NULL || raised != NULL ? tl_py_made(made_, keep, &exc) : NULL;"
+                  "   /* MUTANT: P3, only when the copy failed too */\n"),
+    kills=f"{_F287}|{_F287M}",
     why="near the stack's end on 3.14, an error only the raise holds, whose tuple of notes holds another extend()'s "
         "note, is never copied; when TimelogError cannot be built it passes as it is: a delete not applied reads as one "
-        "that stored 2,048 rows (test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end)")
+        f"that stored 2,048 rows ({_F287}, {_F287M})")
+# ---- verify-dur-o: CPython's display of a write's warning imports linecache and tokenize, so the facade loads both
+# (F-292); notes are read only where no code runs (F-294): a plant of mine, and lens o's plants PL1 and PL2 in their
+# nearest forms on that reader (dur-o-5)
+_F294 = "test_f294_a_write_reads_notes_only_where_no_code_runs"
+mut("F-292", "py", "killed",   # dur-o-1
+    (PYF, "import linecache  # noqa: F401 - CPython's display of a write's warning imports these two (F-292)\n", ""),
+    (PYF, "import tokenize  # noqa: F401\n", ""),
+    kills="test_f289_a_write_imports_no_module",
+    why="a write's first shown warning imports tokenize, and linecache where -c did not load it: made near the stack's "
+        "end on 3.14, the import leaves CPython's import lock held, and a later first import elsewhere hangs "
+        "(test_f289_a_write_imports_no_module)")
+mut("F-294", "py", "killed",   # dur-o-4: a plant of verify-dur-o's, the MRO check off
+    (PYT, "                && _PyType_Lookup(tp, name) == NULL && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0\n",
+     "                && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0   /* MUTANT: a __notes__ property runs */\n"),
+    kills=_F294,
+    why="a write reads a __notes__ property: near the stack's end a defensive one answers [], so a held wrapper of "
+        f"another extend()'s error passes as it is, and a loader resumes after rows never stored ({_F294})")
+mut("F-294-subclass", "py", "killed",   # dur-o-5: lens o's plant PL1, its nearest form
+    (PYT, "                && (notes == NULL || (PyList_CheckExact(notes) && (*seq = PyList_AsTuple(notes)) != NULL));\n",
+     "                && (notes == NULL || PyList_Check(notes));   /* MUTANT: PL1, a list subclass is a list */\n"
+     "    *seq = known && notes != NULL ? PySequence_Tuple(notes) : NULL;   /* as except* reads it; a failure is none */\n"),
+    kills=f"{_F294}|test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s",
+    why="notes kept in a list subclass are read through its Python __iter__, which fails near the stack's end: the "
+        "read counts as none, a group holding such a member with another extend()'s note passes, and a loader resumes "
+        f"after rows never stored ({_F294})")
+mut("F-294-ours", "py", "killed",   # dur-o-5: lens o's plant PL2, its nearest form
+    (PYT, "    int known = tl_py_notes(exc, &seq);\n",
+     "    int known = st != NULL && Py_IS_TYPE(exc, (PyTypeObject*)st->exc_timelog_error)   /* MUTANT: PL2 */\n"
+     "        ? 1 : tl_py_notes(exc, &seq);   /* a TimelogError's notes are ours */\n"),
+    kills="test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do",
+    why="a delete whose bound lets out another extend()'s TimelogError, which a busy error made, passes it with that "
+        "call's note: a window loader resumes after 1,024 rows never stored "
+        "(test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do)")
+mut("F-294-mro", "py", "killed",   # dur-p-1: lens p's plant PLp4, the MRO check ported to the public PyType_GetDict
+    (PYT, "static int tl_py_notes(PyObject* e, PyObject** seq)\n{\n",
+     "static int tl_py_class_defines(PyTypeObject* tp, PyObject* name)   /* MUTANT: the class's own dict only */\n{\n"
+     "    PyObject* d = PyType_GetDict(tp);\n    int r = d == NULL || PyDict_Contains(d, name) != 0;\n"
+     "    Py_XDECREF(d);\n    return r;\n}\n\nstatic int tl_py_notes(PyObject* e, PyObject** seq)\n{\n"),
+    (PYT, "                && _PyType_Lookup(tp, name) == NULL && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0\n",
+     "                && !tl_py_class_defines(tp, name) && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0\n"),
+    kills=f"{_F294}|test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s",
+    why="the class's own dict misses a __notes__ property a base class defines: an application's error under a "
+        "framework's defensive wrapper passes at the stack's end with another extend()'s note, and a loader resumes "
+        f"after 2,048 rows never stored ({_F294})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

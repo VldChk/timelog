@@ -547,22 +547,34 @@ static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
     return c;
 }
 
-/* True when the pending error says a read did not run, not that it found nothing: the stack's end, or memory
- * exhaustion. Notes such a read missed are unknown, not none (dur-m-1). */
-static int tl_py_unread(void)
+/* e's notes, read where no code of e's type runs (dur-o-4): an exact list in e's own __dict__, under a type whose
+ * attribute lookup and assignment are the generic ones and whose MRO defines no __notes__. Any other error's notes are
+ * unknown: a property, a __getattr__ or a list subclass's __iter__ can answer otherwise near the stack's end, where a
+ * loader's later read finds another call's note (dur-m-1); so are notes a failed read missed, as under memory
+ * exhaustion. Returns 1 with *seq a tuple of the notes, or NULL when there are none; 0 when they are unknown. Sets no
+ * error. */
+static int tl_py_notes(PyObject* e, PyObject** seq)
 {
-    return PyErr_ExceptionMatches(PyExc_RecursionError) || PyErr_ExceptionMatches(PyExc_MemoryError);
+    PyTypeObject* tp = Py_TYPE(e);
+    PyObject* name = PyUnicode_InternFromString("__notes__");
+    PyObject* notes = NULL;
+    *seq = NULL;
+    int known = name != NULL && tp->tp_getattro == PyObject_GenericGetAttr && tp->tp_setattro == PyObject_GenericSetAttr
+                /* the whole MRO (dur-p-1): a base class's property runs code too, and a class's own dict misses it */
+                && _PyType_Lookup(tp, name) == NULL && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0
+                && (notes == NULL || (PyList_CheckExact(notes) && (*seq = PyList_AsTuple(notes)) != NULL));
+    PyErr_Clear();
+    Py_XDECREF(notes);
+    Py_XDECREF(name);
+    return known;
 }
 
-/* True when e's __notes__, read as an except* handler reads them, hold an extend() note, could not be read, as near
- * the stack's end, or are more than the walk's visit budget has left: each note counts as a visit, so a member with
- * many notes ends the walk too (dur-k-6). */
+/* True when e's notes hold an extend() note, are unknown (tl_py_notes), or are more than the walk's visit budget has
+ * left: each note counts as a visit, so a member with many notes ends the walk too (dur-k-6). */
 static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
 {
-    PyObject* notes = PyObject_GetAttrString(e, "__notes__");
-    PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
-    int found = tl_py_unread() || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);
-    PyErr_Clear();   /* none, or not a sequence: no note */
+    PyObject* seq = NULL;
+    int found = !tl_py_notes(e, &seq) || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);
     for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
@@ -570,7 +582,6 @@ static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
         found = s != NULL && tl_py_is_extend_note(s);
     }
     Py_XDECREF(seq);
-    Py_XDECREF(notes);
     return found;
 }
 
@@ -582,11 +593,11 @@ static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
 #define TL_PY_GROUP_VISITS 1000000
 
 /* Another call's outcome, which except* would take for this one's: another write's TimelogBusyError, or an exception
- * group that holds one or an error with an extend() note at any depth (F-265, F-276, F-281). The group's own tuple is
- * read, as except* reads it, so the walk ends; a group nested deeper than TL_PY_GROUP_DEPTH, one whose walk reads
- * more than *visits errors and notes, or one the recursion guard refuses, as near the stack's end, counts. The guard
- * stays: a member's __notes__ read can make a write whose walk starts again (dur-i-2). The one test of the C writes
- * and the facade's (F-282). */
+ * group that holds one, or an error with an extend() note or with unknown notes, at any depth (F-265, F-276, F-281,
+ * dur-o-4). The group's own tuple is read, as except* reads it, so the walk ends, and no code of its types runs; a
+ * group nested deeper than TL_PY_GROUP_DEPTH, one whose walk reads more than *visits errors and notes, or one the
+ * recursion guard refuses, as near the stack's end, where its C frames could overrun the stack, counts. The one test of
+ * the C writes and the facade's (F-282). */
 static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth, Py_ssize_t* visits)
 {
     if (--*visits < 0) {
@@ -605,12 +616,11 @@ static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth, Py_ssize_t* v
         PyErr_Clear();   /* its RecursionError */
         return 1;
     }
-    PyObject* excs = Py_XNewRef(((PyBaseExceptionGroupObject*)exc)->excs);   /* held: a note's read runs code */
+    PyObject* excs = ((PyBaseExceptionGroupObject*)exc)->excs;   /* set at its creation, and no code runs here */
     int found = 0;
     for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
         found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);
     }
-    Py_XDECREF(excs);
     Py_LeaveRecursiveCall();
     return found;
 }
@@ -635,6 +645,26 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
     return err;
 }
 
+/* The error that takes notes in place of *exc: made, an error this code built for it (F-264's MemoryError, F-287's
+ * TimelogError), with the notes, or with none when it cannot take them (D6); else what that build raised, the same way
+ * when only this code holds it, as a fresh RecursionError near the stack's end; never what a copy raised, whose type's
+ * code the write would run. CPython's shared MemoryError takes nothing: it comes as it is, in *exc's place (F-264).
+ * So *exc never comes back with another call's note when its replacement cannot take the notes (VF-DUR-O-4). Sets no
+ * error. */
+static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
+{
+    int ours = made != NULL;   /* built here: only this code holds it, even where it counts as shared (dur-m-2) */
+    PyObject* err = ours ? made : PyErr_GetRaisedException();
+    if (err != NULL && !ours && !tl_py_unshared(err)) {
+        Py_SETREF(*exc, err);
+        return NULL;
+    }
+    if (err != NULL) {
+        Py_XDECREF(tl_py_noted(Py_NewRef(err), notes));
+    }
+    return err;
+}
+
 /*
  * The error a write raises for exc, an error of code it called back into (its
  * input, a timestamp's __index__, an objects sequence, a buffer, a warning or
@@ -651,8 +681,10 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  *   holds its only reference. Else a copy that only this code holds takes the
  *   notes and the original as its cause (F-273): copy.copy's, or a fresh
  *   MemoryError for a plain one. A change counts only when it reads back
- *   (F-272). When no error of its type takes the notes, or its __notes__ is
- *   not a list, TimelogError does, but a MemoryError goes as it is (D6).
+ *   (F-272). When no error of its type takes the notes, or its notes cannot
+ *   be read where no code of its type runs (tl_py_notes), TimelogError
+ *   does, with none when it cannot take them, but CPython's shared
+ *   MemoryError comes as it is, in exc's place (D6, tl_py_made).
  *   An Exception the copy raised is that TimelogError's __context__. Nothing
  *   changes when no note comes or goes.
  * - F-274: an error that is not an Exception, such as a KeyboardInterrupt or
@@ -666,7 +698,6 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
     Py_ssize_t visits = TL_PY_GROUP_VISITS;
-    int fresh = 0;   /* exc is the TimelogError built here, which has no notes to read */
     if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {
         PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
             "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
@@ -678,19 +709,16 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
         }
         PyException_SetCause(err, exc);   /* steals exc */
         exc = err;
-        fresh = 1;
     }
-    /* The notes the error raised carries: its own but extend()'s, then the call's. */
-    PyObject* notes = fresh ? NULL : PyObject_GetAttrString(exc, "__notes__");
-    PyObject* seq = notes != NULL && !PyUnicode_Check(notes) && !PyBytes_Check(notes) ? PySequence_Tuple(notes) : NULL;
-    int unread = tl_py_unread();   /* as near the stack's end: they may hold another call's note (dur-m-1) */
-    PyErr_Clear();   /* none: no notes */
-    int listed = !unread && (notes == NULL || PyList_Check(notes));   /* else it takes no note (F-272) */
+    /* The notes the error raised carries: its own but extend()'s, then the call's. Unknown notes may hold another
+     * call's note, so such an error takes no note (F-272, dur-o-4): it is not written either, as code could run. */
+    PyObject* seq = NULL;
+    int known = tl_py_notes(exc, &seq);
     PyObject* keep = PyList_New(0);
     PyErr_Clear();
-    /* Notes it cannot read or keep go, so another call's does not stay (D6: one can be missing). An error whose notes
-     * are unknown takes none: TimelogError, or F-287's fallback, takes the call's, raised from it. */
-    int change = unread || (notes != NULL && listed && (seq == NULL || keep == NULL));
+    /* Notes it cannot keep go, so another call's does not stay (D6: one can be missing). An error whose notes are
+     * unknown takes none: TimelogError, or F-287's fallback, takes the call's, raised from it. */
+    int change = !known || (seq != NULL && keep == NULL);
     for (Py_ssize_t i = 0; keep != NULL && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
         const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
@@ -709,11 +737,11 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
     PyObject* err = NULL;   /* the error that takes keep, or loses its notes when there is none */
     PyObject* raised = NULL;   /* what the copy raised */
     if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {
-        err = tl_py_noted(PyObject_CallNoArgs(PyExc_MemoryError), keep);   /* F-264 */
+        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */
     } else if (change) {
-        if (listed && tl_py_unshared(exc)) {
+        if (known && tl_py_unshared(exc)) {
             err = Py_NewRef(exc);
-        } else if (listed) {
+        } else if (known) {
             err = tl_py_copy(st, exc);
             raised = err == NULL ? PyErr_GetRaisedException() : NULL;
         }
@@ -734,21 +762,9 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             Py_XDECREF(ctx);
             Py_XDECREF(in);
         } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {
-            err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
+            err = tl_py_made(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "
-                "it is this error's __cause__"), keep);
-            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */
-                PyObject* why = PyErr_GetRaisedException();   /* what that call raised, else what the copy raised */
-                if (why == NULL) {
-                    why = raised;
-                    raised = NULL;
-                }
-                if (why != NULL && tl_py_unshared(why)) {
-                    err = tl_py_noted(why, keep);   /* only this code holds it: it takes the notes */
-                } else {
-                    Py_XDECREF(why);   /* CPython's shared MemoryError stays as it is (F-264, D6) */
-                }
-            }
+                "it is this error's __cause__"), keep, &exc);
             if (err != NULL && raised != NULL) {
                 PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
             }
@@ -763,7 +779,6 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
     Py_XDECREF(err);
     Py_XDECREF(keep);
     Py_XDECREF(seq);
-    Py_XDECREF(notes);
     PyErr_Clear();
     return exc;
 }
@@ -3455,10 +3470,10 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
         PyErr_SetString(PyExc_TypeError, "_renote(err, noted): err must be an exception");
         return NULL;
     }
-    PyObject* notes = args[1] != Py_None ? PyObject_GetAttrString(args[1], "__notes__") : NULL;
-    PyErr_Clear();   /* none: no note */
-    PyObject* seq = notes != NULL && PyList_Check(notes) ? PySequence_Tuple(notes) : NULL;
-    PyErr_Clear();
+    PyObject* seq = NULL;   /* unknown notes give no note, which the picks allow under memory exhaustion (D6) */
+    if (args[1] != Py_None) {
+        (void)tl_py_notes(args[1], &seq);
+    }
     PyObject* own = NULL;   /* the C stream's note on noted, its last */
     for (Py_ssize_t i = seq != NULL ? PyTuple_GET_SIZE(seq) : 0; own == NULL && i-- > 0;) {
         PyObject* note = PyTuple_GET_ITEM(seq, i);
@@ -3467,7 +3482,6 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
         PyErr_Clear();
     }
     Py_XDECREF(seq);
-    Py_XDECREF(notes);
     tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
     PyErr_Clear();   /* no module state: no busy error of ours to convert */
     PyObject* err = tl_py_renote(st, Py_NewRef(args[0]), own, 0);
@@ -3480,7 +3494,7 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 }
 
 /* _foreign(err): tl_py_foreign for the facade, which raises TimelogError from err when it is true, as tl_py_renote
- * does. One test for both, which runs no code of err's type but a member's __notes__ read (F-282). */
+ * does. One test for both, which runs no code of err's type or its members' (F-282, dur-o-4). */
 static PyObject*
 PyTimelog__foreign(PyObject* cls, PyObject* err)
 {
