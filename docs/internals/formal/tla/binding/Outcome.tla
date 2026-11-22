@@ -521,7 +521,7 @@ Rows(kind, shape) == CASE kind = "extClose" -> NChunks + 1
 
 -----------------------------------------------------------------------------
 (* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:81-95), memory exhaustion, the stack's  *)
-(* end and Ctrl-C (:143-173), and the recipe (:175-204).                                                       *)
+(* end and Ctrl-C (:143-174), and the recipe (:176-205).                                                       *)
 
 RECURSIVE AllExt(_, _), MemExt(_, _), HasBusy(_, _)
 \* the extend() notes on e and on every member, as an except* loader reads them, the error's own first
@@ -529,9 +529,9 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
-\* The docs' observable rule (:143-173): with no extend() note, count the window after a MemoryError or
-\* SystemError (RelaxEdge, :149-154), a RecursionError (RelaxStack, :161-163), a KeyboardInterrupt or a signal
-\* handler's own exception (RelaxSig, :167-170), and after any other error of extend() (RelaxD6, :143-148 and
+\* The docs' observable rule (:143-174): with no extend() note, count the window after a MemoryError or
+\* SystemError (RelaxEdge, :149-154), a RecursionError (RelaxStack, :161-164), a KeyboardInterrupt or a signal
+\* handler's own exception (RelaxSig, :168-171), and after any other error of extend() (RelaxD6, :143-148 and
 \* :153-154). Each switch is one clause, split by class, so an outcome needs exactly one.
 Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
               \/ RelaxStack /\ x.cls = "Rec"

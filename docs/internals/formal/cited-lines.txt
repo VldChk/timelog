@@ -1,4 +1,4 @@
-# The cited ranges' text at 7aa3845, hashed by cite_check.py --update
+# The cited ranges' text at 0f81b2b, hashed by cite_check.py --update
 bindings/cpython/include/timelogpy/py_compat.h:144-159 4ed102a324678fb2
 bindings/cpython/include/timelogpy/py_compat.h:144-161 15b0bcce33d68f7a
 bindings/cpython/include/timelogpy/py_timelog.h:104-249 ff2d60b5f4e0a1ee
@@ -358,12 +358,12 @@ core/src/tl_timelog.c:985-999 60e4632db33517cb
 core/src/tl_timelog.c:987-987 1d93fc5630e2fc6c
 core/src/tl_timelog.c:989-999 f084970950055bf2
 docs/errors-and-retry-semantics.md:143-148 0835183829b273a0
-docs/errors-and-retry-semantics.md:143-173 5bade163b486f0d8
+docs/errors-and-retry-semantics.md:143-174 40964af0c6925c4c
 docs/errors-and-retry-semantics.md:149-154 0a4889c4cc392898
 docs/errors-and-retry-semantics.md:153-154 8214615583235eb7
-docs/errors-and-retry-semantics.md:161-163 1d078ad457bdfa43
-docs/errors-and-retry-semantics.md:167-170 8211c4ce982826ed
-docs/errors-and-retry-semantics.md:175-204 4119d90d6b004412
+docs/errors-and-retry-semantics.md:161-164 7e17a54157290c54
+docs/errors-and-retry-semantics.md:168-171 8211c4ce982826ed
+docs/errors-and-retry-semantics.md:176-205 4119d90d6b004412
 docs/errors-and-retry-semantics.md:81-95 23df392a40ea8473
 docs/operations.md:159-171 10753ac7060cd0c9
 python/timelog/__init__.py:308-325 9f4d6fe902b6b3f1
