@@ -66,7 +66,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
   `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
   recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
-  notes the search cannot read without running the member's code, as below.
+  notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too.
@@ -93,7 +93,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
 | Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
-| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search, or from an error whose notes it does not read, see below | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group or error. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
@@ -117,10 +117,10 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the
   original. `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its
   `args`, or one other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a
-  read-only `__notes__`, a `__notes__` that is not a list, or a `__setattr__` that drops it. Any write reads an
-  error's notes only from a list in its own `__dict__`, where none of its code runs, so an error whose class
-  overrides attribute access or defines `__notes__`, or whose `__notes__` is not a list, comes as `TimelogError`
-  raised from it, alone or in a group, even with no note to add or drop.
+  read-only `__notes__`, a `__notes__` that is not exactly a list, or a `__setattr__` that drops it. Any write reads
+  an error's notes only from an exact list in its own `__dict__`, where none of its code runs, so an error whose
+  class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not exactly a list,
+  comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop.
   An exception that is not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be
   copied comes as `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed

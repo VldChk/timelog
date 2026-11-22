@@ -367,13 +367,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `TimelogError`, raised from the error (F-270, `docs/errors-and-retry-semantics.md`).
 - A warning hook's `TimelogBusyError` at `extend()`'s close comes as `TimelogError` raised from it, as at every
   other site (F-271, `docs/errors-and-retry-semantics.md`).
-- An error that cannot take the note, such as a frozen dataclass or one whose `__notes__` is not a list, comes as
-  `TimelogError` raised from it, with the note. 1.4.0 raised it with no note, which reads as nothing stored (F-272,
-  `docs/errors-and-retry-semantics.md`).
-- A write reads an error's notes only from a list in its own `__dict__`, where none of its code runs: an error whose
-  class overrides attribute access or defines `__notes__`, or whose `__notes__` is not a list, comes as
-  `TimelogError` raised from it, alone or in a group, even with no note to add or drop. Such code could answer
-  otherwise near the stack's end, and a loader then resumed after rows never stored (F-294,
+- An error that cannot take the note, such as a frozen dataclass or one whose `__notes__` is not exactly a list,
+  comes as `TimelogError` raised from it, with the note. 1.4.0 raised it with no note, which reads as nothing
+  stored (F-272, `docs/errors-and-retry-semantics.md`).
+- A write reads an error's notes only from an exact list in its own `__dict__`, where none of its code runs: an error
+  whose class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not exactly a
+  list, comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. Such code
+  could answer otherwise near the stack's end, and a loader then resumed after rows never stored (F-294,
   `docs/errors-and-retry-semantics.md`).
 - A copy that `copy.copy` hands back from a cache counts as held, so the note never goes on it (F-273,
   `docs/errors-and-retry-semantics.md`).
