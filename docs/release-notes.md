@@ -357,7 +357,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   passed it on as the write's own, so rows never stored read as stored (F-265,
   `docs/errors-and-retry-semantics.md`).
 - An `extend()` error carries only the call's own note: a note that an `extend()` run by the input left on it is
-  dropped (F-266, `docs/errors-and-retry-semantics.md`).
+  dropped, under memory exhaustion too, where the call's own note can be missing (F-266, F-287,
+  `docs/errors-and-retry-semantics.md`).
 - `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at the input's end, with the note of the
   rows stored. 1.4.0 held it until a sized input was stored whole, then raised it with no note (F-267,
   `docs/errors-and-retry-semantics.md`).

@@ -947,26 +947,43 @@ def test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it(
 
 
 # One allocation failure at a time (k = 0..299) after the raise, in a child: an allocation failure can upset the
-# interpreter itself, and the parent must survive to report it.
+# interpreter itself, and the parent must survive to report it. Its arguments name the input errors it sweeps.
 _F272_SWEEP = textwrap.dedent("""
-    import json, _testcapi
+    import json, sys, _testcapi
     from timelog import Timelog
 
     NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+    drops = [0]
 
-    def boom():
-        e = ValueError("upstream down")
-        e.add_note(NOTE.format(2048))   # another extend()'s note
+    class Drops(Exception):   # its __setattr__ drops every write
+        def __setattr__(self, name, value):
+            drops[0] += 1
+
+    class CopyRaises(ValueError):
+        def __copy__(self):
+            raise Drops("the copy failed")
+
+    def boom(shape):   # an error with another extend()'s note
+        e = {"copy raises": CopyRaises, "memory": MemoryError}.get(shape, ValueError)("upstream down")
+        if shape == "tuple":
+            e.__notes__ = (NOTE.format(2048),)   # notes timelog does not read: TimelogError takes the call's
+        else:
+            e.add_note(NOTE.format(2048))
         return e
 
-    def run(k, held):
+    def run(k, shape, held):
         log = Timelog(maintenance="disabled", busy_policy="silent")
-        keep = [boom()] if held else None
+        base = shape.removesuffix(", shared")
+        keep = [boom(base)] if held else None
+        # 16 live MemoryErrors empty CPython's free list: an allocation failure then raises its one shared MemoryError
+        spare = [MemoryError() for _ in range(16)] if shape != base else None
 
         def rows():
             for i in range(1100):
                 yield (i, i)
-            box = [keep[0] if held else boom()]
+            box = [keep[0] if held else boom(base)]
+            junk = [[] for _ in range(100)]   # fill the list free list: on 3.14t a list made with it empty crashes
+            del junk                          # CPython when its array's allocation fails, and copy.copy builds lists
             _testcapi.set_nomemory(k, k + 1)
             raise box.pop()   # alone, only the raise holds it: its notes change in place
         got = None
@@ -979,16 +996,18 @@ _F272_SWEEP = textwrap.dedent("""
             _testcapi.remove_mem_hooks()
         foreign = any("2048 record(s)" in str(n) for n in (getattr(got, "__notes__", None) or []))
         log.close()
+        del spare
         return type(got).__name__ + (" with note 2048" if foreign else "")
 
     out = {}
-    for held in (False, True):
-        seen = {}
-        for k in range(300):
-            kind = run(k, held)
-            seen[kind] = seen.get(kind, 0) + 1
-        out["held" if held else "alone"] = seen
-    print(json.dumps(out))
+    for shape in sys.argv[1:]:
+        for held in (False, True):
+            seen = {}
+            for k in range(300):
+                kind = run(k, shape, held)
+                seen[kind] = seen.get(kind, 0) + 1
+            out[f"{shape}, {'held' if held else 'alone'}"] = seen
+    print(json.dumps({"drops": drops[0], "out": out}))
 """)
 
 
@@ -998,10 +1017,55 @@ def test_f272_a_failed_write_never_leaves_another_call_s_note():
     another extend()'s note 2048: alone, so its notes change in place, or held, so a copy takes them. One allocation
     fails at a time after the raise: no outcome may carry note 2048, which a loader reads as this call's."""
     _need_set_nomemory()
-    out = _child(_F272_SWEEP)
+    out = _child(_F272_SWEEP, "plain")["out"]
     for how, seen in out.items():
         assert not [kind for kind in seen if kind.endswith("with note 2048")], f"{how}: {seen}"
         assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
+
+
+def test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call_s_note():
+    """F-287 (VF-DUR-O-4): when the error built to take the call's notes, TimelogError or F-264's fresh MemoryError,
+    could not take them under memory exhaustion, the write raised the input's error as it came, with another extend()'s
+    note 2048, or wrote the notes on what the copy raised, running its __setattr__. Now the error built comes without
+    them, or what its build raised, or CPython's shared MemoryError unchanged: a note can be missing (D6), never
+    another call's. One allocation fails at a time after the raise, over a held error whose copy raises an error that
+    drops writes, a tuple of notes and a MemoryError, each alone and held, then v08's shape and the MemoryError with
+    CPython's free list of MemoryErrors empty, so its shared one comes."""
+    _need_set_nomemory()
+    got = _child(_F272_SWEEP, "copy raises", "tuple", "memory", "copy raises, shared", "memory, shared")
+    for how, seen in got["out"].items():
+        assert not [kind for kind in seen if kind.endswith("with note 2048")], f"{how}: {seen}"
+        assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
+    assert got["drops"] == 0, "the copy's error's __setattr__ ran"
+
+
+def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
+    """F-272 under F-294: the notes core reads an error's class before the copy, and the copy runs Python code, which
+    can change that class. Here __copy__ gives it a __setattr__ that drops every write, so the note write does nothing
+    and only its read-back sees it: what comes must not carry another extend()'s note 2048 the copy shares."""
+    from timelog import TimelogError
+
+    class Morph(ValueError):
+        def __copy__(self):
+            new = Morph(*self.args)
+            new.__dict__.update(self.__dict__)   # the notes list too, as copy.copy shares it
+            Morph.__setattr__ = lambda self, name, value: None
+            return new
+
+    held = Morph("upstream down")
+    held.add_note(_NOTE.format(2048))
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        raise held
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+        log.extend(rows())
+    e = ei.value
+    assert (type(e), e.__cause__ is held, getattr(e, "__notes__", None), len(log)) == \
+        (TimelogError, True, [_NOTE.format(1024)], 1024)
+    assert held.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+    log.close()
 
 
 class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type

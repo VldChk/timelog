@@ -142,8 +142,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   first N rows an `extend()` note names. A write that met backpressure under `busy_policy="raise"` is stored, so when
   its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The `extend()` note
   of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one `MemoryError`
-  object to many calls. When the note cannot be built, the error comes without it, and a note that an
-  `extend()` run by the input left on its error can stay.
+  object to many calls. When the note cannot be built, or no error can take it, the error comes without it, or
+  CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
   `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
   `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. So a

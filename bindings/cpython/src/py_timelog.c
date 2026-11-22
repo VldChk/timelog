@@ -645,6 +645,26 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
     return err;
 }
 
+/* The error that takes notes in place of *exc: made, an error this code built for it (F-264's MemoryError, F-287's
+ * TimelogError), with the notes, or with none when it cannot take them (D6); else what that build raised, the same way
+ * when only this code holds it, as a fresh RecursionError near the stack's end; never what a copy raised, whose type's
+ * code the write would run. CPython's shared MemoryError takes nothing: it comes as it is, in *exc's place (F-264).
+ * So *exc never comes back with another call's note when its replacement cannot take the notes (VF-DUR-O-4). Sets no
+ * error. */
+static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
+{
+    int ours = made != NULL;   /* built here: only this code holds it, even where it counts as shared (dur-m-2) */
+    PyObject* err = ours ? made : PyErr_GetRaisedException();
+    if (err != NULL && !ours && !tl_py_unshared(err)) {
+        Py_SETREF(*exc, err);
+        return NULL;
+    }
+    if (err != NULL) {
+        Py_XDECREF(tl_py_noted(Py_NewRef(err), notes));
+    }
+    return err;
+}
+
 /*
  * The error a write raises for exc, an error of code it called back into (its
  * input, a timestamp's __index__, an objects sequence, a buffer, a warning or
@@ -663,7 +683,8 @@ static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
  *   MemoryError for a plain one. A change counts only when it reads back
  *   (F-272). When no error of its type takes the notes, or its notes cannot
  *   be read where no code of its type runs (tl_py_notes), TimelogError
- *   does, but a MemoryError goes as it is (D6).
+ *   does, with none when it cannot take them, but CPython's shared
+ *   MemoryError comes as it is, in exc's place (D6, tl_py_made).
  *   An Exception the copy raised is that TimelogError's __context__. Nothing
  *   changes when no note comes or goes.
  * - F-274: an error that is not an Exception, such as a KeyboardInterrupt or
@@ -716,7 +737,7 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
     PyObject* err = NULL;   /* the error that takes keep, or loses its notes when there is none */
     PyObject* raised = NULL;   /* what the copy raised */
     if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {
-        err = tl_py_noted(PyObject_CallNoArgs(PyExc_MemoryError), keep);   /* F-264 */
+        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */
     } else if (change) {
         if (known && tl_py_unshared(exc)) {
             err = Py_NewRef(exc);
@@ -741,21 +762,9 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             Py_XDECREF(ctx);
             Py_XDECREF(in);
         } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {
-            err = tl_py_noted(PyObject_CallFunction(st->exc_timelog_error, "s",
+            err = tl_py_made(PyObject_CallFunction(st->exc_timelog_error, "s",
                 "the error of code this write called, or a copy of it, could not take this call's notes: "
-                "it is this error's __cause__"), keep);
-            if (err == NULL) {   /* nor TimelogError, as near the stack's end (F-287) */
-                PyObject* why = PyErr_GetRaisedException();   /* what that call raised, else what the copy raised */
-                if (why == NULL) {
-                    why = raised;
-                    raised = NULL;
-                }
-                if (why != NULL && tl_py_unshared(why)) {
-                    err = tl_py_noted(why, keep);   /* only this code holds it: it takes the notes */
-                } else {
-                    Py_XDECREF(why);   /* CPython's shared MemoryError stays as it is (F-264, D6) */
-                }
-            }
+                "it is this error's __cause__"), keep, &exc);
             if (err != NULL && raised != NULL) {
                 PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
             }

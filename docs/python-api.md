@@ -196,7 +196,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   traceback or `logging.exception` does not print this `__context__`: read the attribute. A plain `MemoryError` gets
   its note on a fresh
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
-  the note can be missing, or be another `extend()`'s. Near the stack's end a write can end in `RecursionError`, with
+  the note can be missing, never another `extend()`'s. Near the stack's end a write can end in `RecursionError`, with
   the note or without it. So a `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
   the call: the rows a failed call stored are the first ones of its input, the count now minus the count before.
