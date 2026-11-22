@@ -991,8 +991,8 @@ _F272_SWEEP = textwrap.dedent("""
         log = Timelog(maintenance="disabled", busy_policy="silent")
         base = shape.removesuffix(", shared")
         keep = [boom(base)] if held else None
-        spare = [MemoryError() for _ in range(16)] if shape != base else None   # 16 live empty CPython's free list:
-        # an allocation failure then raises its one shared MemoryError (F-264)
+        # 16 live MemoryErrors empty CPython's free list: an allocation failure then raises its one shared MemoryError
+        spare = [MemoryError() for _ in range(16)] if shape != base else None
         was = state(keep[0]) if held else None
         cpython = state(SHARED)
 
@@ -1053,7 +1053,8 @@ def test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call
     them, or what its build raised, or CPython's shared MemoryError unchanged: a note can be missing (D6), never
     another call's. One allocation fails at a time after the raise, over a held error whose copy raises an error that
     drops writes, a tuple of notes and a MemoryError, each alone and held, and each with CPython's free list of
-    MemoryErrors empty. Neither the held error nor CPython's shared MemoryError may change (dur-r-1)."""
+    MemoryErrors empty, so its shared one comes. Neither the held error nor CPython's shared MemoryError may change
+    (dur-r-1)."""
     _need_set_nomemory()
     got = _child(_F272_SWEEP, "copy raises", "tuple", "memory", "copy raises, shared", "tuple, shared",
                  "memory, shared")
