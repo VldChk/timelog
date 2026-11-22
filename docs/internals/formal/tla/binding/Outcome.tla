@@ -17,9 +17,10 @@
 (* which raises a fresh RecursionError, refuses a recursion guard, or     *)
 (* makes a unique object read as shared on 3.14t; CPython's own           *)
 (* unwinding, which puts a MemoryError or SystemError in an error's       *)
-(* place; a signal handler, which raises a KeyboardInterrupt, another     *)
-(* exception, or another write's TimelogBusyError. Hook code is part of   *)
-(* an error's class: its copy, its __setattr__, its __notes__.            *)
+(* place; a signal handler, which raises a KeyboardInterrupt, an          *)
+(* exception of its own class (SigGen), or another write's                *)
+(* TimelogBusyError. Hook code is part of an error's class: its copy, its *)
+(* __setattr__, its __notes__.                                            *)
 (*                                                                        *)
 (* Errors are values. One that other code holds lives in the pool, by     *)
 (* name, so a change the binding makes to it reaches every later reader.  *)
@@ -27,13 +28,16 @@
 (* of 1,024 rows, or a note of the caller's own (k = "ctx"). Call 0 is a  *)
 (* call outside the model, such as a nested extend() of another log.      *)
 (*                                                                        *)
-(* The loader acts as docs/errors-and-retry-semantics.md says. A return,  *)
-(* or a TimelogBusyError or a group that holds one, which except* takes,  *)
+(* The loader acts as docs/errors-and-retry-semantics.md says, on what a  *)
+(* program sees: the call, the error's class and its notes. A return, or  *)
+(* a TimelogBusyError or a group that holds one, which except* takes,     *)
 (* means every row is stored; an extend() note means its N; no note means *)
-(* nothing stored, unless a named relaxation sends it to read the log     *)
-(* back by the recipe at the docs' end, which gives the true count. It    *)
-(* reads a result at once or after later calls, as a loader that collects *)
-(* its failures and then retries.                                         *)
+(* nothing stored, unless the docs' observable rule sends it to read the  *)
+(* log back by the recipe at the docs' end, which gives the true count:   *)
+(* a MemoryError, SystemError, RecursionError, KeyboardInterrupt or a     *)
+(* signal handler's own exception from any write, and any other error of  *)
+(* extend(). It reads a result at once or after later calls, as a loader  *)
+(* that collects its failures and then retries.                           *)
 (*                                                                        *)
 (* Invariants: LoaderExact, the loader's count of each call's rows equals *)
 (* the rows stored, so none is lost or stored twice; NoForeignNote, no    *)
@@ -74,10 +78,10 @@ CONSTANTS Variant,     \* "tip", or a planted bug, above
           Kinds,       \* the calls drawn: subset of AllKinds
           Shapes,      \* what code a call runs raises: subset of AllShapes
           Build,       \* "gil"; "ft314", 3.14t; "ft313", 3.13t
-          RelaxD6,     \* a note can be missing under memory exhaustion (D6, owner items 3, 21)
-          RelaxEdge,   \* a RecursionError, MemoryError or SystemError does not prove nothing was stored (F-263, F-277, F-286)
-          RelaxStack,  \* near the stack's end as near memory exhaustion (owner items 14, 22)
-          RelaxSig,    \* a KeyboardInterrupt, or what a signal handler raised, may follow a stored write (F-267)
+          RelaxD6,     \* an extend() error without its note: a note can be missing (D6, owner items 3, 14, 21)
+          RelaxEdge,   \* a MemoryError or SystemError does not prove nothing was stored (F-263, F-277)
+          RelaxStack,  \* a RecursionError does not prove it either: the stack's end (F-286, owner item 14)
+          RelaxSig,    \* a KeyboardInterrupt, or a signal handler's own exception, may follow a stored write (F-267)
           HandlerBusy  \* a signal handler can let out another write's TimelogBusyError (item 1: the docs allow it)
 
 AllKinds == {"append", "bulk", "delC", "delF", "extStream", "extSized", "extClose"}
@@ -149,8 +153,8 @@ PoolInit == [i \in PoolIds |->
     [] i = "MEMXH"  -> Err("Mem", <<X2>>, <<>>, "user")]          \* VF-DUR-O-4's MemoryError, held
 
 \* What the code a call runs raises: input code, a hook, a warning. Fresh shapes are made in the raise.
-AllShapes == {"gen", "mine", "bound", "nested", "nestedH", "busy", "group", "groupnote", "groupok", "frozen",
-              "tupled", "drops", "readonly", "queued", "memX", "ctrlc", "edge", "nomem"}
+AllShapes == {"gen", "mine", "bound", "nested", "nestedH", "busy", "group", "groupnote", "groupnote2", "groupok",
+              "frozen", "tupled", "drops", "readonly", "queued", "memX", "ctrlc", "edge", "nomem"}
              \cup (PoolIds \ {"CACHED", "KEPT", "HALTK"})
 InputOf(s) ==
   CASE s = "gen"       -> Fresh("Gen")
@@ -162,6 +166,7 @@ InputOf(s) ==
     [] s = "group"     -> Err("Group", <<CTX>>, <<Err("Gen", <<CTX>>, <<>>, "no"),
                                                   Err("Group", <<CTX>>, <<Fresh("Busy")>>, "no")>>, "no")   \* F-276
     [] s = "groupnote" -> Err("BGroup", <<>>, <<Err("Gen", <<XN, CTX>>, <<>>, "no")>>, "no")              \* F-281
+    [] s = "groupnote2" -> Err("Group", <<>>, <<Err("Group", <<>>, <<Err("Gen", <<XN>>, <<>>, "no")>>, "no")>>, "no")  \* depth 2
     [] s = "groupok"   -> Err("Group", <<CTX>>, <<Err("Gen", <<CTX>>, <<>>, "no")>>, "no")
     [] s = "frozen"    -> Fresh("Frozen")                         \* F-272
     [] s = "tupled"    -> Err("Tupled", <<CTX>>, <<>>, "no")
@@ -172,17 +177,16 @@ InputOf(s) ==
     [] s \in PoolIds   -> Ref(s)
 
 -----------------------------------------------------------------------------
-(* A call's machine state m: the fault budget b, what struck (mem, stk, sig), the pool, touched (a held error  *)
-(* changed), the log of steps, and the call's id cid. Every operator below returns a set of [m, r].            *)
+(* A call's machine state m: the fault budget b, the pool, touched (a held error changed), the log of steps,   *)
+(* and the call's id cid. Every operator below returns a set of [m, r].                                        *)
 
 Ret(m, r) == {[m |-> m, r |-> r]}
 Bind(S, F(_)) == UNION {F(x) : x \in S}
 Step(m, l) == [m EXCEPT !.log = Append(@, l)]
-Hit(m, p, f) == [m EXCEPT !.b = @ - 1, !.mem = @ \/ f \in {"A", "Ash", "Asys"}, !.stk = @ \/ f \in {"S", "U"},
-                          !.sig = @ \/ f \in {"K", "Kx", "Kb"}, !.log = Append(@, p \o ": " \o f)]
+Hit(m, p, f) == [m EXCEPT !.b = @ - 1, !.log = Append(@, p \o ": " \o f)]
 \* A failure at point p of each kind in fs, while the budget lasts. A: an allocation, a fresh MemoryError from
 \* CPython's free list; Ash: the same with the list empty, its shared MemoryError; S: the stack's end; K: a signal
-\* handler's KeyboardInterrupt; Kx: another exception a signal handler raises; Kb: another write's TimelogBusyError
+\* handler's KeyboardInterrupt; Kx: an exception of the handler's own class; Kb: another write's TimelogBusyError
 \* a signal handler raises; U: 3.14t at the stack's end; Asys: an allocation that makes CPython lose the error it
 \* unwinds, so it raises SystemError: error return without exception set (F-277).
 Faults(m, p, fs) == IF m.b > 0 THEN {[m |-> Hit(m, p, f), r |-> f] : f \in fs} ELSE {}
@@ -190,7 +194,7 @@ Raised(f) == CASE f = "A" -> Fresh("Mem")
                [] f = "Ash" -> Ref("SM")
                [] f = "S" -> Fresh("Rec")
                [] f = "K" -> Fresh("KI")
-               [] f = "Kx" -> Fresh("Gen")
+               [] f = "Kx" -> Fresh("SigGen")
                [] f = "Kb" -> Fresh("Busy")
                [] f = "Asys" -> Fresh("Sys")
 SigKinds == IF HandlerBusy THEN {"K", "Kx", "Kb"} ELSE {"K", "Kx"}
@@ -525,11 +529,18 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
+\* The docs' observable rule (:143-171): with no extend() note, count the window after a MemoryError or
+\* SystemError (RelaxEdge, :149-153), a RecursionError (RelaxStack, :159-161), a KeyboardInterrupt or a signal
+\* handler's own exception (RelaxSig, :165-168), and after any other error of extend() (RelaxD6, :143-148 and
+\* :152-153). Each switch is one clause, split by class, so an outcome needs exactly one.
+Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
+              \/ RelaxStack /\ x.cls = "Rec"
+              \/ RelaxSig /\ x.cls \in {"KI", "SigGen"}
+              \/ RelaxD6 /\ p.kind \in ExtendKinds /\ x.cls \notin {"Mem", "Sys", "Rec", "KI", "SigGen"}
 Believe(p, pool) ==
   LET x == Cur(pool, p.out)
       notes == AllExt(pool, p.out)
-      back == notes = <<>> /\ ((RelaxEdge /\ x.cls \in {"Rec", "Mem", "Sys"}) \/ (RelaxD6 /\ p.mem)
-                              \/ (RelaxStack /\ p.stk) \/ (RelaxSig /\ (x.cls = "KI" \/ p.sig)))
+      back == notes = <<>> /\ Back(p, x)
   IN CASE p.out = OK -> p.n
        [] HasBusy(pool, p.out) -> p.n                    \* catch TimelogBusyError first: every row is stored
        [] p.kind \in ExtendKinds /\ notes # <<>> -> notes[1].n
@@ -564,8 +575,8 @@ Call ==
   /\ calls < MaxCalls
   /\ \E kind \in Kinds, shape \in Shapes \cup {"none"}, k \in 0..NChunks :
        /\ Valid(kind, shape, k)
-       /\ \E res \in Run([b |-> MaxFaults, mem |-> FALSE, stk |-> FALSE, sig |-> FALSE, pool |-> pool,
-                              touched |-> FALSE, log |-> <<>>, cid |-> calls + 1], kind, shape, k) :
+       /\ \E res \in Run([b |-> MaxFaults, pool |-> pool, touched |-> FALSE, log |-> <<>>, cid |-> calls + 1],
+                          kind, shape, k) :
             LET c == calls + 1
                 out == res.r.out
             IN /\ calls' = c
@@ -574,8 +585,7 @@ Call ==
                /\ touched' = (touched \/ res.m.touched)
                /\ badNote' = (badNote \/ \E nt \in Range(AllExt(res.m.pool, out)) : nt.c # c)
                /\ pending' = pending \cup {[c |-> c, kind |-> kind, n |-> Rows(kind, shape), out |-> out,
-                                            stored |-> res.r.stored, mem |-> res.m.mem, stk |-> res.m.stk,
-                                            sig |-> res.m.sig]}
+                                            stored |-> res.r.stored]}
                /\ last' = [call |-> c, kind |-> kind, input |-> shape, at |-> k, steps |-> res.m.log,
                            raised |-> ErrS(res.m.pool, out), stored |-> res.r.stored]
   /\ UNCHANGED believed

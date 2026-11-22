@@ -1,107 +1,109 @@
 # The small TLC configurations CI runs, each with the result it must give; run_models.py runs them.
-# Columns: folder under tla/, module, configuration, expected result, distinct states at 6ce7dbb with one worker.
-# The result is pass, deadlock, the invariant or the property that must fail, or temporal when the
-# configuration lists more than one property. A seeded bug that no longer fails is a mismatch, as is a pass
-# that fails. A run with no error finds the same count with any number of workers; a count at an error
-# depends on the worker count, and a liveness error's also on when TLC checks liveness.
+# Columns: folder under tla/, module, configuration, expected result, distinct states.
+# The result is pass, deadlock, or the invariant or the property that must fail. A configuration that must fail
+# a liveness property lists that property alone, as TLC does not name the property that failed. A seeded bug
+# that no longer fails is a mismatch, as is a pass that fails, and a pass whose distinct states differ from its
+# count: a run with no error finds the same count with any number of workers. A count at an error depends on the
+# worker count, and a liveness error's also on when TLC checks liveness. Every count is from one run of the whole
+# list with two workers, as CI runs it.
 
 # RecordLife: the cached-reader bound and every planted bug that stops within 1.4 million states
 .       RecordLife   RL_cache.cfg                      pass                  4270508
-.       RecordLife   RLv_pop_after.cfg                 LiveExact             471
-.       RecordLife   RLv_pop_before.cfg                LiveExact             471
-.       RecordLife   RLv_rebase_stale.cfg              LiveExact             637474
-.       RecordLife   RLv_rebase_stale_nlr.cfg          NoLostRebase          637474
-.       RecordLife   RLv_seal_ignores_seq.cfg          LiveExact             128
-.       RecordLife   RLv_flush_skips_one.cfg           LiveExact             471
-.       RecordLife   RLv_publish_skips_window.cfg      LiveExact             16123
-.       RecordLife   RLv_select_by_records.cfg         NoRefusal             1327283
-.       RecordLife   RLv_pop_no_epoch.cfg              SnapExact             47556
-.       RecordLife   RLv_drop_at_merge.cfg             DropSafe              16031
-.       RecordLife   RLv_keep_cache.cfg                SnapExact             2431
-.       RecordLife   RLv_phantom_del.cfg               LiveExact             4
+.       RecordLife   RLv_pop_after.cfg                 LiveExact             781
+.       RecordLife   RLv_pop_before.cfg                LiveExact             635
+.       RecordLife   RLv_rebase_stale.cfg              LiveExact             649480
+.       RecordLife   RLv_rebase_stale_nlr.cfg          NoLostRebase          570480
+.       RecordLife   RLv_seal_ignores_seq.cfg          LiveExact             238
+.       RecordLife   RLv_flush_skips_one.cfg           LiveExact             677
+.       RecordLife   RLv_publish_skips_window.cfg      LiveExact             18778
+.       RecordLife   RLv_select_by_records.cfg         NoRefusal             1337532
+.       RecordLife   RLv_pop_no_epoch.cfg              SnapExact             48936
+.       RecordLife   RLv_drop_at_merge.cfg             DropSafe              16515
+.       RecordLife   RLv_keep_cache.cfg                SnapExact             2920
+.       RecordLife   RLv_phantom_del.cfg               LiveExact             7
 
 # The payload drain
 binding DrainGate    DG_strand.cfg                     pass                  241075
 binding DrainGate    DG_live.cfg                       pass                  241075
-binding DrainGate    DGb_epoch_newest.cfg              RecordSafe            3385
-binding DrainGate    DGb_ins_after_unlock.cfg          PayloadSafe           22
-binding DrainGate    DGb_split_pin.cfg                 RecordSafe            1414
-binding DrainGate    DGb_stamp_before_publish.cfg      RecordSafe            995
-binding DrainGate    DGb_lt_not_le.cfg                 RecordSafe            850
-binding Drain2       Drain2_limited.cfg                NoStrand              795017   # fails by design
-binding Drain2       Drain2_prefix.cfg                 NoStrand              493627
-binding Drain2       Drain2_no_retry.cfg               NoStrand              796970
-binding Drain2       Drain2_xchg_first.cfg             NoStrand              826072
-binding Drain2       Drain2_oldest.cfg                 Safe                  82001
+binding DrainGate    DGb_epoch_newest.cfg              RecordSafe            3451
+binding DrainGate    DGb_ins_after_unlock.cfg          PayloadSafe           49
+binding DrainGate    DGb_split_pin.cfg                 RecordSafe            1736
+binding DrainGate    DGb_stamp_before_publish.cfg      RecordSafe            2015
+binding DrainGate    DGb_lt_not_le.cfg                 RecordSafe            988
+binding Drain2       Drain2_limited.cfg                NoStrand              795748   # fails by design
+binding Drain2       Drain2_prefix.cfg                 NoStrand              490289
+binding Drain2       Drain2_no_retry.cfg               NoStrand              790424
+binding Drain2       Drain2_xchg_first.cfg             NoStrand              826639
+binding Drain2       Drain2_oldest.cfg                 Safe                  77381
 binding Drain3       Drain3_fsl_noNS.cfg               pass                  1172517
-binding Drain3       Drain3_newest_ins.cfg             Safe                  118785
-binding Drain3       Drain3_fnl_noNS.cfg               ForceClean            1172315
+binding Drain3       Drain3_newest_ins.cfg             Safe                  118488
+binding Drain3       Drain3_fnl_noNS.cfg               ForceClean            1172317
 
 # The flush_mu hand-off
 binding FlushPublish MC_FP.cfg                         pass                  1190
 binding FlushPublish FP_landed_big.cfg                 pass                  3902
 binding FlushPublish FP_landed_wf_nospur.cfg           pass                  3512
-binding FlushPublish FP_bug_dec.cfg                    deadlock              483
-binding FlushPublish FP_bug_dec_spur.cfg               temporal              718
-binding FlushPublish FP_bug_if.cfg                     HandOff               144
-binding FlushPublish FP_bug_raise.cfg                  HandOff               47
+binding FlushPublish FP_bug_dec.cfg                    deadlock              514
+binding FlushPublish FP_bug_dec_spur.cfg               WaitEnds              718
+binding FlushPublish FP_bug_if.cfg                     HandOff               148
+binding FlushPublish FP_bug_raise.cfg                  HandOff               71
 
 # The outcome channel
-binding Outcome      OC_tip_f1.cfg                     pass                  362
-binding Outcome      OC_tip_f4.cfg                     pass                  740
-binding Outcome      OC_ft314_f4.cfg                   pass                  915
-binding Outcome      OC_ft313_f4.cfg                   pass                  699
-binding Outcome      OC_tip_c2_f1.cfg                  pass                  130683
-binding Outcome      OCr_noD6.cfg                      LoaderExact           612
-binding Outcome      OCr_noSig.cfg                     LoaderExact           612
-binding Outcome      OCr_noEdgeStack.cfg               LoaderExact           612
-binding Outcome      OCr_noEdge_f4.cfg                 pass                  740
-binding Outcome      OCr_noStack_f4.cfg                pass                  740
-binding Outcome      OCr_noStack_ft314_close.cfg       LoaderExact           149
-binding Outcome      OCr_noStack_ft313_close_f1.cfg    LoaderExact           41
-binding Outcome      OCr_noStack_ft313_noclose_f3.cfg  pass                  450
-binding Outcome      OCr_noStack_ft314_noclose_f4.cfg  pass                  594
-binding Outcome      OCp_handlerBusy.cfg               LoaderExact           377   # F-296, the docs' rule
-binding Outcome      OCp_handlerBusy_ext.cfg           LoaderExact           251
-binding Outcome      OCv_F264.cfg                      NoForeignNote         115
-binding Outcome      OCv_F265.cfg                      LoaderExact           33619
-binding Outcome      OCv_F266.cfg                      NoForeignNote         71
-binding Outcome      OCv_F269.cfg                      NoForeignNote         73
-binding Outcome      OCv_F270.cfg                      HeldUnchanged         67
-binding Outcome      OCv_F271.cfg                      NoForeignNote         103
-binding Outcome      OCv_F272.cfg                      NoForeignNote         71
-binding Outcome      OCv_F273.cfg                      HeldUnchanged         144
-binding Outcome      OCv_F275.cfg                      NoForeignNote         158
-binding Outcome      OCv_F276.cfg                      LoaderExact           38316
-binding Outcome      OCv_F281.cfg                      NoForeignNote         99
-binding Outcome      OCv_F283.cfg                      NoForeignNote         68
-binding Outcome      OCv_F287.cfg                      NoForeignNote         170
-binding Outcome      OCv_F288.cfg                      NoForeignNote         76
-binding Outcome      OCv_F294.cfg                      NoForeignNote         179
-binding Outcome      OCv_VFDURO4.cfg                   NoForeignNote         142
-binding Outcome      OCv_F264_shared.cfg               LoaderExact           38
-binding Outcome      OCv_F270_future.cfg               LoaderExact           85
-binding Outcome      OCv_F273_cached.cfg               LoaderExact           38
-binding Outcome      OCv_F269_skip.cfg                 LoaderExact           6
-binding Outcome      OCv_F271_busy.cfg                 LoaderExact           8
-binding Outcome      OCv_F288_proxy.cfg                LoaderExact           71
-binding Outcome      OCv_F294_proxy.cfg                LoaderExact           71
-binding Outcome      OCv_F287_fetch.cfg                LoaderExact           64
-binding Outcome      OCv_VFDURO4_copy.cfg              LoaderExact           79
+binding Outcome      OC_tip_f1.cfg                     pass                  245
+binding Outcome      OC_tip_f4.cfg                     pass                  261
+binding Outcome      OC_ft314_f4.cfg                   pass                  261
+binding Outcome      OC_ft313_f4.cfg                   pass                  209
+binding Outcome      OC_tip_c2_f1.cfg                  pass                  59781
+binding Outcome      OCr_noD6.cfg                      LoaderExact           256
+binding Outcome      OCr_noSig.cfg                     LoaderExact           256
+binding Outcome      OCr_noEdgeStack.cfg               LoaderExact           256
+binding Outcome      OCr_noEdge_f4.cfg                 LoaderExact           261
+binding Outcome      OCr_noStack_f4.cfg                LoaderExact           263
+binding Outcome      OCr_noStack_ft314_close.cfg       LoaderExact           42
+binding Outcome      OCr_noStack_ft313_close_f1.cfg    LoaderExact           34
+binding Outcome      OCr_noStack_ft313_noclose_f3.cfg  LoaderExact           166
+binding Outcome      OCr_noStack_ft314_noclose_f4.cfg  LoaderExact           199
+binding Outcome      OCp_handlerBusy.cfg               LoaderExact           256   # F-296, the docs' rule
+binding Outcome      OCp_handlerBusy_ext.cfg           LoaderExact           173
+binding Outcome      OCv_F264.cfg                      NoForeignNote         165
+binding Outcome      OCv_F265.cfg                      LoaderExact           17219
+binding Outcome      OCv_F266.cfg                      NoForeignNote         123
+binding Outcome      OCv_F269.cfg                      NoForeignNote         119
+binding Outcome      OCv_F270.cfg                      HeldUnchanged         117
+binding Outcome      OCv_F271.cfg                      NoForeignNote         143
+binding Outcome      OCv_F272.cfg                      NoForeignNote         123
+binding Outcome      OCv_F273.cfg                      HeldUnchanged         193
+binding Outcome      OCv_F275.cfg                      NoForeignNote         193
+binding Outcome      OCv_F276.cfg                      LoaderExact           19291
+binding Outcome      OCv_F281.cfg                      NoForeignNote         137
+binding Outcome      OCv_F283.cfg                      NoForeignNote         119
+binding Outcome      OCv_F287.cfg                      NoForeignNote         221
+binding Outcome      OCv_F288.cfg                      NoForeignNote         109
+binding Outcome      OCv_F294.cfg                      NoForeignNote         223
+binding Outcome      OCv_VFDURO4.cfg                   NoForeignNote         221
+binding Outcome      OCv_F264_shared.cfg               LoaderExact           22
+binding Outcome      OCv_F270_future.cfg               LoaderExact           53
+binding Outcome      OCv_F273_cached.cfg               LoaderExact           28
+binding Outcome      OCv_F269_skip.cfg                 LoaderExact           7
+binding Outcome      OCv_F271_busy.cfg                 LoaderExact           10
+binding Outcome      OCv_F288_proxy.cfg                LoaderExact           60
+binding Outcome      OCv_F294_proxy.cfg                LoaderExact           56
+binding Outcome      OCv_F287_fetch.cfg                LoaderExact           52
+binding Outcome      OCv_VFDURO4_copy.cfg              LoaderExact           61
 
 # The writer's lock waits
 binding WriterLock   WL_gil.cfg                        pass                  342
 binding WriterLock   WL_ft.cfg                         pass                  19805
-binding WriterLock   WL_ft_wide.cfg                    WriterFinishes        7345     # a stated limit
+binding WriterLock   WL_ft_wide.cfg                    WriterFinishes        21060    # a stated limit
 binding WriterLock   WL_ft_unbounded.cfg               WriterFinishes        103      # a stated limit
 binding WriterLock   WLv_fourline.cfg                  WriterFinishes        74       # V-FIX-2
 binding WriterLock   WLv_aswritten_fin.cfg             WriterFinishes        2486     # FIXSTACK-1
-binding WriterLock   WLv_aswritten_v140.cfg            WaitsOnlyForWork      115      # FIXSTACK-2
+binding WriterLock   WLv_aswritten_v140.cfg            WaitsOnlyForWork      139      # FIXSTACK-2
 binding WriterLock   WLv_opafter.cfg                   WriterFinishes        33       # CP4-C-2
 binding WriterLock   WLv_attachedwait.cfg              pass                  5975     # F-001's lock half alone
-binding WriterLock   WLv_attachedwait_park.cfg         WriterFinishes        8314     # F-001 as in 1.4.0
+binding WriterLock   WLv_attachedwait_park.cfg         WriterFinishes        11089    # F-001 as in 1.4.0
 binding WriterLock   WLv_park_fin.cfg                  WriterFinishes        4805     # F-167, V-FIX-1
-binding WriterLock   WLv_trylocktrav.cfg               GcTraverseConsistent  2801     # F-001's traverse half
+binding WriterLock   WLv_trylocktrav.cfg               GcTraverseConsistent  2811     # F-001's traverse half
 binding WriterLock   WLv_v140.cfg                      pass                  132      # F-002 alone
 
 # The write's backpressure wait
@@ -110,23 +112,24 @@ binding Backpressure BP_silent.cfg                     pass                  143
 binding Backpressure BP_flush.cfg                      pass                  184966
 binding Backpressure BP_live.cfg                       pass                  60858
 binding Backpressure BP_live_persist.cfg               pass                  14584
-binding Backpressure BPi_fw1.cfg                       WaitEndsByRelief      7052     # FW-1, open
+binding Backpressure BPi_fw1.cfg                       WaitEndsByRelief      7379     # FW-1, open
+binding Backpressure BPi_fw1_live.cfg                  WriterGetsRoom        78915    # FW-1, open
 binding Backpressure BPv_f031.cfg                      pass                  137978   # F-031 alone
-binding Backpressure BPv_cp2aa4.cfg                    WaitEndsByRelief      5279
-binding Backpressure BPv_f031cp2aa4.cfg                WaitEndsByRelief      5039
-binding Backpressure BPv_f196.cfg                      WaitEndsByRelief      26744
-binding Backpressure BPv_f198.cfg                      WaitEndsByRelief      26908
-binding Backpressure BPv_f022.cfg                      WriterGetsRoom        78422
-binding Backpressure BPv_f209.cfg                      BusyAsDocs            183
-binding Backpressure BPv_cpv41.cfg                     BusyAsDocs            3817
-binding Backpressure BPv_cp4b3.cfg                     BusyAsDocs            12838
-binding Backpressure BPv_f091.cfg                      RowsAsDocs            111
-binding Backpressure BPv_retry.cfg                     RowsAsDocs            786
+binding Backpressure BPv_cp2aa4.cfg                    WaitEndsByRelief      5538
+binding Backpressure BPv_f031cp2aa4.cfg                WaitEndsByRelief      5287
+binding Backpressure BPv_f196.cfg                      WaitEndsByRelief      27063
+binding Backpressure BPv_f198.cfg                      WaitEndsByRelief      27153
+binding Backpressure BPv_f022.cfg                      WriterGetsRoom        66431
+binding Backpressure BPv_f209.cfg                      BusyAsDocs            222
+binding Backpressure BPv_cpv41.cfg                     BusyAsDocs            3370
+binding Backpressure BPv_cp4b3.cfg                     BusyAsDocs            13138
+binding Backpressure BPv_f091.cfg                      RowsAsDocs            152
+binding Backpressure BPv_retry.cfg                     RowsAsDocs            913
 binding Backpressure BPv_f036.cfg                      WriterCallEnds        14018
 
-# Lifecycle: every tip configuration under 100,000 states, each lifecycle bug planted back, and one witness per
-# scenario, which must fail to show its scenario reaches the path it is there for. LC_broad, 527,138 states, is
-# left out. Counts from formal-life's runs with two workers.
+# Lifecycle: every tip configuration under 100,000 states, each lifecycle bug planted back, three plants that
+# show PayloadSafe, RowsReadable and MainEnds can fail, and one witness per scenario, which must fail to show its
+# scenario reaches the path it is there for. LC_broad, 527,138 states, is left out.
 binding Lifecycle    LC_close.cfg                      pass                  13727
 binding Lifecycle    LC_drop.cfg                       pass                  66
 binding Lifecycle    LC_exit.cfg                       pass                  3538
@@ -145,36 +148,39 @@ binding Lifecycle    LC_reopen.cfg                     pass                  146
 binding Lifecycle    LC_sub.cfg                        pass                  1780
 binding Lifecycle    LC_with.cfg                       pass                  3956
 binding Lifecycle    LC_writers.cfg                    pass                  4983
-binding Lifecycle    LCv_F001.cfg                      deadlock              31478
+binding Lifecycle    LCv_F001.cfg                      deadlock              31488
 binding Lifecycle    LCv_F001alone.cfg                 pass                  64951
-binding Lifecycle    LCv_F005.cfg                      NoCrash               830
+binding Lifecycle    LCv_F005.cfg                      NoCrash               836
 binding Lifecycle    LCv_F006.cfg                      EndClean              66
-binding Lifecycle    LCv_F008.cfg                      ReleaseExact          182
+binding Lifecycle    LCv_F008.cfg                      ReleaseExact          158
 binding Lifecycle    LCv_F030.cfg                      deadlock              24
 binding Lifecycle    LCv_F092.cfg                      NoOverRelease         5846
 binding Lifecycle    LCv_F093.cfg                      NoCrash               11
 binding Lifecycle    LCv_F097.cfg                      EndClean              58
-binding Lifecycle    LCv_F098.cfg                      temporal              2194
+binding Lifecycle    LCv_F098.cfg                      CloseFinishes         2194
 binding Lifecycle    LCv_F158.cfg                      ReleaseExact          149
-binding Lifecycle    LCv_F167.cfg                      deadlock              2281
-binding Lifecycle    LCv_F174.cfg                      NoUAF                 1028
-binding Lifecycle    LCv_F177.cfg                      NoUAF                 3365
-binding Lifecycle    LCw_broad.cfg                     W_blocked             873
-binding Lifecycle    LCw_close.cfg                     W_refused             862
+binding Lifecycle    LCv_F167.cfg                      deadlock              2278
+binding Lifecycle    LCv_F174.cfg                      NoUAF                 1034
+binding Lifecycle    LCv_F177.cfg                      NoUAF                 3387
+binding Lifecycle    LCp_gate.cfg                      PayloadSafe           291
+binding Lifecycle    LCp_defer.cfg                     RowsReadable          391
+binding Lifecycle    LCp_spin.cfg                      MainEnds              6443
+binding Lifecycle    LCw_broad.cfg                     W_blocked             901
+binding Lifecycle    LCw_close.cfg                     W_refused             870
 binding Lifecycle    LCw_drop.cfg                      W_dropCloses          53
-binding Lifecycle    LCw_exit.cfg                      W_frozen              641
-binding Lifecycle    LCw_exit3.cfg                     W_frozen              9407
-binding Lifecycle    LCw_exitdel.cfg                   W_frozenDrain         877
-binding Lifecycle    LCw_faults.cfg                    W_memError            56
-binding Lifecycle    LCw_finreader.cfg                 W_reopenRefused       56
+binding Lifecycle    LCw_exit.cfg                      W_frozen              644
+binding Lifecycle    LCw_exit3.cfg                     W_frozen              9376
+binding Lifecycle    LCw_exitdel.cfg                   W_frozenDrain         872
+binding Lifecycle    LCw_faults.cfg                    W_memError            28
+binding Lifecycle    LCw_finreader.cfg                 W_reopenRefused       55
 binding Lifecycle    LCw_fork.cfg                      W_forkClose           23
 binding Lifecycle    LCw_gcl.cfg                       W_subclassClear       50
 binding Lifecycle    LCw_gcr.cfg                       W_readerCloses        113
 binding Lifecycle    LCw_gcr_list.cfg                  W_clearPayload        90
-binding Lifecycle    LCw_gcres.cfg                     W_resurrected         204
-binding Lifecycle    LCw_kept_close.cfg                W_keptReleased        604
-binding Lifecycle    LCw_kept_reopen.cfg               W_keptReopened        133
-binding Lifecycle    LCw_reopen.cfg                    W_reopenRaced         97
+binding Lifecycle    LCw_gcres.cfg                     W_resurrected         244
+binding Lifecycle    LCw_kept_close.cfg                W_keptReleased        647
+binding Lifecycle    LCw_kept_reopen.cfg               W_keptReopened        130
+binding Lifecycle    LCw_reopen.cfg                    W_reopenRaced         99
 binding Lifecycle    LCw_sub.cfg                       W_subReleases         1778
-binding Lifecycle    LCw_with.cfg                      W_withDefers          294
-binding Lifecycle    LCw_writers.cfg                   W_drainReleases       835
+binding Lifecycle    LCw_with.cfg                      W_withDefers          292
+binding Lifecycle    LCw_writers.cfg                   W_drainReleases       840

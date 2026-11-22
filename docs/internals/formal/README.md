@@ -1,14 +1,18 @@
 # Formal models and bounded proofs
 
 The formal half of timelog's no-data-loss checks, for the C engine, the payload drain, a Python write's outcome and
-its waits, each within the bounds its section states. TLA+ models, checked by TLC, follow a record from the engine's
-acceptance, TL_OK or TL_EBUSY, to every later read, its payload to its release, and a Python write to the end of its
-waits and to what it tells its caller. Bounded proofs run the real C of six functions over every input within a
+its waits, and the log's lifecycle, each within the bounds its section states; threads beside a loader, what an
+iterator or an export hands a program, and the faults no model lists are outside them. TLA+ models, checked by TLC,
+follow a record from the engine's acceptance, TL_OK or TL_EBUSY, to every later read, its payload to its release, a
+Python write to the end of its waits and to what it tells its caller, and an engine from its open to the close,
+reopen or interpreter exit that ends it. Bounded proofs run the real C of six functions over every input within a
 bound, by CBMC or by an exhaustive enumeration. Each model and each proof was first shown to fail on a planted bug.
+For Outcome, Lifecycle, WriterLock and Backpressure, CI keeps a configuration that fails each invariant and liveness
+property their sections state.
 
 Every result holds within its bound only: the operation counts, timestamps, windows, threads and queue lengths each
-configuration and harness names. Reads through the exports and the iterators are outside every model here, and so are
-the log's close and reopen.
+configuration and harness names. The binding's read path, what an iterator or an export hands a program, is outside
+every model here: Lifecycle models a reader's snapshot, pin and release, not the rows it yields.
 
 A rule for every claim made from these checks: a "no loss" sentence names its layer, its bound and what it leaves
 out, in the same sentence. A summary that drops one of the three is wrong, however it travels.
@@ -19,19 +23,22 @@ A row a program writes is kept when every link below holds. Each link names its 
 bound and the gap they leave.
 
 1. A call's outcome. A write tells its caller what it stored: a loader that follows
-   `docs/errors-and-retry-semantics.md` counts each call's rows as the log holds them, no raised error carries another
-   call's `extend()` note, and no write changes an error other code holds. Layer: the binding and the facade. Checks:
-   `tla/binding/Outcome.tla`, and `demo/ci/durability.py`, the harness L1. Bound: one loader, one call with up to 4
-   failures or two calls with one each, inputs of up to 3 chunks; L1 checks the programs it draws, 40 in every py leg
-   of the test matrix. Gap: threads beside the loader, CPython's internals beyond the failures the model lists, and a
-   signal handler that lets out another write's `TimelogBusyError`, which the docs forbid: F-296, `OCp_*` below.
+   `docs/errors-and-retry-semantics.md` on what a program sees counts each call's rows as the log holds them, no
+   raised error carries another call's `extend()` note, and no write changes an error other code holds. Layer: the
+   binding and the facade. Checks: `tla/binding/Outcome.tla`, and `demo/ci/durability.py`, the harness L1. Bound: one
+   loader, one call with up to 4 failures or two calls with one each, inputs of up to 3 chunks; L1 checks the programs
+   it draws, 40 in every py leg of the test matrix. Gap: threads beside the loader, CPython's internals beyond the
+   failures the model lists, and a signal handler that lets out another write's `TimelogBusyError`, which the docs do
+   not yet rule out: F-296, `OCp_*` below. Owner item 24's docs fix adds that rule.
 2. A write's waits. A write that waits for a lock or for room in the sealed queue ends, and then reports its rows as
-   the docs say; a busy flush stores no row twice and drops none. Layer: the binding's locks, the engine's
-   backpressure and `tl_flush`'s hand-off. Checks: `tla/binding/WriterLock.tla`, `tla/binding/Backpressure.tla` and
+   the docs say; a busy flush stores no row twice. Layer: the binding's locks, the engine's backpressure and
+   `tl_flush`'s hand-off. Checks: `tla/binding/WriterLock.tla`, `tla/binding/Backpressure.tla` and
    `tla/binding/FlushPublish.tla`. Bound: one writer beside one long call and one read on free-threaded builds, and
    beside both without bound on GIL builds; a sealed queue of one memrun, waits of 2 ticks, 3 calls of up to 2
-   chunks. Gap: real time, two timing assumptions of the free-threaded retry loop, and FW-1: a memrun that a failed
-   `tl_flush` sealed waits for the worker's timed wake-up.
+   chunks. Gap: real time, two timing assumptions of the free-threaded retry loop, a row the flush itself drops,
+   which link 3 checks with RecordLife's LiveExact, whose flusher stands for `tl_flush`, a busy flush's included, and
+   FW-1: a memrun that a failed `tl_flush` sealed waits for the worker's timed wake-up, so a busy flush that keeps
+   failing times out each wait.
 3. Engine acceptance to every read. A snapshot taken at op_seq s yields each stored record r with r <= s exactly once
    when no delete d with r < d <= s covers its timestamp. It yields such a record not at all when one does, and it
    yields nothing else. `on_drop` gets a record at most once, and only once it is deleted and held by no live source.
@@ -41,11 +48,18 @@ bound and the gap they leave.
 4. Payload life. The binding never releases a payload while a live reader's snapshot can still yield it. Layer: the
    binding's payload drain. Checks: `tla/binding/DrainGate.tla`, `tla/binding/Drain2.tla` and
    `tla/binding/Drain3.tla`. Bound: 2 or 3 records, 1 or 2 readers. Gap: allocation failure and `tp_traverse`.
-5. The docs' advice. The examples and the retry recipe a user copies run as written. Layer: the docs. Checks:
+5. The log's lifecycle. Until the close or the interpreter exit that ends its engine, a stored row stays readable
+   and a live reader's engine stays open; no payload is released while a live reader's snapshot can still yield its
+   row; no call runs on a freed engine or handle context; the closer and the exiting interpreter finish, and a close
+   that was asked for happens once the readers it waits for are released. Layer: the binding's `close()`,
+   `reopen()`, `with`, finalizer, `tp_clear`, interpreter exit and `fork()`, and the readers' release. Checks:
+   `tla/binding/Lifecycle.tla`. Bound: one or two rows and payload objects, up to four readers, three Python threads,
+   two or three engines and one cycle object; `LC_broad.cfg` runs by hand. Gap: GIL builds, weak memory beyond
+   F-177's planted reorder, the collector's own stop-the-world, allocation failures beyond the live table's growth,
+   the drain's gate, which link 4 checks, and exports.
+6. The docs' advice. The examples and the retry recipe a user copies run as written. Layer: the docs. Checks:
    `python/tests/test_docs_examples.py`. Bound: each example once. Gap: the recipe runs on a log no second writer
    changes.
-
-The links leave out the log's close and reopen; of interpreter exit, only WriterLock's finalization step is modelled.
 
 ## Tools
 
@@ -55,18 +69,27 @@ enumerations.
 
 ## CI and the cited lines
 
-`.github/workflows/formal-models.yml` runs two checks on every pull request that changes the code or these files, and
-on main. `cite_check.py` fails when the text under a citation has changed: `cited-lines.txt` holds a hash of each
-cited range's text at 6ce7dbb. `run_models.py` runs each configuration of `ci-models.txt` and fails when one gives
-another result than its line: a pass, or the property its planted bug must break. The list holds RL_cache and the
-other configurations of up to 1.4 million states; the larger ones run by hand. Run the list with TLA2TOOLS and
-TLC_STATES set as below, `python3 docs/internals/formal/run_models.py`, or name configurations to run only those.
+`.github/workflows/formal-models.yml` runs two checks on every pull request that changes the code, a docs page a
+model cites or these files, and on main. `cite_check.py` fails when the text under a citation has changed:
+`cited-lines.txt` holds a hash of each cited range's text at 6ce7dbb. A citation is a file name, a colon and a line
+or a range, and a bare colon and range after it cites more lines of the same file; a model may also cite by short
+names it declares as `NAME = PATH`, as Lifecycle.tla does. The check also fails when a citation names no single file,
+when a range is reversed, starts at line 0 or ends past its file's end, and when the workflow's paths leave out a
+cited file. `run_models.py` runs each configuration of `ci-models.txt` and fails when one gives another result than
+its line: a pass with the listed number of distinct states, or the property its planted bug must break. The list
+holds RL_cache and the other configurations of up to 1.4 million states; the larger ones run by hand. Run the list
+with TLA2TOOLS and TLC_STATES set as below, `python3 docs/internals/formal/run_models.py`, or name configurations to
+run only those.
 
 RecordLife and the proofs were mapped at 5476c3e, and every line they cite is the same at 6ce7dbb. The drain and
 flush models' line numbers were moved to 6ce7dbb over unchanged code. Outcome was checked at 2e4d8dd, whose code
-6ce7dbb shares. WriterLock and Backpressure were written at 6ce7dbb. When the code under a citation changes, move the
-citation to the code it stands for, rerun the models that cite it, then record the new text:
+6ce7dbb shares. WriterLock, Backpressure and Lifecycle were written at 6ce7dbb. When the code under a citation moves
+unchanged, `--remap` moves the citation with it, in every file that cites it and in `cited-lines.txt`. It follows
+text, not context: re-read a moved single line against its action. A range whose text changed, or sits at more
+than one place, still fails: move its citation to the code it stands for, rerun the models that cite it, then
+record the new text:
 
+    python3 docs/internals/formal/cite_check.py --remap
     python3 docs/internals/formal/cite_check.py --update COMMIT
 
 ## TLA+ models
@@ -83,10 +106,10 @@ The binding models run the same way from `tla/binding`. Counts below are distinc
 state files on disk, no run went above 3.4 GB of memory.
 
 A run with no error finds the same count with any number of workers. A run that stops at an error does not: its count
-and its trace depend on the workers. With 2 workers phantom_del's trace has 3 states, not 2, and FP_bug_dec_spur's 32,
-not 23. A liveness error's count varies even with one worker, as TLC checks liveness at intervals: WL_ft_wide
-stopped at 9,103 states in one run and 7,345 in another. `ci-models.txt` lists one worker's counts from one run; a
-table below gives the count of the run that first checked it.
+and its trace depend on the workers. With 2 workers phantom_del's trace has 3 states, not 2. A liveness error's count
+varies even with one worker, as TLC checks liveness at intervals: WL_ft_wide stopped at 9,103 states in one run and
+7,345 in another. `ci-models.txt` lists the counts of one run of the whole list with two workers, as CI runs it; a table
+below gives the count of one run that checked the configuration.
 
 ### RecordLife.tla
 
@@ -199,7 +222,7 @@ Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` re
 | `FP_landed_big.cfg` | 5, 4 and 4, with spurious wakeups | no error, 3,902 states, depth 55 |
 | `FP_landed_wf_nospur.cfg` | 5, 4 and 4 under weak fairness, no spurious wakeups | no error, 3,512 states, depth 55 |
 | `FP_bug_dec.cfg` | publish_waiting lowered after the unlock: a lost wakeup | deadlock, 22-state trace, 550 states |
-| `FP_bug_dec_spur.cfg` | the same, with spurious wakeups | liveness fails: `tl_flush` waits forever, 23-state trace, 718 states |
+| `FP_bug_dec_spur.cfg` | the same, with spurious wakeups, WaitEnds alone | WaitEnds fails: `tl_flush` waits forever, 23-state trace, 718 states; FFinishes alone fails too, 30-state trace |
 | `FP_bug_if.cfg` | the hand-off waits with `if`, not `while` | HandOff fails, 12-state trace, 146 states |
 | `FP_bug_raise.cfg` | the publish raises publish_waiting only once it holds flush_mu, as in 1.4.0 | HandOff fails, 8-state trace, 50 states |
 
@@ -222,9 +245,13 @@ checks what the caller is told about it. Each operator names the lines of `bindi
   stack's end, which raises `RecursionError`, refuses the walk's recursion guard, or on 3.14t makes a unique error read
   as shared; a signal, whose handler raises `KeyboardInterrupt` or another error, at the binding's checks and in the
   facade's frames. Hook code is part of an error's class: its copy, its `__setattr__`, its `__notes__`.
-- The loader acts as `docs/errors-and-retry-semantics.md` says, and may read a result after its later calls. A return,
-  or a `TimelogBusyError` or a group that holds one, means every row is stored; an `extend()` note means its N; no
-  note means nothing, unless an allowance below sends it to count the window, which gives the true count.
+- The loader acts as `docs/errors-and-retry-semantics.md` says, on what a program sees: the call, the error's class
+  and its notes, never which failure struck. It may read a result after its later calls. A return, or a
+  `TimelogBusyError` or a group that holds one, means every row is stored; an `extend()` note means its N; no note
+  means nothing, unless the docs' observable rule sends it to count the window, which gives the true count: after a
+  `MemoryError`, `SystemError`, `RecursionError`, `KeyboardInterrupt` or a signal handler's own exception from any
+  write, and after any other error of `extend()`. A handler's own exception has a class of its own in the model, as
+  a program knows the exceptions its handlers raise.
 
 Invariants, in every state:
 
@@ -232,12 +259,13 @@ Invariants, in every state:
 - NoForeignNote: no raised error, nor a member of it, carries another call's `extend()` note.
 - HeldUnchanged: no write changes the notes, cause or context of an error other code holds.
 
-Each allowance of the docs is a constant, so a run shows which ones the tip needs. `RelaxD6`: a note can be missing
-under memory exhaustion. `RelaxEdge`: a `RecursionError`, `MemoryError` or `SystemError` does not prove that nothing
-was stored. `RelaxStack`: near the stack's end, as near memory exhaustion, an error without its note does not prove
-it either; on 3.13t and 3.14t the close path needs it, see `OCr_noStack_*`. `RelaxSig`: a `KeyboardInterrupt`, or
-what a signal handler raised, can follow a stored write. `HandlerBusy` lets a signal handler raise another write's
-`TimelogBusyError`; the docs do not rule it out, and the tip's configurations leave it off, see `OCp_*` below.
+Each clause of that rule is a constant, so a run shows which ones the tip needs. The clauses split the errors by
+class, so an outcome needs exactly one. `RelaxEdge`: a `MemoryError` or `SystemError` does not prove that nothing was
+stored, the docs' memory-exhaustion bullets. `RelaxStack`: nor does a `RecursionError`, the stack's-end bullet.
+`RelaxSig`: a `KeyboardInterrupt`, or a signal handler's own exception, can follow a stored write, the Ctrl-C bullet.
+`RelaxD6`: any other `extend()` error without its note does not prove it either, as a note can be missing near
+memory exhaustion or the stack's end. `HandlerBusy` lets a signal handler raise another write's `TimelogBusyError`;
+the docs do not yet rule it out, and the tip's configurations leave it off, see `OCp_*` below.
 `Variant` plants one historical bug, its fix's diff reverted at the tip; the module's header lists each one's commit.
 
     cd docs/internals/formal/tla/binding
@@ -251,48 +279,51 @@ it. One worker gives the shortest traces.
 
 | Configuration | What it runs | Result |
 |---|---|---|
-| `OC_tip_f1.cfg` | 1 call, 1 failure, every call kind and input shape, GIL build | no error, 362 states, depth 3 |
-| `OC_tip_f4.cfg` | 1 call, 4 failures | no error, 740 states, depth 3 |
-| `OC_ft314_f4.cfg` | 1 call, 4 failures, 3.14t: a unique object can read as shared at the stack's end | no error, 915 states, depth 3 |
-| `OC_ft313_f4.cfg` | 1 call, 4 failures, 3.13t: every object reads as shared | no error, 699 states, depth 3 |
-| `OC_tip_c2_f1.cfg` | 2 calls, 1 failure each | no error, 130,683 states, depth 5 |
-| `OC_cov_f2.cfg` | 1 call, 2 failures, HandlerBusy on, no VIEW and no invariant: the coverage dump | no error, 136,777 states |
-| `OCr_noD6.cfg` | RelaxD6 off, 2 failures: a note missing under memory exhaustion | LoaderExact fails, 3-state trace, 612 states |
-| `OCr_noSig.cfg` | RelaxSig off, 2 failures: a signal after a stored write | LoaderExact fails, 3-state trace, 612 states |
-| `OCr_noEdgeStack.cfg` | RelaxEdge and RelaxStack off, 2 failures: the stack's end | LoaderExact fails, 3-state trace, 612 states |
-| `OCr_noEdge_f4.cfg` | RelaxEdge off alone, 4 failures | no error, 740 states, depth 3 |
-| `OCr_noStack_f4.cfg` | RelaxStack off alone, 4 failures | no error, 740 states, depth 3 |
-| `OCr_noStack_ft314_close.cfg` | RelaxStack off, 3.14t, the close path of a source that fails, 4 failures | LoaderExact fails, 3-state trace, 149 states |
-| `OCr_noStack_ft313_close_f1.cfg` | RelaxStack off, 3.13t, the same close path, 1 failure | LoaderExact fails, 3-state trace, 41 states |
-| `OCr_noStack_ft313_noclose_f3.cfg` | RelaxStack off, 3.13t, every call kind but the close path, 3 failures | no error, 450 states, depth 3 |
-| `OCr_noStack_ft314_noclose_f4.cfg` | RelaxStack off, 3.14t, every call kind but the close path, 4 failures | no error, 594 states, depth 3 |
-| `OCp_handlerBusy.cfg` | HandlerBusy on: a signal handler lets out another write's TimelogBusyError | LoaderExact fails, 3-state trace, 377 states |
-| `OCp_handlerBusy_ext.cfg` | the same, extend() only | LoaderExact fails, 3-state trace, 251 states |
-| `OCv_F264.cfg` | F-264, 7b5f9a7 reverted: a plain MemoryError takes the note in place | NoForeignNote fails, 2-state trace, 115 states |
-| `OCv_F265.cfg` | F-265, 6871d00: another write's TimelogBusyError passes as is | LoaderExact fails, 3-state trace, 33,619 states |
-| `OCv_F266.cfg` | F-266, af02119: another extend()'s note stays | NoForeignNote fails, 2-state trace, 71 states |
-| `OCv_F269.cfg` | F-269, 726be6b: the close path raises its error as it is | NoForeignNote fails, 2-state trace, 73 states |
-| `OCv_F270.cfg` | F-270, 0ac570e: an error other code holds changes in place | HeldUnchanged fails, 2-state trace, 67 states |
-| `OCv_F271.cfg` | F-271, 2faae34: the close path does not test for another call's outcome | NoForeignNote fails, 2-state trace, 103 states |
-| `OCv_F272.cfg` | F-272, 2faae34: tl_py_noted does not read the notes back | NoForeignNote fails, 2-state trace, 71 states |
-| `OCv_F273.cfg` | F-273, 2faae34: copy.copy's result need not be held only here | HeldUnchanged fails, 2-state trace, 144 states |
-| `OCv_F275.cfg` | F-275, 2b25039: a held stop raised in the copy gets no copy and no TimelogError | NoForeignNote fails, 2-state trace, 158 states |
-| `OCv_F276.cfg` | F-276, e98fae6: the walk does not test members for a busy error | LoaderExact fails, 3-state trace, 38,316 states |
-| `OCv_F281.cfg` | F-281, 586191b: the walk does not test members' notes | NoForeignNote fails, 2-state trace, 99 states |
-| `OCv_F283.cfg` | F-283, 790a94e: the facade's deletes only test for a busy error | NoForeignNote fails, 2-state trace, 68 states |
-| `OCv_F287.cfg` | F-287, 823941c: with neither a copy nor TimelogError, the error as it is | NoForeignNote fails, 2-state trace, 170 states |
-| `OCv_F288.cfg` | F-288, 2ee2073: notes read through the class's code, a failed read as none | NoForeignNote fails, 2-state trace, 76 states |
-| `OCv_F294.cfg` | F-294, 2eea305: the same, a read failed by RecursionError or MemoryError as unknown | NoForeignNote fails, 2-state trace, 179 states |
-| `OCv_VFDURO4.cfg` | VF-DUR-O-4, verify-dur-p's patch: 823941c's last fallback | NoForeignNote fails, 2-state trace, 142 states |
-| `OCv_F264_shared.cfg` | F-264's loss: CPython's shared MemoryError keeps one call's note for the next, no failure | LoaderExact fails, 4-state trace, 38 states |
-| `OCv_F270_future.cfg` | F-270's loss: a Future's error keeps a call's note for a later reader | LoaderExact fails, 4-state trace, 85 states |
-| `OCv_F273_cached.cfg` | F-273's loss: a cached copy keeps a call's note | LoaderExact fails, 4-state trace, 38 states |
-| `OCv_F269_skip.cfg` | F-269's loss: the skip warning replaces the noted error | LoaderExact fails, 3-state trace, 6 states |
-| `OCv_F271_busy.cfg` | F-271's loss: a warning hook's busy error passes as the call's own on the close path | LoaderExact fails, 3-state trace, 8 states |
-| `OCv_F288_proxy.cfg` | F-288's loss: a proxy's notes read through its code | LoaderExact fails, 3-state trace, 71 states |
-| `OCv_F294_proxy.cfg` | F-294's loss, the same proxy | LoaderExact fails, 3-state trace, 71 states |
-| `OCv_F287_fetch.cfg` | F-287's loss: an error copy.copy cannot rebuild, held with a foreign note | LoaderExact fails, 3-state trace, 64 states |
-| `OCv_VFDURO4_copy.cfg` | VF-DUR-O-4's loss: what the copy raised takes the note | LoaderExact fails, 3-state trace, 79 states |
+| `OC_tip_f1.cfg` | 1 call, 1 failure, every call kind and input shape, GIL build | no error, 245 states, depth 3 |
+| `OC_tip_f4.cfg` | 1 call, 4 failures | no error, 261 states, depth 3 |
+| `OC_ft314_f4.cfg` | 1 call, 4 failures, 3.14t: a unique object can read as shared at the stack's end | no error, 261 states, depth 3 |
+| `OC_ft313_f4.cfg` | 1 call, 4 failures, 3.13t: every object reads as shared | no error, 209 states, depth 3 |
+| `OC_tip_c2_f1.cfg` | 2 calls, 1 failure each | no error, 59,781 states, depth 5 |
+| `OC_cov_f2.cfg` | 1 call, 2 failures, HandlerBusy on, no VIEW and no invariant: the coverage dump | no error, 140,779 states |
+| `OCr_noD6.cfg` | RelaxD6 off, 2 failures | LoaderExact fails, 3-state trace, 256 states: `extend()` of a source that fails after one chunk; the keep list's allocation fails, so the input's error comes with no note |
+| `OCr_noSig.cfg` | RelaxSig off, 2 failures | LoaderExact fails, 3-state trace, 256 states: an `append` is stored, then a Ctrl-C's `KeyboardInterrupt` comes with no note |
+| `OCr_noEdgeStack.cfg` | RelaxEdge and RelaxStack off, 2 failures | LoaderExact fails, 3-state trace, 256 states: CPython replaces an `append`'s own `TimelogBusyError` with a `MemoryError` as it unwinds |
+| `OCr_noEdge_f4.cfg` | RelaxEdge off alone, 4 failures: the memory-exhaustion bullets | LoaderExact fails at depth 3, 263 states; TLC prints only the trace's first state |
+| `OCr_noStack_f4.cfg` | RelaxStack off alone, 4 failures: the stack's-end bullet | LoaderExact fails at depth 3, 261 states; TLC prints only the trace's first state |
+| `OCr_noStack_ft314_close.cfg` | RelaxStack off, 3.14t, the close path of a source that fails, 4 failures | LoaderExact fails, 3-state trace, 42 states: the facade's `_renote` call meets the stack's end; `RecursionError`, no note, a chunk stored |
+| `OCr_noStack_ft313_close_f1.cfg` | RelaxStack off, 3.13t, the same close path, 1 failure | LoaderExact fails, 3-state trace, 34 states: the same |
+| `OCr_noStack_ft313_noclose_f3.cfg` | RelaxStack off, 3.13t, every call kind but the close path, 3 failures | LoaderExact fails, 3-state trace, 166 states: the stream's `MemoryError` build meets the stack's end, and its `RecursionError` comes with no note |
+| `OCr_noStack_ft314_noclose_f4.cfg` | RelaxStack off, 3.14t, every call kind but the close path, 4 failures | LoaderExact fails, 3-state trace, 199 states: the same, as the note's write fails |
+| `OCp_handlerBusy.cfg` | HandlerBusy on: a signal handler lets out another write's TimelogBusyError | LoaderExact fails, 3-state trace, 255 states |
+| `OCp_handlerBusy_ext.cfg` | the same, extend() only | LoaderExact fails, 3-state trace, 173 states |
+| `OCv_F264.cfg` | F-264, 7b5f9a7 reverted: a plain MemoryError takes the note in place | NoForeignNote fails, 2-state trace, 165 states |
+| `OCv_F265.cfg` | F-265, 6871d00: another write's TimelogBusyError passes as is | LoaderExact fails, 3-state trace, 17,219 states |
+| `OCv_F266.cfg` | F-266, af02119: another extend()'s note stays | NoForeignNote fails, 2-state trace, 123 states |
+| `OCv_F269.cfg` | F-269, 726be6b: the close path raises its error as it is | NoForeignNote fails, 2-state trace, 119 states |
+| `OCv_F270.cfg` | F-270, 0ac570e: an error other code holds changes in place | HeldUnchanged fails, 2-state trace, 117 states |
+| `OCv_F271.cfg` | F-271, 2faae34: the close path does not test for another call's outcome | NoForeignNote fails, 2-state trace, 143 states |
+| `OCv_F272.cfg` | F-272, 2faae34: tl_py_noted does not read the notes back | NoForeignNote fails, 2-state trace, 123 states |
+| `OCv_F273.cfg` | F-273, 2faae34: copy.copy's result need not be held only here | HeldUnchanged fails, 2-state trace, 193 states |
+| `OCv_F275.cfg` | F-275, 2b25039: a held stop raised in the copy gets no copy and no TimelogError | NoForeignNote fails, 2-state trace, 193 states |
+| `OCv_F276.cfg` | F-276, e98fae6: the walk does not test members for a busy error | LoaderExact fails, 3-state trace, 18,763 states |
+| `OCv_F281.cfg` | F-281, 586191b: the walk does not test members' notes | NoForeignNote fails, 2-state trace, 137 states |
+| `OCv_F283.cfg` | F-283, 790a94e: the facade's deletes only test for a busy error | NoForeignNote fails, 2-state trace, 119 states |
+| `OCv_F287.cfg` | F-287, 823941c: with neither a copy nor TimelogError, the error as it is | NoForeignNote fails, 2-state trace, 221 states |
+| `OCv_F288.cfg` | F-288, 2ee2073: notes read through the class's code, a failed read as none | NoForeignNote fails, 2-state trace, 109 states |
+| `OCv_F294.cfg` | F-294, 2eea305: the same, a read failed by RecursionError or MemoryError as unknown | NoForeignNote fails, 2-state trace, 223 states |
+| `OCv_VFDURO4.cfg` | VF-DUR-O-4, verify-dur-p's patch: 823941c's last fallback | NoForeignNote fails, 2-state trace, 221 states |
+| `OCv_F264_shared.cfg` | F-264's loss: CPython's shared MemoryError keeps one call's note for the next, no failure | LoaderExact fails, 4-state trace, 28 states |
+| `OCv_F270_future.cfg` | F-270's loss: a Future's error keeps a call's note for a later reader | LoaderExact fails, 4-state trace, 62 states |
+| `OCv_F273_cached.cfg` | F-273's loss: a cached copy keeps a call's note | LoaderExact fails, 4-state trace, 39 states |
+| `OCv_F269_skip.cfg` | F-269's loss: the skip warning replaces the noted error; RelaxD6 off, as no failure strikes in this run, so a missing note means nothing was stored. With the clause on, LoaderExact holds here, as the loader counts the window, though the note the docs promise on that warning is gone | LoaderExact fails, 3-state trace, 6 states |
+| `OCv_F271_busy.cfg` | F-271's loss: a warning hook's busy error passes as the call's own on the close path | LoaderExact fails, 3-state trace, 10 states |
+| `OCv_F288_proxy.cfg` | F-288's loss: a proxy's notes read through its code | LoaderExact fails, 3-state trace, 56 states |
+| `OCv_F294_proxy.cfg` | F-294's loss, the same proxy | LoaderExact fails, 3-state trace, 60 states |
+| `OCv_F287_fetch.cfg` | F-287's loss: an error copy.copy cannot rebuild, held with a foreign note | LoaderExact fails, 3-state trace, 50 states |
+| `OCv_VFDURO4_copy.cfg` | VF-DUR-O-4's loss: what the copy raised takes the note | LoaderExact fails, 3-state trace, 59 states |
+
+Every `OCr_` configuration fails, so the tip needs each clause of the rule, and on 3.13t and 3.14t the
+`RecursionError` clause on the close path and off it.
 
 What this model leaves out:
 
@@ -310,16 +341,17 @@ What this model leaves out:
 The model was checked against a real build of 2e4d8dd, with `-DTL_PY_MODULE_TEST_HOOKS`, on 3.13 and 3.14t. A sweep
 ran 13 of the input shapes through `extend()` and `append()`, each with one allocation failing at the k-th allocation
 after the input's raise, k from 0 to 299, with CPython's `MemoryError` free list as it was and emptied: 7,826 calls
-per call and build. Every outcome is one the model allows for that shape and that failure, and none broke an
-invariant.
+per call and build. Every outcome is one the model allows for that shape and that failure, and none broke
+NoForeignNote or HeldUnchanged. The sweep's loader skipped every outcome without a note, so where a note went missing
+it did not judge LoaderExact; the model does.
 
 ### Liveness names the waiting party
 
 October's model of the GIL build checked that an unrelated thread kept running, and it passed the F-001 fix that
 later starved writers. Each liveness property here names the party that waits. WriterFinishes, WriterCallEnds and
 WriterGetsRoom name the writer. FlushPublish's FFinishes and WaitEnds name the thread in `tl_flush`: the writer's own
-`flush()` or its busy flush. DrainGate's Released names the payload whose release it claims. No other model states
-liveness.
+`flush()` or its busy flush. DrainGate's Released names the payload whose release it claims. Lifecycle's MainEnds
+names the main thread, the closer or the exiting interpreter, and CloseFinishes the engine whose close was asked for.
 
 ### The writer's lock waits: `tla/binding/WriterLock.tla`
 
@@ -378,13 +410,16 @@ stop ends a wait at once. A flush or a compaction may fail for a while, an inser
 may come during a wait or a busy flush. Time is a tick clock that moves only when every thread waits.
 
 - RowsAsDocs: a finished call reports its rows as `docs/errors-and-retry-semantics.md` reads it. A return or a
-  `TimelogBusyError` means every row is stored, so a busy flush that stored a row twice or dropped one fails it.
+  `TimelogBusyError` means every row is stored, so a busy path that writes a chunk again fails it, `BPv_retry.cfg`.
+  A row the flush itself loses is RecordLife's to catch, with LiveExact: here a chunk counts as stored when its
+  insert returns.
 - BusyAsDocs: under `busy_policy="raise"` a call raises `TimelogBusyError` exactly when one of its chunks was busy.
 - WaitEndsByRelief: a wait ends with room, with a stop at once, or at its deadline only when a flush failed during it
   or just before it.
 - WriterCallEnds, liveness: a call ends.
 - WriterGetsRoom, liveness: a writer that waits again and again gets room at one of its waits, once the worker runs
-  for good and transient flush failures have stopped.
+  for good and the worker's own transient flush failures have stopped. A busy flush that keeps failing is not
+  excused: through FW-1 each wait then times out, `BPi_fw1_live.cfg`.
 
 The writer's steps are strongly fair, so a stop that comes and goes still ends its wait. The worker's steps are weakly
 fair. Time is strongly fair, so calls without end do not stop the clock. FlushHeals says a flush retried without end
@@ -399,6 +434,7 @@ has a queue of one memrun, waits and wake-ups of 2 ticks and backoffs of 2.
 | `BP_live.cfg` | flush; calls without bound; flushes fail for a while | no error, 60,858 states, depth 53 |
 | `BP_live_persist.cfg` | raise; calls without bound; flushes may fail for good | no error, 14,584 states, depth 47 |
 | `BPi_fw1.cfg` | `BP_flush.cfg` with a busy flush that may fail: FW-1 | WaitEndsByRelief fails, 14-state trace, 7,052 states |
+| `BPi_fw1_live.cfg` | `BP_live.cfg` with a busy flush that may fail for good, WriterGetsRoom alone: FW-1 | WriterGetsRoom fails, 140-state lasso, 72,858 states |
 
 Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's header names each one.
 
@@ -423,7 +459,8 @@ idle worker. A replay on a Release build of the tip's core, with one allocation 
 returned TL_EBUSY with 0 flushes and 1 sealed memrun, and a later `tl_flush` stored all 14 rows. With
 `sealed_max_runs=2` the write's own seal woke the worker, and the wait returned TL_OK after 3 flushes. No row is lost
 or doubled. The tip's configurations keep the busy flush from failing, BFlushFails, so they leave FW-1 to
-`BPi_fw1.cfg`.
+`BPi_fw1.cfg`, where a wait times out though no flush of the worker's failed, and to `BPi_fw1_live.cfg`, `BP_live.cfg`
+with a busy flush that may fail for good, where WriterGetsRoom fails while every call still ends.
 
 What Backpressure leaves out: rows, the engine's flush and seal, which RecordLife checks, the locks, which WriterLock
 checks, and the length of a flush or a compaction, each of which takes no time. F-028's spin and F-199's header text
@@ -526,8 +563,9 @@ Beyond the bounds and the chain's gaps at the top, and each section's own list:
 - `proofs/filter_harness.c` runs the real filter over a stub merge iterator with the real one's contract;
   `proofs/eng_harness.c` runs the real merge iterator at smaller bounds. Neither runs the loop of
   `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
-- The payload models cover the payload drain and its gate. `Outcome.tla` covers what a write tells its caller, with
-  its own list of what it leaves out. The exports and the iterators are outside these models.
+- The payload models cover the payload drain and its gate. `Outcome.tla` covers what a write tells its caller and
+  `Lifecycle.tla` the log's close, reopen and exit, each with its own list of what it leaves out. What an iterator or
+  an export hands a program is outside these models.
 
 ## The lifecycle: `tla/binding/Lifecycle.tla`
 
@@ -561,7 +599,8 @@ Invariants:
 Liveness holds for the waiting party only. MainEnds: the main thread, the closer or the exiting interpreter,
 finishes its script. CloseFinishes: an engine whose close was asked for closes once the readers it waits for are
 released. Every `LC_` configuration checks all of them, but `LC_fork.cfg` leaves out CloseFinishes: there the
-child's close leaves the engine to the child's exit.
+child's close leaves the engine to the child's exit. A configuration that must fail a liveness property checks that
+property alone, as TLC does not name the one that failed.
 
 Run it as the other binding models, from `tla/binding`:
 
@@ -569,7 +608,9 @@ Run it as the other binding models, from `tla/binding`:
         -metadir "$TLC_STATES" -config LC_close.cfg Lifecycle.tla
 
 `LC_` configurations check the tip. Each `LCv_` configuration plants one
-historical bug by reverting its fix in the model, and must fail. Each `LCw_` configuration checks the negation of a
+historical bug by reverting its fix in the model, and must fail. Each `LCp_` configuration plants a bug no release
+had, through the same constant Variant, to show that PayloadSafe, RowsReadable or MainEnds can fail; `LCv_F098.cfg`
+shows it for CloseFinishes. Each `LCw_` configuration checks the negation of a
 witness for its scenario and must fail too, which shows the scenario reaches the path it is there for, such as a
 refused `close()` or a daemon frozen inside a drain. A failing run's state count can differ between runs with two
 workers; a passing run's does not.
@@ -604,11 +645,14 @@ workers; a passing run's does not.
 | `LCv_F092.cfg` | F-092, 6845295: a write registers its payload after the unlock; in `LC_writers` | NoOverRelease fails, 125-state trace, 5,846 states: a payload released twice |
 | `LCv_F093.cfg` | F-093, e925ddb: dealloc untracks before it calls the finalizer; in `LC_drop` | NoCrash fails, 11-state trace, 11 states: a debug CPython aborts |
 | `LCv_F097.cfg` | F-097, 486b1c5: `tp_clear` lets go only of a closed log; in `LC_gcl` | EndClean fails, 58-state trace, 58 states: the cycle is never freed, and the engine and the payload leak |
-| `LCv_F098.cfg` | F-098, 1876474: `__exit__` swallows `close()`'s error, with no fallback; in `LC_with` | liveness fails, 65-state trace, 2,194 states: the log stays open after its reader is released |
+| `LCv_F098.cfg` | F-098, 1876474: `__exit__` swallows `close()`'s error, with no fallback; in `LC_with`, CloseFinishes alone | CloseFinishes fails, 65-state trace, 2,194 states: the log stays open after its reader is released |
 | `LCv_F158.cfg` | F-158, 84a53eb: a failed live-table growth stores the row untracked; in `LC_faults` | ReleaseExact fails, 64-state trace, 149 states: the reference leaks at `close()` |
 | `LCv_F167.cfg` | F-167, cee07a0: `pin_lock` a PyMutex that parks detached; in `LC_exit` | deadlock, 55-state trace, 2,281 states: a daemon frozen owning `pin_lock`; the exit's teardown waits for it for ever |
 | `LCv_F174.cfg` | F-174, 3ae338c: `close()` of a closed log drops the kept context without `core_lock`; in `LC_kept_close` | NoUAF fails, 38-state trace, 1,028 states: a getter takes a freed context |
 | `LCv_F177.cfg` | F-177, 321f302: `close()` reads the pin count relaxed, as the reorder that allows; in `LC_close` | NoUAF fails, 49-state trace, 3,365 states: a snapshot released after its engine was freed |
+| `LCp_gate.cfg` | a plant: the drain releases every node it claims, gate or no gate; in `LC_close` | PayloadSafe fails, 21-state trace, 319 states: a payload released while the other thread's reader can still yield its row |
+| `LCp_defer.cfg` | a plant: a close with live readers frees the engine at once; in `LC_with` | RowsReadable fails, 28-state trace, 398 states: the `with` exit's fallback close frees the engine under the other thread's reader |
+| `LCp_spin.cfg` | a plant: `close()` refuses with no reader left too, and returns 1; in `LC_close`, MainEnds alone | MainEnds fails, 101-state lasso, 6,443 states: the main thread calls `close()` again for ever |
 | `LCw_*.cfg` | the 19 witnesses, one per scenario | each fails, within 23 to 9,407 states |
 
 What it leaves out:

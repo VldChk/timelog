@@ -11,9 +11,13 @@
 (* Threads: Python threads PyThreads, each running its Script, and the     *)
 (* engine's worker K, a C thread. Free-threaded interleavings: a Python    *)
 (* thread is attached, detached, frozen or gone. Every label names the C   *)
-(* or Python lines it stands for at 6ce7dbb: bindings/cpython/src/ (pt =   *)
-(* py_timelog.c, ph = py_handle.c, pi = py_iter.c), core/src/tl_timelog.c  *)
-(* (tt), python/timelog/__init__.py (fa).                                  *)
+(* or Python lines it stands for at 6ce7dbb, by these short names, which   *)
+(* cite_check.py reads:                                                    *)
+(*   pt = bindings/cpython/src/py_timelog.c                                *)
+(*   ph = bindings/cpython/src/py_handle.c                                 *)
+(*   pi = bindings/cpython/src/py_iter.c                                   *)
+(*   tt = core/src/tl_timelog.c                                            *)
+(*   fa = python/timelog/__init__.py                                       *)
 (*                                                                          *)
 (* The gate of the drain is abstracted: a retired node waits while a live  *)
 (* reader's snapshot holds its row, which DrainGate, Drain2 and Drain3     *)
@@ -45,6 +49,14 @@
 (*  F177      321f302: close() reads the pin count relaxed: the model     *)
 (*            lets the reader's decrement be seen before its snapshot      *)
 (*            release, the reorder a relaxed load allows                   *)
+(* Three more values plant a bug no release had, so that a property can    *)
+(* be seen to fail, each in its LCp_ configuration:                        *)
+(*  gate      the drain releases every node it claims, gate or no gate:    *)
+(*            PayloadSafe                                                  *)
+(*  defer     a close with live readers frees the engine at once, not at   *)
+(*            the last reader's release: RowsReadable                      *)
+(*  spin      close() refuses with no reader left too, and returns 1: the  *)
+(*            main thread's close() loop never ends, MainEnds              *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -298,6 +310,8 @@ DR2: call LockPin(drC);
 DR3: if (drForce) {                                                   \* teardown: what live pins block too (ph:953-968)
        drRel := ret[drC] \cup UNION {blk[i] : i \in {j \in Rds : rctx[j] = drC}};
        blk := [i \in Rds |-> IF rctx[i] = drC THEN {} ELSE blk[i]];
+     } else if (Variant = "gate") {                                 \* the gate planted away
+       drRel := ret[drC];
      } else {                                                       \* claim (ph:974-977), gate (ph:1050-1067)
        drRel := {y \in ret[drC] : LiveOn(drC) = {} \/ ~\E i \in LiveOn(drC) : y \in rsnap[i]};
        blk := [i \in Rds |-> blk[i] \cup {y \in ret[drC] : LiveOn(drC) # {} /\ (\E j \in LiveOn(drC) : y \in rsnap[j])
@@ -329,7 +343,7 @@ PN3: call UnlockPin(pnC);
 PN4: return;
 }
 
-\* tl_py_pins_exit_and_maybe_drain (ph:747-788), the pin_lock part (:755-778): hand back the blocked nodes, then the decrement
+\* tl_py_pins_exit_and_maybe_drain (ph:747-788), the pin_lock part (:755-781): hand back the blocked nodes, then the decrement
 procedure PinsExit(pxC, pxI)
 {
 PX1: call LockPin(pxC);
@@ -455,8 +469,8 @@ procedure CloseNoRaise(cnFin, cnDet)
 CN1: if (lclosed \/ ltl = 0) { res[self] := 0; return; };            \* the unlocked guard (pt:2025-2028)
 CN2: call LockWritable();                                            \* pt:2038
 CN3: if (lw[self] = "closed") { res[self] := 0; return; }
-     else if (~cnFin /\ lhctx # 0 /\ pins[lhctx] # 0) {             \* tl_py_pins_count, acquire (pt:2041-2042)
-       core := "none"; res[self] := pins[lhctx]; return;              \* close() refuses (pt:2052-2055)
+     else if (~cnFin /\ lhctx # 0 /\ (pins[lhctx] # 0 \/ Variant = "spin")) {   \* tl_py_pins_count, acquire (pt:2041-2042)
+       core := "none"; res[self] := IF Variant = "spin" THEN 1 ELSE pins[lhctx]; return;   \* close() refuses (pt:2052-2055)
      } else {
        cnDefer := (lhctx # 0 /\ pins[lhctx] # 0);
        lclosed := TRUE; ended[ltl] := TRUE; closeReq[ltl] := TRUE;
@@ -465,7 +479,7 @@ CN3: if (lw[self] = "closed") { res[self] := 0; return; }
        else { cnH := lhctx; lhctx := 0; };
        core := "none";
      };
-CN4: if (~cnDefer) { call CloseEngine(cnE, ~finalizing /\ cnDet); };    \* pt:2085-2087
+CN4: if (~cnDefer \/ Variant = "defer") { call CloseEngine(cnE, ~finalizing /\ cnDet); };    \* pt:2085-2087
 CN5: call EctxDecref(cnE);                                             \* pt:2089
 CN6: if (cnH # 0) { call HctxDecref(cnH); };                             \* pt:2108-2110
 CN7: res[self] := 0; return;
@@ -554,7 +568,7 @@ WR6: call HctxDecref(wrC);
 WR7: return;
 WRfail: if (Variant = "F158") {                                      \* F-158 planted: stored, not tracked
           held[Obj[wrX]] := held[Obj[wrX]] + 1; heldc[wrC][Obj[wrX]] := heldc[wrC][Obj[wrX]] + 1; goto WR4;
-        } else { core := "none"; };                                  \* MemoryError, nothing stored (pt:1056-1066, :2423-2425)
+        } else { core := "none"; };                                  \* MemoryError, nothing stored (pt:1057-1069, :2423-2425)
 WRf2: call HctxDecref(wrC);
 WRf3: return;
 WRlate: held[Obj[wrX]] := held[Obj[wrX]] + 1; heldc[wrC][Obj[wrX]] := heldc[wrC][Obj[wrX]] + 1;   \* F-092 planted
@@ -2011,9 +2025,12 @@ DR3(self) == /\ pc[self] = "DR3"
              /\ IF drForce[self]
                    THEN /\ drRel' = [drRel EXCEPT ![self] = ret[drC[self]] \cup UNION {blk[i] : i \in {j \in Rds : rctx[j] = drC[self]}}]
                         /\ blk' = [i \in Rds |-> IF rctx[i] = drC[self] THEN {} ELSE blk[i]]
-                   ELSE /\ drRel' = [drRel EXCEPT ![self] = {y \in ret[drC[self]] : LiveOn(drC[self]) = {} \/ ~\E i \in LiveOn(drC[self]) : y \in rsnap[i]}]
-                        /\ blk' = [i \in Rds |-> blk[i] \cup {y \in ret[drC[self]] : LiveOn(drC[self]) # {} /\ (\E j \in LiveOn(drC[self]) : y \in rsnap[j])
-                                                                                    /\ Blocker(drC[self], y) = i}]
+                   ELSE /\ IF Variant = "gate"
+                              THEN /\ drRel' = [drRel EXCEPT ![self] = ret[drC[self]]]
+                                   /\ blk' = blk
+                              ELSE /\ drRel' = [drRel EXCEPT ![self] = {y \in ret[drC[self]] : LiveOn(drC[self]) = {} \/ ~\E i \in LiveOn(drC[self]) : y \in rsnap[i]}]
+                                   /\ blk' = [i \in Rds |-> blk[i] \cup {y \in ret[drC[self]] : LiveOn(drC[self]) # {} /\ (\E j \in LiveOn(drC[self]) : y \in rsnap[j])
+                                                                                               /\ Blocker(drC[self], y) = i}]
              /\ ret' = [ret EXCEPT ![drC[self]] = {}]
              /\ pc' = [pc EXCEPT ![self] = "DR4"]
              /\ UNCHANGED << lclosed, ltl, lectx, lhctx, linit, lfin, ltracked, 
@@ -3254,9 +3271,9 @@ CN3(self) == /\ pc[self] = "CN3"
                         /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
                         /\ UNCHANGED << lclosed, ltl, lectx, lhctx, core, 
                                         ended, closeReq >>
-                   ELSE /\ IF ~cnFin[self] /\ lhctx # 0 /\ pins[lhctx] # 0
+                   ELSE /\ IF ~cnFin[self] /\ lhctx # 0 /\ (pins[lhctx] # 0 \/ Variant = "spin")
                               THEN /\ core' = "none"
-                                   /\ res' = [res EXCEPT ![self] = pins[lhctx]]
+                                   /\ res' = [res EXCEPT ![self] = IF Variant = "spin" THEN 1 ELSE pins[lhctx]]
                                    /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
                                    /\ cnH' = [cnH EXCEPT ![self] = Head(stack[self]).cnH]
                                    /\ cnE' = [cnE EXCEPT ![self] = Head(stack[self]).cnE]
@@ -3298,7 +3315,7 @@ CN3(self) == /\ pc[self] = "CN3"
                              op >>
 
 CN4(self) == /\ pc[self] = "CN4"
-             /\ IF ~cnDefer[self]
+             /\ IF ~cnDefer[self] \/ Variant = "defer"
                    THEN /\ /\ ceAllow' = [ceAllow EXCEPT ![self] = ~finalizing /\ cnDet[self]]
                            /\ ceE' = [ceE EXCEPT ![self] = cnE[self]]
                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "CloseEngine",

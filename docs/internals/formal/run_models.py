@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the TLC configurations of ci-models.txt; exit 1 when a result differs from the one listed.
+"""Run the TLC configurations of ci-models.txt; exit 1 when a result differs from the one listed, or a pass
+finds another number of distinct states than its line lists.
 
     TLA2TOOLS=/path/to/tla2tools.jar TLC_STATES=/a/folder/on/disk \
         python3 docs/internals/formal/run_models.py [CONFIG ...]
@@ -68,7 +69,7 @@ for folder, module, cfg, expect, listed in rows:
         got = "timeout" if out == "timeout" else "error"
     found = re.findall(r"([\d,]+) distinct states found", out)
     count = found[-1].replace(",", "") if found else "?"
-    ok = got == expect
+    ok = got == expect and (got != "pass" or count == listed)   # a pass's count does not depend on the workers
     mismatches += not ok
     print(f"{'ok  ' if ok else 'FAIL'} {folder}/{cfg}: {got}, {count} states (listed: {expect}, {listed})", flush=True)
     if got == "error":

@@ -333,8 +333,10 @@ WaitEndsByRelief == ~bad
 
 \* The writer's own liveness, never a bystander's. A call ends. And a writer
 \* that waits again and again gets a slot at one of its waits, once the worker
-\* runs for good and transient flush failures have stopped; a memrun whose
-\* flush fails forever is the bug this catches (F-022).
+\* runs for good and the worker's own transient flush failures have stopped;
+\* a memrun whose flush fails forever is the bug this catches (F-022). A busy
+\* flush that keeps failing is not excused: through FW-1 each wait then times
+\* out, BPi_fw1_live.cfg.
 WriterCallEnds == (wpc # "idle") ~> (wpc = "idle")
 WriterGetsRoom == (/\ <>[]running
                    /\ <>[][~(KDrainFail /\ ~Head(q))]_vars

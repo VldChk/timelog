@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/internals/formal/**"
       - "docs/errors-and-retry-semantics.md"
+      - "docs/operations.md"
       - "core/**"
       - "bindings/cpython/**"
       - "python/timelog/**"
@@ -15,6 +16,7 @@ on:
     paths:
       - "docs/internals/formal/**"
       - "docs/errors-and-retry-semantics.md"
+      - "docs/operations.md"
       - "core/**"
       - "bindings/cpython/**"
       - "python/timelog/**"
