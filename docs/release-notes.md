@@ -128,11 +128,11 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - An exception group from `extend()`'s input whose member carries another `extend()`'s note comes as `TimelogError`
   raised from it, with the call's own note (F-281). To do: catch `TimelogBusyError` first, which means the write
   stands; read N from what `extend()` raised, never from a member of its `__cause__`.
-- An error whose class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not
-  exactly a list, comes from any write as `TimelogError` raised from it (F-294). That holds alone or in an exception
-  group, even with no note to add or drop. Examples are `urllib.error.HTTPError`, a frozen dataclass and an attrs
-  class with `frozen=True` or validators; 1.4.0 raised each as itself. To do: catch `TimelogError` beside your own
-  types and read the original in `__cause__`.
+- An error whose class overrides attribute access, assignment or deletion or defines `__notes__`, or whose `__notes__`
+  is not exactly a list, comes from any write as `TimelogError` raised from it (F-294). That holds alone or in an
+  exception group, even with no note to add or drop. Examples are `urllib.error.HTTPError`, a frozen dataclass and an
+  attrs class with `frozen=True` or validators; 1.4.0 raised each as itself. To do: catch `TimelogError` beside your
+  own types and read the original in `__cause__`.
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
   has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
@@ -372,9 +372,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   comes as `TimelogError` raised from it, with the note. 1.4.0 raised it with no note, which reads as nothing
   stored (F-272, `docs/errors-and-retry-semantics.md`).
 - A write reads an error's notes only from an exact list in its own `__dict__`, where none of its code runs: an error
-  whose class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not exactly a
-  list, comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. Such code
-  could answer otherwise near the stack's end, and a loader then resumed after rows never stored (F-294,
+  whose class overrides attribute access, assignment or deletion or defines `__notes__`, or whose `__notes__` is not
+  exactly a list, comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. Such
+  code could answer otherwise near the stack's end, and a loader then resumed after rows never stored (F-294,
   `docs/errors-and-retry-semantics.md`).
 - A copy that `copy.copy` hands back from a cache counts as held, so the note never goes on it (F-273,
   `docs/errors-and-retry-semantics.md`).
