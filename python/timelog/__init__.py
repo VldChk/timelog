@@ -828,7 +828,8 @@ class Timelog(_CTimelog):
         dtypes), and ints beyond 2**53 lose precision under the default —
         pass ``dtype=np.int64`` for exact big-int payloads. A non-convertible
         value raises its original exception with the failing row index
-        attached as a note. Shape-compatible with ``bulk_append``.
+        attached as a note, but a plain MemoryError, which may be CPython's
+        shared one, comes without it. Shape-compatible with ``bulk_append``.
 
         Bounds behave exactly like ``log[t1:t2]`` slicing; ``t2=TL_TS_MAX``
         reaches every record, as ``t2=None`` does. Empty ranges
@@ -873,9 +874,11 @@ class Timelog(_CTimelog):
                 # note names the row without presuming why). The guard skips
                 # pre-consumption errors (row -1) and closed iterators —
                 # engine errors and exhaustion auto-close, so a row label
-                # cannot mislabel those failures.
+                # cannot mislabel those failures. A plain MemoryError takes no
+                # note: it may be CPython's shared one, which extend() raises
+                # in its input's place, and other code holds it (F-268).
                 row = n - len(it) - 1
-                if row >= 0 and not it.closed:
+                if row >= 0 and not it.closed and type(exc) is not MemoryError:
                     exc.add_note(f"to_numpy(): raised at row {row} of {n}")
                 raise
             return timestamps, values

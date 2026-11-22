@@ -454,7 +454,8 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   under the default — pass `dtype=np.int64` for exact big-int payloads.
   Duplicate timestamps are all exported (multimap). A non-convertible value
   raises its original exception with the failing row index attached as a
-  note (PEP 678). The output is shape-compatible with `bulk_append`
+  note (PEP 678), but a plain `MemoryError`, which may be CPython's shared
+  one, comes without it. The output is shape-compatible with `bulk_append`
   (values come back converted, not as the original objects).
 - numpy is an optional dependency, imported lazily by `to_numpy` only;
   `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package.

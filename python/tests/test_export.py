@@ -391,6 +391,18 @@ def test_to_numpy_custom_exception_gets_note(log, exc_type):
     assert log.closed
 
 
+@requires_numpy
+def test_f268_to_numpy_notes_no_memory_error(log):
+    # dur-r-4: a plain MemoryError may be CPython's shared one, which a later extend() raises in its input's place,
+    # so to_numpy()'s row note there would ride out on another call's error (F-268).
+    err = MemoryError()
+    log[1] = 1.0
+    log[2] = _RaisingValue(err)
+    with pytest.raises(MemoryError) as exc_info:
+        log.to_numpy()
+    assert exc_info.value is err and getattr(err, "__notes__", None) is None
+
+
 class _AppendingValue:
     """Hostile payload: mutates the log mid-export from inside __float__."""
 
