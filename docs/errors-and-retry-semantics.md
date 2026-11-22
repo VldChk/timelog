@@ -120,7 +120,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   read-only `__notes__`, a `__notes__` that is not exactly a list, or a `__setattr__` that drops it. Any write reads
   an error's notes only from an exact list in its own `__dict__`, where none of its code runs, so an error whose
   class overrides attribute access or assignment or defines `__notes__`, or whose `__notes__` is not exactly a list,
-  comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop.
+  comes as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. This rule assumes
+  no code forges or hides a note on purpose, such as a `__dict__` key that equals `"__notes__"` only sometimes, or a
+  dropped note's `__del__`: such code could delete rows directly too.
   An exception that is not an `Exception`, such as a framework's own stop, takes the same steps: one that cannot be
   copied comes as `TimelogError`, which an `except Exception` clause takes.
 - An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
