@@ -560,6 +560,7 @@ static int tl_py_notes(PyObject* e, PyObject** seq)
     PyObject* notes = NULL;
     *seq = NULL;
     int known = name != NULL && tp->tp_getattro == PyObject_GenericGetAttr && tp->tp_setattro == PyObject_GenericSetAttr
+                /* the whole MRO (dur-p-1): a base class's property runs code too, and a class's own dict misses it */
                 && _PyType_Lookup(tp, name) == NULL && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0
                 && (notes == NULL || (PyList_CheckExact(notes) && (*seq = PyList_AsTuple(notes)) != NULL));
     PyErr_Clear();

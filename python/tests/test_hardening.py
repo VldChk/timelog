@@ -1650,7 +1650,8 @@ def test_f294_a_write_reads_notes_only_where_no_code_runs():
     another error, and a held wrapper of another extend()'s error passed as is: a loader that read its notes later
     resumed after rows never stored. Notes are read only from an exact list in the error's own __dict__, under the
     generic attribute access; any other error's notes are unknown, so it, or a group holding it, comes as TimelogError
-    raised from it, and no code of it runs, which each class here counts at a normal depth."""
+    raised from it, and no code of it runs, which each class here counts at a normal depth. dur-p-1: a property a base
+    class defines counts too, so the check reads the whole MRO."""
     side = Timelog(maintenance="disabled", busy_policy="silent")
     with pytest.raises(ValueError) as ei:
         side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
@@ -1664,6 +1665,9 @@ def test_f294_a_write_reads_notes_only_where_no_code_runs():
         def __notes__(self):
             calls[0] += 1
             return inner.__notes__
+
+    class InheritsProp(Prop):       # an application's error under that wrapper: the property is a base class's
+        pass
 
     class GetAttr(ValueError):      # one that delegates what it lacks
         def __getattr__(self, name):
@@ -1695,7 +1699,8 @@ def test_f294_a_write_reads_notes_only_where_no_code_runs():
         e.__notes__ = IterNotes()
         return e
 
-    makers = {"property": lambda: Prop("a lookup"), "__getattr__": lambda: GetAttr("a lookup"),
+    makers = {"property": lambda: Prop("a lookup"), "an inherited property": lambda: InheritsProp("a lookup"),
+              "__getattr__": lambda: GetAttr("a lookup"),
               "__getattribute__": lambda: GetAttribute("a lookup"), "__setattr__": setattr_err,
               "a list subclass": iter_err}
     writes = {"append": lambda log, ts: log.append(ts, "x"), "delete_range": lambda log, ts: log.delete_range(0, ts),
@@ -1862,7 +1867,8 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
     Near the stack's end the property could not run, and the write passed the error on as is with that note. Now no
     outcome carries it, nothing is stored or applied, and a TimelogError comes from the error itself. F-294 (dur-o-4,
     dur-o-5): lens o's wrappers, whose property answers [] or LookupError there, and notes in a list subclass whose
-    __iter__ is Python code, which a read that runs it can take for none."""
+    __iter__ is Python code, which a read that runs it can take for none. dur-p-1: an application's subclass of the
+    defensive wrapper, whose property only a base class defines."""
     out = run_isolated(_EDGE + textwrap.dedent("""
         class Proxy(ValueError):   # a task wrapper that shows its inner error's notes
             def __init__(self, inner):
@@ -1881,6 +1887,9 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
                     return self.inner.__notes__
                 except Exception:
                     return []
+
+        class Inherits(Quiet):   # an application's error under that wrapper: the property is a base class's
+            pass
 
         class Lookup(Proxy):   # one that reports a failure as its own error type
             @property
@@ -1916,7 +1925,8 @@ def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isola
             inner = held()
             out = [noted(inner)]
             two = [(1, "a"), (2, "b")]
-            leaves = {"wrapper": Proxy, "quiet": Quiet, "lookup": Lookup, "list subclass": listed}
+            leaves = {"wrapper": Proxy, "quiet": Quiet, "inherited": Inherits, "lookup": Lookup,
+                      "list subclass": listed}
             for shape in (*leaves, *(f"{k} in a group" for k in leaves), "wrapper in a deep group"):
                 err = leaves[shape.split(" in a ")[0]](inner)
                 if " in a " in shape:
