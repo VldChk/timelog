@@ -168,14 +168,18 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   minus the count before. That holds only when no row was skipped and no other write or delete changed the window
   between the counts: hold what serializes your writes from the first count to the second.
 
-A loader that may meet such an error counts the window before each call, then retries only the rest of its input:
+A loader that may meet such an error holds its writes' lock from the first count to the second, counts the window
+before each call, then retries only the rest of its input:
 
 ```python
+import threading
+
 from timelog import Timelog
 
 log = Timelog(maintenance="disabled")
 log.extend((t, "earlier") for t in range(1, 3000, 2))   # the window already holds 1,500 rows
 rows = [(t, "new") for t in range(0, 3000, 2)]          # this call's input: 1,500 rows
+lock = threading.Lock()   # a second writer of the log takes the same lock
 
 
 def source():   # an input that fails after 1,100 rows
@@ -183,13 +187,14 @@ def source():   # an input that fails after 1,100 rows
     raise ConnectionError("source lost")
 
 
-before = len(log[0:3000])   # count the window before the call
-try:
-    log.extend(source())
-except ConnectionError:
-    stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
-    print(stored)  # 1024
-    log.extend(rows[stored:])            # retry only the rest
+with lock:
+    before = len(log[0:3000])   # count the window before the call
+    try:
+        log.extend(source())
+    except ConnectionError:
+        stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
+        print(stored)  # 1024
+        log.extend(rows[stored:])            # retry only the rest
 print(len(log[0:3000]))  # 3000
 log.close()
 ```
