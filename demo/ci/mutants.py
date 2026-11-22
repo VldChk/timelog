@@ -1209,7 +1209,7 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 # ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
 # overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
 PYF = "python/timelog/__init__.py"
-mut("F-007", "py", "killed", (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
+mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n        return iter(tuple(pairs)) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
 mut("F-007-note", "py", "killed", (PYT, "    PyObject* own = committed > 0\n",
@@ -3988,6 +3988,28 @@ mut("F-294-mro", "py", "killed",   # dur-p-1: lens p's plant PLp4, the MRO check
     why="the class's own dict misses a __notes__ property a base class defines: an application's error under a "
         "framework's defensive wrapper passes at the stack's end with another extend()'s note, and a loader resumes "
         f"after 2,048 rows never stored ({_F294})")
+# ---- verify-dur-r: lens r's plants R1 and R2, which write on an error other code holds (dur-r-1), and one site of
+# free-threaded CPython's PyList_New crash put back (F-295, dur-r-5)
+_SHARED = "        Py_SETREF(*exc, err);\n        return NULL;\n"
+mut("F-287-shared-notes", "py", "killed",   # dur-r-1: lens r's plant R1
+    (PYT, _SHARED, "        Py_DECREF(err);   /* MUTANT: R1, the input's error says more than CPython's MemoryError */\n"
+                   "        Py_XDECREF(tl_py_noted(Py_NewRef(*exc), notes));\n        return NULL;\n"),
+    kills=_F287M,
+    why="when the error built to take the notes cannot be built and CPython's shared MemoryError comes, the input's "
+        "error comes with this call's notes written on it: a held error changes, and under two failures CPython's "
+        f"shared MemoryError takes the note, which a later write raises with a count of rows it never stored ({_F287M})")
+mut("F-287-shared-cause", "py", "killed",   # dur-r-1: lens r's plant R2
+    (PYT, _SHARED, "        return err;   /* MUTANT: R2, CPython's MemoryError, raised from the input's error */\n"),
+    kills=_F287M,
+    why="CPython's shared MemoryError comes raised from the input's error: its __cause__ keeps another call's error, "
+        f"with that call's note, and shows it on every later raise of that object ({_F287M})")
+mut("F-295", "py-ft", "killed",   # dur-r-5: next_batch's list preallocated on a free-threaded build again
+    ("bindings/cpython/src/py_iter.c", "    PyObject* list = tl_py_list_new(cap, &cap);\n",
+     "    PyObject* list = PyList_New(cap);   /* MUTANT: preallocated on every build */\n"),
+    kills="test_f295_a_call_that_builds_a_list_survives_one_allocation_failure",
+    why="on 3.14t next_batch() preallocates its list, and free-threaded CPython's PyList_New releases it before its "
+        "item pointer is set when the item array cannot be allocated: one allocation failure crashes the process, "
+        "and every open log is lost (test_f295_a_call_that_builds_a_list_survives_one_allocation_failure)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
