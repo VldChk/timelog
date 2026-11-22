@@ -3,7 +3,8 @@
 The formal half of timelog's no-data-loss checks (F-261). TLA+ models, checked by TLC, follow a record from its insert
 to every later read and its payload to its release. Bounded proofs run the real C of six functions over every input
 within a bound, by CBMC or by an exhaustive enumeration. Each model and each proof was first shown to fail on a planted
-bug. Every action and every harness names the C lines it stands for at 5476c3e. CI builds and runs none of this.
+bug. Every action and every harness names the C lines it stands for at 5476c3e; the outcome model's name them at
+2e4d8dd. CI builds and runs none of this.
 
 ## The guarantee checked
 
@@ -11,6 +12,9 @@ bug. Every action and every harness names the C lines it stands for at 5476c3e. 
   covers its timestamp. It yields such a record not at all when one does, and it yields nothing else.
 - `on_drop` gets a record at most once, and only once it is deleted and held by no live source.
 - The binding never releases a payload while a live reader's snapshot can still yield it.
+- A write tells its caller what it stored: a loader that follows `docs/errors-and-retry-semantics.md` counts each
+  call's rows as the log holds them, no raised error carries another call's `extend()` note, and no write changes an
+  error other code holds. This holds while no signal handler lets out a `TimelogBusyError`, see `OCp_*` below.
 
 ## Tools
 
@@ -96,6 +100,8 @@ Two variants change no read, so no bound can catch them:
   reader is gone. The model has no live table: in the C, `tl_py_live_release_all` then releases every payload
   reference still counted (`bindings/cpython/src/py_handle.c:594`), so a force drain that skips nodes leaks the
   nodes, not the payloads.
+- `Outcome.tla`: what a write tells its caller, the error it raises and its `extend()` note, as a loader that follows
+  the docs reads them. Invariants LoaderExact, NoForeignNote and HeldUnchanged; its own section follows the table.
 - `FlushPublish.tla`: the flush_mu hand-off between `tl_flush`, the worker's flushes and the compaction publish.
   Invariants TypeOK, HandOff and WaitGivesUp; liveness FFinishes and WaitEnds.
 
@@ -137,6 +143,116 @@ Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` re
 | `FP_bug_dec_spur.cfg` | the same, with spurious wakeups | liveness fails: `tl_flush` waits forever, 23-state trace, 718 states |
 | `FP_bug_if.cfg` | the hand-off waits with `if`, not `while` | HandOff fails, 12-state trace, 146 states |
 | `FP_bug_raise.cfg` | the publish raises publish_waiting only once it holds flush_mu, as in 1.4.0 | HandOff fails, 8-state trace, 50 states |
+
+### The outcome channel: `tla/binding/Outcome.tla`
+
+What a write tells its caller at 2e4d8dd: whether it returned, the exception it raised, that exception's type and
+`extend()` note, and whether it changed an error other code holds. RecordLife checks what the engine stores; this model
+checks what the caller is told about it. Each operator names the lines of `bindings/cpython/src/py_timelog.c`,
+`python/timelog/__init__.py` or `python/timelog/_api.py` it stands for at 2e4d8dd.
+
+- Calls: `append`, `bulk_append`, `delete_range` and `delete_before` in C, the facade's deletes, and `extend()` by its
+  three paths: a stream that stores chunks of 1,024 rows, a sized input checked whole before a row is stored, and the
+  close path under `insert_on_error=True`. A call is one step.
+- What the code a call runs raises, after `demo/ci/durability.py`'s `KINDS`: another write's `TimelogBusyError`, alone
+  or in a group; another `extend()`'s note, alone or on a group member; errors other code holds, such as a failed
+  `Future`'s, a copy a cache returns, CPython's shared `MemoryError` and a kept stop; errors that refuse a note or
+  whose notes are not read; a task wrapper whose `__notes__` runs code. A nested write is the error it lets out.
+- Failures, up to `MaxFaults` per call, at any line that can fail: an allocation, which raises a fresh `MemoryError`
+  or CPython's shared one; CPython's own unwinding, which puts a `MemoryError` or `SystemError` in an error's place; the
+  stack's end, which raises `RecursionError`, refuses the walk's recursion guard, or on 3.14t makes a unique error read
+  as shared; a signal, whose handler raises `KeyboardInterrupt` or another error, at the binding's checks and in the
+  facade's frames. Hook code is part of an error's class: its copy, its `__setattr__`, its `__notes__`.
+- The loader acts as `docs/errors-and-retry-semantics.md` says, and may read a result after its later calls. A return,
+  or a `TimelogBusyError` or a group that holds one, means every row is stored; an `extend()` note means its N; no
+  note means nothing, unless an allowance below sends it to count the window, which gives the true count.
+
+Invariants, in every state:
+
+- LoaderExact: the loader's count of each call's rows equals the rows stored, so none is lost and none stored twice.
+- NoForeignNote: no raised error, nor a member of it, carries another call's `extend()` note.
+- HeldUnchanged: no write changes the notes, cause or context of an error other code holds.
+
+Each allowance of the docs is a constant, so a run shows which ones the tip needs. `RelaxD6`: a note can be missing
+under memory exhaustion. `RelaxEdge`: a `RecursionError`, `MemoryError` or `SystemError` does not prove that nothing
+was stored. `RelaxStack`: near the stack's end, as near memory exhaustion, an error without its note does not prove
+it either; on 3.13t and 3.14t the close path needs it, see `OCr_noStack_*`. `RelaxSig`: a `KeyboardInterrupt`, or
+what a signal handler raised, can follow a stored write. `HandlerBusy` lets a signal handler raise another write's
+`TimelogBusyError`; the docs do not rule it out, and the tip's configurations leave it off, see `OCp_*` below.
+`Variant` plants one historical bug, its fix's diff reverted at the tip; the module's header lists each one's commit.
+
+    cd docs/internals/formal/tla/binding
+    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar "$TLA2TOOLS" -workers 1 \
+        -metadir "$TLC_STATES" -config OC_tip_f4.cfg Outcome.tla
+
+A call is one step, and so is the loader's reading of one result. A `VIEW` leaves the call's log of steps, `last`, out
+of the fingerprint; a trace prints it. At the tip no write changes a held error, which HeldUnchanged checks, so every
+call starts from the same pool: one call with more failures stands for a run of calls, and the two-call runs confirm
+it. One worker gives the shortest traces.
+
+| Configuration | What it runs | Result |
+|---|---|---|
+| `OC_tip_f1.cfg` | 1 call, 1 failure, every call kind and input shape, GIL build | no error, 362 states, depth 3 |
+| `OC_tip_f4.cfg` | 1 call, 4 failures | no error, 740 states, depth 3 |
+| `OC_ft314_f4.cfg` | 1 call, 4 failures, 3.14t: a unique object can read as shared at the stack's end | no error, 915 states, depth 3 |
+| `OC_ft313_f4.cfg` | 1 call, 4 failures, 3.13t: every object reads as shared | no error, 699 states, depth 3 |
+| `OC_tip_c2_f1.cfg` | 2 calls, 1 failure each | no error, 130,683 states, depth 5 |
+| `OC_cov_f2.cfg` | 1 call, 2 failures, HandlerBusy on, no VIEW and no invariant: the coverage dump | no error, 136,777 states |
+| `OCr_noD6.cfg` | RelaxD6 off, 2 failures: a note missing under memory exhaustion | LoaderExact fails, 3-state trace, 612 states |
+| `OCr_noSig.cfg` | RelaxSig off, 2 failures: a signal after a stored write | LoaderExact fails, 3-state trace, 612 states |
+| `OCr_noEdgeStack.cfg` | RelaxEdge and RelaxStack off, 2 failures: the stack's end | LoaderExact fails, 3-state trace, 612 states |
+| `OCr_noEdge_f4.cfg` | RelaxEdge off alone, 4 failures | no error, 740 states, depth 3 |
+| `OCr_noStack_f4.cfg` | RelaxStack off alone, 4 failures | no error, 740 states, depth 3 |
+| `OCr_noStack_ft314_close.cfg` | RelaxStack off, 3.14t, the close path of a source that fails, 4 failures | LoaderExact fails, 3-state trace, 149 states |
+| `OCr_noStack_ft313_close_f1.cfg` | RelaxStack off, 3.13t, the same close path, 1 failure | LoaderExact fails, 3-state trace, 41 states |
+| `OCr_noStack_ft313_noclose_f3.cfg` | RelaxStack off, 3.13t, every call kind but the close path, 3 failures | no error, 450 states, depth 3 |
+| `OCr_noStack_ft314_noclose_f4.cfg` | RelaxStack off, 3.14t, every call kind but the close path, 4 failures | no error, 594 states, depth 3 |
+| `OCp_handlerBusy.cfg` | HandlerBusy on: a signal handler lets out another write's TimelogBusyError | LoaderExact fails, 3-state trace, 377 states |
+| `OCp_handlerBusy_ext.cfg` | the same, extend() only | LoaderExact fails, 3-state trace, 251 states |
+| `OCv_F264.cfg` | F-264, 7b5f9a7 reverted: a plain MemoryError takes the note in place | NoForeignNote fails, 2-state trace, 115 states |
+| `OCv_F265.cfg` | F-265, 6871d00: another write's TimelogBusyError passes as is | LoaderExact fails, 3-state trace, 33,619 states |
+| `OCv_F266.cfg` | F-266, af02119: another extend()'s note stays | NoForeignNote fails, 2-state trace, 71 states |
+| `OCv_F269.cfg` | F-269, 726be6b: the close path raises its error as it is | NoForeignNote fails, 2-state trace, 73 states |
+| `OCv_F270.cfg` | F-270, 0ac570e: an error other code holds changes in place | HeldUnchanged fails, 2-state trace, 67 states |
+| `OCv_F271.cfg` | F-271, 2faae34: the close path does not test for another call's outcome | NoForeignNote fails, 2-state trace, 103 states |
+| `OCv_F272.cfg` | F-272, 2faae34: tl_py_noted does not read the notes back | NoForeignNote fails, 2-state trace, 71 states |
+| `OCv_F273.cfg` | F-273, 2faae34: copy.copy's result need not be held only here | HeldUnchanged fails, 2-state trace, 144 states |
+| `OCv_F275.cfg` | F-275, 2b25039: a held stop raised in the copy gets no copy and no TimelogError | NoForeignNote fails, 2-state trace, 158 states |
+| `OCv_F276.cfg` | F-276, e98fae6: the walk does not test members for a busy error | LoaderExact fails, 3-state trace, 38,316 states |
+| `OCv_F281.cfg` | F-281, 586191b: the walk does not test members' notes | NoForeignNote fails, 2-state trace, 99 states |
+| `OCv_F283.cfg` | F-283, 790a94e: the facade's deletes only test for a busy error | NoForeignNote fails, 2-state trace, 68 states |
+| `OCv_F287.cfg` | F-287, 823941c: with neither a copy nor TimelogError, the error as it is | NoForeignNote fails, 2-state trace, 170 states |
+| `OCv_F288.cfg` | F-288, 2ee2073: notes read through the class's code, a failed read as none | NoForeignNote fails, 2-state trace, 76 states |
+| `OCv_F294.cfg` | F-294, 2eea305: the same, a read failed by RecursionError or MemoryError as unknown | NoForeignNote fails, 2-state trace, 179 states |
+| `OCv_VFDURO4.cfg` | VF-DUR-O-4, verify-dur-p's patch: 823941c's last fallback | NoForeignNote fails, 2-state trace, 142 states |
+| `OCv_F264_shared.cfg` | F-264's loss: CPython's shared MemoryError keeps one call's note for the next, no failure | LoaderExact fails, 4-state trace, 38 states |
+| `OCv_F270_future.cfg` | F-270's loss: a Future's error keeps a call's note for a later reader | LoaderExact fails, 4-state trace, 85 states |
+| `OCv_F273_cached.cfg` | F-273's loss: a cached copy keeps a call's note | LoaderExact fails, 4-state trace, 38 states |
+| `OCv_F269_skip.cfg` | F-269's loss: the skip warning replaces the noted error | LoaderExact fails, 3-state trace, 6 states |
+| `OCv_F271_busy.cfg` | F-271's loss: a warning hook's busy error passes as the call's own on the close path | LoaderExact fails, 3-state trace, 8 states |
+| `OCv_F288_proxy.cfg` | F-288's loss: a proxy's notes read through its code | LoaderExact fails, 3-state trace, 71 states |
+| `OCv_F294_proxy.cfg` | F-294's loss, the same proxy | LoaderExact fails, 3-state trace, 71 states |
+| `OCv_F287_fetch.cfg` | F-287's loss: an error copy.copy cannot rebuild, held with a foreign note | LoaderExact fails, 3-state trace, 64 states |
+| `OCv_VFDURO4_copy.cfg` | VF-DUR-O-4's loss: what the copy raised takes the note | LoaderExact fails, 3-state trace, 79 states |
+
+What this model leaves out:
+
+- The engine: a call stores its chunks or not, as RecordLife checks. An input holds at most 3 chunks of 1,024 rows.
+- Threads: one loader writes the log, in order, so the window it counts holds only its own rows. The docs ask a loader
+  to hold its writes' lock from one count to the next.
+- CPython's internals beyond the failures above, such as an error lost while a generator's frame unwinds, which would
+  end an input as if it had run out. The sweep below never saw one.
+- CPython notes its own shared `MemoryError` when it fails to build an exception, "Normalization failed: ..."; the
+  model keeps that error without notes. Such a note is never an `extend()` note.
+- The walk's depth and visit bounds in `tl_py_foreign`: groups here are at most two deep.
+- The warnings machinery: a warning raised as an error is an input shape.
+- Reads, the exports and the iterators.
+
+The model was checked against a real build of 2e4d8dd, with `-DTL_PY_MODULE_TEST_HOOKS`, on 3.13 and 3.14t. A sweep
+ran 13 of the input shapes through `extend()` and `append()`, each with one allocation failing at the k-th allocation
+after the input's raise, k from 0 to 299, with CPython's `MemoryError` free list as it was and emptied: 7,826 calls
+per call and build. Every outcome is one the model allows for that shape and that failure, and none broke an
+invariant.
 
 ## Bounded proofs
 
@@ -234,5 +350,5 @@ CBMC in the CP12 review and were not rerun. `proofs/iv_harness.c` covers insert 
 - `proofs/filter_harness.c` runs the real filter over a stub merge iterator with the real one's contract;
   `proofs/eng_harness.c` runs the real merge iterator at smaller bounds. Neither runs the loop of
   `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
-- The binding models cover the payload drain and its gate only. The Python facade, `extend`, the exports and the
-  iterators are outside these models.
+- The payload models cover the payload drain and its gate. `Outcome.tla` covers what a write tells its caller, with
+  its own list of what it leaves out. The exports and the iterators are outside these models.
