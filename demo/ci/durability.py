@@ -225,8 +225,7 @@ class Drops(Exception):
 NOTELESS = (Frozen, Tupled, lambda msg: Tupled(msg, "the caller's context"), ReadOnly, Drops)
 MINE = "extend(): the source went away"   # a note of the caller's own that starts as extend()'s
 # caller()'s kinds; FOREIGN: another call's outcome, which comes as TimelogError raised from it; the "+" kinds carry
-# another extend()'s note. The stack's end draws one of FOREIGN at one site and a "+" kind at sites 3, 4 and 7
-# (p_stackend).
+# another extend()'s note. The stack's end draws one of FOREIGN at one site and a "+" kind at each site (p_stackend).
 KINDS = ("busy", "group", "groupnote", "proxy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory",
          "other+", "cached+", "noteless", "queued+", "stop+", "kept+")
 FOREIGN = ("busy", "group", "groupnote", "proxy")
@@ -1454,13 +1453,14 @@ class Program:
 
     def p_stackend(self):
         """The stack's end, once per errors program (dur-n-2): another call's outcome raised by code a write or a
-        delete calls (caller_site), and an error with another extend()'s note raised by an append's timestamp, a
-        delete's step and a delete's bound, each made at each of the last 61 depths json reaches. The docs' rule holds
-        there: RecursionError may come in place of the error, with the call's own note or none, and the call is read
-        back; no other call's note reaches it."""
+        delete calls (caller_site), and an error with another extend()'s note raised by an extend() input, a sized
+        input's __iter__, a bulk_append objects sequence, an append's timestamp, a delete's step and a delete's bound,
+        each made at each of the last 61 depths json reaches. The docs' rule holds there: RecursionError may come in
+        place of the error, with the call's own note or none, and the call is read back; an error no other code holds
+        may come as a held one does; no other call's note reaches it."""
         r, plus = self.rng, [k for k in KINDS if k.endswith("+")]
         sites = (0, 1, 2, 3, 4, 7)   # the writes and the deletes; not the warning hooks, logs of their own (5, 6)
-        self.caller(edge=((r.choice(FOREIGN), r.choice(sites)), *((r.choice(plus), k) for k in (3, 4, 7))))
+        self.caller(edge=((r.choice(FOREIGN), r.choice(sites)), *((r.choice(plus), k) for k in sites)))
 
     def skip_warning(self):
         """F-269, on a log of its own without time_unit: under insert_on_error=True the time-unit warning, an error
@@ -1641,9 +1641,10 @@ class Program:
                 # type (F-270-q1) or is shared (F-273), or no note can go on it (F-272)
                 want = type(held) if type(held) in (GenError, MemoryError) else TimelogError
                 ok, then = (type(held), want), lambda e, m: kept(held, notes, e, m, want)
-                if kind == "stop+":   # in its place, chained to it
-                    ok, then = (held.stop,), lambda e, m: (same(held, notes), expect(
-                        type(e) is held.stop and e.__context__ is held,
+                if kind == "stop+":   # in its place, chained to it; at the stack's end it can count as held: then a
+                    ok, then = (held.stop,), lambda e, m: (same(held, notes), expect(   # copy raised from it (docs)
+                        type(e) is held.stop and (e.__context__ is held or (
+                            bool(edge) and type(e.__cause__) is held.stop and e.__cause__.__context__ is held)),
                         f"{type(e).__name__} came for the {held.stop.__name__} the copy raised"))
                 elif keep is not None:   # in its place, as any error other code holds
                     knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
@@ -2581,7 +2582,9 @@ class Program:
                 t.log.start_maintenance()
             try:
                 self.waitki = True
-                for _ in range(20_000):
+                # A write waits by about the 6,000th row or never: one that runs past the one parked flush meets no
+                # wait, and the loop held up to 30,000,000 rows (COORD-28). A budget of 60,000 rows ends it.
+                for _ in range(min(20_000, 60_000 // n)):
                     rows = [(ts + j, self.pay()) for j in range(n)]
                     tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
                     ev0 = t.log.stats()["operational"][ev]
@@ -2591,6 +2594,8 @@ class Program:
                     ts += n
                     if t.log.stats()["operational"][ev]:
                         break
+                else:   # no write waited: a miss, not a loss
+                    self.c["ki_miss"] += 1
             finally:
                 self.waitki = False
                 done.set()

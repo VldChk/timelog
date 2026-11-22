@@ -4415,6 +4415,50 @@ for _name, _why, *_edits in [
       "                pass   # MUTANT: the skips go uncounted\n")),
 ]:
     mut(_name, "durability", "killed", *_edits, why=_why)
+# edge-plus: the stack's end draws a "+" kind at every site, pick B of verify-dur-n's owner question 2. Two plants of
+# its own, each where the renote met the stack's end on an error another extend() noted, on a path that only sites
+# 0 to 2 reach there: e1 bulk_append's (site 2), e2 the C stream's (site 0).
+for _name, _suite, _why, *_edits in [
+    ("e1-held-note", "durability", "near the stack's end, where bulk_append()'s renote could not copy the error of "
+                                   "its objects, the TimelogError raised from that error keeps the error's notes: "
+                                   "another extend()'s note reads as this call's, and a loader resumes after rows "
+                                   "never stored",
+     (PYT, "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n",
+      "    if (r != NULL || stored) {\n        return r;\n    }\n"
+      "    /* MUTANT: near the stack's end, where the copy failed with RecursionError, the TimelogError that comes "
+      "takes\n     * the notes the error came with, so the caller still reads them */\n"
+      "    PyObject* in = PyErr_GetRaisedException();\n    PyObject* seq = NULL;\n"
+      "    Py_ssize_t visits = TL_PY_GROUP_VISITS;\n"
+      "    int noted = in != NULL && !tl_py_unshared(in) && tl_py_notes(in, &seq) && seq != NULL\n"
+      "                && tl_py_has_extend_note(in, &visits);\n"
+      "    PyErr_SetRaisedException(noted ? Py_NewRef(in) : in);\n    (void)tl_py_not_own(self, 0);\n"
+      "    if (noted) {\n        PyObject* out = PyErr_GetRaisedException();\n"
+      "        PyObject* ctx = out != NULL ? PyException_GetContext(out) : NULL;\n"
+      "        PyObject* notes = ctx != NULL && PyErr_GivenExceptionMatches(ctx, PyExc_RecursionError)\n"
+      "                          ? PySequence_List(seq) : NULL;\n"
+      "        if (notes != NULL && PyObject_SetAttrString(out, \"__notes__\", notes) < 0) {\n"
+      "            PyErr_Clear();\n        }\n        Py_XDECREF(notes);\n        Py_XDECREF(ctx);\n"
+      "        Py_DECREF(in);\n        PyErr_SetRaisedException(out);\n    }\n    Py_XDECREF(seq);\n"
+      "    return NULL;\n")),
+    ("e2-input-asis", "durability-ft", "near the stack's end, when the renote ends in a RecursionError, extend()'s C "
+                                       "stream raises its input's error as it came: another extend()'s note, not "
+                                       "this call's, and a loader resumes after rows never stored",
+     (PYT, "    return tl_py_not_own(self, committed);\n",
+      "    /* MUTANT: near the stack's end, when the renote ends in a RecursionError, the error of code the stream "
+      "ran\n     * passes as it came, as its extend() note already tells what was stored */\n"
+      "    PyObject* in = PyErr_GetRaisedException();\n    PyObject* seq = NULL;\n"
+      "    Py_ssize_t visits = TL_PY_GROUP_VISITS;\n"
+      "    int noted = in != NULL && !tl_py_unshared(in) && tl_py_notes(in, &seq) && seq != NULL\n"
+      "                && tl_py_has_extend_note(in, &visits);\n    Py_XDECREF(seq);\n"
+      "    PyErr_SetRaisedException(noted ? Py_NewRef(in) : in);\n    (void)tl_py_not_own(self, committed);\n"
+      "    if (!noted) {\n        return NULL;\n    }\n    PyObject* out = PyErr_GetRaisedException();\n"
+      "    PyObject* ctx = out != NULL ? PyException_GetContext(out) : NULL;\n"
+      "    int edge = out != NULL && (PyErr_GivenExceptionMatches(out, PyExc_RecursionError)\n"
+      "                               || (ctx != NULL && PyErr_GivenExceptionMatches(ctx, PyExc_RecursionError)));\n"
+      "    Py_XDECREF(ctx);\n    if (edge) {\n        Py_XSETREF(out, in);\n    } else {\n        Py_DECREF(in);\n"
+      "    }\n    PyErr_SetRaisedException(out);\n    return NULL;\n")),
+]:
+    mut(_name, _suite, "killed", *_edits, why=_why)
 
 
 def failures(out: str, rc: int) -> list[str]:
