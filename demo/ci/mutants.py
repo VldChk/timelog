@@ -4189,17 +4189,17 @@ for _name, _why, *_edits in [
 # plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach. At
 # verify-dur-l: F-283 and F-283-step, since the nested kind reaches the delete sites 4 and 7 and a delete's error must
 # carry no extend() note (dur-l-7). At verify-dur-n: F-283-start, whose bound site 7 draws at every position
-# (dur-n-3); F-285-refusal, which the stack's end meets with a noted group 50 deep; F-288, F-288-renote and
-# F-288-memory, through caller()'s wrapper whose notes read fails; and on 3.14t F-287, F-287-raised and F-288-fresh,
-# which the stack's end meets (dur-n-2).
+# (dur-n-3); F-285-refusal, which the stack's end meets with a noted group 50 deep; F-288 and F-288-renote,
+# through caller()'s wrapper whose notes read fails; and on 3.14t F-287 and F-287-raised, which the stack's end
+# meets (dur-n-2). At the merge with verify-dur-o, F-288-memory and F-288-fresh left with their rows (F-294).
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
            "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
            "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
            "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
            "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step F-283-start F-285-refusal F-288 "
-           "F-288-renote F-288-memory F-287 F-287-raised F-288-fresh").split():
+           "F-288-renote F-287 F-287-raised").split():
     _r = next(r for r in ROWS if r["name"] == _n)
-    mut(_n, "durability-ft" if _n in ("F-270-ft", "F-287", "F-287-raised", "F-288-fresh") else "durability", "killed",
+    mut(_n, "durability-ft" if _n in ("F-270-ft", "F-287", "F-287-raised") else "durability", "killed",
         *_r["edits"], why=_r["why"], threaded=_n == "F-267")
 # verify-dur-j: lens j's plants, each dead since its check. j3's kill waits on wait_ki's kick thread or a timer, so it
 # runs three times; j4 needs a free-threaded build.

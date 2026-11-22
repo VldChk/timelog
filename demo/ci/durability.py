@@ -299,13 +299,24 @@ def same(held, notes):
            f"an error other code holds changed: notes {notes} became {getattr(held, '__notes__', None)}")
 
 
+def unreadable(x):
+    """F-294: timelog reads an error's notes only from a list in its own __dict__, under the generic attribute access
+    with no __notes__ in its class's MRO; any other error comes as TimelogError raised from it, even with no note to
+    add or drop."""
+    t = type(x)
+    return (t.__getattribute__ is not BaseException.__getattribute__ or hasattr(t, "__getattr__")
+            or t.__setattr__ is not BaseException.__setattr__ or t.__delattr__ is not BaseException.__delattr__
+            or any("__notes__" in vars(c) for c in t.__mro__) or type(vars(x).get("__notes__", [])) is not list)
+
+
 def kept(held, notes, e, m, want):
     """F-264, F-270, F-272, F-273, F-275: timelog changes no error other code holds. A note to add (the call stored m
     rows) or another extend()'s to drop goes on a copy of its type raised from it or a fresh MemoryError, or, when no
     copy can take it, on TimelogError raised from it: want; else the error itself is raised."""
     same(held, notes)
     if not (m or any(NOTE_RE.fullmatch(n) for n in notes)):
-        expect(e is held, f"{type(e).__name__} raised, not the input's error, with no note to add or drop")
+        expect(e is held or (unreadable(held) and type(e) is TimelogError and e.__cause__ is held),
+               f"{type(e).__name__} raised, not the input's error, with no note to add or drop")
     else:
         expect(type(e) is want and e is not held and e.__cause__ is held,
                f"{type(e).__name__} raised from {e.__cause__!r}: want a {want.__name__} raised from {held!r}")
@@ -930,6 +941,8 @@ class Program:
         return self.rng.choice(((a, b), (a, TL_TS_MAX), (TL_TS_MIN, b)))
 
     def exact(self, s):
+        if ACT[0] is not None:   # its reads drain: a hostile action armed here writes rows no ledger books (MC-M-1)
+            raise RuntimeError("the harness checks a log with a hostile __del__ action armed")
         if s.log.closed != s.closed:   # dur-a-5: what the harness and the __del__ effects it booked left
             raise Loss(f"the log reads {('open', 'closed')[s.log.closed]}, the harness left it "
                        f"{('open', 'closed')[s.closed]}")
@@ -1593,7 +1606,7 @@ class Program:
                     lambda msg: Tupled(msg, ("the caller's context", NOTE.format(2048))))   # tuple holds another's
                 cls, queue = type(make("")), []
                 act, ok = popped if edge else made, (cls, TimelogError)
-                then = lambda e, m, plus=kind == "queued+": expect(
+                then = lambda e, m, plus=kind == "queued+" or unreadable(make("")): expect(
                     (type(e), type(e.__cause__)) == ((TimelogError, cls) if m or plus else (cls, type(None))),
                     f"the input's {cls.__name__}, which cannot take a note, came as {type(e).__name__} raised from "
                     f"{e.__cause__!r} after {m} rows")
