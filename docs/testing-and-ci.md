@@ -96,15 +96,19 @@ surface. A payload freed while a row or an open reader holds it fails the progra
 
 ```bash
 python3 demo/ci/durability.py --seed 17 --modes interrupts            # one program, its phases printed
-python3 demo/ci/durability.py --first 1 --count 2000 --jobs 4         # counts only; a replay line per failure
+python3 demo/ci/durability.py --first 1 --count 2000 --jobs 4         # counts only; a failure's replay and chunk lines
 ```
 
 Modes add adversity: `threads` (reader threads; writer threads on 3.14t), `faults` and `interrupts` (on a build with
 `-DTL_PY_MODULE_TEST_HOOKS`, `Timelog._test_alloc_faults` fails a seeded share of allocations and iterator steps),
-`subinterp` (3.14+), `soak` and `rlimit`. `python/tests/test_durability.py` runs 40 programs in every py leg, with
-`--floors`: a mode whose seam never fires fails it. The
-matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with faults and interrupts;
-the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant losses it must find.
+`subinterp` (3.14+), `soak` and `rlimit`. Each program of the errors family also writes and deletes at the stack's
+end, at each of the last 61 depths `json.dumps` reaches: on the main thread before 3.14, in a 512 KiB thread from
+3.14. A failure prints its program's replay line and its chunk's: a program can draw otherwise after the ones
+before it in its child. `python/tests/test_durability.py` runs 40 programs in every py leg, with `--floors`: a mode
+whose seam never fires fails it. Such a slice skips only the floors an unmutated slice missed on its build
+(`SLICE_SKIP`). The matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with
+faults and interrupts; the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant
+losses it must find.
 
 ## Mutation Ratchet
 

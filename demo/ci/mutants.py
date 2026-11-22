@@ -4142,15 +4142,19 @@ for _name, _why, *_edits in [
 # F-049-oracle, whose fallback past 256 matches tss()'s bursts reach (dur-j-8). At the merge with verify-dur-i: lens i's
 # plants P1 to P3, F-281-last-note, F-281-group-depth and F-281-leaf-notes, which groupnote's three shapes reach. At
 # verify-dur-l: F-283 and F-283-step, since the nested kind reaches the delete sites 4 and 7 and a delete's error must
-# carry no extend() note (dur-l-7).
+# carry no extend() note (dur-l-7). At verify-dur-n: F-283-start, whose bound site 7 draws at every position
+# (dur-n-3); F-285-refusal, which the stack's end meets with a noted group 50 deep; F-288, F-288-renote and
+# F-288-memory, through caller()'s wrapper whose notes read fails; and on 3.14t F-287, F-287-raised and F-288-fresh,
+# which the stack's end meets (dur-n-2).
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
            "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
            "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
            "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
-           "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step").split():
+           "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step F-283-start F-285-refusal F-288 "
+           "F-288-renote F-288-memory F-287 F-287-raised F-288-fresh").split():
     _r = next(r for r in ROWS if r["name"] == _n)
-    mut(_n, "durability-ft" if _n == "F-270-ft" else "durability", "killed", *_r["edits"], why=_r["why"],
-        threaded=_n == "F-267")
+    mut(_n, "durability-ft" if _n in ("F-270-ft", "F-287", "F-287-raised", "F-288-fresh") else "durability", "killed",
+        *_r["edits"], why=_r["why"], threaded=_n == "F-267")
 # verify-dur-j: lens j's plants, each dead since its check. j3's kill waits on wait_ki's kick thread or a timer, so it
 # runs three times; j4 needs a free-threaded build.
 for _name, _suite, _why, *_edits in [
@@ -4218,6 +4222,129 @@ for _name, _why, *_edits in [
       "            break;\n        case ITER_MODE_SINCE:\n"),
      (PYT, "        case ITER_MODE_UNTIL:\n            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2; "
            "pyit->range_unbounded = 0;\n            break;\n", "")),
+]:
+    mut(_name, "durability", "killed", *_edits, why=_why)
+# verify-dur-n: verify-dur-l's seven plants (VF-DUR-L-3 A), lens n's six (dur-n-4 to dur-n-8, dur-n-11) and one of
+# this verification's per read class it draws: reversed slice bounds, next_batch(0) and (True), repr(it),
+# memoryview(span), to_numpy's dtype, and extend_skipped's count. Each died since the harness draws its class.
+for _name, _why, *_edits in [
+    ("since-min", "since(t) counts and views from TL_TS_MIN: len(), the exports and the views of an open end read "
+     "rows before t (dur-l-6)",
+     (PYT, "        case ITER_MODE_SINCE:\n"
+       "            pyit->range_t1 = t1; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;\n",
+      "        case ITER_MODE_SINCE:\n"
+      "            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;   /* MUTANT "
+      "since-min */\n")),
+    ("ro-refused", "bulk_append() asks a writable buffer: a read-only timestamps buffer is refused, its rows never "
+     "stored (dur-l-4)",
+     (PYT, "                           PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) {\n",
+      "                           PyBUF_FORMAT | PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE) < 0) {   /* MUTANT ro-refused "
+      "*/\n")),
+    ("stats-countzero", "stats() reads a failed count as 0 records: under memory pressure len() and bool() of the "
+     "log say it is empty (dur-l-5)",
+     ("core/src/tl_timelog.c", "    if (count_st != TL_OK) {\n        return count_st;\n    }\n",
+      "    if (count_st != TL_OK) {\n        out->records_estimate = 0;   /* MUTANT stats-countzero */\n    }\n")),
+    ("spanopen-empty", "a span iterator that fails to open returns an empty one: under memory pressure views() show "
+     "no row (dur-l-5)",
+     ("bindings/cpython/src/py_span_iter.c", "        PyMem_Free(hook_ctx);\n"
+       "        TlPy_RaiseFromObject((PyObject*)tl_obj, st);\n"
+       "        return NULL;\n    }\n",
+      "        PyMem_Free(hook_ctx);\n"
+      "        PyPageSpanIter* none = (PyPageSpanIter*)((PyTypeObject*)mod_st->type_pagespan_iter)->tp_alloc(\n"
+      "            (PyTypeObject*)mod_st->type_pagespan_iter, 0);   /* MUTANT spanopen-empty: no spans */\n"
+      "        if (none != NULL) {\n            none->closed = 1;\n        }\n        return (PyObject*)none;\n"
+      "    }\n")),
+    ("export-onechunk", "to_dict() reads one chunk of an export: the rows past it are left out (dur-l-6)",
+     (PYF, "            while len(it):\n",
+      "            if len(it):   # MUTANT export-onechunk\n")),
+    ("note-large-keep", "a large bulk_append() whose second registration chunk fails keeps the payloads it noted: "
+     "references the log never releases (F-211)",
+     (PYT, "        tl_py_live_unnote_n(hctx, objs, done);\n",
+      "        (void)done;   /* MUTANT note-large-keep: no rollback */\n")),
+    ("span-endts", "PageSpan.end_ts reads the first timestamp: a reader that resumes after a span's end reads it "
+     "again (dur-l-5)",
+     ("bindings/cpython/src/py_span.c", "TL_PY_DEFINE_SPAN_TS_GETTER(PyPageSpan_get_end_ts, PyPageSpan, last_ts)\n",
+      "TL_PY_DEFINE_SPAN_TS_GETTER(PyPageSpan_get_end_ts, PyPageSpan, first_ts)   /* MUTANT span-endts */\n")),
+    ("n1-byteorder", "bulk_append() takes a big-endian buffer as native: its rows are stored at byte-swapped "
+     "timestamps (dur-n-4)",
+     (PYT, "    if (*p == '@' || *p == '=') {\n"
+       "        p++;                          /* native order, explicitly */\n"
+       "    } else if (*p == '<' || *p == '>' || *p == '!') {\n#if PY_BIG_ENDIAN\n        if (*p == '<') {\n"
+       "            return -1;                /* little-endian buffer on BE host */\n        }\n#else\n"
+       "        if (*p == '>' || *p == '!') {\n"
+       "            return -1;                /* big-endian buffer on LE host */\n        }\n#endif\n"
+       "        p++;\n    }\n",
+      "    if (*p == '@' || *p == '=' || *p == '<' || *p == '>' || *p == '!') {   /* MUTANT: any prefix, simplified "
+      "*/\n        p++;\n    }\n")),
+    ("n2-reopen-open", "reopen() and configure() close an open log first instead of refusing: every row is gone, and "
+     "the caller is told nothing (dur-n-5)",
+     (PYF, "        if not self.closed:\n            raise TimelogError(\"Timelog must be closed to reopen\")\n",
+      "        if not self.closed:   # MUTANT: reopen() and configure() close an open log first\n"
+      "            self.close()\n")),
+    ("n3-zip-strict", "extend(timestamps, objects) of unsized containers zips without strict: the longer one's tail "
+     "is dropped without an error (dur-n-6)",
+     (PYF, "            rows = zip(rows, objects, strict=True)\n",
+      "            rows = zip(rows, objects)   # MUTANT: no strict on the unsized path\n")),
+    ("n4-ki-force", "a Ctrl-C in flush(), compact(), maint_step() or stop_maintenance() force-drains the retired "
+     "payloads, those an open reader can still yield included (dur-n-7)",
+     (PYT, "        if (sig == 0) {\n            tl_py_drain_retired(hctx, 0);\n        }\n",
+      "        if (sig == 0) {\n            tl_py_drain_retired(hctx, 0);\n"
+      "        } else {   /* MUTANT: a Ctrl-C releases them all now, so none waits for the next call */\n"
+      "            TL_PY_PRESERVE_EXC_BEGIN;\n            tl_py_drain_retired(hctx, 1);\n"
+      "            TL_PY_PRESERVE_EXC_END;\n        }\n")),
+    ("n5-unit-after", "bulk_append() checks the time unit after its insert: under -W error it raises with its whole "
+     "batch stored, which reads as nothing stored (dur-n-8)",
+     (PYT, "            (has_floor && ts_ll < floor_v) ||\n"
+       "            (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {\n",
+      "            (has_floor && ts_ll < floor_v)) {   /* MUTANT: the unit check moved after the insert */\n"),
+     (PYT, "        if (st == TL_OK || st == TL_EBUSY) {\n            PyMem_Free(records);\n"
+       "            if (st == TL_EBUSY) {\n                if (tl_py_handle_write_ebusy(self,\n"
+       "                        \"Backpressure during bulk insert. \"\n",
+      "        if (st == TL_OK || st == TL_EBUSY) {\n"
+      "            int warned = 0;   /* MUTANT: the time-unit check, once the batch is in */\n"
+      "            for (Py_ssize_t i = 0; armed && i < bn && !warned; i++) {\n"
+      "                warned = (long long)records[i].ts > TL_PY_UNIT_BOUND &&\n"
+      "                         tl_py_unit_check(self, (long long)records[i].ts, 1) < 0;\n            }\n"
+      "            PyMem_Free(records);\n            if (warned) {\n                tl_py_handle_ctx_decref(hctx);\n"
+      "                Py_DECREF(seq);\n                return NULL;\n            }\n"
+      "            if (st == TL_EBUSY) {\n                if (tl_py_handle_write_ebusy(self,\n"
+      "                        \"Backpressure during bulk insert. \"\n")),
+    ("n6-closed-return", "extend() on a closed log returns instead of raising: the rows are gone, and the caller is "
+     "told nothing (dur-n-11)",
+     (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+       "            raise TimelogError(\"Timelog is closed\")\n",
+      "        if self.closed:   # MUTANT: a closed log takes no rows, quietly\n            return None\n")),
+    ("v-rv-slice", "a reversed slice log[b:a] reads the rows between its bounds, not none",
+     ("python/timelog/_api.py", "        return log.range(t1, t1)\n",
+      "        return log.range(t2, t1)   # MUTANT: a reversed slice reads between its bounds\n")),
+    ("v-nb-zero", "next_batch(0) steps past a row it never returns: a reader that asks for none loses one",
+     (PYI, "    if (n == 0) {\n        return PyList_New(0);\n    }\n",
+      "    if (n == 0) {   /* MUTANT: next_batch(0) steps past a row it never returns */\n        int skip = 0;\n"
+      "        PyObject* row = pytimelogiter_step(self, NULL, &skip);\n        Py_XDECREF(row);\n"
+      "        PyErr_Clear();\n        return PyList_New(0);\n    }\n")),
+    ("v-nb-bool", "next_batch(True) reads no row: a reader stops early, as if the iterator were exhausted",
+     (PYI, "    Py_ssize_t n = PyLong_AsSsize_t(arg_n);\n",
+      "    Py_ssize_t n = PyBool_Check(arg_n) ? 0 : PyLong_AsSsize_t(arg_n);   /* MUTANT: a bool reads no row */\n")),
+    ("v-repr-step", "repr() of an iterator peeks at its next row and drops it",
+     (PYI, "    if (closed) {\n        return PyUnicode_FromString(\"<TimelogIter closed>\");\n    }\n",
+      "    if (closed) {\n        return PyUnicode_FromString(\"<TimelogIter closed>\");\n    }\n"
+      "    {   /* MUTANT: repr peeks at the next row and drops it */\n        int skip = 0;\n"
+      "        PyObject* row = pytimelogiter_step(self, NULL, &skip);\n        Py_XDECREF(row);\n"
+      "        PyErr_Clear();\n    }\n")),
+    ("v-span-export", "a span's buffer export is one row short: memoryview(span) and span.timestamps lose its last "
+     "timestamp",
+     ("bindings/cpython/src/py_span.c", "        byte_len_local = (size_t)self->len * sizeof(tl_ts_t);\n",
+      "        byte_len_local = (size_t)(self->len - (self->len > 1)) * sizeof(tl_ts_t);   /* MUTANT: one row short "
+      "*/\n"),
+     ("bindings/cpython/src/py_span.c", "        if (flags & PyBUF_ND) {\n            view->shape = self->shape;\n",
+      "        if (flags & PyBUF_ND) {\n            view->shape = NULL;   /* MUTANT: the length comes from len */\n")),
+    ("v-np-dtype", "to_numpy() ignores dtype=: the values come as float64, not the dtype asked for",
+     (PYF, "        value_dtype = np.dtype(np.float64 if dtype is None else dtype)\n",
+      "        value_dtype = np.dtype(np.float64)   # MUTANT: the values' dtype is ignored\n")),
+    ("v-skip-uncounted", "extend_skipped, the docs' signal of rows insert_on_error=True skipped, stays 0: a caller "
+     "who reads it believes every row was stored",
+     (PYF, "                self._extend_skipped += skipped\n",
+      "                pass   # MUTANT: the skips go uncounted\n")),
 ]:
     mut(_name, "durability", "killed", *_edits, why=_why)
 
