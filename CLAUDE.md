@@ -800,6 +800,12 @@ before the load and `start_maintenance()` after it.
     module state, the facade's modules at its top, and only `to_numpy()` imports numpy (F-289);
     CPython's display of a write's warning imports `linecache` and `tokenize`, so the facade's top
     imports them too (F-292)
+25. A list that free-threaded CPython builds with `PyList_New(n > 0)`: 3.13 to 3.15 release it
+    before its item pointer is set when the item array fails, and the process crashes; so does a
+    list display in the facade, 3.14's `tuple()` or `PySequence_Tuple` of an iterable that is not
+    a list or tuple (`PyList_New(16)`), and `copy.copy`'s own list. Build lists with
+    `tl_py_list_new` and `tl_py_list_put`, tuples with `tl_py_sequence_tuple`, give `tuple()` a
+    list, and `tl_py_copy` fills the list free list first (F-295)
 
 ---
 
