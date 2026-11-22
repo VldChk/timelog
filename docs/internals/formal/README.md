@@ -528,3 +528,107 @@ Beyond the bounds and the chain's gaps at the top, and each section's own list:
   `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
 - The payload models cover the payload drain and its gate. `Outcome.tla` covers what a write tells its caller, with
   its own list of what it leaves out. The exports and the iterators are outside these models.
+
+## The lifecycle: `tla/binding/Lifecycle.tla`
+
+A log's lifecycle in the binding and what can run beside it, in PlusCal, at 6ce7dbb. The translation sits under
+the PlusCal; `pcal.trans` regenerates it. Each label's comment names the lines of `bindings/cpython/src/`,
+`core/src/tl_timelog.c` or `python/timelog/__init__.py` it stands for.
+
+- The log: `close()`, `reopen()` and `configure()`, `with` and its exit, the finalizer and dealloc of a log dropped
+  open, its `tp_clear` when a cycle through a payload is collected, interpreter exit with daemon threads inside a call,
+  a subinterpreter's end and `fork()`.
+- Beside it: readers released by `close()`, by exhaustion or by their dealloc; page spans release in the iterator's
+  order through the owner hook (`core/src/query/tl_pagespan_iter.c:134-156`). Writes, deletes, `flush()`,
+  `stop_maintenance()`, `start_maintenance()`, a getter that takes a context reference, payload drains, the retired
+  stack and the worker's drops.
+- Threads as on free-threaded 3.14t: each Python thread runs a script and is attached, detached, frozen or gone. A
+  stop-the-world waits for attached threads. A daemon that reaches a safe point or re-attaches after exit began hangs
+  for ever. `core_lock` is a try-lock with a detached wait, a long call holds the op token, and `pin_lock` is the
+  tip's attached spin.
+
+Invariants:
+
+- NoUAF: no call runs on an engine or a handle context after it is freed.
+- NoCrash: no abort, no call on an open log whose handle context is NULL, no failed assertion of a debug CPython.
+- PayloadSafe: no payload is released while a live reader's snapshot can still yield its row.
+- RowsReadable: a stored row stays readable until the close or exit that ends its engine, and a live reader's
+  engine stays open.
+- NoOverRelease and ReleaseExact: the log gives back each payload reference it took and never one more, and a
+  context torn down on its own interpreter has none left.
+- EndClean: once every script has dropped its references, every payload, engine and context is released.
+
+Liveness holds for the waiting party only. MainEnds: the main thread, the closer or the exiting interpreter,
+finishes its script. CloseFinishes: an engine whose close was asked for closes once the readers it waits for are
+released. Every `LC_` configuration checks all of them, but `LC_fork.cfg` leaves out CloseFinishes: there the
+child's close leaves the engine to the child's exit.
+
+Run it as the other binding models, from `tla/binding`:
+
+    java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar "$TLA2TOOLS" -workers 2 \
+        -metadir "$TLC_STATES" -config LC_close.cfg Lifecycle.tla
+
+`LC_` configurations check the tip. Each `LCv_` configuration plants one
+historical bug by reverting its fix in the model, and must fail. Each `LCw_` configuration checks the negation of a
+witness for its scenario and must fail too, which shows the scenario reaches the path it is there for, such as a
+refused `close()` or a daemon frozen inside a drain. A failing run's state count can differ between runs with two
+workers; a passing run's does not.
+
+| Configuration | What it runs | Result |
+|---|---|---|
+| `LC_close.cfg` | `close()` called again while it refuses, against a reader's release in another thread; a delete | no error, 13,727 states, depth 150 |
+| `LC_with.cfg` | a `with` body that raised while another thread's reader is open | no error, 3,956 states, depth 99 |
+| `LC_kept_close.cfg` | `close()` of a log its finalizer closed with a reader open, then resurrected; a getter beside it | no error, 1,252 states, depth 86 |
+| `LC_kept_reopen.cfg` | `reopen()` of that log beside a getter | no error, 1,524 states, depth 140 |
+| `LC_finreader.cfg` | `reopen()` and `close()` while the finalizer's reader, in another thread, still owns the engine | no error, 2,232 states, depth 177 |
+| `LC_reopen.cfg` | two threads reopen a closed log; a write | no error, 1,460 states, depth 136 |
+| `LC_faults.cfg` | a write whose live-table growth fails, then `close()` | no error, 177 states, depth 95 |
+| `LC_writers.cfg` | a delete and `flush()` in one thread and a write in another, beyond the one-writer contract | no error, 4,983 states, depth 161 |
+| `LC_exit.cfg` | interpreter exit while a daemon thread reads; the main thread's globals hold a reader | no error, 3,538 states, depth 167 |
+| `LC_exit3.cfg` | the same with two daemon readers | no error, 73,975 states, depth 158 |
+| `LC_exitdel.cfg` | interpreter exit while a daemon drains a payload whose release runs Python | no error, 3,613 states, depth 168 |
+| `LC_sub.cfg` | a subinterpreter ends holding a reader; its other thread was joined | no error, 1,780 states, depth 170 |
+| `LC_gcr.cfg` | a cycle from a payload through a reader to the log, collected | no error, 201 states, depth 136 |
+| `LC_gcr_list.cfg` | the same, the payload a list with `tp_clear` | no error, 322 states, depth 136 |
+| `LC_gcres.cfg` | the same, a finalizer resurrects the log, which is closed, reopened and left at exit | no error, 402 states, depth 169 |
+| `LC_gcl.cfg` | a cycle from a payload to an open log of a subclass with `__del__`, collected | no error, 107 states, depth 107 |
+| `LC_drop.cfg` | a log dropped open, on a debug CPython 3.14 | no error, 66 states, depth 66 |
+| `LC_fork.cfg` | `fork()`, then `close()` in the child | no error, 60 states, depth 60 |
+| `LC_broad.cfg` | a write, delete, `flush()` or `stop_maintenance()`; `close()` or a `with` exit; `reopen()`, `start_maintenance()` or a getter; against a thread that reads, gets and releases two readers | no error, 527,138 states, depth 255 |
+| `LCv_F001.cfg` | F-001, a5e2349 and e29513c: `core_lock` waited for attached, with 1.4.0's `pin_lock`, which parks detached; in `LC_exit3` | deadlock, 51-state trace, 31,478 states: a daemon holding `core_lock` is handed `pin_lock` and cannot re-attach |
+| `LCv_F001alone.cfg` | the attached wait alone, `pin_lock` as at the tip: a control; in `LC_exit3` | no error, 64,951 states, depth 158: F-167's spinlock alone also rules out F-001's deadlock |
+| `LCv_F005.cfg` | F-005, a5c32f3: reopen with no initializing flag and no lock; in `LC_reopen` | NoCrash fails, 31-state trace, 830 states: a write reaches an open log whose handle context is NULL |
+| `LCv_F006.cfg` | F-006, c3cd4e4: the finalizer drops the handle context of a pinned reader; in `LC_gcr` | EndClean fails, 66-state trace, 66 states: the cycle cannot be collected, and the engine and the payload leak |
+| `LCv_F008.cfg` | F-008, efbca76: the scratch array of `tl_py_live_release_all` fails to allocate; in `LC_faults` | ReleaseExact fails, 64-state trace, 182 states: every payload reference leaks |
+| `LCv_F030.cfg` | F-030, 2faf66f: `tl_close` in a fork child joins the worker; in `LC_fork` | deadlock, 24-state trace, 24 states: the child waits for a thread it does not have |
+| `LCv_F092.cfg` | F-092, 6845295: a write registers its payload after the unlock; in `LC_writers` | NoOverRelease fails, 125-state trace, 5,846 states: a payload released twice |
+| `LCv_F093.cfg` | F-093, e925ddb: dealloc untracks before it calls the finalizer; in `LC_drop` | NoCrash fails, 11-state trace, 11 states: a debug CPython aborts |
+| `LCv_F097.cfg` | F-097, 486b1c5: `tp_clear` lets go only of a closed log; in `LC_gcl` | EndClean fails, 58-state trace, 58 states: the cycle is never freed, and the engine and the payload leak |
+| `LCv_F098.cfg` | F-098, 1876474: `__exit__` swallows `close()`'s error, with no fallback; in `LC_with` | liveness fails, 65-state trace, 2,194 states: the log stays open after its reader is released |
+| `LCv_F158.cfg` | F-158, 84a53eb: a failed live-table growth stores the row untracked; in `LC_faults` | ReleaseExact fails, 64-state trace, 149 states: the reference leaks at `close()` |
+| `LCv_F167.cfg` | F-167, cee07a0: `pin_lock` a PyMutex that parks detached; in `LC_exit` | deadlock, 55-state trace, 2,281 states: a daemon frozen owning `pin_lock`; the exit's teardown waits for it for ever |
+| `LCv_F174.cfg` | F-174, 3ae338c: `close()` of a closed log drops the kept context without `core_lock`; in `LC_kept_close` | NoUAF fails, 38-state trace, 1,028 states: a getter takes a freed context |
+| `LCv_F177.cfg` | F-177, 321f302: `close()` reads the pin count relaxed, as the reorder that allows; in `LC_close` | NoUAF fails, 49-state trace, 3,365 states: a snapshot released after its engine was freed |
+| `LCw_*.cfg` | the 19 witnesses, one per scenario | each fails, within 23 to 9,407 states |
+
+What it leaves out:
+
+- Its bounds: one or two rows and payload objects, up to four readers, three Python threads, two or three engines
+  and one cycle object. Each configuration names its own.
+- The drain's gate: a retired payload waits while a live reader's snapshot holds its row. DrainGate, Drain2 and
+  Drain3 check the gate, limited drains and the pending and ready lists against the code.
+- Weak memory: TLC runs each step whole and in one order. F-177's relaxed load is planted as the reorder it allows. A
+  TSan run of the free-threaded build checks the code's memory orders.
+- GIL builds. They have no stop-the-world: a thread that waits for `core_lock` keeps the GIL, and every holder lets
+  `core_lock` go before it takes the GIL back.
+- The collector's own stop-the-world. The exit's is modelled, and F-001's plant deadlocks there.
+- `live_lock` contention, the backpressure wait and the engine's internals: each engine call is one step.
+- CPython's import lock, signals and the stack's end. `Outcome.tla` covers what a write tells its caller there.
+- Allocation failures other than the live table's growth and the scratch array of 1.4.0's
+  `tl_py_live_release_all`.
+- Exports: a page span's memoryview and the `BufferError` of closing it.
+- A payload's `__del__` that calls the log, other than the cycle payload's release. Drain3 covers a reader that exits
+  inside a drain.
+- Daemon threads of a subinterpreter: isolated subinterpreters refuse them.
+- When `Py_IsInitialized()` turns false at exit. CPython clears it while the world is stopped, the model as the world
+  restarts. Either way a release after it skips the drain and leaves the payloads to the process's end.
