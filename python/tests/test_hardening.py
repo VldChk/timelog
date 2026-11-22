@@ -971,12 +971,30 @@ _F272_SWEEP = textwrap.dedent("""
             e.add_note(NOTE.format(2048))
         return e
 
+    def shared_memory_error():   # CPython's one shared MemoryError: an allocation failure with its free list empty
+        spare = [MemoryError() for _ in range(16)]
+        try:
+            _testcapi.set_nomemory(0, 8)
+            bytearray(1 << 20)
+        except MemoryError as e:
+            return e
+        finally:
+            _testcapi.remove_mem_hooks()
+
+    SHARED = shared_memory_error()
+
+    def state(e):   # what other code that holds e sees change: its notes and its cause; CPython itself notes the
+        notes = e.__dict__.get("__notes__")   # shared one when it cannot build an error ("Normalization failed")
+        return (e.__cause__, notes, [n for n in notes or () if not str(n).startswith("Normalization failed")])
+
     def run(k, shape, held):
         log = Timelog(maintenance="disabled", busy_policy="silent")
         base = shape.removesuffix(", shared")
         keep = [boom(base)] if held else None
-        # 16 live MemoryErrors empty CPython's free list: an allocation failure then raises its one shared MemoryError
-        spare = [MemoryError() for _ in range(16)] if shape != base else None
+        spare = [MemoryError() for _ in range(16)] if shape != base else None   # 16 live empty CPython's free list:
+        # an allocation failure then raises its one shared MemoryError (F-264)
+        was = state(keep[0]) if held else None
+        cpython = state(SHARED)
 
         def rows():
             for i in range(1100):
@@ -995,9 +1013,13 @@ _F272_SWEEP = textwrap.dedent("""
         finally:
             _testcapi.remove_mem_hooks()
         foreign = any("2048 record(s)" in str(n) for n in (getattr(got, "__notes__", None) or []))
+        now = state(SHARED)
+        changed = [held and state(keep[0]) != was and "the held error",
+                   (now[0] is not cpython[0] or now[2] != cpython[2]) and "CPython's MemoryError"]
         log.close()
         del spare
-        return type(got).__name__ + (" with note 2048" if foreign else "")
+        return type(got).__name__ + (" with note 2048" if foreign else "") + "".join(
+            f", changed {c}" for c in changed if c)
 
     out = {}
     for shape in sys.argv[1:]:
@@ -1015,11 +1037,12 @@ def test_f272_a_failed_write_never_leaves_another_call_s_note():
     """F-272 under F-294: no error whose assignment can refuse a note reaches a write now, so the guard catches a write
     that fails, as under memory exhaustion. An extend() stores 1,024 rows, then its input raises a ValueError carrying
     another extend()'s note 2048: alone, so its notes change in place, or held, so a copy takes them. One allocation
-    fails at a time after the raise: no outcome may carry note 2048, which a loader reads as this call's."""
+    fails at a time after the raise: no outcome may carry note 2048, which a loader reads as this call's, and neither
+    the held error nor CPython's shared MemoryError may change, as other code holds both (F-270, dur-r-1)."""
     _need_set_nomemory()
     out = _child(_F272_SWEEP, "plain")["out"]
     for how, seen in out.items():
-        assert not [kind for kind in seen if kind.endswith("with note 2048")], f"{how}: {seen}"
+        assert not [kind for kind in seen if "with note 2048" in kind or ", changed " in kind], f"{how}: {seen}"
         assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
 
 
@@ -1029,12 +1052,13 @@ def test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call
     note 2048, or wrote the notes on what the copy raised, running its __setattr__. Now the error built comes without
     them, or what its build raised, or CPython's shared MemoryError unchanged: a note can be missing (D6), never
     another call's. One allocation fails at a time after the raise, over a held error whose copy raises an error that
-    drops writes, a tuple of notes and a MemoryError, each alone and held, then v08's shape and the MemoryError with
-    CPython's free list of MemoryErrors empty, so its shared one comes."""
+    drops writes, a tuple of notes and a MemoryError, each alone and held, and each with CPython's free list of
+    MemoryErrors empty. Neither the held error nor CPython's shared MemoryError may change (dur-r-1)."""
     _need_set_nomemory()
-    got = _child(_F272_SWEEP, "copy raises", "tuple", "memory", "copy raises, shared", "memory, shared")
+    got = _child(_F272_SWEEP, "copy raises", "tuple", "memory", "copy raises, shared", "tuple, shared",
+                 "memory, shared")
     for how, seen in got["out"].items():
-        assert not [kind for kind in seen if kind.endswith("with note 2048")], f"{how}: {seen}"
+        assert not [kind for kind in seen if "with note 2048" in kind or ", changed " in kind], f"{how}: {seen}"
         assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
     assert got["drops"] == 0, "the copy's error's __setattr__ ran"
 
