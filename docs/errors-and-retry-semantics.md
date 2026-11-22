@@ -140,22 +140,24 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.
-- Memory exhaustion, the binding: it raises `MemoryError` itself only from a call that stored nothing, but for the
-  first N rows an `extend()` note names. A write that met backpressure under `busy_policy="raise"` is stored, so when
-  its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The `extend()` note
-  of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one `MemoryError`
-  object to many calls. When the note cannot be built, or no error can take it, the error comes without it, or
-  CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
+- Memory exhaustion, the binding: it raises `MemoryError` itself from a call that stored rows only with their note,
+  unless the note cannot be built or taken, as below. A write that met backpressure under `busy_policy="raise"` is
+  stored, so when its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The
+  `extend()` note of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one
+  `MemoryError` object to many calls. When the note cannot be built, or no error can take it, the error comes without
+  it, or CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
   `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
-  `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. So a
-  `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and
-  an `extend()` error without its note, do not prove that nothing changed. Check the log before any other write,
-  holding what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's timestamps, or
-  whether a delete's range is empty. Count the window before the call too: the rows a failed call stored are the first
-  ones of its input, the count now minus the count before, so retry only the rest, as the example at the end of this
-  page does. That holds only when no row was skipped and no other write or delete changed the window between the
-  counts: hold what serializes your writes from the first count to the second.
+  `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. On 3.12 it
+  can drop an input's error so that `extend()` returns as if the input ended, every row it yielded stored. So a
+  `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and an
+  `extend()` error without its note, do not prove that nothing changed. Check the log before any other write, holding
+  what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's timestamps, or whether a
+  delete's range is empty. Count the window before the call too: the rows a failed call stored are the first ones of
+  its input, the count now minus the count before, so retry only the rest, as the example at the end of this page
+  does. That holds only when no row was skipped and no other write or delete changed the window between the counts:
+  hold what serializes your writes from the first count to the second. CPython can also crash the process there, in
+  its own code, such as a warning's display; timelog avoids the free-threaded list calls that crash (F-295).
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
   would raise, with the call's note or without it. So a `RecursionError` or `MemoryError` from a write does not
   prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a

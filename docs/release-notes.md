@@ -392,9 +392,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `docs/errors-and-retry-semantics.md`). Count the window before the call: the rows a failed call stored are the
   first ones of its input, the count now minus the count before. That holds only when no row was skipped and no
   other write or delete changed the window between the counts: hold what serializes your writes from the first count
-  to the second.
+  to the second. On 3.12 CPython can drop an input's error, and `extend()` then returns as if the input ended.
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
+- On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,
+  a span's `objects().copy()`, `to_numpy()`, `bulk_append()` of objects that are not a list or tuple, `extend()` of a
+  sized input, or `extend()`'s copy of a held error: free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes
+  there, and timelog builds those lists another way (F-295, `docs/errors-and-retry-semantics.md`).
 
 #### L1 windows
 
