@@ -198,7 +198,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, never another `extend()`'s, and on 3.12 CPython can drop an input's error so that
   `extend()` returns as if the input ended. Near the stack's end a write can end in `RecursionError`, with the note or
-  without it. So a `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
+  without it. There an error no other code holds can also come as a copy raised from it, as a held one does. So a
+  `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
   the call: the rows a failed call stored are the first ones of its input, the count now minus the count before.
   That holds only when no row was skipped and no other write or delete changed the window between the counts: hold

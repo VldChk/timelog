@@ -159,7 +159,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   hold what serializes your writes from the first count to the second. CPython can also crash the process there, in
   its own code, such as a warning's display; timelog avoids the free-threaded list calls that crash (F-295).
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
-  would raise, with the call's note or without it. So a `RecursionError` or `MemoryError` from a write does not
+  would raise, with the call's note or without it. There an error that no other code holds can also come as a copy
+  raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write does not
   prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a
   failed call stored are the first ones of its input, the count now minus the count before. That holds only when no
   row was skipped and no other write or delete changed the window between the counts: hold what serializes your
