@@ -4019,6 +4019,45 @@ mut("F-295", "py-ft", "killed",   # dur-r-5: next_batch's list preallocated on a
     why="on 3.14t next_batch() preallocates its list, and free-threaded CPython's PyList_New releases it before its "
         "item pointer is set when the item array cannot be allocated: one allocation failure crashes the process, "
         "and every open log is lost (test_f295_a_call_that_builds_a_list_survives_one_allocation_failure)")
+_F295 = "test_f295_a_call_that_builds_a_list_survives_one_allocation_failure"
+mut("F-295-copy", "py-ft", "killed",   # dur-s-1: extend()'s copy calls copy.copy again on a free-threaded build
+    (PYT, "    PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;\n",
+     "    PyObject* c = st == NULL ? NULL : 0 ? tl_py_copy_steps(st->copy_module, exc)\n"
+     "        : PyObject_CallMethod(st->copy_module, \"copy\", \"O\", exc);   /* MUTANT: copy.copy's list again */\n"),
+    kills=_F295,
+    why="on 3.14t extend()'s copy of a held error calls copy.copy, whose _reconstruct(x, None, *rv) is a list display: "
+        f"after a collection, which empties the list free list, one allocation failure there crashes the process ({_F295})")
+mut("F-295-warm", "py-ft", "killed",   # dur-s-2: lens s's plant PW1
+    (PYT, "    PyObject* warm[4];\n    for (int i = 0; i < 4; i++) {\n        warm[i] = PyList_New(0);\n    }\n"
+          "    for (int i = 0; i < 4; i++) {\n",
+     "    PyObject* warm[1];   /* MUTANT: PW1, one list */\n    for (int i = 0; i < 1; i++) {\n"
+     "        warm[i] = PyList_New(0);\n    }\n    for (int i = 0; i < 1; i++) {\n"),
+    kills=_F295,
+    why="on 3.14t the copy frees one list before an error class's copy code runs, not four: a class whose copy keeps "
+        f"four new lists builds three with the free list empty, and one allocation failure crashes the process ({_F295})")
+mut("F-295-sub", "py-ft", "killed",   # dur-s-3: lens s's plant PSUB
+    ("bindings/cpython/include/timelogpy/py_compat.h", "    if (!PyList_CheckExact(v) && !PyTuple_CheckExact(v)) {\n",
+     "    if (!PyList_Check(v) && !PyTuple_Check(v)) {   /* MUTANT: PSUB, a subclass is a list or tuple too */\n"),
+    kills=_F295,
+    why="on 3.14t bulk_append() hands a list subclass to PySequence_Tuple, which builds a PyList_New(16) list past 8 "
+        f"items: one allocation failure crashes the process ({_F295})")
+mut("F-297", "py", "killed",   # dur-s-6: the check of a sized input unguarded
+    (PYF, "            pairs = list(pairs)\n            if not done:\n",
+     "            pairs = list(pairs)\n            if False:   # MUTANT: a check that ended early is stored\n"),
+    kills="test_f297_a_check_that_ends_early_stores_nothing",
+    why="a sized extend() input whose check ends early, as CPython 3.12 ends it when it drops the check's error, is "
+        "stored short, and extend() returns: on 3.12 a bad last row and one allocation failure stored the rows before "
+        "it (test_f297_a_check_that_ends_early_stores_nothing)")
+mut("F-297-two", "py", "killed",   # verify-dur-s's plant P2: the two-argument form unguarded
+    (PYF, "                if not done:\n", "                if False:   # MUTANT: a check that ended early is stored\n"),
+    kills="test_f297_a_check_that_ends_early_stores_nothing",
+    why="extend(timestamps, objects) whose check ends early stores a chunk and raises zip()'s ValueError "
+        "(test_f297_a_check_that_ends_early_stores_nothing)")
+mut("F-268-subclass", "py", "killed",   # dur-s-4: lens s's plant PNOTE
+    (PYF, "                if row >= 0 and not it.closed and type(exc) is not MemoryError:",
+     "                if row >= 0 and not it.closed and not isinstance(exc, MemoryError):   # MUTANT: PNOTE"),
+    why="to_numpy() drops the row note of an app's own MemoryError subclass, which is never CPython's shared one "
+        "(test_to_numpy_custom_exception_gets_note)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
