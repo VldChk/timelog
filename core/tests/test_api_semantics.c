@@ -1583,6 +1583,56 @@ TEST_DECLARE(f196_restart_flushes_runs_left) {
     TEST_ASSERT_EQ_U64(0, s.memtable_sealed_runs);   /* flushed without a timed wake-up */
 }
 
+/* FW-1, under F-196: a tl_flush that fails after its own seal asks the worker to flush. 0deec50 asked for nothing, so
+ * with sealed_max_runs 1 the run waited for the timed wake-up: the next sealing write said TL_EBUSY and its wait
+ * timed out with every row stored (formal-wait's replay, fw1.c). */
+TEST_DECLARE(f196_failed_flush_asks_the_worker) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 256;
+    cfg.sealed_max_runs = 1;
+    cfg.sealed_wait_ms = 0;               /* as the binding opens it */
+    cfg.maintenance_wakeup_ms = 60000;    /* no timed wake-up during the test */
+    tl_timelog_t* tl = NULL;
+    tl_status_t flush_st = TL_OK;
+    uint64_t seals = 0;
+    /* The first allocation of tl_flush whose failure comes after its seal: seals_total is 1, whatever the worker
+     * has flushed since. */
+    for (uint32_t k = 1; k <= 64 && !(flush_st == TL_ENOMEM && seals == 1); k++) {
+        if (tl != NULL) {
+            tl_close(tl);
+        }
+        TEST_ASSERT_STATUS(TL_OK, api_open_gated(&cfg, &tl));
+        for (tl_ts_t ts = 0; ts < 3; ts++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+        }
+        g_gate_can_fail = 1;
+        tl_atomic_store_relaxed_u32(&g_gate_fail_next, k);
+        flush_st = tl_flush(tl);
+        g_gate_can_fail = 0;
+        tl_atomic_store_relaxed_u32(&g_gate_fail_next, 0);
+        seals = api_stats(tl).seals_total;
+    }
+    /* Writes until one needs the queue's only slot while the run is still in it. */
+    tl_ts_t n = 3;
+    tl_status_t st = TL_OK;
+    while (st == TL_OK && n < 1000) {
+        st = tl_append(tl, n, (tl_handle_t)(n + 1));
+        n++;
+    }
+    tl_status_t wait_st = (st == TL_EBUSY) ? tl_wait_backpressure(tl, 5000) : st;
+    tl_status_t later_st = tl_flush(tl);
+    uint64_t stored = 0;
+    tl_status_t count_st = tl_count(tl, &stored);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(flush_st == TL_ENOMEM && seals == 1, "trigger not reached: no tl_flush failed after its seal");
+    TEST_ASSERT_STATUS(TL_OK, wait_st);   /* 0deec50: TL_EBUSY, the worker never asked */
+    TEST_ASSERT_STATUS(TL_OK, later_st);
+    TEST_ASSERT_STATUS(TL_OK, count_st);
+    TEST_ASSERT_EQ_U64((uint64_t)n, stored);   /* every row, the failed flush's three among them */
+}
+
 /* Waits (up to 5 s) until a backpressure wait has begun, arms one allocation failure for the writer, opens the gate:
  * the worker flushes, the writer wakes, and its seal cannot allocate. */
 static void* f136_seal_releaser(void* arg) {
@@ -1941,6 +1991,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f042_stop_skips_due_compaction);
     RUN_TEST(f196_stop_keeps_sampled_compaction);
     RUN_TEST(f196_restart_flushes_runs_left);
+    RUN_TEST(f196_failed_flush_asks_the_worker);
     RUN_TEST_OR_EXIT(f136_seal_fails_after_the_writes_wait);
     RUN_TEST_OR_EXIT(f136_seal_fails_after_tl_wait_backpressure);
     RUN_TEST_OR_EXIT(f087_start_stop_race_keeps_every_record);

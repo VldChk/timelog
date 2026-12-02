@@ -1147,6 +1147,10 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
         if (st != TL_OK) {
             tl_memrun_release(mr);
             TL_UNLOCK_FLUSH(tl);
+            /* FW-1: the memrun stays queued, maybe this call's own seal, which
+             * asked the worker for nothing: ask now, not at its timed wake-up.
+             * After flush_mu: maint_mu sits to its left in the lock order. */
+            tl__maint_request_flush(tl);
             return st;
         }
     }
