@@ -59,9 +59,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   exception there: the write's records are stored, as when it raises `TimelogBusyError`, and an `extend()` notes how
   many. Any other one that is still pending when a call runs a payload's `__del__` is taken there: it is printed
   and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
-  the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt` just after it
-  finished, while it frees its input or returns: it is then stored, and no note says so. After a `KeyboardInterrupt`
-  with no note, check the log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
+  the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt`, or any exception
+  a signal handler raises, just after it finished, while it frees its input or returns: it is then stored, and no
+  note says so. After a `KeyboardInterrupt`, or any other exception a signal handler raises, with no note, check the
+  log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
   window before the call: the rows a failed call stored are the first ones of its input, the count now minus the
   count before. That holds only when no row was skipped and no other write or delete changed the window between the
   counts: hold what serializes your writes from the first count to the second.
@@ -158,7 +159,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   when the stack is nearly used up, is not searched to its end and comes as `TimelogError` too, as does a group with
   a member whose notes it does not read, below.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
-  `bulk_append` or delete passes as is: that write is stored or applied too.
+  `bulk_append` or delete passes as is: that write is stored or applied too. Python runs a signal handler at almost
+  any point of a program, so one that a handler lets out can also come out of a write that stored nothing, and reads
+  as that write's own. A signal handler must not let a `TimelogBusyError` out: catch it in the handler.
 - Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
@@ -200,8 +203,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   input is not sized, that of timelog's check of a row, so that `extend()` returns as if the input ended; the check
   of a sized input then raises `MemoryError` before it stores a row. Near the stack's end a write can end in
   `RecursionError`, with the note or
-  without it. There an error no other code holds can also come as a copy raised from it, as a held one does. So a
-  `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
+  without it, and any other `extend()` error can come without its note. There an error no other code holds can also
+  come as a copy raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write, and any
+  `extend()` error without its note, do not prove that nothing was stored:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
   the call: the rows a failed call stored are the first ones of its input, the count now minus the count before.
   That holds only when no row was skipped and no other write or delete changed the window between the counts: hold

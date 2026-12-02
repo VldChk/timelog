@@ -69,7 +69,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
-  stored or applied too.
+  stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
+  a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
+  handler must not let one out: catch it in the handler, as its write is stored.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
@@ -85,7 +87,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
 | `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored, but see memory exhaustion below | After freeing memory |
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
-| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, but see memory exhaustion, the stack's end and Ctrl-C below | After fixing the cause |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, unless its note went missing, as it can under memory exhaustion, near the stack's end or after a signal. The error does not show that, so count the window before the call and check it after any error with no note, see below | Only the rows of the input after the first N the check counts, once the cause is fixed, when no row was skipped |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
 | `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
@@ -148,36 +150,38 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   it, or CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
   `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
-  `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. On 3.12 it
-  can drop an error raised in a generator, so that `extend()` returns as if the input ended, every row read before
-  the error stored: the input's own error, or, when the input is not sized, that of timelog's check of a row. When the
-  check of a sized input ends so, `extend()` raises `MemoryError` before it stores a row (F-297). So a
-  `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and an
-  `extend()` error without its note, do not prove that nothing changed. Check the log before any other write, holding
-  what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's timestamps, or whether a
-  delete's range is empty. Count the window before the call too: the rows a failed call stored are the first ones of
-  its input, the count now minus the count before, so retry only the rest, as the example at the end of this page
-  does. That holds only when no row was skipped and no other write or delete changed the window between the counts:
-  hold what serializes your writes from the first count to the second. CPython can also crash the process there, in
-  its own code, such as a warning's display, and so can numpy's own import, which `to_numpy()` makes on its first
-  call: a loader that may run out of memory imports numpy first. There `to_numpy()` can also raise numpy's own
-  `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list that CPython's `PyList_New`
-  can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__` or `__init__` that builds a
-  list while `extend()` copies a held error (F-295).
+  `TimelogBusyError`, a `KeyboardInterrupt` or any other signal handler's exception that came after the write was
+  stored, under any busy policy, an `extend()` error with its note. On 3.12 it can drop an error raised in a
+  generator, so that `extend()` returns as if the input ended, every row read before the error stored: the input's
+  own error, or, when the input is not sized, that of timelog's check of a row. When the check of a sized input ends
+  so, `extend()` raises `MemoryError` before it stores a row (F-297). So a `MemoryError` or `SystemError` from any
+  write, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any other
+  write, holding what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's
+  timestamps, or whether a delete's range is empty. Count the window before the call too: the rows a failed call
+  stored are the first ones of its input, the count now minus the count before, so retry only the rest, as the
+  example at the end of this page does. That holds only when no row was skipped and no other write or delete changed
+  the window between the counts: hold what serializes your writes from the first count to the second. CPython can
+  also crash the process there, in its own code, such as a warning's display, and so can numpy's own import, which
+  `to_numpy()` makes on its first call: a loader that may run out of memory imports numpy first. There `to_numpy()`
+  can also raise numpy's own `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list
+  that CPython's `PyList_New` can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__`
+  or `__init__` that builds a list while `extend()` copies a held error (F-295).
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
-  would raise, with the call's note or without it. There an error that no other code holds can also come as a copy
-  raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write does not
-  prove that nothing was stored: check the log as above before a retry. Count the window before the call: the rows a
-  failed call stored are the first ones of its input, the count now minus the count before. That holds only when no
-  row was skipped and no other write or delete changed the window between the counts: hold what serializes your
-  writes from the first count to the second.
+  would raise, with the call's note or without it, and any other `extend()` error can come without its note. There
+  an error that no other code holds can also come as a copy raised from it, as a held one does. So a
+  `RecursionError` or `MemoryError` from a write, and any `extend()` error without its note, do not prove that
+  nothing was stored: check the log as above before a retry. Count the window before the call: the rows a failed
+  call stored are the first ones of its input, the count now minus the count before. That holds only when no row was
+  skipped and no other write or delete changed the window between the counts: hold what serializes your writes from
+  the first count to the second.
 - Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
   the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
   finished, while it frees its input or returns: the write is then stored, and no note says so. So a
-  `KeyboardInterrupt` with no note does not prove that nothing changed: check the log as above before any retry.
-  Count the window before the call: the rows a failed call stored are the first ones of its input, the count now
-  minus the count before. That holds only when no row was skipped and no other write or delete changed the window
-  between the counts: hold what serializes your writes from the first count to the second.
+  `KeyboardInterrupt`, or any other exception a signal handler raises, with no note, does not prove that nothing
+  changed: check the log as above before any retry. Count the window before the call: the rows a failed call stored
+  are the first ones of its input, the count now minus the count before. That holds only when no row was skipped and
+  no other write or delete changed the window between the counts: hold what serializes your writes from the first
+  count to the second.
 
 A loader that may meet such an error holds its writes' lock from the first count to the second, counts the window
 before each call, then retries only the rest of its input:

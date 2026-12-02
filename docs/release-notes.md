@@ -399,6 +399,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   allocation was enough when the input had a bad row: the rows before it were stored. With two containers the call
   raised `zip()`'s `ValueError` instead, after its first chunk. The check now raises `MemoryError` then, before a
   row is stored (F-297, `docs/errors-and-retry-semantics.md`).
+- A signal handler must not let a `TimelogBusyError` out. Python runs a handler at almost any point, so that error
+  can come out of a write that stored nothing and read as that write's own. After any exception a handler raises,
+  with no note, check the log before a retry, as after a `KeyboardInterrupt` (F-296,
+  `docs/errors-and-retry-semantics.md`).
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 - On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,
