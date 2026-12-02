@@ -434,7 +434,10 @@ mut("F-092", "py-ft", "killed",
     (PYT, "        /* The payloads were registered before the engine call\n         * (tl_py_prenote_and_lock); nothing to note here. */", "        for (size_t i = 0; i < n; i++) {\n            " + _NOTE.format("objs[i]") + "\n        }"),
     (PYT, "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n", "        st = tl_append_batch(self->tl, records, (size_t)bn, flags);\n        *stored = 1;\n        st = tl_py_unlock_after_write(self, st);\n\n        if (st == TL_OK || st == TL_EBUSY) {\n            for (Py_ssize_t i = 0; i < bn; i++) {\n                " + _NOTE.format("items[i]") + "\n            }\n"),
     why="stack 08: payloads registered after core_lock is released (re-anchored by bind/U8: the registration moved "
-        "into the insert's hold, the unlock into tl_py_unlock_after_write)")
+        "into the insert's hold, the unlock into tl_py_unlock_after_write)",
+    accept="the mutant makes test_durability.py's slice outrun the suite's limit, and the slice sorts before the killer "
+           "in test_free_threading.py, so the run ends in a timeout; durability-ft's F-092 row kills the same edits "
+           "(VF-DUR-R-5)")
 mut("F-152", "py", "killed",
     (PYH, "                slots[i].ins = tl_py_live_first_epoch_locked(ctx, slots[i].node->obj);",
      "                slots[i].ins = 0;   /* MUTANT */ (void)tl_py_live_first_epoch_locked;"),
@@ -837,6 +840,10 @@ mut("F-196-compact", "core", "killed",
 mut("F-196-flush", "core", "killed",
     (TL, "    TL_LOCK_MEMTABLE(tl);\n    if (tl_memtable_has_sealed(&tl->memtable)) {\n        tl->flush_pending = true;\n    }\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
     why="a restarted worker leaves the runs a stop left to its timed wake-up (f196_restart_flushes_runs_left)")
+mut("F-196-fw1", "core", "killed",
+    (TL, "            tl__maint_request_flush(tl);\n            return st;\n", "            return st;   /* MUTANT */\n"),
+    why="FW-1: a tl_flush that fails after its own seal asks the worker for nothing, so with sealed_max_runs 1 the "
+        "next sealing write's wait times out (f196_failed_flush_asks_the_worker)")
 mut("F-003-stop-wakes", "core", "killed",
     (TL, "    TL_LOCK_MEMTABLE(tl);\n    tl_cond_signal(&tl->memtable_cond);\n    TL_UNLOCK_MEMTABLE(tl);\n", "    /* MUTANT */\n"),
     why="cp2a-a-4: a stop leaves a backpressure wait to its timeout (f003_stop_ends_backpressure_wait)")
@@ -4213,9 +4220,12 @@ for _name, _why, *_edits in [
 # carry no extend() note (dur-l-7). At verify-dur-n: F-283-start, whose bound site 7 draws at every position
 # (dur-n-3); F-285-refusal, which the stack's end meets with a noted group 50 deep; F-288 and F-288-renote,
 # through caller()'s wrapper whose notes read fails; and on 3.14t F-287 and F-287-raised, which the stack's end
-# meets (dur-n-2). At the merge with verify-dur-o, F-288-memory and F-288-fresh left with their rows (F-294).
+# meets (dur-n-2). At the merge with verify-dur-o, F-288-memory and F-288-fresh left with their rows (F-294). At
+# fix-core, F-272 and F-272-readback left (VF-DUR-P-4): the harness draws no failed notes write and no copy that
+# changes its class, and timelog's allocation hook cannot fail CPython's allocations, so no program reaches either
+# mutant; their py rows kill them.
 for _n in ("DC-P1 F-263 F-264 F-265 F-265-step F-266 F-266-ctrl-c F-267 F-266-whole F-269 F-270 "
-           "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-272 F-272-readback F-273 "
+           "F-270-ft F-270-common F-270-copy F-270-fallback F-270-q1 F-270-q4 F-271 F-273 "
            "F-273-p4 F-274 F-274-p2 F-275 F-275-fallback F-276 F-276-depth F-276-facade "
            "F-281 F-282 F-282-slice F-276-base-group F-265-step-repr F-049-oracle "
            "F-281-last-note F-281-group-depth F-281-leaf-notes F-283 F-283-step F-283-start F-285-refusal F-288 "
