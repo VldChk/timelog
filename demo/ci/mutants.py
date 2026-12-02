@@ -42,7 +42,8 @@ per row:
   consumer  Release library without Python: core/tests/consumer/smoke.py, as tests-pr runs it (the installed archive
           linked with clang -fno-lto, then Debug and no-build-type parents that embed timelog)
   durability  Release extension with the test seams on TL_PY_313: demo/ci/durability.py's programs 1-300 with faults
-          and interrupts, up to the first that fails (F-261); a row dies when one does, and the kill names its seed
+          and interrupts, up to the first that fails, then its reach floors (--floors) (F-261); a row dies by the check
+          or the floor it names: the words of the failure line (_DUR_KILLS), not its seed
   durability-ft  the same on TL_PY_314T with PYTHON_GIL=0: programs 1-150 with reader and writer threads (threaded)
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
 message it expects, and a failed build that prints it is the kill; any other mutant that does not build is a harness
@@ -173,6 +174,91 @@ KILLS = {
         "F-202-link": "--coverage", "F-202": "toolchain default", "F-202-parent": "a clang parent",
         "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects"},
 }
+# F-261 (PRD-41): a durability row names the check that must fail, as the consumer rows do: words of the harness's
+# failure line, "durability:<seed>:<family>:<phase> - <why>", which failures() keeps whole; a crash by its signal;
+# a floor by its counter. Not the seed: it moves with every draw the harness adds. So another program's check, a
+# crash, a stall (durability:batch), a setup line or another floor leaves a row KILLED-OTHER. The check: the rows.
+# First read from each row's first kill in the ratchet's logs of 15 Nov to 2 Dec, row by row.
+_DUR_KILLS = {
+    "durability": {
+        "the log differs from its ledger": "iter-drops-every-second delete-wipes-all F-136-raising-row-rolled-back "
+                                           "F-017-note-miscounts F-087-sweep-batch-enomem-busy M05e "
+                                           "F-087-sweep-held-kept F-087-stop-loses-sealed F-087-stop-drops-next M09b "
+                                           "M17 F-087-ts-min-delete M08b F-103-stay F-045-tombs-oracle "
+                                           "F-103-tomb-first enomem-wipes-data F-087-ts-min-until F-087-ts-min-range "
+                                           "M06 M06b M06c F-089-oracle PL-03 PL-10 PL-11 PL-13 PL-14 PL-16 PL-17 "
+                                           "PL-31 PL-35 PL-40 DC-P1 F-263 F-265 F-265-step F-265-step-repr "
+                                           "l1-batchcap l4-sysexit v-nb-bool",
+        "raised TimelogError: another write's TimelogBusyError": "F-091 F-136-extend-busy-rolled-back",
+        r"len\(\) of a held iterator": "F-046-oracle F-043-grow-oracle PL-34 v-repr-step",
+        "len and bool of the log": "M05x stats-countzero",
+        r"crash - the process died \(rc -(?:6|11)\)": "F-043-seal-oracle F-245-drain-guard PL-04 PL-20 "
+                                                      "note-large-keep",
+        "a read beside the worker's flush": "M09a S2 PL-01 PL-30",
+        r"log\[.*\] differs from the ledger's": "M18 M01 F-049-oracle",
+        r"len\(log\) is \d+, the ledger holds": "F-102-slice-oracle S1 F-089-count-oracle F-102-active-oracle",
+        "under faults returned wrong rows|the log differs from its ledger": "S8",
+        "maintenance did not fold the log": "S7b F-045-seek F-087-ts-min-compact F-103-iter-oracle PL-18",
+        r"ValueError: invalid argument \(at line": "F-045-records-oracle",
+        "AttributeError: 'P' object has no attribute 'k'": "M10d",
+        r"prev_ts\(-?\d+\) is": "M02 M03 M07 M08c",
+        r"in log`, point\(-?\d+\) or equal\(-?\d+\) differs": "M08a dA-2",
+        "raised ValueError: invalid argument": "F-087-ts-min-batch",
+        "differ from the live rows": "F-228-oracle PL-36",
+        "above its baseline": "F-006 PL-22 PL-25",
+        "was freed while": "F-170-carry PL-15 PL-21 PL-24 PL-26 F-271 n4-ki-force",
+        "ValueError: not enough values to unpack": "PL-23",
+        "raised MemoryError: out of memory": "PL-27 PL-28",
+        r"to_numpy\(.*\) differs from the ledger's": "PL-32 v-np-dtype",
+        "to_dict over the point": "PL-33",
+        r"(?:read|views|to_numpy|min_ts and max_ts) of \[.*under faults differs": "PL-37 j2-countzero l3-navnone "
+                                                                                  "spanopen-empty",
+        r"in a wait left \d+ of \d+ rows stored": "dA-6 dA-7b j3-busynote",
+        "raised BaseExceptionGroup: tasks failed": "dd4 F-266-ctrl-c F-276-base-group",
+        "the log reads closed, the harness left it open": "dd7",
+        r"append\(obj\) returned and stored its payload": "dd9",
+        "an error other code holds changed": "F-264 F-270 F-270-q4",
+        r"a KeyboardInterrupt left \d+ of \d+ rows stored": "F-266 F-275-fallback",
+        r"a Ctrl-C near row \d+ stopped extend\(\)": "F-267",
+        "the caller's own note is gone": "F-266-whole",
+        "raised from None: want a": "F-269 F-270-fallback",
+        "another call's outcome came as": "F-270-common",
+        "could not take this call's notes": "F-270-copy F-274 F-275",
+        "raised ValueError: another type": "F-270-q1",
+        "Cached raised from Cached": "F-273 F-273-p4",
+        "a stop other code holds changed": "F-274-p2",
+        "raised Hidden: tasks failed": "F-276 F-276-depth F-276-facade",
+        r"carries \d+ extend\(\) notes": "F-281 F-281-last-note F-281-group-depth",
+        r"raised \w+ with an extend\(\) note": "F-282 F-283 F-283-step F-283-start e1-held-note",
+        "a Ctrl-C half applied delete": "F-282-slice",
+        "raised ExceptionGroup: tasks failed": "F-281-leaf-notes F-285-refusal",
+        r"MemoryError:  \(at line": "F-288",
+        "which cannot take a note, came as": "F-288-renote",
+        r"len\(\) of point\(-?\d+\) or equal\(-?\d+\) differs": "j1-pointlen",
+        r"a span of \d+ rows shows": "j5-spants span-endts v-span-export",
+        r"an invalid write of \d+ row\(s\) was accepted": "l2-strided n1-byteorder n3-zip-strict",
+        r"len\(\) of \[-?\d+, -?\d+\) differs": "l5-untilzero since-min",
+        "raised BufferError": "ro-refused",
+        r"to_dict\(None, None\) differs": "export-onechunk",
+        r"reopen\(\) or configure\(\) of an open log returned": "n2-reopen-open",
+        "raised the time-unit warning as an error": "n5-unit-after",
+        "a call on a closed log returned": "n6-closed-return",
+        "reversed, is not empty": "v-rv-slice",
+        r"\[-?\d+, -?\d+\) differs from the ledger's": "v-nb-zero",
+        r"extend\(\) skipped \d+ row and extend_skipped counted": "v-skip-uncounted",
+        r"floors - .*\bki_wait \d+ <": "c28-nosig",
+    },
+    "durability-ft": {
+        "are off their baseline": "F-092",
+        r"crash - the process died \(rc -(?:6|11)\)": "PL-21",
+        "a concurrent read saw|a read beside the worker's flush": "PL-38",
+        "a concurrent read saw": "PL-39",
+        "raised CopyStops: upstream down": "F-270-ft e2-input-asis",
+        r"raised \w+ with an extend\(\) note": "F-287 F-287-raised",
+        r"above its baseline|was freed while|crash - the process died \(rc -(?:6|11)\)": "j4-livelock",
+    },
+}
+KILLS.update({_s: {_n: _w for _w, _ns in _t.items() for _n in _ns.split()} for _s, _t in _DUR_KILLS.items()})
 _CONTROL = "a control of the harness: any failing test shows that it sees a broken engine"
 ACCEPT = {("core", "iter-drops-every-second"): _CONTROL, ("core", "delete-wipes-all"): _CONTROL,
           ("core", "flush-fails"): _CONTROL, ("core", "append-fails"): _CONTROL,
@@ -207,7 +293,7 @@ def mut(name: str, suite: str, expect: str, *edits: tuple, why: str = "", thread
     ROWS.append({"name": name, "suite": suite, "expect": expect, "edits": edits, "why": why,
                  "threaded": threaded or suite in THREADED, "build_kills": build_kills,
                  "kills": kills or KILLS.get(suite, {}).get(name) or SUITE_KILLS.get(suite) or
-                          ("^durability:" if suite in DURABILITY else named_tests(name, edits, why)),
+                          ("" if suite in DURABILITY else named_tests(name, edits, why)),   # _DUR_KILLS names it
                  "accept": accept or ACCEPT.get((suite, name), "")})
 
 
@@ -4097,9 +4183,9 @@ mut("F-287-ours", "py", "killed",   # VF-DUR-P-2: verify-dur-p's plant PC
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
 # review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,
 # each with the edits of its own row (a core test filter left out). durability runs the harness's programs with faults
-# and interrupts on a hook build of 3.13, durability-ft its threads on 3.14t; a row dies when a program fails, and its
-# first kill names the program's seed (durability:<seed>:<family>:<phase>). Rows whose kill needs the background
-# worker's timing run three times.
+# and interrupts on a hook build of 3.13, durability-ft its threads on 3.14t; a row dies when a program fails the check
+# it names, or when the run ends with the reach counter it names below its floor (both suites pass --floors):
+# _DUR_KILLS. Rows whose kill needs the background worker's timing run three times.
 _DUR_REUSED = ("iter-drops-every-second delete-wipes-all F-136-raising-row-rolled-back F-091 F-136-extend-busy-rolled-back "
                "F-017-note-miscounts F-087-sweep-batch-enomem-busy F-046-oracle M05x M05e F-043-seal-oracle "
                "F-043-grow-oracle F-087-sweep-held-kept F-087-stop-loses-sealed F-087-stop-drops-next M09a M09b M17 M18 "
@@ -4544,6 +4630,32 @@ for _name, _suite, _why, *_edits in [
       "    }\n    PyErr_SetRaisedException(out);\n    return NULL;\n")),
 ]:
     mut(_name, _suite, "killed", *_edits, why=_why)
+# ---- harness-q: what kills a durability row (PRD-41, retriage-check M10) and the suites' floors (DUR-Q-9) ------------
+_F261W = "test_f261_a_durability_row_dies_only_by_the_check_or_the_floor_it_names"
+mut("F-261-witness", "ci", "killed",
+    (MU, '    found = [n + why * n.startswith("durability:")   # the harness names a check by its words: the line stays whole\n',
+     "    found = [n   # MUTANT\n"),
+    why=f"the classifier reads a durability failure's name alone: no row can name the check that must fail ({_F261W})")
+mut("F-261-witness-loose", "ci", "killed",
+    (MU, '    "durability": {\n        "the log differs from its ledger": ', '    "durability": {\n        "durability:": '),
+    why=f"the ledger rows name every line the harness prints: a crash, a stall or another program's check kills them ({_F261W})")
+mut("F-261-suite-floors", "ci", "killed", (MU, '"--modes", modes, "--floors",\n', '"--modes", modes,\n'),
+    why=f"the durability suites run without --floors: a plant that only keeps a seam from firing survives ({_F261W})")
+mut("F-261-stop-floors", "ci", "killed",
+    ("demo/ci/durability.py", "    if a.floors and low and not (a.stop and failed):", "    if a.floors and low:"),
+    why="a run that --stop cut after a few programs prints their floors: a row that names a floor dies by a part of "
+        "the run (test_f261_a_run_that_stop_cut_short_judges_no_floor)")
+# Both suites pass --floors, so a plant that only keeps a seam from firing dies by its floor.
+mut("c28-nosig", "durability", "killed",
+    (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {",
+     "    if (0 && PyErr_CheckSignals() < 0) {   /* MUTANT: no Ctrl-C taken after the wait */\n"
+     "        if (st == TL_EBUSY) {"),
+    (PYT, "        if (PyErr_CheckSignals() < 0) {\n            return -1;   /* a Ctrl-C during the flush, as in the wait above */",
+     "        if (0 && PyErr_CheckSignals() < 0) {   /* MUTANT */\n"
+     "            return -1;   /* a Ctrl-C during the flush, as in the wait above */"),
+    why="a Ctrl-C in a write's wait for backpressure relief, or in the busy flush, is no longer taken there: it comes "
+        "after the write's drain, where a payload's __del__ can take it and lose it (cp11-c-2). No program fails; "
+        "the floor of ki_wait does, 0 < 15 in 300 programs (lens q's c28-nosig)")
 
 
 def failures(out: str, rc: int) -> list[str]:
@@ -4552,7 +4664,8 @@ def failures(out: str, rc: int) -> list[str]:
     the name with no result, ctest failures, the test frames of a crash or a pytest-timeout dump. With none of them: a C
     or CPython assertion or a sanitizer error (a crash in a dealloc after the test frame is gone), else the exit status
     and the last line. A name that a timeout ended ends with TIMED_OUT."""
-    found = [n + TIMED_OUT * bool(re.search("TimeoutExpired|hung|outlived its own", why))
+    found = [n + why * n.startswith("durability:")   # the harness names a check by its words: the line stays whole
+             + TIMED_OUT * bool(re.search("TimeoutExpired|hung|outlived its own", why))
              for n, why in re.findall(r"^(?:FAILED|ERROR) (\S+)(.*)", out, re.M)]
     found += re.findall(r"^SUBFAILED.*? (\S+::\S+)", out, re.M)
     found += [n + TIMED_OUT * ("TIMEOUT" in body)
@@ -4687,9 +4800,9 @@ class Suite:
                 return failed
         env = {**self.env, "PYTHONPATH": str(self.tree / "python"), "PYTHONDONTWRITEBYTECODE": "1",
                "COLUMNS": "300"}  # -rfE keeps a failure's reason: TimeoutExpired
-        if self.name in DURABILITY:  # the harness's programs by seed, up to the first that fails
+        if self.name in DURABILITY:  # the harness's programs by seed, up to the first that fails; then its floors
             modes, n = DURABILITY[self.name]
-            return run([self.py, "demo/ci/durability.py", "--first", "1", "--count", n, "--modes", modes,
+            return run([self.py, "demo/ci/durability.py", "--first", "1", "--count", n, "--modes", modes, "--floors",
                         *["--stop"] * stop], log, env=env, cwd=self.tree, timeout=to)[0]
         if self.name == "py-tsanft":  # exitcode=0: a counted report (below) fails the run even when pytest passes
             env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"

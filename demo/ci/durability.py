@@ -3127,7 +3127,7 @@ def batch(a, modes):
     low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS   # programs, only their floors
            if (m in own if own else all(x in modes or x == "hooks" and HOOKS for x in m.split("+") if x))
            and not (len(done) < 100 and build in SLICE_SKIP.get(k, ())) and total[k] < math.ceil(rate * len(done))]
-    if a.floors and low:
+    if a.floors and low and not (a.stop and failed):   # a run --stop cut short judges no floor: it ran a part
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
     return 1 if fails or unrun and not (a.stop and failed) or (a.floors and low) else 0
 

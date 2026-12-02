@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
+import types
 import unittest
 import zipfile
 from pathlib import Path
@@ -2037,10 +2038,67 @@ class MatrixMachineryTests(unittest.TestCase):
         names = set(re.findall(r"\bdef (test_\w+)|\bclass (Test\w+)|\bRUN_TEST(?:_OR_EXIT)?\((\w+)|^TEST\((\w+)|add_test\(NAME (\w+)", text, re.M))
         names = {n for tup in names for n in tup if n} | {f"core_group_{g}" for g in re.search(r"set\(TIMELOG_TEST_GROUPS([^)]*)\)", text).group(1).split()}
         names |= {f"{c[0]}:{':'.join(map(str, c[1:]))}" for c in mutants.ORACLE_RUNS + mutants.ENUM_RUNS + mutants.LF_RUNS}
-        names |= {"oracle_fuzz_ops:14:", "durability:"}   # a durability row dies by a harness program, durability:<seed>:...
-        # a message, not a test: the consumer script's checks, a CPython assertion, the TSan count line
-        rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["suite"] != "consumer" and r["name"] not in ("F-093", "F-177")]
+        names |= {"oracle_fuzz_ops:14:"}
+        # a message, not a test: the consumer script's checks, the durability harness's (F-261, below), a CPython
+        # assertion, the TSan count line
+        rows = [r for r in mutants.ROWS if r["kills"] and not r["build_kills"] and r["name"] not in ("F-093", "F-177")
+                and r["suite"] not in ("consumer", *mutants.DURABILITY)]
         self.assertEqual([r["name"] for r in rows if not any(re.search(r["kills"], n) for n in names)], [])
+
+    def test_f261_a_durability_row_dies_only_by_the_check_or_the_floor_it_names(self) -> None:
+        import mutants
+
+        class Scripted(mutants.Suite):  # Suite.attempt over the harness's scripted lines, in both of its runs
+            def __init__(self, a: argparse.Namespace, out: str) -> None:
+                super().__init__("durability", a)
+                self.out = out
+
+            def test(self, log: Path, stop: bool = True) -> int:
+                with open(log, "a") as f:
+                    f.write(self.out)
+                return 1
+
+        kills = {r["name"]: r["kills"] for r in mutants.ROWS if r["suite"] == "durability"}
+        ledger = "FAILED durability:7:errors:delete#3 - the log differs from its ledger: 12 rows read, 13 in the ledger\n"
+        floor = "durability: 300 programs passed, 0 failed\nFAILED durability:floors - reach below its floor: "
+        cases = [  # PRD-41: the lines that say nothing about a row (retriage-check M10) read KILLED for each of 169
+            ("PL-13", ledger, "KILLED"),
+            ("PL-13", "FAILED durability:17:bulk:reopen#4 - reopen() or configure() of an open log returned\n", "KILLED-OTHER"),
+            ("PL-13", "FAILED durability:33:spans:crash - the process died (rc -11)\n", "KILLED-OTHER"),
+            ("PL-13", "FAILED durability:batch - 2 of 300 programs never finished: [5, 9]\n", "KILLED-OTHER"),
+            ("PL-13", "FAILED durability:setup - modes ['faults'] need a hook build and 3.14+ for subinterp\n", "KILLED-OTHER"),
+            ("PL-13", floor + "ki_wait 0 < 15\n", "KILLED-OTHER"),
+            ("PL-13", "Traceback (most recent call last):\nModuleNotFoundError: No module named 'timelog'\n", "KILLED-OTHER"),
+            ("PL-04", "FAILED durability:1:readers:crash - the process died (rc -11)\n", "KILLED"),
+            ("PL-04", "FAILED durability:1:readers:crash - the process died (rc -9)\n", "KILLED-OTHER"),  # killed, not crashed
+            ("PL-04", "FAILED durability:1:readers:crash - hung\n", "KILLED-OTHER"),
+            ("c28-nosig", floor + "second_logs 2 < 3; ki_wait 0 < 15\n", "KILLED"),  # the floor it names, among others
+            ("c28-nosig", floor + "second_logs 2 < 3\n", "KILLED-OTHER"),
+            ("c28-nosig", ledger, "KILLED-OTHER"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            a = argparse.Namespace(work=Path(td), src=Path(td), repeat=1, jobs="1")
+            for name, out, want in cases:
+                with self.subTest(row=name, out=out):
+                    log = Path(td) / "row.log"
+                    log.write_text("")
+                    self.assertEqual(Scripted(a, out).attempt(log, kills[name])[0], want)
+            calls: list[list[str]] = []  # both suites run the harness with its floors, a first run up to a failure
+
+            def failing(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, timeout: int = 0) -> tuple[int, str]:
+                calls.append([str(c) for c in cmd])
+                return 1, ""
+
+            with mock.patch.object(mutants, "run", failing):
+                for suite, stop in itertools.product(mutants.DURABILITY, (True, False)):
+                    mutants.Suite(suite, a).test(Path(td) / "row.log", stop=stop)
+                    self.assertEqual(("--floors" in calls[-1], "--stop" in calls[-1]), (True, stop), calls[-1])
+        # no row's words fit a line any failure prints: every one names a check, a crash by signal or a floor's counter
+        loose = ("durability:17:bulk:reopen#4 - an unrelated check", "durability:batch - 2 of 300 programs never finished: [5, 9]",
+                 "durability:setup - modes ['faults'] need a hook build", "durability:33:spans:crash - the process died (rc -9)",
+                 "durability:33:spans:crash - hung", "durability:floors - reach below its floor: rows 9 < 10")
+        self.assertEqual([r["name"] for r in mutants.ROWS if r["suite"] in mutants.DURABILITY
+                          and (not r["kills"] or any(re.search(r["kills"], line) for line in loose))], [])
 
     def test_f038_is_open_stays_deleted(self) -> None:
         if (REPO_ROOT / "core" / "src").is_dir():  # is_open could only be read after free (61d0fcd)
@@ -2247,6 +2305,37 @@ class SeededOracleStepTests(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'"\$d"/(oracle_\w+ [\d ]+)', run)),   # seeded: a run's whole name (F-261)
                          sorted(" ".join(map(str, c)) for c in mutants.ORACLE_RUNS
                                 if re.match(mutants.ORACLE_SEEDED, ":".join(map(str, c)))))
+
+
+def _durability():
+    """demo/ci/durability.py as a module. It imports the package at its top: where none is built (the ratchet's suite
+    ci), a stand-in gives it the names it reads there. No test here runs a program."""
+    try:
+        import timelog  # noqa: F401
+    except ImportError:
+        stub = type("Stub", (Exception,), {})
+        fake = types.SimpleNamespace(TL_TS_MAX=2**63 - 1, TL_TS_MIN=-2**63, Timelog=stub, TimelogBusyError=stub,
+                                     TimelogError=stub, _EXPORT_CHUNK=4096, _timelog=types.SimpleNamespace())
+        with mock.patch.dict(sys.modules, {"timelog": fake}):
+            import durability
+            return durability
+    import durability
+    return durability
+
+
+class DurabilityHarnessTests(unittest.TestCase):
+    """demo/ci/durability.py's own verdicts (F-261), on every platform CI runs this file on."""
+
+    def test_f261_a_run_that_stop_cut_short_judges_no_floor(self) -> None:
+        dur = _durability()
+        out = b"START 1\nDONE 1 {}\nSTART 2\nFAILED durability:2:ooo:append#2 - the log differs from its ledger\nreplay: x\n"
+        for stop in (True, False):  # one program passed and one failed: every floor is missed, the ratchet names floors
+            a, said = argparse.Namespace(first=1, count=2, jobs=1, stop=stop, floors=True, timeout=5), io.StringIO()
+            with mock.patch.object(dur.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, out)), \
+                    contextlib.redirect_stdout(said):
+                self.assertEqual(dur.batch(a, set()), 1)
+            self.assertEqual("FAILED durability:floors - " in said.getvalue(), not stop, said.getvalue())
+            self.assertIn("FAILED durability:2:ooo:append#2 - ", said.getvalue())
 
 
 if __name__ == "__main__":
