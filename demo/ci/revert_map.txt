@@ -151,3 +151,4 @@ eb79ef527 none  # hooks-only seam (F-261, u-dur-c): #ifndef guards on three sizi
 4cb79d47b none  # F-261 (u-dur-c): CMakeLists.txt adds enum_ops to the oracle targets, built on demand and never installed
 d0c644d6e none  # hooks-only seam (F-261, verify-dur-b): an #ifndef guard on TL_POINT_INIT_CAP in tl_point.c; only enum_ops' small build defines it, so every shipped build compiles the same value
 93e570372 none  # hooks-only seam (F-261): Timelog._test_alloc_faults and the fault allocator compile only under TL_PY_MODULE_TEST_HOOKS; timelog.h gains one comment
+f9b3d31e9 none  # F-294's test commit: its one line in py_timelog.c is a comment in tl_py_notes on reading the whole MRO (dur-p-1)
