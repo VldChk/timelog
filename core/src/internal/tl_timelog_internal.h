@@ -244,4 +244,7 @@ struct tl_timelog {
 #endif
 };
 
+/* The log this thread runs a callback of; defined in tl_timelog.c. */
+extern TL_THREAD_LOCAL const tl_timelog_t* tl__cb_tl;
+
 #endif /* TL_TIMELOG_INTERNAL_H */

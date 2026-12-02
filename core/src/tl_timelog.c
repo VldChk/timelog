@@ -34,6 +34,18 @@
         if ((tl) == NULL) return TL_EINVAL; \
     } while (0)
 
+/* The log this thread runs a callback of: set around every on_drop_handle
+ * loop (here and in tl_compact_one) and for a maintenance worker's whole
+ * life, so also in its log and allocator callbacks. tl_flush, tl_maint_step,
+ * tl_maint_stop and tl_close refuse a call on that log (F-337): a flush fires
+ * its drops under flush_mu, which the first two would take again; the worker
+ * cannot join itself, and a failed join left it STOPPING for good, so
+ * tl_close aborted; a close would free the log under the code that called
+ * the callback. Appends, deletes and reads stay allowed.
+ * ponytail: one pointer, not a stack: a callback that enters another log,
+ * whose own drop callback then calls back into this one, is not seen. */
+TL_THREAD_LOCAL const tl_timelog_t* tl__cb_tl = NULL;
+
 /*===========================================================================
  * Iterator Structure
  *
@@ -396,6 +408,12 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
+    if (tl__cb_tl == tl) {
+        TL_LOG_ERROR("tl_close: called from a callback of this log, which must not "
+                     "close it: refused, the log stays open");
+        return;
+    }
+
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -466,11 +484,14 @@ static void tl__emit_drop_callbacks(tl_timelog_t* tl,
                                     tl_record_t* dropped,
                                     size_t dropped_len) {
     if (dropped_len > 0 && tl->config.on_drop_handle != NULL) {
+        const tl_timelog_t* outer = tl__cb_tl;
+        tl__cb_tl = tl;
         for (size_t i = 0; i < dropped_len; i++) {
             tl->config.on_drop_handle(tl->config.on_drop_ctx,
                                       dropped[i].ts,
                                       dropped[i].handle);
         }
+        tl__cb_tl = outer;
     }
     if (dropped != NULL) {
         tl__free(&tl->alloc, dropped);
@@ -1081,6 +1102,9 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
 
 tl_status_t tl_flush(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
+    if (tl__cb_tl == tl) {
+        return TL_ESTATE;  /* from a callback of this log: see tl__cb_tl */
+    }
 
     tl_status_t st;
 
@@ -1741,6 +1765,7 @@ static uint32_t tl__maint_backoff(tl_timelog_t* tl, const char* what,
 
 static void* tl__maint_worker_entry(void* arg) {
     tl_timelog_t* tl = (tl_timelog_t*)arg;
+    tl__cb_tl = tl;  /* no callback on this thread may stop or close its log */
     /* One streak per operation: a flush that succeeds must not restart the
      * streak of a compaction that keeps failing (one WARN per streak). */
     uint32_t flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
@@ -1969,6 +1994,9 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl->owner_pid != tl_process_id()) {
         return TL_OK;  /* fork() child: no worker to join, no lock to trust */
     }
+    if (tl__cb_tl == tl) {
+        return TL_ESTATE;  /* from a callback of this log: the worker runs on */
+    }
 
     TL_LOCK_MAINT(tl);
 
@@ -2026,6 +2054,9 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
     if (tl->config.maintenance_mode != TL_MAINT_DISABLED) {
         return TL_ESTATE;
+    }
+    if (tl__cb_tl == tl) {
+        return TL_ESTATE;  /* from on_drop_handle of this log: see tl__cb_tl */
     }
 
     TL_LOCK_MEMTABLE(tl);

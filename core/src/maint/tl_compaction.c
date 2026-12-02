@@ -1456,11 +1456,14 @@ tl_status_t tl_compact_one(tl_timelog_t* tl, bool* capped) {
          * would let user code free a payload that is still visible to
          * readers. */
         if (ctx.on_drop_handle != NULL) {
+            const tl_timelog_t* outer = tl__cb_tl;
+            tl__cb_tl = tl;
             for (size_t i = 0; i < ctx.dropped_len; i++) {
                 ctx.on_drop_handle(ctx.on_drop_ctx,
                                    ctx.dropped_records[i].ts,
                                    ctx.dropped_records[i].handle);
             }
+            tl__cb_tl = outer;
         }
 
         tl_atomic_inc_u64(&tl->compactions_total);

@@ -4545,6 +4545,35 @@ for _name, _suite, _why, *_edits in [
 ]:
     mut(_name, _suite, "killed", *_edits, why=_why)
 
+# ---- contract round 2, unit S2 (F-337): tl_flush, tl_maint_step, tl_maint_stop and tl_close from a callback --------
+_CB = "    if (tl__cb_tl == tl) {\n        return TL_ESTATE;  /* from %s */\n    }\n"
+for _name, _old, _new, _why in [
+    ("F-337-flush", _CB % "a callback of this log: see tl__cb_tl", "    /* MUTANT */\n",
+     "tl_flush() from a drop runs: a flush inside the append whose seal fired the drop, and a wait for its own "
+     "thread's flush lock when a flush fired it (f337_seal_drop_calls_return_estate)"),
+    ("F-337-step", _CB % "on_drop_handle of this log: see tl__cb_tl", "    /* MUTANT */\n",
+     "tl_maint_step() from a drop runs a step (f337_seal_drop_calls_return_estate)"),
+    ("F-337-stop", _CB % "a callback of this log: the worker runs on", "    /* MUTANT */\n",
+     "tl_maint_stop() from a drop reports TL_OK, and on the worker joins itself: TL_EINTERNAL, then tl_close() "
+     "aborts (f337_seal_drop_calls_return_estate)"),
+    ("F-337-close", "    if (tl__cb_tl == tl) {\n        TL_LOG_ERROR(\"tl_close: called from a callback",
+     "    if (0) {   /* MUTANT */\n        TL_LOG_ERROR(\"tl_close: called from a callback",
+     "tl_close() from a callback is not refused: its own tl_maint_stop() is, so it aborts "
+     "(f337_compaction_drop_calls_are_refused)"),
+    ("F-337-emit", "        tl__cb_tl = tl;\n        for (size_t i = 0; i < dropped_len; i++) {",
+     "        for (size_t i = 0; i < dropped_len; i++) {   /* MUTANT */",
+     "a seal's and a flush's drop loop sets no mark, so nothing is refused in them "
+     "(f337_seal_drop_calls_return_estate)"),
+    ("F-337-worker", "    tl__cb_tl = tl;  /* no callback on this thread may stop or close its log */\n",
+     "    /* MUTANT */\n",
+     "the worker's thread carries no mark outside a drop loop: tl_maint_stop() from its log line joins itself "
+     "(f337_worker_log_line_calls_are_refused)"),
+]:
+    mut(_name, "core", "killed", (TL, _old, _new), why=_why)
+mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),
+    why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
+        "(f337_compaction_drop_calls_are_refused)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

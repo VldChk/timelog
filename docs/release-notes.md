@@ -211,6 +211,11 @@ hourly.close()
 - `tl_maint_step()` returns the status of a failed flush instead of `TL_EOF`. To do: loop while it returns `TL_OK`. A
   loop that waits for `TL_EOF` spins on a persistent failure.
 - `tl_maint_stop()` and `tl_close()` no longer drain the sealed queue. To do: call `tl_flush()` first if you need it.
+- From `on_drop_handle`, and from any callback on the maintenance worker's thread, `tl_flush()`, `tl_maint_step()`
+  and `tl_maint_stop()` on the same log return `TL_ESTATE`, and `tl_close()` is refused with one `TL_LOG_ERROR` line.
+  1.4.0 ran them where they did not hang: from a drop that a seal or a compaction fired, `tl_flush()` returned
+  `TL_OK` and `tl_maint_step()` `TL_OK` or `TL_EOF`, and `tl_maint_stop()` returned `TL_OK` on a log without a
+  worker. To do: make these calls after the callback returns, on a thread of your own.
 - A custom allocator is all or nothing, and `tl_open()` rejects a partial set with `TL_EINVAL`. To do: set
   `malloc_fn`, `realloc_fn` and `free_fn` together.
 - `target_records == 0` now means 65,536, not "adaptive sizing off". To do: for a fixed window set `window_size` and
@@ -995,6 +1000,19 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   fork child `tl_close()` frees nothing and `tl_maint_start()` returns
   `TL_ESTATE`; a manual-mode compaction overflow is returned instead of logged
   at `TL_LOG_ERROR`.
+- A callback that calls `tl_flush()`, `tl_maint_step()`, `tl_maint_stop()` or
+  `tl_close()` on its own log is refused (F-337). Inside `on_drop_handle`, and
+  in every callback on the maintenance worker's thread (a drop, a log line, an
+  allocation), the first three return `TL_ESTATE` and do nothing, and
+  `tl_close()` logs one `TL_LOG_ERROR` line and leaves the log open. In 1.4.0
+  `tl_flush()` from a drop returned `TL_OK` when a seal or a compaction fired
+  the drop and never returned when a flush fired it; `tl_maint_stop()` on the
+  worker returned `TL_EINTERNAL`, after which every stop returned `TL_EBUSY`
+  and `tl_close()` aborted; `tl_close()` from a drop freed the log under the
+  engine and the process died. The header still forbids every timelog call
+  from a callback, and nothing else is checked: appends, deletes and reads
+  from a drop work today, and an allocator callback that calls timelog under
+  the writer's lock waits forever.
 
 #### C library, build and wheels
 

@@ -1814,6 +1814,305 @@ TEST_DECLARE(f087_start_stop_race_keeps_every_record) {
 }
 
 /*===========================================================================
+ * Timelog Calls From a Callback (F-337)
+ *
+ * tl_flush(), tl_maint_step(), tl_maint_stop() and tl_close() are refused
+ * when the calling thread runs a callback of the same log: inside
+ * on_drop_handle, or anywhere on its maintenance worker. Before F-337 a
+ * flush from a drop that a flush fired waited for the flush lock its own
+ * thread held, a stop on the worker failed its join and left tl_close() to
+ * abort, and a close freed the log under the code that called the callback.
+ *===========================================================================*/
+
+static struct {
+    tl_timelog_t* tl;
+    bool          with_close;  /* the callback also calls tl_close() */
+    tl_atomic_u32 armed;       /* 1: the next drop calls; 2: the worker's next WARN line */
+    tl_atomic_u32 done;        /* the calls returned */
+    tl_atomic_u32 drops;
+    tl_atomic_u32 refusals;    /* ERROR lines that say "refused" */
+    int           on_owner;    /* the calls ran on the thread that opened the log */
+    tl_status_t   flush, step, stop, append, count;
+} g_f337;
+static TL_THREAD_LOCAL int g_f337_owner;  /* 1 on the thread that opened the log */
+
+/* The calls under test, once: the four that are refused, then a write and a
+ * read, which stay allowed. */
+static void f337_calls(void) {
+    tl_timelog_t* tl = g_f337.tl;
+    uint64_t n = 0;
+    g_f337.on_owner = g_f337_owner;
+    g_f337.flush = tl_flush(tl);
+    g_f337.step = tl_maint_step(tl);
+    g_f337.stop = tl_maint_stop(tl);
+    if (g_f337.with_close) {
+        tl_close(tl);
+    }
+    g_f337.append = tl_append(tl, 1000000, 1);
+    g_f337.count = tl_count(tl, &n);
+    tl_atomic_store_u32(&g_f337.done, 1, TL_MO_RELEASE);
+}
+
+static bool f337_take(uint32_t armed) {
+    return tl_atomic_cas_u32(&g_f337.armed, &armed, 0, TL_MO_ACQ_REL, TL_MO_RELAXED);
+}
+
+static void f337_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ctx;
+    (void)ts;
+    (void)handle;
+    tl_atomic_fetch_add_u32(&g_f337.drops, 1, TL_MO_RELAXED);
+    if (f337_take(1)) {
+        f337_calls();
+    }
+}
+
+static void f337_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR && strstr(msg, "refused") != NULL) {
+        tl_atomic_fetch_add_u32(&g_f337.refusals, 1, TL_MO_RELAXED);
+    }
+    if (level == TL_LOG_WARN && !g_f337_owner && f337_take(2)) {
+        f337_calls();
+    }
+}
+
+static bool f337_done(void) {
+    return tl_atomic_load_u32(&g_f337.done, TL_MO_ACQUIRE) != 0;
+}
+
+static tl_status_t f337_open(tl_maint_mode_t mode, size_t memtable_max_bytes,
+                             bool with_close, tl_timelog_t** out) {
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 0);
+    tl_atomic_store_relaxed_u32(&g_f337.done, 0);
+    tl_atomic_store_relaxed_u32(&g_f337.drops, 0);
+    tl_atomic_store_relaxed_u32(&g_f337.refusals, 0);
+    g_f337.with_close = with_close;
+    g_f337_owner = 1;
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = mode;
+    cfg.memtable_max_bytes = memtable_max_bytes;  /* 0: the default, 1 MiB */
+    cfg.max_delta_segments = 100;                 /* only an explicit request compacts */
+    cfg.on_drop_handle = f337_on_drop;
+    cfg.log_fn = f337_log_fn;
+    cfg.log_level = TL_LOG_WARN;
+    tl_status_t st = tl_open(&cfg, out);
+    g_f337.tl = *out;
+    return st;
+}
+
+/* Ten records, half of them under a tombstone: the next seal drops five. */
+static void f337_fill(tl_timelog_t* tl) {
+    for (tl_ts_t ts = 0; ts < 10; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    (void)tl_delete_range(tl, 0, 5);
+}
+
+/* A seal inside tl_append() fires the drop on the writer's own thread, with
+ * no engine lock held: the calls from it hung nothing before F-337, they
+ * returned TL_OK and ran a flush inside the append. In-process, so this one
+ * runs on every platform. */
+TEST_DECLARE(f337_seal_drop_calls_return_estate) {
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, f337_open(TL_MAINT_DISABLED, 512, false, &tl));
+    f337_fill(tl);
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    for (tl_ts_t ts = 10; ts < 10000 && !f337_done(); ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    bool done = f337_done();
+    tl_status_t owner_flush = tl_flush(tl);   /* outside the callback: allowed */
+    tl_status_t owner_stop = tl_maint_stop(tl);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(done, "trigger not reached: no seal dropped a record");
+    TEST_ASSERT_STATUS(TL_ESTATE, g_f337.flush);
+    TEST_ASSERT_STATUS(TL_ESTATE, g_f337.step);
+    TEST_ASSERT_STATUS(TL_ESTATE, g_f337.stop);
+    TEST_ASSERT_STATUS(TL_OK, g_f337.append);
+    TEST_ASSERT_STATUS(TL_OK, g_f337.count);
+    TEST_ASSERT_STATUS(TL_OK, owner_flush);
+    TEST_ASSERT_STATUS(TL_OK, owner_stop);
+}
+
+#ifndef _WIN32
+/* The child's verdict once the callback made its calls: 0, or what went
+ * wrong. Then the owner's own calls: the log is open, its worker was left
+ * running, and tl_close() neither aborts nor frees twice. */
+static int f337_verdict(tl_timelog_t* tl, bool on_owner) {
+    if (!f337_done()) {
+        return 77;
+    }
+    if (g_f337.on_owner != (int)on_owner) {
+        return 78;
+    }
+    if (g_f337.flush != TL_ESTATE) {
+        return 2;
+    }
+    if (g_f337.step != TL_ESTATE) {
+        return 3;
+    }
+    if (g_f337.stop != TL_ESTATE) {
+        return 4;
+    }
+    if (tl_atomic_load_relaxed_u32(&g_f337.refusals) != 1) {
+        return 5;
+    }
+    if (g_f337.append != TL_OK || g_f337.count != TL_OK) {
+        return 6;
+    }
+    if (tl_flush(tl) != TL_OK || tl_maint_stop(tl) != TL_OK) {
+        return 7;
+    }
+    tl_close(tl);
+    return 0;
+}
+
+static void f337_expect(int rc) {
+    TEST_ASSERT_MSG(rc != -1, "the child hung: a call from the callback, or the owner's after it, did not return");
+    TEST_ASSERT_MSG(rc != 10, "tl_open failed in the child");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: the callback made no calls");
+    TEST_ASSERT_MSG(rc != 78, "trigger not reached: the callback ran on the wrong thread");
+    TEST_ASSERT_MSG(rc != 2, "tl_flush() from the callback did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 3, "tl_maint_step() from the callback did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 4, "tl_maint_stop() from the callback did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 5, "tl_close() from the callback did not log one refusal");
+    TEST_ASSERT_MSG(rc != 6, "an append or a count from the callback failed");
+    TEST_ASSERT_MSG(rc != 7, "the owner's tl_flush() or tl_maint_stop() failed after the callback");
+    TEST_ASSERT_EQ(0, rc);  /* any other code: the child died, 128 + its signal */
+}
+
+/* tl_flush() fires the drops of its own seal with the flush lock held. */
+static int f337_child_flush(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_DISABLED, 0, true, &tl) != TL_OK) {
+        return 10;
+    }
+    f337_fill(tl);
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    (void)tl_flush(tl);
+    return f337_verdict(tl, true);
+}
+
+/* tl_maint_step()'s compaction fires its drops with no engine lock held. */
+static int f337_child_compaction(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_DISABLED, 0, true, &tl) != TL_OK) {
+        return 10;
+    }
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    (void)tl_flush(tl);
+    (void)tl_delete_range(tl, 10, 50);
+    (void)tl_flush(tl);  /* the tombstone reaches L0: no record is dropped yet */
+    if (tl_atomic_load_relaxed_u32(&g_f337.drops) != 0) {
+        return 77;
+    }
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    (void)tl_compact(tl);
+    (void)tl_maint_step(tl);
+    return f337_verdict(tl, true);
+}
+
+/* A drop on the worker's thread: with the worker stopped, a sealed run and a
+ * tombstone over its records wait; the restarted worker's flush drops them. */
+static void f337_worker_drop(tl_timelog_t* tl) {
+    (void)tl_maint_stop(tl);
+    for (tl_ts_t ts = 0; ts < 300; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    (void)tl_delete_range(tl, 0, 50);
+    (void)tl_maint_start(tl);
+    for (int i = 0; i < 500 && tl_atomic_load_relaxed_u32(&g_f337.drops) == 0; i++) {
+        tl_sleep_ms(10);  /* until the worker's flush dropped a record (up to 5 s) */
+    }
+}
+
+static int f337_child_worker_drop(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_BACKGROUND, 4096, true, &tl) != TL_OK) {
+        return 10;
+    }
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    f337_worker_drop(tl);
+    for (int i = 0; i < 500 && !f337_done(); i++) {
+        tl_sleep_ms(10);  /* until the calls returned (up to 5 s) */
+    }
+    return f337_verdict(tl, false);
+}
+
+/* F-337: tl_flush() from a drop that tl_flush() fired returns TL_ESTATE. It
+ * waited for its own thread's flush lock, forever. */
+TEST_DECLARE(f337_flush_drop_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_flush));
+}
+
+/* F-337: tl_close() from a drop is refused with one ERROR line and the log
+ * stays open. It freed the log, and the compaction that called the callback
+ * went on in freed memory. */
+TEST_DECLARE(f337_compaction_drop_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_compaction));
+}
+
+/* F-337: tl_maint_stop() from a drop on the worker returns TL_ESTATE and the
+ * worker runs on. Its join of itself failed (TL_EINTERNAL) and left the
+ * worker STOPPING: every later stop returned TL_EBUSY and tl_close() aborted. */
+TEST_DECLARE(f337_worker_drop_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_worker_drop));
+}
+
+#ifdef TL_TEST_HOOKS
+/* The worker's WARN line for a failed flush: a callback on the worker's
+ * thread that is no drop. Before it the worker has run both drop loops, a
+ * flush's and a compaction's: its mark must outlive them. */
+static int f337_child_worker_log(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_BACKGROUND, 4096, true, &tl) != TL_OK) {
+        return 10;
+    }
+    f337_worker_drop(tl);  /* its flush drops the 50 records under [0, 50), no more */
+    for (tl_ts_t ts = 500; ts < 600; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    (void)tl_flush(tl);
+    (void)tl_delete_range(tl, 510, 550);
+    (void)tl_flush(tl);    /* the tombstone and its records are in L0 */
+    (void)tl_compact(tl);  /* only the worker compacts: its loop drops them */
+    for (int i = 0; i < 500 && tl_atomic_load_relaxed_u32(&g_f337.drops) <= 50; i++) {
+        tl_sleep_ms(10);  /* until a 51st drop, the compaction's (up to 5 s) */
+    }
+    if (tl_atomic_load_relaxed_u32(&g_f337.drops) <= 50) {
+        return 77;
+    }
+    api_fail_flushes(TL_ENOMEM);
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 2);
+    for (tl_ts_t ts = 1000; ts < 1300; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));  /* seals a run for the failing flush */
+    }
+    for (int i = 0; i < 500 && !f337_done(); i++) {
+        tl_sleep_ms(10);  /* until the calls returned (up to 5 s) */
+    }
+    api_fail_flushes(TL_OK);
+    return f337_verdict(tl, false);
+}
+
+/* F-337: the worker's thread is refused in any callback, a log line too, and
+ * keeps that mark after its drop loops. */
+TEST_DECLARE(f337_worker_log_line_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_worker_log));
+}
+#endif /* TL_TEST_HOOKS */
+#endif /* !_WIN32 */
+
+/*===========================================================================
  * Statistics Bounds (F-039)
  *===========================================================================*/
 
@@ -1995,6 +2294,17 @@ void run_api_semantics_tests(void) {
     RUN_TEST_OR_EXIT(f136_seal_fails_after_the_writes_wait);
     RUN_TEST_OR_EXIT(f136_seal_fails_after_tl_wait_backpressure);
     RUN_TEST_OR_EXIT(f087_start_stop_race_keeps_every_record);
+
+    /* Timelog calls from a callback */
+    RUN_TEST(f337_seal_drop_calls_return_estate);
+#ifndef _WIN32
+    RUN_TEST(f337_flush_drop_calls_are_refused);
+    RUN_TEST(f337_compaction_drop_calls_are_refused);
+    RUN_TEST(f337_worker_drop_calls_are_refused);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f337_worker_log_line_calls_are_refused);
+#endif
+#endif
 
     /* Statistics bounds */
     RUN_TEST(f039_stats_bounds_are_record_bounds);

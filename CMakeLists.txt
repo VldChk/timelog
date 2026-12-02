@@ -28,6 +28,28 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+# TL_THREAD_LOCAL (core/src/internal/tl_platform.h) picks the spelling of
+# thread-local storage by compiler: __declspec(thread) for MSVC and clang-cl,
+# C11's _Thread_local elsewhere. Since F-337 the core defines one such
+# variable in every build, so a compiler that takes neither spelling stops
+# here, by name. Compiles only, with the standard set above; cached per build
+# tree.
+include(CheckCSourceCompiles)
+function(_timelog_thread_local_probe)
+    set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/core/src/internal")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    check_c_source_compiles("#include \"tl_platform.h\"
+extern TL_THREAD_LOCAL const void* tl_probe;
+TL_THREAD_LOCAL const void* tl_probe = 0;
+int main(void) { return tl_probe != 0; }" TIMELOG_THREAD_LOCAL_COMPILES)
+endfunction()
+_timelog_thread_local_probe()
+if(NOT TIMELOG_THREAD_LOCAL_COMPILES)
+    message(FATAL_ERROR
+        "timelog: TL_THREAD_LOCAL of core/src/internal/tl_platform.h does not "
+        "compile with this C compiler; the configure log has its error")
+endif()
+
 # Option for native architecture optimizations (off by default for portability)
 option(TIMELOG_NATIVE_OPT "Enable -march=native for maximum local performance" OFF)
 # Option to build shared library (exports symbols)
