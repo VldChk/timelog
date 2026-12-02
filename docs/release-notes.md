@@ -396,9 +396,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 - On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,
-  a span's `objects().copy()`, `to_numpy()`, `bulk_append()` of objects that are not a list or tuple, `extend()` of a
-  sized input, or `extend()`'s copy of a held error: free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes
-  there, and timelog builds those lists another way (F-295, `docs/errors-and-retry-semantics.md`).
+  a span's `objects().copy()`, `to_numpy()` once numpy is imported, `bulk_append()` of objects that are not a list or
+  tuple, `extend()` of a sized input, or `extend()`'s copy of a held error: free-threaded CPython's `PyList_New`, 3.13
+  to 3.15, crashes there, and timelog builds no such list. The copy takes `copy.copy`'s steps without its list, and
+  3.13t makes none, as it would drop it. An error class's own copy code that builds lists can still crash in CPython
+  (F-295, `docs/errors-and-retry-semantics.md`).
 
 #### L1 windows
 

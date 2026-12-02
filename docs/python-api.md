@@ -182,7 +182,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   name: to keep its type, raise it unbound, or give its class an `__init__` that passes its arguments on to
   `Exception.__init__`. On a free-threaded build an
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
-  must change comes as `TimelogError`. `TimelogError` takes the note instead, raised from
+  must change comes as `TimelogError`, with no copy made. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
   that is not exactly a list does. Any write reads an error's notes only from an exact list in its own `__dict__`,
   where none of its code runs, so an error whose class overrides attribute access, assignment or deletion or defines

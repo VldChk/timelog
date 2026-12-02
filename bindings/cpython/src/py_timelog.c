@@ -534,16 +534,89 @@ static int tl_py_unshared(PyObject* obj)
 #endif
 }
 
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030E0000
+/* copy.copy(x) for an exception x, in the steps CPython 3.13 to 3.15 take, but with no list (dur-s-1): copy.copy
+ * calls _reconstruct(x, None, *rv), a list display, and free-threaded CPython's PyList_New crashes when that list's item
+ * array fails and the list free list is empty, as any collection leaves it (F-295). It differs from copy.copy in two
+ * places only: it skips the atomic, container and metaclass tests, which no exception's type passes, so a metaclass's
+ * own __hash__ or __eq__ does not run there; and an rv that is not iterable raises tuple()'s TypeError message. */
+static PyObject* tl_py_copy_steps(PyObject* mod, PyObject* x)
+{
+    PyObject* cls = (PyObject*)Py_TYPE(x);
+    PyObject* f = NULL;
+    PyObject* rv = NULL;
+    if (PyObject_GetOptionalAttrString(cls, "__copy__", &f) < 0) {
+        return NULL;
+    }
+    if (f != NULL && f != Py_None) {   /* copier(x) */
+        rv = PyObject_CallOneArg(f, x);
+        Py_DECREF(f);
+        return rv;
+    }
+    Py_XDECREF(f);
+    PyObject* table = PyObject_GetAttrString(mod, "dispatch_table");   /* copy's global: copyreg's dict */
+    f = table != NULL ? PyObject_CallMethod(table, "get", "O", cls) : NULL;
+    Py_XDECREF(table);
+    if (f != NULL && f != Py_None) {   /* reductor(x) */
+        rv = PyObject_CallOneArg(f, x);
+    } else if (f != NULL) {
+        Py_CLEAR(f);
+        int r = PyObject_GetOptionalAttrString(x, "__reduce_ex__", &f);
+        if (r > 0 && f != Py_None) {   /* reductor(4) */
+            rv = PyObject_CallFunction(f, "i", 4);
+        } else if (r == 0 || f == Py_None) {
+            Py_CLEAR(f);
+            r = PyObject_GetOptionalAttrString(x, "__reduce__", &f);
+            r = r > 0 ? PyObject_IsTrue(f) : r;   /* if reductor: */
+            if (r > 0) {
+                rv = PyObject_CallNoArgs(f);
+            } else if (r == 0) {
+                PyObject* error = PyObject_GetAttrString(mod, "Error");
+                if (error != NULL) {
+                    PyErr_Format(error, "un(shallow)copyable object of type %S", cls);
+                    Py_DECREF(error);
+                }
+            }
+        }
+    }
+    Py_XDECREF(f);
+    PyObject* str = (PyObject*)Py_TYPE(Py_GetConstantBorrowed(Py_CONSTANT_EMPTY_STR));   /* no static type's address */
+    int s = rv != NULL ? PyObject_IsInstance(rv, str) : -1;
+    if (s != 0) {   /* isinstance(rv, str): x is its own copy */
+        Py_XDECREF(rv);
+        return s > 0 ? Py_NewRef(x) : NULL;
+    }
+    PyObject* rec = PyObject_GetAttrString(mod, "_reconstruct");   /* loaded before rv is unpacked, as copy.copy does */
+    PyObject* t = rec != NULL ? tl_py_sequence_tuple(rv) : NULL;
+    PyObject* head = t != NULL ? PyTuple_Pack(2, x, Py_None) : NULL;
+    PyObject* args = head != NULL ? PySequence_Concat(head, t) : NULL;   /* (x, None, *rv), a tuple */
+    PyObject* c = args != NULL ? PyObject_Call(rec, args, NULL) : NULL;
+    Py_XDECREF(args);
+    Py_XDECREF(head);
+    Py_XDECREF(t);
+    Py_XDECREF(rec);
+    Py_DECREF(rv);
+    return c;
+}
+#endif
+
 /* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273), with the
  * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275).
  * The module comes from the module state: an import here, near the stack's end, can leave CPython's import lock held,
- * and the process then hangs at its exit (F-289). Called with no error set. */
+ * and the process then hangs at its exit (F-289). Free-threaded builds build no list here (dur-s-1): 3.14 and later
+ * take copy.copy's steps in tl_py_copy_steps; 3.13t makes no copy, since every object counts as shared there
+ * (tl_py_unshared), so a copy would be dropped (VF-DUR-R-3). Called with no error set. */
 static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
 {
-#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030E0000
-    /* copy.copy builds a 2-item list, _reconstruct(x, None, *rv), and free-threaded CPython's PyList_New crashes when
-     * that list is not one its free list gives (F-295): empty lists freed first fill the free list, whose lists 3.14
-     * and 3.15 keep with the item pointer cleared, so the build fails cleanly. 3.13t keeps the old pointer. */
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX < 0x030E0000
+    (void)st;
+    (void)exc;
+    return NULL;
+#else
+#ifdef Py_GIL_DISABLED
+    /* The class's own copy code, a __copy__, a __reduce__ or its __init__, can build lists. Empty lists freed first fill
+     * the list free list, whose lists 3.14 and 3.15 keep with the item pointer cleared, so such a build fails cleanly
+     * unless a collection empties the free list first: that crash is CPython's (dur-s-1). */
     PyObject* warm[4];
     for (int i = 0; i < 4; i++) {
         warm[i] = PyList_New(0);
@@ -552,12 +625,15 @@ static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
         Py_XDECREF(warm[i]);
     }
     PyErr_Clear();   /* a list not made is one fewer in the free list */
-#endif
+    PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;
+#else
     PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
+#endif
     if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {
         Py_CLEAR(c);
     }
     return c;
+#endif
 }
 
 /* e's notes, read where no code of e's type runs (dur-o-4): an exact list in e's own __dict__, under a type whose

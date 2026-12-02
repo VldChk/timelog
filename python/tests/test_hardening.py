@@ -18,6 +18,8 @@ Regression tests for review findings follow the same idea (``test_fNNN_*``).
 from __future__ import annotations
 
 import collections.abc
+import copy
+import copyreg
 import dataclasses
 import json
 import os
@@ -25,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import textwrap
 
 import pytest
@@ -1001,7 +1004,7 @@ _F272_SWEEP = textwrap.dedent("""
                 yield (i, i)
             box = [keep[0] if held else boom(base)]
             junk = [[] for _ in range(100)]   # fill the list free list: on 3.14t a list made with it empty crashes
-            del junk                          # CPython when its array's allocation fails, and copy.copy builds lists
+            del junk                          # CPython when its array's allocation fails, as a class's copy code can
             _testcapi.set_nomemory(k, k + 1)
             raise box.pop()   # alone, only the raise holds it: its notes change in place
         got = None
@@ -1097,7 +1100,7 @@ def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
 # 3.14 list and a 1-tuple share a size class, and a freed tuple's cached hash, -1, lies where a list keeps its item
 # pointer; every other tuple stays, so the freed ones' bytes stay too.
 _F295_SCRIPT = textwrap.dedent("""
-    import collections, gc, json, sys, _testcapi
+    import collections, copy, gc, json, sys, sysconfig, _testcapi
     from array import array
     from timelog import Timelog, _timelog
 
@@ -1109,12 +1112,20 @@ _F295_SCRIPT = textwrap.dedent("""
     objs = span.objects()
     it = log.all()
     w = Timelog(maintenance="disabled", busy_policy="silent")   # the writes' log
+
+    class Sub(list):   # a list subclass: a list to bulk_append(), an iterable to tuple() (dur-s-3)
+        pass
+
+    class Keeps(ValueError):   # its copy code keeps four new lists, as many as timelog frees before a copy (dur-s-1)
+        def __reduce__(self):
+            return (type(self), self.args, {"a": [1], "b": [2], "c": [3], "d": [4]})
+
     rows, ts, dq, row9 = [(i, p) for i in range(20)], array("q", range(20)), collections.deque([p] * 20), [
         collections.deque([p] * 9)]
-    pre = [(i, p) for i in range(1100)]
+    sub, pre = Sub([p] * 20), [(i, p) for i in range(1100)]
 
-    def copied():
-        held = (ValueError("upstream down"),)   # an error other code holds: extend() copies it to note it; a
+    def copied(cls=ValueError):
+        held = (cls("upstream down"),)   # an error other code holds: extend() copies it to note it; a
         # tuple, as a list display here, under the failure, is itself free-threaded CPython's PyList_New
         yield from pre
         raise held[0]
@@ -1122,8 +1133,12 @@ _F295_SCRIPT = textwrap.dedent("""
     calls = {"next_batch": lambda: it.next_batch(5), "copy_timestamps": span.copy_timestamps,
              "objects().copy()": objs.copy, "extend(a list)": lambda: w.extend(rows),
              "bulk_append(a deque)": lambda: w.bulk_append(ts, dq),
+             "bulk_append(a list subclass)": lambda: w.bulk_append(ts, sub),
              "a row that is not a tuple": lambda: _timelog.Timelog.extend(w, row9),
-             "extend()'s copy of a held error": lambda: w.extend(copied())}
+             "extend()'s copy of a held error": lambda: w.extend(copied()),
+             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
+        calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
         nlog = Timelog(maintenance="disabled")
@@ -1132,20 +1147,39 @@ _F295_SCRIPT = textwrap.dedent("""
     except ImportError:
         pass
 
-    def one(call, k):
+    arm = []   # the failure to arm at the copy's first Python frame, after a collection
+
+    def at_copy(code, offset):   # copy.copy's entry; a free-threaded build calls copy._reconstruct, not copy.copy
+        if arm:
+            gc.collect()
+            _testcapi.set_nomemory(arm[0], arm[0] + 1)
+            arm.clear()
+
+    sys.monitoring.use_tool_id(4, "f295")
+    sys.monitoring.register_callback(4, sys.monitoring.events.PY_START, at_copy)
+    for code in (copy.copy.__code__, copy._reconstruct.__code__):
+        sys.monitoring.set_local_events(4, code, sys.monitoring.events.PY_START)
+
+    def one(name, call, k):
         tuples = [(object(),) for _ in range(40000)]
         keep = tuples[::2]
         del tuples
         hold = [[] for _ in range(300)]   # empties the list free list: a list it gives has its item pointer cleared
         err = None
-        gc.disable()   # a collection frees lists into the free list: its timing must not hide a crash
-        _testcapi.set_nomemory(k, k + 1)
+        # A collection empties the list free list on a free-threaded build: off here, so a call's only collection is
+        # the one at_copy makes, at a fixed point (dur-s-1).
+        gc.disable()
+        if "collection" in name:
+            arm.append(k)
+        else:
+            _testcapi.set_nomemory(k, k + 1)
         try:
             call()
         except BaseException as e:  # noqa: BLE001 - every outcome is recorded
             err = e   # its name is read once the hooks are gone: type.__name__ allocates
         finally:
             _testcapi.remove_mem_hooks()
+            arm.clear()
             gc.enable()
         del hold, keep
         got = "returned" if err is None else type(err).__name__
@@ -1154,7 +1188,8 @@ _F295_SCRIPT = textwrap.dedent("""
         return got
 
     refs = sys.getrefcount(p)
-    out = {name: sorted({one(call, k) for k in range(64 if "copy of" in name else 8)}) for name, call in calls.items()}
+    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
+           for name, call in calls.items()}
     w.close()
     print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs}))
 """)
@@ -1167,13 +1202,96 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     of a deque, a raw extend() row that is not a tuple, to_numpy() and extend()'s copy of a held error reached it.
     One allocation fails at a time in each, on every build: each raises MemoryError at least once, the process lives,
     the log keeps its rows and every reference to the payload comes back, on 3.13 and later: 3.12's own copy.copy can
-    keep its argument alive after a failed allocation, with no timelog code involved."""
+    keep its argument alive after a failed allocation, with no timelog code involved. dur-s-1: copy.copy's own list
+    crashed after a collection, which empties the free list, and after a class's copy code took the free lists, so a
+    free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
+    tuple() would iterate."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
         assert "MemoryError" in seen, f"{name}: the failure was not reached: {seen}"
     assert got["rows"] == 100
     assert got["refs"] == 0 or sys.version_info < (3, 13), got["refs"]
+
+
+class _CopyNone(ValueError):   # getattr(cls, "__copy__", None) is None: the reduce steps follow
+    __copy__ = None
+
+
+class _ReduceStr(ValueError):   # rv is a str: copy.copy returns x itself
+    def __reduce_ex__(self, protocol):
+        return "a global name"
+
+
+class _ReduceExNone(ValueError):   # __reduce_ex__ is None: copy.copy takes __reduce__
+    __reduce_ex__ = None
+
+    def __reduce__(self):
+        return (type(self), ("made by __reduce__",))
+
+
+class _BothNone(ValueError):   # neither: copy.Error
+    __reduce_ex__ = None
+    __reduce__ = None
+
+
+class _Registered(ValueError):   # copyreg's dispatch table
+    pass
+
+
+copyreg.pickle(_Registered, lambda e: (_Registered, ("made by copyreg",)))
+
+
+class _NotIterable(ValueError):   # *rv of what is not iterable: TypeError
+    def __reduce__(self):
+        return 5
+
+
+class _WithState(ValueError):   # a state dict: __setstate__ sets it on the copy
+    def __reduce__(self):
+        return (type(self), ("upstream down",), {"tag": "state"})
+
+
+class _CopyMeta(type):
+    def __getattr__(cls, name):   # getattr(cls, "__copy__", None) finds it on the metaclass
+        if name == "__copy__":
+            return lambda x: type(x)("made by the metaclass")
+        raise AttributeError(name)
+
+
+class _MetaCopy(ValueError, metaclass=_CopyMeta):
+    pass
+
+
+_COPY_STEPS = [   # the class, then what extend() raises: its type, its __context__'s type, its first argument
+    (_CopyNone, "_CopyNone", None, "upstream down"), (_ReduceStr, "TimelogError", None, None),
+    (_ReduceExNone, "_ReduceExNone", None, "made by __reduce__"), (_BothNone, "TimelogError", copy.Error, None),
+    (_Registered, "_Registered", None, "made by copyreg"), (_NotIterable, "TimelogError", TypeError, None),
+    (_WithState, "_WithState", None, "upstream down"), (_MetaCopy, "_MetaCopy", None, "made by the metaclass")]
+
+
+@pytest.mark.parametrize(("cls", "name", "context", "arg"), _COPY_STEPS, ids=[s[0].__name__ for s in _COPY_STEPS])
+def test_f295_extend_copies_a_held_error_in_copy_copy_s_steps(cls, name, context, arg):
+    """dur-s-1: a free-threaded build takes copy.copy's steps in C, with no list; every build must copy a held error
+    as copy.copy does, by each step: __copy__ on the class or its metaclass, copyreg's table, __reduce_ex__(4),
+    __reduce__, copy.Error, a str rv, an rv that is not iterable, a state. 3.13t makes no copy (VF-DUR-R-3)."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    held = cls("upstream down")
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        raise held
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+        log.extend(rows())
+    e = ei.value
+    assert (type(e).__name__, e.__cause__ is held, None if e.__context__ is None else type(e.__context__),
+            e.__notes__) == (name, True, context, [_NOTE.format(1024)])
+    if arg is not None:   # a copy: its own arguments, and the state's attribute
+        assert (e.args[0], vars(e).get("tag")) == (arg, "state" if cls is _WithState else None)
+    assert vars(held) == {}, "the error the caller holds changed"
+    log.close()
 
 
 class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type

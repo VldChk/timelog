@@ -111,9 +111,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   unbound, or give its class an `__init__` that passes its arguments on to `Exception.__init__`, so its `args`
   rebuild it. A free-threaded build also counts as held by other code an error that another
   thread made or that a weak reference names. Before 3.14 it cannot tell at all, so there an error that must change
-  comes as `TimelogError`, but a plain `MemoryError` as a fresh one. A delete whose bound or step raises a held error
-  with another `extend()`'s note drops that note by the same steps: a copy without it, or `TimelogError`, raised
-  from the error.
+  comes as `TimelogError`, with no copy made, but a plain `MemoryError` as a fresh one. A delete whose bound or step
+  raises a held error with another `extend()`'s note drops that note by the same steps: a copy without it, or
+  `TimelogError`, raised from the error.
 - When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the original.
   `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its `args`, or one
   other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a read-only
@@ -157,7 +157,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   its input, the count now minus the count before, so retry only the rest, as the example at the end of this page
   does. That holds only when no row was skipped and no other write or delete changed the window between the counts:
   hold what serializes your writes from the first count to the second. CPython can also crash the process there, in
-  its own code, such as a warning's display; timelog avoids the free-threaded list calls that crash (F-295).
+  its own code, such as a warning's display, and so can numpy's own import, which `to_numpy()` makes on its first
+  call: a loader that may run out of memory imports numpy first. There `to_numpy()` can also raise numpy's own
+  `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list that CPython's `PyList_New`
+  can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__` or `__init__` that builds a
+  list while `extend()` copies a held error (F-295).
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
   would raise, with the call's note or without it. There an error that no other code holds can also come as a copy
   raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write does not
