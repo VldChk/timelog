@@ -4223,6 +4223,13 @@ mut("F-299", "py", "killed",
     kills=_F299, why="reopen() releases the payloads a closed log kept after it published the new engine: a kept "
                      "payload's __del__ that calls close() closes the new engine inside reopen(), which returns "
                      f"normally with the log closed, and one that appends writes into the new log ({_F299})")
+mut("F-308", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
+     "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),
+    kills="test_f308_an_iterator_bounded_at_ts_max_prints_its_end",
+    why="repr() of an iterator prints the open form `[t1..)` whenever its range ends at TL_TS_MAX: range(0, TL_TS_MAX) "
+        "and until(TL_TS_MAX), both bounded, read as since(0) and all() "
+        "(test_f308_an_iterator_bounded_at_ts_max_prints_its_end)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

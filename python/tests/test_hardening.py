@@ -3109,3 +3109,34 @@ def test_f299_reopen_releases_the_kept_payloads_before_it_opens(act, monkeypatch
     log.append(2, None)
     assert len(log) == 1
     log.close()
+
+
+def test_f308_an_iterator_bounded_at_ts_max_prints_its_end():
+    """F-308: repr() printed the open form `[t1..)` whenever the range ended at TL_TS_MAX, so range(0, TL_TS_MAX) and
+    until(TL_TS_MAX), both bounded, read as since(0) and all(). It now prints the iterator's own bound flag, the one
+    len() and view() use; the open forms, a plain bounded range and a closed iterator read as before."""
+    from timelog import TL_TS_MAX, TL_TS_MIN
+
+    def shown(it):
+        with it:
+            return repr(it)
+
+    log = Timelog(maintenance="disabled")
+    log.extend((i, i) for i in range(3))
+    for it, text in (
+        (log.range(0, TL_TS_MAX), f"<TimelogIter [0..{TL_TS_MAX}) remaining=3>"),
+        (log.until(TL_TS_MAX), f"<TimelogIter [{TL_TS_MIN}..{TL_TS_MAX}) remaining=3>"),
+        (log[1:TL_TS_MAX], f"<TimelogIter [1..{TL_TS_MAX}) remaining=2>"),
+        (log.range(TL_TS_MAX, TL_TS_MAX), f"<TimelogIter [{TL_TS_MAX}..{TL_TS_MAX}) remaining=0>"),
+        (log.since(0), "<TimelogIter [0..) remaining=3>"),                       # the open forms, as before
+        (log.all(), f"<TimelogIter [{TL_TS_MIN}..) remaining=3>"),
+        (log[1:], "<TimelogIter [1..) remaining=2>"),
+        (log.point(TL_TS_MAX), f"<TimelogIter [{TL_TS_MAX}..) remaining=0>"),
+        (log.range(0, TL_TS_MAX - 1), f"<TimelogIter [0..{TL_TS_MAX - 1}) remaining=3>"),
+        (log.range(0, 2), "<TimelogIter [0..2) remaining=2>"),
+    ):
+        assert shown(it) == text
+    it = log.range(0, TL_TS_MAX)
+    it.close()
+    assert repr(it) == "<TimelogIter closed>"
+    log.close()

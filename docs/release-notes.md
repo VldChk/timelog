@@ -880,6 +880,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   ("Unknown key ..."), and the message shows the whole key, as `repr()` does. A key of a `str` subclass whose hash or
   equality is not `str`'s was accepted the same way: its value is now read. Two keys with the same text raise
   `ValueError` (F-301).
+- `repr()` of an iterator whose range ends at `TL_TS_MAX`, such as `log.range(0, TL_TS_MAX)` or
+  `log.until(TL_TS_MAX)`, prints that end: `<TimelogIter [0..9223372036854775807) remaining=3>`. It printed the open
+  form `[0..)`, which is `since(0)`'s. Both read the same rows, since no record is at `TL_TS_MAX` (F-308).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

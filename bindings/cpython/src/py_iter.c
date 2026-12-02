@@ -560,7 +560,7 @@ static PyObject* PyTimelogIter_repr(PyTimelogIter* self)
 {
     /* Notebook-grade summary (v1.3 usability lab): the range and the rows
      * left, counted here if len() has not counted them yet. */
-    int closed;
+    int closed, unbounded;
     uint64_t remaining;
     tl_status_t st;
     tl_ts_t t1, t2;
@@ -570,6 +570,7 @@ static PyObject* PyTimelogIter_repr(PyTimelogIter* self)
     st = pytimelogiter_remaining_locked(self, &remaining);
     t1 = self->range_t1;
     t2 = self->range_t2;
+    unbounded = self->range_unbounded;
     TL_PY_OBJ_UNLOCK();
 
     if (closed) {
@@ -578,7 +579,7 @@ static PyObject* PyTimelogIter_repr(PyTimelogIter* self)
     if (st != TL_OK) {
         return TlPy_RaiseFromObject((PyObject*)self, st);
     }
-    if (t2 == TL_TS_MAX) {           /* normalized unbounded upper bound */
+    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX) is bounded and prints its end (F-308) */
         return PyUnicode_FromFormat(
             "<TimelogIter [%lld..) remaining=%llu>",
             (long long)t1, (unsigned long long)remaining);
