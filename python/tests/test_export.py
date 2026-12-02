@@ -377,7 +377,11 @@ def test_to_numpy_error_row_note_across_chunks(log, monkeypatch):
     assert any("row 13 of 20" in n for n in getattr(exc_info.value, "__notes__", []))
 
 
-@pytest.mark.parametrize("exc_type", [RuntimeError, LookupError])
+class _AppMemoryError(MemoryError):
+    """An app's own MemoryError: never CPython's shared one, so it keeps its row note (dur-s-4)."""
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, LookupError, _AppMemoryError])
 @requires_numpy
 def test_to_numpy_custom_exception_gets_note(log, exc_type):
     # The row note is attached whatever the conversion failure's type is —
