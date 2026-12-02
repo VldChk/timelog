@@ -977,7 +977,10 @@ class WorkflowTests(unittest.TestCase):
         # CI-7: no job had timeout-minutes, so a hang held a runner for six hours. A job that calls a workflow takes
         # none (GitHub refuses it there): the called workflow's jobs carry their own.
         longer = {("benchmark-methodology-main.yml", "methodology-main"): 90,  # 41 min, the last green runs
-                  ("release-pypi.yml", "build-wheels"): 60, ("release-testpypi.yml", "build-wheels"): 60}  # 19 min
+                  ("release-pypi.yml", "build-wheels"): 60, ("release-testpypi.yml", "build-wheels"): 60,  # 19 min
+                  # TLC over the whole CI list: 164 rows, 14,794,260 distinct states with 2 workers; no run on
+                  # GitHub's runner yet to measure (COORD-32)
+                  ("formal-models.yml", "formal-models"): 120}
         for path in sorted(WORKFLOWS.glob("*.yml")):
             for key, job in _parsed(path)["jobs"].items():
                 with self.subTest(workflow=path.name, job=key):
