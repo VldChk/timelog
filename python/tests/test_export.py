@@ -407,6 +407,63 @@ def test_f268_to_numpy_notes_no_memory_error(log):
     assert exc_info.value is err and getattr(err, "__notes__", None) is None
 
 
+class _NoNotes(Exception):
+    """An error class whose own add_note() fails."""
+
+    def add_note(self, note):
+        raise RuntimeError("this class takes no notes")
+
+
+class _NotesProperty(Exception):
+    """An error class whose __notes__ cannot be read."""
+
+    __notes__ = property(lambda self: 1 / 0)
+
+
+@pytest.mark.parametrize("exc_type", [_NoNotes, _NotesProperty])
+@requires_numpy
+def test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note(log, exc_type):
+    # F-303: add_note() is the error class's own method. When it raised, its RuntimeError came out of to_numpy() in
+    # place of the payload's conversion error. The note is given up; the log is unharmed.
+    err = exc_type("the payload's own conversion error")
+    log[1] = 1.0
+    log[2] = _RaisingValue(err)
+    with pytest.raises(exc_type) as exc_info:
+        log.to_numpy()
+    assert exc_info.value is err
+    log.close()
+    assert log.closed
+
+
+@requires_numpy
+def test_f303_to_numpy_notes_one_error_object_once_per_row(log):
+    # F-303: one error object that a payload raises at every export gained a note per export.
+    held = ValueError("one error object the payload raises each time")
+    log[5] = _RaisingValue(held)
+    for _ in range(3):
+        with pytest.raises(ValueError):
+            log.to_numpy()
+    assert held.__notes__ == ["to_numpy(): raised at row 0 of 1"]
+    log[1] = 1.0                      # the same object now fails at another row: that is a new note
+    with pytest.raises(ValueError):
+        log.to_numpy()
+    assert held.__notes__ == ["to_numpy(): raised at row 0 of 1", "to_numpy(): raised at row 1 of 2"]
+
+
+@requires_numpy
+def test_f303_a_ctrl_c_in_add_note_passes(log):
+    # F-303: only an Exception from add_note() is dropped. A Ctrl-C taken there comes out, from the payload's error.
+    class Interrupted(Exception):
+        def add_note(self, note):
+            raise KeyboardInterrupt
+
+    err = Interrupted("the payload's own conversion error")
+    log[1] = _RaisingValue(err)
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        log.to_numpy()
+    assert exc_info.value.__context__ is err
+
+
 class _AppendingValue:
     """Hostile payload: mutates the log mid-export from inside __float__."""
 

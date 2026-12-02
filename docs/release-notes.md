@@ -930,6 +930,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
 - `to_numpy()` without numpy names the `timelog-lib[numpy]` extra.
+- `to_numpy()` raises the payload's own conversion error when the error's class refuses the row note: an `add_note`
+  that raised came out in its place. An error object that a payload raises again takes the note of a row once, not
+  once per export (F-303).
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and

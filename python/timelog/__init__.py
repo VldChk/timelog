@@ -899,8 +899,10 @@ class Timelog(_CTimelog):
         dtypes), and ints beyond 2**53 lose precision under the default —
         pass ``dtype=np.int64`` for exact big-int payloads. A non-convertible
         value raises its original exception with the failing row index
-        attached as a note, but a plain MemoryError, which may be CPython's
-        shared one, comes without it. Shape-compatible with ``bulk_append``.
+        attached as a note, once per error object and row. An exception
+        whose class refuses the note comes without it, and so does a plain
+        MemoryError, which may be CPython's shared one. Shape-compatible
+        with ``bulk_append``.
 
         Bounds behave exactly like ``log[t1:t2]`` slicing; ``t2=TL_TS_MAX``
         reaches every record, as ``t2=None`` does. Empty ranges
@@ -948,9 +950,18 @@ class Timelog(_CTimelog):
                 # cannot mislabel those failures. A plain MemoryError takes no
                 # note: it may be CPython's shared one, which extend() raises
                 # in its input's place, and other code holds it (F-268).
+                # add_note() and __notes__ are the error class's own: when
+                # they fail the note is given up and the error comes out as
+                # it is, and an object that has this note takes no second one
+                # (F-303). Only an Exception is caught: a Ctrl-C there passes.
                 row = n - len(it) - 1
                 if row >= 0 and not it.closed and type(exc) is not MemoryError:
-                    exc.add_note(f"to_numpy(): raised at row {row} of {n}")
+                    note = f"to_numpy(): raised at row {row} of {n}"
+                    try:
+                        if note not in getattr(exc, "__notes__", ()):
+                            exc.add_note(note)
+                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs
+                        pass
                 raise
             return timestamps, values
         finally:

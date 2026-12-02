@@ -4160,6 +4160,23 @@ mut("F-302-parse", "py", "killed",
      "            ):   # MUTANT: any other type is wrapped\n"),
     kills=_F302, why="a value with no __index__ and no __float__ goes through a _ReadOnce, whose float() parses bytes: "
                      f"delete_debt_threshold=b\"0.5\" is accepted, which the open refuses ({_F302})")
+_F303 = "test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note"
+_F303_EXC = "                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs\n"
+mut("F-303", "py", "killed",
+    (PYF, _F303_EXC, "                    except ZeroDivisionError:   # MUTANT: the note's own failure comes out\n"),
+    kills=_F303, why="to_numpy() raises what the error class's own add_note() raised in place of the payload's "
+                     f"conversion error ({_F303})")
+mut("F-303-once", "py", "killed",
+    (PYF, "                        if note not in getattr(exc, \"__notes__\", ()):\n",
+     "                        if True:   # MUTANT: a note per export\n"),
+    kills="test_f303_to_numpy_notes_one_error_object_once_per_row",
+    why="one error object that a payload raises at every export gains the same row note at every export "
+        "(test_f303_to_numpy_notes_one_error_object_once_per_row)")
+mut("F-303-ctrl-c", "py", "killed",
+    (PYF, _F303_EXC, "                    except BaseException:   # MUTANT: a Ctrl-C in add_note() is dropped\n"),
+    kills="test_f303_a_ctrl_c_in_add_note_passes",
+    why="a Ctrl-C taken while to_numpy() adds its note is dropped with the note, and the payload's error comes out in "
+        "its place (test_f303_a_ctrl_c_in_add_note_passes)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
