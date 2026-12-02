@@ -51,6 +51,8 @@ CHUNK = 1024                 # extend() commits this many rows at a time
 HB = 1 << 47                 # the band hostile __del__ writes in, [HB, HB + 2**32): no other write goes there
 MB = 1 << 44                 # the bands of multi-writer threads, 2**32 apart
 HOOKS = bool(getattr(timelog._timelog, "_TEST_HOOKS", False))
+TIMERS = hasattr(signal, "setitimer")   # SIGALRM's timer, which stream_ki, timer_ki and long_ki run on: where
+                                        # it is missing p_ki draws none of them and their floors do not apply
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
@@ -75,7 +77,8 @@ BOOST = {"stream": {"append": 10, "hold": 3, "finish": 3}, "ooo": {"ooo": 12, "e
          "errors": {"errors": 8, "edge": 6}}
 MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts": {"ki": 5}}
 # Reach floors per program of a batch (--floors), about a third of the lowest rate measured in 100 to 200 programs of
-# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build). Every run checks each
+# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build, "timers" a platform
+# with signal.setitimer: a floor applies where its draw can happen, by the draw's own test). Every run checks each
 # floor at its rate times the programs, rounded up, the slice too: a seam that never fires fails it (dur-j-6). A run
 # of fewer than 100 programs skips a floor only on the builds SLICE_SKIP names for it, where an unmutated slice missed
 # it (dur-n-12): a build in the same words, its modes and "hooks", sorted and "+"-joined, "" for plain. A counter
@@ -91,9 +94,9 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
-          ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts"),
-          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts"), ("stackends", .1, ""),
-          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks")]
+          ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts+timers"),
+          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts+timers"), ("stackends", .1, ""),
+          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
 SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
               "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
@@ -2402,7 +2405,7 @@ class Program:
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
         in a backpressure wait and in the flush of busy_policy="flush"."""
         s, r = self.s, self.rng
-        f = r.choice([0, 2] + [1, 5] * hasattr(signal, "setitimer") + [3, 4] * HOOKS)
+        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)
         where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream")[f]
         self.say(f"Ctrl-C {where}")
         if f == 0:
@@ -3124,8 +3127,9 @@ def batch(a, modes):
           f"{' with hooks' if HOOKS else ''}; families " + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own, build = modes & {"soak", "rlimit"}, "+".join(sorted(modes | {"hooks"} if HOOKS else modes))   # own: not
-    low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS   # programs, only their floors
-           if (m in own if own else all(x in modes or x == "hooks" and HOOKS for x in m.split("+") if x))
+    has = {"hooks": HOOKS, "timers": TIMERS}                                           # programs, only their floors
+    low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
+           if (m in own if own else all(x in modes or has.get(x) for x in m.split("+") if x))
            and not (len(done) < 100 and build in SLICE_SKIP.get(k, ())) and total[k] < math.ceil(rate * len(done))]
     if a.floors and low and not (a.stop and failed):   # a run --stop cut short judges no floor: it ran a part
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))

@@ -113,7 +113,8 @@ end, at each of the last 61 depths `json.dumps` reaches: on the main thread befo
 3.14. A failure prints its program's replay line and its chunk's: a program can draw otherwise after the ones
 before it in its child. `python/tests/test_durability.py` runs 40 programs in every py leg, with `--floors`: a mode
 whose seam never fires fails it. Such a slice skips only the floors an unmutated slice missed on its build
-(`SLICE_SKIP`). The matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with
+(`SLICE_SKIP`), and a floor applies only where its draw can happen: the timer's Ctrl-C needs `signal.setitimer`,
+which Windows lacks. The matrix's `durability` leg runs 40 on 3.13, on 3.14t with threads and on a 3.13 hook build with
 faults and interrupts; the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant
 losses it must find. They run with `--floors` too: a plant that only keeps a seam from firing fails no program and
 dies by its floor.

@@ -8,9 +8,11 @@ import contextlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -2336,6 +2338,36 @@ class DurabilityHarnessTests(unittest.TestCase):
                 self.assertEqual(dur.batch(a, set()), 1)
             self.assertEqual("FAILED durability:floors - " in said.getvalue(), not stop, said.getvalue())
             self.assertIn("FAILED durability:2:ooo:append#2 - ", said.getvalue())
+
+    def test_f261_a_floor_applies_where_its_draw_can_happen(self) -> None:
+        # COORD-33: the slice runs with --floors on every platform, and Windows has no signal.setitimer. p_ki drew no
+        # timer case there, and the floors of stream_ki and ki_timer still asked for them: "stream_ki 0 < 2; ki_timer
+        # 0 < 2" in the coordinator's emulation. One flag, TIMERS, now decides the draw and the floors.
+        dur = _durability()
+        timed = {k for k, _, m in dur.FLOORS if "timers" in m.split("+")}
+        self.assertEqual(timed, {"stream_ki", "ki_timer", "ki_long"})   # what runs on SIGALRM's timer
+        self.assertEqual(dur.TIMERS, hasattr(signal, "setitimer"))
+        reach = {k: math.ceil(rate * 40) for k, rate, _ in dur.FLOORS if k not in timed}   # each program: all but those
+
+        def child(cmd: list, **kw) -> subprocess.CompletedProcess:
+            done = "".join(f"START {seed}\nDONE {seed} {json.dumps(reach)}\n" for seed in cmd[5:])
+            return subprocess.CompletedProcess(cmd, 0, done.encode())
+
+        class Drawn(Exception):
+            pass
+
+        def choice(cases: list) -> None:
+            raise Drawn(cases)
+
+        for timers, low in ((False, []), (True, ["stream_ki 0 < 2; ki_timer 0 < 2"])):
+            a, said = argparse.Namespace(first=1, count=40, jobs=1, stop=False, floors=True, timeout=5), io.StringIO()
+            with self.subTest(timers=timers), mock.patch.object(dur, "TIMERS", timers), mock.patch.object(dur, "HOOKS", False):
+                with mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said):
+                    self.assertEqual(dur.batch(a, {"interrupts"}), len(low))
+                self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)", said.getvalue()), low)
+                with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
+                    dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
+                self.assertEqual(drew.exception.args[0], [0, 2] + [1, 5] * timers)
 
 
 if __name__ == "__main__":

@@ -4645,6 +4645,14 @@ mut("F-261-stop-floors", "ci", "killed",
     ("demo/ci/durability.py", "    if a.floors and low and not (a.stop and failed):", "    if a.floors and low:"),
     why="a run that --stop cut after a few programs prints their floors: a row that names a floor dies by a part of "
         "the run (test_f261_a_run_that_stop_cut_short_judges_no_floor)")
+_F261T = "test_f261_a_floor_applies_where_its_draw_can_happen"   # COORD-33: a platform without signal.setitimer
+mut("c33-floor", "ci", "killed",
+    ("demo/ci/durability.py", '("stream_ki", .05, "interrupts+timers"),\n', '("stream_ki", .05, "interrupts"),\n'),
+    why=f"stream_ki's floor asks for the timer's Ctrl-C where p_ki cannot draw it: the slice fails on Windows ({_F261T})")
+mut("c33-draw", "ci", "killed",
+    ("demo/ci/durability.py", "        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)\n",
+     "        f = r.choice([0, 2] + [1, 5] + [3, 4] * HOOKS)\n"),
+    why=f"p_ki draws the timer cases where signal.setitimer is missing: an AttributeError in a program there ({_F261T})")
 # Both suites pass --floors, so a plant that only keeps a seam from firing dies by its floor.
 mut("c28-nosig", "durability", "killed",
     (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {",
