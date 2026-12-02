@@ -3288,3 +3288,52 @@ def test_f306_with_span_raises_what_close_raises_while_a_view_is_alive():
     mv.release()
     span.close()
     log.close()
+
+
+# A child: a payload that clears the error indicator upsets the interpreter itself; a debug build of CPython aborts.
+_F310_SCRIPT = textwrap.dedent("""
+    import ctypes, json
+    from timelog import Timelog
+
+    class Sub(Timelog):
+        def __del__(self):   # replaces tp_finalize: the handle context is torn down in tp_dealloc
+            pass
+
+    def capsule():   # a C payload whose deallocator clears the error indicator: PyErr_Clear as a capsule's destructor
+        new = ctypes.pythonapi.PyCapsule_New
+        new.restype, new.argtypes = ctypes.py_object, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        return new(1, None, ctypes.cast(ctypes.pythonapi.PyErr_Clear, ctypes.c_void_p).value)
+
+    def make(cls, where):
+        log = cls(maintenance="disabled", drain_batch_limit=1)
+        for i in range(3):
+            log.append(i, capsule())
+        if where == "retired":
+            log.delete_range(0, 3)
+            log.flush()   # retires the three payloads; this call's drain releases one of them
+            assert log.retired_queue_len == 2, log.retired_queue_len
+        return log
+
+    out = {}
+    for cls in (Sub, Timelog):
+        for where in ("live", "retired"):
+            try:
+                make(cls, where).append("not a timestamp", None)   # the temporary log dies under this TypeError
+                got = "returned"
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                got = type(e).__name__
+            out[f"{cls.__name__}, {where}"] = got
+    print(json.dumps(out))
+""")
+
+
+def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
+    """F-310: a log that is a temporary of a failing call, make().append(bad, obj), is released under that call's
+    TypeError. A subclass with __del__ has its handle context torn down in tp_dealloc, where the forced drain released
+    the removed payloads with the error set and no guard: a payload of a C type whose deallocator clears the error
+    indicator turned the TypeError into SystemError("error return without exception set"). The drain now sets the
+    pending exception aside as the release of the live table does. The plain class and the payloads still in the log
+    are the controls: they kept it before."""
+    out = _child(_F310_SCRIPT)
+    assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
+                   "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}

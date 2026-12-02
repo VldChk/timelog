@@ -4262,6 +4262,15 @@ mut("F-309", "py", "killed",
     why="the handle code takes PyGILState_Check() for an attached thread state: once a subinterpreter was created it "
         "answers 1 from every thread, and the last decref with no thread state, which is guarded to leak, dies in "
         "CPython's fatal error (f309_detached_last_decref_after_a_subinterpreter_was_created)")
+mut("F-310", "py", "killed",
+    (PYH, "    TL_PY_PRESERVE_EXC_BEGIN;\n    while (rel_head != NULL) {\n",
+     "    PyObject* tl_py_saved_exc = NULL;   /* MUTANT: the pending exception stays set under the releases */\n"
+     "    while (rel_head != NULL) {\n"),
+    (PYH, "        count++;\n    }\n    TL_PY_PRESERVE_EXC_END;\n", "        count++;\n    }\n    (void)tl_py_saved_exc;\n"),
+    kills="test_f310_a_drain_keeps_the_exception_its_caller_is_raising",
+    why="a drain releases the removed payloads with the caller's exception still set: a log released by a failed call "
+        "is torn down under that call's error, and a payload whose deallocator clears the error indicator turns it "
+        "into SystemError (test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

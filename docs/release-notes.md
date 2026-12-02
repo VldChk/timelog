@@ -892,6 +892,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   with the span open and its snapshot pinned, so a later `log.close()` raised. Release the view inside the block, or
   take it with `with span, span.timestamps as ts:`. When the block itself raised, its error propagates as before and
   the span stays open until the view is released (F-306).
+- A drain of removed payloads keeps the exception its caller is raising. A log released by a failed call, as the
+  temporary in `make_log().append(bad_ts, obj)`, is torn down under that call's error. With a subclass that defines
+  `__del__` and removed payloads still waiting, a payload of a C type whose deallocator clears the error indicator
+  turned the `TypeError` into `SystemError: error return without exception set`. Payloads with a Python `__del__` or
+  a weakref callback never did: CPython keeps the error around those itself (F-310).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

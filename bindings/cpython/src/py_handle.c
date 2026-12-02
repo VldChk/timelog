@@ -1073,9 +1073,14 @@ static size_t tl_py_drain_pass(tl_py_handle_ctx_t* ctx, int force)
         free(slots);
     }
 
-    /* 3. Release, with no lock held (Py_DECREF may run arbitrary Python). */
+    /* 3. Release, with no lock held (Py_DECREF may run arbitrary Python). The
+     * caller's pending exception is set aside meanwhile, as in
+     * tl_py_live_release_all (F-310): a log released by a failed call is torn
+     * down under that call's error, and a payload's deallocator that clears
+     * or sets the error indicator must not change it. */
     size_t count = 0;
     uint32_t batch_limit = force ? 0 : ctx->drain_batch_limit;
+    TL_PY_PRESERVE_EXC_BEGIN;
     while (rel_head != NULL) {
         if (batch_limit != 0 && count >= batch_limit) {
             break;
@@ -1109,6 +1114,7 @@ static size_t tl_py_drain_pass(tl_py_handle_ctx_t* ctx, int force)
         free(node);
         count++;
     }
+    TL_PY_PRESERVE_EXC_END;
 
     /* Batch limit / walker deferral: the leftovers, and what was claimed but
      * not gated, wait for the next call. O(1): no re-walk of the backlog. */
