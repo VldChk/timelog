@@ -4,8 +4,8 @@
 (* the worker's own flushes and publishes. Code at 5476c3e, the same at  *)
 (* 6ce7dbb in every cited line.                                           *)
 (*                                                                         *)
-(* F = the thread in tl_flush() (core/src/tl_timelog.c:1082-1166).        *)
-(* W = the maintenance worker (tl__maint_worker_entry, :1738-1885): its    *)
+(* F = the thread in tl_flush() (core/src/tl_timelog.c:1082-1170).        *)
+(* W = the maintenance worker (tl__maint_worker_entry, :1742-1889): its    *)
 (*     tl__flush_one() (:1058-1080) and tl_compact_one() ->               *)
 (*     tl_compact_publish() (core/src/maint/tl_compaction.c:1179-1268).   *)
 (* writer_mu and memtable_mu are abstracted: every holder of them is      *)
@@ -67,14 +67,14 @@ FReacq == /\ pcF = "wait" /\ cvF = "woken" /\ mu = "none"
                       ELSE "check"
           /\ UNCHANGED <<waiting, pcW, fdone, cdone, wfdone, sinceReq>>
 
-\* :1094-1152 seal + peek + flush_one_memrun -> flush_publish, under flush_mu
+\* :1094-1156 seal + peek + flush_one_memrun -> flush_publish, under flush_mu
 FPub == /\ pcF = "pub" /\ mu = "F"
         /\ fdone' = fdone + 1
         /\ sinceReq' = IF sinceReq >= 0 THEN sinceReq + 1 ELSE sinceReq
         /\ pcF' = "check"
         /\ UNCHANGED <<mu, waiting, cvF, pcW, cdone, wfdone>>
 
-\* :1154 TL_UNLOCK_FLUSH after the loop's break
+\* :1158 TL_UNLOCK_FLUSH after the loop's break
 FUnlock == /\ pcF = "unlock" /\ mu = "F"
            /\ mu' = "none" /\ pcF' = "done"
            /\ UNCHANGED <<waiting, cvF, pcW, fdone, cdone, wfdone, sinceReq>>
@@ -83,7 +83,7 @@ Spurious == /\ SPUR /\ cvF = "wait" /\ cvF' = "woken"
             /\ UNCHANGED <<mu, waiting, pcF, pcW, fdone, cdone, wfdone, sinceReq>>
 
 (* ---------------- W: the worker ---------------- *)
-\* the worker's choice of step: a flush (tl_timelog.c:1824-1832) or a compaction (:1854-1858)
+\* the worker's choice of step: a flush (tl_timelog.c:1828-1836) or a compaction (:1858-1862)
 WIdle == /\ pcW = "idle"
          /\ \/ /\ wfdone < NWFlush /\ pcW' = "fl_lock"
             \/ /\ cdone < NComp /\ pcW' = "merge"

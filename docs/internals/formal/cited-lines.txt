@@ -1,383 +1,475 @@
-# The cited ranges' text at 0f81b2b, hashed by cite_check.py --update
-bindings/cpython/include/timelogpy/py_compat.h:144-159 4ed102a324678fb2
-bindings/cpython/include/timelogpy/py_compat.h:144-161 15b0bcce33d68f7a
-bindings/cpython/include/timelogpy/py_timelog.h:104-249 ff2d60b5f4e0a1ee
-bindings/cpython/include/timelogpy/py_timelog.h:327-334 79ad75be074c6799
-bindings/cpython/include/timelogpy/py_timelog.h:327-341 54006699716a1720
-bindings/cpython/include/timelogpy/py_timelog.h:349-357 b1ddb11dd37acea2
-bindings/cpython/include/timelogpy/py_timelog.h:349-366 5d52566aa63459d4
-bindings/cpython/src/py_handle.c:1029-1033 a1c94539c09f1bbb
-bindings/cpython/src/py_handle.c:1050-1067 19688a925cee7caa
-bindings/cpython/src/py_handle.c:1050-1069 91f168e0850c4793
-bindings/cpython/src/py_handle.c:1074-1109 57388d8f2d9544c2
-bindings/cpython/src/py_handle.c:1077-1108 eeca49271b163df0
-bindings/cpython/src/py_handle.c:1094-1108 ab73781aa740e088
-bindings/cpython/src/py_handle.c:1126-1151 0d5f0abab23fd84f
-bindings/cpython/src/py_handle.c:1134-1136 9abbccc14b59ad05
-bindings/cpython/src/py_handle.c:1146-1146 0464c807213a337d
-bindings/cpython/src/py_handle.c:1147-1149 788fe13d3dc7527a
-bindings/cpython/src/py_handle.c:1167-1190 e45b61c489659ef5
-bindings/cpython/src/py_handle.c:1175-1176 2d757be02583c6a5
-bindings/cpython/src/py_handle.c:1192-1214 dcb657c170311936
-bindings/cpython/src/py_handle.c:1308-1352 3c0a7efa1ed53e24
-bindings/cpython/src/py_handle.c:1322-1329 bc1bd36258068314
-bindings/cpython/src/py_handle.c:1340-1348 8f8811260ba18896
-bindings/cpython/src/py_handle.c:1354-1433 f5022dd72aa48e88
-bindings/cpython/src/py_handle.c:44-54 0cfb710951894bd8
-bindings/cpython/src/py_handle.c:47-54 e994ad46eae40ab8
-bindings/cpython/src/py_handle.c:478-482 06a276d91f8e8913
-bindings/cpython/src/py_handle.c:479-482 7f1c78ec25f57d53
-bindings/cpython/src/py_handle.c:491-499 9968dcf4910b1990
-bindings/cpython/src/py_handle.c:492-500 d96d9d302d5bda5c
-bindings/cpython/src/py_handle.c:589-703 c184a0cd87837ae8
-bindings/cpython/src/py_handle.c:623-664 93a50e0150a31614
-bindings/cpython/src/py_handle.c:645-649 c679bcdb53c8a329
-bindings/cpython/src/py_handle.c:648-648 af3d1246215b7657
-bindings/cpython/src/py_handle.c:660-660 8a90f2477ee73bb3
-bindings/cpython/src/py_handle.c:666-703 598cbe1bf664b4d0
-bindings/cpython/src/py_handle.c:718-745 78b2f2ba9a577edc
-bindings/cpython/src/py_handle.c:733-734 af7b48184232835a
-bindings/cpython/src/py_handle.c:747-788 78d584a6b59efa83
-bindings/cpython/src/py_handle.c:755-781 770790d855aa53f3
-bindings/cpython/src/py_handle.c:771-771 4470639244a7d601
-bindings/cpython/src/py_handle.c:784-784 f37880720f2efe43
-bindings/cpython/src/py_handle.c:784-787 26a9106f7608a136
-bindings/cpython/src/py_handle.c:785-787 9e93eee137e50f88
-bindings/cpython/src/py_handle.c:824-855 bc13658c08ae3593
-bindings/cpython/src/py_handle.c:848-848 1c37ef76623401bc
-bindings/cpython/src/py_handle.c:851-851 05ab67e624277399
-bindings/cpython/src/py_handle.c:942-1124 a062adc4d6aff249
-bindings/cpython/src/py_handle.c:953-968 f4d7b905db37949b
-bindings/cpython/src/py_handle.c:974-977 655fad158d39bc99
-bindings/cpython/src/py_iter.c:106-143 039dbfef4e2f075f
-bindings/cpython/src/py_iter.c:106-222 68774245939c92e6
-bindings/cpython/src/py_iter.c:145-179 15d8e058d69af4fc
-bindings/cpython/src/py_iter.c:161-161 ee12653450a5c3fa
-bindings/cpython/src/py_iter.c:176-176 f0f78c9a3505ebfe
-bindings/cpython/src/py_iter.c:181-199 2b604555bc6b5f81
-bindings/cpython/src/py_iter.c:212-216 d84dc1d57aa19b01
-bindings/cpython/src/py_iter.c:218-222 13b6c57c5d227bb2
-bindings/cpython/src/py_span_iter.c:141-176 a8b058d00603ccd3
-bindings/cpython/src/py_timelog.c:1009-1009 c034ae27e5c839b2
-bindings/cpython/src/py_timelog.c:1023-1023 28228a81caf458a4
-bindings/cpython/src/py_timelog.c:1026-1026 e8f9534522d320ac
-bindings/cpython/src/py_timelog.c:1050-1084 29c17042f8281cac
-bindings/cpython/src/py_timelog.c:1051-1084 3d73e23826a92ada
-bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3
-bindings/cpython/src/py_timelog.c:1070-1082 9c5f717b500f292b
-bindings/cpython/src/py_timelog.c:1092-1099 13b5795792f0dcc5
-bindings/cpython/src/py_timelog.c:1110-1139 4b2c83903c9fc1af
-bindings/cpython/src/py_timelog.c:1129-1138 410d19bc23a1f508
-bindings/cpython/src/py_timelog.c:1144-1158 a3698470c4e4391a
-bindings/cpython/src/py_timelog.c:1173-1198 980700603950bd87
-bindings/cpython/src/py_timelog.c:1192-1192 6be7c7b9b741834c
-bindings/cpython/src/py_timelog.c:1220-1245 3e5e800936e65d08
-bindings/cpython/src/py_timelog.c:1220-1261 4459d218d32e7324
-bindings/cpython/src/py_timelog.c:1231-1245 6d46492a358f5cf2
-bindings/cpython/src/py_timelog.c:1241-1241 82616e5032bbcf38
-bindings/cpython/src/py_timelog.c:1241-1245 6dadfd5dc8f421d6
-bindings/cpython/src/py_timelog.c:1243-1245 5ce5e3f4db060ad2
-bindings/cpython/src/py_timelog.c:1263-1275 c77d83fab5776a10
-bindings/cpython/src/py_timelog.c:135-151 49afba3ef74f3e1c
-bindings/cpython/src/py_timelog.c:145-145 5b636a609b24a069
-bindings/cpython/src/py_timelog.c:153-177 d178cee453d33913
-bindings/cpython/src/py_timelog.c:1534-1971 18a3a5ab4055aac8
-bindings/cpython/src/py_timelog.c:1537-1540 4ff27ee2459c65e1
-bindings/cpython/src/py_timelog.c:1557-1566 ea63b214e1398c18
-bindings/cpython/src/py_timelog.c:1901-1901 e7478fe7abc7e7c6
-bindings/cpython/src/py_timelog.c:1914-1916 b84f4af4e94aab53
-bindings/cpython/src/py_timelog.c:1921-1921 4755a4de60ca32f4
-bindings/cpython/src/py_timelog.c:1940-1940 d80cd71b27b46555
-bindings/cpython/src/py_timelog.c:1955-1968 55efde9a49ee7994
-bindings/cpython/src/py_timelog.c:1969-1969 97698f65f6a84ea4
-bindings/cpython/src/py_timelog.c:1994-2012 68b2df8446b67a0a
-bindings/cpython/src/py_timelog.c:2000-2004 c5a92f4b1f0f9f8c
-bindings/cpython/src/py_timelog.c:2026-2149 e114ec5f47966605
-bindings/cpython/src/py_timelog.c:2038-2041 adb1474d32c5b8ba
-bindings/cpython/src/py_timelog.c:2051-2051 ccbe14a37dc393bb
-bindings/cpython/src/py_timelog.c:2054-2055 0cfbbd4f8faf0c40
-bindings/cpython/src/py_timelog.c:2065-2068 ca1accc52e37049c
-bindings/cpython/src/py_timelog.c:2069-2073 63dda3303ce62208
-bindings/cpython/src/py_timelog.c:2091-2096 a7a8f90a18da8a19
-bindings/cpython/src/py_timelog.c:2098-2100 0c03e69f15da2c5c
-bindings/cpython/src/py_timelog.c:2102-2102 d579d8298cb89ee0
-bindings/cpython/src/py_timelog.c:2121-2123 a38b05bf9c792419
-bindings/cpython/src/py_timelog.c:2152-2191 527c65b8c4cf9588
-bindings/cpython/src/py_timelog.c:2154-2175 eeadb04eb43201e1
-bindings/cpython/src/py_timelog.c:2199-2208 bb5448c645034cb5
-bindings/cpython/src/py_timelog.c:2211-2243 8ae9a01c6a42c409
-bindings/cpython/src/py_timelog.c:2221-2221 6c0733fd4dc5f2bd
-bindings/cpython/src/py_timelog.c:2224-2224 b4d09d6045665a3c
-bindings/cpython/src/py_timelog.c:2228-2237 347286255888d24a
-bindings/cpython/src/py_timelog.c:2238-2238 dbec23b70d7047b9
-bindings/cpython/src/py_timelog.c:2239-2239 1433b2670dce076e
-bindings/cpython/src/py_timelog.c:2246-2275 552324cdd682c016
-bindings/cpython/src/py_timelog.c:2246-2276 b1d7e2c332928be6
-bindings/cpython/src/py_timelog.c:2279-2293 ada720a9b64e02ae
-bindings/cpython/src/py_timelog.c:2304-2469 dbd597cc90fa218e
-bindings/cpython/src/py_timelog.c:2378-2378 b58b836e26b04f42
-bindings/cpython/src/py_timelog.c:2393-2393 787aaa2377267966
-bindings/cpython/src/py_timelog.c:2424-2424 d4bc2289ed2f1e29
-bindings/cpython/src/py_timelog.c:2428-2428 c7878e41b1b52b8f
-bindings/cpython/src/py_timelog.c:2436-2438 ce950f76905bdfda
-bindings/cpython/src/py_timelog.c:2436-2441 bcaab455980f478f
-bindings/cpython/src/py_timelog.c:2440-2440 b388156e6de8dadd
-bindings/cpython/src/py_timelog.c:2440-2462 e7ea7da098ab409b
-bindings/cpython/src/py_timelog.c:2441-2441 9f766240aaec2106
-bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da
-bindings/cpython/src/py_timelog.c:2501-2537 ecb5a14146fd035f
-bindings/cpython/src/py_timelog.c:2512-2517 746e7c882b83c081
-bindings/cpython/src/py_timelog.c:2567-2796 141aa5f4851b113b
-bindings/cpython/src/py_timelog.c:2672-2783 bfc55f4e758168e7
-bindings/cpython/src/py_timelog.c:2688-2796 ad3efac24c0c2bbc
-bindings/cpython/src/py_timelog.c:2692-2692 28a91c2e573cf5d2
-bindings/cpython/src/py_timelog.c:2710-2710 726cb51850967199
-bindings/cpython/src/py_timelog.c:2727-2727 00165c184aebee2f
-bindings/cpython/src/py_timelog.c:2731-2731 99d43b1c95909ab0
-bindings/cpython/src/py_timelog.c:2735-2735 1976a377b842c831
-bindings/cpython/src/py_timelog.c:2746-2746 59bd316c242ce3aa
-bindings/cpython/src/py_timelog.c:2778-2778 810a4155ccba6258
-bindings/cpython/src/py_timelog.c:3096-3127 5f4cd964cd460ae3
-bindings/cpython/src/py_timelog.c:3146-3165 0f4ca122ebb1bc78
-bindings/cpython/src/py_timelog.c:3147-3166 6d8cdb6b0ab67a1a
-bindings/cpython/src/py_timelog.c:3169-3188 00e9260a980b5aa9
-bindings/cpython/src/py_timelog.c:3176-3176 631bae5276b2a610
-bindings/cpython/src/py_timelog.c:3184-3184 cba5d8911c78c4de
-bindings/cpython/src/py_timelog.c:3202-3202 631bae5276b2a610
-bindings/cpython/src/py_timelog.c:3210-3210 4c19d3f23fd80fc6
-bindings/cpython/src/py_timelog.c:3476-3509 586aeeeb12ef0598
-bindings/cpython/src/py_timelog.c:3594-3625 eff6f11c4ec74324
-bindings/cpython/src/py_timelog.c:3632-3645 2c927986742c23c3
-bindings/cpython/src/py_timelog.c:3652-3668 1bad8af280027c0f
-bindings/cpython/src/py_timelog.c:3672-3700 95e64e4279e41cea
-bindings/cpython/src/py_timelog.c:3682-3694 bd3cd0fa3ebffb4b
-bindings/cpython/src/py_timelog.c:4027-4035 f83ed8a326f0b455
-bindings/cpython/src/py_timelog.c:4172-4172 077238ccd8254235
-bindings/cpython/src/py_timelog.c:499-510 7dd4479e67945fa3
-bindings/cpython/src/py_timelog.c:525-537 44a7a8d974dd7998
-bindings/cpython/src/py_timelog.c:541-561 ac88dd7b3a036780
-bindings/cpython/src/py_timelog.c:556-556 079f44ce03ec082f
-bindings/cpython/src/py_timelog.c:569-584 9ee8c074b633f675
-bindings/cpython/src/py_timelog.c:587-601 ad14d3ecb2b2ec65
-bindings/cpython/src/py_timelog.c:614-640 bacaa0fca733c24d
-bindings/cpython/src/py_timelog.c:643-659 ff160cca36dc4d74
-bindings/cpython/src/py_timelog.c:648-650 85513c28fdc24ab9
-bindings/cpython/src/py_timelog.c:667-679 12799e3c0f2a0354
-bindings/cpython/src/py_timelog.c:711-799 b3de2d8219ef85a3
-bindings/cpython/src/py_timelog.c:714-724 702f8d843f248563
-bindings/cpython/src/py_timelog.c:715-715 a8a9bd4f197edc85
-bindings/cpython/src/py_timelog.c:719-721 49d7341be0c0ae11
-bindings/cpython/src/py_timelog.c:726-750 34e7b276e1015703
-bindings/cpython/src/py_timelog.c:729-729 a4c32d8a695a2f36
-bindings/cpython/src/py_timelog.c:730-730 249231447fba5424
-bindings/cpython/src/py_timelog.c:734-734 7b3292018b2c76bd
-bindings/cpython/src/py_timelog.c:735-745 2152e3c7bb416c74
-bindings/cpython/src/py_timelog.c:746-749 4563fb629b7c6800
-bindings/cpython/src/py_timelog.c:752-753 917ae804892f7905
-bindings/cpython/src/py_timelog.c:753-753 5203b4547f76b902
-bindings/cpython/src/py_timelog.c:755-756 2d22d754386e6d57
-bindings/cpython/src/py_timelog.c:757-759 28a38b3d574fb7cc
-bindings/cpython/src/py_timelog.c:761-776 9262d004711946fb
-bindings/cpython/src/py_timelog.c:764-766 ef432e07c2485991
-bindings/cpython/src/py_timelog.c:777-785 0d03ace65b64583e
-bindings/cpython/src/py_timelog.c:778-778 a38cdb1349c82256
-bindings/cpython/src/py_timelog.c:778-780 a7fa3e6603fc965d
-bindings/cpython/src/py_timelog.c:781-783 1dde4c9adf4f1f6e
-bindings/cpython/src/py_timelog.c:788-791 fea29f6c6e84ad64
-bindings/cpython/src/py_timelog.c:801-814 1501614218936395
-bindings/cpython/src/py_timelog.c:822-851 1b44fd95285021d7
-bindings/cpython/src/py_timelog.c:858-867 8183bd3d31adf12c
-bindings/cpython/src/py_timelog.c:876-894 a0b88d20a922f92d
-bindings/cpython/src/py_timelog.c:902-907 e6419a4881f84320
-bindings/cpython/src/py_timelog.c:902-915 75cdb47c1866d413
-bindings/cpython/src/py_timelog.c:911-915 d35cdd36167961ef
-bindings/cpython/src/py_timelog.c:929-930 13502a5a225f50e2
-bindings/cpython/src/py_timelog.c:932-932 407539c070d4508b
-bindings/cpython/src/py_timelog.c:940-946 a571ccf5ca403a04
-bindings/cpython/src/py_timelog.c:98-111 d0c2a57484a0ef76
-bindings/cpython/src/py_timelog.c:999-1048 a801ea1e08935f94
-core/src/delta/tl_flush.c:10-261 08528c0fcb9d1e81
-core/src/delta/tl_flush.c:110-110 e5cb0513f0c9966d
-core/src/delta/tl_flush.c:123-123 94099264ffdcd2ba
-core/src/delta/tl_flush.c:125-125 679b0d82211104e3
-core/src/delta/tl_flush.c:174-194 e7b91dd9f6bdc919
-core/src/delta/tl_flush.c:217-217 2acecd2b58c0c3af
-core/src/delta/tl_memtable.c:256-256 19177a9833ab51ff
-core/src/delta/tl_memtable.c:276-387 3ce2772e5dc3e4a1
-core/src/delta/tl_memtable.c:339-352 b2869c66c7dd3a9a
-core/src/delta/tl_memtable.c:356-379 5a12e01aa19b2b46
-core/src/delta/tl_memtable.c:369-372 e2fcd2fa55136ca5
-core/src/delta/tl_memtable.c:385-385 765cb68c85fa9b10
-core/src/delta/tl_memtable.c:412-466 a28905a6192f6a58
-core/src/delta/tl_memtable.c:419-428 a78fd68ede6b7cef
-core/src/delta/tl_memtable.c:430-449 8229b11de5a46f6d
-core/src/delta/tl_memtable.c:451-451 765cb68c85fa9b10
-core/src/delta/tl_memtable.c:458-463 38aaac62989cbffc
-core/src/delta/tl_memtable.c:604-623 70c5d72af13c580d
-core/src/delta/tl_memtable.c:612-612 2dbdbf1cc27d8460
-core/src/delta/tl_memtable.c:618-618 13daf1d6bcd50c23
-core/src/delta/tl_memtable.c:670-896 43a43fdd3f4d159f
-core/src/delta/tl_memtable.c:690-695 2231016f06543514
-core/src/delta/tl_memtable.c:761-761 91ec3e5e86f61eca
-core/src/delta/tl_memtable.c:769-808 792e861f58212cf4
-core/src/delta/tl_memtable.c:774-776 c69807a57eaa8cab
-core/src/delta/tl_memtable.c:780-808 ee51d7e935c4918d
-core/src/delta/tl_memtable.c:791-791 3a35c62135a52495
-core/src/delta/tl_memtable.c:797-797 62a8c53dd437bf77
-core/src/delta/tl_memtable.c:850-855 822477eecade480e
-core/src/delta/tl_memtable.c:859-859 765cb68c85fa9b10
-core/src/delta/tl_memtable.c:922-947 b36a4eb3e17e430d
-core/src/delta/tl_memtable.c:922-949 e49f3e190c1fc148
-core/src/delta/tl_memtable.c:944-944 765cb68c85fa9b10
-core/src/delta/tl_memtable.c:960-991 1c82e0117c9b5030
-core/src/internal/tl_intervals.c:106-220 d2151e3551fecc91
-core/src/internal/tl_intervals.c:148-151 271d66244c74e6bb
-core/src/internal/tl_intervals.c:174-176 793f5c466b732d3e
-core/src/internal/tl_intervals.c:226-257 e94e35f20d9db54e
-core/src/internal/tl_intervals.c:280-280 64c51f241c833503
-core/src/internal/tl_intervals.c:306-443 0c37099e14e1357c
-core/src/internal/tl_intervals.c:510-535 93d85caef04cb62b
-core/src/internal/tl_intervals.c:510-566 a518ebd0eeb3c913
-core/src/internal/tl_intervals.c:518-518 0e8806a6b744d2a3
-core/src/internal/tl_intervals.c:530-530 15a4b900866b79f9
-core/src/internal/tl_intervals.c:536-536 e3b0c44298fc1c14
-core/src/internal/tl_intervals.c:548-548 e428c55e2a0fbeb8
-core/src/internal/tl_recvec.c:176-176 2becfb20cdf7c282
-core/src/maint/tl_compaction.c:1051-1066 4750563b075b96a2
-core/src/maint/tl_compaction.c:1058-1063 213f79a3bc5c4a54
-core/src/maint/tl_compaction.c:1075-1084 2a36c5bf84dd4092
-core/src/maint/tl_compaction.c:1104-1117 530f109bef277679
-core/src/maint/tl_compaction.c:1110-1110 3387ecf2a5edc497
-core/src/maint/tl_compaction.c:1134-1169 475ee48e7318270e
-core/src/maint/tl_compaction.c:1158-1158 f4ad29ff1b214e8b
-core/src/maint/tl_compaction.c:1179-1268 6d313446f7235bd7
-core/src/maint/tl_compaction.c:1180-1181 75a9dc7ceaffe497
-core/src/maint/tl_compaction.c:1182-1182 d6c3990232bfc001
-core/src/maint/tl_compaction.c:1185-1268 4313c33a391ad47f
-core/src/maint/tl_compaction.c:1204-1204 5f9b5ab70ba5af55
-core/src/maint/tl_compaction.c:1204-1208 5b4c112aafd72e75
-core/src/maint/tl_compaction.c:1208-1208 d76cf31d71c30685
-core/src/maint/tl_compaction.c:1209-1244 c2d20e58256cbb2a
-core/src/maint/tl_compaction.c:1224-1224 5ef7c6f2489cb08f
-core/src/maint/tl_compaction.c:1233-1239 55c4b4bf026fea17
-core/src/maint/tl_compaction.c:1243-1244 e1fe50d8dc346271
-core/src/maint/tl_compaction.c:1453-1464 d2eef9de86e2fbbf
-core/src/maint/tl_compaction.c:1458-1463 a2bbdcf6c6a751ae
-core/src/maint/tl_compaction.c:417-482 2305c4daa25cab1e
-core/src/maint/tl_compaction.c:441-441 df79bb744f29fe3c
-core/src/maint/tl_compaction.c:441-451 0424b976e72b2042
-core/src/maint/tl_compaction.c:454-466 319cded202ccbcf5
-core/src/maint/tl_compaction.c:514-604 55f40a6af620c253
-core/src/maint/tl_compaction.c:610-649 a9e649c8d35b7e8e
-core/src/maint/tl_compaction.c:617-617 0147522b686a3fda
-core/src/maint/tl_compaction.c:622-622 3a6d28c35e585de3
-core/src/maint/tl_compaction.c:623-623 d1b50cdeba9b2e62
-core/src/maint/tl_compaction.c:744-886 c93c4a4c4561e4bf
-core/src/maint/tl_compaction.c:761-761 091baedb509b1805
-core/src/maint/tl_compaction.c:874-874 508133ee60d5168a
-core/src/maint/tl_compaction.c:892-1131 8ed4e715076cfbd3
-core/src/maint/tl_compaction.c:907-936 feae71f279ee8b8e
-core/src/maint/tl_compaction.c:970-982 232a9a381c167686
-core/src/query/tl_filter.c:26-93 54f7853f6294983c
-core/src/query/tl_filter.c:64-65 2741b3dcdbba77fd
-core/src/query/tl_merge_iter.c:128-138 70cfd392506f9710
-core/src/query/tl_merge_iter.c:242-261 34fb36c6f3ed1092
-core/src/query/tl_merge_iter.c:249-259 b13730687b4daf56
-core/src/query/tl_merge_iter.h:122-125 8fb0cc0aeb79ac37
-core/src/query/tl_merge_iter.h:124-124 d2238d858ccb181a
-core/src/query/tl_merge_iter.h:127-138 1128f57c16f80394
-core/src/query/tl_pagespan_iter.c:134-156 e30b360975d8ef17
-core/src/query/tl_snapshot.c:109-109 023b298197f7d709
-core/src/query/tl_snapshot.c:113-116 1039e2b09fc9dfc8
-core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5
-core/src/query/tl_snapshot.c:117-129 116e2b208ddda8bc
-core/src/query/tl_snapshot.c:131-131 55ec470f878fa95f
-core/src/query/tl_snapshot.c:148-159 5aeb789dcecc6fe2
-core/src/query/tl_snapshot.c:149-149 72d7d972bfd0e1e2
-core/src/query/tl_snapshot.c:150-151 f88ab5ecc16ab663
-core/src/query/tl_snapshot.c:156-156 d63b304eddae7da4
-core/src/query/tl_snapshot.c:81-133 dd4e56d68a72742a
-core/src/storage/tl_manifest.c:573-587 11a0db64dd9d927b
-core/src/tl_timelog.c:1007-1007 73dd81c03470a5ad
-core/src/tl_timelog.c:1022-1025 34ec4319854b2455
-core/src/tl_timelog.c:1024-1024 14abab89acc2d80e
-core/src/tl_timelog.c:1029-1030 47a33154c0b4a8ca
-core/src/tl_timelog.c:1047-1049 0c62ca5d73d71b21
-core/src/tl_timelog.c:1058-1080 b5969af890312843
-core/src/tl_timelog.c:1061-1061 d76cf31d71c30685
-core/src/tl_timelog.c:1063-1066 dbb8aab343d376a5
-core/src/tl_timelog.c:1078-1078 d6c3990232bfc001
-core/src/tl_timelog.c:1082-1166 2b15fe4280a8b270
-core/src/tl_timelog.c:1087-1087 d76cf31d71c30685
-core/src/tl_timelog.c:1093-1093 b54bc9abfb9c559c
-core/src/tl_timelog.c:1094-1152 4a1ed87569f93f37
-core/src/tl_timelog.c:1097-1124 804bcb5d088b7939
-core/src/tl_timelog.c:1128-1128 20631e22a6fd2b19
-core/src/tl_timelog.c:1131-1133 e5bba7142fadcf47
-core/src/tl_timelog.c:1154-1154 d6c3990232bfc001
-core/src/tl_timelog.c:1738-1885 0c6db9355d3a3916
-core/src/tl_timelog.c:1738-1886 d5f22c50b284256a
-core/src/tl_timelog.c:1824-1832 30588436ef1504d7
-core/src/tl_timelog.c:1854-1858 7bac9d44969f9e21
-core/src/tl_timelog.c:1855-1885 04a4a15cfc6430ac
-core/src/tl_timelog.c:1895-1946 4fd29dfa6c5de672
-core/src/tl_timelog.c:1895-1947 4e58188634151a84
-core/src/tl_timelog.c:1895-2010 bd95508d23f367d0
-core/src/tl_timelog.c:1961-2009 edb46dfa6264ce97
-core/src/tl_timelog.c:1961-2010 0471bfe557f374d2
-core/src/tl_timelog.c:1998-1998 11de562b27d42aea
-core/src/tl_timelog.c:384-441 80a033ed284794ec
-core/src/tl_timelog.c:395-397 6b4b89c9b56be817
-core/src/tl_timelog.c:406-411 237ffc5b778367a2
-core/src/tl_timelog.c:440-440 7777e1d073b6e75e
-core/src/tl_timelog.c:458-463 b66b202ef82fed4d
-core/src/tl_timelog.c:517-542 56a8ecf72217411f
-core/src/tl_timelog.c:563-635 27b81843134e7e82
-core/src/tl_timelog.c:582-582 b363cbc73fc62954
-core/src/tl_timelog.c:627-627 c0951339a8b3854e
-core/src/tl_timelog.c:657-676 3208dcce36d4f47a
-core/src/tl_timelog.c:671-671 46a5cf6ab98677d3
-core/src/tl_timelog.c:680-702 7f10f72b3765f48d
-core/src/tl_timelog.c:680-791 9beea83687f13244
-core/src/tl_timelog.c:689-689 ac2bd4b4e35ed3a0
-core/src/tl_timelog.c:694-694 e2a6b5ea37a383b5
-core/src/tl_timelog.c:740-791 9df08b6f3baf1474
-core/src/tl_timelog.c:795-827 ac0f2c74689c261f
-core/src/tl_timelog.c:825-826 70178b37f3eef91b
-core/src/tl_timelog.c:858-924 cd96cb376c6f7095
-core/src/tl_timelog.c:894-894 667f6e4f89752f79
-core/src/tl_timelog.c:902-903 f7538f58b5150147
-core/src/tl_timelog.c:902-914 64196d59bec75c83
-core/src/tl_timelog.c:911-911 4e15230b503f0aa1
-core/src/tl_timelog.c:911-914 296b3e6d1e6d9066
-core/src/tl_timelog.c:926-939 7dc53d1c42b416af
-core/src/tl_timelog.c:931-931 4e15230b503f0aa1
-core/src/tl_timelog.c:969-971 cbed63757f098ddc
-core/src/tl_timelog.c:976-980 d0e6019f99a44fd5
-core/src/tl_timelog.c:985-999 60e4632db33517cb
-core/src/tl_timelog.c:987-987 1d93fc5630e2fc6c
-core/src/tl_timelog.c:989-999 f084970950055bf2
-docs/errors-and-retry-semantics.md:143-148 0835183829b273a0
-docs/errors-and-retry-semantics.md:143-174 40964af0c6925c4c
-docs/errors-and-retry-semantics.md:149-154 0a4889c4cc392898
-docs/errors-and-retry-semantics.md:153-154 8214615583235eb7
-docs/errors-and-retry-semantics.md:161-164 7e17a54157290c54
-docs/errors-and-retry-semantics.md:168-171 8211c4ce982826ed
-docs/errors-and-retry-semantics.md:176-205 4119d90d6b004412
-docs/errors-and-retry-semantics.md:81-95 23df392a40ea8473
-docs/operations.md:159-171 10753ac7060cd0c9
-python/timelog/__init__.py:308-325 9f4d6fe902b6b3f1
-python/timelog/__init__.py:317-318 383dc2fd665011dd
-python/timelog/__init__.py:424-429 a35a327a0fbd4b79
-python/timelog/__init__.py:447-510 a8611ce216b3b057
-python/timelog/__init__.py:493-497 f0defe2ef18ef39d
-python/timelog/__init__.py:496-496 586cc0726f9690a6
-python/timelog/__init__.py:498-510 3b96f63ac6e549a8
-python/timelog/__init__.py:508-508 a6544a248a47314e
-python/timelog/__init__.py:549-549 db07e1be77163423
-python/timelog/__init__.py:724-766 21ef0b809d0f1aef
-python/timelog/__init__.py:752-755 0b143d06fd9a83e2
-python/timelog/__init__.py:754-754 4d33f241a86edc0a
-python/timelog/_api.py:131-136 75138823c1186ad1
-python/timelog/_api.py:133-133 901b80c20ae02d9c
-python/timelog/_api.py:95-136 0f7201ebb93c7299
+# The cited text at 0deec50 with fix-core's patch, one row per citation in its file's order: the citing file, the range, the hash of its text and the hash with 2 lines on each side; written by cite_check.py
+README.md core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5 b993f6a15c6b1795
+README.md bindings/cpython/src/py_handle.c:648-648 af3d1246215b7657 ba023a4293d62669
+README.md core/src/tl_timelog.c:1146-1155 881f4ac9144a775a 1663e5c08b128f3f
+README.md core/src/delta/tl_memtable.c:276-387 3ce2772e5dc3e4a1 3a2c656a433a5004
+README.md core/src/delta/tl_memtable.c:670-896 43a43fdd3f4d159f 2e3db349eabb8d3d
+README.md core/src/delta/tl_flush.c:10-261 08528c0fcb9d1e81 192e9bb272f5a2e2
+README.md core/src/internal/tl_intervals.c:106-220 d2151e3551fecc91 4af72f8ba98d9796
+README.md core/src/internal/tl_intervals.c:306-443 0c37099e14e1357c ca0c45bc17e61bbd
+README.md core/src/internal/tl_intervals.c:148-151 271d66244c74e6bb 05190eeee629e697
+README.md core/src/internal/tl_intervals.c:174-176 793f5c466b732d3e 317d840e4a75d99e
+README.md core/src/maint/tl_compaction.c:744-886 c93c4a4c4561e4bf d30c7a6925e86c37
+README.md core/src/maint/tl_compaction.c:1104-1117 530f109bef277679 cc45ae75ec127908
+README.md core/src/tl_timelog.c:985-999 60e4632db33517cb 1a0d040fe6b08cc8
+README.md core/src/query/tl_filter.c:26-93 54f7853f6294983c 9d21b6c3c2313882
+README.md core/src/query/tl_merge_iter.c:249-259 b13730687b4daf56 b498fc401ae53935
+README.md core/src/query/tl_pagespan_iter.c:134-156 e30b360975d8ef17 07bed6e392eb6538
+proofs/eng_harness.c core/src/maint/tl_compaction.c:744-886 c93c4a4c4561e4bf d30c7a6925e86c37
+proofs/eng_harness.c core/src/maint/tl_compaction.c:970-982 232a9a381c167686 96a2ebd9496f4afa
+proofs/eng_harness.c core/src/maint/tl_compaction.c:1104-1117 530f109bef277679 cc45ae75ec127908
+proofs/eng_harness.c core/src/query/tl_filter.c:26-93 54f7853f6294983c 9d21b6c3c2313882
+proofs/eng_harness.c core/src/query/tl_merge_iter.c:242-261 34fb36c6f3ed1092 09d37992cc512af0
+proofs/eng_harness.c core/src/tl_timelog.c:985-999 60e4632db33517cb 1a0d040fe6b08cc8
+proofs/filter_harness.c core/src/query/tl_filter.c:26-93 54f7853f6294983c 9d21b6c3c2313882
+proofs/filter_harness.c core/src/query/tl_merge_iter.h:122-125 8fb0cc0aeb79ac37 8985aeb3cd8afd14
+proofs/filter_harness.c core/src/internal/tl_intervals.c:510-566 a518ebd0eeb3c913 9460de77ab128e27
+proofs/filter_harness.c core/src/query/tl_merge_iter.h:127-138 1128f57c16f80394 4b07fd1409d5a9a9
+proofs/filter_harness.c core/src/query/tl_merge_iter.c:128-138 70cfd392506f9710 332bdca7162ed371
+proofs/iv_harness.c core/src/internal/tl_intervals.c:106-220 d2151e3551fecc91 4af72f8ba98d9796
+proofs/iv_harness.c core/src/internal/tl_intervals.c:306-443 0c37099e14e1357c ca0c45bc17e61bbd
+proofs/iv_harness.c core/src/internal/tl_intervals.c:510-535 93d85caef04cb62b f49e577eea786c39
+proofs/iv_harness.c core/src/internal/tl_intervals.c:226-257 e94e35f20d9db54e 72d64d9078b6f38d
+proofs/iv_harness.c core/src/delta/tl_memtable.c:612-612 2dbdbf1cc27d8460 a2cbc62d5a5c5386
+proofs/mem_harness.c core/src/delta/tl_memtable.c:276-387 3ce2772e5dc3e4a1 3a2c656a433a5004
+proofs/mem_harness.c core/src/delta/tl_memtable.c:458-463 38aaac62989cbffc 4ef889383e15253d
+proofs/mem_harness.c core/src/delta/tl_memtable.c:670-896 43a43fdd3f4d159f 2e3db349eabb8d3d
+proofs/mem_harness.c core/src/delta/tl_flush.c:10-261 08528c0fcb9d1e81 192e9bb272f5a2e2
+proofs/mutants.py core/src/delta/tl_flush.c:217-217 2acecd2b58c0c3af 5c97a2363b84083d
+proofs/mutants.py core/src/delta/tl_flush.c:123-123 94099264ffdcd2ba fe5c118a98f5a8e3
+proofs/mutants.py core/src/delta/tl_memtable.c:256-256 19177a9833ab51ff ef3881c7863ad19c
+proofs/mutants.py core/src/delta/tl_memtable.c:791-791 3a35c62135a52495 5c3a10c451a07a6a
+proofs/mutants.py core/src/delta/tl_memtable.c:797-797 62a8c53dd437bf77 a0dbf65192e0ecf1
+proofs/mutants.py core/src/delta/tl_memtable.c:369-372 e2fcd2fa55136ca5 e8682f79965d4b5a
+proofs/mutants.py core/src/internal/tl_recvec.c:176-176 2becfb20cdf7c282 8b8b9b1a95d9692a
+proofs/mutants.py core/src/maint/tl_compaction.c:1110-1110 3387ecf2a5edc497 3dc09bd68c582392
+proofs/mutants.py core/src/internal/tl_intervals.c:518-518 0e8806a6b744d2a3 56ebc316c699b47b
+proofs/mutants.py core/src/internal/tl_intervals.c:530-530 15a4b900866b79f9 966ac5b4e253ca67
+proofs/mutants.py core/src/internal/tl_intervals.c:536-536 e3b0c44298fc1c14 9f263282d787cdb9
+proofs/mutants.py core/src/internal/tl_intervals.c:548-548 e428c55e2a0fbeb8 d05f511881c6b897
+proofs/mutants.py core/src/internal/tl_intervals.c:280-280 64c51f241c833503 43fed64cc50f7fbb
+proofs/mutants.py core/src/query/tl_merge_iter.h:124-124 d2238d858ccb181a 902a3cc97ff89647
+proofs/mutants.py core/src/maint/tl_compaction.c:761-761 091baedb509b1805 82e967d68fcb0a7b
+proofs/mutants.py core/src/tl_timelog.c:987-987 1d93fc5630e2fc6c 9e9a02c9770d685f
+tla/RecordLife.tla core/src/query/tl_filter.c:64-65 2741b3dcdbba77fd fa3a4ad4cc9b1ed8
+tla/RecordLife.tla core/src/tl_timelog.c:902-914 64196d59bec75c83 178480a9200a63f2
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1224-1224 5ef7c6f2489cb08f 7f966897622e6703
+tla/RecordLife.tla core/src/delta/tl_memtable.c:256-256 19177a9833ab51ff ef3881c7863ad19c
+tla/RecordLife.tla core/src/delta/tl_memtable.c:791-791 3a35c62135a52495 5c3a10c451a07a6a
+tla/RecordLife.tla core/src/delta/tl_flush.c:217-217 2acecd2b58c0c3af 5c97a2363b84083d
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1158-1158 f4ad29ff1b214e8b 3752c68e58416621
+tla/RecordLife.tla core/src/maint/tl_compaction.c:441-441 df79bb744f29fe3c 5894a568455d0e85
+tla/RecordLife.tla core/src/delta/tl_memtable.c:944-944 765cb68c85fa9b10 4f6d1a5087987e91
+tla/RecordLife.tla core/src/query/tl_snapshot.c:149-149 72d7d972bfd0e1e2 ef8d8fdafa7a4825
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1058-1063 213f79a3bc5c4a54 bc3f0af8f2a1f12f
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1458-1463 a2bbdcf6c6a751ae fe78cc3d4b03fdb0
+tla/RecordLife.tla core/src/maint/tl_compaction.c:874-874 508133ee60d5168a 2151b6d435ef10ca
+tla/RecordLife.tla core/src/tl_timelog.c:694-694 e2a6b5ea37a383b5 2418730570045a35
+tla/RecordLife.tla core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5 b993f6a15c6b1795
+tla/RecordLife.tla core/src/delta/tl_flush.c:110-110 e5cb0513f0c9966d 0a84ff7ae8c3199c
+tla/RecordLife.tla core/src/delta/tl_flush.c:125-125 679b0d82211104e3 8eebe045228e39cb
+tla/RecordLife.tla core/src/delta/tl_memtable.c:451-451 765cb68c85fa9b10 ed59dea50e86c1cf
+tla/RecordLife.tla core/src/delta/tl_memtable.c:618-618 13daf1d6bcd50c23 0d1d69db180541c5
+tla/RecordLife.tla core/src/delta/tl_memtable.c:385-385 765cb68c85fa9b10 c4fb69b852f9ab50
+tla/RecordLife.tla core/src/delta/tl_memtable.c:859-859 765cb68c85fa9b10 dc3b4401fba1ec31
+tla/RecordLife.tla core/src/delta/tl_memtable.c:944-944 765cb68c85fa9b10 4f6d1a5087987e91
+tla/RecordLife.tla core/src/query/tl_snapshot.c:149-149 72d7d972bfd0e1e2 ef8d8fdafa7a4825
+tla/RecordLife.tla core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5 b993f6a15c6b1795
+tla/RecordLife.tla core/src/tl_timelog.c:458-463 b66b202ef82fed4d 3ab6b66311e8f69f
+tla/RecordLife.tla core/src/tl_timelog.c:680-702 7f10f72b3765f48d 1816e3c3eba6fad7
+tla/RecordLife.tla core/src/tl_timelog.c:689-689 ac2bd4b4e35ed3a0 4b4e1f8ca2ebbee3
+tla/RecordLife.tla core/src/tl_timelog.c:694-694 e2a6b5ea37a383b5 2418730570045a35
+tla/RecordLife.tla core/src/delta/tl_memtable.c:412-466 a28905a6192f6a58 7afe09b89f43b8f7
+tla/RecordLife.tla core/src/delta/tl_memtable.c:419-428 a78fd68ede6b7cef 258b24e50963e137
+tla/RecordLife.tla core/src/delta/tl_memtable.c:430-449 8229b11de5a46f6d e7fe79e9bf3c74d0
+tla/RecordLife.tla core/src/delta/tl_memtable.c:458-463 38aaac62989cbffc 4ef889383e15253d
+tla/RecordLife.tla core/src/delta/tl_memtable.c:276-387 3ce2772e5dc3e4a1 3a2c656a433a5004
+tla/RecordLife.tla core/src/delta/tl_memtable.c:339-352 b2869c66c7dd3a9a 4f0359f622829ac2
+tla/RecordLife.tla core/src/delta/tl_memtable.c:356-379 5a12e01aa19b2b46 1285cc0f36bb52cd
+tla/RecordLife.tla core/src/tl_timelog.c:740-791 9df08b6f3baf1474 6319cdd5abdd4930
+tla/RecordLife.tla core/src/delta/tl_memtable.c:604-623 70c5d72af13c580d d8dfbaeae8108529
+tla/RecordLife.tla core/src/tl_timelog.c:517-542 56a8ecf72217411f 166834c58fb47020
+tla/RecordLife.tla core/src/tl_timelog.c:582-582 b363cbc73fc62954 2168cedc054ae03d
+tla/RecordLife.tla core/src/tl_timelog.c:627-627 c0951339a8b3854e 68b6164ca2be1002
+tla/RecordLife.tla core/src/tl_timelog.c:825-826 70178b37f3eef91b afdc96ff71d495fd
+tla/RecordLife.tla core/src/tl_timelog.c:1097-1124 804bcb5d088b7939 84558b82271f88d4
+tla/RecordLife.tla core/src/delta/tl_memtable.c:670-896 43a43fdd3f4d159f 2e3db349eabb8d3d
+tla/RecordLife.tla core/src/delta/tl_memtable.c:690-695 2231016f06543514 de0882ab54071c6c
+tla/RecordLife.tla core/src/delta/tl_memtable.c:761-761 91ec3e5e86f61eca 97e98093676a43a3
+tla/RecordLife.tla core/src/delta/tl_memtable.c:780-808 ee51d7e935c4918d fd0c43436c0ec93d
+tla/RecordLife.tla core/src/delta/tl_memtable.c:774-776 c69807a57eaa8cab 8ffbcf2ceccec02d
+tla/RecordLife.tla core/src/delta/tl_memtable.c:850-855 822477eecade480e 2c57fcdcf8c709af
+tla/RecordLife.tla core/src/tl_timelog.c:671-671 46a5cf6ab98677d3 da746333dfac29b5
+tla/RecordLife.tla core/src/tl_timelog.c:1128-1128 20631e22a6fd2b19 938fc4aaab9479b2
+tla/RecordLife.tla core/src/tl_timelog.c:1063-1066 dbb8aab343d376a5 e0a44d0fd51d9f23
+tla/RecordLife.tla core/src/tl_timelog.c:1131-1133 e5bba7142fadcf47 0d94760e5eda36c7
+tla/RecordLife.tla core/src/tl_timelog.c:969-971 cbed63757f098ddc 13877c3af83d6844
+tla/RecordLife.tla core/src/tl_timelog.c:976-980 d0e6019f99a44fd5 21a1e03d7655b09d
+tla/RecordLife.tla core/src/tl_timelog.c:989-999 f084970950055bf2 9fa10d536690a795
+tla/RecordLife.tla core/src/tl_timelog.c:1007-1007 73dd81c03470a5ad 166277d9cb770a80
+tla/RecordLife.tla core/src/delta/tl_flush.c:10-261 08528c0fcb9d1e81 192e9bb272f5a2e2
+tla/RecordLife.tla core/src/delta/tl_flush.c:174-194 e7b91dd9f6bdc919 c5c4891e04e136fb
+tla/RecordLife.tla core/src/delta/tl_flush.c:217-217 2acecd2b58c0c3af 5c97a2363b84083d
+tla/RecordLife.tla core/src/delta/tl_memtable.c:922-949 e49f3e190c1fc148 e64f291de941c112
+tla/RecordLife.tla core/src/tl_timelog.c:911-911 4e15230b503f0aa1 780c1ddfbd331094
+tla/RecordLife.tla core/src/tl_timelog.c:931-931 4e15230b503f0aa1 1a243c8ade79e432
+tla/RecordLife.tla core/src/tl_timelog.c:1024-1024 14abab89acc2d80e d82304ea070669cf
+tla/RecordLife.tla core/src/tl_timelog.c:1029-1030 47a33154c0b4a8ca 3185f72d3d0f4735
+tla/RecordLife.tla core/src/tl_timelog.c:1022-1025 34ec4319854b2455 a7118576eb35207e
+tla/RecordLife.tla core/src/tl_timelog.c:926-939 7dc53d1c42b416af 6928d6b006654ea4
+tla/RecordLife.tla core/src/tl_timelog.c:858-924 cd96cb376c6f7095 87de009cabb55b25
+tla/RecordLife.tla core/src/tl_timelog.c:894-894 667f6e4f89752f79 85cf83ad58393c6f
+tla/RecordLife.tla core/src/tl_timelog.c:902-903 f7538f58b5150147 233888aff720bddf
+tla/RecordLife.tla core/src/tl_timelog.c:911-914 296b3e6d1e6d9066 6a1a4b75a2f5846f
+tla/RecordLife.tla core/src/maint/tl_compaction.c:610-649 a9e649c8d35b7e8e 323b98547dee5611
+tla/RecordLife.tla core/src/maint/tl_compaction.c:617-617 0147522b686a3fda 64423487d9620679
+tla/RecordLife.tla core/src/maint/tl_compaction.c:622-622 3a6d28c35e585de3 8216f76e6dd711cc
+tla/RecordLife.tla core/src/maint/tl_compaction.c:623-623 d1b50cdeba9b2e62 560ea3b3b12e0343
+tla/RecordLife.tla core/src/maint/tl_compaction.c:514-604 55f40a6af620c253 e1a8ae7123395d38
+tla/RecordLife.tla core/src/maint/tl_compaction.c:417-482 2305c4daa25cab1e 59f842d916061c77
+tla/RecordLife.tla core/src/maint/tl_compaction.c:441-451 0424b976e72b2042 8e8b9038ac11c758
+tla/RecordLife.tla core/src/maint/tl_compaction.c:454-466 319cded202ccbcf5 badc8d07d48a48db
+tla/RecordLife.tla core/src/maint/tl_compaction.c:892-1131 8ed4e715076cfbd3 c79570edffe01d93
+tla/RecordLife.tla core/src/maint/tl_compaction.c:907-936 feae71f279ee8b8e 2b64543779111ddf
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1051-1066 4750563b075b96a2 df64911f0b2cccc1
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1075-1084 2a36c5bf84dd4092 aabc6b293c167b02
+tla/RecordLife.tla core/src/maint/tl_compaction.c:874-874 508133ee60d5168a 2151b6d435ef10ca
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1185-1268 4313c33a391ad47f 4221e0b7c289cec2
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1204-1208 5b4c112aafd72e75 6a4faf97cb3854e2
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1134-1169 475ee48e7318270e 1c33ebf4b565e68f
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1224-1224 5ef7c6f2489cb08f 7f966897622e6703
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1233-1239 55c4b4bf026fea17 5d1f9eb88cbe8c0f
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1243-1244 e1fe50d8dc346271 11b113577729ab44
+tla/RecordLife.tla core/src/storage/tl_manifest.c:573-587 11a0db64dd9d927b 538ba022161d8d52
+tla/RecordLife.tla core/src/maint/tl_compaction.c:1453-1464 d2eef9de86e2fbbf cd4bacf0618a88f6
+tla/RecordLife.tla core/src/query/tl_snapshot.c:81-133 dd4e56d68a72742a 2c846631894c67ef
+tla/RecordLife.tla core/src/query/tl_snapshot.c:109-109 023b298197f7d709 3a0af34bd5471be0
+tla/RecordLife.tla core/src/query/tl_snapshot.c:113-116 1039e2b09fc9dfc8 72c484be29a656dd
+tla/RecordLife.tla core/src/query/tl_snapshot.c:117-129 116e2b208ddda8bc d586b549ac86915a
+tla/RecordLife.tla core/src/query/tl_snapshot.c:131-131 55ec470f878fa95f 063e28b7f3d905d5
+tla/RecordLife.tla core/src/query/tl_snapshot.c:148-159 5aeb789dcecc6fe2 aa51966bbf77b9c6
+tla/RecordLife.tla core/src/query/tl_snapshot.c:149-149 72d7d972bfd0e1e2 ef8d8fdafa7a4825
+tla/RecordLife.tla core/src/query/tl_snapshot.c:150-151 f88ab5ecc16ab663 100f29d581ed4791
+tla/RecordLife.tla core/src/query/tl_snapshot.c:156-156 d63b304eddae7da4 9b01de74ef96ade4
+tla/binding/Backpressure.tla core/src/tl_timelog.c:680-791 9beea83687f13244 f4d1ff792188c521
+tla/binding/Backpressure.tla core/src/tl_timelog.c:657-676 3208dcce36d4f47a 9ee29b316e86337d
+tla/binding/Backpressure.tla core/src/tl_timelog.c:563-635 27b81843134e7e82 992d41fd36d04a4a
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:1914-1916 b84f4af4e94aab53 91be242e8a6159ea
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:1173-1198 980700603950bd87 34a8aed2cdaaa150
+tla/binding/Backpressure.tla core/src/tl_timelog.c:795-827 ac0f2c74689c261f 7d804938b90964a0
+tla/binding/Backpressure.tla core/src/delta/tl_memtable.c:960-991 1c82e0117c9b5030 d1745c4a085b5530
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:822-851 1b44fd95285021d7 fd19c949f2a99702
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:1144-1158 a3698470c4e4391a 5e655293a6159dbe
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:2501-2537 ecb5a14146fd035f 76d3ff3b85425cd2
+tla/binding/Backpressure.tla bindings/cpython/src/py_timelog.c:2672-2783 bfc55f4e758168e7 926072bec4d5eb4e
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1146-1155 881f4ac9144a775a 1663e5c08b128f3f
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1185-1200 b6e62ff6b5ce220e a48e05bfd6245daa
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1742-1890 d5f22c50b284256a 235649c53481809f
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1058-1080 b5969af890312843 9dd5adc6ffadee30
+tla/binding/Backpressure.tla core/src/delta/tl_memtable.c:922-947 b36a4eb3e17e430d 173d0fdea9436069
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1965-2013 edb46dfa6264ce97 f1edc81bd23f8357
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1899-1950 4fd29dfa6c5de672 7da13dd4f3d72f91
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1828-1836 30588436ef1504d7 1776f6c656614662
+tla/binding/Backpressure.tla core/src/tl_timelog.c:1859-1889 04a4a15cfc6430ac 81ddf47a347f08da
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:1050-1084 29c17042f8281cac 83a18f5a8bca6cee
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3 dc8c3f369b1399d0
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:2436-2441 bcaab455980f478f f84f8b14e64e2f1b
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:1129-1138 410d19bc23a1f508 82fe7844c93b2d4e
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:1241-1245 6dadfd5dc8f421d6 5a9cfe526b9e2139
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da 9453a415c43e502c
+tla/binding/Drain2.tla bindings/cpython/src/py_timelog.c:1092-1099 13b5795792f0dcc5 919e81a78af48895
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:1050-1084 29c17042f8281cac 83a18f5a8bca6cee
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3 dc8c3f369b1399d0
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:2436-2441 bcaab455980f478f f84f8b14e64e2f1b
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:1129-1138 410d19bc23a1f508 82fe7844c93b2d4e
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:1241-1245 6dadfd5dc8f421d6 5a9cfe526b9e2139
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da 9453a415c43e502c
+tla/binding/Drain3.tla bindings/cpython/src/py_timelog.c:1092-1099 13b5795792f0dcc5 919e81a78af48895
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:718-745 78b2f2ba9a577edc d6eda6a00f6f2d35
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:733-734 af7b48184232835a 8e67d634b39abbee
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1231-1245 6d46492a358f5cf2 35c1faee29bd00bd
+tla/binding/DrainGate.tla bindings/cpython/src/py_span_iter.c:141-176 a8b058d00603ccd3 2f4b025d2833fdce
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1050-1084 29c17042f8281cac 83a18f5a8bca6cee
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3 dc8c3f369b1399d0
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:999-1048 a801ea1e08935f94 7bbc85303094323c
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1167-1190 e45b61c489659ef5 28ef8aec57185b42
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1175-1176 2d757be02583c6a5 f4512d7a6b2ad473
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1192-1214 dcb657c170311936 c963a5a8bce66f95
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:824-855 bc13658c08ae3593 40108a330d3d215f
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:848-848 1c37ef76623401bc 3f3f22d1c10d0e67
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:851-851 05ab67e624277399 aec4c1cf68a6a3b3
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1126-1151 0d5f0abab23fd84f 6418012a1639e690
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:491-499 9968dcf4910b1990 34e75de409857784
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:942-1124 a062adc4d6aff249 93b4773a8a1f57fe
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:974-977 655fad158d39bc99 57a03b9570b4abd2
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1029-1033 a1c94539c09f1bbb 33ce713dfe82bef3
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1050-1069 91f168e0850c4793 73648c3239a3afaf
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1074-1109 57388d8f2d9544c2 93ce5101cec5b74e
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:478-482 06a276d91f8e8913 6a930127cc679c0d
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1146-1146 0464c807213a337d a64f6aba3168f6f6
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1147-1149 788fe13d3dc7527a f5f240fb60f0dc98
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:747-788 78d584a6b59efa83 34f66395dd572c27
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:771-771 4470639244a7d601 d74cb0b7d30d9c80
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:784-787 26a9106f7608a136 e1f1d1f183de6148
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1050-1084 29c17042f8281cac 83a18f5a8bca6cee
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:2436-2441 bcaab455980f478f f84f8b14e64e2f1b
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3 dc8c3f369b1399d0
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:999-1048 a801ea1e08935f94 7bbc85303094323c
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1009-1009 c034ae27e5c839b2 99c44ff14fd8b1dd
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1023-1023 28228a81caf458a4 20ac4684991033e2
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1026-1026 e8f9534522d320ac 71d35f8549f2dd10
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:2440-2440 b388156e6de8dadd 8dec7f767a8e795e
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:2441-2441 9f766240aaec2106 e5622f5fcd3f29a9
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da 9453a415c43e502c
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:718-745 78b2f2ba9a577edc d6eda6a00f6f2d35
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:733-734 af7b48184232835a 8e67d634b39abbee
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1243-1245 5ce5e3f4db060ad2 108dd6eef4662646
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:747-788 78d584a6b59efa83 34f66395dd572c27
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:771-771 4470639244a7d601 d74cb0b7d30d9c80
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:784-787 26a9106f7608a136 e1f1d1f183de6148
+tla/binding/DrainGate.tla core/src/tl_timelog.c:902-914 64196d59bec75c83 178480a9200a63f2
+tla/binding/DrainGate.tla core/src/maint/tl_compaction.c:1243-1244 e1fe50d8dc346271 11b113577729ab44
+tla/binding/DrainGate.tla core/src/delta/tl_memtable.c:769-808 792e861f58212cf4 186413a67282581a
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:824-855 bc13658c08ae3593 40108a330d3d215f
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:848-848 1c37ef76623401bc 3f3f22d1c10d0e67
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:851-851 05ab67e624277399 aec4c1cf68a6a3b3
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:491-499 9968dcf4910b1990 34e75de409857784
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:974-977 655fad158d39bc99 57a03b9570b4abd2
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1029-1033 a1c94539c09f1bbb 33ce713dfe82bef3
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1050-1069 91f168e0850c4793 73648c3239a3afaf
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1094-1108 ab73781aa740e088 96625ddeb0bd5c4b
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:478-482 06a276d91f8e8913 6a930127cc679c0d
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1146-1146 0464c807213a337d a64f6aba3168f6f6
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:1147-1149 788fe13d3dc7527a f5f240fb60f0dc98
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1092-1099 13b5795792f0dcc5 919e81a78af48895
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:1129-1138 410d19bc23a1f508 82fe7844c93b2d4e
+tla/binding/DrainGate.tla bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da 9453a415c43e502c
+tla/binding/DrainGate.tla bindings/cpython/src/py_handle.c:784-784 f37880720f2efe43 3c4556749700a651
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1082-1170 a1f521c6d390733b 6668d7d7f9d14f36
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1742-1889 0c6db9355d3a3916 51bd58853826a9db
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1058-1080 b5969af890312843 9dd5adc6ffadee30
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1179-1268 6d313446f7235bd7 1d4530861be531bd
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1087-1087 d76cf31d71c30685 86859473caed16d2
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1047-1049 0c62ca5d73d71b21 1280db2796a914a1
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1093-1093 b54bc9abfb9c559c 2649c7a2c6d22e84
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1094-1156 90d3f7225f5663b5 5a870ec6428dd5a5
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1158-1158 d6c3990232bfc001 72a0092fe18bb150
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1828-1836 30588436ef1504d7 1776f6c656614662
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1858-1862 7bac9d44969f9e21 9f9650ac8dc13cd7
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1061-1061 d76cf31d71c30685 881647f5d2dfba5e
+tla/binding/FlushPublish.tla core/src/tl_timelog.c:1078-1078 d6c3990232bfc001 8b142ddacdd967e4
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1204-1204 5f9b5ab70ba5af55 8d97aca9de5da0c2
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1208-1208 d76cf31d71c30685 ede2b140a63962fa
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1209-1244 c2d20e58256cbb2a 8e0791c355a45f5c
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1180-1181 75a9dc7ceaffe497 0a64dca6979a6bdb
+tla/binding/FlushPublish.tla core/src/maint/tl_compaction.c:1182-1182 d6c3990232bfc001 bcfe1c9fe3614a9d
+tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_timelog.h:104-249 ff2d60b5f4e0a1ee 84026bf9d2535cfa
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:1899-2014 bd95508d23f367d0 09bc2edead4f21bd
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:589-703 c184a0cd87837ae8 eaa6e771d9aa4404
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:106-222 68774245939c92e6 c7627f4a146fab82
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2246-2276 b1d7e2c332928be6 486da805ccdcd9f0
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1354-1433 f5022dd72aa48e88 954e346bebaa8e11
+tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_timelog.h:349-357 b1ddb11dd37acea2 8a8b8c7a2d5afc25
+tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_timelog.h:327-334 79ad75be074c6799 f269e8f6258f9044
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:876-894 a0b88d20a922f92d f9fa0f4e366adf40
+tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_compat.h:144-159 4ed102a324678fb2 e5dbf4421df22754
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:47-54 e994ad46eae40ab8 61c3cb41d08bfefd
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:135-151 49afba3ef74f3e1c d333e10f06ad25ee
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:384-441 80a033ed284794ec 3729d36569fb3076
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:145-145 5b636a609b24a069 4b7ba7ee744565eb
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:395-397 6b4b89c9b56be817 47623935268bc33f
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:406-411 237ffc5b778367a2 6cd0f2ffc93c6b6c
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:1965-2014 0471bfe557f374d2 15c872ed01841488
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:2002-2002 11de562b27d42aea 49c7d70a3caa6b3b
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:440-440 7777e1d073b6e75e 0c829cbec937f339
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:153-177 d178cee453d33913 202e5c370404d75c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:623-664 93a50e0150a31614 74aec0e4cd135e5b
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:645-649 c679bcdb53c8a329 7d3ff509f5428dac
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:660-660 8a90f2477ee73bb3 4b7bcc411e29466f
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:666-703 598cbe1bf664b4d0 2dec34a36769ac34
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1308-1352 3c0a7efa1ed53e24 b4e6553b6e043885
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1322-1329 bc1bd36258068314 97236874305d7781
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1340-1348 8f8811260ba18896 74a61c1f25cd2211
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1126-1151 0d5f0abab23fd84f 6418012a1639e690
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:942-1124 a062adc4d6aff249 93b4773a8a1f57fe
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1134-1136 9abbccc14b59ad05 4be047651ab27ac9
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:492-500 d96d9d302d5bda5c a71a9c80a1b95deb
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:953-968 f4d7b905db37949b 3693db85bc943893
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:974-977 655fad158d39bc99 57a03b9570b4abd2
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1050-1067 19688a925cee7caa 8f88044cb48b63ee
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1077-1108 eeca49271b163df0 9fa8204a7b43b72e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:479-482 7f1c78ec25f57d53 a98b1e0ac3d66af2
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1146-1146 0464c807213a337d a64f6aba3168f6f6
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1147-1149 788fe13d3dc7527a f5f240fb60f0dc98
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:718-745 78b2f2ba9a577edc d6eda6a00f6f2d35
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1241-1241 82616e5032bbcf38 927f969b3d93b728
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:747-788 78d584a6b59efa83 34f66395dd572c27
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:755-781 770790d855aa53f3 f23a4c4f7523f15f
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1220-1261 4459d218d32e7324 4d53d82a0f472953
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:858-867 8183bd3d31adf12c ec4967ec405744df
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:181-199 2b604555bc6b5f81 8e7e52b5c597b41c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:106-143 039dbfef4e2f075f fe432447c3ac0248
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:145-179 15d8e058d69af4fc 53a1d8c4194ca655
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:161-161 ee12653450a5c3fa da9083a1ba1aba22
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:785-787 9e93eee137e50f88 9722f3775a16864d
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:176-176 f0f78c9a3505ebfe 7bccc029647fa404
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:218-222 13b6c57c5d227bb2 93e96a6ab702d189
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2211-2243 8ae9a01c6a42c409 1f0ba41534fcdff7
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2221-2221 6c0733fd4dc5f2bd 5422babd9f67b8ff
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2224-2224 b4d09d6045665a3c 490ae336a3de0444
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2228-2237 347286255888d24a a1b87f02927faa80
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2238-2238 dbec23b70d7047b9 fb0fd0c38a79d04e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2239-2239 1433b2670dce076e 86aefc01f3391e3e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:98-111 d0c2a57484a0ef76 e9f568e88a842efc
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2199-2208 bb5448c645034cb5 f68fcc4ee9cf1c70
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2026-2149 e114ec5f47966605 c5b3e91e499c80b9
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2038-2041 adb1474d32c5b8ba b76b6c874bd70e7c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2051-2051 ccbe14a37dc393bb bc16e8dd67af0a8d
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2054-2055 0cfbbd4f8faf0c40 06d5066d97126882
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2065-2068 ca1accc52e37049c dbb03f6e784ea9cd
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2069-2073 63dda3303ce62208 938e49af8ce8dfaa
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2091-2096 a7a8f90a18da8a19 a54c97019a497707
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2098-2100 0c03e69f15da2c5c 5e60aa78b3a7a853
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2102-2102 d579d8298cb89ee0 33adc761e717d533
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2121-2123 a38b05bf9c792419 7a7671474b9011f5
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2152-2191 527c65b8c4cf9588 55fb2ea45a54dd7b
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2154-2175 eeadb04eb43201e1 b15654cfa43947d9
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3672-3700 95e64e4279e41cea e3f997a39649671e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3682-3694 bd3cd0fa3ebffb4b 07d7fc11fc1a168a
+tla/binding/Lifecycle.tla python/timelog/__init__.py:308-325 9f4d6fe902b6b3f1 e40d864049a9274a
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1994-2012 68b2df8446b67a0a 0f32c21aa2b33a6e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1534-1971 18a3a5ab4055aac8 ce7d57d6e9406274
+tla/binding/Lifecycle.tla python/timelog/__init__.py:317-318 383dc2fd665011dd 31f049602e8ce623
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2000-2004 c5a92f4b1f0f9f8c 5dd410a2671e1910
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1537-1540 4ff27ee2459c65e1 738e61288f762475
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1557-1566 ea63b214e1398c18 b197e40f6387058f
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1901-1901 e7478fe7abc7e7c6 f13f1da4c631048c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1921-1921 4755a4de60ca32f4 8474714757447f9b
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1940-1940 d80cd71b27b46555 c40fc2fcc07de325
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1955-1968 55efde9a49ee7994 153b11ddbffa95a8
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1969-1969 97698f65f6a84ea4 353ba5e4575bee43
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2304-2469 dbd597cc90fa218e 61299e22ecf95d4d
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1051-1084 3d73e23826a92ada f5b1feae6300089d
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2428-2428 c7878e41b1b52b8f 18e0cdb9d6b0b35f
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1062-1062 8d1c4c91a05202a3 dc8c3f369b1399d0
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2440-2440 b388156e6de8dadd 8dec7f767a8e795e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2441-2441 9f766240aaec2106 e5622f5fcd3f29a9
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2466-2466 2ea7bb78ecfc07da 9453a415c43e502c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1070-1082 9c5f717b500f292b 7bdbc7a2cec7b79c
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2436-2438 ce950f76905bdfda 2372735f35b4cf07
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3169-3188 00e9260a980b5aa9 519412f409c061da
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3147-3166 6d8cdb6b0ab67a1a 1c9f496b09ed7763
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1110-1139 4b2c83903c9fc1af 3276788551ab05a1
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:902-907 e6419a4881f84320 c6016b4cea4d5c13
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:824-855 bc13658c08ae3593 40108a330d3d215f
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:911-915 d35cdd36167961ef 78cde5c3fbd8e339
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3632-3645 2c927986742c23c3 0ff3f607e7fc095b
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:1965-2014 0471bfe557f374d2 15c872ed01841488
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3594-3625 eff6f11c4ec74324 8899d236822c6c8e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3652-3668 1bad8af280027c0f ef52eedae62bb58a
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:1899-1951 4e58188634151a84 3d00cffe77825dc0
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:4027-4035 f83ed8a326f0b455 d6cd1811ba33b20e
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:940-946 a571ccf5ca403a04 d092cbd5e98080d2
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:929-930 13502a5a225f50e2 54c8b60dd0f78474
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:932-932 407539c070d4508b 337cc9b1797d917b
+tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2279-2293 ada720a9b64e02ae b91082a919b3351b
+tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:212-216 d84dc1d57aa19b01 28e47aa9facad01d
+tla/binding/Lifecycle.tla docs/operations.md:159-171 10753ac7060cd0c9 b8fad3078fefb1d8
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:824-855 bc13658c08ae3593 40108a330d3d215f
+tla/binding/Lifecycle.tla core/src/tl_timelog.c:406-411 237ffc5b778367a2 6cd0f2ffc93c6b6c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:569-584 9ee8c074b633f675 9fd62d0f16522363
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:648-650 85513c28fdc24ab9 4e0d8721f57a031d
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:556-556 079f44ce03ec082f 11ecba88765a9789
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:525-537 44a7a8d974dd7998 993fcc76e9fdbd91
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:541-561 ac88dd7b3a036780 7d6399fba4a7556c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:643-659 ff160cca36dc4d74 f9d6ce038d4bb5c9
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:715-715 a8a9bd4f197edc85 b6f6283cbae5a96b
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:778-778 a38cdb1349c82256 d1c9ef9a70a0e310
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:753-753 5203b4547f76b902 37b53d27faab58be
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:667-679 12799e3c0f2a0354 5d7d6224358282ec
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:569-584 9ee8c074b633f675 9fd62d0f16522363
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:587-601 ad14d3ecb2b2ec65 d7306ce6cde86c0d
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:614-640 bacaa0fca733c24d db034de3f873e0d8
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:735-745 2152e3c7bb416c74 a5d8a5c136a8d73c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:788-791 fea29f6c6e84ad64 5be68b50aa474914
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:711-799 b3de2d8219ef85a3 e7ea077ae1629cf0
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:714-724 702f8d843f248563 f82851560e502c57
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:719-721 49d7341be0c0ae11 36e7c736dbbe3cf5
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:726-750 34e7b276e1015703 862164a1e9357429
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:729-729 a4c32d8a695a2f36 995fa3aae33de97c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:730-730 249231447fba5424 54e3f3d7c4f5f0e7
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:735-745 2152e3c7bb416c74 a5d8a5c136a8d73c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:746-749 4563fb629b7c6800 251f3c9020ace7cc
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:734-734 7b3292018b2c76bd e59bdb2bec2378fc
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:752-753 917ae804892f7905 2c41299ecb70528e
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:755-756 2d22d754386e6d57 929dba1f59a5985d
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:757-759 28a38b3d574fb7cc 0561b35f8dd881ce
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:761-776 9262d004711946fb 6555ceceece5fb4f
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:764-766 ef432e07c2485991 2747fd0e1d36b69d
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:777-785 0d03ace65b64583e dea4809447230657
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:778-780 a7fa3e6603fc965d a76621828c188e05
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:781-783 1dde4c9adf4f1f6e 75138ba93b5ec093
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:801-814 1501614218936395 8cdcdcf8a4552dab
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3476-3509 586aeeeb12ef0598 fcb2d6a828052a5a
+tla/binding/Outcome.tla python/timelog/__init__.py:496-496 586cc0726f9690a6 01945f7749fe4d45
+tla/binding/Outcome.tla python/timelog/__init__.py:508-508 a6544a248a47314e 7b3fbbf51d47ab88
+tla/binding/Outcome.tla python/timelog/__init__.py:754-754 4d33f241a86edc0a cd23bf68467df23d
+tla/binding/Outcome.tla python/timelog/_api.py:133-133 901b80c20ae02d9c 1a999f846940b43c
+tla/binding/Outcome.tla python/timelog/_api.py:131-136 75138823c1186ad1 ba490a913b4d71a2
+tla/binding/Outcome.tla python/timelog/__init__.py:752-755 0b143d06fd9a83e2 49e65feb53b85d22
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:499-510 7dd4479e67945fa3 de73b651886efc33
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2440-2462 e7ea7da098ab409b fa3310ea0e9adb5c
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3096-3127 5f4cd964cd460ae3 f3a8a4c7004de171
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3184-3184 cba5d8911c78c4de c1d0d38fcf3e7aa6
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3210-3210 4c19d3f23fd80fc6 980907ecee8c133e
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3146-3165 0f4ca122ebb1bc78 ce6f0bc5b303f3e0
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:1192-1192 6be7c7b9b741834c 2459883b3571ccbc
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2567-2796 141aa5f4851b113b fc40c55ebf8a931a
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2688-2796 ad3efac24c0c2bbc 0e873d0c84e1e0db
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2727-2727 00165c184aebee2f 8e0e187bdcb8b15a
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2731-2731 99d43b1c95909ab0 caf9beec44cf4264
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:1192-1192 6be7c7b9b741834c 2459883b3571ccbc
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2512-2517 746e7c882b83c081 0603dc60329ee1ac
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2735-2735 1976a377b842c831 7804849de798a25b
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2746-2746 59bd316c242ce3aa 3c3dfc81e176407e
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2692-2692 28a91c2e573cf5d2 838c36cc657d5e5f
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2778-2778 810a4155ccba6258 591108dc97ca1751
+tla/binding/Outcome.tla python/timelog/__init__.py:498-510 3b96f63ac6e549a8 243e7ec146dc3c88
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2710-2710 726cb51850967199 2e3efeba1c25912d
+tla/binding/Outcome.tla python/timelog/__init__.py:424-429 a35a327a0fbd4b79 8c142b698940c619
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2378-2378 b58b836e26b04f42 d8947834542f4b6a
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2393-2393 787aaa2377267966 d8bd5ff4e26af1a1
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2424-2424 d4bc2289ed2f1e29 31f9429a40418a40
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:4172-4172 077238ccd8254235 0a1bfe3afa1b0a8f
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3176-3176 631bae5276b2a610 389041fa8e389784
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3202-3202 631bae5276b2a610 8eb9e92a59d6137b
+tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2710-2710 726cb51850967199 2e3efeba1c25912d
+tla/binding/Outcome.tla python/timelog/__init__.py:498-510 3b96f63ac6e549a8 243e7ec146dc3c88
+tla/binding/Outcome.tla python/timelog/__init__.py:493-497 f0defe2ef18ef39d 4d3697bab210703a
+tla/binding/Outcome.tla python/timelog/__init__.py:549-549 db07e1be77163423 87ff06e782aed1e1
+tla/binding/Outcome.tla python/timelog/__init__.py:447-510 a8611ce216b3b057 cc7977bd610321f9
+tla/binding/Outcome.tla python/timelog/__init__.py:724-766 21ef0b809d0f1aef d18a20002018b6f9
+tla/binding/Outcome.tla python/timelog/_api.py:95-136 0f7201ebb93c7299 8885548b6334aca8
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:81-95 23df392a40ea8473 c6e77b350cc06ac7
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:143-174 40964af0c6925c4c 6eaa947211de1fe8
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:176-205 4119d90d6b004412 a4eaac7aa7344037
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:143-174 40964af0c6925c4c 6eaa947211de1fe8
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:149-154 0a4889c4cc392898 a7d2deac52cc303d
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:161-164 7e17a54157290c54 62180f307bb9c0d4
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:168-171 8211c4ce982826ed 6a7eca33ff10206f
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:143-148 0835183829b273a0 abea0b9dca6139a0
+tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:153-154 8214615583235eb7 e6ac2364037d3c3e
+tla/binding/WriterLock.tla bindings/cpython/include/timelogpy/py_timelog.h:349-366 5d52566aa63459d4 6e3e35376132e1cc
+tla/binding/WriterLock.tla bindings/cpython/include/timelogpy/py_timelog.h:327-341 54006699716a1720 4d71dc6f92bce01e
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:876-894 a0b88d20a922f92d f9fa0f4e366adf40
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:902-915 75cdb47c1866d413 13b5aa404fe64827
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:1110-1139 4b2c83903c9fc1af 3276788551ab05a1
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:1144-1158 a3698470c4e4391a 5e655293a6159dbe
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:1173-1198 980700603950bd87 34a8aed2cdaaa150
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:2436-2441 bcaab455980f478f f84f8b14e64e2f1b
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:1220-1245 3e5e800936e65d08 7126561e43ef30a7
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:1263-1275 c77d83fab5776a10 911b842cf0bbe5c4
+tla/binding/WriterLock.tla bindings/cpython/src/py_handle.c:44-54 0cfb710951894bd8 fe2bbae858692c7a
+tla/binding/WriterLock.tla bindings/cpython/include/timelogpy/py_compat.h:144-161 15b0bcce33d68f7a a5c84fc3dcabe918
+tla/binding/WriterLock.tla bindings/cpython/src/py_timelog.c:2246-2275 552324cdd682c016 f1890be06b60c7a4
+tla/binding/WriterLock.tla bindings/cpython/include/timelogpy/py_timelog.h:327-334 79ad75be074c6799 f269e8f6258f9044

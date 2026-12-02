@@ -1,8 +1,9 @@
 ----------------------------- MODULE Backpressure -----------------------------
 (***************************************************************************)
-(* A write's wait for relief at 6ce7dbb: the sealed queue's backpressure,  *)
-(* the binding's wait of sealed_wait_ms, the busy policies with the busy   *)
-(* flush, the maintenance worker, and tl_maint_stop and tl_maint_start.    *)
+(* A write's wait for relief at 6ce7dbb with FW-1's fix: the sealed        *)
+(* queue's backpressure, the binding's wait of sealed_wait_ms, the busy    *)
+(* policies with the busy flush, the maintenance worker, and               *)
+(* tl_maint_stop and tl_maint_start.                                       *)
 (* It carries October's M6 to the shipped code, with time: a tick clock    *)
 (* that advances only when every thread waits, so a step the code takes at *)
 (* once takes no time.                                                     *)
@@ -10,7 +11,7 @@
 (* One writer makes calls: append, one chunk, or extend, two chunks of a   *)
 (* stream. A chunk is one engine write; its rows are one unit here.        *)
 (*                                                                         *)
-(* Code at 6ce7dbb:                                                        *)
+(* Code, at the lines cited-lines.txt records:                             *)
 (*  write    core/src/tl_timelog.c:680-791 the four writes, :657-676       *)
 (*           tl__finish_write, :563-635 handle_seal_with_backpressure: the *)
 (*           binding opens the engine with sealed_wait_ms 0               *)
@@ -23,10 +24,11 @@
 (*           or flush (:1144-1158 tl_flush under the op token);            *)
 (*           :2501-2537 tl_py_finish_batch_insert, :2672-2783 extend's     *)
 (*           stream: a busy chunk under raise is noted, the stream goes on *)
-(*           and raises once at its end                                    *)
-(*  worker   tl_timelog.c:1738-1886 tl__maint_worker_entry; :1058-1080      *)
+(*           and raises once at its end; a flush that fails in tl_flush    *)
+(*           asks the worker, tl_timelog.c:1146-1155 and :1185-1200 (FW-1) *)
+(*  worker   tl_timelog.c:1742-1890 tl__maint_worker_entry; :1058-1080      *)
 (*           tl__flush_one; tl_memtable.c:922-947 the pop signals the wait *)
-(*  stop     tl_timelog.c:1961-2009 tl_maint_stop; :1895-1946 tl_maint_start *)
+(*  stop     tl_timelog.c:1965-2013 tl_maint_stop; :1899-1950 tl_maint_start *)
 (*                                                                         *)
 (* Variant plants one ledger bug from its fix's diff, reverted:            *)
 (*  "f031"     F-031, 7bf4990: no wait-free return when no worker runs     *)
@@ -49,6 +51,8 @@
 (*             waits without end                                           *)
 (*  "retry"    a plant, no ledger finding: the busy path writes the chunk  *)
 (*             again after the busy flush                                  *)
+(*  "fw1"      FW-1, as at 0deec50: a failed busy flush asks the worker    *)
+(*             for nothing, so its memrun waits for the timed wake-up      *)
 (*                                                                         *)
 (* Abstracted: records, the engine's flush and seal (RecordLife checks     *)
 (* them), the op token and the locks (WriterLock), the length of a flush   *)
@@ -185,18 +189,21 @@ WPost == /\ wpc = "post"
          /\ UNCHANGED <<call, chunk, ibusy, est, stb, stored, sig, ncalls, wt, wfail, bad>>
 
 \* busy_policy="flush": tl_flush seals the active memtable and flushes the
-\* queue, one memrun per step (flush_mu serializes it with the worker)
+\* queue, one memrun per step (flush_mu serializes it with the worker). Its
+\* own seal asks the worker for nothing; a flush that fails ends it and asks
+\* the worker to flush (FW-1's fix), unless Variant "fw1"
+BFail == wpc' = "bfdone" /\ fp' = (fp \/ Variant # "fw1") /\ UNCHANGED eng
 WBFlush == /\ wpc = "bflush"
            /\ IF act /\ ~QFull
                 THEN /\ q' = Append(q, apois) /\ apois' = FALSE /\ act' = FALSE /\ full' = FALSE
-                     /\ UNCHANGED wpc
-              ELSE IF Len(q) > 0 /\ Head(q) THEN wpc' = "bfdone" /\ UNCHANGED eng
+                     /\ UNCHANGED <<wpc, fp>>
+              ELSE IF Len(q) > 0 /\ Head(q) THEN BFail
               ELSE IF Len(q) > 0
                 THEN \E ok \in (IF BFlushFails THEN BOOLEAN ELSE {TRUE}) :
-                       IF ok THEN q' = Tail(q) /\ UNCHANGED <<act, full, apois, wpc>>
-                             ELSE wpc' = "bfdone" /\ UNCHANGED eng
-              ELSE wpc' = "bfdone" /\ UNCHANGED eng
-           /\ UNCHANGED wk
+                       IF ok THEN q' = Tail(q) /\ UNCHANGED <<act, full, apois, wpc, fp>>
+                             ELSE BFail
+              ELSE wpc' = "bfdone" /\ UNCHANGED <<eng, fp>>
+           /\ UNCHANGED <<running, shutdown, kst, cw, dst, kt, bt, cback, lastFail>>
            /\ UNCHANGED <<call, chunk, ibusy, est, stb, stored, busySeen, gt, sig, outcome, ncalls, wt, wfail, bad>>
 WBDone == /\ wpc = "bfdone"
           /\ IF sig THEN outcome' = "kbi" /\ wpc' = "end" /\ UNCHANGED <<stored, act>>
@@ -225,7 +232,7 @@ KWake == /\ kst = "idle" /\ (fp \/ kt = 0 \/ shutdown)
                    /\ kst' = IF fp \/ Len(q) > 0 THEN "drain" ELSE "idle"
          /\ dst' = "eof"
          /\ UNCHANGED <<eng, running, shutdown, cw, bt, cback, lastFail>> /\ UNCHANGED wr
-\* one turn of the drain loop: flush the oldest memrun while running (:1824-1832)
+\* one turn of the drain loop: flush the oldest memrun while running (:1828-1836)
 KDrainOK == /\ kst = "drain" /\ running /\ Len(q) > 0 /\ ~Head(q)
             /\ q' = Tail(q) /\ dst' = "ok" /\ lastFail' = FALSE
             /\ \E cut \in (IF CompFails /\ ~cback THEN BOOLEAN ELSE {FALSE}) :
@@ -250,7 +257,7 @@ KRearm == /\ kst = "rearm"
           /\ fp' = (fp \/ (dst # "eof" /\ Len(q) > 0))
           /\ kst' = "comp"
           /\ UNCHANGED <<eng, running, shutdown, cw, dst, kt, bt, cback, lastFail>> /\ UNCHANGED wr
-\* the compaction, if the drain cut in for it and the worker still runs (:1855-1885)
+\* the compaction, if the drain cut in for it and the worker still runs (:1859-1889)
 KComp == /\ kst = "comp"
          /\ IF cw /\ running
               THEN \E ok \in (IF CompFails THEN BOOLEAN ELSE {TRUE}) :
@@ -333,10 +340,11 @@ WaitEndsByRelief == ~bad
 
 \* The writer's own liveness, never a bystander's. A call ends. And a writer
 \* that waits again and again gets a slot at one of its waits, once the worker
-\* runs for good and the worker's own transient flush failures have stopped;
-\* a memrun whose flush fails forever is the bug this catches (F-022). A busy
-\* flush that keeps failing is not excused: through FW-1 each wait then times
-\* out, BPi_fw1_live.cfg.
+\* runs for good and the worker's own transient flush failures have stopped.
+\* A busy flush that keeps failing is not excused, and needs no excuse: each
+\* failed flush in it asks the worker, BPi_fw1_live.cfg. A memrun whose
+\* flush fails forever is a bug this catches (F-022), and FW-1 restored is
+\* another, BPv_fw1_live.cfg.
 WriterCallEnds == (wpc # "idle") ~> (wpc = "idle")
 WriterGetsRoom == (/\ <>[]running
                    /\ <>[][~(KDrainFail /\ ~Head(q))]_vars

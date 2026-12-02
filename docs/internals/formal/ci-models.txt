@@ -4,8 +4,8 @@
 # a liveness property lists that property alone, as TLC does not name the property that failed. A seeded bug
 # that no longer fails is a mismatch, as is a pass that fails, and a pass whose distinct states differ from its
 # count: a run with no error finds the same count with any number of workers. A count at an error depends on the
-# worker count, and a liveness error's also on when TLC checks liveness. Every count is from one run of the whole
-# list with two workers, as CI runs it.
+# worker count, and a liveness error's also on when TLC checks liveness. Every count is from a run with two workers,
+# as CI runs it: the whole list's, or for FW-1's four Backpressure rows, the run of those rows that changed them.
 
 # RecordLife: the cached-reader bound and every planted bug that stops within 1.4 million states
 .       RecordLife   RL_cache.cfg                      pass                  4270508
@@ -112,8 +112,8 @@ binding Backpressure BP_silent.cfg                     pass                  143
 binding Backpressure BP_flush.cfg                      pass                  184966
 binding Backpressure BP_live.cfg                       pass                  60858
 binding Backpressure BP_live_persist.cfg               pass                  14584
-binding Backpressure BPi_fw1.cfg                       WaitEndsByRelief      7379     # FW-1, open
-binding Backpressure BPi_fw1_live.cfg                  WriterGetsRoom        78915    # FW-1, open
+binding Backpressure BPi_fw1.cfg                       pass                  278244   # FW-1, fixed
+binding Backpressure BPi_fw1_live.cfg                  pass                  91847    # FW-1, fixed
 binding Backpressure BPv_f031.cfg                      pass                  137978   # F-031 alone
 binding Backpressure BPv_cp2aa4.cfg                    WaitEndsByRelief      5538
 binding Backpressure BPv_f031cp2aa4.cfg                WaitEndsByRelief      5287
@@ -126,6 +126,8 @@ binding Backpressure BPv_cp4b3.cfg                     BusyAsDocs            131
 binding Backpressure BPv_f091.cfg                      RowsAsDocs            152
 binding Backpressure BPv_retry.cfg                     RowsAsDocs            913
 binding Backpressure BPv_f036.cfg                      WriterCallEnds        14018
+binding Backpressure BPv_fw1.cfg                       WaitEndsByRelief      8235     # FW-1 planted back
+binding Backpressure BPv_fw1_live.cfg                  WriterGetsRoom        208121   # FW-1 planted back
 
 # Lifecycle: every tip configuration under 100,000 states, each lifecycle bug planted back, three plants that
 # show PayloadSafe, RowsReadable and MainEnds can fail, and one witness per scenario, which must fail to show its

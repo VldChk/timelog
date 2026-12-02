@@ -35,10 +35,9 @@ bound and the gap they leave.
    `tl_flush`'s hand-off. Checks: `tla/binding/WriterLock.tla`, `tla/binding/Backpressure.tla` and
    `tla/binding/FlushPublish.tla`. Bound: one writer beside one long call and one read on free-threaded builds, and
    beside both without bound on GIL builds; a sealed queue of one memrun, waits of 2 ticks, 3 calls of up to 2
-   chunks. Gap: real time, two timing assumptions of the free-threaded retry loop, a row the flush itself drops,
-   which link 3 checks with RecordLife's LiveExact, whose flusher stands for `tl_flush`, a busy flush's included, and
-   FW-1: a memrun that a failed `tl_flush` sealed waits for the worker's timed wake-up, so a busy flush that keeps
-   failing times out each wait.
+   chunks. Gap: real time, two timing assumptions of the free-threaded retry loop, and a row the flush itself
+   drops, which link 3 checks with RecordLife's LiveExact, whose flusher stands for `tl_flush`, a busy flush's
+   included.
 3. Engine acceptance to every read. A snapshot taken at op_seq s yields each stored record r with r <= s exactly once
    when no delete d with r < d <= s covers its timestamp. It yields such a record not at all when one does, and it
    yields nothing else. `on_drop` gets a record at most once, and only once it is deleted and held by no live source.
@@ -70,24 +69,31 @@ enumerations.
 ## CI and the cited lines
 
 `.github/workflows/formal-models.yml` runs two checks on every pull request that changes the code, a docs page a
-model cites or these files, and on main. `cite_check.py` fails when the text under a citation has changed:
-`cited-lines.txt` holds a hash of each cited range's text at 6ce7dbb. A citation is a file name, a colon and a line
-or a range, and a bare colon and range after it cites more lines of the same file; a model may also cite by short
-names it declares as `NAME = PATH`, as Lifecycle.tla does. The check also fails when a citation names no single file,
-when a range is reversed, starts at line 0 or ends past its file's end, and when the workflow's paths leave out a
-cited file. `run_models.py` runs each configuration of `ci-models.txt` and fails when one gives another result than
-its line: a pass with the listed number of distinct states, or the property its planted bug must break. The list
-holds RL_cache and the other configurations of up to 1.4 million states; the larger ones run by hand. Run the list
-with TLA2TOOLS and TLC_STATES set as below, `python3 docs/internals/formal/run_models.py`, or name configurations to
-run only those.
+model cites or these files, and on main. `cite_check.py` fails when the text under a citation has changed. A
+citation is a file name, a colon and a line or a range, and a bare colon and range after it cites more lines of the
+same file; a model may also cite by short names it declares as `NAME = PATH`, as Lifecycle.tla does.
+`cited-lines.txt` holds one row per citation, in its file's order: the citing file, the range, a hash of the range's
+text at the commit its first line names, and a hash of that text with the two lines on each side. A file's k-th
+citation is checked against its k-th row, so two citations of one range keep their own texts: when code moves, one
+citation's move never lends its text to another citation that names the same line, COORD-30. When a file gains or
+loses a citation, only a range it cites once keeps its row; its other citations wait for `--update`. The check also
+fails when a citation has no row, when it names no single file, when a range is reversed, starts at line 0 or ends
+past its file's end, and when the workflow's paths leave out a cited file. `run_models.py` runs each configuration
+of `ci-models.txt` and fails when one gives another result than its line: a pass with the listed number of distinct
+states, or the property its planted bug must break. The list holds RL_cache and the other configurations of up to
+1.4 million states; the larger ones run by hand. Run the list with TLA2TOOLS and TLC_STATES set as below,
+`python3 docs/internals/formal/run_models.py`, or name configurations to run only those.
 
 RecordLife and the proofs were mapped at 5476c3e, and every line they cite is the same at 6ce7dbb. The drain and
 flush models' line numbers were moved to 6ce7dbb over unchanged code. Outcome was checked at 2e4d8dd, whose code
 6ce7dbb shares. WriterLock, Backpressure and Lifecycle were written at 6ce7dbb. When the code under a citation moves
-unchanged, `--remap` moves the citation with it, in every file that cites it and in `cited-lines.txt`. It follows
-text, not context: re-read a moved single line against its action. A range whose text changed, or sits at more
-than one place, still fails: move its citation to the code it stands for, rerun the models that cite it, then
-record the new text:
+unchanged, `--remap` moves the citation with it, citation by citation, in its file and in its row. A range goes
+where its own text sits at one place. A single line goes there only when its two lines on each side moved with it,
+and a text at several places goes to the one place whose two lines on each side match. So `--remap` cannot choose a
+line whose neighbours changed, or a text whose neighbours repeat too. It follows the lines it hashes, not the
+code's meaning: a change further away, such as a lock taken earlier in the function, moves with no warning. Those
+citations, and any whose text changed, still fail: move each to the code it stands for, rerun the models that cite
+it, then record the new text:
 
     python3 docs/internals/formal/cite_check.py --remap
     python3 docs/internals/formal/cite_check.py --update COMMIT
@@ -419,7 +425,7 @@ may come during a wait or a busy flush. Time is a tick clock that moves only whe
 - WriterCallEnds, liveness: a call ends.
 - WriterGetsRoom, liveness: a writer that waits again and again gets room at one of its waits, once the worker runs
   for good and the worker's own transient flush failures have stopped. A busy flush that keeps failing is not
-  excused: through FW-1 each wait then times out, `BPi_fw1_live.cfg`.
+  excused, and needs no excuse: each flush that fails in it asks the worker to flush, `BPi_fw1_live.cfg`.
 
 The writer's steps are strongly fair, so a stop that comes and goes still ends its wait. The worker's steps are weakly
 fair. Time is strongly fair, so calls without end do not stop the clock. FlushHeals says a flush retried without end
@@ -433,8 +439,8 @@ has a queue of one memrun, waits and wake-ups of 2 ticks and backoffs of 2.
 | `BP_flush.cfg` | the same under flush | no error, 184,966 states, depth 50 |
 | `BP_live.cfg` | flush; calls without bound; flushes fail for a while | no error, 60,858 states, depth 53 |
 | `BP_live_persist.cfg` | raise; calls without bound; flushes may fail for good | no error, 14,584 states, depth 47 |
-| `BPi_fw1.cfg` | `BP_flush.cfg` with a busy flush that may fail: FW-1 | WaitEndsByRelief fails, 14-state trace, 7,052 states |
-| `BPi_fw1_live.cfg` | `BP_live.cfg` with a busy flush that may fail for good, WriterGetsRoom alone: FW-1 | WriterGetsRoom fails, 140-state lasso, 72,858 states |
+| `BPi_fw1.cfg` | `BP_flush.cfg` with a busy flush that may fail: FW-1 | no error, 278,244 states, depth 51 |
+| `BPi_fw1_live.cfg` | `BP_live.cfg` with a busy flush that may fail for good, WriterGetsRoom alone: FW-1 | no error, 91,847 states, depth 52 |
 
 Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's header names each one.
 
@@ -451,16 +457,18 @@ Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's
 | `BPv_f091.cfg` | F-091: a busy chunk under raise ends `extend()` with the message that every row is stored | RowsAsDocs fails, 5-state trace, 111 states |
 | `BPv_retry.cfg` | a plant: the busy path writes the chunk again after the busy flush | RowsAsDocs fails, 9-state trace, 786 states |
 | `BPv_f036.cfg` | F-036: on Windows `sealed_wait_ms` = UINT32_MAX waits without end | WriterCallEnds fails, 17-state lasso, 14,018 states |
+| `BPv_fw1.cfg` | FW-1 on `BPi_fw1.cfg`: a failed busy flush asks the worker for nothing | WaitEndsByRelief fails, 14-state trace, 7,221 states |
+| `BPv_fw1_live.cfg` | FW-1 on `BPi_fw1_live.cfg` | WriterGetsRoom fails, 68-state lasso, 208,121 states |
 | `BPv_f031.cfg` | F-031's own diff alone | no error, 137,978 states: the stop check in the wait's loop, CP2A-A-4's fix, ends the same wait at once |
 
-FW-1, open, a NIT: a `tl_flush` that fails after its own seal asks the worker for nothing, so its memrun waits for
-the worker's timed wake-up. With `sealed_max_runs=1` the next sealing write finds the queue full and waits for an
-idle worker. A replay on a Release build of the tip's core, with one allocation of `tl_flush` failing: the wait
-returned TL_EBUSY with 0 flushes and 1 sealed memrun, and a later `tl_flush` stored all 14 rows. With
-`sealed_max_runs=2` the write's own seal woke the worker, and the wait returned TL_OK after 3 flushes. No row is lost
-or doubled. The tip's configurations keep the busy flush from failing, BFlushFails, so they leave FW-1 to
-`BPi_fw1.cfg`, where a wait times out though no flush of the worker's failed, and to `BPi_fw1_live.cfg`, `BP_live.cfg`
-with a busy flush that may fail for good, where WriterGetsRoom fails while every call still ends.
+FW-1, fixed: at 0deec50 a `tl_flush` that failed after its own seal asked the worker for nothing, so its memrun
+waited for the worker's timed wake-up. With `sealed_max_runs=1` the next sealing write found the queue full and its
+wait timed out with TL_EBUSY, every row stored. Now a memrun's flush that fails in `tl_flush` asks the worker to
+flush once `flush_mu` is released (`core/src/tl_timelog.c:1146-1155`). The core test
+`f196_failed_flush_asks_the_worker` replays FW-1 with one allocation of `tl_flush` failing: at 0deec50 the wait
+returns TL_EBUSY, with the fix TL_OK, and the log holds every row. The tip's configurations keep the busy flush from
+failing, BFlushFails, so `BPi_fw1.cfg` and `BPi_fw1_live.cfg` let it fail and pass; `BPv_fw1.cfg` and
+`BPv_fw1_live.cfg` plant FW-1 back and fail.
 
 What Backpressure leaves out: rows, the engine's flush and seal, which RecordLife checks, the locks, which WriterLock
 checks, and the length of a flush or a compaction, each of which takes no time. F-028's spin and F-199's header text
