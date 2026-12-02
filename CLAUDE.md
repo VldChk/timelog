@@ -773,7 +773,7 @@ before the load and `start_maintenance()` after it.
     `MemoryError`, the notes, or none when it cannot take them; when it cannot be built, what that
     call raised takes them when only it holds it, never what the copy raised, and CPython's shared
     `MemoryError` comes as it is in the error's place, so a note can be missing, never another
-    call's (F-264, F-270, F-272, F-273, F-275, F-279, F-287)
+    call's (F-264, F-265, F-270, F-272, F-273, F-275, F-279, F-287)
 21. Passing on an error of code a write calls as the write's own: another write's
     `TimelogBusyError`, alone or in an exception group, or another `extend()`'s note;
     `tl_py_renote` drops such a note on the error itself (F-266), and `tl_py_foreign` tests a
@@ -803,9 +803,13 @@ before the load and `start_maintenance()` after it.
 25. A list that free-threaded CPython builds with `PyList_New(n > 0)`: 3.13 to 3.15 release it
     before its item pointer is set when the item array fails, and the process crashes; so does a
     list display in the facade, 3.14's `tuple()` or `PySequence_Tuple` of an iterable that is not
-    a list or tuple (`PyList_New(16)`), and `copy.copy`'s own list. Build lists with
-    `tl_py_list_new` and `tl_py_list_put`, tuples with `tl_py_sequence_tuple`, give `tuple()` a
-    list, and `tl_py_copy` fills the list free list first (F-295)
+    a list or tuple (`PyList_New(16)`), `copy.copy`'s own list, and a `[` in a format of
+    `Py_BuildValue`, `PyObject_CallFunction` or `PyObject_CallMethod`, which is `PyList_New(n)` too;
+    `check_layer_a_static.py` flags a sized `PyList_New` and such a format. A list the free list gives is
+    safe on 3.14 and 3.15 only, and any collection empties the free list. Build lists with
+    `tl_py_list_new` and `tl_py_list_put` or `list()`, tuples with `tl_py_sequence_tuple` or
+    `tuple()` of a list, and copy an error with `tl_py_copy`, which builds no list on a
+    free-threaded build; code the copy runs, the class's own or CPython's, can still crash there (F-295)
 
 ---
 
