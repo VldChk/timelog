@@ -4242,6 +4242,17 @@ mut("F-307-span", "py", "killed",
      "        tl_pagespan_view_release(&view);   /* MUTANT: the iterator stays open and advanced */\n"),
     kills=_F307, why="a PageSpanIter whose span object cannot be allocated raises MemoryError open and advanced: a "
                      f"caller who reads on gets the spans after the one it lost, a page of rows passed over ({_F307})")
+_F306 = "test_f306_with_span_raises_what_close_raises_while_a_view_is_alive"
+mut("F-306", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "        if (!body_raised) {\n            return NULL;     /* close()'s BufferError */\n",
+     "        if (0 && !body_raised) {   /* MUTANT: the refusal is dropped whatever the block did */\n            return NULL;\n"),
+    kills=_F306, why="a `with span:` block that leaves a memoryview of span.timestamps alive ends normally with the "
+                     f"span open and pinned, where span.close() raises BufferError ({_F306})")
+mut("F-306-body", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "    int body_raised = PyTuple_GET_SIZE(args) > 0 && PyTuple_GET_ITEM(args, 0) != Py_None;",
+     "    int body_raised = 0 && PyTuple_GET_SIZE(args) > 0;   /* MUTANT: the block's error is not looked at */"),
+    kills=_F306, why="a `with span:` block that raises with a memoryview of span.timestamps alive ends in close()'s "
+                     f"BufferError in place of the block's own error ({_F306})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

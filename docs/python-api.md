@@ -502,6 +502,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - `PageSpan.close()` may be called again; `closed` reads `True` after it. It raises `BufferError` while a memoryview
   of `timestamps` is alive: release that first, or take it with `with span.timestamps as ts:`.
 - A `PageSpan` and a `PageSpanIter` close at the end of a `with` block. `PageSpanIter` has `close()` and `closed` too.
+  A `PageSpan` cannot close while a memoryview of its `timestamps` is alive: a `with span:` block that succeeded then
+  ends in the `BufferError` that `close()` raises. When the block raised, its own error propagates and the span stays
+  open, and pins its snapshot, until the view is released and the span closed.
 
 `Implementation note`
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.

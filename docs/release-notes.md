@@ -887,6 +887,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   were fetched, as one from `next()` does. `next_batch()` raised it with the iterator open and past the rows it had
   dropped, 4,097 or more on a GIL build, and a `PageSpanIter` past a span: code that caught the error and read on
   got the rows after a gap. Reading on now yields nothing: start the read again (F-307).
+- A change for code that kept a view: a `with span:` block that ends while a memoryview of `span.timestamps` is
+  alive raises `BufferError` ("cannot close PageSpan: buffer is exported"), as `span.close()` does. It ended normally
+  with the span open and its snapshot pinned, so a later `log.close()` raised. Release the view inside the block, or
+  take it with `with span, span.timestamps as ts:`. When the block itself raised, its error propagates as before and
+  the span stays open until the view is released (F-306).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

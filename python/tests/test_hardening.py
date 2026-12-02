@@ -3234,3 +3234,57 @@ def test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved():
     for reader, seen in out.items():
         assert not [kind for kind in seen if kind not in ("closed", "open, 0 row(s) passed over")], f"{reader}: {seen}"
         assert seen.get("closed"), f"{reader}: no allocation failed inside the read: {seen}"
+
+
+def test_f306_with_span_raises_what_close_raises_while_a_view_is_alive():
+    """F-306: a `with span:` block that left a memoryview of span.timestamps alive ended normally with the span open
+    and pinned, where span.close() raises BufferError and the docs said the span closes at the end of the block. A
+    block that succeeded now ends in close()'s BufferError, as `with log:` ends in its own close()'s error. A block
+    that raised keeps its error, and the span stays open until the view is released."""
+    log = Timelog(maintenance="disabled")
+    log.extend((i, i) for i in range(10))
+    log.flush()
+    refusal = "cannot close PageSpan: buffer is exported"
+
+    def span_of_all():
+        (span,) = log.views()
+        return span
+
+    with span_of_all() as span:                      # no view: the span closes
+        assert len(span) == 10
+    assert span.closed
+    with span:                                       # a closed span: nothing to do
+        pass
+    with span_of_all() as span:                      # a view released inside the block: the span closes
+        with span.timestamps as mv:
+            assert mv[9] == 9
+    assert span.closed
+
+    for views in ("one", "two", "a view of a view"):
+        span = span_of_all()
+        with pytest.raises(BufferError) as raised:
+            with span:
+                held = [span.timestamps, span.timestamps][:2 if views == "two" else 1]
+                if views == "a view of a view":
+                    held = [held[0][2:]]
+        assert str(raised.value) == refusal and raised.value.__context__ is None, views
+        assert not span.closed and held[-1][0] == (2 if views == "a view of a view" else 0), views
+        with pytest.raises(BufferError, match=refusal):     # the words are close()'s own
+            span.close()
+        for mv in held[:-1]:
+            mv.release()
+        assert span.__exit__(KeyError, KeyError("x"), None) is False and not span.closed, views   # one view is left
+        held[-1].release()
+        with span:                                          # the last view is gone: the next block's end closes it
+            pass
+        assert span.closed, views
+
+    span = span_of_all()
+    with pytest.raises(KeyError, match="the body's own error") as raised:
+        with span:
+            mv = span.timestamps
+            raise KeyError("the body's own error")
+    assert raised.value.__context__ is None and not span.closed and mv[9] == 9
+    mv.release()
+    span.close()
+    log.close()
