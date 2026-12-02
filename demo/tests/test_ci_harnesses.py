@@ -138,6 +138,20 @@ class LayerAStaticCheckTests(unittest.TestCase):
         self.assertTrue(layer_a.scan_c_text(src, "    PyThread_acquire_lock(self->op_lock, 0);\n"), "try-lock passed")
         self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_timelog.h", begin + begin), [])
 
+    def test_f295_a_list_built_with_its_items_is_flagged(self) -> None:
+        new = "    PyObject* list = PyList_New({});\n"   # free-threaded CPython crashes when a sized one cannot get its items
+        helper = "#ifdef Py_GIL_DISABLED\n    n = 0;\n#endif\n    *cap = n;\n    return PyList_New(n);\n"   # tl_py_list_new's
+        for bad in (new.format("1"), new.format("cap"), helper.replace("    n = 0;\n", ""), helper + new.format("n"),
+                    '    notes = own != NULL ? Py_BuildValue("[O]", own) : NULL;\n',   # FO-2's first patch: PyList_New(1)
+                    '    r = PyObject_CallFunction(f, "[i]", 4);\n', '    r = PyObject_CallMethod(o, "get", "O[O]", a, b);\n',
+                    '    return Py_BuildValue(\n        "{s:K,"\n        "s:[KK]}",\n        "a", x, "b", y, z);\n'):
+            with self.subTest(bad=bad):
+                self.assertTrue(layer_a.scan_c_text("bindings/cpython/src/py_timelog.c", bad), "not flagged")
+        for ok in (new.format("0"), helper, '    return Py_BuildValue("{s:(KK),s:K}", "pin_lock", v[0], v[1], "n", w[2]);\n',
+                   '    f = PyObject_CallMethod(table, "get", "O", cls);\n    PyErr_Format(exc, "row [%zd]", i);\n'):
+            with self.subTest(ok=ok):
+                self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_compat.h", ok), [])
+
     def test_f145_live_tree_is_clean(self) -> None:
         if not (layer_a.ROOT / ".git").exists():
             self.skipTest("not a git checkout (the matrix runs demo/tests in a copy without the binding "

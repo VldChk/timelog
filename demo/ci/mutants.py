@@ -4078,6 +4078,12 @@ mut("F-295-own", "py-ft", "killed",   # land-fold: fix-notes's first patch, the 
     why="on 3.14t, when the TimelogError for another write's busy error cannot be built, the list of the call's note "
         "is PyList_New(1): when its item array cannot be allocated either, the process crashes and every open log is "
         f"lost ({_FO2L})")
+mut("F-295-guard", "ci", "killed",   # land-fold: row F-295's plant, a list sized on every build, against the static gate
+    ("bindings/cpython/src/py_iter.c", "    PyObject* list = tl_py_list_new(cap, &cap);\n",
+     "    PyObject* list = PyList_New(cap);   /* MUTANT: preallocated on every build */\n"),
+    kills="test_f145_live_tree_is_clean",
+    why="a list built with its items in the binding, PyList_New(n > 0) or a format with \"[\", passes the Layer A gate: "
+        "on a free-threaded build one allocation failure there crashes the process (test_f145_live_tree_is_clean)")
 _PC = "test_f287_a_timelog_error_built_here_takes_the_notes_though_it_reads_as_shared"
 mut("F-287-ours", "py", "killed",   # VF-DUR-P-2: verify-dur-p's plant PC
     (PYT, "    if (err != NULL && !ours && !tl_py_unshared(err)) {\n",

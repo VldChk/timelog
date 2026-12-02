@@ -211,6 +211,7 @@ def scan_c_text(rel: str, text: str) -> list[str]:
         for rule in RULES
         if rule.pattern.search(line) and rel not in rule.allowed_in
     ]
+    violations += check_sized_lists(rel, text)
     return violations + check_heap_traverse_invariants(rel, text) + check_op_lock_waits(rel, text)
 
 
@@ -235,6 +236,24 @@ def check_op_lock_waits(rel: str, text: str) -> list[str]:
                 continue
             out.append(f"{rel}:{lineno}: op_lock acquired outside the op-token helpers: {line.strip()}")
     return out
+
+
+# F-295: free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, can crash the process when the list's item array
+# cannot be allocated (py_compat.h says how), and a "[" in a Py_BuildValue or call format is PyList_New(n) (do_mklist in
+# modsupport.c). A list starts empty and takes appends; the one sized call is tl_py_list_new's, straight after it zeroes
+# n on those builds. ponytail: any string literal up to the statement's ";" or "{" counts as the call's format, and
+# character literals are not lexed; a format in a variable or a macro, or another API that builds a list, passes: lex
+# the call's arguments if that comes up.
+SIZED_LIST = re.compile(
+    r"(?<!#ifdef Py_GIL_DISABLED\n    n = 0;\n#endif\n    \*cap = n;\n    return )\bPyList_New\s*\((?!\s*0\s*\))"
+    r'|\b(?:Py_BuildValue|PyObject_Call(?:Function|Method))\s*\((?:[^;{"]|"(?:[^"\\]|\\.)*")*?"(?:[^"\\\[]|\\.)*\[')
+
+
+def check_sized_lists(rel: str, text: str) -> list[str]:
+    """Lists built with their items (F-295): a PyList_New that is not PyList_New(0), or a call format with a "["."""
+    lines = text.splitlines()
+    return [f"{rel}:{n}: a list built with its items, not empty and appended to (F-295): {lines[n - 1].strip()}"
+            for n in (text.count("\n", 0, m.start()) + 1 for m in SIZED_LIST.finditer(text))]
 
 
 def check_heap_traverse_invariants(rel: str, text: str) -> list[str]:
