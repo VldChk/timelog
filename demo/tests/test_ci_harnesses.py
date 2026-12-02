@@ -1880,6 +1880,10 @@ class MatrixMachineryTests(unittest.TestCase):
              ("TIMEOUT", "python/tests/t.py::test_f227_x (timeout)"), [True]),
             ("py", [(124, "$ pytest\nTIMEOUT after 600s\n")],
              ("TIMEOUT", "rc=124: TIMEOUT after 600s (timeout)"), [True]),  # the driver cut the run off: no second one
+            ("py", [(1, other), (124, "$ pytest\nTIMEOUT after 600s\n")],   # COORD-35: the driver cut the second run off
+             ("TIMEOUT", "python/tests/t.py::test_f120_y[pyright]"), [True, False]),  # before the named test spoke
+            ("core", [(124, "  Running: f120_y ... FAILED\n    t.c:1: no\n  Running: f121_z ... ")],
+             ("TIMEOUT", "f120_y"), [True]),   # and a first run cut off after another test's failure
             ("core", [(1, "  Running: f120_y ... FAILED\n    t.c:1: no\n")], ("KILLED-OTHER", "f120_y"), [True]),  # no -x
             ("py", [(1, other[:-1] + " - subprocess.TimeoutExpired\n"), (0, "")],
              ("KILLED-OTHER", "python/tests/t.py::test_f120_y[pyright] (timeout)"), [True, False]),  # another test's timeout

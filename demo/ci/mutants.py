@@ -2942,7 +2942,7 @@ mut("F-227", "ci", "killed",
 mut("F-227-rerun", "ci", "killed", (MU, "        if kills and not hit and rc != 124 and self.name in STOPS:\n", "        if False:   # MUTANT\n"),
     why=f"pytest -x stops at another test's failure and the row reads KILLED-OTHER though its test fails too ({_F227})")
 mut("F-227-timeout", "ci", "killed",
-    (MU, '        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
+    (MU, '        return "TIMEOUT" if cut or name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name\n',
      '        return "KILLED" if hit else "KILLED-OTHER", name   # MUTANT\n'),
     why=f"a test that timed out counts as a test that asserted ({_F227})")
 mut("F-227-gate", "ci", "killed", (MU, '(bool(r["accept"]) and (r["result"] == "TIMEOUT" or not r.get("kills")))\n', '(r["result"] == "TIMEOUT" or not r.get("kills"))\n'),
@@ -4672,6 +4672,11 @@ mut("c33-draw", "ci", "killed",
     ("demo/ci/durability.py", "        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)\n",
      "        f = r.choice([0, 2] + [1, 5] + [3, 4] * HOOKS)\n"),
     why=f"p_ki draws the timer cases where signal.setitimer is missing: an AttributeError in a program there ({_F261T})")
+mut("c35-cut-rerun", "ci", "killed",
+    (MU, 'spoke\n        return "TIMEOUT" if cut or name', 'spoke\n        return "TIMEOUT" if name'),
+    why="a run that the driver cut off after another test's failure reads KILLED-OTHER, so a row that accepts its hang "
+        "fails: py-ft's F-092 in the merge check of 2 Dec (test_f227_a_row_counts_as_killed_only_by_the_test_it_names, "
+        "COORD-35)")
 # Both suites pass --floors, so a plant that only keeps a seam from firing dies by its floor.
 mut("c28-nosig", "durability", "killed",
     (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {",
@@ -4867,7 +4872,8 @@ class Suite:
         name = hit or first
         if kills and not hit and rc != 124:  # another test's failure, timed out or not, says nothing about this row
             return "KILLED-OTHER", name
-        return "TIMEOUT" if name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name
+        cut = not hit and rc == 124  # the driver cut the run off, the first or the one run again, and no named test spoke
+        return "TIMEOUT" if cut or name.endswith(TIMED_OUT) else "KILLED" if hit else "KILLED-OTHER", name
 
     def run(self, rows: list[dict], files: list[str]) -> None:
         logs = self.a.work / "logs"
