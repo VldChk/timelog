@@ -149,7 +149,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
   `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
   `TimelogBusyError`, a `KeyboardInterrupt` from a backpressure wait, an `extend()` error with its note. On 3.12 it
-  can drop an input's error so that `extend()` returns as if the input ended, every row it yielded stored. So a
+  can drop an error raised in a generator, so that `extend()` returns as if the input ended, every row read before
+  the error stored: the input's own error, or, when the input is not sized, that of timelog's check of a row. When the
+  check of a sized input ends so, `extend()` raises `MemoryError` before it stores a row (F-297). So a
   `MemoryError` or `SystemError` from a write under `busy_policy="raise"` or from a write a Ctrl-C interrupted, and an
   `extend()` error without its note, do not prove that nothing changed. Check the log before any other write, holding
   what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's timestamps, or whether a

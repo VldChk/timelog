@@ -47,7 +47,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `extend()` of a list or tuple stores nothing when a row is bad. To do: drop any code that skips the rows 1.4.0
   had committed before it retries; send the corrected input whole. An iterator still commits chunk by chunk, and the
   exception's note counts what stands. `extend()` takes its inputs positionally only. A list is held for the call, up
-  to about 97 bytes a row, 128 on 3.14t (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
+  to about 96 bytes a row, 120 on 3.14t (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
 - `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once. To do: drop any
   code that resends the rest of the input after a busy error. A resend now duplicates records.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
@@ -288,8 +288,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword. Checking a sized input whole holds it for the call, where 1.4.0
   held no row (Python heap per row, 64-bit CPython 3.13; up to twice as much
-  on 3.14t): a list of `(int, obj)` pairs about 9 bytes, about 65 when the
-  rows are lists, not tuples, and about 97 when each timestamp needs
+  on 3.14t): a list of `(int, obj)` pairs about 8 bytes, about 64 when the
+  rows are lists, not tuples, and about 96 when each timestamp needs
   converting (`numpy.int64`): both take a new pair per row;
   `extend(timestamps, objects)` about 8 bytes, the checked timestamps
   only, or 40 for converted ones.
@@ -392,7 +392,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `docs/errors-and-retry-semantics.md`). Count the window before the call: the rows a failed call stored are the
   first ones of its input, the count now minus the count before. That holds only when no row was skipped and no
   other write or delete changed the window between the counts: hold what serializes your writes from the first count
-  to the second. On 3.12 CPython can drop an input's error, and `extend()` then returns as if the input ended.
+  to the second. On 3.12 CPython can drop the input's error, or, when the input is not sized, that of the check of a
+  row, and `extend()` then returns as if the input ended.
+- On 3.12, under memory exhaustion, `extend()` of a sized input could return normally with rows missing: CPython
+  3.12 drops a generator's error when it cannot allocate while it releases the generator's frame. One failed
+  allocation was enough when the input had a bad row: the rows before it were stored. With two containers the call
+  raised `zip()`'s `ValueError` instead, after its first chunk. The check now raises `MemoryError` then, before a
+  row is stored (F-297, `docs/errors-and-retry-semantics.md`).
 - An exception group whose member carries another `extend()`'s note comes as `TimelogError` raised from it, with the
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 - On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,

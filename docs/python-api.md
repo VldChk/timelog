@@ -196,8 +196,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   traceback or `logging.exception` does not print this `__context__`: read the attribute. A plain `MemoryError` gets
   its note on a fresh
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
-  the note can be missing, never another `extend()`'s, and on 3.12 CPython can drop an input's error so that
-  `extend()` returns as if the input ended. Near the stack's end a write can end in `RecursionError`, with the note or
+  the note can be missing, never another `extend()`'s, and on 3.12 CPython can drop the input's error, or, when the
+  input is not sized, that of timelog's check of a row, so that `extend()` returns as if the input ended; the check
+  of a sized input then raises `MemoryError` before it stores a row. Near the stack's end a write can end in
+  `RecursionError`, with the note or
   without it. There an error no other code holds can also come as a copy raised from it, as a held one does. So a
   `RecursionError` or `MemoryError` from a write does not prove that nothing was stored:
   `docs/errors-and-retry-semantics.md`, "Retry by Call", says what to check before a retry. Count the window before
@@ -206,9 +208,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   what serializes your writes from the first count to the second. For one all-or-nothing engine batch, use
   `bulk_append()`.
 - Checking a sized input whole holds it for the call (Python heap per row, 64-bit CPython 3.13): a list of
-  `(ts, obj)` pairs one reference, about 9 bytes, plus a new pair for each row that is not a tuple, such as a list
-  from `json.loads`, about 65 bytes in all, or whose timestamp is not a plain `int` (such as `numpy.int64`), about
-  97 bytes in all; `extend(timestamps, objects)` only the checked timestamps,
+  `(ts, obj)` pairs one reference, about 8 bytes, plus a new pair for each row that is not a tuple, such as a list
+  from `json.loads`, about 64 bytes in all, or whose timestamp is not a plain `int` (such as `numpy.int64`), about
+  96 bytes in all; `extend(timestamps, objects)` only the checked timestamps,
   about 8 bytes, or 40 for a converted one (with the deprecated `insert_on_error=True` a pair per row, about 65).
   The free-threaded 3.14t build holds up to twice as much. An iterator holds no row beyond the chunk being
   stored.

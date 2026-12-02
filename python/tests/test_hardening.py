@@ -1294,6 +1294,72 @@ def test_f295_extend_copies_a_held_error_in_copy_copy_s_steps(cls, name, context
     log.close()
 
 
+# One allocation failure at a time in extend() of a sized input whose last row is bad, in both forms.
+_F297_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog
+
+    def sweep(two):
+        seen = set()
+        ts = list(range(1099)) + ["x"]   # the last timestamp raises TypeError: nothing may be stored (F-007)
+        objs = [None] * 1100
+        rows = list(zip(ts, objs))
+        for k in range(160):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            err = None
+            _testcapi.set_nomemory(k, k + 1)
+            try:
+                if two:
+                    log.extend(ts, objs)
+                else:
+                    log.extend(rows)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e   # its name is read once the hooks are gone: type.__name__ allocates
+            finally:
+                _testcapi.remove_mem_hooks()
+            seen.add(("returned" if err is None else type(err).__name__, len(log)))
+            del err
+            log.close()
+        return sorted(seen)
+
+    print(json.dumps({"one": sweep(False), "two": sweep(True)}))
+""")
+
+
+def test_f297_a_sized_input_with_a_bad_row_stores_nothing_under_one_allocation_failure():
+    """F-297 (dur-s-6): CPython 3.12 drops a generator's error when one allocation fails as it releases the generator's
+    frame, and list() then ends early with no error. The facade checks a sized input in such a generator: under one
+    failure, extend() of a list with a bad last row stored the rows before it and returned, and extend(ts, objs) stored
+    a chunk and raised zip()'s ValueError. One allocation fails at a time: no call returns, none stores a row."""
+    _need_set_nomemory()
+    got = _child(_F297_SCRIPT)
+    for form, seen in got.items():
+        assert all(kind != "returned" and rows == 0 for kind, rows in seen), f"{form}: {seen}"
+        assert ["TypeError", 0] in seen, f"{form}: the bad row was not reached: {seen}"
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["pairs", "two containers"])
+def test_f297_a_check_that_ends_early_stores_nothing(monkeypatch, two):
+    """F-297: when the facade's check of a sized input ends before its loop does, as CPython 3.12 ends it when it
+    drops the check's error, extend() raises MemoryError before it stores a row, in both forms."""
+    real = Timelog._valid_pairs
+
+    def early(self, rows, insert_on_error, done):   # three rows, then the end a dropped error makes
+        it = real(self, rows, insert_on_error, [])
+        for _ in range(3):
+            yield next(it)
+
+    monkeypatch.setattr(Timelog, "_valid_pairs", early)
+    log = Timelog(maintenance="disabled")
+    with pytest.raises(MemoryError, match="ended early"):
+        if two:
+            log.extend(range(10), [None] * 10)
+        else:
+            log.extend([(i, None) for i in range(10)])
+    assert len(log) == 0
+    log.close()
+
+
 class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type
     def __copy__(self):
         return _CACHED

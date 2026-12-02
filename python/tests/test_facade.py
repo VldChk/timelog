@@ -377,7 +377,7 @@ class TestWriteOverheads:
 
         log = Timelog()
         batch = [(1, "a"), (2, "b")]
-        assert all(a is b for a, b in zip(Timelog._valid_pairs(log, batch, None), batch, strict=True))
+        assert all(a is b for a, b in zip(Timelog._valid_pairs(log, batch, None, []), batch, strict=True))
         log.close()
 
 

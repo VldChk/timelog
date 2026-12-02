@@ -1216,7 +1216,9 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 # ---- facade/extend-contract (CP3): validate first (F-007), invalid timestamps (F-019), skip counts (F-128), facade
 # overheads (F-107), the raw extend item parse (F-099), and F-133 item 9 (its spec puts it in this unit) ------------
 PYF = "python/timelog/__init__.py"
-mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n        return iter(tuple(pairs)) if sized else pairs\n",
+mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n            if not done:\n"
+                                   "                raise MemoryError(\"extend(): the input's check ended early; nothing was stored\")\n"
+                                   "        return iter(pairs) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
 mut("F-007-note", "py", "killed", (PYT, "    PyObject* own = committed > 0\n",
@@ -1248,8 +1250,8 @@ mut("F-133-item9", "py", "killed", (PYF, "            if isinstance(objects, (st
 
 # ---- facade/extend-like-append (CP3, owner D2 and D3 of 26 Oct): an iterator streams up to its bad row (F-007 under
 # D3); insert_on_error, which 2.0 removes, warns. F-019's row above is re-expressed for the new default --------------
-mut("F-007-stream", "py", "killed", (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
-                                     "        return iter(tuple(pairs))   # MUTANT: every input is read whole\n"),
+mut("F-007-stream", "py", "killed", (PYF, "        return iter(pairs) if sized else pairs\n",
+                                     "        return iter(list(pairs))   # MUTANT: every input is read whole\n"),
     why="extend() reads an iterator whole before storing it; D3 streams it, so a bad row keeps the chunks before it "
         "(test_f007_an_iterator_streams_up_to_its_invalid_timestamp)")
 mut("F-019-deprecated", "py", "killed", (PYF, "        if insert_on_error is not None:\n            warnings.warn(",
@@ -4127,8 +4129,8 @@ for _name, _suite, _why, *_edits in [
       "            for (size_t i = 0; i < n; i++) {\n                Py_DECREF(objs[i]);\n            }\n"
       "            committed += n;\n            n = 0;\n            continue;\n        }\n        if (n == chunk_cap) {\n            tl_status_t st;\n")),
     ("PL-31", "durability", "a sized extend() drops its last row",
-     (PYF, "        return iter(tuple(pairs)) if sized else pairs\n",
-      "        return iter(tuple(pairs)[:-1]) if sized else pairs   # MUTANT\n")),
+     (PYF, "        return iter(pairs) if sized else pairs\n",
+      "        return iter(pairs[:-1]) if sized else pairs   # MUTANT\n")),
     ("PL-32", "durability", "to_numpy() reads one row short", (PYF, "            n = len(it)\n", "            n = max(0, len(it) - 1)   # MUTANT\n")),
     ("PL-33", "durability", "to_dict() stops one row early", (PYF, "            while len(it):\n", "            while len(it) > 1:   # MUTANT\n")),
     ("PL-34", "durability", "an iterator counts two rows consumed per row: len(it) and the exports run short",

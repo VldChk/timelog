@@ -2764,7 +2764,7 @@ error_seq:
         PyObject* item = PyIter_Next(it); /* new ref or NULL */
         if (item == NULL) {
             /* F-267: also a Ctrl-C that came at the input's end, which can
-             * free it whole (the facade's checked tuple) */
+             * free it whole (the facade's checked list) */
             if (PyErr_Occurred() || PyErr_CheckSignals() < 0) {
                 goto error_stream;
             }

@@ -374,7 +374,8 @@ class Timelog(_CTimelog):
     # bulk_append() in C and by extend() here; the raw _timelog extend()
     # does not check it.
 
-    def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None) -> Generator[tuple[int, object]]:
+    def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None,
+                     done: list[bool]) -> Generator[tuple[int, object]]:
         """Yield the validated (ts, obj) pairs of rows, for extend().
 
         A row is checked as append() checks its arguments (F-019): a non-pair
@@ -388,6 +389,10 @@ class Timelog(_CTimelog):
         The floor is read once per call: it lives in C and changes only at
         init/reopen. An exact int in range passes the caller's own tuple
         through (F-107).
+
+        done gets True when the loop ends: CPython 3.12 can drop the
+        generator's error under memory exhaustion, and list() then ends early
+        with no error (F-297).
         """
         floor = _CTimelog._min_ts_floor(self)
         lo = TL_TS_MIN if floor is None else floor
@@ -420,6 +425,7 @@ class Timelog(_CTimelog):
                 elif type(row) is not tuple:
                     row = (ts, obj)
                 yield row
+            done.append(True)
         finally:
             if skipped:
                 self._extend_skipped += skipped
@@ -518,6 +524,7 @@ class Timelog(_CTimelog):
                           "without it an invalid timestamp raises, as in append()", DeprecationWarning,
                           skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
         sized = hasattr(rows, "__len__")
+        done: list[bool] = []   # the check's loop ended: on 3.12 list() can end early, its error dropped (F-297)
         if objects is not None:
             if isinstance(objects, (str, bytes, bytearray)):
                 raise TypeError("extend() objects must be a sequence of "
@@ -529,24 +536,30 @@ class Timelog(_CTimelog):
                 # Check the timestamps whole and hold only them (F-223): the
                 # caller's int objects, 8 B/row, a converted timestamp about
                 # 40; the C stream builds each pair from zip as it reads it.
-                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None)))
+                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None, done)))
+                if not done:
+                    raise MemoryError("extend(): the input's check ended early; nothing was stored")
                 return zip(ts, objects, strict=True)
             rows = zip(rows, objects, strict=True)
-        pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error)
+        pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error, done)
         # Validate everything first: a bad row stores nothing (F-007). The
         # C stream then commits in bounded chunks (memtable bound,
-        # per-chunk backpressure), not as one engine batch. tuple() takes a
-        # list: 3.14's tuple() of a generator builds a PyList_New(16) list,
-        # which free-threaded CPython crashes in when its item array cannot
-        # be allocated (F-295).
-        # ponytail: the tuple holds every row for the call (8 B/row, about
-        # 100 B/row when a timestamp is converted, e.g. numpy.int64, and
-        # 65 B/row for two-argument rows under insert_on_error=True), and
-        # the list 8 to 9 B/row more until the tuple is built; a second
-        # validating pass over a list avoids both if that matters.
+        # per-chunk backpressure), not as one engine batch: it reads the
+        # checked list, which only this call holds, through an iterator,
+        # since an exact list takes its one-batch path. list() grows by
+        # appends: 3.14's tuple() of a generator builds a PyList_New(16)
+        # list, which free-threaded CPython crashes in when its item array
+        # cannot be allocated (F-295).
+        # ponytail: the list holds every row for the call (8 B/row, 15 on
+        # 3.14t while it grows; about 96 B/row when a timestamp is converted,
+        # e.g. numpy.int64, and 65 B/row for two-argument rows under
+        # insert_on_error=True); a second validating pass over the input
+        # avoids it if that matters.
         if sized:
             pairs = list(pairs)
-        return iter(tuple(pairs)) if sized else pairs
+            if not done:
+                raise MemoryError("extend(): the input's check ended early; nothing was stored")
+        return iter(pairs) if sized else pairs
 
     if TYPE_CHECKING:
         def __setitem__(self, ts: SupportsIndex, obj: object, /) -> None: ...
