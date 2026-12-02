@@ -2933,3 +2933,61 @@ def test_f250_a_call_parses_its_own_copy_of_the_keywords(run_isolated):
         call(log.page_spans, (), D(t1=T(), t2=10, kind="segment")).close()
         print(json.dumps(policy))
     """)) == "silent"
+
+
+# One allocation failure at a time around Timelog(), the j-th after a full collection, in a child: a crash kills it.
+# j = 0..60, and 0..120 with a deprecated keyword, whose fold allocates more. The collection empties the tuple free
+# list and the tuple built after the arming takes back the one that the arming call freed, so the first two-item tuple
+# the constructor asks for is allocated. warnings.warn is replaced: the sweep is of timelog's own loops, and CPython's
+# warning code can crash there by itself. Its stand-in takes named parameters: a call through *args would build a
+# two-item tuple and free it, and the fold's loop would take that one back with no allocation to fail.
+_F314_SCRIPT = textwrap.dedent("""
+    import gc, json, warnings, _testcapi
+    from timelog import Timelog
+
+    def quiet(message, category=None, stacklevel=1, source=None, *, skip_file_prefixes=()):
+        pass
+
+    warnings.warn = quiet
+    gc.disable()
+
+    def sweep(n, **kw):
+        seen = []
+        for j in range(n):
+            out, keep, log = "returned", None, None   # keep: the last tuple goes before the collection, not after
+            gc.collect()
+            _testcapi.set_nomemory(j, j + 1)
+            keep = (j, out)
+            try:
+                log = Timelog(**kw)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                _testcapi.remove_mem_hooks()
+                out = type(e).__name__
+            _testcapi.remove_mem_hooks()
+            if log is not None:
+                log.close()
+            seen.append(out)
+        return seen
+
+    print(json.dumps({"no option": sweep(61), "an option": sweep(61, maintenance="disabled"),
+                      "a deprecated keyword": sweep(121, maintenance="disabled", adaptive_target_records=500)}))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource, which turns the child's core dumps off, is POSIX only")
+def test_f314_the_constructor_survives_one_allocation_failure_after_a_collection():
+    """F-314: CPython 3.12 to 3.15 with a GIL releases a dict's items iterator it has not tracked yet when the
+    iterator's result tuple cannot be allocated, and the process dies: a debug build aborts, a release build writes
+    through a null pointer. The facade looped over a dict's items twice in every Timelog(), so one failed allocation
+    in the constructor lost every open log. It walks keys now. Here one allocation fails at a time around three
+    constructor calls, right after a full collection: the child lives, and each call raises MemoryError or returns.
+    The child starts with core dumps off, as red it dies of a signal."""
+    import resource
+
+    _need_set_nomemory()
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F314_SCRIPT], capture_output=True, text=True,
+                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    for how, seen in json.loads(proc.stdout.strip().splitlines()[-1]).items():
+        assert set(seen) == {"MemoryError", "returned"}, f"{how}: {seen}"
+        assert seen[-8:] == ["returned"] * 8, f"{how}: the sweep ended before the constructor's last allocation: {seen}"

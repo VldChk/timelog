@@ -152,6 +152,34 @@ class LayerAStaticCheckTests(unittest.TestCase):
             with self.subTest(ok=ok):
                 self.assertEqual(layer_a.scan_c_text("bindings/cpython/include/timelogpy/py_compat.h", ok), [])
 
+    def test_f314_a_dict_s_items_view_in_the_package_is_flagged(self) -> None:
+        rel = "python/timelog/__init__.py"   # CPython with a GIL crashes when the view's iterator cannot get its tuple
+        for bad in ("    out = {k: v for k, v in options.items() if k not in _FLAT}\n",
+                    "        for name, value in self._options.items ():\n", "    rows = list(d.items())\n"):
+            with self.subTest(bad=bad):
+                self.assertTrue(layer_a.check_dict_items(rel, bad), "not flagged")
+        for ok in ("    out = {k: options[k] for k in options if k not in _FLAT}\n", "    n = len(items)\n",
+                   "    for key in group.keys():\n"):
+            with self.subTest(ok=ok):
+                self.assertEqual(layer_a.check_dict_items(rel, ok), [])
+        self.assertEqual(layer_a.check_dict_items(rel, "x = 1\n\nfor k, v in d.items():\n")[0].split(":")[1], "3")
+
+    def test_f314_the_gate_reads_the_package_s_python_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel, text in (("bindings/cpython/src/m.c", "int x(void);\n"),
+                              ("python/timelog/_api.py", "for k, v in d.items():\n    pass\n")):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            _git(root, "init", "-q")
+            _git(root, "add", ".")
+            err = io.StringIO()
+            with mock.patch.object(layer_a, "ROOT", root), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = layer_a.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("python/timelog/_api.py:1: a dict's items view", err.getvalue())
+
     def test_f145_live_tree_is_clean(self) -> None:
         if not (layer_a.ROOT / ".git").exists():
             self.skipTest("not a git checkout (the matrix runs demo/tests in a copy without the binding "

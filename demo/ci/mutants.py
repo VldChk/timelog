@@ -4093,6 +4093,33 @@ mut("F-287-ours", "py", "killed",   # VF-DUR-P-2: verify-dur-p's plant PC
         "3.13t, comes in the input's error's place with no note and no cause, so the note of the rows stored and the "
         f"error that stopped the call are both lost ({_PC})")
 
+# ---- contract round 2, unit S0 (F-299 to F-310, F-314): the outside review's small fixes ----------------------------
+_F314 = "test_f314_the_constructor_survives_one_allocation_failure_after_a_collection"
+_F314_WHY = ("CPython 3.12 to 3.15 with a GIL crashes when the result tuple of a dict's items iterator cannot be "
+             "allocated, so one failed allocation in Timelog() kills the process and every open log")
+mut("F-314", "py", "killed",
+    (PYF, "    out = {k: options[k] for k in options if k not in _FLAT}\n",
+     "    out = {k: v for k, v in options.items() if k not in _FLAT}   # MUTANT: the items view\n"),
+    kills=_F314, why=f"the fold of a deprecated keyword loops over the options' items view: {_F314_WHY} ({_F314})")
+mut("F-314-open", "py", "killed",
+    (PYF, "        self._options: dict[str, Any] = {k: dict(options[k]) if isinstance(options[k], dict) else options[k]\n"
+          "                                         for k in options}\n",
+     "        self._options: dict[str, Any] = {k: dict(v) if isinstance(v, dict) else v   # MUTANT: the items view\n"
+     "                                         for k, v in options.items()}\n"),
+    kills=_F314, why=f"the open saves its options by a loop over their items view: {_F314_WHY} ({_F314})")
+mut("F-314-guard", "ci", "killed",
+    (PYF, "    out = {k: options[k] for k in options if k not in _FLAT}\n",
+     "    out = {k: v for k, v in options.items() if k not in _FLAT}   # MUTANT: the items view\n"),
+    kills="test_f145_live_tree_is_clean",
+    why="a loop over a dict's items view in the package passes the Layer A gate: on a GIL build one failed allocation "
+        "there crashes the process (test_f145_live_tree_is_clean)")
+mut("F-314-rule", "ci", "killed",
+    (LA, '        if rel.startswith(PACKAGE_DIR) and rel.endswith(".py"):\n',
+     '        if rel.startswith(PACKAGE_DIR) and rel.endswith(".pyi"):   # MUTANT: the stubs only\n'),
+    kills="test_f314_the_gate_reads_the_package_s_python_files",
+    why="the Layer A gate reads no .py file of the package, so a loop over a dict's items view there passes "
+        "(test_f314_the_gate_reads_the_package_s_python_files)")
+
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
 # review.md 7.3: the planted losses whose "Must die in" names Y, and the rows it reuses for Y, the practical plan's 58,

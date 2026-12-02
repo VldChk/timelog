@@ -106,7 +106,8 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
         + [f"adaptive['{key}'] does nothing since 1.5" for key in dead])
         + "; timelog 2.0 removes them", DeprecationWarning,
         skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
-    out = {k: v for k, v in options.items() if k not in _FLAT}
+    # The keys, never the items view: CPython can crash in that view's iterator when an allocation fails (F-314).
+    out = {k: options[k] for k in options if k not in _FLAT}
     for name in flat:
         group, key = _FLAT[name]
         d = out[group] if group in out else (stored or {}).get(group)
@@ -301,8 +302,9 @@ class Timelog(_CTimelog):
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
         # What reopen() starts from (F-121): the options of this open, the
-        # group dicts copied so a caller reusing its dict does not change them.
-        self._options: dict[str, Any] = {k: dict(v) if isinstance(v, dict) else v for k, v in options.items()}
+        # group dicts copied so a caller reusing its dict does not change them. By key: F-314.
+        self._options: dict[str, Any] = {k: dict(options[k]) if isinstance(options[k], dict) else options[k]
+                                         for k in options}
         self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
 
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:

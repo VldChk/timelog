@@ -411,6 +411,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   to 3.15, crashes there, and timelog builds no such list. The copy takes `copy.copy`'s steps without its list, and
   3.13t makes none, as it would drop it. An error class's own copy code that builds lists can still crash in CPython
   (F-295, `docs/errors-and-retry-semantics.md`).
+- On a build with a GIL one failed allocation in `Timelog()` or `reopen()` no longer crashes the process. CPython
+  3.12 to 3.15 crashes in a loop over a dict's `.items()` when it cannot allocate the loop's result tuple, and every
+  open made such a loop. timelog walks keys now. Your own loop over `.items()`, and `log.extend(d.items())`, can
+  still crash there in CPython (F-314, `docs/errors-and-retry-semantics.md`).
 
 #### L1 windows
 
