@@ -32,7 +32,8 @@ per row:
           lock-free walker's handshakes, which only a sanitizer sees break (threaded)
   py-ft   Release extension on TL_PY_314T, pytest with PYTHON_GIL=0      py-dbg  the same on TL_PY_DBG (Py_DEBUG)
   py-ft-hooks  py-ft built with -DTL_PY_MODULE_TEST_HOOKS (the test seams): only the seam tests,
-          python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, with TL_REQUIRE_TEST_HOOKS=1
+          python/tests/test_ft_deadlocks.py and test_concurrency_stalls.py, and F-211's race test of
+          test_free_threading.py (F211_RACE), with TL_REQUIRE_TEST_HOOKS=1
   py-hooks  the same seam tests on a GIL build (TL_PY_313 with the seams): the GIL halves of F-002 and F-003
   py-tsanft  RelWithDebInfo TSan extension on TL_PY_TSANFT (free-threaded CPython built with TSan, as in the
           ft-tsan-full leg): only the races that need TSan to show (tests named in Suite.test); a report that the
@@ -118,6 +119,8 @@ PRISTINE_TIMEOUT = 3600  # a pristine suite run; a row's test command gets 3x th
 ROWS: list[dict] = []
 TIMED_OUT = " (timeout)"  # the end of a failure's name, when it ended by a timeout
 STOPS = {"py", "py-ft", "py-dbg", "py-ft-hooks", "py-hooks", "py-tsanft", "e2e", "oracle", "enum", "lf", *DURABILITY}  # first failure
+# the one seam test outside the two seam files: both hook suites run it too (harness-q B5)
+F211_RACE = "python/tests/test_free_threading.py::test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads"
 # An oracle row dies in a seeded run. Configurations 10 and 14 run the worker, so timing can fail them: only rows that
 # name them may die there.
 ORACLE_SEEDED = r"oracle_diff_model|oracle_fuzz_ops:(?!10:|14:|15:|16:)\d+:\d+:\d+(:\d+(:0(:\d+)?)?)?(?![:\d])"  # no readers
@@ -4630,6 +4633,22 @@ for _name, _suite, _why, *_edits in [
       "    }\n    PyErr_SetRaisedException(out);\n    return NULL;\n")),
 ]:
     mut(_name, _suite, "killed", *_edits, why=_why)
+# ---- harness-q B5 (F-211): close() and reopen() while a batch write registers its payloads -----------------------------
+# The write registers without the log's lock, takes the lock and compares the handle context it registered in with the
+# log's. No test reached the compare or the unlock (retriage-rule: 340 races right, both lines free to delete). The
+# race test places a close(), and a close() then reopen(), in that window by the seam TL_PY_TEST_NOTE_HOLD_US.
+_F211R = F211_RACE.split("::")[1]
+for _s in ("py-hooks", "py-ft-hooks"):
+    mut("F-211-nocompare", _s, "killed",
+        (PYT, "        if (rc == 0 && atomic_load_explicit(&self->handle_ctx, memory_order_acquire) == hctx) {\n",
+         "        if (rc == 0) {   /* MUTANT: the context it registered in is not compared */\n"),
+        why=f"a batch write that registered its payloads before a reopen() stores its rows in the new engine: they point "
+            f"at payloads the old context released, 200,000 rows with no payload alive ({_F211R})")
+    mut("F-211-nounlock", _s, "killed",
+        (PYT, "        if (rc == 0) {\n            TL_PY_UNLOCK(self);   /* reopened meanwhile */\n        }\n",
+         "        /* MUTANT: the lock stays held when the write starts over */\n"),
+        why=f"a batch write that starts over after a reopen() keeps the log's lock and waits for it for ever ({_F211R})",
+        accept="the defect is the hang: the write waits for the lock it holds, and the test's child is cut off")
 # ---- harness-q: what kills a durability row (PRD-41, retriage-check M10) and the suites' floors (DUR-Q-9) ------------
 _F261W = "test_f261_a_durability_row_dies_only_by_the_check_or_the_floor_it_names"
 mut("F-261-witness", "ci", "killed",
@@ -4816,8 +4835,8 @@ class Suite:
             env["TSAN_OPTIONS"] = "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0"
         runs = {"py": [["python/tests"], ["demo/tests", "--ignore=demo/tests/test_correctness_ci.py"]],  # e2e runs it
                 "e2e": [["demo/tests/test_correctness_ci.py"]],
-                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
-                "py-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py"]],
+                "py-ft-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py", F211_RACE]],
+                "py-hooks": [["python/tests/test_ft_deadlocks.py", "python/tests/test_concurrency_stalls.py", F211_RACE]],
                 "py-tsanft": [["python/tests/test_freethreaded_stress.py", "-k", "f177"]]}
         for tests in runs.get(self.name, [["python/tests"]]):
             rc, out = run(self.wrap([*pytest, *["-x"] * stop, "--timeout=120", "--timeout-method=thread", *tests]), log,

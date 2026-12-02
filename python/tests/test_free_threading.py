@@ -543,3 +543,92 @@ def test_f164_short_reads_next_to_an_appender_and_close(compat_runtime, run_isol
     assert out["ended_on_close"] == 8, f"a reader did not end on the closed error: {out}"
     assert "active reader" in out["refused"], f"close() with an open reader did not raise: {out}"
     assert out["bad"] == [], f"a short read returned a wrong answer: {out}"
+
+
+_F211_RACE = dedent(
+    """
+    import array, gc, json, sys, threading, weakref
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))   # on a regression the child can die of a signal
+    except ImportError:
+        pass
+    from timelog import Timelog, TimelogError
+
+    write, race, rounds, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+
+    class Pay:
+        __slots__ = ("__weakref__",)
+
+    out = []
+    for _ in range(rounds):
+        log = Timelog(maintenance="disabled")
+        objs = [Pay() for _ in range(n)]
+        refs = [weakref.ref(o) for o in objs]
+        ts = array.array("q", range(n))
+        at, go, how = threading.Event(), threading.Event(), []
+
+        def rows():   # extend(): the race comes at its input's half, a point of the caller's own code
+            for i, o in enumerate(objs):
+                if i == n // 2:
+                    at.set()
+                    go.wait()
+                yield i, o
+
+        def writer():
+            try:
+                log.bulk_append(ts, objs) if write == "bulk_append" else log.extend(rows())
+                how.append("stored")
+            except TimelogError as e:
+                how.append(f"{type(e).__name__}: {e}")
+
+        h0 = Timelog._test_holds()
+        t = threading.Thread(target=writer)
+        t.start()
+        while Timelog._test_holds() == h0 and not at.is_set():   # until the write is in its window: a count, no sleep
+            pass
+        log.close()
+        if race == "reopen":
+            log.reopen(maintenance="disabled")
+        go.set()
+        t.join()
+        holds, rows_stored = Timelog._test_holds() - h0, 0 if log.closed else len(log)
+        del objs
+        gc.collect()
+        alive = sum(r() is not None for r in refs)   # what the log still holds: the test dropped its own references
+        log.close()
+        gc.collect()
+        out.append({"how": how[0], "holds": holds, "rows": rows_stored, "alive": alive,
+                    "left": sum(r() is not None for r in refs)})
+    print(json.dumps(out))
+    """
+)
+
+
+@pytest.mark.parametrize("write, race", [("bulk_append", "close"), ("bulk_append", "reopen")])
+def test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads(run_isolated, monkeypatch, write, race):
+    """F-211: a write of more than 4,096 payloads registers them before it takes the log's lock, then compares the
+    handle context it registered in with the log's current one. Twenty times another thread runs close(), or close()
+    and reopen(), inside that window of a bulk_append() of 200,000 distinct payloads. The window is placed by the seam
+    TL_PY_TEST_NOTE_HOLD_US, which holds each registered chunk detached, so it works on a GIL build too, where no
+    thread switch falls there by itself; the other thread waits for the first hold by its count, never by a sleep.
+    A close() alone refuses the write, and every payload is freed once the test drops its own references. After a
+    reopen() the write takes its registrations back and starts over in the new context: every row is stored, each
+    with its payload alive, and close() frees them all. Without the compare the rows of the new engine point at
+    payloads the old context released; without the unlock the write waits for its own lock for ever.
+    extend() joins this test as one more `write` value: its race point is its input's half (the child's rows())."""
+    from timelog import _timelog
+
+    if not getattr(_timelog, "_TEST_HOOKS", False):
+        if os.environ.get("TL_REQUIRE_TEST_HOOKS") == "1":
+            pytest.fail("TL_REQUIRE_TEST_HOOKS=1 but _timelog was built without -DTL_PY_MODULE_TEST_HOOKS")
+        pytest.skip("needs _timelog built with -DTL_PY_MODULE_TEST_HOOKS (matrix legs py-313-hooks, py-314t-hooks)")
+    n, chunks = 200_000, 49   # 49 registrations of 4,096 payloads: 49 holds for each pass over the batch
+    if write == "bulk_append":
+        monkeypatch.setenv("TL_PY_TEST_NOTE_HOLD_US", "3000")   # the child's: set before it starts
+    rounds = run_isolated(_F211_RACE, write, race, 20, n, timeout=90)
+    for r in rounds:   # no row or every row; a stored row keeps its payload; a refused write and close() free them
+        assert r["rows"] in (0, n) and r["alive"] == r["rows"] and r["left"] == 0, f"{r} in {rounds}"
+    want = ({"how": "TimelogError: Timelog is closed", "holds": chunks, "rows": 0} if race == "close" else
+            {"how": "stored", "holds": 2 * chunks, "rows": n})
+    assert [{k: r[k] for k in want} for r in rounds] == [want] * 20, f"trigger not reached: {rounds}"

@@ -432,7 +432,8 @@ def leg_py_313_hooks(L: Leg) -> None:
     pkg = L.stage("313-hooks", L.build("py-313-hooks", "Release", py=py, wrap=seams))
     L.pytest(py, pkg, {"TL_REQUIRE_TEST_HOOKS": "1"},
              ["python/tests/test_concurrency_stalls.py", "python/tests/test_ft_deadlocks.py",
-              "python/tests/test_durability.py"])  # F-261's slice, with faults here
+              "python/tests/test_free_threading.py::test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads",
+              "python/tests/test_durability.py"])  # F-211's race test, a seam test too; F-261's slice, with faults here
 
 
 def leg_py_asan(L: Leg) -> None:
