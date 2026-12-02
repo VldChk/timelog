@@ -1661,13 +1661,15 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* A log its finalizer closed while readers pinned it (then resurrected)
      * still owns its handle_ctx: refuse while those readers live, since they
-     * pin payloads that only this object reports to the GC. Read under
-     * core_lock, where close() detaches it and the publication below replaces
-     * it (F-174). A closed log takes no new pins, so a zero stays zero until
-     * the publication drops the context. */
+     * pin payloads that only this object reports to the GC. Read, and with
+     * no reader left detached, under core_lock, where close() detaches it
+     * too (F-174). A closed log takes no new pins, so a zero stays zero. */
     TL_PY_LOCK(self);
     tl_py_handle_ctx_t* prev = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
     uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
+    if (prev_pins == 0) {
+        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    }
     TL_PY_UNLOCK(self);
     if (prev_pins != 0) {
         TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
@@ -1676,6 +1678,12 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             (unsigned long long)prev_pins);
         return -1;
     }
+    /* The kept context goes here (F-299): its payloads' finalizers run while
+     * the log reads closed and the caller holds `initializing`, with no lock
+     * held, so a close() from one finds a closed log and a reopen() the
+     * guard. After the publication below, such a close() closed the new
+     * engine inside this call, which then returned with the log closed. */
+    tl_py_handle_ctx_decref(prev);   /* NULL-safe */
 
     static char* kwlist[] = {
         "time_unit",             /* s - string */
@@ -2066,7 +2074,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
      * via _set_min_ts_floor() (resetting it here would open a no-guard
      * window for an append racing the reopen). */
     TL_PY_LOCK(self);
-    prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
     atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);
@@ -2079,7 +2086,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     atomic_store_explicit(&self->tl, tl, memory_order_release);
     atomic_store_explicit(&self->closed, 0, memory_order_release);
     TL_PY_UNLOCK(self);
-    tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
 }
 

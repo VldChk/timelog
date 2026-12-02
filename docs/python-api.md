@@ -111,7 +111,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   an exported memoryview), the body's exception propagates and the log closes the way its finalizer does: it reads
   as closed at once, the open readers keep reading their snapshots, and the engine and its maintenance thread close
   when the last one ends. The payloads then stay alive until a second `close()`, a `reopen()` or the collection of
-  the log.
+  the log. A `reopen()` releases them first, while the log still reads closed, and then opens the new engine, so
+  nothing their `__del__` does reaches the new log. A `reopen()` that raises may have released them too.
 - `close()` discards all data; Timelog is in-memory and nothing survives close.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.

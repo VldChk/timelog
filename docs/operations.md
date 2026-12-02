@@ -128,6 +128,14 @@
 - A `__del__` may call the log, and a drain it starts does nothing. During
   `close()` a write from it raises `TimelogError`. A `close()` from it closes
   the log under the caller: that call returns normally and the next raises.
+  `reopen()` is the exception: it releases the payloads a closed log kept
+  (`docs/python-api.md`, Lifecycle) before it opens the new engine, so their
+  `__del__` finds the log closed: a write or read from it raises
+  `TimelogError`, a `close()` does nothing, a `reopen()` raises
+  `TimelogError` ("Timelog initialization already in progress"), and the
+  outer `reopen()` then returns with the log open and empty. A `reopen()`
+  from a `__del__` that `close()` runs does open the log: that `close()`
+  returns with the log open and empty.
 - An open reader (iterator, `PageSpan`, view) delays the release of
   payloads whose records were inserted before it opened and physically
   removed (by a flush or a compaction) after it opened, even when the

@@ -3045,3 +3045,67 @@ def test_f301_no_other_string_of_the_caller_stops_at_a_nul():
             for method in (log.page_spans, log.views):
                 with pytest.raises(ValueError, match="embedded null character"):
                     method(0, 10, kind=kind)
+
+
+@pytest.mark.parametrize("act", ["close", "reopen", "append", "raise", "another thread"])
+def test_f299_reopen_releases_the_kept_payloads_before_it_opens(act, monkeypatch):
+    """F-299: a `with log:` body that raised under an open reader leaves the log closed with its payloads kept until
+    reopen(). The open published the new engine and only then released them, so a kept payload whose __del__ called
+    close() closed the new engine inside reopen(), which returned normally with the log closed; one that appended
+    wrote into the new log. reopen() now releases them first: a __del__ finds a closed log, with the initialization
+    guard set, and so does another thread, held here by events while the release runs."""
+    import threading
+
+    log = Timelog(maintenance="disabled")
+    seen, unraisable = [], []
+    in_del, sampled = threading.Event(), threading.Event()
+    monkeypatch.setattr(sys, "unraisablehook", lambda u: unraisable.append(u.exc_type))
+
+    class Payload:
+        def __del__(self):
+            seen.append(("closed", log.closed))
+            try:
+                if act == "close":
+                    log.close()
+                elif act == "reopen":
+                    log.reopen()
+                elif act == "append":
+                    log.append(5, "from the finalizer")
+                elif act == "raise":
+                    raise RuntimeError("the finalizer fails")
+                else:
+                    in_del.set()
+                    seen.append(("the other thread answered", sampled.wait(60)))
+            except _timelog.TimelogError as e:
+                seen.append(("refused", str(e)))
+
+    def sample():
+        if in_del.wait(60):
+            seen.append(("another thread reads closed", log.closed))
+        sampled.set()
+
+    log.append(1, Payload())
+    it = iter(log[0:10])
+    with pytest.raises(RuntimeError, match="the body fails"), log:
+        raise RuntimeError("the body fails")
+    it.close()
+    assert log.closed and not seen, "trigger not reached: the closed log keeps its payload"
+    thread = threading.Thread(target=sample)
+    if act == "another thread":
+        thread.start()
+    log.reopen()
+    if act == "another thread":
+        thread.join(60)
+    assert not log.closed, "reopen() returned with the log closed"
+    assert seen == {
+        "close": [("closed", True)],
+        "reopen": [("closed", True), ("refused", "Timelog initialization already in progress")],
+        "append": [("closed", True), ("refused", "Timelog is closed")],
+        "raise": [("closed", True)],
+        "another thread": [("closed", True), ("another thread reads closed", True), ("the other thread answered", True)],
+    }[act]
+    assert unraisable == ([RuntimeError] if act == "raise" else [])
+    assert len(log) == 0                       # empty: nothing the finalizer did reached the new engine
+    log.append(2, None)
+    assert len(log) == 1
+    log.close()

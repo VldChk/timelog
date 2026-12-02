@@ -4214,6 +4214,15 @@ mut("F-301-untrack", "py", "killed",
     why="the call's private copy of its keywords is tracked again once it holds the group dict as read (3.12 and "
         "3.13 track a dict on such an insert): a converter reaches it through gc.get_objects(), clears it, and frees "
         "a str option the open still reads (test_f250_a_call_holds_its_keyword_arguments)")
+_F299 = "test_f299_reopen_releases_the_kept_payloads_before_it_opens"
+mut("F-299", "py", "killed",
+    (PYT, "    tl_py_handle_ctx_decref(prev);   /* NULL-safe */\n", "    /* MUTANT: released after the publication */\n"),
+    (PYT, "    atomic_store_explicit(&self->closed, 0, memory_order_release);\n    TL_PY_UNLOCK(self);\n    return 0;\n",
+     "    atomic_store_explicit(&self->closed, 0, memory_order_release);\n    TL_PY_UNLOCK(self);\n"
+     "    tl_py_handle_ctx_decref(prev);   /* MUTANT: the kept payloads go after the publication */\n    return 0;\n"),
+    kills=_F299, why="reopen() releases the payloads a closed log kept after it published the new engine: a kept "
+                     "payload's __del__ that calls close() closes the new engine inside reopen(), which returns "
+                     f"normally with the log closed, and one that appends writes into the new log ({_F299})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
