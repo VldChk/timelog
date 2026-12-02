@@ -4253,6 +4253,15 @@ mut("F-306-body", "py", "killed",
      "    int body_raised = 0 && PyTuple_GET_SIZE(args) > 0;   /* MUTANT: the block's error is not looked at */"),
     kills=_F306, why="a `with span:` block that raises with a memoryview of span.timestamps alive ends in close()'s "
                      f"BufferError in place of the block's own error ({_F306})")
+# F-309 is a 3.12-only defect and no suite builds on 3.12, so the row plants 3.12's probe in the 3.13+ branch that the
+# py suite compiles: a subinterpreter switches PyGILState_Check() off there too.
+mut("F-309", "py", "killed",
+    (PYH, "    PyThreadState* ts = PyThreadState_GetUnchecked();\n",
+     "    PyThreadState* ts = PyGILState_Check() ? PyThreadState_Get() : NULL;   /* MUTANT: 3.12's probe */\n"),
+    kills="f309_detached_last_decref_after_a_subinterpreter_was_created",
+    why="the handle code takes PyGILState_Check() for an attached thread state: once a subinterpreter was created it "
+        "answers 1 from every thread, and the last decref with no thread state, which is guarded to leak, dies in "
+        "CPython's fatal error (f309_detached_last_decref_after_a_subinterpreter_was_created)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

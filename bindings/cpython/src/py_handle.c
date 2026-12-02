@@ -274,10 +274,12 @@ static void tl_py_live_free_tables(tl_py_live_table_t* tab)
 
 /*
  * The interpreter owning the currently-attached Python thread state, or NULL
- * if none is attached. On 3.13+ this asks the right free-threaded question
- * ("is a thread state attached?", via PyThreadState_GetUnchecked) rather than
- * "is the GIL held?" (PyGILState_Check), which does not track attachment under
- * Py_GIL_DISABLED. On 3.12 (no free-threaded build) the two are equivalent.
+ * if none is attached. This asks "is a thread state attached?", never "is the
+ * GIL held?" (PyGILState_Check): that one does not track attachment under
+ * Py_GIL_DISABLED, and CPython 3.12 to 3.14 switch it off for the whole
+ * process once a subinterpreter is created, after which it answers 1 from
+ * every thread (F-309: on 3.12 PyInterpreterState_Get() then died with no
+ * thread state). 3.12 has the call under its private name.
  * Used both to capture ctx->interp and to probe it, so the two never diverge.
  */
 static PyInterpreterState* tl_py_current_interp_or_null(void)
@@ -287,10 +289,10 @@ static PyInterpreterState* tl_py_current_interp_or_null(void)
     }
 #if PY_VERSION_HEX >= 0x030D0000
     PyThreadState* ts = PyThreadState_GetUnchecked();
-    return (ts != NULL) ? PyThreadState_GetInterpreter(ts) : NULL;
 #else
-    return PyGILState_Check() ? PyInterpreterState_Get() : NULL;
+    PyThreadState* ts = _PyThreadState_UncheckedGet();
 #endif
+    return (ts != NULL) ? PyThreadState_GetInterpreter(ts) : NULL;
 }
 
 static int tl_py_attached_to_interp(const tl_py_handle_ctx_t* ctx)
