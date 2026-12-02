@@ -929,7 +929,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
-- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra.
+- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra. A numpy that is installed and fails on a missing
+  module of its own raises that module's `ModuleNotFoundError` as it is (F-304).
 - `to_numpy()` raises the payload's own conversion error when the error's class refuses the row note: an `add_note`
   that raised came out in its place. An error object that a payload raises again takes the note of a row once, not
   once per export (F-303).

@@ -472,7 +472,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   shape-compatible with `bulk_append` (values come back converted, not as the
   original objects).
 - numpy is an optional dependency, imported lazily by `to_numpy` only;
-  `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package.
+  `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package. Without numpy,
+  `to_numpy()` raises `ModuleNotFoundError` with that advice; when numpy is installed and its own import fails on
+  another missing module, that module's `ModuleNotFoundError` comes out as it is.
 
 ## Zero-Copy Views
 

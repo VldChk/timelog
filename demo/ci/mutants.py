@@ -4177,6 +4177,18 @@ mut("F-303-ctrl-c", "py", "killed",
     kills="test_f303_a_ctrl_c_in_add_note_passes",
     why="a Ctrl-C taken while to_numpy() adds its note is dropped with the note, and the payload's error comes out in "
         "its place (test_f303_a_ctrl_c_in_add_note_passes)")
+_F304 = "test_f304_a_numpy_that_lacks_a_module_of_its_own_is_not_called_missing"
+mut("F-304", "py", "killed",
+    (PYF, "            if exc.name != \"numpy\":   # numpy is installed and a module of its own is missing: no advice fits (F-304)\n",
+     "            if False:   # MUTANT: every missing module reads as numpy missing\n"),
+    kills=_F304, why="a numpy that is installed and fails on a missing module of its own is reported as numpy missing, "
+                     f"with the advice to install it ({_F304})")
+mut("F-304-never", "py", "killed",
+    (PYF, "            if exc.name != \"numpy\":   # numpy is installed and a module of its own is missing: no advice fits (F-304)\n",
+     "            if True:   # MUTANT: no advice at all\n"),
+    kills="test_f230_to_numpy_without_numpy_names_the_extra",
+    why="to_numpy() without numpy no longer names the timelog-lib[numpy] extra "
+        "(test_f230_to_numpy_without_numpy_names_the_extra)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

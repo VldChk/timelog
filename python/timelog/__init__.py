@@ -914,6 +914,8 @@ class Timelog(_CTimelog):
         try:
             import numpy as np
         except ModuleNotFoundError as exc:
+            if exc.name != "numpy":   # numpy is installed and a module of its own is missing: no advice fits (F-304)
+                raise
             raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc
 
         value_dtype = np.dtype(np.float64 if dtype is None else dtype)
