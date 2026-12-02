@@ -772,6 +772,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   everything but `min_ts` and `mostly_ordered_default` to the defaults:
   `time_unit` `"ms"`, a background worker, `busy_policy` `"raise"`. For the
   defaults, create a new `Timelog()`.
+- A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
+  that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
+  engine with the saved options of the old one (F-300).
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises

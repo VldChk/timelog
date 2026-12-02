@@ -4102,10 +4102,9 @@ mut("F-314", "py", "killed",
      "    out = {k: v for k, v in options.items() if k not in _FLAT}   # MUTANT: the items view\n"),
     kills=_F314, why=f"the fold of a deprecated keyword loops over the options' items view: {_F314_WHY} ({_F314})")
 mut("F-314-open", "py", "killed",
-    (PYF, "        self._options: dict[str, Any] = {k: dict(options[k]) if isinstance(options[k], dict) else options[k]\n"
-          "                                         for k in options}\n",
-     "        self._options: dict[str, Any] = {k: dict(v) if isinstance(v, dict) else v   # MUTANT: the items view\n"
-     "                                         for k, v in options.items()}\n"),
+    (PYF, "        for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids\n"
+          "            value = options[name]\n",
+     "        for name, value in options.items():   # MUTANT: the items view\n"),
     kills=_F314, why=f"the open saves its options by a loop over their items view: {_F314_WHY} ({_F314})")
 mut("F-314-guard", "ci", "killed",
     (PYF, "    out = {k: options[k] for k in options if k not in _FLAT}\n",
@@ -4119,6 +4118,20 @@ mut("F-314-rule", "ci", "killed",
     kills="test_f314_the_gate_reads_the_package_s_python_files",
     why="the Layer A gate reads no .py file of the package, so a loop over a dict's items view there passes "
         "(test_f314_the_gate_reads_the_package_s_python_files)")
+_F300 = "test_f300_a_reopen_that_raises_leaves_the_log_closed_with_its_options"
+mut("F-300", "py", "killed",
+    (PYF, "        self._options = saved\n",
+     "        self._options = {**saved, **{k: dict(folded[k]) for k in folded if isinstance(folded[k], dict)}}   "
+     "# MUTANT: the copy after the open\n"),
+    kills=_F300,
+    why="the group dicts are copied after the native open: a copy that raises leaves the log open on the new engine "
+        f"with the options of the old one, and the next reopen() refuses ({_F300})")
+mut("F-300-early", "py", "killed",
+    (PYF, "        super().__init__(**native)\n",
+     "        self._options = saved   # MUTANT: saved before the open\n        super().__init__(**native)\n"),
+    kills=_F300,
+    why="the options are saved before the native open: a reopen() the open refuses leaves the refused options saved, "
+        f"and a reopen() with no argument then fails as that call did ({_F300})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

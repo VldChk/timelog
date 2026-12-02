@@ -297,15 +297,21 @@ class Timelog(_CTimelog):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        super().__init__(**options)
+        # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
+        # reusing its dict does not change them. It is whole before the native open, which reads the copies, and
+        # nothing that can fail follows that open: a call that raises leaves the log closed with the options it
+        # had (F-300). By key, never the items view: F-314.
+        saved: dict[str, Any] = {}
+        native: dict[str, Any] = {}
+        for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids
+            value = options[name]
+            native[name] = saved[name] = dict(value) if isinstance(value, dict) else value
+        saved.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
+        super().__init__(**native)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
-        # What reopen() starts from (F-121): the options of this open, the
-        # group dicts copied so a caller reusing its dict does not change them. By key: F-314.
-        self._options: dict[str, Any] = {k: dict(options[k]) if isinstance(options[k], dict) else options[k]
-                                         for k in options}
-        self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
+        self._options = saved
 
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:
         """Reopen a closed Timelog, empty, with its previous options updated by changes.
@@ -314,7 +320,8 @@ class Timelog(_CTimelog):
         included (min_ts=None clears the floor). adaptive and compaction are
         replaced as a whole: pass the full dict (a deprecated flat keyword, such
         as adaptive_target_records, changes only its key). For the default
-        configuration, create a new Timelog().
+        configuration, create a new Timelog(). A call that raises opens
+        nothing and keeps the options the log had.
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")

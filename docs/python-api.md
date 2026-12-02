@@ -97,7 +97,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
   as `adaptive_target_records` changes only its key of the stored dict. A `reopen()` warns once for the deprecated
   settings it passes, not for those the log was opened with. For a fresh default configuration, create a new
-  `Timelog()`.
+  `Timelog()`. A `reopen()` that raises opens nothing and saves nothing: the log keeps the options it had, and the
+  next `reopen()` starts from them.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
   progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its

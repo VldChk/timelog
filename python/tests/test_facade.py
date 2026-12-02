@@ -1595,6 +1595,63 @@ class TestReopenConfig:
         with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
             log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error
 
+    def test_f300_a_reopen_that_raises_leaves_the_log_closed_with_its_options(self):
+        """F-300: the facade copied the group dicts after the native open, so a reopen() that raised there left the
+        log open on the new engine with the saved options of the old one: the next reopen() refused, and after a
+        close() it brought the old options back. Each call the open makes into a group dict fails in turn here (a
+        dict subclass's __iter__, keys and __getitem__), through reopen(), configure() and __init__, and so does the
+        native open: the log is closed after each, and a reopen() with no argument opens it with the options it
+        had."""
+        from timelog import Timelog
+
+        class Group(dict):
+            calls = fail_at = 0
+
+            def _tick(self):
+                Group.calls += 1
+                if Group.calls == Group.fail_at:
+                    raise RuntimeError("the options dict fails")
+
+            def __iter__(self):
+                self._tick()
+                return super().__iter__()
+
+            def keys(self):
+                self._tick()
+                return super().keys()
+
+            def __getitem__(self, key):
+                self._tick()
+                return super().__getitem__(key)
+
+        log = Timelog(maintenance="disabled", adaptive={"target_records": 500})
+        log.close()
+        log.reopen(adaptive=Group(target_records=1000))   # no failure: counts the calls
+        total = Group.calls
+        log.close()
+        log.reopen(adaptive={"target_records": 500})
+        log.close()
+        assert total >= 2, "trigger not reached: the open made no call into the group dict"
+        fails = [("reopen", k) for k in range(1, total + 1)] + [("configure", total), ("reopen", "the native open")]
+        for method, k in fails:
+            bad = k == "the native open"
+            Group.calls, Group.fail_at = 0, 0 if bad else k
+            with pytest.raises(TypeError if bad else RuntimeError):
+                getattr(log, method)(adaptive=Group(target_records="x" if bad else 1000))
+            Group.fail_at = 0
+            assert log.closed, f"{method}, call {k}: the log is open"
+            log.reopen()
+            assert _window_after(log) == 500, f"{method}, call {k}: not the options before the call"
+            log.close()
+        fresh = Timelog.__new__(Timelog)
+        Group.calls, Group.fail_at = 0, total
+        with pytest.raises(RuntimeError):
+            fresh.__init__(maintenance="disabled", adaptive=Group(target_records=1000))
+        Group.fail_at = 0
+        assert fresh.closed, "__init__: the log is open"
+        fresh.__init__(maintenance="disabled")
+        fresh.close()
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog
