@@ -4230,6 +4230,18 @@ mut("F-308", "py", "killed",
     why="repr() of an iterator prints the open form `[t1..)` whenever its range ends at TL_TS_MAX: range(0, TL_TS_MAX) "
         "and until(TL_TS_MAX), both bounded, read as since(0) and all() "
         "(test_f308_an_iterator_bounded_at_ts_max_prints_its_end)")
+_F307 = "test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved"
+mut("F-307", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "    Py_DECREF(list);\n    pytimelogiter_cleanup(self);\n    return NULL;\n",
+     "    Py_DECREF(list);   /* MUTANT: the iterator stays open and advanced */\n    return NULL;\n"),
+    kills=_F307, why="next_batch() drops the rows it fetched when the append of one fails and raises MemoryError with "
+                     "the iterator open and advanced: a caller who catches the error and reads on gets the rows after "
+                     f"a gap of 4,097 rows or more ({_F307})")
+mut("F-307-span", "py", "killed",
+    ("bindings/cpython/src/py_span_iter.c", "        tl_pagespan_view_release(&view);\n        pagespaniter_cleanup(self);\n",
+     "        tl_pagespan_view_release(&view);   /* MUTANT: the iterator stays open and advanced */\n"),
+    kills=_F307, why="a PageSpanIter whose span object cannot be allocated raises MemoryError open and advanced: a "
+                     f"caller who reads on gets the spans after the one it lost, a page of rows passed over ({_F307})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

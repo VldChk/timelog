@@ -93,7 +93,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
-| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
+| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged. A reader that raised it after it fetched a row or a span is closed | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
 | Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search, or from an error whose notes it does not read, see below | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group or error. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |

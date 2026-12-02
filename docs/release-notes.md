@@ -883,6 +883,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `repr()` of an iterator whose range ends at `TL_TS_MAX`, such as `log.range(0, TL_TS_MAX)` or
   `log.until(TL_TS_MAX)`, prints that end: `<TimelogIter [0..9223372036854775807) remaining=3>`. It printed the open
   form `[0..)`, which is `since(0)`'s. Both read the same rows, since no record is at `TL_TS_MAX` (F-308).
+- A `MemoryError` from `next_batch()` or from a `PageSpanIter` closes the reader when it comes after rows or a span
+  were fetched, as one from `next()` does. `next_batch()` raised it with the iterator open and past the rows it had
+  dropped, 4,097 or more on a GIL build, and a `PageSpanIter` past a span: code that caught the error and read on
+  got the rows after a gap. Reading on now yields nothing: start the read again (F-307).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

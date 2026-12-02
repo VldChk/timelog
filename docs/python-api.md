@@ -319,6 +319,9 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 - `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed. It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
 - `close()` releases its snapshot and may be called again. `closed` is `True` once closed or exhausted.
 - `with log.range(t1, t2) as it:` closes it at the end of the block.
+- A `MemoryError` from `next()` or `next_batch()` that comes after a row was fetched closes the iterator: the rows
+  that call fetched are not returned, and reading on yields nothing. Start the read again. A `PageSpanIter` closes
+  the same way when a span it fetched cannot be returned.
 
 ## Delete API
 

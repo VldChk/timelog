@@ -338,8 +338,11 @@ static PyObject* PyPageSpanIter_iternext(PyPageSpanIter* self)
     PyObject* span = PyPageSpan_FromView(&view, timelog_ref);
     Py_XDECREF(timelog_ref);
     if (span == NULL) {
-        /* Creation failed; release the view's owner ref. */
+        /* Creation failed; release the view's owner ref. The cursor moved
+         * past this span: close, so a caller who reads on gets no span after
+         * a gap (F-307). */
         tl_pagespan_view_release(&view);
+        pagespaniter_cleanup(self);
         return NULL;
     }
     return span;

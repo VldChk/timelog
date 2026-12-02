@@ -426,7 +426,10 @@ static PyObject* PyTimelogIter_next_batch(PyTimelogIter* self, PyObject* arg_n)
     return list;
 
 fail:
+    /* The cursor moved past the rows of the dropped list: close, as a failed
+     * row does, so a caller who reads on gets no rows after a gap (F-307). */
     Py_DECREF(list);
+    pytimelogiter_cleanup(self);
     return NULL;
 }
 

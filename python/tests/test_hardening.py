@@ -3140,3 +3140,97 @@ def test_f308_an_iterator_bounded_at_ts_max_prints_its_end():
     it.close()
     assert repr(it) == "<TimelogIter closed>"
     log.close()
+
+
+# One allocation failure at a time inside next_batch(n) and inside a PageSpanIter's next(), in a child. The sweep is
+# every allocation of the call from the last preallocated row on: total() finds the call's allocation count.
+_F307_SCRIPT = textwrap.dedent("""
+    import json, sysconfig, _testcapi
+    from timelog import Timelog
+
+    ROWS = 20000
+    N = 40 if sysconfig.get_config_var("Py_GIL_DISABLED") else 5000   # a GIL build appends from row 4,097 on
+
+    def batch(log, fresh, n, k):
+        it = log.all()
+        got = err = None
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            got = it.next_batch(n)
+        except MemoryError as e:
+            err = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        if err is None:
+            it.close()
+            return "returned" if [o for _, o in got] == fresh[:n] else "returned other rows"
+        if it.closed:
+            return "closed"
+        return f"open, {ROWS - sum(1 for _ in it)} row(s) passed over"
+
+    def spans(log, fresh, n, k):
+        it = log.views()
+        held, i, err = [None] * 64, 0, None   # the loop's own statements allocate nothing: a MemoryError is next()'s
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            for span in it:
+                held[i] = span
+                i += 1
+        except MemoryError as e:
+            err = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        seen = sum(len(span) for span in held[:i])
+        for span in held[:i]:
+            span.close()
+        if err is None:
+            it.close()
+            return "returned" if seen == ROWS else "returned other rows"
+        if it.closed:
+            return "closed"
+        for span in it:
+            seen += len(span)
+            span.close()
+        return f"open, {ROWS - seen} row(s) passed over"
+
+    def total(read, log, fresh, n):   # the call's allocations: the least k at which it returns
+        lo, hi = 0, 4 * ROWS
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if read(log, fresh, n, mid).startswith("returned"):
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo
+
+    def main():
+        log = Timelog(maintenance="disabled")
+        log.extend((i % 200, i) for i in range(ROWS))   # small timestamps: CPython allocates no int per row read
+        log.flush()
+        fresh = [o for _, o in log.all()]
+        out = {"next_batch": {}, "views": {}}
+        first = 0 if N < 4096 else total(batch, log, fresh, 4096) - 2
+        for read, name, ks in ((batch, "next_batch", range(first, total(batch, log, fresh, N))),
+                               (spans, "views", range(total(spans, log, fresh, 0)))):
+            for k in ks:
+                kind = read(log, fresh, N, k)
+                out[name][kind] = out[name].get(kind, 0) + 1
+        log.close()
+        print(json.dumps(out))
+
+    main()
+""")
+
+
+def test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved():
+    """F-307: next_batch() fetches a row from the iterator and then stores it: past the 4,096 preallocated slots, and
+    for every row on a free-threaded build, by an append that can fail. The call then dropped the rows it had fetched
+    and raised MemoryError with the iterator open and advanced, so a caller who caught the error and read on got the
+    rows after a gap. A PageSpanIter did the same when the span object could not be allocated: a page of rows passed
+    over. Both now close, as a failed row always did, and reading on yields nothing. A failure before the cursor moved
+    leaves the reader open with nothing passed over."""
+    _need_set_nomemory()
+    out = _child(_F307_SCRIPT)
+    for reader, seen in out.items():
+        assert not [kind for kind in seen if kind not in ("closed", "open, 0 row(s) passed over")], f"{reader}: {seen}"
+        assert seen.get("closed"), f"{reader}: no allocation failed inside the read: {seen}"
