@@ -28,8 +28,8 @@ bound and the gap they leave.
    binding and the facade. Checks: `tla/binding/Outcome.tla`, and `demo/ci/durability.py`, the harness L1. Bound: one
    loader, one call with up to 4 failures or two calls with one each, inputs of up to 3 chunks; L1 checks the programs
    it draws, 40 in every py leg of the test matrix. Gap: threads beside the loader, CPython's internals beyond the
-   failures the model lists, and a signal handler that lets out another write's `TimelogBusyError`, which the docs do
-   not yet rule out: F-296, `OCp_*` below. Owner item 24's docs fix adds that rule.
+   failures the model lists, and a signal handler that lets out another write's `TimelogBusyError`, which the docs
+   rule out: F-296, `OCp_*` below.
 2. A write's waits. A write that waits for a lock or for room in the sealed queue ends, and then reports its rows as
    the docs say; a busy flush stores no row twice. Layer: the binding's locks, the engine's backpressure and
    `tl_flush`'s hand-off. Checks: `tla/binding/WriterLock.tla`, `tla/binding/Backpressure.tla` and
@@ -234,10 +234,10 @@ Drain2 and Drain3 keep their TLA+ translation under the PlusCal; `pcal.trans` re
 
 ### The outcome channel: `tla/binding/Outcome.tla`
 
-What a write tells its caller at 2e4d8dd: whether it returned, the exception it raised, that exception's type and
-`extend()` note, and whether it changed an error other code holds. RecordLife checks what the engine stores; this model
-checks what the caller is told about it. Each operator names the lines of `bindings/cpython/src/py_timelog.c`,
-`python/timelog/__init__.py` or `python/timelog/_api.py` it stands for at 2e4d8dd.
+What a write tells its caller at 2e4d8dd, with FO-2's change: whether it returned, the exception it raised, that
+exception's type and `extend()` note, and whether it changed an error other code holds. RecordLife checks what the
+engine stores; this model checks what the caller is told about it. Each operator names the lines of
+`bindings/cpython/src/py_timelog.c`, `python/timelog/__init__.py` or `python/timelog/_api.py` it stands for at 2e4d8dd.
 
 - Calls: `append`, `bulk_append`, `delete_range` and `delete_before` in C, the facade's deletes, and `extend()` by its
   three paths: a stream that stores chunks of 1,024 rows, a sized input checked whole before a row is stored, and the
@@ -257,7 +257,8 @@ checks what the caller is told about it. Each operator names the lines of `bindi
   means nothing, unless the docs' observable rule sends it to count the window, which gives the true count: after a
   `MemoryError`, `SystemError`, `RecursionError`, `KeyboardInterrupt` or a signal handler's own exception from any
   write, and after any other error of `extend()`. A handler's own exception has a class of its own in the model, as
-  a program knows the exceptions its handlers raise.
+  a program knows the exceptions its handlers raise. The writes run under `busy_policy="raise"`: another policy only
+  drops a write's own `TimelogBusyError`, so its outcomes are among these, and the rule names no policy.
 
 Invariants, in every state:
 
@@ -266,13 +267,16 @@ Invariants, in every state:
 - HeldUnchanged: no write changes the notes, cause or context of an error other code holds.
 
 Each clause of that rule is a constant, so a run shows which ones the tip needs. The clauses split the errors by
-class, so an outcome needs exactly one. `RelaxEdge`: a `MemoryError` or `SystemError` does not prove that nothing was
-stored, the docs' memory-exhaustion bullets. `RelaxStack`: nor does a `RecursionError`, the stack's-end bullet.
-`RelaxSig`: a `KeyboardInterrupt`, or a signal handler's own exception, can follow a stored write, the Ctrl-C bullet.
-`RelaxD6`: any other `extend()` error without its note does not prove it either, as a note can be missing near
-memory exhaustion or the stack's end. `HandlerBusy` lets a signal handler raise another write's `TimelogBusyError`;
-the docs do not yet rule it out, and the tip's configurations leave it off, see `OCp_*` below.
-`Variant` plants one historical bug, its fix's diff reverted at the tip; the module's header lists each one's commit.
+class, so an outcome needs exactly one. `RelaxEdge`: a `MemoryError` or `SystemError` from any write does not prove
+that nothing was stored, the docs' memory-exhaustion bullets. Until COORD-31 the docs named only a write under
+`busy_policy="raise"` or one a Ctrl-C interrupted, so a write under another policy whose signal handler's exception
+CPython replaced read as storing nothing; no program can see that replacement. `RelaxStack`: nor does a
+`RecursionError`, the stack's-end bullet. `RelaxSig`: a `KeyboardInterrupt`, or a signal handler's own exception, can
+follow a stored write, the Ctrl-C bullet. `RelaxD6`: any other `extend()` error without its note does not prove it
+either, as a note can be missing near memory exhaustion or the stack's end, which the stack's-end bullet says too.
+`HandlerBusy` lets a signal handler raise another write's `TimelogBusyError`; the docs rule it out, so the tip's
+configurations leave it off, and `OCp_*` below show the loss when one does. `Variant` plants one historical bug, its
+fix's diff reverted at the tip; the module's header lists each one's commit.
 
     cd docs/internals/formal/tla/binding
     java -XX:+UseParallelGC -Xmx3g -XX:MaxDirectMemorySize=640m -jar "$TLA2TOOLS" -workers 1 \
@@ -285,12 +289,12 @@ it. One worker gives the shortest traces.
 
 | Configuration | What it runs | Result |
 |---|---|---|
-| `OC_tip_f1.cfg` | 1 call, 1 failure, every call kind and input shape, GIL build | no error, 245 states, depth 3 |
+| `OC_tip_f1.cfg` | 1 call, 1 failure, every call kind and input shape, GIL build | no error, 243 states, depth 3 |
 | `OC_tip_f4.cfg` | 1 call, 4 failures | no error, 261 states, depth 3 |
 | `OC_ft314_f4.cfg` | 1 call, 4 failures, 3.14t: a unique object can read as shared at the stack's end | no error, 261 states, depth 3 |
 | `OC_ft313_f4.cfg` | 1 call, 4 failures, 3.13t: every object reads as shared | no error, 209 states, depth 3 |
-| `OC_tip_c2_f1.cfg` | 2 calls, 1 failure each | no error, 59,781 states, depth 5 |
-| `OC_cov_f2.cfg` | 1 call, 2 failures, HandlerBusy on, no VIEW and no invariant: the coverage dump | no error, 140,779 states |
+| `OC_tip_c2_f1.cfg` | 2 calls, 1 failure each | no error, 58,807 states, depth 5 |
+| `OC_cov_f2.cfg` | 1 call, 2 failures, HandlerBusy on, no VIEW and no invariant: the coverage dump | no error, 141,223 states |
 | `OCr_noD6.cfg` | RelaxD6 off, 2 failures | LoaderExact fails, 3-state trace, 256 states: `extend()` of a source that fails after one chunk; the keep list's allocation fails, so the input's error comes with no note |
 | `OCr_noSig.cfg` | RelaxSig off, 2 failures | LoaderExact fails, 3-state trace, 256 states: an `append` is stored, then a Ctrl-C's `KeyboardInterrupt` comes with no note |
 | `OCr_noEdgeStack.cfg` | RelaxEdge and RelaxStack off, 2 failures | LoaderExact fails, 3-state trace, 256 states: CPython replaces an `append`'s own `TimelogBusyError` with a `MemoryError` as it unwinds |
@@ -300,7 +304,7 @@ it. One worker gives the shortest traces.
 | `OCr_noStack_ft313_close_f1.cfg` | RelaxStack off, 3.13t, the same close path, 1 failure | LoaderExact fails, 3-state trace, 34 states: the same |
 | `OCr_noStack_ft313_noclose_f3.cfg` | RelaxStack off, 3.13t, every call kind but the close path, 3 failures | LoaderExact fails, 3-state trace, 166 states: the stream's `MemoryError` build meets the stack's end, and its `RecursionError` comes with no note |
 | `OCr_noStack_ft314_noclose_f4.cfg` | RelaxStack off, 3.14t, every call kind but the close path, 4 failures | LoaderExact fails, 3-state trace, 199 states: the same, as the note's write fails |
-| `OCp_handlerBusy.cfg` | HandlerBusy on: a signal handler lets out another write's TimelogBusyError | LoaderExact fails, 3-state trace, 255 states |
+| `OCp_handlerBusy.cfg` | HandlerBusy on: a signal handler lets out another write's TimelogBusyError, which the docs forbid | LoaderExact fails, 3-state trace, 255 states |
 | `OCp_handlerBusy_ext.cfg` | the same, extend() only | LoaderExact fails, 3-state trace, 173 states |
 | `OCv_F264.cfg` | F-264, 7b5f9a7 reverted: a plain MemoryError takes the note in place | NoForeignNote fails, 2-state trace, 165 states |
 | `OCv_F265.cfg` | F-265, 6871d00: another write's TimelogBusyError passes as is | LoaderExact fails, 3-state trace, 17,219 states |

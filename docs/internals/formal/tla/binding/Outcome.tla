@@ -45,8 +45,10 @@
 (* note; HeldUnchanged, no write changes the notes, cause or context of   *)
 (* an error other code holds.                                             *)
 (*                                                                        *)
-(* Variant "tip" is the code at 2e4d8dd. Each other value plants one      *)
-(* historical bug, its fix's diff reverted at the tip:                    *)
+(* Variant "tip" is the code at 2e4d8dd, with FO-2's change: what a       *)
+(* failed TimelogError build for another call's outcome raised takes the  *)
+(* call's note, by tl_py_made. Each other value plants one historical     *)
+(* bug, its fix's diff reverted at the tip:                               *)
 (*  F264    7b5f9a7: a plain MemoryError takes the note in place          *)
 (*  F265    6871d00: another write's TimelogBusyError is not converted    *)
 (*  F266    af02119: another extend()'s note is not dropped               *)
@@ -79,10 +81,10 @@ CONSTANTS Variant,     \* "tip", or a planted bug, above
           Shapes,      \* what code a call runs raises: subset of AllShapes
           Build,       \* "gil"; "ft314", 3.14t; "ft313", 3.13t
           RelaxD6,     \* an extend() error without its note: a note can be missing (D6, owner items 3, 14, 21)
-          RelaxEdge,   \* a MemoryError or SystemError does not prove nothing was stored (F-263, F-277)
+          RelaxEdge,   \* a MemoryError or SystemError from any write does not prove nothing was stored (F-263, F-277)
           RelaxStack,  \* a RecursionError does not prove it either: the stack's end (F-286, owner item 14)
           RelaxSig,    \* a KeyboardInterrupt, or a signal handler's own exception, may follow a stored write (F-267)
-          HandlerBusy  \* a signal handler can let out another write's TimelogBusyError (item 1: the docs allow it)
+          HandlerBusy  \* a signal handler can let out another write's TimelogBusyError (F-296: the docs forbid it)
 
 AllKinds == {"append", "bulk", "delC", "delF", "extStream", "extSized", "extClose"}
 ExtendKinds == {"extStream", "extSized", "extClose"}
@@ -268,6 +270,12 @@ Made(m, b, keep, exc) ==
          IF ~u.r THEN Ret(Step(u.m, "what its build raised comes in exc's place"), [err |-> NULL, exc |-> b.v])
          ELSE Bind(Noted(Step(u.m, "what its build raised takes the notes"), b.v, keep), LAMBDA n :
                 Ret(n.m, [err |-> n.r.v, exc |-> exc])))
+\* FO-2's notes for what a failed TimelogError build raised (py_timelog.c:722): own alone, or none when own is NULL or
+\* its list cannot be built
+OwnList(m, own) ==
+  IF ~own.ok THEN Ret(m, [ok |-> FALSE, ns |-> <<>>])
+  ELSE Ret(m, [ok |-> TRUE, ns |-> <<own.note>>])
+       \cup {[m |-> f.m, r |-> [ok |-> FALSE, ns |-> <<>>]] : f \in Faults(m, "own note list", {"A"})}
 
 \* The notes as the binding reads them: [listed, unread, ns]. The tip, tl_py_notes (py_timelog.c:569-584): unknown
 \* unless an exact list in __dict__, and unknown when an allocation in the read fails.
@@ -322,16 +330,18 @@ KeepLoop(m, acc, ns) ==
 
 Finish(m, err, same) == IF same THEN Ret(m, err) ELSE Ret(Chain(m, err), err)   \* SetCause(err, exc) (:788-791)
 
-\* tl_py_renote (py_timelog.c:711-799): the error a write raises for exc, an error of code it called, with own,
+\* tl_py_renote (py_timelog.c:712-807): the error a write raises for exc, an error of code it called, with own,
 \* extend()'s note of the rows stored. sig: the second pass (F-274). close: the facade's close path (F271).
 RECURSIVE Renote(_, _, _, _, _), Body(_, _, _, _, _), Change(_, _, _, _, _, _, _), Fallback(_, _, _, _, _, _),
           TleFallback(_, _, _, _, _)
 Renote(m, exc, own, sig, close) ==
   Bind(IF Variant = "F271" /\ close THEN Ret(m, FALSE) ELSE Foreign(m, exc, 0), LAMBDA w :
     IF ~w.r THEN Body(w.m, exc, own, sig, close)
-    ELSE Bind(Make(Step(w.m, "another call's outcome"), "TLE", "TimelogError"), LAMBDA b :   \* :714-724
+    ELSE Bind(Make(Step(w.m, "another call's outcome"), "TLE", "TimelogError"), LAMBDA b :   \* :715-733
            IF b.r.ok THEN Body(b.m, b.r.v, own, sig, close)   \* TimelogError raised from exc
-           ELSE Ret(b.m, b.r.v)))                             \* :719-721: what its build raised, in exc's place
+           ELSE Bind(OwnList(b.m, own), LAMBDA ol :           \* :720-730: what its build raised takes the call's note
+                  Bind(Made(ol.m, b.r, ol.r, exc), LAMBDA md :   \* by tl_py_made, raised from exc (FO-2)
+                    IF md.r.err # NULL THEN Finish(md.m, md.r.err, FALSE) ELSE Ret(md.m, md.r.exc)))))
 \* :726-750: the notes read (:729), keep (:730), the loop (:735-745), own (:746-749), change (:734)
 Body(m, exc, own, sig, close) ==
   Bind(ReadNotes(m, exc), LAMBDA nr :
@@ -520,8 +530,8 @@ Rows(kind, shape) == CASE kind = "extClose" -> NChunks + 1
                           [] OTHER -> 1
 
 -----------------------------------------------------------------------------
-(* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:81-95), memory exhaustion, the stack's  *)
-(* end and Ctrl-C (:143-174), and the recipe (:176-205).                                                       *)
+(* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:83-97), memory exhaustion, the stack's  *)
+(* end and Ctrl-C (:145-179), and the recipe (:181-210).                                                     *)
 
 RECURSIVE AllExt(_, _), MemExt(_, _), HasBusy(_, _)
 \* the extend() notes on e and on every member, as an except* loader reads them, the error's own first
@@ -529,10 +539,11 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
-\* The docs' observable rule (:143-174): with no extend() note, count the window after a MemoryError or
-\* SystemError (RelaxEdge, :149-154), a RecursionError (RelaxStack, :161-164), a KeyboardInterrupt or a signal
-\* handler's own exception (RelaxSig, :168-171), and after any other error of extend() (RelaxD6, :143-148 and
-\* :153-154). Each switch is one clause, split by class, so an outcome needs exactly one.
+\* The docs' observable rule (:145-179): with no extend() note, count the window after a MemoryError or
+\* SystemError from any write (RelaxEdge, :151-156), a RecursionError (RelaxStack, :164-168), a KeyboardInterrupt or
+\* a signal handler's own exception (RelaxSig, :172-176), and after any other error of extend() (RelaxD6, :145-150,
+\* :155-156 and :164-168). Each switch is one clause, split by class, so an outcome needs exactly one. A busy policy
+\* other than "raise" only drops the write's own TimelogBusyError, so no clause names one (COORD-31).
 Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
               \/ RelaxStack /\ x.cls = "Rec"
               \/ RelaxSig /\ x.cls \in {"KI", "SigGen"}

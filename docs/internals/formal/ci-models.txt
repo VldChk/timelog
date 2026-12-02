@@ -5,7 +5,8 @@
 # that no longer fails is a mismatch, as is a pass that fails, and a pass whose distinct states differ from its
 # count: a run with no error finds the same count with any number of workers. A count at an error depends on the
 # worker count, and a liveness error's also on when TLC checks liveness. Every count is from a run with two workers,
-# as CI runs it: the whole list's, or for FW-1's four Backpressure rows, the run of those rows that changed them.
+# as CI runs it: the whole list's, or for FW-1's four Backpressure rows and FO-2's two Outcome rows, the run of
+# those rows that changed them.
 
 # RecordLife: the cached-reader bound and every planted bug that stops within 1.4 million states
 .       RecordLife   RL_cache.cfg                      pass                  4270508
@@ -49,11 +50,11 @@ binding FlushPublish FP_bug_if.cfg                     HandOff               148
 binding FlushPublish FP_bug_raise.cfg                  HandOff               71
 
 # The outcome channel
-binding Outcome      OC_tip_f1.cfg                     pass                  245
+binding Outcome      OC_tip_f1.cfg                     pass                  243   # FO-2
 binding Outcome      OC_tip_f4.cfg                     pass                  261
 binding Outcome      OC_ft314_f4.cfg                   pass                  261
 binding Outcome      OC_ft313_f4.cfg                   pass                  209
-binding Outcome      OC_tip_c2_f1.cfg                  pass                  59781
+binding Outcome      OC_tip_c2_f1.cfg                  pass                  58807   # FO-2
 binding Outcome      OCr_noD6.cfg                      LoaderExact           256
 binding Outcome      OCr_noSig.cfg                     LoaderExact           256
 binding Outcome      OCr_noEdgeStack.cfg               LoaderExact           256
