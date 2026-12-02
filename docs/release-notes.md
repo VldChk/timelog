@@ -871,6 +871,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `min_ts` names neither. A value outside an option's range, such as
   `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
   in 1.4.0.
+- A key of `adaptive` or `compaction` is known by its whole text. A known name followed by a NUL character and
+  more text, such as `"target_records\0x"`, opened the log and its value was never read; it now raises `ValueError`
+  ("Unknown key ..."), and the message shows the whole key, as `repr()` does. A key of a `str` subclass whose hash or
+  equality is not `str`'s was accepted the same way: its value is now read. Two keys with the same text raise
+  `ValueError` (F-301).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and

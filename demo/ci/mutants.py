@@ -4189,6 +4189,31 @@ mut("F-304-never", "py", "killed",
     kills="test_f230_to_numpy_without_numpy_names_the_extra",
     why="to_numpy() without numpy no longer names the timelog-lib[numpy] extra "
         "(test_f230_to_numpy_without_numpy_names_the_extra)")
+_F301 = "test_f301_a_group_key_is_known_by_its_whole_text"
+mut("F-301", "py", "killed",
+    (PYT, "        while (i < nkeys && PyUnicode_CompareWithASCIIString(key, known_keys[i]) != 0) {\n",
+     "        const char* ks = PyUnicode_AsUTF8(key);   /* MUTANT: up to the first NUL */\n"
+     "        if (ks == NULL) {\n            rc = -1;\n            break;\n        }\n"
+     "        while (i < nkeys && strcmp(ks, known_keys[i]) != 0) {\n"),
+    kills=_F301, why="a key of adaptive= or compaction= is compared up to its first NUL: a known name, a NUL and more "
+                     f"text is accepted as that name, where the key nope raises ValueError ({_F301})")
+mut("F-301-read", "py", "killed",
+    (PYT, "    return rc == 0 ? out : NULL;\n",
+     "    return rc == 0 ? dict : NULL;   /* MUTANT: read by a lookup in the caller's dict */\n"),
+    kills=_F301, why="the open checks a key by its text and reads its value by a dict lookup: a str subclass key whose "
+                     f"hash and equality are not str's passes the check and its value is never read ({_F301})")
+mut("F-301-twice", "py", "killed",
+    (PYT, "        if (i == nkeys || twice) {\n",
+     "        if (i == nkeys) {   /* MUTANT: the second of two keys with one text replaces the first */\n"),
+    kills=_F301, why="two keys of one group dict with the same text are accepted, and the value of one is dropped with "
+                     f"no error ({_F301})")
+mut("F-301-untrack", "py", "killed",
+    (PYT, "        rc = PyDict_SetItemString(kwds, slot, out);\n        PyObject_GC_UnTrack(kwds);\n",
+     "        rc = PyDict_SetItemString(kwds, slot, out);   /* MUTANT: kwds is tracked again */\n"),
+    kills="test_f250_a_call_holds_its_keyword_arguments",
+    why="the call's private copy of its keywords is tracked again once it holds the group dict as read (3.12 and "
+        "3.13 track a dict on such an insert): a converter reaches it through gc.get_objects(), clears it, and frees "
+        "a str option the open still reads (test_f250_a_call_holds_its_keyword_arguments)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

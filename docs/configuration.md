@@ -56,7 +56,11 @@ or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
 values by their dict key (`adaptive['alpha'] must be finite`); the rules only
 the engine checks (the byte minimum, the sealed-run cap, the adaptive window
 bounds and `hysteresis_pct`) are listed together in one
-`Timelog(): invalid configuration: ...` message:
+`Timelog(): invalid configuration: ...` message. A key of `adaptive` or
+`compaction` is one of the names above, as a whole: any other key raises
+`ValueError` ("Unknown key ...", with the whole key as `repr()` shows it), a
+known name followed by a NUL character among them, and so do two keys with
+the same text (a `str` and a `str` subclass):
 
 | Parameter | Valid values |
 |---|---|

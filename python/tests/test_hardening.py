@@ -2879,8 +2879,9 @@ def test_f250_a_call_holds_its_keyword_arguments(run_isolated):
                 if i == 0: clear({"timestamps", "objects"})
                 if i < 2: return i
                 raise IndexError
-        def clear(keys):   # the caller's d and the call's own copy of it
-            for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+        def clear(keys):   # the caller's d and the call's own copy of it, which also holds a group dict as read (F-301)
+            for o in [o for o in gc.get_objects()
+                      if type(o) is dict and keys <= o.keys() <= keys | {"adaptive, as read"}]:
                 o.clear()
             if dead:
                 os._exit(3)   # an argument the call still uses was freed
@@ -2991,3 +2992,56 @@ def test_f314_the_constructor_survives_one_allocation_failure_after_a_collection
     for how, seen in json.loads(proc.stdout.strip().splitlines()[-1]).items():
         assert set(seen) == {"MemoryError", "returned"}, f"{how}: {seen}"
         assert seen[-8:] == ["returned"] * 8, f"{how}: the sweep ended before the constructor's last allocation: {seen}"
+
+
+class _LyingKey(str):
+    """A dict key whose text is a known name and whose hash and equality are not str's."""
+
+    def __hash__(self):
+        return 1
+
+    def __eq__(self, other):
+        return False
+
+
+@pytest.mark.parametrize("cls", [Timelog, _timelog.Timelog], ids=["facade", "_timelog"])
+@pytest.mark.parametrize("group, name", [("adaptive", "target_records"), ("compaction", "max_inputs")])
+def test_f301_a_group_key_is_known_by_its_whole_text(cls, group, name):
+    """F-301: the binding checked a key of adaptive= or compaction= by strcmp on its UTF-8 and read its value by a
+    dict lookup. A key with a NUL after a known name passed the check, and so did a str subclass whose hash and
+    equality are not str's: each was accepted and its value never read. The open now checks and reads by the key's
+    whole text: such a NUL key is unknown, the error shows the whole key, and a subclass key's value is read."""
+    def open_with(keys):
+        cls(maintenance="disabled", **{group: keys}).close()
+
+    for key in ("\0" + name, name[:3] + "\0" + name[3:], name + "\0", name + "\0x", name + "\udc80"):
+        with pytest.raises(ValueError) as exc_info:
+            open_with({key: 5})
+        assert str(exc_info.value) == f"Unknown key {key!r} in {group} dict", "the whole key, as repr() shows it"
+    with pytest.raises(ValueError, match="^Unknown key"):
+        open_with({name: 7, name + "\0x": 5})                # beside the true key too
+    with pytest.raises(ValueError, match=f"^Unknown key 'nope' in {group} dict$"):
+        open_with({"nope": 5})                               # a plain unknown key reads as before
+    option = re.escape(f"{group}['{name}']")
+    for key in (_LyingKey(name), type("Honest", (str,), {})(name)):
+        with pytest.raises(TypeError, match=rf"^Timelog\(\) {option}: "):
+            open_with({key: "no integer"})                   # its value is read, and refused as the plain key's is
+        open_with({key: 5})
+    with pytest.raises(ValueError, match=f"^Key '{name}' is in {group} dict twice$"):
+        open_with({name: 7, _LyingKey(name): 5})             # two keys with one text: neither value is dropped
+
+
+def test_f301_no_other_string_of_the_caller_stops_at_a_nul():
+    """F-301, the same kind: the other strings the binding compares with strcmp come through getargs' "s", which
+    refuses a NUL, so none is cut short there: the three str options and kind=."""
+    for option, good in (("time_unit", "ms"), ("maintenance", "disabled"), ("busy_policy", "flush")):
+        for value in ("\0" + good, good[:1] + "\0" + good[1:], good + "\0", good + "\0x"):
+            with pytest.raises(ValueError, match=rf"^Timelog\(\) {option}: embedded null character$"):
+                Timelog(**{"maintenance": "disabled", option: value})
+    with pytest.raises(TypeError):
+        Timelog(maintenance="disabled", **{"time_unit\0x": "ms"})   # a keyword's name is compared whole too
+    with Timelog(maintenance="disabled") as log:
+        for kind in ("\0segment", "seg\0ment", "segment\0", "segment\0x"):
+            for method in (log.page_spans, log.views):
+                with pytest.raises(ValueError, match="embedded null character"):
+                    method(0, 10, kind=kind)
