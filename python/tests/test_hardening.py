@@ -1067,6 +1067,201 @@ def test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call
     assert got["drops"] == 0, "the copy's error's __setattr__ ran"
 
 
+# One allocation failure at a time (k = 0..299) after an extend() input lets out another write's TimelogBusyError, in a
+# child: an allocation failure can upset the interpreter itself.
+_F265_MADE = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog, TimelogBusyError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def run(k):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            box = []
+            try:
+                busy.append(0, 0)   # another write: stored, and its TimelogBusyError comes
+            except TimelogBusyError as e:
+                box.append(e)
+            _testcapi.set_nomemory(k, k + 1)
+            raise box.pop()         # only the raise holds it
+        got = ["returned", "NoneType", None]
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
+        finally:
+            _testcapi.remove_mem_hooks()
+        got.append(len(log))
+        log.close()
+        return got
+
+    print(json.dumps([run(k) for k in range(300)]))
+""")
+
+
+def test_f265_what_a_failed_timelog_error_build_raised_keeps_the_call_s_note():
+    """FO-2 (F-265): when the TimelogError that takes another write's TimelogBusyError could not be built, the write
+    raised what that build raised, with no note and no cause, though only the write held it. It now takes the call's
+    note as tl_py_made gives it, raised from the busy error, as F-264's and F-287's builds do. One allocation fails at a
+    time after the input's raise: the build's MemoryError carries the note of the 1,024 rows stored, and no outcome is
+    the busy error itself. A free-threaded build before 3.14 counts every error as shared, so there it comes as is."""
+    import sysconfig
+
+    _need_set_nomemory()
+    out = _child(_F265_MADE)
+    kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in out})   # (type, cause, noted)
+    assert not [o for o in out if o[0] == "TimelogBusyError"], f"the busy error passed as the write's own: {kinds}"
+    made = [o for o in out if o[:2] == ["MemoryError", "TimelogBusyError"]]
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):
+        assert made, f"no MemoryError from the busy error: the build's came bare: {kinds}"
+    assert all(o[2:] == [[_NOTE.format(1024)], 1024] for o in made), made
+
+
+# The TimelogError build for another write's busy error fails with no allocation failure, as at the stack's end, and
+# then one allocation fails, the j-th from there (j = 0..39; None: none fails), in a child: a crash kills it. The
+# layout is _F295_SCRIPT's: stale one-item tuples where a new list's memory is, and the list free list empty ("cold")
+# or with four lists in it ("warm"). What the build raises is held by other code, or fresh, so it takes the note.
+_F295_OWN = textwrap.dedent("""
+    import gc, json, _testcapi
+    from timelog import Timelog, TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    held = RecursionError("as at the stack's end")
+    hold, how = [], []   # how: the run's j, cold and fresh
+
+    def failing_init(self, *args, **kwargs):
+        if type(self) is not TimelogError:      # TimelogBusyError inherits this __init__: its build must work
+            return Exception.__init__(self, *args)
+        j, cold, fresh = how
+        hold.append([[] for _ in range(300)])   # the list free list is empty now
+        if not cold:
+            a, b, c, d = [], [], [], []
+            del a, b, c, d                      # four lists back in it, each with its item pointer cleared
+        if j is not None:
+            _testcapi.set_nomemory(j, j + 1)
+        raise RecursionError("as at the stack's end") if fresh else held
+
+    TimelogError.__init__ = failing_init
+
+    def run(j, cold, fresh):
+        how[:] = j, cold, fresh
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            box = []
+            try:
+                busy.append(0, 0)   # another write: stored, and its TimelogBusyError comes
+            except TimelogBusyError as e:
+                box.append(e)
+            raise box.pop()         # only the raise holds it
+
+        tuples = [(object(),) for _ in range(40000)]   # stale one-item tuples: what a new list's memory then holds
+        keep = tuples[::2]
+        del tuples
+        gc.disable()
+        got = ["returned", "NoneType", None]
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
+        finally:
+            _testcapi.remove_mem_hooks()
+            gc.enable()
+        got.append(len(log))
+        del keep
+        log.close()
+        return got
+
+    out = {f"{'cold' if cold else 'warm'}, {'a fresh' if fresh else 'a held'} error":
+           [run(j, cold, fresh) for j in (None, *range(40))] for cold in (True, False) for fresh in (False, True)}
+    print(json.dumps({"out": out, "builds": len(hold)}))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource, which turns the child's core dumps off, is POSIX only")
+def test_f295_a_write_survives_a_failed_timelog_error_build_and_an_allocation_failure_after_it():
+    """F-295 in FO-2's branch: when the TimelogError for another write's TimelogBusyError cannot be built, tl_py_renote
+    builds a list of the call's note for what that build raised. Built as Py_BuildValue("[O]", own), which is
+    PyList_New(1), as fix-notes's patch first had it, that list crashed a free-threaded process when its item array
+    could not be allocated either, and every open log was lost; it starts empty and takes the note by an append. Here
+    the build fails as at the stack's end, with no allocation failure, and then one allocation fails, each of the 40
+    that follow in turn, with the list free list empty and with four lists in it, and with what the build raised held
+    by other code or fresh. The child lives through all of them; each write stored its 1,024 rows, no outcome is the
+    busy error itself, and an error carries the call's note or none (D6): a fresh error whose note list could not be
+    built comes from the busy error without it. The child starts with core dumps off, as red it dies of a signal."""
+    import resource
+
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("the crash is free-threaded CPython's: a GIL build's PyList_New(1) fails cleanly")
+    _need_set_nomemory()
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F295_OWN], capture_output=True, text=True,
+                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert got["builds"] == 4 * 41, f"trigger not reached: {got['builds']} TimelogError builds in 164 writes"
+    for how, (unfailed, *seen) in got["out"].items():
+        kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in seen})   # (type, cause, noted)
+        assert any(t == "MemoryError" for t, _, _ in kinds), f"{how}: no allocation failure was reached: {kinds}"
+        assert seen[-8:] == [unfailed] * 8, f"{how}: the sweep ended before the write's last allocation: {seen[-8:]}"
+        assert not [o for o in seen if o[0] == "TimelogBusyError"], f"{how}: the busy error passed as the write's own"
+        assert all(o[2:] in ([None, 1024], [[_NOTE.format(1024)], 1024]) for o in [unfailed, *seen]), f"{how}: {seen}"
+        if "fresh" in how and sys.version_info >= (3, 14):   # before 3.14 every error counts as shared: none is noted
+            assert ("RecursionError", "TimelogBusyError", False) in kinds, f"{how}: no note list failed: {kinds}"
+
+
+def test_f287_a_timelog_error_built_here_takes_the_notes_though_it_reads_as_shared(monkeypatch):
+    """VF-DUR-P-2 (F-287): tl_py_made writes the notes on a TimelogError it built whatever its reference count says,
+    as only this code holds it: one can read as shared near the stack's end on 3.14t, and always on 3.13t. Without that,
+    it came in the input's error's place with no note and no cause. Here TimelogError.__init__ keeps a reference to
+    each instance, so a fresh one reads as shared on every build. An extend() stores 1,024 rows, then its input raises
+    an error whose notes timelog does not read, alone or held: TimelogError takes the call's note, raised from it."""
+    from timelog import TimelogError
+
+    kept = []
+    init = TimelogError.__init__
+
+    def keeping(self, *args, **kwargs):
+        kept.append(self)   # a second reference: the TimelogError built reads as shared
+        init(self, *args, **kwargs)
+    monkeypatch.setattr(TimelogError, "__init__", keeping)
+
+    def make():
+        e = ValueError("upstream down")
+        e.__notes__ = (_NOTE.format(2048),)   # a tuple: notes timelog does not read
+        return e
+
+    held = make()
+    for how, err in (("alone", None), ("held", held)):
+        def rows(err=err):
+            yield from ((i, i) for i in range(1100))
+            raise make() if err is None else err
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(TimelogError) as ei:
+            log.extend(rows())
+        e = ei.value
+        assert (type(e.__cause__), getattr(e, "__notes__", None), len(log)) == \
+            (ValueError, [_NOTE.format(1024)], 1024), how
+        log.close()
+    assert len(kept) == 2, "trigger not reached: no TimelogError was built"
+
+
 def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
     """F-272 under F-294: the notes core reads an error's class before the copy, and the copy runs Python code, which
     can change that class. Here __copy__ gives it a __setattr__ that drops every write, so the note write does nothing

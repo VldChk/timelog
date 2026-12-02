@@ -762,7 +762,8 @@ static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
  * - F-265: another write's TimelogBusyError (stored, never retry), or a group
  *   that holds one (F-276) or another extend()'s note (F-281), becomes
  *   TimelogError from it: this write stored nothing but the rows the note
- *   names. If that cannot be built, its MemoryError says the same.
+ *   names. If that cannot be built, what its build raised says the same,
+ *   with the call's note as tl_py_made gives it (FO-2).
  * - F-266: another extend()'s note goes; own comes last (F-007).
  * - F-270: timelog changes no object other code can hold, such as a Future's
  *   stored exception, which every caller of result() raises, or CPython's
@@ -792,8 +793,18 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
             "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
             "or is too deep or too large to search, raised in code this write called: "
             "this write stored nothing but the rows an extend() note names");
-        if (err == NULL) {
-            Py_SETREF(exc, PyErr_GetRaisedException());
+        if (err == NULL) {   /* what that build raised takes the call's note when only this code holds it (FO-2) */
+            PyObject* raised = PyErr_GetRaisedException();
+            PyObject* notes = own != NULL ? PyList_New(0) : NULL;   /* empty, then appended: no PyList_New(1) (F-295) */
+            if (notes != NULL && PyList_Append(notes, own) < 0) {
+                Py_CLEAR(notes);   /* none built: it is missing (D6) */
+            }
+            PyErr_SetRaisedException(raised);
+            if ((err = tl_py_made(NULL, notes, &exc)) != NULL) {
+                PyException_SetCause(err, exc);   /* steals exc */
+                exc = err;
+            }
+            Py_XDECREF(notes);
             return exc;
         }
         PyException_SetCause(err, exc);   /* steals exc */
