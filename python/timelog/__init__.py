@@ -24,6 +24,7 @@ import warnings  # here, not in a write: an import near the stack's end can hang
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
 from itertools import repeat as _repeat
+from operator import index as _index
 from operator import itemgetter as _itemgetter
 from types import GeneratorType as _GeneratorType
 from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
@@ -121,6 +122,45 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
     return out
 
 
+class _ReadOnce:
+    """An option whose conversion runs the caller's code, its __index__ or __float__ (F-302).
+
+    The native open reads the value through this object, in its own order and with its own errors, and what it read
+    replaces the value in the options that reopen() starts from: that call then runs none of the caller's code.
+    """
+
+    __slots__ = ("_key", "_saved", "_value")
+
+    def __init__(self, saved: dict[Any, Any], key: object, value: Any) -> None:
+        self._saved, self._key, self._value = saved, key, value
+
+    def __index__(self) -> int:
+        self._saved[self._key] = n = _index(self._value)   # a TypeError here is the open's own, word for word
+        return n
+
+    def __float__(self) -> float:
+        self._saved[self._key] = x = float(self._value)
+        return x
+
+
+def _read_once(saved: dict[Any, Any], key: object) -> object:
+    """saved[key] as the native open gets it: itself, or in a _ReadOnce when converting it can run the caller's code.
+
+    An exact int, float, str or bool, None and a dict run none. Neither does a type with no __index__ and no
+    __float__: the open refuses it by its own name, and float() would parse a str or bytes that the open refuses.
+    """
+    value = saved[key]
+    kind = type(value)
+    if (value is None or kind in (int, float, str, bool) or isinstance(value, dict)
+            or not (hasattr(kind, "__index__") or hasattr(kind, "__float__"))):
+        return value
+    return _ReadOnce(saved, key, value)
+
+
+# The str options: the native open names the type of any other value in its TypeError, so they go as they are.
+_TEXT = ("time_unit", "maintenance", "busy_policy")
+
+
 class Timelog(_CTimelog):
     """Time-indexed multimap for (timestamp, object) records.
 
@@ -151,7 +191,9 @@ class Timelog(_CTimelog):
 
     Reopening:
         ``reopen(**changes)`` (alias ``configure``) reopens a closed log, empty,
-        with its previous options updated by ``changes``. ``adaptive`` and
+        with its previous options updated by ``changes``: the values the open
+        read, so an option given as an object with ``__index__`` or
+        ``__float__`` is not asked again. ``adaptive`` and
         ``compaction`` are replaced as a whole: pass the full dict. For the
         default configuration, create a new ``Timelog()``.
 
@@ -298,14 +340,20 @@ class Timelog(_CTimelog):
         min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
         # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
-        # reusing its dict does not change them. It is whole before the native open, which reads the copies, and
-        # nothing that can fail follows that open: a call that raises leaves the log closed with the options it
-        # had (F-300). By key, never the items view: F-314.
+        # reusing its dict does not change them. It is whole before the native open, and nothing that can fail
+        # follows that open: a call that raises leaves the log closed with the options it had (F-300). The open
+        # reads native, the same values, those that run the caller's code through a _ReadOnce, which puts what
+        # the open read into saved (F-302). By key, never the items view: F-314.
         saved: dict[str, Any] = {}
         native: dict[str, Any] = {}
         for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids
             value = options[name]
-            native[name] = saved[name] = dict(value) if isinstance(value, dict) else value
+            if isinstance(value, dict):
+                value = saved[name] = dict(value)
+                native[name] = {key: _read_once(value, key) for key in value}
+            else:
+                saved[name] = value
+                native[name] = value if name in _TEXT else _read_once(saved, name)
         saved.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
         super().__init__(**native)
         self._mostly_ordered_default = mostly_ordered_default
@@ -316,8 +364,9 @@ class Timelog(_CTimelog):
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:
         """Reopen a closed Timelog, empty, with its previous options updated by changes.
 
-        An option not passed keeps its value, min_ts and mostly_ordered_default
-        included (min_ts=None clears the floor). adaptive and compaction are
+        An option not passed keeps the value the open read, min_ts and
+        mostly_ordered_default included (min_ts=None clears the floor): none of
+        its code, an __index__ or __float__, runs again. adaptive and compaction are
         replaced as a whole: pass the full dict (a deprecated flat keyword, such
         as adaptive_target_records, changes only its key). For the default
         configuration, create a new Timelog(). A call that raises opens

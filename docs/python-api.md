@@ -94,6 +94,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 `Contract`
 - `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
   not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
+  The value kept is the one the open read: an option given as an object with `__index__` or `__float__` is
+  converted once, by the open that was passed it, and a later `reopen()` does not run that code again.
   `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
   as `adaptive_target_records` changes only its key of the stored dict. A `reopen()` warns once for the deprecated
   settings it passes, not for those the log was opened with. For a fresh default configuration, create a new

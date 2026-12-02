@@ -1652,6 +1652,73 @@ class TestReopenConfig:
         fresh.__init__(maintenance="disabled")
         fresh.close()
 
+    def test_f302_reopen_reads_no_option_it_was_not_passed(self):
+        """F-302: the log saved each option as it was passed, so a reopen() that did not pass it converted it again:
+        an object with __index__ or __float__ was asked a second time, and the log reopened with another value or
+        failed on an option the call never named. The log saves what the open read. Here every provider is read once
+        by the open, then answers -5, which the open refuses: reopen() and configure() ask none again and open with
+        the values read; one passed again is read again. An int, float or str subclass with a conversion of its own
+        is saved as what the open read too. The open's own refusals keep their words."""
+        from timelog import Timelog
+
+        class Provider:
+            calls = 0
+
+            def __init__(self, value):
+                self.value = value
+
+            def __index__(self):
+                Provider.calls += 1
+                return self.value
+
+            def __float__(self):
+                Provider.calls += 1
+                return float(self.value)
+
+        class IntWithFloat(int):
+            def __float__(self):
+                Provider.calls += 1
+                return 0.25
+
+        class FloatWithIndex(float):
+            def __index__(self):
+                Provider.calls += 1
+                return 8
+
+        class StrWithIndex(str):
+            def __index__(self):
+                Provider.calls += 1
+                return 64 << 20
+
+        providers = [Provider(v) for v in (1, 100, 1, 4)]
+        debt, target, alpha, inputs = providers
+        with pytest.warns(DeprecationWarning):   # adaptive alpha does nothing since 1.5 (F-213)
+            log = Timelog(maintenance="disabled", time_unit=StrWithIndex("us"), memtable_max_bytes=StrWithIndex("x"),
+                          max_delta_segments=FloatWithIndex(1.5), delete_debt_threshold=debt,
+                          adaptive={"target_records": target, "alpha": alpha},
+                          compaction={"max_inputs": inputs, "target_bytes": IntWithFloat(0)})
+        assert Provider.calls == 6, "trigger not reached: the open reads each of the six once"
+        for p in providers:
+            p.value = -5                          # what each says now: the open refuses it
+        log.close()
+        log.reopen()
+        assert (Provider.calls, log.time_unit) == (6, "us")
+        assert _window_after(log) == 100          # target_records as the open read it
+        log.close()
+        log.configure(busy_policy="silent")
+        assert Provider.calls == 6
+        log.close()
+        with pytest.raises(ValueError, match="delete_debt_threshold"):
+            log.reopen(delete_debt_threshold=debt)   # passed again: read again, and refused by what it says now
+        assert Provider.calls == 7
+        log.reopen()                                 # the refused call saved nothing
+        log.close()
+        for kwargs, words in (({"time_unit": debt}, "time_unit: argument must be str, not Provider"),
+                              ({"delete_debt_threshold": b"0.5"}, "delete_debt_threshold: must be real number, not bytes"),
+                              ({"window_size": 1.5}, "window_size: 'float' object cannot be interpreted")):
+            with pytest.raises(TypeError, match=words):
+                log.reopen(**kwargs)
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog

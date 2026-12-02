@@ -4132,6 +4132,34 @@ mut("F-300-early", "py", "killed",
     kills=_F300,
     why="the options are saved before the native open: a reopen() the open refuses leaves the refused options saved, "
         f"and a reopen() with no argument then fails as that call did ({_F300})")
+_F302 = "test_f302_reopen_reads_no_option_it_was_not_passed"
+_F302_WHY = "and the log reopens with another value, or fails on an option the call never named"
+mut("F-302", "py", "killed",
+    (PYF, "                native[name] = value if name in _TEXT else _read_once(saved, name)\n",
+     "                native[name] = value   # MUTANT: as passed\n"),
+    kills=_F302, why=f"an option with __index__ or __float__ is saved as passed: a reopen() that does not pass it asks "
+                     f"it again, {_F302_WHY} ({_F302})")
+mut("F-302-group", "py", "killed",
+    (PYF, "                native[name] = {key: _read_once(value, key) for key in value}\n",
+     "                native[name] = value   # MUTANT: as passed\n"),
+    kills=_F302, why=f"a value of adaptive or compaction with __index__ or __float__ is saved as passed: a reopen() "
+                     f"that does not pass the dict asks it again, {_F302_WHY} ({_F302})")
+mut("F-302-exact", "py", "killed",
+    (PYF, "    if (value is None or kind in (int, float, str, bool) or isinstance(value, dict)\n",
+     "    if (value is None or isinstance(value, (int, float, str, dict))   # MUTANT: subclasses too\n"),
+    kills=_F302, why="an int, float or str subclass with a conversion of its own is saved as passed: an integer "
+                     f"option takes a float's or a str's __index__, a float option an int's __float__, and a reopen() "
+                     f"asks it again ({_F302})")
+mut("F-302-text", "py", "killed",
+    (PYF, "                native[name] = value if name in _TEXT else _read_once(saved, name)\n",
+     "                native[name] = _read_once(saved, name)   # MUTANT: the str options too\n"),
+    kills=_F302, why="a str option goes through a _ReadOnce: the open's TypeError for a value that is no str names "
+                     f"that private class, not the caller's ({_F302})")
+mut("F-302-parse", "py", "killed",
+    (PYF, "            or not (hasattr(kind, \"__index__\") or hasattr(kind, \"__float__\"))):\n",
+     "            ):   # MUTANT: any other type is wrapped\n"),
+    kills=_F302, why="a value with no __index__ and no __float__ goes through a _ReadOnce, whose float() parses bytes: "
+                     f"delete_debt_threshold=b\"0.5\" is accepted, which the open refuses ({_F302})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
