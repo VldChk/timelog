@@ -4058,6 +4058,34 @@ mut("F-268-subclass", "py", "killed",   # dur-s-4: lens s's plant PNOTE
      "                if row >= 0 and not it.closed and not isinstance(exc, MemoryError):   # MUTANT: PNOTE"),
     why="to_numpy() drops the row note of an app's own MemoryError subclass, which is never CPython's shared one "
         "(test_to_numpy_custom_exception_gets_note)")
+# ---- fix-notes: what a failed TimelogError build for another write's busy error raised takes the call's note (FO-2);
+# a TimelogError built here takes the notes though it reads as shared, verify-dur-p's plant PC (VF-DUR-P-2)
+_FO2 = "test_f265_what_a_failed_timelog_error_build_raised_keeps_the_call_s_note"
+mut("F-265-made", "py", "killed",   # FO-2: the code before it
+    (PYT, "            PyErr_SetRaisedException(raised);\n            if ((err = tl_py_made(NULL, notes, &exc)) != NULL) {\n",
+     "            Py_SETREF(exc, raised);   /* MUTANT: what the build raised comes as it came */\n            if (0) {\n"),
+    kills=_FO2,
+    why="when the TimelogError for another write's busy error cannot be built, what its build raised comes with no "
+        f"note and no cause, though only the write holds it, so the note of the rows stored is lost ({_FO2})")
+_FO2L = "test_f295_a_write_survives_a_failed_timelog_error_build_and_an_allocation_failure_after_it"
+mut("F-295-own", "py-ft", "killed",   # land-fold: fix-notes's first patch, the note's list built with its item again
+    (PYT, "            PyObject* notes = own != NULL ? PyList_New(0) : NULL;"
+          "   /* empty, then appended: no PyList_New(1) (F-295) */\n"
+          "            if (notes != NULL && PyList_Append(notes, own) < 0) {\n"
+          "                Py_CLEAR(notes);   /* none built: it is missing (D6) */\n            }\n",
+     "            PyObject* notes = own != NULL ? Py_BuildValue(\"[O]\", own) : NULL;   /* MUTANT: PyList_New(1) */\n"),
+    kills=_FO2L,
+    why="on 3.14t, when the TimelogError for another write's busy error cannot be built, the list of the call's note "
+        "is PyList_New(1): when its item array cannot be allocated either, the process crashes and every open log is "
+        f"lost ({_FO2L})")
+_PC = "test_f287_a_timelog_error_built_here_takes_the_notes_though_it_reads_as_shared"
+mut("F-287-ours", "py", "killed",   # VF-DUR-P-2: verify-dur-p's plant PC
+    (PYT, "    if (err != NULL && !ours && !tl_py_unshared(err)) {\n",
+     "    if (err != NULL && !tl_py_unshared(err)) {   /* MUTANT: PC, no ours */\n"),
+    kills=_PC,
+    why="a TimelogError built to take the notes that reads as shared, as near the stack's end on 3.14t and always on "
+        "3.13t, comes in the input's error's place with no note and no cause, so the note of the rows stored and the "
+        f"error that stopped the call are both lost ({_PC})")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
