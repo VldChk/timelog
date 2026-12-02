@@ -138,7 +138,7 @@ define {
   Blocker(c, y) == CHOOSE i \in LiveOn(c) : y \in rsnap[i]
   \* a reader object's references: its holders, and the payload of the cycle
   RdRefs(i) == Cardinality(rhold[i]) + (IF Cycle = "reader" /\ i = 1 /\ cycEdge /\ ~ofree[CycObj] THEN 1 ELSE 0)
-  \* what the log's tp_traverse reports of CycObj: its live-table entries, lock-free on 3.14t (pt:2333-2363, ph:1354-1433)
+  \* what the log's tp_traverse reports of CycObj: its live-table entries, lock-free on 3.14t (pt:2333-2363, ph:1368-1447)
   Rep == IF lhctx # 0 /\ ~ldead THEN live[lhctx][CycObj] ELSE 0
   \* the cycle is garbage: no thread holds the log, a reader or CycObj, and every reference to CycObj is reported
   Garbage == /\ Cycle # "none" /\ ~ofree[CycObj] /\ ~uref[CycObj] /\ cycEdge /\ ~ldead
@@ -273,14 +273,14 @@ HD4: \* tl_py_handle_ctx_destroy (ph:660, :666-703): outside the main interprete
      return;
 }
 
-\* tl_py_live_release_all (ph:1308-1352)
+\* tl_py_live_release_all (ph:1322-1366)
 procedure ReleaseAll(raC)
   variables raTab = [o \in Objs |-> 0];
 {
-RE1: either { raTab := live[raC]; }                                     \* detach the tables under live_lock (ph:1322-1329)
+RE1: either { raTab := live[raC]; }                                     \* detach the tables under live_lock (ph:1336-1343)
      or { await Variant = "F008" /\ Faults; raTab := [o \in Objs |-> 0]; };   \* F-008 planted: the scratch malloc failed
      live[raC] := [o \in Objs |-> 0];
-RE2: held := [o \in Objs |-> held[o] - raTab[o]];                     \* Py_DECREF once per record (ph:1340-1348)
+RE2: held := [o \in Objs |-> held[o] - raTab[o]];                     \* Py_DECREF once per record (ph:1354-1362)
      heldc[raC] := [o \in Objs |-> heldc[raC][o] - raTab[o]];
 RE3: call FreePayloads();
 RE4: return;

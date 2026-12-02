@@ -268,7 +268,7 @@ tla/binding/Lifecycle.tla core/src/tl_timelog.c:1899-2014 bd95508d23f367d0 09bc2
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:589-703 c184a0cd87837ae8 eaa6e771d9aa4404
 tla/binding/Lifecycle.tla bindings/cpython/src/py_iter.c:106-222 68774245939c92e6 c7627f4a146fab82
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2333-2363 b1d7e2c332928be6 486da805ccdcd9f0
-tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1354-1433 f5022dd72aa48e88 954e346bebaa8e11
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1368-1447 f5022dd72aa48e88 954e346bebaa8e11
 tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_timelog.h:349-357 b1ddb11dd37acea2 8a8b8c7a2d5afc25
 tla/binding/Lifecycle.tla bindings/cpython/include/timelogpy/py_timelog.h:327-334 79ad75be074c6799 f269e8f6258f9044
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:963-981 a0b88d20a922f92d f9fa0f4e366adf40
@@ -287,9 +287,9 @@ tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:623-664 93a50e0150a31
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:645-649 c679bcdb53c8a329 7d3ff509f5428dac
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:660-660 8a90f2477ee73bb3 4b7bcc411e29466f
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:666-703 598cbe1bf664b4d0 2dec34a36769ac34
-tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1308-1352 3c0a7efa1ed53e24 b4e6553b6e043885
-tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1322-1329 bc1bd36258068314 97236874305d7781
-tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1340-1348 8f8811260ba18896 74a61c1f25cd2211
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1322-1366 3c0a7efa1ed53e24 b4e6553b6e043885
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1336-1343 bc1bd36258068314 97236874305d7781
+tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1354-1362 8f8811260ba18896 74a61c1f25cd2211
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1126-1151 0d5f0abab23fd84f 6418012a1639e690
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:942-1124 a062adc4d6aff249 93b4773a8a1f57fe
 tla/binding/Lifecycle.tla bindings/cpython/src/py_handle.c:1134-1136 9abbccc14b59ad05 4be047651ab27ac9
