@@ -30,8 +30,8 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 # TL_THREAD_LOCAL (core/src/internal/tl_platform.h) picks the spelling of
 # thread-local storage by compiler: __declspec(thread) for MSVC and clang-cl,
-# C11's _Thread_local elsewhere. Since F-337 the core defines one such
-# variable in every build, so a compiler that takes neither spelling stops
+# C11's _Thread_local elsewhere. Since F-337 the core defines such
+# variables in every build, so a compiler that takes neither spelling stops
 # here, by name. Compiles only, with the standard set above; cached per build
 # tree.
 include(CheckCSourceCompiles)
