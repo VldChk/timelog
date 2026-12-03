@@ -2942,6 +2942,10 @@ def test_f250_a_call_parses_its_own_copy_of_the_keywords(run_isolated):
 # the constructor asks for is allocated. warnings.warn is replaced: the sweep is of timelog's own loops, and CPython's
 # warning code can crash there by itself. Its stand-in takes named parameters: a call through *args would build a
 # two-item tuple and free it, and the fold's loop would take that one back with no allocation to fail.
+# The third sweep does not run on a debug build of CPython 3.14 or later with a GIL. 3.14.3's aborts there by itself,
+# in the text of the fold's warning: a list comprehension whose append cannot grow the list releases its new item
+# where _Py_Dealloc asserts a saved stack pointer. A comprehension with no timelog aborts the same way; a release
+# build and the free-threaded debug build raise MemoryError.
 _F314_SCRIPT = textwrap.dedent("""
     import gc, json, warnings, _testcapi
     from timelog import Timelog
@@ -2970,8 +2974,10 @@ _F314_SCRIPT = textwrap.dedent("""
             seen.append(out)
         return seen
 
-    print(json.dumps({"no option": sweep(61), "an option": sweep(61, maintenance="disabled"),
-                      "a deprecated keyword": sweep(121, maintenance="disabled", adaptive_target_records=500)}))
+    seen = {"no option": sweep(61), "an option": sweep(61, maintenance="disabled")}
+    if not (hasattr(sys, "gettotalrefcount") and sys.version_info >= (3, 14) and sys._is_gil_enabled()):
+        seen["a deprecated keyword"] = sweep(121, maintenance="disabled", adaptive_target_records=500)
+    print(json.dumps(seen))
 """)
 
 
@@ -2981,8 +2987,8 @@ def test_f314_the_constructor_survives_one_allocation_failure_after_a_collection
     iterator's result tuple cannot be allocated, and the process dies: a debug build aborts, a release build writes
     through a null pointer. The facade looped over a dict's items twice in every Timelog(), so one failed allocation
     in the constructor lost every open log. It walks keys now. Here one allocation fails at a time around three
-    constructor calls, right after a full collection: the child lives, and each call raises MemoryError or returns.
-    The child starts with core dumps off, as red it dies of a signal."""
+    constructor calls, two on a debug build with a GIL, right after a full collection: the child lives, and each call
+    raises MemoryError or returns. The child starts with core dumps off, as red it dies of a signal."""
     import resource
 
     _need_set_nomemory()
