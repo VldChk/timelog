@@ -104,7 +104,7 @@ variables
   ended = [e \in Engs |-> e = 1 /\ Start # "open"],
   closeReq = [e \in Engs |-> e = 1 /\ Start = "finreader"],
   nexte = 2,
-  \* handle contexts, one per engine, same id (ph:589-703): refcount, pins, live table, retired stack, guard
+  \* handle contexts, one per engine, same id (ph:591-705): refcount, pins, live table, retired stack, guard
   hcnt = [c \in Engs |-> IF c = 1 /\ Start # "closed" THEN 1 + Cardinality({i \in Rds : StartReaders[i] # "none"}) ELSE 0],
   hfree = [c \in Engs |-> c = 1 /\ Start = "closed"],
   pins = [c \in Engs |-> IF c = 1 THEN Cardinality({i \in Rds : StartReaders[i] # "none"}) ELSE 0],
@@ -138,7 +138,7 @@ define {
   Blocker(c, y) == CHOOSE i \in LiveOn(c) : y \in rsnap[i]
   \* a reader object's references: its holders, and the payload of the cycle
   RdRefs(i) == Cardinality(rhold[i]) + (IF Cycle = "reader" /\ i = 1 /\ cycEdge /\ ~ofree[CycObj] THEN 1 ELSE 0)
-  \* what the log's tp_traverse reports of CycObj: its live-table entries, lock-free on 3.14t (pt:2333-2363, ph:1354-1433)
+  \* what the log's tp_traverse reports of CycObj: its live-table entries, lock-free on 3.14t (pt:2365-2395, ph:1362-1441)
   Rep == IF lhctx # 0 /\ ~ldead THEN live[lhctx][CycObj] ELSE 0
   \* the cycle is garbage: no thread holds the log, a reader or CycObj, and every reference to CycObj is reported
   Garbage == /\ Cycle # "none" /\ ~ofree[CycObj] /\ ~uref[CycObj] /\ cycEdge /\ ~ldead
@@ -258,29 +258,29 @@ ED3: return;
 }
 
 \* ---------------- the handle context ----------------
-\* tl_py_handle_ctx_decref (ph:623-664): the last reference drains with force and releases the live table
+\* tl_py_handle_ctx_decref (ph:625-666): the last reference drains with force and releases the live table
 procedure HctxDecref(hdC)
 {
 HD1: if (hfree[hdC]) { uaf := uaf \cup {"decref of a freed handle context"}; return; }
      else if (hcnt[hdC] = 1) { hcnt[hdC] := 0; }
      else { hcnt[hdC] := hcnt[hdC] - 1; return; };
-HD2: if (initialized /\ pins[hdC] = 0) { call Drain(hdC, TRUE); }        \* tl_py_attached_to_interp and the pins (ph:645-649)
+HD2: if (initialized /\ pins[hdC] = 0) { call Drain(hdC, TRUE); }        \* tl_py_attached_to_interp and the pins (ph:647-651)
      else { goto HD4; };
 HD3: call ReleaseAll(hdC);
-HD4: \* tl_py_handle_ctx_destroy (ph:660, :666-703): outside the main interpreter's exit, every reference given back
+HD4: \* tl_py_handle_ctx_destroy (ph:662, :668-705): outside the main interpreter's exit, every reference given back
      if (initialized /\ \E o \in Objs : heldc[hdC][o] # 0) { relbad := relbad \cup {hdC}; };
      hfree[hdC] := TRUE;
      return;
 }
 
-\* tl_py_live_release_all (ph:1308-1352)
+\* tl_py_live_release_all (ph:1316-1360)
 procedure ReleaseAll(raC)
   variables raTab = [o \in Objs |-> 0];
 {
-RE1: either { raTab := live[raC]; }                                     \* detach the tables under live_lock (ph:1322-1329)
+RE1: either { raTab := live[raC]; }                                     \* detach the tables under live_lock (ph:1330-1337)
      or { await Variant = "F008" /\ Faults; raTab := [o \in Objs |-> 0]; };   \* F-008 planted: the scratch malloc failed
      live[raC] := [o \in Objs |-> 0];
-RE2: held := [o \in Objs |-> held[o] - raTab[o]];                     \* Py_DECREF once per record (ph:1340-1348)
+RE2: held := [o \in Objs |-> held[o] - raTab[o]];                     \* Py_DECREF once per record (ph:1348-1356)
      heldc[raC] := [o \in Objs |-> heldc[raC][o] - raTab[o]];
 RE3: call FreePayloads();
 RE4: return;
@@ -298,28 +298,28 @@ FP1: if (Cycle # "none" /\ ~ofree[CycObj] /\ ~uref[CycObj] /\ held[CycObj] = 0) 
 FP2: return;
 }
 
-\* tl_py_drain_retired (ph:1126-1151) and tl_py_drain_pass (ph:942-1124); the gate abstracted
+\* tl_py_drain_retired (ph:1134-1159) and tl_py_drain_pass (ph:944-1132); the gate abstracted
 procedure Drain(drC, drForce)
   variables drRel = {};
 {
 DR0: if (hfree[drC]) { uaf := uaf \cup {"drain of a freed handle context"}; return; }
-     else if (~drForce /\ ret[drC] = {}) { return; };                    \* the fast path (ph:1134-1136)
-DR1: if (guard[drC] = "none") { guard[drC] := self; }                 \* tl_py_begin_drain (ph:492-500), one step here:
+     else if (~drForce /\ ret[drC] = {}) { return; };                    \* the fast path (ph:1142-1144)
+DR1: if (guard[drC] = "none") { guard[drC] := self; }                 \* tl_py_begin_drain (ph:494-502), one step here:
      else { again[drC] := TRUE; return; };                            \* Drain2 checks its two test-and-sets apart
 DR2: call LockPin(drC);
-DR3: if (drForce) {                                                   \* teardown: what live pins block too (ph:953-968)
+DR3: if (drForce) {                                                   \* teardown: what live pins block too (ph:955-970)
        drRel := ret[drC] \cup UNION {blk[i] : i \in {j \in Rds : rctx[j] = drC}};
        blk := [i \in Rds |-> IF rctx[i] = drC THEN {} ELSE blk[i]];
      } else if (Variant = "gate") {                                 \* the gate planted away
        drRel := ret[drC];
-     } else {                                                       \* claim (ph:974-977), gate (ph:1050-1067)
+     } else {                                                       \* claim (ph:976-979), gate (ph:1052-1069)
        drRel := {y \in ret[drC] : LiveOn(drC) = {} \/ ~\E i \in LiveOn(drC) : y \in rsnap[i]};
        blk := [i \in Rds |-> blk[i] \cup {y \in ret[drC] : LiveOn(drC) # {} /\ (\E j \in LiveOn(drC) : y \in rsnap[j])
                                                           /\ Blocker(drC, y) = i}];
      };
      ret[drC] := {};
 DR4: call UnlockPin(drC);
-DR5: while (drRel # {}) {                                             \* release, no lock held (ph:1077-1108)
+DR5: while (drRel # {}) {                                             \* release, no lock held (ph:1084-1115)
        with (y \in drRel) {
          drRel := drRel \ {y};
          live[drC][Obj[y]] := IF live[drC][Obj[y]] > 0 THEN live[drC][Obj[y]] - 1 ELSE 0;   \* note_drop: no entry, no-op
@@ -329,12 +329,12 @@ DR5: while (drRel # {}) {                                             \* release
 DR6:   call FreePayloads();
 DR6b:  if (PayloadDel) { call Safe(); };
      };
-DR7: guard[drC] := "none";                                            \* tl_py_end_drain (ph:479-482, at :1146)
-     if (again[drC]) { again[drC] := FALSE; goto DR1; } else { return; };   \* drain_again (ph:1147-1149)
+DR7: guard[drC] := "none";                                            \* tl_py_end_drain (ph:481-484, at :1154)
+     if (again[drC]) { again[drC] := FALSE; goto DR1; } else { return; };   \* drain_again (ph:1155-1157)
 }
 
 \* ---------------- readers ----------------
-\* tl_py_pins_enter (ph:718-745), under core_lock (pt:1328)
+\* tl_py_pins_enter (ph:720-747), under core_lock (pt:1328)
 procedure PinsEnter(pnC)
 {
 PN1: call LockPin(pnC);
@@ -343,7 +343,7 @@ PN3: call UnlockPin(pnC);
 PN4: return;
 }
 
-\* tl_py_pins_exit_and_maybe_drain (ph:747-788), the pin_lock part (:755-781): hand back the blocked nodes, then the decrement
+\* tl_py_pins_exit_and_maybe_drain (ph:749-790), the pin_lock part (:757-783): hand back the blocked nodes, then the decrement
 procedure PinsExit(pxC, pxI)
 {
 PX1: call LockPin(pxC);
@@ -389,7 +389,7 @@ RL1: if (rd[rlI] # "live") { return; }
 RL2: if (eng[rlE] = "freed") { uaf := uaf \cup {"snapshot release after the engine was freed"}; };   \* tl_snapshot_release (pi:161) reads tl->alloc
      esnap[rlE] := esnap[rlE] - 1;
 RL3: call PinsExit(rlC, rlI);
-RL4: if (initialized) { call Drain(rlC, FALSE); };                     \* ph:785-787: on the owning interpreter
+RL4: if (initialized) { call Drain(rlC, FALSE); };                     \* ph:787-789: on the owning interpreter
 RL5: call EctxDecref(rlE);
 RL6: call HctxDecref(rlC);
 RL7: call DecL();                                                    \* Py_XDECREF(owner) (pi:176)
@@ -429,24 +429,24 @@ DL1: call DeallocL();
 DL2: return;
 }
 
-\* PyTimelog_dealloc (pt:2298-2330); F-093 planted: 1.4.0 untracked first
+\* PyTimelog_dealloc (pt:2330-2362); F-093 planted: 1.4.0 untracked first
 procedure DeallocL()
   variables daE = 0, daH = 0;
 {
 DA1: if (Variant = "F093") { ltracked := FALSE; } else { ltracked := TRUE; };
 DA2: if (PyDebug /\ ~ltracked) { crash := "CPython 3.14 debug: finalizer called on an untracked object"; };
-     if (~lfin) { lfin := TRUE; lref := 1; call Finalize(); }      \* PyObject_CallFinalizerFromDealloc (pt:2308)
+     if (~lfin) { lfin := TRUE; lref := 1; call Finalize(); }      \* PyObject_CallFinalizerFromDealloc (pt:2340)
      else { lref := 1; };
 DA3: if (lref > 1) { lref := lref - 1; return; }                     \* resurrected: the dealloc stops
-     else { lref := 0; ltracked := FALSE; };                          \* PyObject_GC_UnTrack (pt:2311)
-DA4: daE := lectx; lectx := 0; ldead := TRUE;                          \* free the locks (pt:2315-2324), drop engine_ctx (pt:2325)
+     else { lref := 0; ltracked := FALSE; };                          \* PyObject_GC_UnTrack (pt:2343)
+DA4: daE := lectx; lectx := 0; ldead := TRUE;                          \* free the locks (pt:2347-2356), drop engine_ctx (pt:2357)
      if (daE # 0) { call EctxDecref(daE); };
-DA5: daH := lhctx; lhctx := 0;                                         \* tl_py_timelog_drop_handle_ctx (pt:2326, :98-111)
+DA5: daH := lhctx; lhctx := 0;                                         \* tl_py_timelog_drop_handle_ctx (pt:2358, :98-111)
      if (daH # 0) { call HctxDecref(daH); };
 DA6: return;
 }
 
-\* tp_finalize: PyTimelog_finalize (pt:2286-2295), or a subclass's __del__
+\* tp_finalize: PyTimelog_finalize (pt:2318-2327), or a subclass's __del__
 procedure Finalize()
 {
 FZ1: if (Subclass) {
@@ -462,30 +462,30 @@ DG2: return;
 }
 
 \* ---------------- lifecycle calls ----------------
-\* pytimelog_close_no_raise (pt:2113-2236). res = the pins that refused it, 0 otherwise
+\* pytimelog_close_no_raise (pt:2145-2268). res = the pins that refused it, 0 otherwise
 procedure CloseNoRaise(cnFin, cnDet)
   variables cnH = 0, cnE = 0, cnP = 0, cnDefer = FALSE;
 {
-CN1: if (lclosed \/ ltl = 0) { res[self] := 0; return; };            \* the unlocked guard (pt:2125-2128)
-CN2: call LockWritable();                                            \* pt:2138
+CN1: if (lclosed \/ ltl = 0) { res[self] := 0; return; };            \* the unlocked guard (pt:2157-2160)
+CN2: call LockWritable();                                            \* pt:2170
 CN3: if (lw[self] = "closed") { res[self] := 0; return; }
-     else if (~cnFin /\ lhctx # 0 /\ (pins[lhctx] # 0 \/ Variant = "spin")) {   \* tl_py_pins_count, acquire (pt:2141-2142)
-       core := "none"; res[self] := IF Variant = "spin" THEN 1 ELSE pins[lhctx]; return;   \* close() refuses (pt:2152-2155)
+     else if (~cnFin /\ lhctx # 0 /\ (pins[lhctx] # 0 \/ Variant = "spin")) {   \* tl_py_pins_count, acquire (pt:2173-2174)
+       core := "none"; res[self] := IF Variant = "spin" THEN 1 ELSE pins[lhctx]; return;   \* close() refuses (pt:2184-2187)
      } else {
        cnDefer := (lhctx # 0 /\ pins[lhctx] # 0);
        lclosed := TRUE; ended[ltl] := TRUE; closeReq[ltl] := TRUE;
-       cnE := lectx; ltl := 0; lectx := 0;                            \* pt:2156-2160
-       if (lhctx # 0 /\ pins[lhctx] # 0 /\ Variant # "F006") { cnH := 0; }   \* V-MEM-6 (pt:2178-2183)
+       cnE := lectx; ltl := 0; lectx := 0;                            \* pt:2188-2192
+       if (lhctx # 0 /\ pins[lhctx] # 0 /\ Variant # "F006") { cnH := 0; }   \* V-MEM-6 (pt:2210-2215)
        else { cnH := lhctx; lhctx := 0; };
        core := "none";
      };
-CN4: if (~cnDefer \/ Variant = "defer") { call CloseEngine(cnE, ~finalizing /\ cnDet); };    \* pt:2185-2187
-CN5: call EctxDecref(cnE);                                             \* pt:2189
-CN6: if (cnH # 0) { call HctxDecref(cnH); };                             \* pt:2208-2210
+CN4: if (~cnDefer \/ Variant = "defer") { call CloseEngine(cnE, ~finalizing /\ cnDet); };    \* pt:2217-2219
+CN5: call EctxDecref(cnE);                                             \* pt:2221
+CN6: if (cnH # 0) { call HctxDecref(cnH); };                             \* pt:2240-2242
 CN7: res[self] := 0; return;
 }
 
-\* PyTimelog_close (pt:2239-2278); loop: the caller calls close() again while it raises
+\* PyTimelog_close (pt:2271-2310); loop: the caller calls close() again while it raises
 procedure Close(clLoop)
   variables clLeft = 0;
 {
@@ -494,7 +494,7 @@ CL1: if (lclosed \/ ltl = 0) {
      };
 CL2: call CloseNoRaise(FALSE, TRUE);
 CL3: if (res[self] # 0 /\ clLoop) { goto CL1; } else { return; };
-CLc1: call LockCore();                                               \* the closed path under core_lock (pt:2241-2262)
+CLc1: call LockCore();                                               \* the closed path under core_lock (pt:2273-2294)
 CLc2: if (ltl = 0) {
         lclosed := TRUE;
         if (lhctx # 0 /\ pins[lhctx] = 0) { clLeft := lhctx; lhctx := 0; };
@@ -508,32 +508,32 @@ CLv3: if (clLeft # 0) { call HctxDecref(clLeft); };
 CLv4: return;
 }
 
-\* PyTimelog_exit (pt:3759-3787); exc: the with body raised. The with statement promises the close
+\* PyTimelog_exit (pt:3791-3819); exc: the with body raised. The with statement promises the close
 procedure WithExit(wxExc)
 {
 WX1: if (ltl # 0) { closeReq[ltl] := TRUE; };
      call Close(FALSE);
-WX2: if (res[self] # 0 /\ wxExc /\ Variant # "F098") { call CloseNoRaise(TRUE, TRUE); };   \* F-098's fallback (pt:3769-3781)
+WX2: if (res[self] # 0 /\ wxExc /\ Variant # "F098") { call CloseNoRaise(TRUE, TRUE); };   \* F-098's fallback (pt:3801-3813)
 WX3: return;
 }
 
-\* the facade's reopen and configure (fa:308-325), PyTimelog_init (pt:2081-2099), pytimelog_init_impl (pt:1621-2058)
+\* the facade's reopen and configure (fa:364-383), PyTimelog_init (pt:2113-2131), pytimelog_init_impl (pt:1645-2090)
 procedure Reopen()
   variables roPrev = 0, roPP = 0, roNE = 0;
 {
-RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:317-318)
+RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:375-376)
      else if (Variant = "F005") { goto ROv1; };
-RO1: if (linit) { return; } else { linit := TRUE; };                \* the compare-and-swap (pt:2087-2091)
-RO2: if (ltl # 0) { linit := FALSE; return; }                        \* "Timelog already initialized" (pt:1624-1627)
+RO1: if (linit) { return; } else { linit := TRUE; };                \* the compare-and-swap (pt:2119-2123)
+RO2: if (ltl # 0) { linit := FALSE; return; }                        \* "Timelog already initialized" (pt:1648-1651)
      else { lclosed := TRUE; call LockCore(); };
-RO4: if (lhctx # 0 /\ pins[lhctx] # 0) { core := "none"; linit := FALSE; return; }   \* pt:1644-1653: "Cannot reopen"
+RO4: if (lhctx # 0 /\ pins[lhctx] # 0) { core := "none"; linit := FALSE; return; }   \* pt:1667-1679: "Cannot reopen"
      else { core := "none"; };
 RO5: roNE := nexte; nexte := nexte + 1;                               \* tl_py_handle_ctx_new, tl_open, which starts the
-     eng[roNE] := "open"; kst[roNE] := "run"; ecnt[roNE] := 1; hcnt[roNE] := 1;   \* worker, engine_ctx_new (pt:1988, :2008, :2027)
+     eng[roNE] := "open"; kst[roNE] := "run"; ecnt[roNE] := 1; hcnt[roNE] := 1;   \* worker, engine_ctx_new (pt:2022, :2042, :2061)
 RO6: call LockCore();
-RO7: roPrev := lhctx; lhctx := roNE; lectx := roNE; ltl := roNE; lclosed := FALSE;   \* the publication (pt:2042-2055)
+RO7: roPrev := lhctx; lhctx := roNE; lectx := roNE; ltl := roNE; lclosed := FALSE;   \* the publication (pt:2076-2088)
      core := "none";
-RO8: if (roPrev # 0) { call HctxDecref(roPrev); };                       \* pt:2056
+RO8: if (roPrev # 0) { call HctxDecref(roPrev); };                       \* pt:1686
 RO9: linit := FALSE; return;
 ROv1: if (ltl # 0 \/ (lhctx # 0 /\ pins[lhctx] # 0)) { return; };  \* F-005 planted: 1.4.0's PyTimelog_init, no lock
 ROv2: roPrev := lhctx; lhctx := 0;                                     \* tl_py_timelog_drop_handle_ctx before the conversions
@@ -544,7 +544,7 @@ ROv5: lectx := roNE; ltl := roNE; lclosed := FALSE;
      return;
 }
 
-\* PyTimelog_append (pt:2391-2556) with tl_py_prenote_and_lock (pt:1138-1171)
+\* PyTimelog_append (pt:2423-2588) with tl_py_prenote_and_lock (pt:1138-1171)
 procedure Write(wrX)
   variables wrC = 0, wrE = 0;
 {
@@ -558,17 +558,17 @@ WR2: if (lw[self] = "closed") { return; }
        if (Variant = "F092") { goto WRlate; }
        else if (Faults) { either { goto WRfail; } or { skip; }; };
      };
-WR3: live[wrC][Obj[wrX]] := live[wrC][Obj[wrX]] + 1;                         \* Py_INCREF (pt:2515), then the entry (pt:1149)
+WR3: live[wrC][Obj[wrX]] := live[wrC][Obj[wrX]] + 1;                         \* Py_INCREF (pt:2547), then the entry (pt:1149)
      held[Obj[wrX]] := held[Obj[wrX]] + 1; heldc[wrC][Obj[wrX]] := heldc[wrC][Obj[wrX]] + 1;
-WR4: if (eng[wrE] # "open") { uaf := uaf \cup {"tl_append on a freed engine"}; };   \* tl_append (pt:2527)
+WR4: if (eng[wrE] # "open") { uaf := uaf \cup {"tl_append on a freed engine"}; };   \* tl_append (pt:2559)
      rst[wrX] := "stored"; reng[wrX] := wrE;
-     core := "none";                                                 \* tl_py_unlock_after_write (pt:2528)
-WR5: if (initialized) { call Drain(wrC, FALSE); };                     \* pt:2553
+     core := "none";                                                 \* tl_py_unlock_after_write (pt:2560)
+WR5: if (initialized) { call Drain(wrC, FALSE); };                     \* pt:2585
 WR6: call HctxDecref(wrC);
 WR7: return;
 WRfail: if (Variant = "F158") {                                      \* F-158 planted: stored, not tracked
           held[Obj[wrX]] := held[Obj[wrX]] + 1; heldc[wrC][Obj[wrX]] := heldc[wrC][Obj[wrX]] + 1; goto WR4;
-        } else { core := "none"; };                                  \* MemoryError, nothing stored (pt:1157-1169, :2523-2525)
+        } else { core := "none"; };                                  \* MemoryError, nothing stored (pt:1157-1169, :2555-2557)
 WRf2: call HctxDecref(wrC);
 WRf3: return;
 WRlate: held[Obj[wrX]] := held[Obj[wrX]] + 1; heldc[wrC][Obj[wrX]] := heldc[wrC][Obj[wrX]] + 1;   \* F-092 planted
@@ -579,7 +579,7 @@ WRlate2: live[wrC][Obj[wrX]] := live[wrC][Obj[wrX]] + 1;                     \* 
      goto WR5;
 }
 
-\* delete_range (pt:3256-3275), tl_py_finish_tombstone_write (pt:3234-3253)
+\* delete_range (pt:3288-3307), tl_py_finish_tombstone_write (pt:3266-3285)
 procedure Delete(deX)
   variables deC = 0, deE = 0;
 {
@@ -610,7 +610,7 @@ FL2: if (lw[self] = "closed") { return; }
      };
 FL3: uaf := uaf \cup (IF eng[flE] # "open" THEN {"tl_flush on a freed engine"} ELSE {})
                 \cup (IF hfree[flC] THEN {"on_drop into a freed handle context"} ELSE {});
-     ret[flC] := ret[flC] \cup {x \in Rows : rst[x] = "deleted" /\ reng[x] = flE};   \* on_drop (ph:824-855)
+     ret[flC] := ret[flC] \cup {x \in Rows : rst[x] = "deleted" /\ reng[x] = flE};   \* on_drop (ph:826-857)
      rst := [x \in Rows |-> IF rst[x] = "deleted" /\ reng[x] = flE THEN "dropped" ELSE rst[x]];
 FL4: opbusy := FALSE; opl := "none";                                 \* tl_py_end_long_op (pt:998-1002), before re-attaching
 FL5: call Reattach();
@@ -619,7 +619,7 @@ FL7: call HctxDecref(flC);
 FL8: return;
 }
 
-\* stop_maintenance() (pt:3719-3732): tl_maint_stop under the op token
+\* stop_maintenance() (pt:3751-3764): tl_maint_stop under the op token
 procedure StopMaint()
   variables smC = 0, smE = 0;
 {
@@ -639,7 +639,7 @@ SM8: call HctxDecref(smC);
 SM9: return;
 }
 
-\* start_maintenance() and the with statement's enter (pt:3681-3712, :3739-3755): tl_maint_start under core_lock
+\* start_maintenance() and the with statement's enter (pt:3713-3744, :3771-3787): tl_maint_start under core_lock
 procedure StartMaint()
 {
 ST1: call LockWritable();
@@ -651,7 +651,7 @@ ST2: if (lw[self] = "closed") { return; }
      };
 }
 
-\* a getter that takes an owned context reference: retired_queue_len (pt:4114-4122, :1027-1033)
+\* a getter that takes an owned context reference: retired_queue_len (pt:4146-4154, :1027-1033)
 procedure Getter()
   variables gtH = 0;
 {
@@ -670,7 +670,7 @@ GT5: return;
 }
 
 \* ---------------- the cycle collector ----------------
-\* PyTimelog_clear (pt:2366-2380)
+\* PyTimelog_clear (pt:2398-2412)
 procedure ClearL()
   variables ccH = 0;
 {
@@ -733,7 +733,7 @@ EX5: call GC();
 EX6: exited := TRUE; return;
 }
 
-\* os.fork() in the main thread; the rest of its script runs in the child (docs/operations.md:159-171)
+\* os.fork() in the main thread; the rest of its script runs in the child (docs/operations.md:171-183)
 procedure Fork()
 {
 FK1: await \A t \in PyThreads \ {"M"} : pc[t] \in SafeLabels;       \* no other thread inside a call
@@ -787,7 +787,7 @@ PInc:
   };
 }
 
-\* the engine's worker: a flush or compaction drops deleted rows, on_drop pushes a node each (ph:824-855)
+\* the engine's worker: a flush or compaction drops deleted rows, on_drop pushes a node each (ph:826-857)
 fair process (K = "K")
 {
 KLoop:

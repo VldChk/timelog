@@ -110,7 +110,7 @@ DReTas2:    \* L443
 process (W = "W")
   variables wi = 1;
 {
-WIns:       \* a write: prenote + engine insert in one core_lock hold (py_timelog.c:1137-1171 tl_py_prenote_and_lock, the epoch and the note :1149, the insert in the same hold :2523-2528; F-152)
+WIns:       \* a write: prenote + engine insert in one core_lock hold (py_timelog.c:1137-1171 tl_py_prenote_and_lock, the epoch and the note :1149, the insert in the same hold :2555-2560; F-152)
   while (wi <= Cardinality(Recs)) {
     if (wi \notin PreIns) {
       await core = "free";
@@ -156,7 +156,7 @@ PDrain:     \* L731-733
 
 process (D \in Drainers)
 {
-DCall:      \* another thread's write or read drains (py_timelog.c:2553 after a write, :1179-1186 tl_py_drain_owned)
+DCall:      \* another thread's write or read drains (py_timelog.c:2585 after a write, :1179-1186 tl_py_drain_owned)
   call Drain();
 }
 } *)

@@ -180,7 +180,7 @@ Two variants change no read, so no bound can catch them:
   force-drains at the last reference. It adds ForceClean. With WorkerK the remover is the background worker, which
   pushes and never drains; with NoSpecial the second reader exits as the first does, so the closer runs once every
   reader is gone. The model has no live table: in the C, `tl_py_live_release_all` then releases every payload
-  reference still counted (`bindings/cpython/src/py_handle.c:648`), so a force drain that skips nodes leaks the
+  reference still counted (`bindings/cpython/src/py_handle.c:650`), so a force drain that skips nodes leaks the
   nodes, not the payloads.
 - `Outcome.tla`: what a write tells its caller, the error it raises and its `extend()` note, as a loader that follows
   the docs reads them. Invariants LoaderExact, NoForeignNote and HeldUnchanged; its own section follows the table.

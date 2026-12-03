@@ -3,7 +3,7 @@
 (* The payload drain gate and the first-insert epoch, mapped at 5476c3e;  *)
 (* the line numbers name 6ce7dbb, where the cited lines are unchanged    *)
 (* (F-152, F-170, F-171, F-252), bindings/cpython/src/py_handle.c:        *)
-(*   pins_enter :718-745 (stamp = ++pin_epoch :733-734, seq_cst, under    *)
+(*   pins_enter :720-747 (stamp = ++pin_epoch :735-736, seq_cst, under    *)
 (*     pin_lock), called with core_lock held, the snapshot taken in the   *)
 (*     same hold (py_timelog.c:1318-1332, py_span_iter.c:141-176)           *)
 (*   writers: ins = pin_epoch sampled in the core_lock hold of the insert *)
@@ -11,19 +11,19 @@
 (*     py_timelog.c:1137-1171, :1149); a batch of more than 4,096 samples    *)
 (*     and registers before it takes core_lock (F-211, :1086-1135)          *)
 (*   live table: one entry per payload, epoch = the oldest live insert    *)
-(*     (tl_py_live_insert_locked py_handle.c:1167-1190, :1175-1176),      *)
-(*     dropped at count 0 (tl_py_live_drop_locked :1192-1214)             *)
-(*   on_drop py_handle.c:824-855: after the engine's publish, node.stamp  *)
-(*     = pin_epoch :848, push :851                                        *)
-(*   drain py_handle.c:1126-1151: guard tl_py_begin_drain :491-499; pass *)
-(*     :942-1124: claim (exchange) :974-977; per chunk: the epochs under  *)
-(*     live_lock :1029-1033, the gate under pin_lock :1050-1069: the         *)
+(*     (tl_py_live_insert_locked py_handle.c:1175-1198, :1183-1184),      *)
+(*     dropped at count 0 (tl_py_live_drop_locked :1200-1222)             *)
+(*   on_drop py_handle.c:826-857: after the engine's publish, node.stamp  *)
+(*     = pin_epoch :850, push :853                                        *)
+(*   drain py_handle.c:1134-1159: guard tl_py_begin_drain :493-501; pass *)
+(*     :944-1132: claim (exchange) :976-979; per chunk: the epochs under  *)
+(*     live_lock :1031-1035, the gate under pin_lock :1052-1071: the         *)
 (*     youngest live pin with stamp <= node.stamp blocks the node if its  *)
-(*     stamp > ins; then release :1074-1109: note_drop + Py_DECREF, no    *)
-(*     lock; end_drain :478-482 at :1146, then drain_again :1147-1149     *)
+(*     stamp > ins; then release :1076-1117: note_drop + Py_DECREF, no    *)
+(*     lock; end_drain :480-484 at :1154, then drain_again :1155-1157     *)
 (*     (F-252)                                                            *)
-(*   pins_exit py_handle.c:747-788: unlink, hand the blocked list back    *)
-(*     :771, then a drain :784-787                                        *)
+(*   pins_exit py_handle.c:749-790: unlink, hand the blocked list back    *)
+(*     :773, then a drain :786-789                                        *)
 (* BUG: "none" | "ins_after_unlock" (the insert epoch sampled after the   *)
 (*   core_lock hold) | "split_pin" (stamp and snapshot in two holds) |    *)
 (*   "stamp_before_publish" (on_drop stamps before the removal publishes) *)
@@ -73,7 +73,7 @@ LivePins == {i \in Rd : pst[i] \in {"stamped", "live"}}
 Visible(r) == rst[r] \in {"vis", "stamped"}
 
 (* ---------------- W: the writer, records in order ---------------- *)
-\* small write (py_timelog.c:1137-1171, :2523-2528): core_lock; sample + register (live_lock) :1149; insert; unlock
+\* small write (py_timelog.c:1137-1171, :2555-2560): core_lock; sample + register (live_lock) :1149; insert; unlock
 WLock == /\ wpc = "w_next" /\ wr <= NRec /\ core = None
          /\ IF LARGE THEN wpc' = "w_pre" /\ UNCHANGED core
             ELSE core' = "W" /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_ins" ELSE "w_reg"
@@ -93,13 +93,13 @@ WReg == /\ wpc = "w_reg"
         /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_drain" ELSE "w_ins"
         /\ UNCHANGED <<epoch, rst, nstamp, retired, fromExit, todo, slotins, ready, guard,
                        pst, pstamp, psnap, pblk, core, wr, rpc, dpc, dret>>
-\* tl_append under core_lock :2527, then the unlock :2528
+\* tl_append under core_lock :2559, then the unlock :2560
 WIns == /\ wpc = "w_ins" /\ core = "W"
         /\ rst' = [rst EXCEPT ![wr] = "vis"] /\ core' = None
         /\ wpc' = IF BUG = "ins_after_unlock" THEN "w_reg" ELSE "w_drain"
         /\ UNCHANGED <<epoch, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready, guard,
                        pst, pstamp, psnap, pblk, wr, rpc, dpc, dret>>
-\* the opportunistic drain after the write (py_timelog.c:2553)
+\* the opportunistic drain after the write (py_timelog.c:2585)
 WDrain == /\ wpc = "w_drain" /\ dpc["W"] = "off"
           /\ dpc' = [dpc EXCEPT !["W"] = IF WDRAIN THEN "d_guard" ELSE "off"]
           /\ dret' = [dret EXCEPT !["W"] = "w_back"]
@@ -116,7 +116,7 @@ RLock(i) == /\ rpc[i] \in {"r_lock", "r_lock2"} /\ core = None /\ core' = RD[i]
             /\ rpc' = [rpc EXCEPT ![i] = IF @ = "r_lock" THEN "r_stamp" ELSE "r_snap"]
             /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,
                            guard, pst, pstamp, psnap, pblk, wpc, wr, dpc, dret>>
-\* tl_py_pins_enter (py_handle.c:718-745): ++pin_epoch under pin_lock :733-734, the pin joins the list
+\* tl_py_pins_enter (py_handle.c:720-747): ++pin_epoch under pin_lock :735-736, the pin joins the list
 RStamp(i) == /\ rpc[i] = "r_stamp" /\ core = RD[i]
              /\ epoch' = epoch + 1 /\ pstamp' = [pstamp EXCEPT ![i] = epoch + 1]
              /\ pst' = [pst EXCEPT ![i] = "stamped"]
@@ -131,7 +131,7 @@ RSnap(i) == /\ rpc[i] = "r_snap" /\ core = RD[i]
             /\ rpc' = [rpc EXCEPT ![i] = "r_live"]
             /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,
                            guard, pstamp, pblk, wpc, wr, dpc, dret>>
-\* pins_exit (py_handle.c:747-788): unlink, hand the blocked list back to the retired stack :771 (pin_lock), then drain :784-787
+\* pins_exit (py_handle.c:749-790): unlink, hand the blocked list back to the retired stack :773 (pin_lock), then drain :786-789
 RExit(i) == /\ rpc[i] = "r_live"
             /\ pst' = [pst EXCEPT ![i] = "gone"] /\ psnap' = [psnap EXCEPT ![i] = {}]
             /\ retired' = retired \cup pblk[i] /\ fromExit' = fromExit \cup pblk[i]
@@ -152,7 +152,7 @@ Unpub(r) == /\ rst[r] = (IF BUG = "stamp_before_publish" THEN "stamped" ELSE "vi
             /\ IF BUG = "stamp_before_publish" THEN retired' = retired \cup {r} ELSE UNCHANGED retired
             /\ UNCHANGED <<epoch, cnt, eep, nstamp, fromExit, todo, slotins, ready, guard,
                            pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dpc, dret>>
-\* tl_py_on_drop_handle (py_handle.c:824-855): node.stamp = pin_epoch (seq_cst) :848, push :851
+\* tl_py_on_drop_handle (py_handle.c:826-857): node.stamp = pin_epoch (seq_cst) :850, push :853
 OnDrop(r) == /\ rst[r] = (IF BUG = "stamp_before_publish" THEN "vis" ELSE "unpub")
              /\ cnt[Pay[r]] > 0
              /\ nstamp' = [nstamp EXCEPT ![r] = epoch]
@@ -162,7 +162,7 @@ OnDrop(r) == /\ rst[r] = (IF BUG = "stamp_before_publish" THEN "vis" ELSE "unpub
                             pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dpc, dret>>
 
 (* ---------------- the drain of drainer d ---------------- *)
-\* tl_py_begin_drain :491-499 (F-252): test-and-set; the loser stores drain_again, then tries once more
+\* tl_py_begin_drain :493-501 (F-252): test-and-set; the loser stores drain_again, then tries once more
 DGuard(d) == /\ dpc[d] \in {"d_guard", "d_retry"}
              /\ IF guard = None THEN guard' = d /\ dpc' = [dpc EXCEPT ![d] = "d_claim"] /\ UNCHANGED again
                 ELSE IF dpc[d] = "d_guard"
@@ -170,20 +170,20 @@ DGuard(d) == /\ dpc[d] \in {"d_guard", "d_retry"}
                      ELSE UNCHANGED <<guard, again>> /\ dpc' = [dpc EXCEPT ![d] = "off"]
              /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,
                             pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
-\* 1. claim (py_handle.c:974-977): exchange the retired stack, once the previous claim is gated
+\* 1. claim (py_handle.c:976-979): exchange the retired stack, once the previous claim is gated
 DClaim(d) == /\ dpc[d] = "d_claim"
              /\ IF todo = {} THEN todo' = retired /\ retired' = {} ELSE UNCHANGED <<todo, retired>>
              /\ dpc' = [dpc EXCEPT ![d] = "d_look"]
              /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, fromExit, slotins, ready, guard,
                             pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
-\* 2b. the insert epochs, under live_lock (py_handle.c:1029-1033; 0 without an entry)
+\* 2b. the insert epochs, under live_lock (py_handle.c:1031-1035; 0 without an entry)
 DLook(d) == /\ dpc[d] = "d_look"
             /\ slotins' = [r \in Recs |-> IF r \in todo
                              THEN (IF eep[Pay[r]] = -1 THEN 0 ELSE eep[Pay[r]]) ELSE slotins[r]]
             /\ dpc' = [dpc EXCEPT ![d] = "d_gate"]
             /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, ready, guard,
                            pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
-\* 2d. the gate, under pin_lock (py_handle.c:1050-1069)
+\* 2d. the gate, under pin_lock (py_handle.c:1052-1071)
 Cands(s) == {i \in LivePins : IF BUG = "lt_not_le" THEN pstamp[i] < s ELSE pstamp[i] <= s}
 Blocker(r) == LET C == Cands(nstamp[r]) IN
               IF C = {} THEN 0
@@ -197,7 +197,7 @@ DGate(d) == /\ dpc[d] = "d_gate"
             /\ dpc' = [dpc EXCEPT ![d] = "d_rel"]
             /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, guard,
                            pst, pstamp, psnap, core, wpc, wr, rpc, dret>>
-\* 3. release one (py_handle.c:1094-1108): tl_py_live_note_drop + Py_DECREF
+\* 3. release one (py_handle.c:1101-1115): tl_py_live_note_drop + Py_DECREF
 DRel(d) == /\ dpc[d] = "d_rel"
            /\ IF ready = {}
                 THEN /\ dpc' = [dpc EXCEPT ![d] = "d_end"]
@@ -210,7 +210,7 @@ DRel(d) == /\ dpc[d] = "d_rel"
                        /\ UNCHANGED dpc
            /\ UNCHANGED <<epoch, nstamp, retired, fromExit, todo, slotins, guard,
                           pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
-\* tl_py_end_drain :478-482 at :1146; then :1147-1149: exchange drain_again, set -> tl_py_begin_drain again
+\* tl_py_end_drain :480-484 at :1154; then :1155-1157: exchange drain_again, set -> tl_py_begin_drain again
 DEnd(d) == /\ dpc[d] = "d_end" /\ guard' = None /\ dpc' = [dpc EXCEPT ![d] = "d_again"]
            /\ fromExit' = fromExit \ {r \in Recs : rst[r] = "rel"}
            /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, todo, slotins, ready,
@@ -221,7 +221,7 @@ DAgain(d) == /\ dpc[d] = "d_again" /\ again' = FALSE
                             pst, pstamp, psnap, pblk, core, wpc, wr, rpc, dret>>
 Drain(d) == DAgain(d) \/ DGuard(d) \/ DClaim(d) \/ DLook(d) \/ DGate(d) \/ DRel(d) \/ DEnd(d)
 
-\* E: any later call into the log (it drains: py_timelog.c:1179-1186, :1216-1225, :2553)
+\* E: any later call into the log (it drains: py_timelog.c:1179-1186, :1216-1225, :2585)
 ECall == /\ dpc["E"] = "off" /\ (retired # {} \/ todo # {})
          /\ dpc' = [dpc EXCEPT !["E"] = "d_guard"]
          /\ UNCHANGED <<epoch, rst, cnt, eep, nstamp, retired, fromExit, todo, slotins, ready,
@@ -248,7 +248,7 @@ RecordSafe == \A i \in Rd : pst[i] = "live" => \A r \in psnap[i] : rst[r] # "rel
 PayloadSafe == \A i \in Rd : pst[i] = "live" => \A r \in psnap[i] : cnt[Pay[r]] > 0
 \* every removed record is released once its node is pushed (readers all leave)
 Released == \A r \in Recs : (rst[r] = "node") ~> (rst[r] = "rel")
-\* "every pin exit is a drain opportunity" (py_handle.c:784): with no drain
+\* "every pin exit is a drain opportunity" (py_handle.c:786): with no drain
 \* running, no node a closing reader handed back still waits in the stack
 NoStranded == (guard = None /\ \A d \in Drainers : dpc[d] = "off") => fromExit \cap retired = {}
 =============================================================================

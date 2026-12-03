@@ -415,7 +415,7 @@ NotOwn(m, exc, committed) ==
   \cup (IF committed > 0 THEN Bind(Faults(m, "own note", {"A"}), LAMBDA f : Renote(f.m, exc, NoOwn, FALSE, FALSE))
         ELSE {})
 
-\* _renote (py_timelog.c:3563-3596) as the facade calls it (__init__.py:502, :514, :767; _api.py:133): own is the last
+\* _renote (py_timelog.c:3595-3628) as the facade calls it (__init__.py:560, :572, :825; _api.py:133): own is the last
 \* extend() note on noted, read by tl_py_notes; x is held by the facade's except clause, so it never changes in
 \* place. The call itself can meet the stack's end: RecursionError in x's place.
 OwnOf(m, noted) ==
@@ -429,7 +429,7 @@ FacadeRenote(m, x, noted, close) ==
   IN {[m |-> f.m, r |-> Fresh("Rec")] : f \in Faults(m, "_renote call", {"S"})}
      \cup Bind(OwnOf(m, noted), LAMBDA o : Bind(Renote(o.m, pinned, o.r, FALSE, close), LAMBDA r : Ret(r.m, unpin(r.r))))
 
-\* The facade's deletes (_api.py:131-136, __init__.py:765-768). F283, before 790a94e: the busy test only.
+\* The facade's deletes (_api.py:131-136, __init__.py:823-826). F283, before 790a94e: the busy test only.
 FacadeDelete(m, x) ==
   IF Variant = "F283"
   THEN Bind(Foreign(m, x, 0), LAMBDA f :
@@ -454,8 +454,8 @@ OwnBusy(m, stored) ==
   \cup {[m |-> f.m, r |-> [out |-> OK, stored |-> stored]]
         : f \in Faults(Step(m, "own backpressure"), "busy error", {"A", "Ash", "S"})}
 
-\* A whole write with no error of its code: append (:2527-2549), bulk_append (:3183-3214), delete_range or
-\* delete_before (:3271, :3297, :3233-3252); TL_ENOMEM stores nothing; a signal in the backpressure wait
+\* A whole write with no error of its code: append (:2559-2581), bulk_append (:3215-3246), delete_range or
+\* delete_before (:3303, :3329, :3265-3284); TL_ENOMEM stores nothing; a signal in the backpressure wait
 \* (tl_py_unlock_after_write :1279) or as the call returns comes with the write stored.
 Write1(m) ==
   Done(m, OK, 1) \cup OwnBusy(m, 1)
@@ -464,10 +464,10 @@ Write1(m) ==
         : f \in Faults(m, "signal after the store", SigKinds)}
 
 StreamErr(m, e, j) == Bind(NotOwn(m, e, j), LAMBDA o : Done(o.m, o.r, j))
-\* extend()'s C stream (PyTimelog_extend :2654-2883, its loop :2775-2883) over an input whose code raises at chunk k (shape) or that ends
-\* after NChunks chunks (none). Chunk i's batch can fail with TL_ENOMEM and store nothing (:2814, :2818). A signal
-\* can come after chunk i is stored: in its backpressure wait (:1279, tl_py_finish_batch_insert :2599-2604, the chunk
-\* counted at :2823), or at :2833 when the input is not a generator, as the iterator over a sized input's checked list is.
+\* extend()'s C stream (PyTimelog_extend :2686-2915, its loop :2807-2915) over an input whose code raises at chunk k (shape) or that ends
+\* after NChunks chunks (none). Chunk i's batch can fail with TL_ENOMEM and store nothing (:2846, :2850). A signal
+\* can come after chunk i is stored: in its backpressure wait (:1279, tl_py_finish_batch_insert :2631-2636, the chunk
+\* counted at :2855), or at :2865 when the input is not a generator, as the iterator over a sized input's checked list is.
 Stream(m, shape, k) ==
   LET last == IF shape = "none" THEN NChunks ELSE k
       early == UNION {Bind(Faults(m, "chunk " \o ToString(i), {"A", "Ash"}),
@@ -477,16 +477,16 @@ Stream(m, shape, k) ==
                       : i \in 1..last}
       input == IF shape = "none" THEN {} ELSE Bind(InputErr(m, shape), LAMBDA i : StreamErr(i.m, i.r, k))
       ends == IF shape # "none" THEN {}
-              ELSE Bind(Faults(m, "signal at the end", SigKinds),   \* :2779
+              ELSE Bind(Faults(m, "signal at the end", SigKinds),   \* :2811
                         LAMBDA f : StreamErr(f.m, Raised(f.r), NChunks))
-                   \cup Done(m, OK, NChunks) \cup OwnBusy(m, NChunks)   \* :2865
+                   \cup Done(m, OK, NChunks) \cup OwnBusy(m, NChunks)   \* :2897
                    \cup {[m |-> f.m, r |-> [out |-> Raised(f.r), stored |-> NChunks]]
                         : f \in Faults(m, "signal after the call", SigKinds)}
   IN early \cup input \cup ends
 
-\* extend()'s close path (__init__.py:504-516) under insert_on_error=True with a row skipped: the C stream's own
-\* error at chunk k, the unit warning raised as an error (py_timelog.c:2797), noted; then stream.close() runs the skip
-\* warning (__init__.py:430-435), which as an error, or its showwarning hook's error, replaces it (F-269, F-271).
+\* extend()'s close path (__init__.py:562-574) under insert_on_error=True with a row skipped: the C stream's own
+\* error at chunk k, the unit warning raised as an error (py_timelog.c:2829), noted; then stream.close() runs the skip
+\* warning (__init__.py:488-493), which as an error, or its showwarning hook's error, replaces it (F-269, F-271).
 Close(m, shape, k) ==
   Bind(StreamErr(m, Fresh("Gen"), k), LAMBDA s :
   Bind(IF shape = "none" THEN Ret(s.m, Fresh("Gen")) ELSE InputErr(s.m, shape), LAMBDA c :
@@ -494,20 +494,20 @@ Close(m, shape, k) ==
     ELSE Bind(FacadeRenote(c.m, c.r, s.r.out, TRUE), LAMBDA o : Done(o.m, o.r, k))))
 
 RunCall(m, kind, shape, k) ==
-  CASE kind \in {"append", "bulk", "delC"} ->   \* append py_timelog.c:2465, :2480, :2511; bulk_append :4259; deletes :3263, :3289
+  CASE kind \in {"append", "bulk", "delC"} ->   \* append py_timelog.c:2497, :2512, :2543; bulk_append :4291; deletes :3295, :3321
          IF shape = "none" THEN Write1(m)
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(NotOwn(i.m, i.r, 0), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "delF" ->
          IF shape = "none" THEN Write1(m)
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeDelete(i.m, i.r), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extStream" -> Stream(m, shape, k)   \* the input's error through the facade's generator, or the unit
-                                                    \* warning's hook in the C stream (py_timelog.c:2797); extend()'s
-                                                    \* except clause re-raises it (__init__.py:504-516)
-    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:499-503, :558-562)
+                                                    \* warning's hook in the C stream (py_timelog.c:2829); extend()'s
+                                                    \* except clause re-raises it (__init__.py:562-574)
+    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:557-561, :616-620)
          Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeRenote(i.m, i.r, NULL, FALSE), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extClose" -> Close(m, shape, k)
 
-\* A signal in the facade's own frame (__init__.py:453-516, :737-779; _api.py:95-136), where its bytecode checks for
+\* A signal in the facade's own frame (__init__.py:511-574, :795-837; _api.py:95-136), where its bytecode checks for
 \* one: as it starts, before anything is stored, or in an except clause after the C part raised, between the calls
 \* there, before its raise. The handler's exception replaces the error; the rows stay as the C part stored them.
 FrameSig(m, kind, res) ==
@@ -537,7 +537,7 @@ Rows(kind, shape) == CASE kind = "extClose" -> NChunks + 1
 
 -----------------------------------------------------------------------------
 (* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:83-97), memory exhaustion, the stack's  *)
-(* end and Ctrl-C (:145-184), and the recipe (:186-215).                                                     *)
+(* end and Ctrl-C (:145-187), and the recipe (:189-218).                                                     *)
 
 RECURSIVE AllExt(_, _), MemExt(_, _), HasBusy(_, _)
 \* the extend() notes on e and on every member, as an except* loader reads them, the error's own first
@@ -545,10 +545,10 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
-\* The docs' observable rule (:145-184): with no extend() note, count the window after a MemoryError or
-\* SystemError from any write (RelaxEdge, :151-158), a RecursionError (RelaxStack, :169-173), a KeyboardInterrupt or
-\* a signal handler's own exception (RelaxSig, :177-181), and after any other error of extend() (RelaxD6, :145-150,
-\* :157-158 and :169-173). Each switch is one clause, split by class, so an outcome needs exactly one. A busy policy
+\* The docs' observable rule (:145-187): with no extend() note, count the window after a MemoryError or
+\* SystemError from any write (RelaxEdge, :151-158), a RecursionError (RelaxStack, :172-176), a KeyboardInterrupt or
+\* a signal handler's own exception (RelaxSig, :180-184), and after any other error of extend() (RelaxD6, :145-150,
+\* :157-158 and :172-176). Each switch is one clause, split by class, so an outcome needs exactly one. A busy policy
 \* other than "raise" only drops the write's own TimelogBusyError, so no clause names one (COORD-31).
 Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
               \/ RelaxStack /\ x.cls = "Rec"
