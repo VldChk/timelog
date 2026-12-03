@@ -114,6 +114,7 @@ SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t ho
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts"},                # 3.13 hooks, 8 of 10
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
+              "second_logs": {"faults+hooks+interrupts+threads"},    # 3.14t hooks: 5 of 39 at 1, no margin (dur-q-11)
               "skip_warnings": {"interrupts+threads"},               # 3.14t Release 7, 3.14t-debug 10 of 10
               "teardown_reopens": {"faults+hooks+interrupts+threads", "interrupts", "interrupts+threads"}}
 # pop_races: 3.14t hooks 1, 3.14t Release 6 and 3.14t-debug 9 of 10. teardown_reopens: 3.14t hooks 3; 3.12, 3.13 and
