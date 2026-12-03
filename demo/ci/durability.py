@@ -828,9 +828,10 @@ class Program:
             raise Loss(f"a call's rows are stored out of order or twice: {sorted(+have)[:3]}")
         return m
 
-    def delete(self, s, t1, t2, call, valid=True, ok=()):
+    def delete(self, s, t1, t2, call, valid=True, ok=(), then=None):
         """Run one delete and apply it when it returned or raised TimelogBusyError (MemoryError under faults or what
-        ok= names: not applied; Ctrl-C, or RecursionError at the stack's end: read back, half applied is a loss)."""
+        ok= names: not applied; Ctrl-C, or RecursionError at the stack's end: read back, half applied is a loss).
+        then(error, 0) checks an error further, as write()'s does: a delete stores no row (dur-q-12)."""
         self.flushq(s)
         self.announce(1)
         applied = True
@@ -866,6 +867,8 @@ class Program:
                 applied = False
             else:
                 raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__}: {e}") from e
+            if then is not None:
+                then(e, 0)
         if applied:
             s.L.delete(t1, t2)
             self.c["deletes"] += 1
@@ -1953,7 +1956,7 @@ class Program:
                     return int.__repr__(self)
             x, y = sorted((self.pick(s), self.pick(s)))
             step = Step(r.choice((1, 2)))
-            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, step)), ok=ok)
+            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, step)), ok=ok, then=then)
         elif site == 7:
             how = r.randrange(2)
 
@@ -1981,7 +1984,7 @@ class Program:
                             (TL_TS_MIN, y, lambda: s.log.delete_before(Bound(y))),
                             (x, TL_TS_MAX, lambda: operator.delitem(s.log, slice(Bound(x), None))),
                             (TL_TS_MIN, y, lambda: operator.delitem(s.log, slice(None, Bound(y))))][r.randrange(9)]
-            self.delete(s, t1, t2, call, ok=ok)
+            self.delete(s, t1, t2, call, ok=ok, then=then)
         else:
             u = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})   # its time-unit warning: once
             self.stores.append(u)

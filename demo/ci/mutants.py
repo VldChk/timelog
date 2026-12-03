@@ -236,7 +236,7 @@ _DUR_KILLS = {
         r"a Ctrl-C near row \d+ stopped extend\(\)": "F-267",
         "the caller's own note is gone": "F-266-whole",
         "raised from None: want a": "F-269 F-270-fallback",
-        "another call's outcome came as": "F-270-common",
+        "another call's outcome came as": "F-270-common m12-delete-cause",
         "could not take this call's notes": "F-270-copy F-274 F-275",
         "raised ValueError: another type": "F-270-q1",
         "Cached raised from Cached": "F-273 F-273-p4",
@@ -4873,6 +4873,17 @@ mut("q3-shared-fresh", "durability-nomem", "killed",   # lens r's plant R3
 for _n in ("F-287-shared-notes", "F-287-shared-cause"):
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-nomem", "killed", *_r["edits"], why=_r["why"])
+# DUR-Q-12: delete() applies the kind's then at caller()'s delete sites 4 and 7, as write() does
+mut("m12-delete-cause", "durability", "killed",
+    ("python/timelog/_api.py",
+     "        if log is not None:   # it runs the busy test first, and drops another extend()'s note too (F-283)\n"
+     "            _CTimelog._renote(log, e, None)\n",
+     "        if log is not None:   # it runs the busy test first, and drops another extend()'s note too (F-283)\n"
+     "            if _CTimelog._foreign(e):\n"
+     "                raise TimelogError(_NOT_OWN) from None   # MUTANT: the chain to the other call's error is cut\n"
+     "            _CTimelog._renote(log, e, None)\n"),
+    why="a delete bound's error that is another call's comes as TimelogError from None, not raised from it: only "
+        "the kind's then sees it, which delete() did not apply")
 
 
 def failures(out: str, rc: int) -> list[str]:
