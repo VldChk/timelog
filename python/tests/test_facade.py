@@ -1669,12 +1669,59 @@ class TestReopenConfig:
             assert log.min_ts_floor == 5
             log.close()
 
-    def test_f300_an_exception_after_the_native_open_leaves_the_log_closed(self):
-        """F-300: an exception can land after the native open and before the options are stored, as a signal
-        handler's does right after a call returns. The log was then open on the new engine with the saved options
-        and the floor of the old one; the call now closes what it opened. A property that raises at the first store
-        after the open stands in for the handler, through reopen() and __init__. A call that opened nothing closes
-        nothing: __init__ on an open log raises and leaves it open."""
+    def test_f300_a_reopen_that_raises_leaves_another_call_s_log_open(self):
+        """F-300: a reopen() whose native open raised opened nothing and closes nothing. Another thread's reopen() can
+        open the log between this call's last look at it and its native open, which then raises "already
+        initialized", or after that open refused this call's option. Round 2's first try closed any log that read
+        open when the call raised: the other reopen() and its append had returned, and the row was gone, on 3.14t
+        in 61 and 309 of two runs of 2,000 unforced races. A class between the facade and the native type runs
+        the other thread at each of the two points and joins it."""
+        import threading
+
+        from timelog import Timelog, _timelog
+
+        class Between(_timelog.Timelog):
+            __slots__ = ()
+            other = None   # (when, what the other thread does): before this call's native open, or after it raised
+
+            def __init__(self, **kwargs):
+                when, run = Between.other or (None, None)
+                Between.other = None   # the other thread's own reopen() passes straight through
+
+                def other():
+                    t = threading.Thread(target=run)
+                    t.start()
+                    t.join(60)
+                    assert not t.is_alive()
+
+                if when == "before":
+                    other()
+                try:
+                    super().__init__(**kwargs)
+                except BaseException:
+                    if when == "after":
+                        other()
+                    raise
+
+        class Log(Timelog, Between):
+            __slots__ = ()
+
+        for when, kwargs, error in (("before", {}, TypeError), ("after", {"window_size": -5}, ValueError)):
+            log = Log(maintenance="disabled")
+            log.close()
+            Between.other = (when, lambda log=log: (log.reopen(), log.append(42, "the other call's row")))
+            with pytest.raises(error):
+                log.reopen(**kwargs)
+            assert not log.closed, f"{when}: the reopen() that raised closed the log another thread opened"
+            assert log.at(42) == ["the other call's row"]
+            log.close()
+
+    def test_f300_an_exception_after_the_open_closes_no_log(self):
+        """F-300: only stores follow the native open, and an exception among them, such as a signal handler's at
+        the floor's call, leaves the log open: the call cannot tell its own engine from one that another call's
+        close() and reopen() put there meanwhile. Round 2's first try closed the log there, and with it that other
+        call's log and the row it had appended. A property that closes, reopens, appends and raises at the first
+        store after the open stands in for both. __init__ on an open log raises and leaves it open."""
         from timelog import Timelog
 
         class Signal(BaseException):   # not KeyboardInterrupt, which would stop pytest itself if it escaped
@@ -1690,23 +1737,22 @@ class TestReopenConfig:
             @_extend_skipped.setter
             def _extend_skipped(self, value):
                 if Sub.fail:
+                    Sub.fail = False
+                    self.close()
+                    self.reopen()
+                    self.append(42, "the other call's row")
                     raise Signal("after the native open")
 
-        log = Sub(maintenance="disabled", window_size=7000, min_ts=5)
+        log = Sub(maintenance="disabled", window_size=7000)
         with pytest.raises(TypeError, match="already initialized"):
             log.__init__(maintenance="disabled")
         assert not log.closed, "__init__ on an open log closed it"
         log.close()
-        fresh = Sub.__new__(Sub)
         Sub.fail = True
         with pytest.raises(Signal):
-            log.reopen(window_size=5000, min_ts=10)
-        with pytest.raises(Signal):
-            fresh.__init__(maintenance="disabled")
-        Sub.fail = False
-        assert log.closed and fresh.closed, "the log is open after the call raised"
-        log.reopen()
-        assert (log._options["window_size"], log.min_ts_floor) == (7000, 5)
+            log.reopen(window_size=5000)
+        assert not log.closed, "the reopen() that raised closed the log another call opened after its open"
+        assert log.at(42) == ["the other call's row"]
         log.close()
 
     def test_f302_reopen_reads_no_option_it_was_not_passed(self):

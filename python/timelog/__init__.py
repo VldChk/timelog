@@ -340,9 +340,11 @@ class Timelog(_CTimelog):
         min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
         # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
-        # reusing its dict does not change them. It is whole before the native open, and only stores follow that
-        # open; an exception among them, such as a signal handler's, closes what this call opened: a call that
-        # raises leaves the log closed with the options it had (F-300). The open reads native, the same values,
+        # reusing its dict does not change them. It is whole before the native open, so a call that raises before
+        # that open returns has opened nothing and saved nothing (F-300). Only stores follow the open. An
+        # exception among them, such as a signal handler's, leaves the log open on the new engine with the options it
+        # had: this call cannot tell its engine from one that another call's close() and reopen() put there
+        # meanwhile, and closing that one would lose that call's rows. The open reads native, the same values,
         # those that run the caller's code through a _ReadOnce, which puts what the open read into saved (F-302).
         # By key, never the items view: F-314.
         saved: dict[str, Any] = {}
@@ -356,17 +358,11 @@ class Timelog(_CTimelog):
                 saved[name] = value
                 native[name] = value if name in _TEXT else _read_once(saved, name)
         saved.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
-        was_closed = self.closed   # read last: the caller's code above can reopen the log, and that call opened it
-        try:
-            super().__init__(**native)
-            self._mostly_ordered_default = mostly_ordered_default
-            self._extend_skipped = 0
-            _CTimelog._set_min_ts_floor(self, min_ts_val)
-            self._options = saved
-        except BaseException:
-            if was_closed and not self.closed:   # this call opened it
-                _CTimelog.close(self)
-            raise
+        super().__init__(**native)
+        self._mostly_ordered_default = mostly_ordered_default
+        self._extend_skipped = 0
+        _CTimelog._set_min_ts_floor(self, min_ts_val)
+        self._options = saved
 
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:
         """Reopen a closed Timelog, empty, with its previous options updated by changes.
@@ -377,7 +373,10 @@ class Timelog(_CTimelog):
         replaced as a whole: pass the full dict (a deprecated flat keyword, such
         as adaptive_target_records, changes only its key). For the default
         configuration, create a new Timelog(). A call that raises opens
-        nothing and keeps the options the log had.
+        nothing and keeps the options the log had. One case is left: a
+        signal handler's exception, such as the KeyboardInterrupt of a
+        Ctrl-C, that Python raises just after the open leaves the log open
+        on the new engine with the options it had; close() it and reopen.
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
