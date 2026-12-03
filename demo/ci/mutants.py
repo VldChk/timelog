@@ -4695,6 +4695,12 @@ mut("F-343-drop-extra", "core", "killed",
     only("f087_sweep_flush"),
     why="a seal's and a flush's drop loop ends with a drop of handle 0, which no write gave: a binding decodes it as an "
         "object (f087_sweep_flush)")
+mut("F-343-merge-order", "core", "killed",
+    (_MI, "        tl_heap_replace_top(&it->heap, &new_entry);\n    } else if (st == TL_EOF) {",
+     "        it->heap.data[0] = new_entry;   /* MUTANT */\n    } else if (st == TL_EOF) {"),
+    only("f087_sweep_append"),
+    why="the read merge replaces its top without the sift-down: a scan yields each source's rest before the next "
+        "source, every record once, out of time order; the oracle sorted both sides first (f087_sweep_append)")
 
 
 def failures(out: str, rc: int) -> list[str]:

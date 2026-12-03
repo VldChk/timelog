@@ -301,6 +301,9 @@ static bool sweep_iter(sweep_t* s, tl_ts_t t1, tl_ts_t t2, bool point) {
             want += s->model.recs[i].ts >= t1 && s->model.recs[i].ts < t2;
         }
         SWEEP_CHECK(n == want, "[%" PRId64 ", %" PRId64 "): %zu records of %zu", t1, t2, n, want);
+        for (size_t i = 1; i < n; i++) {
+            SWEEP_CHECK(got[i - 1].ts <= got[i].ts, "[%" PRId64 ", %" PRId64 "): records out of time order", t1, t2);
+        }
         qsort(got, n, sizeof(got[0]), test_record_cmp);
         qsort(s->model.recs, s->model.len, sizeof(s->model.recs[0]), test_record_cmp);
         size_t k = 0;

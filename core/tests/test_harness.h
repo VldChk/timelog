@@ -218,9 +218,9 @@ static inline int test_record_cmp(const void* a, const void* b) {
     return (x->handle > y->handle) - (x->handle < y->handle);
 }
 
-/* True if a full scan of snap yields exactly the model's records. Compared as
- * multisets, both sides sorted by (ts, handle): the engine does not order
- * records with equal timestamps. */
+/* True if a full scan of snap yields exactly the model's records, in time
+ * order. Compared as multisets, both sides sorted by (ts, handle): the engine
+ * does not order records with equal timestamps (F-343). */
 static inline bool test_model_matches(test_model_t* m, const tl_snapshot_t* snap) {
     tl_record_t* got = (tl_record_t*)malloc((m->len + 1) * sizeof(*got));
     tl_iter_t* it = NULL;
@@ -228,6 +228,7 @@ static inline bool test_model_matches(test_model_t* m, const tl_snapshot_t* snap
     tl_status_t st = TL_OK;
     bool ok = (got != NULL) && tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
     while (ok && n <= m->len && (st = tl_iter_next(it, &got[n])) == TL_OK) {
+        ok = n == 0 || got[n - 1].ts <= got[n].ts;
         n++;
     }
     ok = ok && st == TL_EOF && n == m->len;
