@@ -4389,10 +4389,15 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"close", (PyCFunction)PyTimelog_close, METH_NOARGS,
      "close($self, /)\n--\n\n"
-     "Close the timelog. Idempotent. Releases all resources.\n\n"
-     "WARNING: Timelog is in-memory; close() discards all records. flush()\n"
-     "only materializes pending writes for readers while the log is open.\n"
-     "All Python objects still owned by the engine are released on close.\n\n"
+     "Close the timelog. Idempotent. While a reader of the open log is\n"
+     "open (an iterator, a PageSpan, an exported memoryview), close() raises\n"
+     "TimelogError and the log stays open with its records.\n\n"
+     "WARNING: Timelog is in-memory; a close() that returns has discarded\n"
+     "all records. flush() only materializes pending writes for readers\n"
+     "while the log is open. A close() that returns releases the payloads\n"
+     "the engine holds, but on a log that `with log:` closed when its block\n"
+     "raised under an open reader: a close() after the last reader ends,\n"
+     "reopen() or the log's collection releases those.\n\n"
      "Note: close() should not raise TimelogBusyError."},
 
     /* Iterator factory methods */
