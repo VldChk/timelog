@@ -18,7 +18,10 @@ cache would hide a changed default).
   shared   the shared library's soname is libtimelog.so.<major>.<minor> of pyproject.toml's version (cp2b-b-10; read
            from the link command)
   mingw    a top-level MinGW Debug configure (clang for x86_64-w64-windows-gnu, which sets CMake's MINGW) defaults
-           to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here)
+           to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here, so no
+           MinGW headers either: the step gives the TL_THREAD_LOCAL check's result, F-337)
+  thread_local  a compiler that cannot compile TL_THREAD_LOCAL stops the configure by that name (F-337; a proxy:
+           _Thread_local defined away)
   install  the core component installs libtimelog.a, without the test seams (TL_TEST_HOOKS' tl_test_* symbols,
            F-040), and it links without GCC's LTO plugin (clang -fno-lto)
   embed    a Debug parent embeds timelog with add_subdirectory(): no sanitizer reaches its link; a parent with no
@@ -147,9 +150,15 @@ def mingw() -> None:
     d = fresh("mingw")
     sh("cmake", "-S", root, "-B", d, "-DCMAKE_SYSTEM_NAME=Windows", f"-DCMAKE_C_COMPILER={clang}",
        "-DCMAKE_C_COMPILER_TARGET=x86_64-w64-windows-gnu", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
-       "-DCMAKE_BUILD_TYPE=Debug", *OFF)
+       "-DCMAKE_BUILD_TYPE=Debug", "-DTIMELOG_THREAD_LOCAL_COMPILES=1", *OFF)
     need("TIMELOG_SANITIZER:STRING=none\n" in (d / "CMakeCache.txt").read_text(),
          "a MinGW Debug build defaults to a sanitizer MinGW cannot link (F-160)")
+
+
+def thread_local() -> None:
+    out = sh("cmake", "-S", root, "-B", fresh("thread-local"), "-DCMAKE_C_FLAGS=-D_Thread_local=tl_no_such_keyword",
+             *OFF, fail=True)
+    need("timelog: TL_THREAD_LOCAL" in out, "the thread-local configure check names no TL_THREAD_LOCAL (F-337)")
 
 
 def install() -> None:
@@ -187,7 +196,8 @@ def clang_embed() -> None:
     sh(work / "consumer-gcc")
 
 
-CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, mingw, install, embed, clang_embed]
+CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, mingw, thread_local, install, embed,
+          clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")
 work.mkdir(parents=True, exist_ok=True)

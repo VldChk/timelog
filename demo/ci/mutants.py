@@ -171,7 +171,7 @@ KILLS = {
         "F-156-parent-variable": "embed-var", "F-156-soname": "soname",
         "F-160-mingw": "MinGW", "F-202-genex": "--coverage", "F-202-last": "_FORTIFY_SOURCE=1",
         "F-202-link": "--coverage", "F-202": "toolchain default", "F-202-parent": "a clang parent",
-        "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects"},
+        "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects", "F-337-probe": "thread-local"},
 }
 _CONTROL = "a control of the harness: any failing test shows that it sees a broken engine"
 ACCEPT = {("core", "iter-drops-every-second"): _CONTROL, ("core", "delete-wipes-all"): _CONTROL,
@@ -4573,6 +4573,9 @@ for _name, _old, _new, _why in [
 mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),
     why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
         "(f337_compaction_drop_calls_are_refused)")
+# The configure check of the thread-local spelling: consumer check thread_local, a compiler without it by proxy.
+mut("F-337-probe", "consumer", "killed", (CM, "if(NOT TIMELOG_THREAD_LOCAL_COMPILES)\n", "if(FALSE)   # MUTANT\n"),
+    why="a compiler that cannot compile TL_THREAD_LOCAL configures: the core's first compile fails instead")
 
 # ---- contract round 2, unit S2 (F-347): tl_close() with a snapshot of the caller's open ----------------------------
 _F347 = "f347_close_with_a_snapshot_is_refused"
