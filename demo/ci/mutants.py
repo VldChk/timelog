@@ -4745,6 +4745,13 @@ mut("F-343-skip-leaks", "core", "killed",
     _F233,
     why="the skip returns the deleted record it skips from: a read shows a deleted row, which F-233's count of "
         "expected rows did not see (f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
+mut("F-343-select-newest", "core", "killed",
+    (CMP, "        tl_segment_t* seg = tl_manifest_l0_get(m, i);\n",
+     "        tl_segment_t* seg = tl_manifest_l0_get(m, n_l0 - 1 - i);   /* MUTANT: newest first */\n"),
+    only("f350_capped_compaction_keeps_a_delete_past_half_the_generation_range"),
+    why="a capped compaction step takes the newest L0 segment first, not the oldest: it retires a delete alone and "
+        "the rows it covers come back; f197's wrap test passes it "
+        "(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range)")
 
 
 def failures(out: str, rc: int) -> list[str]:
