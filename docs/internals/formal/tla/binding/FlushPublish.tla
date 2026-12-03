@@ -7,7 +7,7 @@
 (* F = the thread in tl_flush() (core/src/tl_timelog.c:1120-1211).        *)
 (* W = the maintenance worker (tl__maint_worker_entry, :1796-1943): its    *)
 (*     tl__flush_one() (:1096-1118) and tl_compact_one() ->               *)
-(*     tl_compact_publish() (core/src/maint/tl_compaction.c:1179-1268).   *)
+(*     tl_compact_publish() (core/src/maint/tl_compaction.c:1155-1243).   *)
 (* writer_mu and memtable_mu are abstracted: every holder of them is      *)
 (* short and takes no lock to their left, so they add no wait edge here.  *)
 (*                                                                         *)

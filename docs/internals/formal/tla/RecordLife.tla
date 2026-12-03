@@ -49,9 +49,9 @@
 (*                     not by window                                      *)
 (*  pop_no_epoch       tl_memtable.c:944 the pop leaves the epoch alone   *)
 (*  install_no_check   tl_snapshot.c:149 the install skips the recheck    *)
-(*  drop_at_merge      tl_compaction.c:1058-1063 on_drop fires at the     *)
-(*                     merge, before the publish (:1458-1465)             *)
-(*  wm_from_input      tl_compaction.c:874 the L1 output takes the oldest *)
+(*  drop_at_merge      tl_compaction.c:1034-1039 on_drop fires at the     *)
+(*                     merge, before the publish (:1433-1440)             *)
+(*  wm_from_input      tl_compaction.c:850 the L1 output takes the oldest *)
 (*                     input watermark, not the snapshot's op_seq         *)
 (*  keep_cache         PL-40 tl_timelog.c:732 an append keeps the cached  *)
 (*                     memview and tl_snapshot.c:114 a cache is reused    *)
@@ -315,13 +315,13 @@ CompactSelect(k) ==
   /\ cpc' = "merged"
   /\ UNCHANGED <<Hist, Mem, queue, Man, Fl, Ca>>
 
-\* tl_compact_publish (tl_compaction.c:1185-1268): publish_waiting and flush_mu
-\* :1204-1208, so a flusher between its build and its publish goes first; build
-\* (:1134-1169) and compare :1224; a flush that published since the select moved
-\* the manifest: rebase on the live one :1233-1239, whose L0 is the base's plus the
-\* new segments; the swap :1243-1244. tl_manifest_builder_build refuses two L1
-\* segments in one window (tl_manifest.c:573-587). The drops go to on_drop after
-\* the publish (tl_compaction.c:1453-1467).
+\* tl_compact_publish (tl_compaction.c:1161-1243): publish_waiting and flush_mu
+\* :1180-1184, so a flusher between its build and its publish goes first; build
+\* (:1110-1145) and compare :1200; a flush that published since the select moved
+\* the manifest: rebase on the live one :1209-1215, whose L0 is the base's plus the
+\* new segments; the swap :1219-1220. tl_manifest_builder_build refuses two L1
+\* segments in one window (tl_manifest.c:562-576). The drops go to on_drop after
+\* the publish (tl_compaction.c:1428-1442).
 CompactPublish ==
   /\ cpc = "merged" /\ fpc = "idle"
   /\ LET outW == {w \in Wins : cout[w].has}
