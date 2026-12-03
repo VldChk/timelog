@@ -7,7 +7,7 @@
 (* F = the thread in tl_flush() (core/src/tl_timelog.c:1082-1170).        *)
 (* W = the maintenance worker (tl__maint_worker_entry, :1742-1889): its    *)
 (*     tl__flush_one() (:1058-1080) and tl_compact_one() ->               *)
-(*     tl_compact_publish() (core/src/maint/tl_compaction.c:1179-1268).   *)
+(*     tl_compact_publish() (core/src/maint/tl_compaction.c:1155-1243).   *)
 (* writer_mu and memtable_mu are abstracted: every holder of them is      *)
 (* short and takes no lock to their left, so they add no wait edge here.  *)
 (*                                                                         *)
@@ -106,26 +106,26 @@ WMerge == /\ pcW = "merge"
           /\ sinceReq' = IF BUG = "raise_after_lock" THEN 0 ELSE sinceReq
           /\ UNCHANGED <<mu, waiting, cvF, pcF, fdone, cdone, wfdone>>
 
-\* tl_compaction.c:1204 fetch_add(publish_waiting)
+\* tl_compaction.c:1180 fetch_add(publish_waiting)
 WRaise == /\ pcW = "raise"
           /\ waiting' = waiting + 1
           /\ sinceReq' = IF BUG = "raise_after_lock" THEN sinceReq ELSE 0
           /\ pcW' = IF BUG = "raise_after_lock" THEN "swap" ELSE "lock"
           /\ UNCHANGED <<mu, cvF, pcF, fdone, cdone, wfdone>>
 
-\* :1208 TL_LOCK_FLUSH
+\* :1184 TL_LOCK_FLUSH
 WLock == /\ pcW = "lock" /\ mu = "none"
          /\ mu' = "W"
          /\ pcW' = IF BUG = "raise_after_lock" THEN "raise" ELSE "swap"
          /\ UNCHANGED <<waiting, cvF, pcF, fdone, cdone, wfdone, sinceReq>>
 
-\* :1209-1244 build (at most twice) + compare/swap under writer_mu, flush_mu held
+\* :1185-1220 build (at most twice) + compare/swap under writer_mu, flush_mu held
 WSwap == /\ pcW = "swap" /\ mu = "W"
          /\ cdone' = cdone + 1
          /\ pcW' = IF BUG = "dec_after_unlock" THEN "unlock" ELSE "dec"
          /\ UNCHANGED <<mu, waiting, cvF, pcF, fdone, wfdone, sinceReq>>
 
-\* publish_unlock_flush :1180-1181: fetch_sub + broadcast (under flush_mu in the code)
+\* publish_unlock_flush :1156-1157: fetch_sub + broadcast (under flush_mu in the code)
 WDec == /\ pcW = "dec"
         /\ (BUG # "dec_after_unlock" => mu = "W")
         /\ waiting' = waiting - 1
@@ -134,7 +134,7 @@ WDec == /\ pcW = "dec"
         /\ pcW' = IF BUG = "dec_after_unlock" THEN "idle" ELSE "unlock"
         /\ UNCHANGED <<mu, pcF, fdone, cdone, wfdone>>
 
-\* :1182 TL_UNLOCK_FLUSH
+\* :1158 TL_UNLOCK_FLUSH
 WUnlock == /\ pcW = "unlock" /\ mu = "W"
            /\ mu' = "none"
            /\ pcW' = IF BUG = "dec_after_unlock" THEN "dec" ELSE "idle"
