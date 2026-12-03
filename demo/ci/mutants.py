@@ -4178,6 +4178,15 @@ mut("F-302-float", "py", "killed",
     why="the facade reads a float subclass by its own __float__, which the native open never calls: "
         "delete_debt_threshold 5.0 or NaN whose __float__ says 0.5 opens, and 0.5 whose __float__ says 5.0 is refused "
         "(test_f302_a_float_subclass_is_read_by_its_value)")
+mut("F-302-float-class", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = (float.__float__ if isinstance(self._value, float) else float)(self._value)"
+     "   # MUTANT: a __class__ that says float\n"),
+    kills="test_f302_a_float_subclass_is_read_by_its_value",
+    why="the facade believes a __class__ that says float and reads such an object with float.__float__, which refuses "
+        "it: Timelog() raises TypeError where the native open reads it by its __float__ "
+        "(test_f302_a_float_subclass_is_read_by_its_value)")
 _F303 = "test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note"
 _F303_EXC = "                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs\n"
 mut("F-303", "py", "killed",

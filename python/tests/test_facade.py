@@ -1780,7 +1780,8 @@ class TestReopenConfig:
         """F-302: the native open reads a float subclass by its value, as PyFloat_AsDouble does, and never calls its
         __float__. The facade's one-time reader called float(), which does: a value the open refuses opened when its
         __float__ said a good one, NaN among them, and a good one was refused. At the top level and in adaptive alike;
-        the binding's own type is the control."""
+        the binding's own type is the control. An object whose __class__ says float is no float subclass: the open
+        reads it by its __float__, and so must the facade, where isinstance() would believe it."""
         import warnings
 
         from timelog import Timelog, _timelog
@@ -1811,6 +1812,19 @@ class TestReopenConfig:
         log.close()
         log.reopen()
         assert Says.calls == 0
+        log.close()
+
+        class ClaimsFloat:
+            @property
+            def __class__(self):
+                return float
+
+            def __float__(self):
+                return 0.5
+
+        _timelog.Timelog(maintenance="disabled", delete_debt_threshold=ClaimsFloat()).close()   # the open takes it
+        log = Timelog(maintenance="disabled", delete_debt_threshold=ClaimsFloat())
+        assert log._options["delete_debt_threshold"] == 0.5
         log.close()
 
     def test_f127_min_ts_plants_no_tombstone(self):
