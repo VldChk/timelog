@@ -214,7 +214,8 @@ hourly.close()
 - `tl_maint_stop()` and `tl_close()` no longer drain the sealed queue. To do: call `tl_flush()` first if you need it.
 - From `on_drop_handle`, `tl_flush()`, `tl_maint_step()` and `tl_maint_stop()` on any log return `TL_ESTATE`, and
   from `log_fn` or an allocator function every call that takes a log does. `tl_close()` from any of them is refused
-  with one `TL_LOG_ERROR` line. 1.4.0 ran a call from `log_fn`, and one from an allocator unless it hung.
+  with one `TL_LOG_ERROR` line. In 1.4.0 most calls from an allocator inside a write or a flush hung, and
+  `tl_close()` from `log_fn` or an allocator killed the process.
   1.4.0 ran them where they did not hang: from a drop that a seal or a compaction fired, `tl_flush()` returned
   `TL_OK` and `tl_maint_step()` `TL_OK` or `TL_EOF`, and `tl_maint_stop()` returned `TL_OK` on a log without a
   worker. To do: make these calls after the callback returns, on a thread of your own.
@@ -1016,8 +1017,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   the drop and never returned when a flush fired it; `tl_maint_stop()` on the
   worker returned `TL_EINTERNAL`, after which every stop returned `TL_EBUSY`
   and `tl_close()` aborted; `tl_close()` from a drop freed the log under the
-  engine and the process died; an allocator that wrote under the writer's
-  lock waited forever. The header still forbids every timelog call from a
+  engine and the process died; most calls from an allocator inside a write
+  or a flush hung, and `tl_close()` from `log_fn` or an allocator killed the
+  process. The header still forbids every timelog call from a
   callback, and nothing else is checked: appends, deletes and reads from a
   drop work today. A callback must return: after a longjmp out of one its
   thread stays refused, and the refused `tl_close()` says so. A drop that

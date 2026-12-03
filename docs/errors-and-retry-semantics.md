@@ -34,8 +34,8 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation; the
   no work is due; it is never returned while a flush fails.
 - `TL_ESTATE` in a callback means the call was refused and did nothing. Inside `log_fn` or an allocator function of
   any log every call that takes a log is refused, and inside `on_drop_handle` of any log `tl_flush()`,
-  `tl_maint_step()` and `tl_maint_stop()` are. Make the call after the callback returns. `tl_close()` there logs one `TL_LOG_ERROR` line and leaves the log open. C only:
-  the Python binding runs no Python code in these callbacks.
+  `tl_maint_step()` and `tl_maint_stop()` are. Make the call after the callback returns. `tl_close()` there logs one
+  `TL_LOG_ERROR` line and leaves the log open. C only: the Python binding runs no Python code in these callbacks.
 - `tl_close()` with a snapshot still open is refused in the same way: one `TL_LOG_ERROR` line, nothing freed, the log
   and its worker as they were. Release the snapshots, then call it again. C only: Python's `close()` raises
   `TimelogError` while a reader is open, before the core is asked.
