@@ -1822,6 +1822,34 @@ class TestReopenConfig:
             with pytest.raises(TypeError, match=words):
                 log.reopen(**kwargs)
 
+    def test_f302_a_float_option_saves_the_float_the_open_read(self):
+        """F-302: _ReadOnce.__float__ reads a float subclass by its value, anything else by float(), as the native
+        open reads them, and saves a float. Two edits of that line passed every test of the merge check: one read
+        an int subclass with float.__float__, which refuses it, where BASE and the tip open; one kept the float
+        subclass itself, which CPython warns about at each open (numpy's float64 is one) and the log then saved."""
+        import enum
+        import warnings
+
+        from timelog import Timelog
+
+        class Level(enum.IntEnum):
+            ZERO = 0
+
+        class Says(int):   # the native open reads an int subclass by its __float__
+            def __float__(self):
+                return 0.25
+
+        class Sub(float):
+            pass
+
+        for value, want in ((Level.ZERO, 0.0), (Says(0), 0.25), (Sub(0.5), 0.5)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                log = Timelog(maintenance="disabled", delete_debt_threshold=value)
+            saved = log._options["delete_debt_threshold"]
+            assert type(saved) is float and saved == want, (value, saved)
+            log.close()
+
     def test_f302_a_float_subclass_is_read_by_its_value(self):
         """F-302: the native open reads a float subclass by its value, as PyFloat_AsDouble does, and never calls its
         __float__. The facade's one-time reader called float(), which does: a value the open refuses opened when its

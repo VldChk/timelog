@@ -4198,6 +4198,23 @@ mut("F-302-float-class", "py", "killed",
     why="the facade believes a __class__ that says float and reads such an object with float.__float__, which refuses "
         "it: Timelog() raises TypeError where the native open reads it by its __float__ "
         "(test_f302_a_float_subclass_is_read_by_its_value)")
+_F302_SAVES = "test_f302_a_float_option_saves_the_float_the_open_read"
+mut("F-302-float-int", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), (float, int)) else float)"
+     "(self._value)   # MUTANT: an int subclass by float.__float__\n"),
+    kills=_F302_SAVES,
+    why="the facade reads an int subclass with float.__float__, which refuses it: Timelog(delete_debt_threshold=) "
+        f"with an IntEnum member raises TypeError, where BASE opens ({_F302_SAVES})")
+mut("F-302-float-same", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = self._value if issubclass(type(self._value), float) else float(self._value)"
+     "   # MUTANT: the subclass itself\n"),
+    kills=_F302_SAVES,
+    why="the facade gives the native open the float subclass itself: CPython warns that __float__ returned a "
+        f"non-float at each open, numpy's float64 included, and the log saves the subclass ({_F302_SAVES})")
 _F303 = "test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note"
 _F303_EXC = "                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs\n"
 mut("F-303", "py", "killed",
