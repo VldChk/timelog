@@ -468,7 +468,7 @@ Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's
 FW-1, fixed: at 0deec50 a `tl_flush` that failed after its own seal asked the worker for nothing, so its memrun
 waited for the worker's timed wake-up. With `sealed_max_runs=1` the next sealing write found the queue full and its
 wait timed out with TL_EBUSY, every row stored. Now a memrun's flush that fails in `tl_flush` asks the worker to
-flush once `flush_mu` is released (`core/src/tl_timelog.c:1146-1155`). The core test
+flush once `flush_mu` is released (`core/src/tl_timelog.c:1180-1189`). The core test
 `f196_failed_flush_asks_the_worker` replays FW-1 with one allocation of `tl_flush` failing: at 0deec50 the wait
 returns TL_EBUSY, with the fix TL_OK, and the log holds every row. The tip's configurations keep the busy flush from
 failing, BFlushFails, so `BPi_fw1.cfg` and `BPi_fw1_live.cfg` let it fail and pass; `BPv_fw1.cfg` and
@@ -518,7 +518,7 @@ loudly instead of planting nothing.
 | | | | PL-14: touching pieces join whatever their seq | fails: the lookup's seq at a probe |
 | Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:744-886`, `:1104-1117`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, a batch that seals in the write path, a delete at the page's last record, reads of 5 ranges after each | 299,593 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
 | | | | DC-P1: a newer delete that starts at the segment's last record is missed, and its page kept | fails: a read yields a deleted record, 5 operations |
-| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:985-999`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
+| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:1016-1030`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
 | Read filter's skip, `tl_filter_iter_next` (`core/src/query/tl_filter.c:26-93`) | `filter_harness.c -DNREC=4 --unwind 6`, CBMC: 4 records | 0 of 1,973 properties fail | PL-16: `tl_kmerge_iter_can_skip` always true | 2 of 1,961 properties fail |
 | | `filter_harness.c -DNREC=3`, BEU: 3 records | 730,460,160 cases, every check held | PL-16 | fails: the filter ends early |
 | | `eng_harness.c`, the run above | | PL-16 | fails: a read misses a record, 3 operations |

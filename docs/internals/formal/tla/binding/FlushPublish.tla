@@ -4,9 +4,9 @@
 (* the worker's own flushes and publishes. Code at 5476c3e, the same at  *)
 (* 6ce7dbb in every cited line.                                           *)
 (*                                                                         *)
-(* F = the thread in tl_flush() (core/src/tl_timelog.c:1082-1170).        *)
-(* W = the maintenance worker (tl__maint_worker_entry, :1742-1889): its    *)
-(*     tl__flush_one() (:1058-1080) and tl_compact_one() ->               *)
+(* F = the thread in tl_flush() (core/src/tl_timelog.c:1113-1204).        *)
+(* W = the maintenance worker (tl__maint_worker_entry, :1786-1934): its    *)
+(*     tl__flush_one() (:1089-1111) and tl_compact_one() ->               *)
 (*     tl_compact_publish() (core/src/maint/tl_compaction.c:1179-1268).   *)
 (* writer_mu and memtable_mu are abstracted: every holder of them is      *)
 (* short and takes no lock to their left, so they add no wait edge here.  *)
@@ -41,13 +41,13 @@ Init == /\ mu = "none" /\ waiting = 0 /\ cvF = "no"
         /\ fdone = 0 /\ cdone = 0 /\ wfdone = 0 /\ sinceReq = -1
 
 (* ---------------- F: tl_flush ---------------- *)
-\* tl_timelog.c:1087 TL_LOCK_FLUSH
+\* tl_timelog.c:1121 TL_LOCK_FLUSH
 FLock == /\ pcF = "lock" /\ mu = "none"
          /\ mu' = "F" /\ pcF' = "check"
          /\ UNCHANGED <<waiting, cvF, pcW, fdone, cdone, wfdone, sinceReq>>
 
-\* :1047-1049 while (publish_waiting != 0) tl_cond_wait(&publish_done, &flush_mu)
-\* (the top of every iteration of the drain loop, :1093)
+\* :1078-1080 while (publish_waiting != 0) tl_cond_wait(&publish_done, &flush_mu)
+\* (the top of every iteration of the drain loop, :1127)
 \* the load of publish_waiting and pthread_cond_wait's atomic enqueue+unlock
 \* are two steps: a wake-up between them is lost unless the waker holds flush_mu
 FCheck == /\ pcF = "check" /\ mu = "F"
@@ -67,14 +67,14 @@ FReacq == /\ pcF = "wait" /\ cvF = "woken" /\ mu = "none"
                       ELSE "check"
           /\ UNCHANGED <<waiting, pcW, fdone, cdone, wfdone, sinceReq>>
 
-\* :1094-1156 seal + peek + flush_one_memrun -> flush_publish, under flush_mu
+\* :1128-1190 seal + peek + flush_one_memrun -> flush_publish, under flush_mu
 FPub == /\ pcF = "pub" /\ mu = "F"
         /\ fdone' = fdone + 1
         /\ sinceReq' = IF sinceReq >= 0 THEN sinceReq + 1 ELSE sinceReq
         /\ pcF' = "check"
         /\ UNCHANGED <<mu, waiting, cvF, pcW, cdone, wfdone>>
 
-\* :1158 TL_UNLOCK_FLUSH after the loop's break
+\* :1192 TL_UNLOCK_FLUSH after the loop's break
 FUnlock == /\ pcF = "unlock" /\ mu = "F"
            /\ mu' = "none" /\ pcF' = "done"
            /\ UNCHANGED <<waiting, cvF, pcW, fdone, cdone, wfdone, sinceReq>>
@@ -83,14 +83,14 @@ Spurious == /\ SPUR /\ cvF = "wait" /\ cvF' = "woken"
             /\ UNCHANGED <<mu, waiting, pcF, pcW, fdone, cdone, wfdone, sinceReq>>
 
 (* ---------------- W: the worker ---------------- *)
-\* the worker's choice of step: a flush (tl_timelog.c:1828-1836) or a compaction (:1858-1862)
+\* the worker's choice of step: a flush (tl_timelog.c:1873-1881) or a compaction (:1903-1907)
 WIdle == /\ pcW = "idle"
          /\ \/ /\ wfdone < NWFlush /\ pcW' = "fl_lock"
             \/ /\ cdone < NComp /\ pcW' = "merge"
             \/ /\ wfdone = NWFlush /\ cdone = NComp /\ pcW' = "done"
          /\ UNCHANGED <<mu, waiting, cvF, pcF, fdone, cdone, wfdone, sinceReq>>
 
-\* tl__flush_one: tl_timelog.c:1061 TL_LOCK_FLUSH, publish, :1078 TL_UNLOCK_FLUSH (no hand-off wait)
+\* tl__flush_one: tl_timelog.c:1092 TL_LOCK_FLUSH, publish, :1109 TL_UNLOCK_FLUSH (no hand-off wait)
 WFlLock == /\ pcW = "fl_lock" /\ mu = "none"
            /\ mu' = "W" /\ pcW' = "fl_pub"
            /\ UNCHANGED <<waiting, cvF, pcF, fdone, cdone, wfdone, sinceReq>>

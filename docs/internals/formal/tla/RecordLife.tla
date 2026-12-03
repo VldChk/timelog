@@ -35,7 +35,7 @@
 (* seal are each a Seal in a later hold: the standalone Seal covers them. *)
 (*                                                                        *)
 (* Variant "none" is the code. Each other value plants one bug:           *)
-(*  pop_after          PL-39 tl_timelog.c:902-914 swap, then the pop in a *)
+(*  pop_after          PL-39 tl_timelog.c:933-945 swap, then the pop in a *)
 (*                     second writer_mu hold                              *)
 (*  pop_before         PL-38 the pop, then the swap in a second hold      *)
 (*  rebase_stale       PL-19 tl_compaction.c:1224 the publish swaps the   *)
@@ -50,10 +50,10 @@
 (*  pop_no_epoch       tl_memtable.c:944 the pop leaves the epoch alone   *)
 (*  install_no_check   tl_snapshot.c:149 the install skips the recheck    *)
 (*  drop_at_merge      tl_compaction.c:1058-1063 on_drop fires at the     *)
-(*                     merge, before the publish (:1458-1463)             *)
+(*                     merge, before the publish (:1458-1465)             *)
 (*  wm_from_input      tl_compaction.c:874 the L1 output takes the oldest *)
 (*                     input watermark, not the snapshot's op_seq         *)
-(*  keep_cache         PL-40 tl_timelog.c:694 an append keeps the cached  *)
+(*  keep_cache         PL-40 tl_timelog.c:725 an append keeps the cached  *)
 (*                     memview and tl_snapshot.c:114 a cache is reused    *)
 (*                     whatever its epoch                                 *)
 (*  phantom_del        a delete also stores its own seq as a record: a    *)
@@ -150,7 +150,7 @@ SnapOK(mv) == Exact(MvPl(mv) \cup ManPl, mv.atombs \cup QTombs(mv.queue) \cup L0
 \* tl_memtable.epoch moves at an insert (tl_memtable.c:451), a delete (:618), a head
 \* flush (:385), a seal (:859) and a pop (:944): a pending install sees it at its
 \* recheck (tl_snapshot.c:149), and the cache's epoch no longer matches (:114).
-\* Every write, seal and pop also drops the cache first (tl_timelog.c:458-463).
+\* Every write, seal and pop also drops the cache first (tl_timelog.c:486-491).
 EpochMoves(dropCache) ==
   /\ cache' = IF dropCache THEN NoMv ELSE cache
   /\ cfresh' = FALSE
@@ -158,7 +158,7 @@ EpochMoves(dropCache) ==
   /\ UNCHANGED <<rpend, rmv>>
 
 (* ---- writer: tl_append, tl_delete_range, the seal ---------------------- *)
-\* tl_append (tl_timelog.c:680-702): op_seq :689, cache drop :694, tl_memtable_insert
+\* tl_append (tl_timelog.c:711-733): op_seq :720, cache drop :725, tl_memtable_insert
 \* (tl_memtable.c:412-466): the run if ts >= last_inorder_ts :419-428, else the head
 \* :430-449; f: the opportunistic head flush :458-463, memtable_flush_ooo_head
 \* (:276-387) stamped with this insert's seq, a head record a newer delete covers
@@ -182,7 +182,7 @@ Ins(x, f) ==
   /\ EpochMoves(Variant # "keep_cache")
   /\ UNCHANGED <<dels, atombs, queue, Man, Fl, Co, dropped, bad>>
 
-\* tl_delete_range / tl_delete_before (tl_timelog.c:740-791): op_seq, cache drop,
+\* tl_delete_range / tl_delete_before (tl_timelog.c:771-822): op_seq, cache drop,
 \* tl_memtable_insert_tombstone (tl_memtable.c:604-623)
 Del(rg) ==
   /\ seq < MaxSeq
@@ -192,13 +192,13 @@ Del(rg) ==
   /\ EpochMoves(TRUE)
   /\ UNCHANGED <<ts, head, oruns, lastts, pend, queue, Man, Fl, Co, dropped, bad>>
 
-\* try_seal_once (tl_timelog.c:517-542) in a write's hold (:582), after the in-write
-\* wait (:627), from tl_wait_backpressure (:825-826) or tl_flush (:1097-1124):
+\* try_seal_once (tl_timelog.c:548-573) in a write's hold (:613), after the in-write
+\* wait (:658), from tl_wait_backpressure (:856-857) or tl_flush (:1131-1158):
 \* tl_memtable_seal_ex (tl_memtable.c:670-896) with applied_seq = op_seq. Room :690-695.
 \* The head flush :761 drops head records a newer delete covers; the run drops
 \* :780-808; existing OOO runs move as they are; the memrun takes the tombstones
 \* :774-776 and is queued :850-855. The sink's drops go to on_drop after the unlock
-\* (tl_timelog.c:671, :1128); the records are out of every source already.
+\* (tl_timelog.c:702, :1162); the records are out of every source already.
 Seal ==
   /\ run # {} \/ head # {} \/ oruns # {} \/ atombs # {}
   /\ Len(queue) < Cap
@@ -220,8 +220,8 @@ Seal ==
 \* The merge's last record (ts, then tie order), for flush_skips_one.
 LastRec(S) == CHOOSE r \in S : \A q \in S : ts[q] < ts[r] \/ (ts[q] = ts[r] /\ q <= r)
 
-\* peek (tl_timelog.c:1063-1066, :1131-1133), gen :969-971, the snapshot :976-980 with
-\* every tombstone it holds :989-999 and its op_seq as applied_seq :1007, then
+\* peek (tl_timelog.c:1094-1097, :1165-1167), gen :1000-1002, the snapshot :1007-1011 with
+\* every tombstone it holds :1020-1030 and its op_seq as applied_seq :1038, then
 \* tl_flush_build off-lock (tl_flush.c:10-261): a record stays iff no tombstone
 \* covers it with a seq above its source's watermark :174-194; kept :217.
 FlushBuild ==
@@ -236,14 +236,14 @@ FlushBuild ==
   /\ UNCHANGED <<Hist, Mem, queue, Man, Co, Ca, dropped, bad>>
 
 \* tl_memtable_pop_oldest (tl_memtable.c:922-949), after the cache drop
-\* (tl_timelog.c:911, :931)
+\* (tl_timelog.c:942, :962)
 Pop ==
   /\ queue' = Tail(queue)
   /\ IF Variant = "pop_no_epoch"
        THEN cache' = NoMv /\ UNCHANGED <<cfresh, rpend, rmv, rmoved>>
        ELSE EpochMoves(TRUE)
 
-\* the drops go to on_drop after the publish (tl_timelog.c:1024, :1029-1030)
+\* the drops go to on_drop after the publish (tl_timelog.c:1055, :1060-1061)
 FlushHand ==
   /\ dropped' = dropped \cup fdrop
   /\ bad' = IF fdrop \cap dropped # {} THEN bad \cup {"ddrop"} ELSE bad
@@ -251,14 +251,14 @@ FlushHand ==
 
 FlushEmpty == fseg.recs = {} /\ fseg.tombs = {}
 
-\* no segment: flush_discard_memrun (tl_timelog.c:1022-1025, :926-939), one hold
+\* no segment: flush_discard_memrun (tl_timelog.c:1053-1056, :957-970), one hold
 FlushDiscard ==
   /\ fpc = "built" /\ FlushEmpty
   /\ Pop /\ FlushHand
   /\ UNCHANGED <<Hist, Mem, Man, Co>>
 
-\* flush_publish (tl_timelog.c:858-924): flush_mu makes the compare :894 pass; the
-\* swap :902-903 and the pop :911-914 in one writer_mu hold
+\* flush_publish (tl_timelog.c:889-955): flush_mu makes the compare :925 pass; the
+\* swap :933-934 and the pop :942-945 in one writer_mu hold
 FlushPublish ==
   /\ fpc = "built" /\ ~FlushEmpty
   /\ CASE Variant = "pop_after" ->
@@ -321,7 +321,7 @@ CompactSelect(k) ==
 \* the manifest: rebase on the live one :1233-1239, whose L0 is the base's plus the
 \* new segments; the swap :1243-1244. tl_manifest_builder_build refuses two L1
 \* segments in one window (tl_manifest.c:573-587). The drops go to on_drop after
-\* the publish (tl_compaction.c:1453-1464).
+\* the publish (tl_compaction.c:1453-1467).
 CompactPublish ==
   /\ cpc = "merged" /\ fpc = "idle"
   /\ LET outW == {w \in Wins : cout[w].has}

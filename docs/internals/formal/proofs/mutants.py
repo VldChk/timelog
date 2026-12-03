@@ -50,7 +50,7 @@ M = {
     "DC-P1": [("core/src/maint/tl_compaction.c",
                "tl_intervals_get(tombs, j)->start <= s->max_ts; j++) {\n",
                "tl_intervals_get(tombs, j)->start < s->max_ts; j++) {   /* DC-P1 */\n", 1)],
-    # tl_timelog.c:987, the flush clips its deletes one short of the memrun's last timestamp
+    # tl_timelog.c:1018, the flush clips its deletes one short of the memrun's last timestamp
     "DC-X": [("core/src/tl_timelog.c",
               "    tl_ts_t t2 = max_ts + 1;   /* D5: no record, and no bounded delete, at TL_TS_MAX */\n",
               "    tl_ts_t t2 = max_ts;   /* DC-X */\n", 1)],

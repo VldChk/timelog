@@ -536,8 +536,8 @@ Rows(kind, shape) == CASE kind = "extClose" -> NChunks + 1
                           [] OTHER -> 1
 
 -----------------------------------------------------------------------------
-(* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:83-97), memory exhaustion, the stack's  *)
-(* end and Ctrl-C (:145-184), and the recipe (:186-215).                                                     *)
+(* The loader, docs/errors-and-retry-semantics.md: "Retry by Call" (:90-104), memory exhaustion, the stack's *)
+(* end and Ctrl-C (:152-191), and the recipe (:193-222).                                                     *)
 
 RECURSIVE AllExt(_, _), MemExt(_, _), HasBusy(_, _)
 \* the extend() notes on e and on every member, as an except* loader reads them, the error's own first
@@ -545,10 +545,10 @@ AllExt(pool, e) == LET x == Cur(pool, e) IN SelectSeq(x.notes, IsExt) \o MemExt(
 MemExt(pool, ms) == IF ms = <<>> THEN <<>> ELSE AllExt(pool, Head(ms)) \o MemExt(pool, Tail(ms))
 HasBusy(pool, e) == LET x == Cur(pool, e) IN x.cls = "Busy" \/ \E i \in DOMAIN x.mem : HasBusy(pool, x.mem[i])
 
-\* The docs' observable rule (:145-184): with no extend() note, count the window after a MemoryError or
-\* SystemError from any write (RelaxEdge, :151-158), a RecursionError (RelaxStack, :169-173), a KeyboardInterrupt or
-\* a signal handler's own exception (RelaxSig, :177-181), and after any other error of extend() (RelaxD6, :145-150,
-\* :157-158 and :169-173). Each switch is one clause, split by class, so an outcome needs exactly one. A busy policy
+\* The docs' observable rule (:152-191): with no extend() note, count the window after a MemoryError or
+\* SystemError from any write (RelaxEdge, :158-165), a RecursionError (RelaxStack, :176-180), a KeyboardInterrupt or
+\* a signal handler's own exception (RelaxSig, :184-188), and after any other error of extend() (RelaxD6, :152-157,
+\* :164-165 and :176-180). Each switch is one clause, split by class, so an outcome needs exactly one. A busy policy
 \* other than "raise" only drops the write's own TimelogBusyError, so no clause names one (COORD-31).
 Back(p, x) == \/ RelaxEdge /\ x.cls \in {"Mem", "Sys"}
               \/ RelaxStack /\ x.cls = "Rec"

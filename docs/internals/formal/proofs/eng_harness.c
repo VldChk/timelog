@@ -17,7 +17,7 @@
  * tl_maint_step), with L1 windows of 32 in manual maintenance. The batch fills
  * the memtable (memtable_max_bytes 256), so it seals in the write path and a
  * delete can land between that seal and the flush, which clips the deletes to
- * the memrun's range (tl_timelog.c:985-999). [15, 16) starts at the last
+ * the memrun's range (tl_timelog.c:1016-1030). [15, 16) starts at the last
  * record of the batch's page and memrun: a keep or clip one short misses it.
  * Oracle, the contract: after every operation, iteration over each of NR
  * ranges yields exactly the stored records no later delete covers, each once,
