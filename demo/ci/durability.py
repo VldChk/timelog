@@ -112,7 +112,8 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("nomem_shared", 6, "nomem"), ("nomem_deletes", 4, "nomem"), ("nomem_open", .25, "nomem"),
           ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers"), ("ki_frame", .05, "interrupts")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
-SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
+SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 hooks: 3 in programs 1 to 40, 22 before
+              "capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
               "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
               "flush_races": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.14t hooks, 4 of 10
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
@@ -129,6 +130,9 @@ SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t ho
 # 3.14 Release 2, 1 and 2; 3.14t Release 2 of 10. No miss on 3.14 ASan or 3.14-debug, the py-asan and py-dbg builds.
 # harness-q's ten slices per hook build, seeds 5,000,000 to 5,009,039 at bcb7128: 3.13 hooks missed flush_races (1 < 2),
 # skip_warnings (0 < 1) and teardown_reopens (1 < 8; 1 to 208 a slice) once each, 3.14t hooks skip_warnings 4 times.
+# backpressure counts the waits of wait_ki's busy log, which follow the maintenance thread's pace: programs 1 to 40 at
+# 8f8ba46 counted 22 in one run on the 3.13 hook build and 3 < 4 in the next, the matrix's py-313-hooks leg; the ten
+# slices 22 to 25,023. 300 programs there: 93 to 333 against a floor of 30.
 
 
 class Loss(AssertionError):
