@@ -305,26 +305,33 @@ static bool sweep_iter(sweep_t* s, tl_ts_t t1, tl_ts_t t2, bool point) {
     return sweep_check(s, "an iterator");
 }
 
-/* tl_count_range and tl_snapshot_count_range: right, or TL_ENOMEM. */
+/* tl_count_range and tl_snapshot_count_range: right, or TL_ENOMEM. Each call
+ * is armed on its own, so a failure in one excuses no TL_ENOMEM of another
+ * (F-343). */
 static bool sweep_count(sweep_t* s, tl_ts_t t1, tl_ts_t t2) {
     uint64_t by_log = 0, by_snap = 0;
     tl_snapshot_t* snap = NULL;
     fi_arm();
     tl_status_t log_st = tl_count_range(s->tl, t1, t2, &by_log);
+    bool log_hit = fi_disarm();
+    fi_arm();
     tl_status_t acq_st = tl_snapshot_acquire(s->tl, &snap);
+    bool acq_hit = fi_disarm();
     tl_status_t snap_st = TL_OK;
+    bool snap_hit = false;
     if (acq_st == TL_OK) {
+        fi_arm();
         snap_st = tl_snapshot_count_range(snap, t1, t2, false, &by_snap);
+        snap_hit = fi_disarm();
         tl_snapshot_release(snap);
     }
-    bool hit = fi_disarm();
     uint64_t want = 0;
     for (size_t i = 0; i < s->model.len; i++) {
         want += s->model.recs[i].ts >= t1 && s->model.recs[i].ts < t2;
     }
-    if (!sweep_status(s, "tl_count_range", log_st, hit, log_st == TL_OK) ||
-        !sweep_status(s, "tl_snapshot_acquire", acq_st, hit, acq_st == TL_OK) ||
-        !sweep_status(s, "tl_snapshot_count_range", snap_st, hit, snap_st == TL_OK)) {
+    if (!sweep_status(s, "tl_count_range", log_st, log_hit, log_st == TL_OK) ||
+        !sweep_status(s, "tl_snapshot_acquire", acq_st, acq_hit, acq_st == TL_OK) ||
+        !sweep_status(s, "tl_snapshot_count_range", snap_st, snap_hit, snap_st == TL_OK)) {
         return false;
     }
     SWEEP_CHECK(log_st != TL_OK || by_log == want, "tl_count_range: %" PRIu64 " of %" PRIu64, by_log, want);
@@ -333,7 +340,8 @@ static bool sweep_count(sweep_t* s, tl_ts_t t1, tl_ts_t t2) {
     return sweep_check(s, "a count");
 }
 
-/* The navigation calls: the oracle's neighbours of ts; TL_ENOMEM, never a false TL_EOF. */
+/* The navigation calls: the oracle's neighbours of ts; TL_ENOMEM, never a false TL_EOF. Each call is armed on
+ * its own, as in sweep_count. */
 static bool sweep_nav(sweep_t* s, tl_ts_t ts) {
     bool has_next = false, has_prev = false;
     tl_ts_t want_next = TL_TS_MAX, want_prev = TL_TS_MIN;
@@ -346,19 +354,24 @@ static bool sweep_nav(sweep_t* s, tl_ts_t ts) {
     tl_ts_t next = 0, prev = 0;
     fi_arm();
     tl_status_t st = tl_snapshot_acquire(s->tl, &snap);
+    bool hit = fi_disarm();
     tl_status_t next_st = TL_ENOMEM, prev_st = TL_ENOMEM;
+    bool next_hit = false, prev_hit = false;
     if (st == TL_OK) {
+        fi_arm();
         next_st = tl_next_ts(snap, ts, &next);
+        next_hit = fi_disarm();
+        fi_arm();
         prev_st = tl_prev_ts(snap, ts, &prev);
+        prev_hit = fi_disarm();
         tl_snapshot_release(snap);
     }
-    bool hit = fi_disarm();
     if (!sweep_status(s, "tl_snapshot_acquire", st, hit, st == TL_OK)) {
         return false;
     }
     if (st == TL_OK) {
-        if (!sweep_status(s, "tl_next_ts", next_st, hit, next_st == (has_next ? TL_OK : TL_EOF)) ||
-            !sweep_status(s, "tl_prev_ts", prev_st, hit, prev_st == (has_prev ? TL_OK : TL_EOF))) {
+        if (!sweep_status(s, "tl_next_ts", next_st, next_hit, next_st == (has_next ? TL_OK : TL_EOF)) ||
+            !sweep_status(s, "tl_prev_ts", prev_st, prev_hit, prev_st == (has_prev ? TL_OK : TL_EOF))) {
             return false;
         }
         SWEEP_CHECK(next_st != TL_OK || next == want_next, "tl_next_ts(%" PRId64 ") = %" PRId64, ts, next);
