@@ -852,13 +852,8 @@ mut("F-003-stop-exit", "core", "killed",
      "    (void)running;   /* MUTANT */\n    while (mt->sealed_len >= mt->sealed_max_runs) {"),
     why="cp2a-a-4: a woken backpressure wait ignores the stop (f003_stop_ends_backpressure_wait)")
 MS = "core/src/storage/tl_manifest.c"
-mut("F-197", "core", "killed",
-    (MS, "            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {",
-     "            m->l0[i]->generation < m->l0[i - 1]->generation) {   /* MUTANT */"),
-    why="tl_validate reports the documented generation wrap as corruption (f197)")
-mut("F-197-debug", "core", "killed",
-    (CMP, "        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&", "        TL_ASSERT(gen > prev_gen && step != 0 &&   /* MUTANT */"),
-    why="the compaction's Debug check asserts on the generation wrap (f197)")
+# F-197 and F-197-debug retired by F-350: no validator reads the L0 generation, so neither check is left to mutate;
+# f197_validate_accepts_generation_wrap stays as the test of the wrap, and row F-350-validate puts a check back.
 MR = "core/src/delta/tl_memrun.c"
 for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle(run->records, run->len)) {"),
                ("F-163-ooo-gen", "            if (have_gen && run->gen < last_gen) {"),
@@ -1276,11 +1271,31 @@ mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the
 mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
     why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
         "took (f044_conflicting_publish_is_refused; the oracle has one compactor and cannot see it)")
-mut("F-044-order", "core", "killed",
-    (MS, "            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {",
-     "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
-    why="L0 additions appended: one placed by generation lands after a newer base L0 "
-        "(f044_builder_places_l0_by_generation)")
+# F-044-order retired by F-350: its mutant, L0 additions appended, is now the code; F-350-sort puts its loop back.
+L0ADD = "            m->l0[m->n_l0++] = tl_segment_acquire(mb->add_l0[i]);"
+mut("F-350", "core", "killed",
+    (MS, L0ADD, "            for (uint32_t k_ = m->n_l0++; k_ > 0; k_--) m->l0[k_] = m->l0[k_ - 1];   /* MUTANT */\n"
+                "            m->l0[0] = tl_segment_acquire(mb->add_l0[i]);"),
+    why="an L0 addition goes before the kept segments: a capped compaction retires a delete ahead of the rows it "
+        "covers (f350_builder_keeps_l0_in_publication_order)")
+mut("F-350-sort", "core", "killed",
+    (MS, L0ADD, "            tl_segment_t* seg_ = mb->add_l0[i];   /* MUTANT: F-044's placement by generation */\n"
+                "            uint32_t pos_ = m->n_l0++;\n"
+                "            while (pos_ > 0 && (uint32_t)(m->l0[pos_ - 1]->generation - seg_->generation - 1u) < "
+                "UINT32_MAX / 2) {\n"
+                "                m->l0[pos_] = m->l0[pos_ - 1];\n                pos_--;\n            }\n"
+                "            m->l0[pos_] = tl_segment_acquire(seg_);"),
+    why="the builder places an L0 addition by generation again: a delete flushed more than 2^31 generations after its "
+        "rows goes first, and a capped step brings the rows back "
+        "(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range, "
+        "f350_builder_keeps_l0_in_publication_order)")
+mut("F-350-validate", "core", "killed",
+    (MS, "        if (m->l0[i]->level != TL_SEG_L0) {\n            return false;\n        }\n",
+     "        if (m->l0[i]->level != TL_SEG_L0) {\n            return false;\n        }\n"
+     "        if (i > 0 && (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {\n"
+     "            return false;   /* MUTANT: F-197's check of the generation step */\n        }\n"),
+    why="tl_validate reads L0 order off the generation again and calls a healthy log corrupt "
+        "(f350_validate_accepts_l0_half_the_generation_range_apart)")
 mut("F-044-drops", "core", "killed",
     (CMP, "        ctx->base_manifest = live;\n",
      "        ctx->base_manifest = live;\n        ctx->dropped_len = 0;   /* MUTANT: the rebase discards the merge's drops */\n"),

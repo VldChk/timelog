@@ -1,8 +1,8 @@
 /* eng_harness.c: B5 page sharing and B6 the read filter's skip, at 5476c3e, in
  * the engine itself, compiled unmodified and driven through the public C API:
  *  B5 tl__keep_pages, tl__flush_window and the L1 input bookkeeping of
- *     tl_compact_merge (core/src/maint/tl_compaction.c:744-886, :970-982,
- *     :1104-1117);
+ *     tl_compact_merge (core/src/maint/tl_compaction.c:720-862, :946-958,
+ *     :1080-1093);
  *  B6 tl_filter_iter_next (core/src/query/tl_filter.c:26-93) with its skip
  *     past a delete: tl_kmerge_iter_can_skip (core/src/query/tl_merge_iter.h:
  *     122-125). tl_kmerge_iter_l1_stop (tl_merge_iter.c:242-261) never

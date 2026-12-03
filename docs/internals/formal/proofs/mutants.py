@@ -30,7 +30,7 @@ M = {
     # tl_recvec.c:176, the head sort moves records without their seqs
     "PL-07": [("core/src/internal/tl_recvec.c", "                    s2[k++] = s[t];\n",
                "                    s2[k] = s[k]; k++;   /* PL-07 */\n", 1)],
-    # tl_compaction.c:1110, an untouched L1 input is removed with the merged ones
+    # tl_compaction.c:1086, an untouched L1 input is removed with the merged ones
     "PL-09": [("core/src/maint/tl_compaction.c", "        if (keep[i] == 0) {\n",
                "        if (1) {   /* PL-09 */\n", 1)],
     # tl_intervals.c:518 and :530 (dbdf813 :536 and :548), the interval end counts as covered
@@ -46,7 +46,7 @@ M = {
     "PL-16": [("core/src/query/tl_merge_iter.h",
                "    return !it->has_variable_watermark && tomb_seq > it->max_watermark;\n",
                "    (void)it; (void)tomb_seq; return true;   /* PL-16 */\n", 1)],
-    # tl_compaction.c:761, page sharing misses a newer delete that starts at the segment's last record
+    # tl_compaction.c:737, page sharing misses a newer delete that starts at the segment's last record
     "DC-P1": [("core/src/maint/tl_compaction.c",
                "tl_intervals_get(tombs, j)->start <= s->max_ts; j++) {\n",
                "tl_intervals_get(tombs, j)->start < s->max_ts; j++) {   /* DC-P1 */\n", 1)],

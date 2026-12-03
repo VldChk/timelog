@@ -172,9 +172,11 @@
 
 ## Known Limits
 
-- Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
-  selections. The validators compare them modulo 2^32; only the order of
-  records with equal timestamps (never promised) can change at the wrap.
+- Segment generations are 32-bit and wrap after 2^32 memtable flushes and
+  compaction steps; steps that find nothing to compact and most failed
+  attempts count too. L0 keeps the order in which flushes published, whatever
+  the generation; only the order of records with equal timestamps (never
+  promised) can change at the wrap.
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.

@@ -936,8 +936,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   invariant violation. 1.4.0 wheels returned `None` without checking, and
   Debug builds raised `SystemError`. C API: `tl_validate()` runs the same
   full check in Release builds instead of returning `TL_OK`. Both accept the
-  wrap of the 32-bit segment generation counter (after 2^32 flushes and
-  compaction steps), which 1.4.0's Debug-build check reported as corruption.
+  wrap of the 32-bit segment generation counter (after 2^32 memtable flushes
+  and compaction steps, empty and most failed ones included), which 1.4.0's
+  Debug-build check reported as corruption.
   They also check what 1.4.0 skipped: the sealed memtables that wait for a
   flush (record order, tombstones, bounds), that every page of an L1 segment
   but its last is full, the layout compaction's page sharing keeps, and each

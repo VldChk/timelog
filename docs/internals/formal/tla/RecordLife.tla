@@ -38,14 +38,14 @@
 (*  pop_after          PL-39 tl_timelog.c:940-952 swap, then the pop in a *)
 (*                     second writer_mu hold                              *)
 (*  pop_before         PL-38 the pop, then the swap in a second hold      *)
-(*  rebase_stale       PL-19 tl_compaction.c:1224 the publish swaps the   *)
+(*  rebase_stale       PL-19 tl_compaction.c:1200 the publish swaps the   *)
 (*                     manifest built on its stale base                   *)
 (*  seal_ignores_seq   PL-03 tl_memtable.c:256, :791 the seal drops a run *)
 (*                     record any delete covers                           *)
 (*  flush_skips_one    PL-01 tl_flush.c:217 the flush keeps one fewer     *)
-(*  publish_skips_window PL-11 tl_compaction.c:1158 the last output       *)
+(*  publish_skips_window PL-11 tl_compaction.c:1134 the last output       *)
 (*                     window is not added                                *)
-(*  select_by_records  tl_compaction.c:441 L1 selection by record range,  *)
+(*  select_by_records  tl_compaction.c:417 L1 selection by record range,  *)
 (*                     not by window                                      *)
 (*  pop_no_epoch       tl_memtable.c:944 the pop leaves the epoch alone   *)
 (*  install_no_check   tl_snapshot.c:149 the install skips the recheck    *)
@@ -283,13 +283,13 @@ Recs(P) == {p[1] : p \in P}
 MinTs(S) == Min({ts[q] : q \in S})
 MaxTs(S) == Max({ts[q] : q \in S})
 
-\* tl_compact_select (tl_compaction.c:610-649): the snapshot :617, applied_seq :622,
-\* base :623; a prefix of L0, oldest first, any length a cap allows (:514-604); L1
-\* inputs (:417-482): the segment of each window an input record is in :441-451, and
-\* each segment an input tombstone newer than it overlaps :454-466. tl_compact_merge
-\* off-lock (:892-1131): the snapshot's tombstones :907-936, a record dropped iff one
-\* covers it with a seq above its segment's watermark :1051-1066, outputs by window
-\* :1075-1084 stamped with applied_seq :874.
+\* tl_compact_select (tl_compaction.c:586-625): the snapshot :593, applied_seq :598,
+\* base :599; a prefix of L0, oldest first, any length a cap allows (:490-580); L1
+\* inputs (:393-458): the segment of each window an input record is in :417-427, and
+\* each segment an input tombstone newer than it overlaps :430-442. tl_compact_merge
+\* off-lock (:868-1107): the snapshot's tombstones :883-912, a record dropped iff one
+\* covers it with a seq above its segment's watermark :1027-1042, outputs by window
+\* :1051-1060 stamped with applied_seq :850.
 CompactSelect(k) ==
   /\ cpc = "idle" /\ k \in 1..Len(l0)
   /\ LET in0 == UNION {{<<q, l0[i].wm>> : q \in l0[i].recs} : i \in 1..k}
