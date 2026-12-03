@@ -616,9 +616,12 @@ static bool sweep_finish(sweep_t* s) {
         return false;
     }
     SWEEP_CHECK(tl_compact(s->tl) == TL_OK, "the compaction after the script failed");
-    tl_status_t st;
-    while ((st = tl_maint_step(s->tl)) == TL_OK) {}
-    SWEEP_CHECK(st == TL_EOF, "the compaction after the script returned %s", tl_strerror(st));
+    tl_status_t st = TL_OK;
+    int steps = 0;   /* one in every sweep measured: a step that says it did work for ever fails, not hangs (F-343) */
+    while (steps < 100 && (st = tl_maint_step(s->tl)) == TL_OK) {
+        steps++;
+    }
+    SWEEP_CHECK(st == TL_EOF, "the compaction after the script returned %s after %d steps", tl_strerror(st), steps);
     if (!sweep_check(s, "the compaction after the script")) {
         return false;
     }

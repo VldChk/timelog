@@ -4701,6 +4701,11 @@ mut("F-343-merge-order", "core", "killed",
     only("f087_sweep_append"),
     why="the read merge replaces its top without the sift-down: a scan yields each source's rest before the next "
         "source, every record once, out of time order; the oracle sorted both sides first (f087_sweep_append)")
+mut("F-343-idle-step", "core", "killed",
+    (TL, "        return st;\n    }\n\n    return TL_EOF;\n}", "        return st;\n    }\n\n    return TL_OK;   /* MUTANT */\n}"),
+    only("f087_sweep_append"),
+    why="an idle tl_maint_step says it did work: a caller's drain loop never ends; the sweep's own loop hung to the "
+        "watchdog before its step budget (f087_sweep_append)")
 
 
 def failures(out: str, rc: int) -> list[str]:
