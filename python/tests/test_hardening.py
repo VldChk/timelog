@@ -3298,12 +3298,15 @@ def test_f306_with_span_raises_what_close_raises_while_a_view_is_alive():
 
 # A child: a payload that clears the error indicator upsets the interpreter itself; a debug build of CPython aborts.
 _F310_SCRIPT = textwrap.dedent("""
-    import ctypes, json
+    import ctypes, gc, json, weakref
     from timelog import Timelog
 
     class Sub(Timelog):
         def __del__(self):   # replaces tp_finalize: the handle context is torn down in tp_dealloc
             pass
+
+    class Marker:
+        pass
 
     def capsule():   # a C payload whose deallocator clears the error indicator: PyErr_Clear as a capsule's destructor
         new = ctypes.pythonapi.PyCapsule_New
@@ -3323,11 +3326,16 @@ _F310_SCRIPT = textwrap.dedent("""
     out = {}
     for cls in (Sub, Timelog):
         for where in ("live", "retired"):
+            err = None
             try:
                 make(cls, where).append("not a timestamp", None)   # the temporary log dies under this TypeError
                 got = "returned"
             except BaseException as e:  # noqa: BLE001 - every outcome is recorded
-                got = type(e).__name__
+                got, e.marker = type(e).__name__, Marker()   # an error takes no weak reference; its attribute does
+                err = weakref.ref(e.marker)
+            gc.collect()
+            if err is not None and err() is not None:   # the drain gives the error back, keeping no reference
+                got += ", kept alive"
             out[f"{cls.__name__}, {where}"] = got
     print(json.dumps(out))
 """)
@@ -3339,7 +3347,8 @@ def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
     the removed payloads with the error set and no guard: a payload of a C type whose deallocator clears the error
     indicator turned the TypeError into SystemError("error return without exception set"). The drain now sets the
     pending exception aside as the release of the live table does. The plain class and the payloads still in the log
-    are the controls: they kept it before."""
+    are the controls: they kept it before. The error comes back with no reference kept: a marker it carries is freed
+    (round 2's V4: a drain that gave it back with an extra reference leaked the error, its traceback and frames)."""
     out = _child(_F310_SCRIPT)
     assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
                    "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}

@@ -4279,6 +4279,13 @@ mut("F-310", "py", "killed",
     why="a drain releases the removed payloads with the caller's exception still set: a log released by a failed call "
         "is torn down under that call's error, and a payload whose deallocator clears the error indicator turns it "
         "into SystemError (test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
+mut("F-310-ref", "py", "killed",
+    (PYH, "        count++;\n    }\n    TL_PY_PRESERVE_EXC_END;\n",
+     "        count++;\n    }\n    PyErr_SetRaisedException(Py_XNewRef(tl_py_saved_exc));   /* MUTANT: one reference too many */\n"),
+    kills="test_f310_a_drain_keeps_the_exception_its_caller_is_raising",
+    why="a drain gives the caller's exception back with a reference of its own kept: every failing call whose "
+        "temporary log drains leaks its error, the traceback and the frames it holds "
+        "(test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
