@@ -2161,11 +2161,15 @@ TEST_DECLARE(f089_l1_source_takes_each_segments_watermark) {
 }
 
 /* Rows of [0, 45000) and the records the filter dropped reading them
- * (tl_filter.h's TL_TEST_HOOKS counter). */
+ * (tl_filter.h's TL_TEST_HOOKS counter). The rows must be 0 to 9,999 and
+ * 40,000 to 44,999 in order, each with its handle, then TL_EOF; a read with
+ * any other row, or without TL_EOF, gives 0 (F-343). */
 static uint64_t f233_read(tl_timelog_t* tl, uint64_t* drops) {
     tl_snapshot_t* snap = NULL;
     tl_iter_t* it = NULL;
     uint64_t rows = 0;
+    bool exact = true;
+    tl_status_t st = TL_EINVAL;
     tl_record_t rec;
     if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
         return 0;
@@ -2173,15 +2177,17 @@ static uint64_t f233_read(tl_timelog_t* tl, uint64_t* drops) {
     tl_atomic_store_relaxed_u64(&tl_test_filter_drops, 0);
     tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
     if (tl_iter_range(snap, 0, 45000, &it) == TL_OK) {
-        while (tl_iter_next(it, &rec) == TL_OK) {
-            rows += (rec.ts < 10000 || rec.ts >= 40000) && rec.handle == (tl_handle_t)rec.ts + 1;
+        while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+            tl_ts_t want = (rows < 10000) ? (tl_ts_t)rows : (tl_ts_t)rows + 30000;
+            exact = exact && rec.ts == want && rec.handle == (tl_handle_t)want + 1;
+            rows++;
         }
     }
     tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
     *drops = tl_atomic_load_relaxed_u64(&tl_test_filter_drops);
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
-    return rows;
+    return (exact && st == TL_EOF) ? rows : 0;
 }
 
 /* F-233: a bounded read seeks past a pending delete only when the delete is
@@ -2233,9 +2239,9 @@ TEST_DECLARE(f233_bounded_reads_drop_as_many_records_after_another_window_is_com
         TEST_ASSERT_MSG(rows[k] == 15000, msg);
     }
     snprintf(msg, sizeof(msg), "F-233: a read across the delete dropped %llu records before the far window's "
-             "compaction, %llu after it and %llu with the delete in L0", (unsigned long long)drops[0],
+             "compaction, %llu after it and %llu with the delete in L0; a skip drops 1", (unsigned long long)drops[0],
              (unsigned long long)drops[1], (unsigned long long)drops[2]);
-    TEST_ASSERT_MSG(drops[0] == drops[1] && drops[0] == drops[2], msg);
+    TEST_ASSERT_MSG(drops[0] == drops[1] && drops[0] == drops[2] && drops[0] <= 1, msg);
     tl_close(tl);
 }
 

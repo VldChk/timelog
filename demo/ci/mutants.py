@@ -4731,6 +4731,20 @@ mut("F-343-flush-busy", "core", "killed",
     only("f044_flush_loop_next_to_the_worker"), threaded=True,
     why="tl_flush reports TL_EBUSY when it leaves a compaction due, a status the header says it no longer gives; the "
         "loop next to the worker took TL_EBUSY from tl_flush as fine (f044_flush_loop_next_to_the_worker)")
+_F233 = only("f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted")
+_SKIP = "                if (next_ts > rec.ts) {\n                    tl_kmerge_iter_seek(it->merge, next_ts);\n                }\n"
+mut("F-343-no-skip", "core", "killed",
+    ("core/src/query/tl_filter.c", "            if (tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {",
+     "            if (0 && tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {   /* MUTANT */"), _F233,
+    why="no read skips past a pending delete: every bounded read drops its 30,000 deleted records one by one, the "
+        "same number in each state, which F-233's equal-drops check took as fine "
+        "(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
+mut("F-343-skip-leaks", "core", "killed",
+    ("core/src/query/tl_filter.c", _SKIP,
+     _SKIP.replace("next_ts);\n", "next_ts);\n                    *out = rec;   /* MUTANT */\n                    return TL_OK;\n")),
+    _F233,
+    why="the skip returns the deleted record it skips from: a read shows a deleted row, which F-233's count of "
+        "expected rows did not see (f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
 
 
 def failures(out: str, rc: int) -> list[str]:
