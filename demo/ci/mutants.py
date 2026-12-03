@@ -4589,6 +4589,7 @@ mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", " 
         "(f337_compaction_drop_calls_are_refused)")
 # The caller's log_fn and allocator functions (B2 of the round's check): every call that takes a log is refused.
 _F337A, _F337L = "f337_allocator_calls_are_refused", "f337_log_fn_close_is_refused"
+_F337E = "f337_each_allocator_function_is_refused"
 for _name, _file, _old, _new, _why in [
     ("F-337-user-check", TL, "        if (TL_IN_USER_CB()) return TL_ESTATE; \\\n", "        /* MUTANT */ \\\n",
      "a write from malloc_fn runs under the lock of the write that allocated: it waits for it forever (" + _F337A + ")"),
@@ -4620,6 +4621,20 @@ for _name, _file, _old, _new, _why in [
      "logged it (" + _F337L + ")"),
     ("F-337-log-depth", "core/src/internal/tl_log.c", "    if (tl__cb_user >= 2) {\n", "    if (0) {   /* MUTANT */\n",
      "a log_fn that closes on each refusal line recurses through them until the stack ends (" + _F337L + ")"),
+    ("F-337-alloc-calloc", "core/src/internal/tl_alloc.c",
+     "        TL__USER_CALL(ctx, ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size));\n",
+     "        ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size);   /* MUTANT */\n",
+     "a call of calloc_fn is not counted: a write from it inside a flush runs (" + _F337E + ")"),
+    ("F-337-alloc-realloc", "core/src/internal/tl_alloc.c",
+     "    TL__USER_CALL(ctx, new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size));\n",
+     "    new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size);   /* MUTANT */\n",
+     "a call of realloc_fn is not counted: a write from it inside a write runs (" + _F337E + ")"),
+    ("F-337-alloc-free", "core/src/internal/tl_alloc.c", "    TL__USER_CALL(ctx, ctx->alloc.free_fn(ctx->alloc.ctx, ptr));\n}",
+     "    ctx->alloc.free_fn(ctx->alloc.ctx, ptr);   /* MUTANT */\n}",
+     "a call of free_fn is not counted: a write from it inside a flush runs (" + _F337E + ")"),
+    ("F-337-user-gate-alloc", TL, "    if (cfg->log_fn != NULL || cfg->allocator.malloc_fn != NULL) {",
+     "    if (cfg->log_fn != NULL) {   /* MUTANT */",
+     "a log with an allocator and no log_fn leaves the gate closed: no call from its allocator is refused (" + _F337E + ")"),
 ]:
     mut(_name, "core", "killed", (_file, _old, _new), why=_why)
 # The configure check of the thread-local spelling: consumer check thread_local, a compiler without it by proxy.

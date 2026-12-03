@@ -2230,7 +2230,8 @@ TEST_DECLARE(f337_nested_drop_loop_keeps_the_mark) {
 static struct {
     tl_timelog_t* tl;
     int           armed;      /* 1: the next malloc_fn calls; 2: log_fn closes on a refusal line; 3: and on "closing";
-                                 4: free_fn appends when tl_close() frees the log's own block */
+                                 4: free_fn appends when tl_close() frees the log's own block;
+                                 5, 6, 7: the next calloc_fn, realloc_fn or free_fn appends */
     int           fired;
     int           refusals;   /* ERROR lines that say "refused" */
     int           depth, max_depth;
@@ -2253,13 +2254,32 @@ static void* f337u_malloc(void* ctx, size_t n) {
     }
     return malloc(n);
 }
-static void* f337u_calloc(void* ctx, size_t count, size_t size) { (void)ctx; return calloc(count, size); }
-static void* f337u_realloc(void* ctx, void* ptr, size_t n) { (void)ctx; return realloc(ptr, n); }
+static void f337u_append_once(void) {
+    g_f337u.armed = 0;
+    g_f337u.append = tl_append(g_f337u.tl, 8000000, 1);
+    g_f337u.fired = 1;
+}
+static void* f337u_calloc(void* ctx, size_t count, size_t size) {
+    (void)ctx;
+    if (g_f337u.armed == 5) {
+        f337u_append_once();
+    }
+    return calloc(count, size);
+}
+static void* f337u_realloc(void* ctx, void* ptr, size_t n) {
+    (void)ctx;
+    if (g_f337u.armed == 6) {
+        f337u_append_once();
+    }
+    return realloc(ptr, n);
+}
 static void f337u_free(void* ctx, void* ptr) {
     (void)ctx;
     if (g_f337u.armed == 4 && ptr == (void*)g_f337u.tl) {
         g_f337u.armed = 0;
         g_f337u.append = tl_append(g_f337u.tl, 7000000, 1);
+    } else if (g_f337u.armed == 7 && ptr != NULL) {
+        f337u_append_once();
     }
     free(ptr);
 }
@@ -2279,11 +2299,11 @@ static void f337u_log_fn(void* ctx, int level, const char* msg) {
     }
 }
 
-static tl_status_t f337u_open(bool with_allocator) {
+static tl_status_t f337u_open(bool with_allocator, bool with_log_fn) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
     cfg.maintenance_mode = TL_MAINT_DISABLED;
-    cfg.log_fn = f337u_log_fn;
+    cfg.log_fn = with_log_fn ? f337u_log_fn : NULL;
     cfg.log_level = TL_LOG_INFO;
     if (with_allocator) {
         cfg.allocator.malloc_fn = f337u_malloc;
@@ -2301,7 +2321,7 @@ static tl_status_t f337u_open(bool with_allocator) {
 static int f337_child_allocator(tl_timelog_t* unused) {
     (void)unused;
     tl_atomic_store_relaxed_u32(&tl__cb_user_any, 0);
-    if (f337u_open(true) != TL_OK) {
+    if (f337u_open(true, true) != TL_OK) {
         return 10;
     }
     g_f337u.armed = 1;
@@ -2327,10 +2347,40 @@ static int f337_child_allocator(tl_timelog_t* unused) {
     return g_f337u.append == TL_ESTATE ? 0 : 7;
 }
 
+/* calloc_fn, realloc_fn and free_fn, each called inside a write or a flush,
+ * of a log with an allocator and no log_fn: the allocator alone opens the
+ * gate, and a write from each function is refused. */
+static int f337_child_allocator_each(tl_timelog_t* unused) {
+    (void)unused;
+    tl_atomic_store_relaxed_u32(&tl__cb_user_any, 0);
+    if (f337u_open(true, false) != TL_OK) {
+        return 10;
+    }
+    for (int armed = 5; armed <= 7; armed++) {
+        g_f337u.armed = armed;
+        g_f337u.fired = 0;
+        g_f337u.append = TL_OK;
+        for (tl_ts_t ts = 0; ts < 200000 && !g_f337u.fired; ts++) {
+            (void)tl_append(g_f337u.tl, ts, (tl_handle_t)(ts + 1));
+            if (ts % 64 == 63) {
+                (void)tl_flush(g_f337u.tl);
+            }
+        }
+        if (!g_f337u.fired) {
+            return 77;
+        }
+        if (g_f337u.append != TL_ESTATE) {
+            return armed;  /* 5 calloc_fn, 6 realloc_fn, 7 free_fn */
+        }
+    }
+    uint64_t n = 0;
+    return tl_append(g_f337u.tl, 9000000, 1) == TL_OK && tl_count(g_f337u.tl, &n) == TL_OK ? 0 : 8;
+}
+
 /* log_fn closes the log on a refusal line, then on the closing line. */
 static int f337_child_log_fn(tl_timelog_t* unused) {
     (void)unused;
-    if (f337u_open(false) != TL_OK) {
+    if (f337u_open(false, true) != TL_OK) {
         return 10;
     }
     (void)tl_append(g_f337u.tl, 1, 1);
@@ -2364,6 +2414,20 @@ TEST_DECLARE(f337_allocator_calls_are_refused) {
     TEST_ASSERT_MSG(rc != 5, "tl_close() from malloc_fn did not log one refusal");
     TEST_ASSERT_MSG(rc != 6, "the log did not work after the callback");
     TEST_ASSERT_MSG(rc != 7, "a call from free_fn, when tl_close() freed the log's own block, was not refused");
+    TEST_ASSERT_EQ(0, rc);
+}
+
+/* F-337: a write from calloc_fn, realloc_fn or free_fn returns TL_ESTATE, in
+ * a log whose only callback is the allocator. Uncounted, such a write waited
+ * forever for the lock of the write or flush that allocated. */
+TEST_DECLARE(f337_each_allocator_function_is_refused) {
+    int rc = api_run_in_child(NULL, f337_child_allocator_each);
+    TEST_ASSERT_MSG(rc != -1, "the child hung: a write from an allocator function waited for its own lock");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: an allocator function was not called");
+    TEST_ASSERT_MSG(rc != 5, "a write from calloc_fn did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 6, "a write from realloc_fn did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 7, "a write from free_fn did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 8, "the log did not work after the callbacks");
     TEST_ASSERT_EQ(0, rc);
 }
 
@@ -2678,6 +2742,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_cross_log_calls_are_refused);
     RUN_TEST(f337_nested_drop_loop_keeps_the_mark);
     RUN_TEST(f337_allocator_calls_are_refused);
+    RUN_TEST(f337_each_allocator_function_is_refused);
     RUN_TEST(f337_log_fn_close_is_refused);
     RUN_TEST(f337_longjmp_out_of_a_drop_is_named);
 #ifdef TL_TEST_HOOKS
