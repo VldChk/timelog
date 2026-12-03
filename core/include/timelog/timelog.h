@@ -324,7 +324,11 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  * Must not call back into timelog APIs (caller's rule 5), and must not block
  * on a lock that any thread may hold around its timelog calls: a write that
  * seals runs it on the writer's own thread, inside tl_append*() or
- * tl_delete*().
+ * tl_delete*(). Nor may it wait for a thread that calls timelog: a drop that
+ * a flush fired holds that log's flush lock, which the thread's tl_flush()
+ * waits for, and a drop on the worker is what the thread's tl_maint_stop()
+ * or tl_close() waits for. Neither returns, and no check can tell that
+ * thread from one the drop does not wait for.
  *
  * A call from it on any log (F-337): tl_flush(), tl_maint_step() and
  * tl_maint_stop() return TL_ESTATE and do nothing; tl_close() logs one

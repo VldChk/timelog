@@ -1020,7 +1020,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   lock waited forever. The header still forbids every timelog call from a
   callback, and nothing else is checked: appends, deletes and reads from a
   drop work today. A callback must return: after a longjmp out of one its
-  thread stays refused, and the refused `tl_close()` says so.
+  thread stays refused, and the refused `tl_close()` says so. A drop that
+  waits for a thread that calls timelog may never return.
 - `tl_close()` with a snapshot still open is refused in every build (F-347).
   The core counts the snapshots that `tl_snapshot_acquire()` returned and
   `tl_snapshot_release()` has not taken back. While one is open, `tl_close()`
