@@ -235,8 +235,8 @@ Deletes are logical tombstones; physical cleanup is deferred to maintenance.
 
 `flush()` is a visibility operation, not durability: it publishes pending
 writes into immutable in-memory segments so readers and zero-copy `views()` can
-see them. `close()` always tears down the in-memory engine and discards all
-records.
+see them. A `close()` that returns has torn down the in-memory engine and
+discarded all records; with a reader alive it raises and leaves the log open.
 
 ## Performance at a Glance
 

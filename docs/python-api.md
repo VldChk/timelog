@@ -119,8 +119,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - `close()` can raise while active iterators, `PageSpan` objects, memoryview exports, or other snapshot pins are still alive. Release those readers first, then close again.
   There is no forced close: a reader you cannot reach (one held by a suspended generator or an uncollected reference
   cycle) keeps `close()` raising until the reader is closed or collected.
-- After `close()` the log's methods raise `TimelogError`, `bool(log)` is `False` and `repr(log)` reads
-  `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
+- After `close()` a call into the log raises `TimelogError` ("Timelog is closed") when its arguments are ones an
+  open log takes. An argument that is wrong by itself can raise its own `TypeError`, `ValueError` or
+  `OverflowError` first, as on an open log: `range(5, 1)` and `append("x", obj)` do, where `delete(5, 1)` raises
+  `TimelogError`. The attributes still read (`closed`, `time_unit`, `maintenance_mode`, `busy_policy`,
+  `retired_queue_len`, `alloc_failures`, `busy_events`), `close()` again returns, `bool(log)` is `False` and
+  `repr(log)` reads `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
   a closed `PageSpan` raises `ValueError` from its attributes, its timestamps and its objects view, while `len(span)`
   is 0.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
@@ -316,7 +320,7 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `TimelogIter`, what slices and the named query methods return:
 - `next_batch(n)` -> a list of up to `n` `(ts, obj)` pairs, `[]` once exhausted or closed; `n < 0` raises `ValueError`. `n` must be an `int`: `True` reads one row, and `numpy.int64` raises `TypeError`.
-- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed. It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
+- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed, and `TimelogError` once the log is closed, which an open iterator outlives when a `with log:` block raised (it still yields its rows). It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
 - `close()` releases its snapshot and may be called again. `closed` is `True` once closed or exhausted.
 - `with log.range(t1, t2) as it:` closes it at the end of the block.
 - A `MemoryError` from `next()` or `next_batch()` that comes after a row was fetched closes the iterator: the rows
@@ -454,8 +458,10 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - Bounds behave exactly like `log[t1:t2]` slicing: `None` = open end,
   half-open `[t1, t2)`, reversed bounds yield an empty result.
   `t2=TL_TS_MAX` exports every record from `t1` on, as `t2=None` does.
-- Both exports are snapshot-isolated and hold a reader pin for their whole
-  duration: a concurrent `close()` raises until the export finishes.
+- Both exports are snapshot-isolated and hold a reader pin from the moment
+  their snapshot is taken until they finish: a `close()` meanwhile raises. The
+  bounds are read before the snapshot: a `close()` that runs then, as from a
+  bound's `__index__`, returns, and the export raises `TimelogError`.
 - `to_dict` collapses duplicate timestamps to ONE value (the last in
   iteration order). Which record wins is deterministic for a given storage
   state but otherwise unspecified — out-of-order ingestion and background

@@ -329,13 +329,14 @@ The terms:
 
 Conditions that change a row:
 
-- Every Python read or write ends with a drain. With the default `drain_batch_limit=0` it frees every payload maintenance
-  retired, O(retired), and runs their destructors on the caller's thread; `drain_batch_limit=N` bounds it
-  (`docs/configuration.md`). On free-threaded 3.14t, CPython runs an object's destructor on the thread that created
-  it, if that thread is still alive, the next time that thread runs Python code, unless a garbage collection on
-  another thread runs it first. On 3.14.3t a creator blocked in `join()` runs none until it wakes, so
-  `retired_queue_len` can read 0 before they run, and N bounds what one call releases, not whose thread pauses. See
-  `docs/configuration.md` for destructors that nest.
+- A Python write, a maintenance call and a read that returns its answer end with a drain. A reader drains when it
+  ends, not when it opens (`docs/configuration.md` names the calls). With the default `drain_batch_limit=0` a drain
+  frees every payload maintenance retired, O(retired), and runs their destructors on the caller's thread;
+  `drain_batch_limit=N` bounds it (`docs/configuration.md`). On free-threaded 3.14t, CPython runs an object's
+  destructor on the thread that created it, if that thread is still alive, the next time that thread runs Python code,
+  unless a garbage collection on another thread runs it first. On 3.14.3t a creator blocked in `join()` runs none
+  until it wakes, so `retired_queue_len` can read 0 before they run, and N bounds what one call releases, not whose
+  thread pauses. See `docs/configuration.md` for destructors that nest.
 - Append through Python adds one payload-table update per record, O(1) amortized. Growing the table is O(live distinct
   payloads).
 - A reader that holds the in-order buffer makes the next growth copy it, O(n) under the writer lock. Doubling keeps

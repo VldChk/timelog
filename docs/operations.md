@@ -4,8 +4,9 @@
 
 `Contract`
 - `close()` is not a synchronization barrier for in-flight API calls; caller must ensure exclusive access for close.
-- `close()` always discards ALL data (the engine is in-memory; `reopen()`
-  starts empty). `flush()` is about visibility while the instance is OPEN:
+- A `close()` that returns has discarded ALL data (the engine is in-memory; `reopen()`
+  starts empty). A `close()` that raises, with a reader alive, leaves the log
+  open with its data. `flush()` is about visibility while the instance is OPEN:
   it materializes pending writes into immutable segments so `views()` /
   zero-copy readers can see them — it does not make anything survive close.
 - Explicit `close()` can raise while active iterators, `PageSpan` instances, memoryview exports, or other snapshot pins are still alive. Release readers and buffer exports before closing.
@@ -77,8 +78,11 @@
 
 ## Space Reclaim After Deletes (Retention Runbook)
 
-- Deletes are logical tombstones. Query results respect them immediately; physical
-  memory is reclaimed only when compaction rewrites the affected windows.
+- Deletes are logical tombstones. Query results respect them immediately. A flush
+  drops the deleted records it would have stored in a segment, with no compaction.
+  A record already in a segment goes, with its memory, only when compaction
+  rewrites its window. Either way a drain then releases the payload
+  (`docs/configuration.md`, "Releasing removed payloads").
 - In background mode the worker re-evaluates compaction triggers on every
   wake-up (default 100 ms): new L0 segments — including ones you publish
   with explicit `flush()` — and the `delete_debt_threshold` knob both fire

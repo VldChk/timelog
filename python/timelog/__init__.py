@@ -865,8 +865,9 @@ class Timelog(_CTimelog):
 
         Bounds behave exactly like ``log[t1:t2]`` slicing: ``None`` = open
         end, half-open ``[t1, t2)``, reversed bounds yield ``{}``. The export
-        is snapshot-isolated and holds a reader pin for its duration
-        (``close()`` raises until it finishes). Values are returned as-is.
+        is snapshot-isolated and holds a reader pin from the moment its
+        snapshot is taken, after the bounds are read (``close()`` then raises
+        until it finishes). Values are returned as-is.
 
         Duplicate timestamps collapse to ONE value: the last in iteration
         order. Which record wins is deterministic for a given storage state
@@ -906,8 +907,9 @@ class Timelog(_CTimelog):
 
         Bounds behave exactly like ``log[t1:t2]`` slicing; ``t2=TL_TS_MAX``
         reaches every record, as ``t2=None`` does. Empty ranges
-        return empty arrays. Snapshot-isolated; holds a reader pin for the
-        duration (``close()`` raises until it finishes). Duplicate
+        return empty arrays. Snapshot-isolated; holds a reader pin from the
+        moment the snapshot is taken, after the bounds are read (``close()``
+        then raises until it finishes). Duplicate
         timestamps are all exported (multimap). numpy is imported lazily —
         ``to_dict`` works without it.
         """
