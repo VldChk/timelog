@@ -4675,6 +4675,18 @@ for _name, _old, _new, _test, _why in [
 ]:
     mut(_name, "core", "killed", (TL, _old, _new), only(_test), why=f"{_why} ({_test})")
 
+# ---- unit TN (F-343): native tests that passed the outcome they guard against, by Codex's second board; each row is
+# the plant the old test passed, and the tightened test kills it -------------------------------------------------------
+mut("F-343-held-view", "core", "killed",
+    (MT, "    if (shared && active_drop_count > 0 && active_drop_count < run_len) {\n",
+     "    if (0) {   /* MUTANT: no copy of a shared run's survivors */\n"),
+    (MT, "        tl_record_t* dst = (kept != NULL) ? TL_RCBUF_DATA(kept, tl_record_t)\n"
+         "                         : shared ? NULL : TL_RCBUF_DATA(run, tl_record_t);\n",
+     "        tl_record_t* dst = TL_RCBUF_DATA(run, tl_record_t);   /* MUTANT: filters a shared run in place */\n"),
+    only("f087_sweep_held_reader"),
+    why="a seal filters a run that a held snapshot shares in place: the snapshot keeps its count and reads survivors "
+        "shifted over its records (f087_sweep_held_reader)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
