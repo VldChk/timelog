@@ -1211,7 +1211,10 @@ static void* bp_stopper(void* arg) {
 /* F-003 (cp2a-a-4): a tl_maint_stop() that lands during a backpressure wait
  * ends it with TL_EBUSY: no worker will free a slot. The worker stays parked
  * (the stop joins it only once the gate opens), so only the stop can end the
- * wait. 4a0be50 waited out the whole timeout. */
+ * wait. 4a0be50 waited out the whole timeout. The stop starts only once the
+ * waiter is in its wait (F-343): it counts under memtable_mu and holds the
+ * lock until the wait releases it, so after this thread has taken the lock a
+ * waiter that has not returned is waiting. */
 TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
@@ -1225,7 +1228,13 @@ TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     for (int i = 0; waiting && i < 5000 && conc_stats(tl).backpressure_waits == 0; i++) {
         tl_sleep_ms(1);
     }
-    bool stopping = waiting && tl_thread_create(&stopper, bp_stopper, tl) == TL_OK;
+    bool counted = waiting && conc_stats(tl).backpressure_waits == 1;
+    if (counted) {
+        tl_mutex_lock(&tl->memtable_mu);
+        tl_mutex_unlock(&tl->memtable_mu);
+    }
+    bool in_wait = counted && tl_atomic_load_acquire_u32(&w.done) == 0;
+    bool stopping = in_wait && tl_thread_create(&stopper, bp_stopper, tl) == TL_OK;
     for (int i = 0; stopping && i < 5000 && tl_atomic_load_acquire_u32(&w.done) == 0; i++) {
         tl_sleep_ms(1);   /* gate closed: nothing but the stop can end the wait */
     }
@@ -1239,7 +1248,9 @@ TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     }
     bool stored = bp_finish(tl, n);
 
-    TEST_ASSERT_MSG(waiting && stopping, "trigger not reached: no wait for the stop to end");
+    TEST_ASSERT_MSG(counted, "trigger not reached: the waiter counted no wait");
+    TEST_ASSERT_MSG(in_wait, "the waiter returned before the stop: no wait for the stop to end");
+    TEST_ASSERT_MSG(stopping, "trigger not reached: no stopper");
     TEST_ASSERT_MSG(ended, "the wait outlived the stop: it waits for its timeout");
     TEST_ASSERT_STATUS(TL_EBUSY, w.st);
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");

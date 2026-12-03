@@ -4713,6 +4713,12 @@ mut("F-343-wait-slice", "core", "killed",
     why="a backpressure wait takes its milliseconds for seconds: a write or tl_wait_backpressure returns TL_EBUSY a "
         "thousandth into its wait; the timeout tests checked the count and the status, the relieved tests see the "
         "slot free within the cut wait (f136_write_wait_times_out_busy_and_stored, f003_wait_backpressure_timeout)")
+mut("F-343-wait-config-timeout", "core", "killed",
+    (TL, "                                                   timeout_ms,\n",
+     "                                                   tl->config.sealed_wait_ms,   /* MUTANT */\n"),
+    only("f003_stop_ends_backpressure_wait"), threaded=True,
+    why="tl_wait_backpressure waits the config's sealed_wait_ms, 0 under a binding, not its own timeout: it returns at "
+        "once, and the stop test stopped a waiter that had already returned (f003_stop_ends_backpressure_wait)")
 
 
 def failures(out: str, rc: int) -> list[str]:
