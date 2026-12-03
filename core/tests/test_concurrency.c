@@ -821,6 +821,7 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32 phase;
+    tl_status_t acq[2];     /* the reader's two snapshot acquires */
     uint64_t seen_run;      /* records the reader scanned in step 1 */
     uint64_t seen_tombs;    /* tombstones its snapshot of step 2 counts */
 } f043_ho_t;
@@ -844,21 +845,25 @@ static uint64_t f043_ho_scan(tl_snapshot_t* snap) {
     return n;
 }
 
+/* The reader passes every phase whether its acquires succeed or not, so a
+ * failed one ends the test by name, not by the watchdog (F-343). */
 static void* f043_ho_reader(void* arg) {
     f043_ho_t* h = (f043_ho_t*)arg;
     tl_snapshot_t* snap = NULL;
-    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {   /* shares 15 records in 16 slots */
-        tl_atomic_store_relaxed_u32(&h->phase, 1);
-        f043_ho_wait(h, 2);                             /* the writer appended a 16th */
+    h->acq[0] = tl_snapshot_acquire(h->tl, &snap);      /* shares 15 records in 16 slots */
+    tl_atomic_store_relaxed_u32(&h->phase, 1);
+    f043_ho_wait(h, 2);                                 /* the writer appended a 16th */
+    if (h->acq[0] == TL_OK) {
         h->seen_run = f043_ho_scan(snap);
         tl_snapshot_release(snap);                      /* the last reference to the run */
     }
     tl_atomic_store_relaxed_u32(&h->phase, 3);
     f043_ho_wait(h, 4);                                 /* one delete pending */
     snap = NULL;
-    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {
-        tl_atomic_store_relaxed_u32(&h->phase, 5);
-        f043_ho_wait(h, 6);                             /* the writer appended a second */
+    h->acq[1] = tl_snapshot_acquire(h->tl, &snap);
+    tl_atomic_store_relaxed_u32(&h->phase, 5);
+    f043_ho_wait(h, 6);                                 /* the writer appended a second */
+    if (h->acq[1] == TL_OK) {
         tl_stats_t s;
         h->seen_tombs = tl_stats(snap, &s) == TL_OK ? s.tombstone_count : 0;
         (void)f043_ho_scan(snap);
@@ -896,6 +901,8 @@ TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
     tl_close(h.tl);
 
     TEST_ASSERT(st1 == TL_OK && st2 == TL_OK && st3 == TL_OK && st4 == TL_OK);
+    TEST_ASSERT_STATUS(TL_OK, h.acq[0]);
+    TEST_ASSERT_STATUS(TL_OK, h.acq[1]);
     TEST_ASSERT_EQ_U64(15, h.seen_run);
     TEST_ASSERT_EQ_U64(1, h.seen_tombs);
 }
