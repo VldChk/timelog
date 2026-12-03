@@ -152,3 +152,5 @@ eb79ef527 none  # hooks-only seam (F-261, u-dur-c): #ifndef guards on three sizi
 d0c644d6e none  # hooks-only seam (F-261, verify-dur-b): an #ifndef guard on TL_POINT_INIT_CAP in tl_point.c; only enum_ops' small build defines it, so every shipped build compiles the same value
 93e570372 none  # hooks-only seam (F-261): Timelog._test_alloc_faults and the fault allocator compile only under TL_PY_MODULE_TEST_HOOKS; timelog.h gains one comment
 f9b3d31e9 none  # F-294's test commit: its one line in py_timelog.c is a comment in tl_py_notes on reading the whole MRO (dur-p-1)
+ddaf3975a none  # F-337, S1 of contract round 2 (u-core): one sentence of the caller's-rules preamble in timelog.h; nothing compiled changes
+d6b185694 none  # F-337, B4 of contract round 2 (u-core): tl_on_drop_fn's comment in timelog.h names a drop that waits for a thread; nothing compiled changes
