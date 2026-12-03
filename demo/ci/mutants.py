@@ -4719,6 +4719,12 @@ mut("F-343-wait-config-timeout", "core", "killed",
     only("f003_stop_ends_backpressure_wait"), threaded=True,
     why="tl_wait_backpressure waits the config's sealed_wait_ms, 0 under a binding, not its own timeout: it returns at "
         "once, and the stop test stopped a waiter that had already returned (f003_stop_ends_backpressure_wait)")
+_CNT = "    return tl_snapshot_count_range_internal(snap, t1, t2, t2_unbounded != 0, out);\n}"
+mut("F-343-count-unbounded", "core", "killed",
+    (TL, _CNT, "    if (t2_unbounded) {\n        return TL_EINVAL;   /* MUTANT */\n    }\n" + _CNT),
+    only("conc_flush_never_shows_a_memrun_twice"), threaded=True,
+    why="tl_snapshot_count_range refuses an unbounded range: the double-visibility readers dropped the failed count "
+        "and its zero passed their bound (conc_flush_never_shows_a_memrun_twice)")
 
 
 def failures(out: str, rc: int) -> list[str]:

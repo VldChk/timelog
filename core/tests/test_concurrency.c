@@ -375,6 +375,8 @@ TEST_DECLARE(conc_snapshot_acquire_during_publication) {
  * flushes, so a reader often waits on writer_mu at the swap. A count above the
  * records appended so far is a memrun seen in its segment and in the queue.
  * The writer stops at the first such count. A race: one CPU rarely shows it.
+ * The writer starts after three counts, and some count must end while it
+ * writes; a failed count is an error (F-343).
  *---------------------------------------------------------------------------*/
 static void* count_bound_reader(void* arg) {
     concurrency_test_ctx_t* ctx = (concurrency_test_ctx_t*)arg;
@@ -386,10 +388,12 @@ static void* count_bound_reader(void* arg) {
             continue;
         }
         uint64_t appended = tl_atomic_load_acquire_u64(&ctx->operations);
-        (void)tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &n);
+        tl_status_t st = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &n);
         tl_snapshot_release(snap);
-        if (n > appended) {
+        if (st != TL_OK || n > appended) {
             tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
+        } else {
+            tl_atomic_fetch_add_u32(&ctx->ready_count, 1, TL_MO_RELAXED);   /* here: counts done */
         }
     }
     return NULL;
@@ -401,6 +405,7 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     concurrency_test_ctx_t ctx = {0};
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &ctx.tl));
+    tl_atomic_init_u32(&ctx.ready_count, 0);
     tl_atomic_init_u32(&ctx.start_flag, 0);
     tl_atomic_init_u32(&ctx.error_count, 0);
     tl_atomic_init_u64(&ctx.operations, 0);   /* records appended, counted before each append */
@@ -409,6 +414,10 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
     for (int i = 0; i < 3; i++) {
         TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&readers[i], count_bound_reader, &ctx));
     }
+    while (tl_atomic_load_relaxed_u32(&ctx.ready_count) < 3 && tl_atomic_load_relaxed_u32(&ctx.error_count) == 0) {
+        tl_sleep_ms(1);   /* liveness poll: the readers count before the writes start */
+    }
+    uint32_t counts_before = tl_atomic_load_relaxed_u32(&ctx.ready_count);
     tl_ts_t ts = 0;
     for (int i = 0; i < 10000 && tl_atomic_load_relaxed_u32(&ctx.error_count) == 0; i++) {
         for (int k = 0; k < 4; k++) {
@@ -425,12 +434,14 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
             while (tl_maint_step(ctx.tl) == TL_OK) {}
         }
     }
+    uint32_t counts_during = tl_atomic_load_relaxed_u32(&ctx.ready_count) - counts_before;
     tl_atomic_store_release_u32(&ctx.start_flag, 1);
     for (int i = 0; i < 3; i++) {
         tl_thread_join(&readers[i], NULL);
     }
     tl_close(ctx.tl);
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&ctx.error_count));
+    TEST_ASSERT_MSG(counts_during > 0, "trigger not reached: no count ended while the writer wrote");
 }
 
 /*---------------------------------------------------------------------------
