@@ -36,14 +36,14 @@
 
 /* The log this thread runs a callback of: set around every on_drop_handle
  * loop (here and in tl_compact_one) and for a maintenance worker's whole
- * life, so also in its log and allocator callbacks. tl_flush, tl_maint_step,
- * tl_maint_stop and tl_close refuse a call on that log (F-337): a flush fires
- * its drops under flush_mu, which the first two would take again; the worker
- * cannot join itself, and a failed join left it STOPPING for good, so
- * tl_close aborted; a close would free the log under the code that called
- * the callback. Appends, deletes and reads stay allowed.
- * ponytail: one pointer, not a stack: a callback that enters another log,
- * whose own drop callback then calls back into this one, is not seen. */
+ * life, so also in its log and allocator callbacks. While it is set,
+ * tl_flush, tl_maint_step, tl_maint_stop and tl_close refuse a call on any
+ * log (F-337): a flush fires its drops under flush_mu, which the first two
+ * would take again; the worker cannot join itself, and a failed join left it
+ * STOPPING for good, so tl_close aborted; a close would free the log under
+ * the code that called the callback. Any log, not only this one: a drop that
+ * enters a second log may fire that log's drops, whose own calls would come
+ * back to this one. Appends, deletes and reads stay allowed. */
 TL_THREAD_LOCAL const tl_timelog_t* tl__cb_tl = NULL;
 
 /*===========================================================================
@@ -406,9 +406,9 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
-    if (tl__cb_tl == tl) {
-        TL_LOG_ERROR("tl_close: called from a callback of this log, which must not "
-                     "close it: refused, the log stays open");
+    if (tl__cb_tl != NULL) {
+        TL_LOG_ERROR("tl_close: called from a callback, where no log may be "
+                     "closed: refused, the log stays open");
         return;
     }
 
@@ -1112,8 +1112,8 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
 
 tl_status_t tl_flush(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
-    if (tl__cb_tl == tl) {
-        return TL_ESTATE;  /* from a callback of this log: see tl__cb_tl */
+    if (tl__cb_tl != NULL) {
+        return TL_ESTATE;  /* from a callback of a log: see tl__cb_tl */
     }
 
     tl_status_t st;
@@ -2014,8 +2014,8 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl->owner_pid != tl_process_id()) {
         return TL_OK;  /* fork() child: no worker to join, no lock to trust */
     }
-    if (tl__cb_tl == tl) {
-        return TL_ESTATE;  /* from a callback of this log: the worker runs on */
+    if (tl__cb_tl != NULL) {
+        return TL_ESTATE;  /* from a callback of a log: the worker runs on */
     }
 
     TL_LOCK_MAINT(tl);
@@ -2075,8 +2075,8 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     if (tl->config.maintenance_mode != TL_MAINT_DISABLED) {
         return TL_ESTATE;
     }
-    if (tl__cb_tl == tl) {
-        return TL_ESTATE;  /* from on_drop_handle of this log: see tl__cb_tl */
+    if (tl__cb_tl != NULL) {
+        return TL_ESTATE;  /* from on_drop_handle of a log: see tl__cb_tl */
     }
 
     TL_LOCK_MEMTABLE(tl);

@@ -213,7 +213,7 @@ hourly.close()
   loop that waits for `TL_EOF` spins on a persistent failure.
 - `tl_maint_stop()` and `tl_close()` no longer drain the sealed queue. To do: call `tl_flush()` first if you need it.
 - From `on_drop_handle`, and from any callback on the maintenance worker's thread, `tl_flush()`, `tl_maint_step()`
-  and `tl_maint_stop()` on the same log return `TL_ESTATE`, and `tl_close()` is refused with one `TL_LOG_ERROR` line.
+  and `tl_maint_stop()` on any log return `TL_ESTATE`, and `tl_close()` is refused with one `TL_LOG_ERROR` line.
   1.4.0 ran them where they did not hang: from a drop that a seal or a compaction fired, `tl_flush()` returned
   `TL_OK` and `tl_maint_step()` `TL_OK` or `TL_EOF`, and `tl_maint_stop()` returned `TL_OK` on a log without a
   worker. To do: make these calls after the callback returns, on a thread of your own.
@@ -1006,7 +1006,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `TL_ESTATE`; a manual-mode compaction overflow is returned instead of logged
   at `TL_LOG_ERROR`.
 - A callback that calls `tl_flush()`, `tl_maint_step()`, `tl_maint_stop()` or
-  `tl_close()` on its own log is refused (F-337). Inside `on_drop_handle`, and
+  `tl_close()` on any log is refused (F-337). Inside `on_drop_handle`, and
   in every callback on the maintenance worker's thread (a drop, a log line, an
   allocation), the first three return `TL_ESTATE` and do nothing, and
   `tl_close()` logs one `TL_LOG_ERROR` line and leaves the log open. In 1.4.0

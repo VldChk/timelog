@@ -1816,9 +1816,9 @@ TEST_DECLARE(f087_start_stop_race_keeps_every_record) {
 /*===========================================================================
  * Timelog Calls From a Callback (F-337)
  *
- * tl_flush(), tl_maint_step(), tl_maint_stop() and tl_close() are refused
- * when the calling thread runs a callback of the same log: inside
- * on_drop_handle, or anywhere on its maintenance worker. Before F-337 a
+ * tl_flush(), tl_maint_step(), tl_maint_stop() and tl_close() on any log are
+ * refused when the calling thread runs a callback: inside on_drop_handle of
+ * a log, or anywhere on a log's maintenance worker. Before F-337 a
  * flush from a drop that a flush fired waited for the flush lock its own
  * thread held, a stop on the worker failed its join and left tl_close() to
  * abort, and a close freed the log under the code that called the callback.
@@ -2068,6 +2068,70 @@ TEST_DECLARE(f337_worker_drop_calls_are_refused) {
     f337_expect(api_run_in_child(NULL, f337_child_worker_drop));
 }
 
+/* Two logs whose drops flush each other: log 0's flush fires its drop with
+ * log 0's flush lock held; the drop flushes log 1, whose drop flushes log 0. */
+static struct {
+    tl_timelog_t* log[2];
+    tl_status_t   flush_other[2];
+    int           drops[2];
+} g_f337x;
+
+static void f337x_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ts;
+    (void)handle;
+    int i = (int)(intptr_t)ctx;
+    if (g_f337x.drops[i]++ == 0) {
+        g_f337x.flush_other[i] = tl_flush(g_f337x.log[1 - i]);
+    }
+}
+
+static int f337_child_cross_log(tl_timelog_t* unused) {
+    (void)unused;
+    for (int i = 0; i < 2; i++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.on_drop_handle = f337x_on_drop;
+        cfg.on_drop_ctx = (void*)(intptr_t)i;
+        if (tl_open(&cfg, &g_f337x.log[i]) != TL_OK) {
+            return 10;
+        }
+        for (tl_ts_t ts = 0; ts < 100; ts++) {
+            (void)tl_append(g_f337x.log[i], ts, (tl_handle_t)(ts + 1));
+        }
+        (void)tl_delete_range(g_f337x.log[i], 0, 50);
+    }
+    (void)tl_flush(g_f337x.log[0]);
+    if (g_f337x.drops[0] == 0) {
+        return 77;
+    }
+    if (g_f337x.flush_other[0] != TL_ESTATE) {
+        return 2;
+    }
+    (void)tl_flush(g_f337x.log[1]);
+    if (g_f337x.drops[1] == 0) {
+        return 77;
+    }
+    if (g_f337x.flush_other[1] != TL_ESTATE) {
+        return 3;
+    }
+    tl_close(g_f337x.log[0]);
+    tl_close(g_f337x.log[1]);
+    return 0;
+}
+
+/* F-337: tl_flush() of another log from a drop returns TL_ESTATE. A drop of
+ * log 0 that flushed log 1, whose drop flushed log 0, waited forever for log
+ * 0's flush lock, which its own thread held. */
+TEST_DECLARE(f337_cross_log_flush_is_refused) {
+    int rc = api_run_in_child(NULL, f337_child_cross_log);
+    TEST_ASSERT_MSG(rc != -1, "the child hung: a flush through the second log's drop waited for its own lock");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: a flush dropped no record");
+    TEST_ASSERT_MSG(rc != 2, "tl_flush() of the second log from the first log's drop did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 3, "tl_flush() of the first log from the second log's drop did not return TL_ESTATE");
+    TEST_ASSERT_EQ(0, rc);
+}
+
 #ifdef TL_TEST_HOOKS
 /* The worker's WARN line for a failed flush: a callback on the worker's
  * thread that is no drop. Before it the worker has run both drop loops, a
@@ -2301,6 +2365,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_flush_drop_calls_are_refused);
     RUN_TEST(f337_compaction_drop_calls_are_refused);
     RUN_TEST(f337_worker_drop_calls_are_refused);
+    RUN_TEST(f337_cross_log_flush_is_refused);
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f337_worker_log_line_calls_are_refused);
 #endif

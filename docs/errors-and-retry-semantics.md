@@ -33,7 +33,7 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation; the
   step's inputs stay in place. `TL_ENOMEM` (`MemoryError`) is transient: call it again. `TL_EOF` (`False`) means
   no work is due; it is never returned while a flush fails.
 - `TL_ESTATE` from `tl_flush()`, `tl_maint_step()` or `tl_maint_stop()` in a callback means the call was refused
-  and did nothing: the thread is inside `on_drop_handle` of the same log, or is its maintenance worker. Make the
+  and did nothing: the thread is inside `on_drop_handle` of any log, or is a log's maintenance worker. Make the
   call after the callback returns. `tl_close()` there logs one `TL_LOG_ERROR` line and leaves the log open. C only:
   the Python binding runs no Python code in these callbacks.
 - `tl_close()` with a snapshot still open is refused in the same way: one `TL_LOG_ERROR` line, nothing freed, the log
