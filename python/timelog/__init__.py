@@ -138,8 +138,8 @@ class _ReadOnce:
         self._saved[self._key] = n = _index(self._value)   # a TypeError here is the open's own, word for word
         return n
 
-    def __float__(self) -> float:
-        self._saved[self._key] = x = float(self._value)
+    def __float__(self) -> float:   # a float subclass by its value, as PyFloat_AsDouble reads it, never by its __float__
+        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)(self._value)
         return x
 
 

@@ -1719,6 +1719,43 @@ class TestReopenConfig:
             with pytest.raises(TypeError, match=words):
                 log.reopen(**kwargs)
 
+    def test_f302_a_float_subclass_is_read_by_its_value(self):
+        """F-302: the native open reads a float subclass by its value, as PyFloat_AsDouble does, and never calls its
+        __float__. The facade's one-time reader called float(), which does: a value the open refuses opened when its
+        __float__ said a good one, NaN among them, and a good one was refused. At the top level and in adaptive alike;
+        the binding's own type is the control."""
+        import warnings
+
+        from timelog import Timelog, _timelog
+
+        class Says(float):
+            calls = 0
+
+            def __float__(self):
+                Says.calls += 1
+                return self.said
+
+        def says(value, said):
+            x = Says(value)
+            x.said = said
+            return x
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)   # adaptive alpha does nothing since 1.5 (F-213)
+            for kwargs in ({"delete_debt_threshold": says(5.0, 0.5)},
+                           {"delete_debt_threshold": says(float("nan"), 0.5)}, {"adaptive": {"alpha": says(5.0, 0.5)}}):
+                for make in (_timelog.Timelog, Timelog):
+                    with pytest.raises(ValueError, match="must be"):
+                        make(maintenance="disabled", **kwargs)
+            log = Timelog(maintenance="disabled", delete_debt_threshold=says(0.5, 5.0),
+                          adaptive={"alpha": says(0.25, 7.0)})
+        assert Says.calls == 0
+        assert (log._options["delete_debt_threshold"], log._options["adaptive"]["alpha"]) == (0.5, 0.25)
+        log.close()
+        log.reopen()
+        assert Says.calls == 0
+        log.close()
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog

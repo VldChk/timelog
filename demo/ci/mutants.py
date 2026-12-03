@@ -4160,6 +4160,14 @@ mut("F-302-parse", "py", "killed",
      "            ):   # MUTANT: any other type is wrapped\n"),
     kills=_F302, why="a value with no __index__ and no __float__ goes through a _ReadOnce, whose float() parses bytes: "
                      f"delete_debt_threshold=b\"0.5\" is accepted, which the open refuses ({_F302})")
+mut("F-302-float", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = float(self._value)   # MUTANT: a float subclass by its own __float__\n"),
+    kills="test_f302_a_float_subclass_is_read_by_its_value",
+    why="the facade reads a float subclass by its own __float__, which the native open never calls: "
+        "delete_debt_threshold 5.0 or NaN whose __float__ says 0.5 opens, and 0.5 whose __float__ says 5.0 is refused "
+        "(test_f302_a_float_subclass_is_read_by_its_value)")
 _F303 = "test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note"
 _F303_EXC = "                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs\n"
 mut("F-303", "py", "killed",
