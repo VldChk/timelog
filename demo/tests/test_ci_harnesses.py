@@ -2343,6 +2343,12 @@ class DurabilityHarnessTests(unittest.TestCase):
             self.assertEqual("FAILED durability:floors - " in said.getvalue(), not stop, said.getvalue())
             self.assertIn("FAILED durability:2:ooo:append#2 - ", said.getvalue())
 
+    def test_f261_check_refuses_a_hostile_action_that_a_phase_left_armed(self) -> None:
+        dur = _durability()   # dur-q-7: check() cleared it first, so exact()'s guard fired only from settle()
+        with mock.patch.object(dur, "ACT", [lambda k: None]):
+            with self.assertRaisesRegex(RuntimeError, "a hostile __del__ action armed"):
+                dur.Program.check(types.SimpleNamespace())
+
     def test_f261_a_floor_applies_where_its_draw_can_happen(self) -> None:
         # COORD-33: the slice runs with --floors on every platform, and Windows has no signal.setitimer. p_ki drew no
         # timer case there, and the floors of stream_ki and ki_timer still asked for them: "stream_ki 0 < 2; ki_timer

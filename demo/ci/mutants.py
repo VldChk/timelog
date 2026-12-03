@@ -4697,6 +4697,14 @@ mut("c33-draw", "ci", "killed",
     ("demo/ci/durability.py", "        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)\n",
      "        f = r.choice([0, 2] + [1, 5] + [3, 4] * HOOKS)\n"),
     why=f"p_ki draws the timer cases where signal.setitimer is missing: an AttributeError in a program there ({_F261T})")
+mut("q7-check-clears", "ci", "killed",   # DUR-Q-7
+    ("demo/ci/durability.py",
+     "        if ACT[0] is not None:   # one a phase left armed: this cleared it, so exact()'s guard never saw it "
+     "(dur-q-7)\n"
+     '            raise RuntimeError("the harness checks a log with a hostile __del__ action armed")\n',
+     "        ACT[0] = None\n"),
+    why="check() clears a hostile __del__ action that a phase left armed: its reads then drain without it, and the "
+        "leak passes (test_f261_check_refuses_a_hostile_action_that_a_phase_left_armed)")
 mut("c35-cut-rerun", "ci", "killed",
     (MU, 'spoke\n        return "TIMEOUT" if cut or name', 'spoke\n        return "TIMEOUT" if name'),
     why="a run that the driver cut off after another test's failure reads KILLED-OTHER, so a row that accepts its hang "

@@ -1058,7 +1058,8 @@ class Program:
             raise Loss(f"len(log) is {n}, the ledger holds {s.L.n}")
 
     def check(self, full=True, fold=False):
-        ACT[0] = None
+        if ACT[0] is not None:   # one a phase left armed: this cleared it, so exact()'s guard never saw it (dur-q-7)
+            raise RuntimeError("the harness checks a log with a hostile __del__ action armed")
         if UNRAISABLE:
             raise Loss(f"a __del__ let out {UNRAISABLE[0]}")
         self.flushq(self.s)   # the effects of an armed read are booked by no write
