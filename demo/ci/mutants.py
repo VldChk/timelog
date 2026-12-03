@@ -4580,6 +4580,10 @@ for _name, _old, _new, _why in [
      "tl_close() of a second log from a drop closes it: no refusal line (f337_cross_log_calls_are_refused)"),
 ]:
     mut(_name, "core", "killed", (TL, _old, _new), why=_why)
+mut("F-337-emit-restore", "core", "killed",
+    (TL, "        tl__cb_tl = outer;\n", "        (void)outer;\n        tl__cb_tl = NULL;   /* MUTANT */\n"),
+    why="a drop loop inside another clears the outer mark: tl_flush() of the outer log from its drop waits for "
+        "the flush lock its own thread holds (f337_nested_drop_loop_keeps_the_mark)")
 mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),
     why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
         "(f337_compaction_drop_calls_are_refused)")

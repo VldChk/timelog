@@ -2161,6 +2161,71 @@ TEST_DECLARE(f337_cross_log_calls_are_refused) {
     TEST_ASSERT_EQ(0, rc);
 }
 
+/* A drop loop inside a drop loop: log 0's flush fires its drop with log 0's
+ * flush lock held; the drop appends to log 1 until log 1's seal fires log 1's
+ * drops on the same thread. The inner loop gives the outer mark back, so a
+ * tl_flush() of log 0 after it is still refused. */
+static struct {
+    tl_timelog_t* log[2];
+    int           drops[2];
+    int           fired;
+    tl_status_t   flush_after;
+} g_f337n;
+
+static void f337n_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ts;
+    (void)handle;
+    int i = (int)(intptr_t)ctx;
+    g_f337n.drops[i]++;
+    if (i == 0 && !g_f337n.fired) {
+        g_f337n.fired = 1;
+        for (tl_ts_t t = 100; t < 10000 && g_f337n.drops[1] == 0; t++) {
+            (void)tl_append(g_f337n.log[1], t, (tl_handle_t)(t + 1));  /* its seal drops five */
+        }
+        g_f337n.flush_after = tl_flush(g_f337n.log[0]);
+    }
+}
+
+static int f337_child_nested(tl_timelog_t* unused) {
+    (void)unused;
+    for (int i = 0; i < 2; i++) {
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.memtable_max_bytes = i == 1 ? 512 : 0;
+        cfg.on_drop_handle = f337n_on_drop;
+        cfg.on_drop_ctx = (void*)(intptr_t)i;
+        if (tl_open(&cfg, &g_f337n.log[i]) != TL_OK) {
+            return 10;
+        }
+        for (tl_ts_t ts = 0; ts < 10; ts++) {
+            (void)tl_append(g_f337n.log[i], ts, (tl_handle_t)(ts + 1));
+        }
+        (void)tl_delete_range(g_f337n.log[i], 0, 5);
+    }
+    (void)tl_flush(g_f337n.log[0]);
+    if (!g_f337n.fired || g_f337n.drops[1] == 0) {
+        return 77;
+    }
+    if (g_f337n.flush_after != TL_ESTATE) {
+        return 2;
+    }
+    tl_close(g_f337n.log[0]);
+    tl_close(g_f337n.log[1]);
+    return 0;
+}
+
+/* F-337: a drop loop that runs inside another gives the outer loop's mark
+ * back. Restored to none, a tl_flush() of the outer log from its drop waits
+ * forever for the flush lock its own thread holds. */
+TEST_DECLARE(f337_nested_drop_loop_keeps_the_mark) {
+    int rc = api_run_in_child(NULL, f337_child_nested);
+    TEST_ASSERT_MSG(rc != -1, "the child hung: the inner drop loop cleared the outer mark");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: no drop loop ran inside the first");
+    TEST_ASSERT_MSG(rc != 2, "tl_flush() of the outer log after the inner drop loop was not refused");
+    TEST_ASSERT_EQ(0, rc);
+}
+
 /* The caller's allocator and log_fn: a timelog call from them is refused. */
 static struct {
     tl_timelog_t* tl;
@@ -2611,6 +2676,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_compaction_drop_calls_are_refused);
     RUN_TEST(f337_worker_drop_calls_are_refused);
     RUN_TEST(f337_cross_log_calls_are_refused);
+    RUN_TEST(f337_nested_drop_loop_keeps_the_mark);
     RUN_TEST(f337_allocator_calls_are_refused);
     RUN_TEST(f337_log_fn_close_is_refused);
     RUN_TEST(f337_longjmp_out_of_a_drop_is_named);
