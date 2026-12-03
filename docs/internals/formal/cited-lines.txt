@@ -1,4 +1,4 @@
-# The cited text at d70d486, one row per citation in its file's order: the citing file, the range, the hash of its text and the hash with 2 lines on each side; written by cite_check.py
+# The cited text at b4bf4a5, one row per citation in its file's order: the citing file, the range, the hash of its text and the hash with 2 lines on each side; written by cite_check.py
 README.md core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5 b993f6a15c6b1795
 README.md bindings/cpython/src/py_handle.c:650-650 af3d1246215b7657 ba023a4293d62669
 README.md core/src/tl_timelog.c:1146-1155 881f4ac9144a775a 1663e5c08b128f3f
@@ -336,10 +336,10 @@ tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2271-2310 527c65b8c4
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2273-2294 eeadb04eb43201e1 b15654cfa43947d9
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3791-3819 95e64e4279e41cea e3f997a39649671e
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3801-3813 bd3cd0fa3ebffb4b 07d7fc11fc1a168a
-tla/binding/Lifecycle.tla python/timelog/__init__.py:364-383 85e405b8bd9f7163 5ba9ff04be530911
+tla/binding/Lifecycle.tla python/timelog/__init__.py:371-390 85e405b8bd9f7163 d4d0f5bc997fa878
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2113-2131 68b2df8446b67a0a 0f32c21aa2b33a6e
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1645-2090 d564847dc6b6ed0a 5229b736ff458c47
-tla/binding/Lifecycle.tla python/timelog/__init__.py:375-376 383dc2fd665011dd adfe68c82d8c7843
+tla/binding/Lifecycle.tla python/timelog/__init__.py:382-383 383dc2fd665011dd adfe68c82d8c7843
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2119-2123 c5a92f4b1f0f9f8c 5dd410a2671e1910
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1648-1651 4ff27ee2459c65e1 738e61288f762475
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1667-1679 ee599c8b1ed4801b 5b3cfd88f66b3778
@@ -415,12 +415,12 @@ tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:865-867 a7fa3e6603fc96
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:868-870 1dde4c9adf4f1f6e 75138ba93b5ec093
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:888-901 1501614218936395 8cdcdcf8a4552dab
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3595-3628 586aeeeb12ef0598 fcb2d6a828052a5a
-tla/binding/Outcome.tla python/timelog/__init__.py:560-560 586cc0726f9690a6 01945f7749fe4d45
-tla/binding/Outcome.tla python/timelog/__init__.py:572-572 a6544a248a47314e 7b3fbbf51d47ab88
-tla/binding/Outcome.tla python/timelog/__init__.py:825-825 4d33f241a86edc0a cd23bf68467df23d
+tla/binding/Outcome.tla python/timelog/__init__.py:567-567 586cc0726f9690a6 01945f7749fe4d45
+tla/binding/Outcome.tla python/timelog/__init__.py:579-579 a6544a248a47314e 7b3fbbf51d47ab88
+tla/binding/Outcome.tla python/timelog/__init__.py:832-832 4d33f241a86edc0a cd23bf68467df23d
 tla/binding/Outcome.tla python/timelog/_api.py:133-133 901b80c20ae02d9c 1a999f846940b43c
 tla/binding/Outcome.tla python/timelog/_api.py:131-136 75138823c1186ad1 ba490a913b4d71a2
-tla/binding/Outcome.tla python/timelog/__init__.py:823-826 0b143d06fd9a83e2 49e65feb53b85d22
+tla/binding/Outcome.tla python/timelog/__init__.py:830-833 0b143d06fd9a83e2 49e65feb53b85d22
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:499-510 7dd4479e67945fa3 de73b651886efc33
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2559-2581 e7ea7da098ab409b fa3310ea0e9adb5c
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3215-3246 5f4cd964cd460ae3 f3a8a4c7004de171
@@ -438,9 +438,9 @@ tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2855-2855 53a07a22405d
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2865-2865 59bd316c242ce3aa 3c3dfc81e176407e
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2811-2811 28a91c2e573cf5d2 6c77d116259bacda
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2897-2897 810a4155ccba6258 591108dc97ca1751
-tla/binding/Outcome.tla python/timelog/__init__.py:562-574 3b96f63ac6e549a8 243e7ec146dc3c88
+tla/binding/Outcome.tla python/timelog/__init__.py:569-581 3b96f63ac6e549a8 243e7ec146dc3c88
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2829-2829 726cb51850967199 2e3efeba1c25912d
-tla/binding/Outcome.tla python/timelog/__init__.py:488-493 a35a327a0fbd4b79 1f0005c9db595853
+tla/binding/Outcome.tla python/timelog/__init__.py:495-500 a35a327a0fbd4b79 1f0005c9db595853
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2497-2497 b58b836e26b04f42 d8947834542f4b6a
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2512-2512 787aaa2377267966 d8bd5ff4e26af1a1
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2543-2543 d4bc2289ed2f1e29 31f9429a40418a40
@@ -448,11 +448,11 @@ tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:4291-4291 077238ccd825
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3295-3295 631bae5276b2a610 389041fa8e389784
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:3321-3321 631bae5276b2a610 8eb9e92a59d6137b
 tla/binding/Outcome.tla bindings/cpython/src/py_timelog.c:2829-2829 726cb51850967199 2e3efeba1c25912d
-tla/binding/Outcome.tla python/timelog/__init__.py:562-574 3b96f63ac6e549a8 243e7ec146dc3c88
-tla/binding/Outcome.tla python/timelog/__init__.py:557-561 f0defe2ef18ef39d 4d3697bab210703a
-tla/binding/Outcome.tla python/timelog/__init__.py:616-620 22c2e0a46819e76f c3a72a84ceb565a7
-tla/binding/Outcome.tla python/timelog/__init__.py:511-574 a8611ce216b3b057 cc7977bd610321f9
-tla/binding/Outcome.tla python/timelog/__init__.py:795-837 21ef0b809d0f1aef d18a20002018b6f9
+tla/binding/Outcome.tla python/timelog/__init__.py:569-581 3b96f63ac6e549a8 243e7ec146dc3c88
+tla/binding/Outcome.tla python/timelog/__init__.py:564-568 f0defe2ef18ef39d 4d3697bab210703a
+tla/binding/Outcome.tla python/timelog/__init__.py:623-627 22c2e0a46819e76f c3a72a84ceb565a7
+tla/binding/Outcome.tla python/timelog/__init__.py:518-581 a8611ce216b3b057 cc7977bd610321f9
+tla/binding/Outcome.tla python/timelog/__init__.py:802-844 21ef0b809d0f1aef d18a20002018b6f9
 tla/binding/Outcome.tla python/timelog/_api.py:95-136 0f7201ebb93c7299 8885548b6334aca8
 tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:83-97 456d952e4e95ff66 c211b0ea522370ea
 tla/binding/Outcome.tla docs/errors-and-retry-semantics.md:145-187 c2057e2160a2f4de 565403991920216c

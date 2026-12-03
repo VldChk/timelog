@@ -517,11 +517,11 @@ WX2: if (res[self] # 0 /\ wxExc /\ Variant # "F098") { call CloseNoRaise(TRUE, T
 WX3: return;
 }
 
-\* the facade's reopen and configure (fa:364-383), PyTimelog_init (pt:2113-2131), pytimelog_init_impl (pt:1645-2090)
+\* the facade's reopen and configure (fa:371-390), PyTimelog_init (pt:2113-2131), pytimelog_init_impl (pt:1645-2090)
 procedure Reopen()
   variables roPrev = 0, roPP = 0, roNE = 0;
 {
-RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:375-376)
+RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:382-383)
      else if (Variant = "F005") { goto ROv1; };
 RO1: if (linit) { return; } else { linit := TRUE; };                \* the compare-and-swap (pt:2119-2123)
 RO2: if (ltl # 0) { linit := FALSE; return; }                        \* "Timelog already initialized" (pt:1648-1651)
