@@ -1669,6 +1669,46 @@ class TestReopenConfig:
             assert log.min_ts_floor == 5
             log.close()
 
+    def test_f300_an_exception_after_the_native_open_leaves_the_log_closed(self):
+        """F-300: an exception can land after the native open and before the options are stored, as a signal
+        handler's does right after a call returns. The log was then open on the new engine with the saved options
+        and the floor of the old one; the call now closes what it opened. A property that raises at the first store
+        after the open stands in for the handler, through reopen() and __init__. A call that opened nothing closes
+        nothing: __init__ on an open log raises and leaves it open."""
+        from timelog import Timelog
+
+        class Signal(BaseException):   # not KeyboardInterrupt, which would stop pytest itself if it escaped
+            pass
+
+        class Sub(Timelog):
+            fail = False
+
+            @property
+            def _extend_skipped(self):
+                return 0
+
+            @_extend_skipped.setter
+            def _extend_skipped(self, value):
+                if Sub.fail:
+                    raise Signal("after the native open")
+
+        log = Sub(maintenance="disabled", window_size=7000, min_ts=5)
+        with pytest.raises(TypeError, match="already initialized"):
+            log.__init__(maintenance="disabled")
+        assert not log.closed, "__init__ on an open log closed it"
+        log.close()
+        fresh = Sub.__new__(Sub)
+        Sub.fail = True
+        with pytest.raises(Signal):
+            log.reopen(window_size=5000, min_ts=10)
+        with pytest.raises(Signal):
+            fresh.__init__(maintenance="disabled")
+        Sub.fail = False
+        assert log.closed and fresh.closed, "the log is open after the call raised"
+        log.reopen()
+        assert (log._options["window_size"], log.min_ts_floor) == (7000, 5)
+        log.close()
+
     def test_f302_reopen_reads_no_option_it_was_not_passed(self):
         """F-302: the log saved each option as it was passed, so a reopen() that did not pass it converted it again:
         an object with __index__ or __float__ was asked a second time, and the log reopened with another value or

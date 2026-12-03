@@ -1636,10 +1636,10 @@ mut("F-059-full-stress", "ci", "killed", (".github/workflows/compatibility-basel
 
 # ---- facade/lifecycle-config (CP3): no delete at open (F-127), deprecated flat keywords (F-124), reopen() merges
 # (F-121), constructor messages (F-125) --------------------------------------------------------------------------------
-mut("F-127", "py", "killed", (PYF, "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n",
-                              "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n"
-                              "        if min_ts_val is not None:   # MUTANT: 1.4.0's delete at open\n"
-                              "            super().delete_before(min_ts_val)\n"),
+mut("F-127", "py", "killed", (PYF, "            _CTimelog._set_min_ts_floor(self, min_ts_val)\n",
+                              "            _CTimelog._set_min_ts_floor(self, min_ts_val)\n"
+                              "            if min_ts_val is not None:   # MUTANT: 1.4.0's delete at open\n"
+                              "                super().delete_before(min_ts_val)\n"),
     why="Timelog(min_ts=X) deletes [TL_TS_MIN, X) from the empty engine: a tombstone on every new log")
 mut("F-124", "py", "killed", (PYF, "    warnings.warn(\"Timelog(): deprecated keyword(s): \" + \", \".join(",
                               "    (lambda *a, **k: None)(   # MUTANT: silent, as in 1.4.0\n"
@@ -4119,19 +4119,29 @@ mut("F-314-rule", "ci", "killed",
     why="the Layer A gate reads no .py file of the package, so a loop over a dict's items view there passes "
         "(test_f314_the_gate_reads_the_package_s_python_files)")
 _F300 = "test_f300_a_reopen_that_raises_leaves_the_log_closed_with_its_options"
+# Since round 2's V5 the open and the stores after it run in a try that closes the log again; F-300 plants the copy
+# past that guard, where a copy inside it would only save the caller's objects (F-302's test, not this row's).
 mut("F-300", "py", "killed",
-    (PYF, "        self._options = saved\n",
+    (PYF, "                _CTimelog.close(self)\n            raise\n",
+     "                _CTimelog.close(self)\n            raise\n"
      "        self._options = {**saved, **{k: dict(folded[k]) for k in folded if isinstance(folded[k], dict)}}   "
-     "# MUTANT: the copy after the open\n"),
+     "# MUTANT: the copy after the open and its guard\n"),
     kills=_F300,
-    why="the group dicts are copied after the native open: a copy that raises leaves the log open on the new engine "
-        f"with the options of the old one, and the next reopen() refuses ({_F300})")
+    why="the group dicts are copied after the native open and past its guard: a copy that raises leaves the log open "
+        f"on the new engine, and the next reopen() refuses ({_F300})")
 mut("F-300-early", "py", "killed",
-    (PYF, "        super().__init__(**native)\n",
-     "        self._options = saved   # MUTANT: saved before the open\n        super().__init__(**native)\n"),
+    (PYF, "            super().__init__(**native)\n",
+     "            self._options = saved   # MUTANT: saved before the open\n            super().__init__(**native)\n"),
     kills=_F300,
     why="the options are saved before the native open: a reopen() the open refuses leaves the refused options saved, "
         f"and a reopen() with no argument then fails as that call did ({_F300})")
+mut("F-300-signal", "py", "killed",
+    (PYF, "            if was_closed and not self.closed:   # this call opened it\n",
+     "            if False:   # MUTANT: an exception after the open leaves the log open\n"),
+    kills="test_f300_an_exception_after_the_native_open_leaves_the_log_closed",
+    why="an exception after the native open, such as a signal handler's, leaves the log open on the new engine with "
+        "the saved options and floor of the old one, where the call raised "
+        "(test_f300_an_exception_after_the_native_open_leaves_the_log_closed)")
 _F302 = "test_f302_reopen_reads_no_option_it_was_not_passed"
 _F302_WHY = "and the log reopens with another value, or fails on an option the call never named"
 mut("F-302", "py", "killed",

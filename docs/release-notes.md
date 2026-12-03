@@ -778,7 +778,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   that `__del__` finds a closed log, and `reopen()` returns with the log open and empty (F-299).
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
-  engine with the saved options of the old one (F-300).
+  engine with the saved options of the old one, and so did one that a Ctrl-C or another signal handler's exception
+  interrupted just after the open (F-300).
 - The log saves the values an open read. An option given as an object with `__index__` or `__float__`, at the top
   level or inside `adaptive` or `compaction`, is converted once; a `reopen()` that does not pass it again runs none
   of its code. Before, each `reopen()` converted it again, and could open with another value or fail on an option
