@@ -4568,7 +4568,16 @@ for _name, _old, _new, _why in [
     ("F-337-any-log", _CB % "a callback of a log: see tl__cb_tl",
      "    if (tl__cb_tl == tl) {   /* MUTANT */\n        return TL_ESTATE;\n    }\n",
      "tl_flush() of a second log from a drop runs: that log's drop calls tl_flush() of the first, which waits for "
-     "the flush lock its own thread holds (f337_cross_log_flush_is_refused)"),
+     "the flush lock its own thread holds (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-step", _CB % "on_drop_handle of a log: see tl__cb_tl",
+     "    if (tl__cb_tl == tl) {   /* MUTANT */\n        return TL_ESTATE;\n    }\n",
+     "tl_maint_step() of a second log from a drop runs a step there (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-stop", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;  /* from a callback of a "
+     "log: the worker runs on */", "    if (tl__cb_tl == tl || tl__cb_user != 0) {   /* MUTANT */\n        return TL_ESTATE;",
+     "tl_maint_stop() of a second log from a drop returns TL_OK (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-close", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(\"tl_close: called",
+     "    if (tl__cb_tl == tl || tl__cb_user != 0) {   /* MUTANT */\n        TL_LOG_ERROR(\"tl_close: called",
+     "tl_close() of a second log from a drop closes it: no refusal line (f337_cross_log_calls_are_refused)"),
 ]:
     mut(_name, "core", "killed", (TL, _old, _new), why=_why)
 mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),

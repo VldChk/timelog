@@ -2071,21 +2071,39 @@ TEST_DECLARE(f337_worker_drop_calls_are_refused) {
     f337_expect(api_run_in_child(NULL, f337_child_worker_drop));
 }
 
-/* Two logs whose drops flush each other: log 0's flush fires its drop with
- * log 0's flush lock held; the drop flushes log 1, whose drop flushes log 0. */
+/* Two logs whose drops call each other: log 0's flush fires its drop with
+ * log 0's flush lock held; the drop calls the four refused calls on log 1,
+ * whose drop, had its flush run, would call them on log 0. */
 static struct {
     tl_timelog_t* log[2];
-    tl_status_t   flush_other[2];
+    tl_status_t   flush_other[2], step_other[2], stop_other[2];
     int           drops[2];
+    int           refusals;   /* ERROR lines that say "refused" */
 } g_f337x;
+
+static void f337x_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR && strstr(msg, "refused") != NULL) {
+        g_f337x.refusals++;
+    }
+}
 
 static void f337x_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
     (void)ts;
     (void)handle;
     int i = (int)(intptr_t)ctx;
     if (g_f337x.drops[i]++ == 0) {
-        g_f337x.flush_other[i] = tl_flush(g_f337x.log[1 - i]);
+        tl_timelog_t* other = g_f337x.log[1 - i];
+        g_f337x.flush_other[i] = tl_flush(other);
+        g_f337x.step_other[i] = tl_maint_step(other);
+        g_f337x.stop_other[i] = tl_maint_stop(other);
+        tl_close(other);  /* refused: one line */
     }
+}
+
+static bool f337x_refused(int i) {
+    return g_f337x.flush_other[i] == TL_ESTATE && g_f337x.step_other[i] == TL_ESTATE &&
+           g_f337x.stop_other[i] == TL_ESTATE;
 }
 
 static int f337_child_cross_log(tl_timelog_t* unused) {
@@ -2096,6 +2114,7 @@ static int f337_child_cross_log(tl_timelog_t* unused) {
         cfg.maintenance_mode = TL_MAINT_DISABLED;
         cfg.on_drop_handle = f337x_on_drop;
         cfg.on_drop_ctx = (void*)(intptr_t)i;
+        cfg.log_fn = f337x_log_fn;
         if (tl_open(&cfg, &g_f337x.log[i]) != TL_OK) {
             return 10;
         }
@@ -2108,14 +2127,20 @@ static int f337_child_cross_log(tl_timelog_t* unused) {
     if (g_f337x.drops[0] == 0) {
         return 77;
     }
-    if (g_f337x.flush_other[0] != TL_ESTATE) {
+    if (g_f337x.refusals != 1) {
+        return 4;  /* before log 1 is used again: a close that ran freed it */
+    }
+    if (!f337x_refused(0)) {
         return 2;
     }
     (void)tl_flush(g_f337x.log[1]);
     if (g_f337x.drops[1] == 0) {
         return 77;
     }
-    if (g_f337x.flush_other[1] != TL_ESTATE) {
+    if (g_f337x.refusals != 2) {
+        return 4;
+    }
+    if (!f337x_refused(1)) {
         return 3;
     }
     tl_close(g_f337x.log[0]);
@@ -2123,15 +2148,16 @@ static int f337_child_cross_log(tl_timelog_t* unused) {
     return 0;
 }
 
-/* F-337: tl_flush() of another log from a drop returns TL_ESTATE. A drop of
+/* F-337: the four calls on another log from a drop are refused. A drop of
  * log 0 that flushed log 1, whose drop flushed log 0, waited forever for log
  * 0's flush lock, which its own thread held. */
-TEST_DECLARE(f337_cross_log_flush_is_refused) {
+TEST_DECLARE(f337_cross_log_calls_are_refused) {
     int rc = api_run_in_child(NULL, f337_child_cross_log);
     TEST_ASSERT_MSG(rc != -1, "the child hung: a flush through the second log's drop waited for its own lock");
     TEST_ASSERT_MSG(rc != 77, "trigger not reached: a flush dropped no record");
-    TEST_ASSERT_MSG(rc != 2, "tl_flush() of the second log from the first log's drop did not return TL_ESTATE");
-    TEST_ASSERT_MSG(rc != 3, "tl_flush() of the first log from the second log's drop did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 2, "a call on the second log from the first log's drop did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 3, "a call on the first log from the second log's drop did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 4, "tl_close() of the other log from a drop was not refused with one line");
     TEST_ASSERT_EQ(0, rc);
 }
 
@@ -2584,7 +2610,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_flush_drop_calls_are_refused);
     RUN_TEST(f337_compaction_drop_calls_are_refused);
     RUN_TEST(f337_worker_drop_calls_are_refused);
-    RUN_TEST(f337_cross_log_flush_is_refused);
+    RUN_TEST(f337_cross_log_calls_are_refused);
     RUN_TEST(f337_allocator_calls_are_refused);
     RUN_TEST(f337_log_fn_close_is_refused);
     RUN_TEST(f337_longjmp_out_of_a_drop_is_named);
