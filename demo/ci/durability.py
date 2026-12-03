@@ -1677,17 +1677,22 @@ class Program:
             def one(site):   # every kind at every site: a delete's error never carries a note (F-283, dur-l-7)
                 if act is popped:   # made on the thread that raises it: 3.14t counts one another thread made as held
                     queue[:] = [make("upstream down")]
+                was = [(x, xs, x.__cause__, x.__suppress_context__, x.__context__)
+                       for x, xs in ((held, notes), (keep, knotes)) if x is not None]
                 side.extend(self.caller_site(site, act if edge else self.counted(f"caller_site{site}", act), ok, then))
                 if w is not None:
                     w.fail = None
-                for x, xs in ((held, notes), (keep, knotes)):   # an error other code holds stays as it was
-                    if x is not None:
-                        same(x, xs)
-                # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clauses (1, 4,
-                # 6, 7) the copy's own raise of it chains it, as Python does
-                if keep is not None and site not in (1, 4, 6, 7):
-                    expect(keep.__context__ is None,
-                           f"a stop other code holds changed: its __context__ became {keep.__context__!r}")
+                # An error other code holds stays as it was: its notes, and its cause and context too (dur-q-4).
+                # F-274-p2: no write sets a context on one. Python does where a raise runs in an except clause: the
+                # copy's own raise of a stop in the facade's (1, 4, 6, 7), a warning hook's raise of the error in 6.
+                for x, xs, cause, sup, ctx in was:
+                    same(x, xs)
+                    expect(x.__cause__ is cause and x.__suppress_context__ is sup,
+                           f"an error other code holds changed: its __cause__ became {x.__cause__!r}, "
+                           f"__suppress_context__ {x.__suppress_context__}")
+                    expect(x.__context__ is ctx or site in ((1, 4, 6, 7) if x is keep else (6,)),
+                           f"{'a stop' if x is keep else 'an error'} other code holds changed: its __context__ became "
+                           f"{x.__context__!r}")
                 # a raise left the frames of that write and their rows on them; object's setattr, as an error's own may
                 # refuse or drop the write (F-272)
                 for x in (held, keep):

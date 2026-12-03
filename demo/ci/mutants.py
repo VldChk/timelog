@@ -220,7 +220,7 @@ _DUR_KILLS = {
         "raised BaseExceptionGroup: tasks failed": "dd4 F-266-ctrl-c F-276-base-group",
         "the log reads closed, the harness left it open": "dd7",
         r"append\(obj\) returned and stored its payload": "dd9",
-        "an error other code holds changed": "F-264 F-270 F-270-q4",
+        "an error other code holds changed": "F-264 F-270 F-270-q4 W2-edge-held-cause q4-held-context",
         r"a KeyboardInterrupt left \d+ of \d+ rows stored": "F-266 F-275-fallback",
         r"a Ctrl-C near row \d+ stopped extend\(\)": "F-267",
         "the caller's own note is gone": "F-266-whole",
@@ -255,6 +255,7 @@ _DUR_KILLS = {
     },
     "durability-ft": {
         "are off their baseline": "F-092",
+        "an error other code holds changed": "W2-edge-held-cause q4-held-context",
         r"crash - the process died \(rc -(?:6|11)\)": "PL-21",
         "a concurrent read saw|a read beside the worker's flush": "PL-38",
         "a concurrent read saw": "PL-39",
@@ -4710,6 +4711,76 @@ mut("q1-mem-keeps", "durability", "killed",
      "        Py_XDECREF(all);\n"),
     why="the fresh MemoryError that F-264 raises keeps the notes of the one it replaces, another extend()'s too: a "
         "write that stored no row reports that call's count")
+# DUR-Q-4: an error other code holds keeps its cause and its context, as its notes (one() of caller())
+for _s in DURABILITY:
+    mut("W2-edge-held-cause", _s, "killed",
+        (PYT, "static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)\n"
+             "{",
+         "#include <pthread.h>\n"
+         "extern int pthread_getattr_np(pthread_t, pthread_attr_t*);\n"
+         "/* lens q plant: near the stack's end. 3.14+ checks the stack: under 160 KiB left, as in the harness's 512 KiB "
+         "edge\n"
+         " * thread. 3.12 and 3.13 count C recursion: 40 more levels cannot be entered. */\n"
+         "static int q_at_edge(void)\n"
+         "{\n"
+         "    int edge = 0;\n"
+         "    pthread_attr_t a;\n"
+         "    void* lo = NULL;\n"
+         "    size_t sz = 0;\n"
+         "    char here = 0;\n"
+         "    if (pthread_getattr_np(pthread_self(), &a) == 0) {\n"
+         "        if (pthread_attr_getstack(&a, &lo, &sz) == 0 && (size_t)(&here - (char*)lo) < 160 * 1024) {\n"
+         "            edge = 1;\n"
+         "        }\n"
+         "        pthread_attr_destroy(&a);\n"
+         "    }\n"
+         "#if PY_VERSION_HEX < 0x030E0000\n"
+         "    int k = 0;\n"
+         "    while (k < 40 && Py_EnterRecursiveCall(\"\") == 0) {\n"
+         "        k++;\n"
+         "    }\n"
+         "    if (k < 40) {\n"
+         "        PyErr_Clear();\n"
+         "        edge = 1;\n"
+         "    }\n"
+         "    while (k-- > 0) {\n"
+         "        Py_LeaveRecursiveCall();\n"
+         "    }\n"
+         "#endif\n"
+         "    return edge;\n"
+         "}\n"
+         "\n"
+         "static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)\n"
+         "{"),
+        (PYT, "            PyObject* in = NULL;   /* the input's error, for a copy or TimelogError that comes in raised's "
+             "place */\n"
+             "            if (tl_py_unshared(raised)) {",
+         "            PyObject* in = NULL;   /* the input's error, for a copy or TimelogError that comes in raised's "
+         "place */\n"
+         "            PyObject* q_orig = Py_NewRef(exc);   /* lens q */\n"
+         "            if (tl_py_unshared(raised)) {"),
+        (PYT, "            Py_XDECREF(ctx);\n"
+             "            Py_XDECREF(in);\n"
+             "        } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {",
+         "            Py_XDECREF(ctx);\n"
+         "            Py_XDECREF(in);\n"
+         "            if (q_at_edge()) {   /* lens q W2: at the stack's end, the input's error, which other code holds, "
+         "takes the stop as its cause */\n"
+         "                PyException_SetCause(q_orig, Py_NewRef(exc));\n"
+         "            }\n"
+         "            Py_DECREF(q_orig);\n"
+         "        } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {"),
+        why="at the stack's end, in the F-274 stop path, the input's error, which other code holds, takes the stop as "
+            "its cause: every later raise of it shows another call's stop (lens q's W2-edge-held-cause)")
+    mut("q4-held-context", _s, "killed",
+        (PYT, "            exc = tl_py_renote(st, raised, own, 1);   /* steals raised; held, it gets a copy (F-275) */\n",
+         "            exc = tl_py_renote(st, raised, own, 1);   /* steals raised; held, it gets a copy (F-275) */\n"
+         "            if (in != NULL) {   /* MUTANT: the input's error, which other code holds, is chained to what comes "
+         "*/\n"
+         "                PyException_SetContext(in, Py_NewRef(exc));\n"
+         "            }\n"),
+        why="in the F-274 stop path the input's error, which other code holds, is chained to what the write raises: "
+            "its __context__ changes at any depth")
 
 
 def failures(out: str, rc: int) -> list[str]:
