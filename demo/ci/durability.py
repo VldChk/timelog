@@ -230,7 +230,7 @@ MINE = "extend(): the source went away"   # a note of the caller's own that star
 # caller()'s kinds; FOREIGN: another call's outcome, which comes as TimelogError raised from it; the "+" kinds carry
 # another extend()'s note. The stack's end draws one of FOREIGN at one site and a "+" kind at each site (p_stackend).
 KINDS = ("busy", "group", "groupnote", "proxy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory",
-         "other+", "cached+", "noteless", "queued+", "stop+", "kept+")
+         "memory+", "other+", "cached+", "noteless", "queued+", "stop+", "kept+")
 FOREIGN = ("busy", "group", "groupnote", "proxy")
 
 
@@ -269,6 +269,13 @@ def shared_memory_error():
         return e
     finally:
         del keep
+
+
+def memory_plus(msg):
+    """dur-q-1: a MemoryError that carries another extend()'s note, as a nested extend() out of memory lets out."""
+    e = MemoryError(msg)
+    e.add_note(NOTE.format(2048))
+    return e
 
 
 def expect(ok, why):
@@ -1499,9 +1506,10 @@ class Program:
         another extend()'s note in its tuple (F-287); one other code holds: a failed Future's or one copy.copy cannot
         rebuild, with a note of its own (F-270-q4) or kept with another extend()'s, one whose copy has another type
         (F-270-q1), is a cached instance (F-273) or raises a Ctrl-C or an exit, made there or kept (F-274, F-275), or
-        CPython's shared MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another
-        write's busy error or a group with another extend()'s note comes as TimelogError raised from it, and an error
-        other code holds stays as it was."""
+        CPython's shared MemoryError (F-264, F-270), or a MemoryError with another extend()'s note, as a nested extend()
+        out of memory lets out, held or made in the raise (dur-q-1). The write stores nothing but the rows its own note
+        names, another write's busy error or a group with another extend()'s note comes as TimelogError raised from
+        it, and an error other code holds stays as it was."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
         a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
@@ -1604,6 +1612,12 @@ class Program:
             elif kind == "mine":
                 act, ok = mine, (GenError,)
                 then = lambda e, m: expect(MINE in getattr(e, "__notes__", ()), "the caller's own note is gone")
+            elif kind == "memory+" and r.random() < .5:   # dur-q-1: made in the raise, as a nested extend() out of
+                make, cls, queue = memory_plus, MemoryError, []   # memory lets out: a fresh one comes, raised from it,
+                act, ok = popped if edge else made, (MemoryError,)   # with this call's note or none (F-264)
+                then = lambda e, m: expect(type(e) is MemoryError and type(e.__cause__) is MemoryError,
+                                           f"a MemoryError with another extend()'s note came as {type(e).__name__} "
+                                           f"raised from {e.__cause__!r}")
             elif kind == "noteless" and r.random() < .5 or kind == "queued+":   # made in the raise: TimelogError takes
                 make = r.choice(NOTELESS) if kind == "noteless" else (   # a note from it; F-287-raised: one whose
                     lambda msg: Tupled(msg, ("the caller's context", NOTE.format(2048))))   # tuple holds another's
@@ -1623,6 +1637,8 @@ class Program:
                     held = Fetch("s3://bucket/x", 503)
                 elif kind == "memory":
                     held = shared_memory_error()
+                elif kind == "memory+":   # dur-q-1: one other code holds, with the note of the extend() that raised it
+                    held = MemoryError("upstream down")
                 elif kind == "other+":
                     held = CopyOther("upstream down")
                 elif kind == "cached+":

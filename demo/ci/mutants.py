@@ -250,6 +250,8 @@ _DUR_KILLS = {
         r"\[-?\d+, -?\d+\) differs from the ledger's": "v-nb-zero",
         r"extend\(\) skipped \d+ row and extend_skipped counted": "v-skip-uncounted",
         r"floors - .*\bki_wait \d+ <": "c28-nosig",
+        r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
+        r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
     },
     "durability-ft": {
         "are off their baseline": "F-092",
@@ -4688,6 +4690,26 @@ mut("c28-nosig", "durability", "killed",
     why="a Ctrl-C in a write's wait for backpressure relief, or in the busy flush, is no longer taken there: it comes "
         "after the write's drain, where a payload's __del__ can take it and lose it (cp11-c-2). No program fails; "
         "the floor of ki_wait does, 0 < 15 in 300 programs (lens q's c28-nosig)")
+# ---- harness-q: lens q's items. Each has lens q's plant and a second one in the same branch of the product; both passed
+# the suite's 300 programs before the item's draw, as the unmutated tip does. -------------------------------------------
+# DUR-Q-1: a MemoryError that carries another extend()'s note, held or made in the raise (caller()'s kind memory+)
+_F264 = "        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */\n"
+mut("q1-mem-asis", "durability", "killed",
+    (PYT, "    if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {\n" + _F264,
+     "    if (change && own == NULL && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {\n"
+     "        /* MUTANT: no note to add, so the MemoryError comes as it is */\n"
+     "    } else if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {\n" + _F264),
+    why="a write that stored no row passes a nested extend()'s MemoryError on as it is, with that call's note: a loader "
+        "reads another call's count for this one (lens q's q1-mem-asis)")
+mut("q1-mem-keeps", "durability", "killed",
+    (PYT, _F264,
+     "        PyObject* all = seq != NULL ? PySequence_List(seq) : NULL;   /* MUTANT: the fresh one keeps every note */\n"
+     "        if (all != NULL && own != NULL && PyList_Append(all, own) < 0) {\n            Py_CLEAR(all);\n        }\n"
+     "        PyErr_Clear();\n"
+     "        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), all != NULL ? all : keep, &exc);   /* F-264 */\n"
+     "        Py_XDECREF(all);\n"),
+    why="the fresh MemoryError that F-264 raises keeps the notes of the one it replaces, another extend()'s too: a "
+        "write that stored no row reports that call's count")
 
 
 def failures(out: str, rc: int) -> list[str]:
