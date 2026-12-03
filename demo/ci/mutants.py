@@ -4553,10 +4553,11 @@ for _name, _old, _new, _why in [
      "thread's flush lock when a flush fired it (f337_seal_drop_calls_return_estate)"),
     ("F-337-step", _CB % "on_drop_handle of a log: see tl__cb_tl", "    /* MUTANT */\n",
      "tl_maint_step() from a drop runs a step (f337_seal_drop_calls_return_estate)"),
-    ("F-337-stop", _CB % "a callback of a log: the worker runs on", "    /* MUTANT */\n",
+    ("F-337-stop", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;  /* from a callback of a "
+     "log: the worker runs on */\n    }\n", "    /* MUTANT */\n",
      "tl_maint_stop() from a drop reports TL_OK, and on the worker joins itself: TL_EINTERNAL, then tl_close() "
      "aborts (f337_seal_drop_calls_return_estate)"),
-    ("F-337-close", "    if (tl__cb_tl != NULL) {\n        TL_LOG_ERROR(\"tl_close: called from a callback",
+    ("F-337-close", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(\"tl_close: called from a callback",
      "    if (0) {   /* MUTANT */\n        TL_LOG_ERROR(\"tl_close: called from a callback",
      "tl_close() from a callback is not refused: its own tl_maint_stop() is, so it aborts "
      "(f337_compaction_drop_calls_are_refused)"),
@@ -4564,10 +4565,6 @@ for _name, _old, _new, _why in [
      "        for (size_t i = 0; i < dropped_len; i++) {   /* MUTANT */",
      "a seal's and a flush's drop loop sets no mark, so nothing is refused in them "
      "(f337_seal_drop_calls_return_estate)"),
-    ("F-337-worker", "    tl__cb_tl = tl;  /* no callback on this thread may stop or close its log */\n",
-     "    /* MUTANT */\n",
-     "the worker's thread carries no mark outside a drop loop: tl_maint_stop() from its log line joins itself "
-     "(f337_worker_log_line_calls_are_refused)"),
     ("F-337-any-log", _CB % "a callback of a log: see tl__cb_tl",
      "    if (tl__cb_tl == tl) {   /* MUTANT */\n        return TL_ESTATE;\n    }\n",
      "tl_flush() of a second log from a drop runs: that log's drop calls tl_flush() of the first, which waits for "
@@ -4577,6 +4574,41 @@ for _name, _old, _new, _why in [
 mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),
     why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
         "(f337_compaction_drop_calls_are_refused)")
+# The caller's log_fn and allocator functions (B2 of the round's check): every call that takes a log is refused.
+_F337A, _F337L = "f337_allocator_calls_are_refused", "f337_log_fn_close_is_refused"
+for _name, _file, _old, _new, _why in [
+    ("F-337-user-check", TL, "        if (TL_IN_USER_CB()) return TL_ESTATE; \\\n", "        /* MUTANT */ \\\n",
+     "a write from malloc_fn runs under the lock of the write that allocated: it waits for it forever (" + _F337A + ")"),
+    ("F-337-user-snapshot", TL, "    if (TL_IN_USER_CB()) {\n        return TL_ESTATE;  /* from the caller's log_fn",
+     "    if (0) {   /* MUTANT */\n        return TL_ESTATE;  /* from the caller's log_fn",
+     "tl_snapshot_acquire() from malloc_fn takes the writer lock its write holds (" + _F337A + ")"),
+    ("F-337-user-close", TL, "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(",
+     "    if (tl__cb_tl != NULL) {   /* MUTANT */\n        TL_LOG_ERROR(",
+     "tl_close() from malloc_fn frees the log under the write that allocated (" + _F337A + ", " + _F337L + ")"),
+    ("F-337-user-stop", TL, "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;",
+     "    if (tl__cb_tl != NULL) {   /* MUTANT */\n        return TL_ESTATE;",
+     "tl_maint_stop() from the worker's log line joins the worker itself, and from malloc_fn returns TL_OK "
+     "(f337_worker_log_line_calls_are_refused, " + _F337A + ")"),
+    ("F-337-user-gate", TL, "        tl_atomic_store_relaxed_u32(&tl__cb_user_any, 1);  /* see TL_IN_USER_CB */\n",
+     "        /* MUTANT */\n",
+     "a process whose first log has an allocator never opens the gate: no call from it is refused (" + _F337A + ")"),
+    ("F-337-alloc-mark", "core/src/internal/tl_alloc.h",
+     "        if (!(ctx)->is_default) tl__cb_user++; \\\n        call; \\\n"
+     "        if (!(ctx)->is_default) tl__cb_user--; \\\n", "        call; /* MUTANT */ \\\n",
+     "a call of the caller's allocator is not counted: the calls from it run (" + _F337A + ")"),
+    ("F-337-alloc-last-free", TL, "    TL__USER_CALL(&alloc, alloc.alloc.free_fn(alloc.alloc.ctx, tl));\n",
+     "    alloc.alloc.free_fn(alloc.alloc.ctx, tl);   /* MUTANT */\n",
+     "free_fn of the log's own block, the last call of tl_close(), is not counted: a write from it runs on the "
+     "destroyed log (" + _F337A + ")"),
+    ("F-337-log-mark", "core/src/internal/tl_log.c",
+     "    tl__cb_user++;\n    log->fn(log->ctx, (int)level, buffer);\n    tl__cb_user--;\n",
+     "    log->fn(log->ctx, (int)level, buffer);   /* MUTANT */\n",
+     "a call of log_fn is not counted: tl_close() from the closing line frees the log under the close that "
+     "logged it (" + _F337L + ")"),
+    ("F-337-log-depth", "core/src/internal/tl_log.c", "    if (tl__cb_user >= 2) {\n", "    if (0) {   /* MUTANT */\n",
+     "a log_fn that closes on each refusal line recurses through them until the stack ends (" + _F337L + ")"),
+]:
+    mut(_name, "core", "killed", (_file, _old, _new), why=_why)
 # The configure check of the thread-local spelling: consumer check thread_local, a compiler without it by proxy.
 mut("F-337-probe", "consumer", "killed", (CM, "if(NOT TIMELOG_THREAD_LOCAL_COMPILES)\n", "if(FALSE)   # MUTANT\n"),
     why="a compiler that cannot compile TL_THREAD_LOCAL configures: the core's first compile fails instead")

@@ -1519,7 +1519,12 @@ static void* m09_malloc(void* ctx, size_t n) {
     (void)ctx;
     if (g_m09_armed && n == g_m09_size) {
         g_m09_armed = 0;
+        /* A call from the allocator is refused since F-337: this test's
+         * injected race lifts the mark for its one call. */
+        unsigned in_callback = tl__cb_user;
+        tl__cb_user = 0;
         g_m09_st = g_m09_delete ? tl_delete_range(g_m09_tl, 1000, 1100) : tl_maint_step(g_m09_tl);
+        tl__cb_user = in_callback;
     }
     return malloc(n);
 }

@@ -89,7 +89,8 @@ void* tl__malloc(tl_alloc_ctx_t* ctx, size_t size) {
     TL_ASSERT(ctx != NULL);
     TL_ASSERT(size > 0);
 
-    void* ptr = ctx->alloc.malloc_fn(ctx->alloc.ctx, size);
+    void* ptr;
+    TL__USER_CALL(ctx, ptr = ctx->alloc.malloc_fn(ctx->alloc.ctx, size));
 
 #ifdef TL_DEBUG
     if (ptr != NULL) {
@@ -118,9 +119,9 @@ void* tl__calloc(tl_alloc_ctx_t* ctx, size_t count, size_t size) {
     void* ptr;
 
     if (ctx->alloc.calloc_fn != NULL) {
-        ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size);
+        TL__USER_CALL(ctx, ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size));
     } else {
-        ptr = ctx->alloc.malloc_fn(ctx->alloc.ctx, total);
+        TL__USER_CALL(ctx, ptr = ctx->alloc.malloc_fn(ctx->alloc.ctx, total));
         if (ptr != NULL) {
             memset(ptr, 0, total);
         }
@@ -170,7 +171,8 @@ void* tl__realloc(tl_alloc_ctx_t* ctx, void* ptr, size_t new_size) {
         return NULL;
     }
 
-    void* new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size);
+    void* new_ptr;
+    TL__USER_CALL(ctx, new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size));
 
     /* Debug counters do not track resize deltas: we'd need a size-tracking
      * wrapper to compute the difference, which is more bookkeeping than
@@ -196,5 +198,5 @@ void tl__free(tl_alloc_ctx_t* ctx, void* ptr) {
     }
 #endif
 
-    ctx->alloc.free_fn(ctx->alloc.ctx, ptr);
+    TL__USER_CALL(ctx, ctx->alloc.free_fn(ctx->alloc.ctx, ptr));
 }

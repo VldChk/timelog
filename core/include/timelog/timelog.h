@@ -74,11 +74,13 @@ extern "C" {
  *   (see tl_close). Open a new instance in the child.
  *
  * - Callbacks (on_drop_handle, log_fn, the allocator):
- *   None may call timelog (caller's rule 5; see each). Four calls on any
- *   log are refused when the calling thread is inside on_drop_handle of a
- *   log or is a log's maintenance worker: tl_flush, tl_maint_step and
- *   tl_maint_stop return TL_ESTATE, and tl_close logs an error and returns
- *   (see tl_on_drop_fn). Nothing else is checked.
+ *   None may call timelog (caller's rule 5; see each). Inside log_fn or an
+ *   allocator function of any log, every call that takes a log returns
+ *   TL_ESTATE, and tl_close logs an error and returns. Inside on_drop_handle
+ *   of any log, four calls on any log are refused: tl_flush, tl_maint_step
+ *   and tl_maint_stop return TL_ESTATE, and tl_close logs an error and
+ *   returns (see tl_on_drop_fn). The other calls from a drop, and calls on a
+ *   snapshot or an iterator, are not checked.
  *===========================================================================*/
 
 /*===========================================================================
@@ -103,8 +105,8 @@ extern "C" {
  *    iterator is left; a release build does not look.
  * 5. Callbacks. on_drop_handle, log_fn and the allocator functions are
  *    thread-safe and never call timelog; each has rules of its own where it
- *    is declared. Four calls from a callback are refused (see tl_on_drop_fn);
- *    no other call is checked.
+ *    is declared. What is refused is listed under Callbacks above; nothing
+ *    else is checked.
  * 6. Payloads. A handle is an opaque token: timelog never reads or frees
  *    what it stands for. on_drop_handle reports the records a delete
  *    physically removed, which an open snapshot may still yield; tl_close()
@@ -173,9 +175,8 @@ typedef struct tl_record {
  *                 invalid config value, out-of-bounds index). A read of
  *                 t1 >= t2 is empty and a delete of t1 == t2 does nothing:
  *                 both return TL_OK
- * - TL_ESTATE:    Invalid state: the wrong maintenance mode, or tl_flush,
- *                 tl_maint_step or tl_maint_stop called from a callback
- *                 (see tl_on_drop_fn)
+ * - TL_ESTATE:    Invalid state: the wrong maintenance mode, or a call
+ *                 refused in a callback (see Callbacks above)
  * - TL_EBUSY:     Resource temporarily busy. Context-dependent:
  *                 - Write APIs (tl_append*, tl_delete*): Write WAS accepted,
  *                   but a seal/maintenance issue occurred:
@@ -271,7 +272,9 @@ typedef enum tl_log_level {
  * must therefore be thread-safe, non-reentrant, bounded, and C-only: they must
  * not call back into timelog APIs, acquire application locks that can call
  * timelog, or execute Python/runtime callbacks from language bindings
- * (caller's rule 5).
+ * (caller's rule 5). Inside one, every call that takes a log returns
+ * TL_ESTATE and tl_close() is refused (F-337); calls on a snapshot or an
+ * iterator are not checked.
  */
 typedef struct tl_allocator {
     void* ctx;
@@ -284,9 +287,12 @@ typedef struct tl_allocator {
 /**
  * Log callback. Called from API callers' threads and from the maintenance
  * worker (its failures log one TL_LOG_WARN per failure streak), so it must be
- * thread-safe, and it must not call timelog (caller's rule 5). On the
- * worker's thread the four calls that tl_on_drop_fn names are refused in it
- * as well.
+ * thread-safe, and it must not call timelog (caller's rule 5). Inside it,
+ * every call that takes a log returns TL_ESTATE and tl_close() is refused
+ * (F-337); calls on a snapshot or an iterator are not checked. The line of a
+ * refused tl_close() reaches log_fn inside itself, once: a line logged
+ * inside that second call is dropped, so a log_fn that closes on every line
+ * cannot recurse.
  */
 typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
 
@@ -322,8 +328,8 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  * tl_maint_stop() return TL_ESTATE and do nothing; tl_close() logs one
  * TL_LOG_ERROR line and returns with the log open. Any log, not only its
  * own: a drop that flushes a second log may fire that log's drops, whose
- * calls would come back to the first. The same holds on a maintenance
- * worker's thread in every callback: a drop, a log line, an allocation.
+ * calls would come back to the first. Inside log_fn or an allocator
+ * function every call that takes a log is refused (see tl_log_fn).
  * Before 1.5 these calls ran: tl_flush() from a drop returned
  * TL_OK when a seal or a compaction fired the drop and never returned when a
  * flush fired it; tl_maint_stop() on the worker failed to join itself
@@ -332,8 +338,7 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  * No other call is checked. Appends, deletes and reads from it work today; a
  * write that finds the sealed queue full on the worker's thread waits
  * sealed_wait_ms for a flush that only that thread could run, then returns
- * TL_EBUSY (stored). An allocator callback that calls timelog under an engine
- * lock waits forever. A build with TL_DEBUG asserts the engine's lock order:
+ * TL_EBUSY (stored). A build with TL_DEBUG asserts the engine's lock order:
  * there tl_compact(), tl_stats(), tl_maint_start(), or a write that seals in
  * background mode, aborts when a flush fired the drop.
  *
@@ -493,17 +498,18 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  *   their number and returns. Nothing was freed or stopped: the worker runs,
  *   every call and every open snapshot stay valid, and a tl_close() after
  *   the releases closes the log. Every build refuses; a build with TL_DEBUG
- *   then asserts, which aborts. The call returns no status: without a log_fn
- *   the refusal is silent, and a log that is never closed again leaks.
+ *   then asserts, which aborts. The call returns no status: without a log_fn,
+ *   or with log_level TL_LOG_NONE, the refusal is silent, and a log that is
+ *   never closed again leaks.
  *   Before 1.5 a release build did not look and freed the log under the
  *   snapshot. tl_close() reads the number once, with no lock, before it
  *   stops the worker: a release that races it breaks caller's rule 2.
  *   Iterators are not counted: caller's rule 4.
  * - Background maintenance (if enabled) will be stopped automatically
- * - Not from a callback: on a thread that is inside on_drop_handle of any
- *   log, or that is a log's maintenance worker, tl_close() logs one
- *   TL_LOG_ERROR line and returns; the log stays open and nothing is freed
- *   (F-337). The call returns no status: do not call it there.
+ * - Not from a callback: on a thread that is inside on_drop_handle, log_fn
+ *   or an allocator function of any log, tl_close() logs one TL_LOG_ERROR
+ *   line and returns; the log stays open and nothing is freed (F-337). The
+ *   call returns no status: do not call it there.
  *
  * Thread Safety:
  * - tl_close() must NOT race with any other API call on the same instance
@@ -629,8 +635,8 @@ TL_API tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms);
  *             flush publishes (F-044)
  * - TL_ENOMEM/TL_EOVERFLOW: Build failed (inputs preserved; retry later)
  * - TL_EINVAL: tl is NULL
- * - TL_ESTATE: called from a callback, inside on_drop_handle of any log or on
- *              a log's maintenance worker; nothing is flushed (F-337)
+ * - TL_ESTATE: called from a callback (see Callbacks at the top); nothing is
+ *              flushed (F-337)
  * - TL_EINTERNAL: a bug, the manifest moved under flush_mu; the memrun stays queued. Report it.
  */
 TL_API tl_status_t tl_flush(tl_timelog_t* tl);
@@ -659,7 +665,8 @@ TL_API tl_status_t tl_compact(tl_timelog_t* tl);
  * snapshots acquired between two growths of that buffer share it.
  * A snapshot that this call returned with TL_OK is open until its
  * tl_snapshot_release(), and tl_close() is refused while one is open (see
- * tl_close). A call that fails opens nothing.
+ * tl_close). A call that fails opens nothing. TL_ESTATE: called inside
+ * log_fn or an allocator function (F-337).
  */
 TL_API tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out);
 
@@ -889,14 +896,13 @@ TL_API tl_status_t tl_maint_start(tl_timelog_t* tl);
  * @return TL_OK       Worker stopped or already stopped (in a fork() child:
  *                     at once, there is no worker to join)
  *         TL_EINVAL   tl is NULL
- *         TL_ESTATE   Called from a log's worker thread, in any callback it
- *                     runs, or from on_drop_handle of any log on any thread:
- *                     nothing is signalled or joined, the worker runs on
- *                     (F-337)
+ *         TL_ESTATE   Called from a callback (see Callbacks at the top), on
+ *                     any thread, the worker's own included: nothing is
+ *                     signalled or joined, the worker runs on (F-337)
  *         TL_EBUSY    Another thread is already stopping the worker; retry later
  *         TL_EINTERNAL Thread join failed (severe error)
  *
- * Thread Safety: Safe to call from any thread; the two callers that TL_ESTATE
+ * Thread Safety: Safe to call from any thread; the callers that TL_ESTATE
  *                names are refused.
  * Idempotency: Returns TL_OK if already stopped. If another thread is already
  *              stopping the worker, returns TL_EBUSY so callers do not mistake
@@ -921,8 +927,8 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  *         TL_EINVAL   tl is NULL, or another tl_maint_step() running at the
  *                     same time (out of contract: see Thread Safety) took an
  *                     input of this step's compaction
- *         TL_ESTATE   Mode is not TL_MAINT_DISABLED, or called from
- *                     on_drop_handle of any log (F-337)
+ *         TL_ESTATE   Mode is not TL_MAINT_DISABLED, or called from a
+ *                     callback (see Callbacks at the top; F-337)
  *         TL_ENOMEM   Build failed (inputs preserved, retry later)
  *         TL_EBUSY    Transient (retry later); not returned since 1.5, where a
  *                     publish no longer loses to a concurrent flush (F-044)

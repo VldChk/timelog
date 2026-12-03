@@ -212,8 +212,9 @@ hourly.close()
 - `tl_maint_step()` returns the status of a failed flush instead of `TL_EOF`. To do: loop while it returns `TL_OK`. A
   loop that waits for `TL_EOF` spins on a persistent failure.
 - `tl_maint_stop()` and `tl_close()` no longer drain the sealed queue. To do: call `tl_flush()` first if you need it.
-- From `on_drop_handle`, and from any callback on the maintenance worker's thread, `tl_flush()`, `tl_maint_step()`
-  and `tl_maint_stop()` on any log return `TL_ESTATE`, and `tl_close()` is refused with one `TL_LOG_ERROR` line.
+- From `on_drop_handle`, `tl_flush()`, `tl_maint_step()` and `tl_maint_stop()` on any log return `TL_ESTATE`, and
+  from `log_fn` or an allocator function every call that takes a log does. `tl_close()` from any of them is refused
+  with one `TL_LOG_ERROR` line. 1.4.0 ran a call from `log_fn`, and one from an allocator unless it hung.
   1.4.0 ran them where they did not hang: from a drop that a seal or a compaction fired, `tl_flush()` returned
   `TL_OK` and `tl_maint_step()` `TL_OK` or `TL_EOF`, and `tl_maint_stop()` returned `TL_OK` on a log without a
   worker. To do: make these calls after the callback returns, on a thread of your own.
@@ -1006,18 +1007,19 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `TL_ESTATE`; a manual-mode compaction overflow is returned instead of logged
   at `TL_LOG_ERROR`.
 - A callback that calls `tl_flush()`, `tl_maint_step()`, `tl_maint_stop()` or
-  `tl_close()` on any log is refused (F-337). Inside `on_drop_handle`, and
-  in every callback on the maintenance worker's thread (a drop, a log line, an
-  allocation), the first three return `TL_ESTATE` and do nothing, and
-  `tl_close()` logs one `TL_LOG_ERROR` line and leaves the log open. In 1.4.0
+  `tl_close()` on any log is refused (F-337). Inside `on_drop_handle` the
+  first three return `TL_ESTATE` and do nothing, and `tl_close()` logs one
+  `TL_LOG_ERROR` line and leaves the log open. Inside `log_fn` or an allocator
+  function every call that takes a log returns `TL_ESTATE`, and a line logged
+  inside `log_fn` reaches it once more, no further. In 1.4.0
   `tl_flush()` from a drop returned `TL_OK` when a seal or a compaction fired
   the drop and never returned when a flush fired it; `tl_maint_stop()` on the
   worker returned `TL_EINTERNAL`, after which every stop returned `TL_EBUSY`
   and `tl_close()` aborted; `tl_close()` from a drop freed the log under the
-  engine and the process died. The header still forbids every timelog call
-  from a callback, and nothing else is checked: appends, deletes and reads
-  from a drop work today, and an allocator callback that calls timelog under
-  the writer's lock waits forever.
+  engine and the process died; an allocator that wrote under the writer's
+  lock waited forever. The header still forbids every timelog call from a
+  callback, and nothing else is checked: appends, deletes and reads from a
+  drop work today.
 - `tl_close()` with a snapshot still open is refused in every build (F-347).
   The core counts the snapshots that `tl_snapshot_acquire()` returned and
   `tl_snapshot_release()` has not taken back. While one is open, `tl_close()`
@@ -1026,7 +1028,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   valid. A `tl_close()` after the releases closes the log. A build with
   `TL_DEBUG` logs the line and then asserts, as it asserted before. 1.4.0's
   release build did not look: it freed the log, and the next use of the
-  snapshot read freed memory. Without a `log_fn` the refusal is silent.
+  snapshot read freed memory. Without a `log_fn`, or with `TL_LOG_NONE`, the
+  refusal is silent.
   Iterators are not counted. The header now lists once, near its top, the
   seven rules that stay the caller's own, and each sentence that repeats one
   names it.

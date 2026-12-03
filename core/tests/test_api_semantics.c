@@ -1940,9 +1940,10 @@ TEST_DECLARE(f337_seal_drop_calls_return_estate) {
 
 #ifndef _WIN32
 /* The child's verdict once the callback made its calls: 0, or what went
- * wrong. Then the owner's own calls: the log is open, its worker was left
- * running, and tl_close() neither aborts nor frees twice. */
-static int f337_verdict(tl_timelog_t* tl, bool on_owner) {
+ * wrong. rw: what the append and the count returned, TL_OK from a drop and
+ * TL_ESTATE from a log line. Then the owner's own calls: the log is open, its
+ * worker was left running, and tl_close() neither aborts nor frees twice. */
+static int f337_verdict(tl_timelog_t* tl, bool on_owner, tl_status_t rw) {
     if (!f337_done()) {
         return 77;
     }
@@ -1961,7 +1962,7 @@ static int f337_verdict(tl_timelog_t* tl, bool on_owner) {
     if (tl_atomic_load_relaxed_u32(&g_f337.refusals) != 1) {
         return 5;
     }
-    if (g_f337.append != TL_OK || g_f337.count != TL_OK) {
+    if (g_f337.append != rw || g_f337.count != rw) {
         return 6;
     }
     if (tl_flush(tl) != TL_OK || tl_maint_stop(tl) != TL_OK) {
@@ -1980,7 +1981,8 @@ static void f337_expect(int rc) {
     TEST_ASSERT_MSG(rc != 3, "tl_maint_step() from the callback did not return TL_ESTATE");
     TEST_ASSERT_MSG(rc != 4, "tl_maint_stop() from the callback did not return TL_ESTATE");
     TEST_ASSERT_MSG(rc != 5, "tl_close() from the callback did not log one refusal");
-    TEST_ASSERT_MSG(rc != 6, "an append or a count from the callback failed");
+    TEST_ASSERT_MSG(rc != 6, "an append or a count from the callback: not TL_OK from a drop, "
+                             "or not TL_ESTATE from a log line");
     TEST_ASSERT_MSG(rc != 7, "the owner's tl_flush() or tl_maint_stop() failed after the callback");
     TEST_ASSERT_EQ(0, rc);  /* any other code: the child died, 128 + its signal */
 }
@@ -1995,7 +1997,7 @@ static int f337_child_flush(tl_timelog_t* unused) {
     f337_fill(tl);
     tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
     (void)tl_flush(tl);
-    return f337_verdict(tl, true);
+    return f337_verdict(tl, true, TL_OK);
 }
 
 /* tl_maint_step()'s compaction fires its drops with no engine lock held. */
@@ -2017,7 +2019,7 @@ static int f337_child_compaction(tl_timelog_t* unused) {
     tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
     (void)tl_compact(tl);
     (void)tl_maint_step(tl);
-    return f337_verdict(tl, true);
+    return f337_verdict(tl, true, TL_OK);
 }
 
 /* A drop on the worker's thread: with the worker stopped, a sealed run and a
@@ -2045,7 +2047,7 @@ static int f337_child_worker_drop(tl_timelog_t* unused) {
     for (int i = 0; i < 500 && !f337_done(); i++) {
         tl_sleep_ms(10);  /* until the calls returned (up to 5 s) */
     }
-    return f337_verdict(tl, false);
+    return f337_verdict(tl, false, TL_OK);
 }
 
 /* F-337: tl_flush() from a drop that tl_flush() fired returns TL_ESTATE. It
@@ -2132,10 +2134,167 @@ TEST_DECLARE(f337_cross_log_flush_is_refused) {
     TEST_ASSERT_EQ(0, rc);
 }
 
+/* The caller's allocator and log_fn: a timelog call from them is refused. */
+static struct {
+    tl_timelog_t* tl;
+    int           armed;      /* 1: the next malloc_fn calls; 2: log_fn closes on a refusal line; 3: and on "closing";
+                                 4: free_fn appends when tl_close() frees the log's own block */
+    int           fired;
+    int           refusals;   /* ERROR lines that say "refused" */
+    int           depth, max_depth;
+    tl_status_t   append, snap, stop;
+} g_f337u;
+
+static void* f337u_malloc(void* ctx, size_t n) {
+    (void)ctx;
+    if (g_f337u.armed == 1) {
+        g_f337u.armed = 0;
+        tl_snapshot_t* snap = NULL;
+        g_f337u.append = tl_append(g_f337u.tl, 5000000, 1);
+        g_f337u.snap = tl_snapshot_acquire(g_f337u.tl, &snap);
+        if (g_f337u.snap == TL_OK) {
+            tl_snapshot_release(snap);
+        }
+        g_f337u.stop = tl_maint_stop(g_f337u.tl);
+        tl_close(g_f337u.tl);
+        g_f337u.fired = 1;
+    }
+    return malloc(n);
+}
+static void* f337u_calloc(void* ctx, size_t count, size_t size) { (void)ctx; return calloc(count, size); }
+static void* f337u_realloc(void* ctx, void* ptr, size_t n) { (void)ctx; return realloc(ptr, n); }
+static void f337u_free(void* ctx, void* ptr) {
+    (void)ctx;
+    if (g_f337u.armed == 4 && ptr == (void*)g_f337u.tl) {
+        g_f337u.armed = 0;
+        g_f337u.append = tl_append(g_f337u.tl, 7000000, 1);
+    }
+    free(ptr);
+}
+
+static void f337u_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR && strstr(msg, "refused") != NULL) {
+        g_f337u.refusals++;
+    }
+    if ((g_f337u.armed >= 2 && strstr(msg, "refused") != NULL) ||
+        (g_f337u.armed == 3 && strstr(msg, "timelog closing") != NULL)) {
+        if (++g_f337u.depth > g_f337u.max_depth) {
+            g_f337u.max_depth = g_f337u.depth;
+        }
+        tl_close(g_f337u.tl);
+        g_f337u.depth--;
+    }
+}
+
+static tl_status_t f337u_open(bool with_allocator) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.log_fn = f337u_log_fn;
+    cfg.log_level = TL_LOG_INFO;
+    if (with_allocator) {
+        cfg.allocator.malloc_fn = f337u_malloc;
+        cfg.allocator.calloc_fn = f337u_calloc;
+        cfg.allocator.realloc_fn = f337u_realloc;
+        cfg.allocator.free_fn = f337u_free;
+    }
+    memset(&g_f337u, 0, sizeof(g_f337u));
+    return tl_open(&cfg, &g_f337u.tl);
+}
+
+/* The first allocation of a write runs under its engine lock. The gate
+ * starts closed, as in a process that never opened a log with an allocator
+ * or a log_fn: tl_open must open it. */
+static int f337_child_allocator(tl_timelog_t* unused) {
+    (void)unused;
+    tl_atomic_store_relaxed_u32(&tl__cb_user_any, 0);
+    if (f337u_open(true) != TL_OK) {
+        return 10;
+    }
+    g_f337u.armed = 1;
+    for (tl_ts_t ts = 0; ts < 200000 && !g_f337u.fired; ts++) {
+        (void)tl_append(g_f337u.tl, ts, (tl_handle_t)(ts + 1));
+    }
+    if (!g_f337u.fired) {
+        return 77;
+    }
+    if (g_f337u.append != TL_ESTATE || g_f337u.snap != TL_ESTATE || g_f337u.stop != TL_ESTATE) {
+        return 2;
+    }
+    if (g_f337u.refusals != 1) {
+        return 5;
+    }
+    uint64_t n = 0;
+    if (tl_append(g_f337u.tl, 6000000, 1) != TL_OK || tl_count(g_f337u.tl, &n) != TL_OK) {
+        return 6;
+    }
+    g_f337u.armed = 4;
+    g_f337u.append = TL_OK;
+    tl_close(g_f337u.tl);
+    return g_f337u.append == TL_ESTATE ? 0 : 7;
+}
+
+/* log_fn closes the log on a refusal line, then on the closing line. */
+static int f337_child_log_fn(tl_timelog_t* unused) {
+    (void)unused;
+    if (f337u_open(false) != TL_OK) {
+        return 10;
+    }
+    (void)tl_append(g_f337u.tl, 1, 1);
+#ifndef TL_DEBUG  /* a TL_DEBUG build asserts after this refusal's line */
+    tl_snapshot_t* snap = NULL;
+    if (tl_snapshot_acquire(g_f337u.tl, &snap) != TL_OK) {
+        return 10;
+    }
+    g_f337u.armed = 2;
+    tl_close(g_f337u.tl);  /* refused: a snapshot is open; each refusal line closes again */
+    if (g_f337u.max_depth != 2 || g_f337u.refusals != 2) {
+        return 2;  /* the second refusal's line, logged inside log_fn twice, is dropped */
+    }
+    tl_snapshot_release(snap);
+#endif
+    g_f337u.armed = 3;
+    g_f337u.max_depth = 0;
+    g_f337u.refusals = 0;
+    tl_close(g_f337u.tl);  /* closes; its closing line and that refusal's line close again */
+    return g_f337u.max_depth == 2 && g_f337u.refusals == 1 ? 0 : 3;
+}
+
+/* F-337: a call from the caller's allocator returns TL_ESTATE, and tl_close()
+ * from it is refused. A write from it under the engine lock of the write that
+ * allocated waited forever, and a close freed the log under that write. */
+TEST_DECLARE(f337_allocator_calls_are_refused) {
+    int rc = api_run_in_child(NULL, f337_child_allocator);
+    TEST_ASSERT_MSG(rc != -1, "the child hung: a call from malloc_fn waited for its own write's lock");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: no write allocated");
+    TEST_ASSERT_MSG(rc != 2, "a call from malloc_fn did not return TL_ESTATE");
+    TEST_ASSERT_MSG(rc != 5, "tl_close() from malloc_fn did not log one refusal");
+    TEST_ASSERT_MSG(rc != 6, "the log did not work after the callback");
+    TEST_ASSERT_MSG(rc != 7, "a call from free_fn, when tl_close() freed the log's own block, was not refused");
+    TEST_ASSERT_EQ(0, rc);
+}
+
+/* F-337: tl_close() from log_fn is refused; its line reaches log_fn once,
+ * and a line logged inside that call is dropped. A log_fn that closed on an
+ * error line recursed through the refusal lines until the stack ended; one
+ * that closed on the closing line freed the log under the close that logged
+ * it. */
+TEST_DECLARE(f337_log_fn_close_is_refused) {
+    int rc = api_run_in_child(NULL, f337_child_log_fn);
+    TEST_ASSERT_MSG(rc != -1, "the child hung");
+    TEST_ASSERT_MSG(rc != 2, "tl_close() from log_fn on a refusal line recursed, or its lines reached log_fn "
+                             "other than twice");
+    TEST_ASSERT_MSG(rc != 3, "tl_close() from log_fn on the closing line: not refused once, or its line "
+                             "reached log_fn other than once");
+    TEST_ASSERT_EQ(0, rc);
+}
+
 #ifdef TL_TEST_HOOKS
 /* The worker's WARN line for a failed flush: a callback on the worker's
  * thread that is no drop. Before it the worker has run both drop loops, a
- * flush's and a compaction's: its mark must outlive them. */
+ * flush's and a compaction's, which must leave nothing behind that changes
+ * what is refused in it. */
 static int f337_child_worker_log(tl_timelog_t* unused) {
     (void)unused;
     tl_timelog_t* tl = NULL;
@@ -2165,11 +2324,12 @@ static int f337_child_worker_log(tl_timelog_t* unused) {
         tl_sleep_ms(10);  /* until the calls returned (up to 5 s) */
     }
     api_fail_flushes(TL_OK);
-    return f337_verdict(tl, false);
+    return f337_verdict(tl, false, TL_ESTATE);  /* from log_fn: every call refused */
 }
 
-/* F-337: the worker's thread is refused in any callback, a log line too, and
- * keeps that mark after its drop loops. */
+/* F-337: the worker's thread is refused in any callback, a log line too:
+ * from a log line every call that takes the log is refused, the append and
+ * the count too, also after the worker's drop loops. */
 TEST_DECLARE(f337_worker_log_line_calls_are_refused) {
     f337_expect(api_run_in_child(NULL, f337_child_worker_log));
 }
@@ -2366,6 +2526,8 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_compaction_drop_calls_are_refused);
     RUN_TEST(f337_worker_drop_calls_are_refused);
     RUN_TEST(f337_cross_log_flush_is_refused);
+    RUN_TEST(f337_allocator_calls_are_refused);
+    RUN_TEST(f337_log_fn_close_is_refused);
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f337_worker_log_line_calls_are_refused);
 #endif

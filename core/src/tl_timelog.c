@@ -28,22 +28,26 @@
 
 /* Common precondition check for public API functions. There is no "closed"
  * check: tl_close() frees the instance, so any later call is a use after
- * free that no flag inside the freed struct could report (F-038). */
+ * free that no flag inside the freed struct could report (F-038). Inside the
+ * caller's log_fn or allocator functions every call is refused (F-337): they
+ * may run under an engine lock that the call would take again. */
 #define TL_CHECK_OPEN(tl) \
     do { \
         if ((tl) == NULL) return TL_EINVAL; \
+        if (TL_IN_USER_CB()) return TL_ESTATE; \
     } while (0)
 
 /* The log this thread runs a callback of: set around every on_drop_handle
- * loop (here and in tl_compact_one) and for a maintenance worker's whole
- * life, so also in its log and allocator callbacks. While it is set,
- * tl_flush, tl_maint_step, tl_maint_stop and tl_close refuse a call on any
- * log (F-337): a flush fires its drops under flush_mu, which the first two
- * would take again; the worker cannot join itself, and a failed join left it
+ * loop, here and in tl_compact_one. While it is set, tl_flush,
+ * tl_maint_step, tl_maint_stop and tl_close refuse a call on any log
+ * (F-337): a flush fires its drops under flush_mu, which the first two would
+ * take again; a worker cannot join itself, and a failed join left it
  * STOPPING for good, so tl_close aborted; a close would free the log under
  * the code that called the callback. Any log, not only this one: a drop that
  * enters a second log may fire that log's drops, whose own calls would come
- * back to this one. Appends, deletes and reads stay allowed. */
+ * back to this one. Appends, deletes and reads stay allowed. The caller's
+ * log_fn and allocator functions, a worker's included, are counted in
+ * tl__cb_user instead (tl_log.h), where every call is refused. */
 TL_THREAD_LOCAL const tl_timelog_t* tl__cb_tl = NULL;
 
 /*===========================================================================
@@ -295,6 +299,9 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     if (status != TL_OK) {
         return status;
     }
+    if (cfg->log_fn != NULL || cfg->allocator.malloc_fn != NULL) {
+        tl_atomic_store_relaxed_u32(&tl__cb_user_any, 1);  /* see TL_IN_USER_CB */
+    }
 
     tl_alloc_ctx_t temp_alloc;
     tl__alloc_init(&temp_alloc, &cfg->allocator);
@@ -387,7 +394,7 @@ fail_memtable:
     destroy_locks(tl);
 fail_locks:
     tl__alloc_destroy(&tl->alloc);
-    temp_alloc.alloc.free_fn(temp_alloc.alloc.ctx, tl);
+    TL__USER_CALL(&temp_alloc, temp_alloc.alloc.free_fn(temp_alloc.alloc.ctx, tl));
     return status;
 }
 
@@ -406,7 +413,7 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
-    if (tl__cb_tl != NULL) {
+    if (tl__cb_tl != NULL || tl__cb_user != 0) {
         TL_LOG_ERROR("tl_close: called from a callback, where no log may be "
                      "closed: refused, the log stays open");
         return;
@@ -465,7 +472,7 @@ void tl_close(tl_timelog_t* tl) {
     tl_alloc_ctx_t alloc = tl->alloc;
 
     tl__alloc_destroy(&tl->alloc);
-    alloc.alloc.free_fn(alloc.alloc.ctx, tl);
+    TL__USER_CALL(&alloc, alloc.alloc.free_fn(alloc.alloc.ctx, tl));
 }
 
 /*===========================================================================
@@ -1267,6 +1274,9 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
+    if (TL_IN_USER_CB()) {
+        return TL_ESTATE;  /* from the caller's log_fn or allocator: see TL_CHECK_OPEN */
+    }
 
     tl_status_t st = tl_snapshot_acquire_internal((tl_timelog_t*)tl,
                                                   (tl_alloc_ctx_t*)&tl->alloc,
@@ -1785,7 +1795,6 @@ static uint32_t tl__maint_backoff(tl_timelog_t* tl, const char* what,
 
 static void* tl__maint_worker_entry(void* arg) {
     tl_timelog_t* tl = (tl_timelog_t*)arg;
-    tl__cb_tl = tl;  /* no callback on this thread may stop or close its log */
     /* One streak per operation: a flush that succeeds must not restart the
      * streak of a compaction that keeps failing (one WARN per streak). */
     uint32_t flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
@@ -2014,7 +2023,7 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl->owner_pid != tl_process_id()) {
         return TL_OK;  /* fork() child: no worker to join, no lock to trust */
     }
-    if (tl__cb_tl != NULL) {
+    if (tl__cb_tl != NULL || tl__cb_user != 0) {
         return TL_ESTATE;  /* from a callback of a log: the worker runs on */
     }
 
