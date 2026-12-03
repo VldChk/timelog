@@ -1873,6 +1873,30 @@ class TestReopenConfig:
         assert log._options["delete_debt_threshold"] == 0.5
         log.close()
 
+    def test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened(self):
+        """F-300, docs/python-api.md: the facade converts min_ts before the native open, so a reopen() that its
+        __index__ calls opens the log, and the outer call raises TypeError("Timelog already initialized"). The
+        outer call opened nothing and closes nothing: the inner call's log stays open with its row and options.
+        Two edits passed every test of the merge check and closed that log: the closed state read before min_ts
+        runs, and min_ts converted after the native open."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.close()
+
+        class Floor:
+            def __index__(self):
+                log.reopen(window_size=5000)
+                log.append(42, "the inner call's row")
+                return 5
+
+        with pytest.raises(TypeError, match="already initialized"):
+            log.reopen(min_ts=Floor())
+        assert not log.closed, "the outer reopen() closed the log its min_ts reopened"
+        assert log.at(42) == ["the inner call's row"]
+        assert log._options["window_size"] == 5000
+        log.close()
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog

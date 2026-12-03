@@ -4316,6 +4316,16 @@ mut("F-310-ref", "py", "killed",
     why="a drain gives the caller's exception back with a reference of its own kept: every failing call whose "
         "temporary log drains leaks its error, the traceback and the frames it holds "
         "(test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
+mut("F-300-min-ts-late", "py", "killed",
+    (PYF, "        min_ts_val = None if min_ts is None else _coerce_ts(min_ts)\n",
+     "        min_ts_val = min_ts   # MUTANT: converted after the open\n"),
+    (PYF, "_CTimelog._set_min_ts_floor(self, min_ts_val)\n",
+     "min_ts_val = saved[\"min_ts\"] = None if min_ts is None else _coerce_ts(min_ts); "
+     "_CTimelog._set_min_ts_floor(self, min_ts_val)\n"),
+    kills="test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened",
+    why="min_ts is converted after the native open: a reopen() that its __index__ calls finds the log open and "
+        "raises, and the outer call raises TimelogError, where the docs say the inner call opens the log and the "
+        "outer one raises TypeError (test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------
