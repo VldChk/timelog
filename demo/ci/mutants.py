@@ -4725,6 +4725,12 @@ mut("F-343-count-unbounded", "core", "killed",
     only("conc_flush_never_shows_a_memrun_twice"), threaded=True,
     why="tl_snapshot_count_range refuses an unbounded range: the double-visibility readers dropped the failed count "
         "and its zero passed their bound (conc_flush_never_shows_a_memrun_twice)")
+_FL_END = "        tl_compact_needed(tl)) {\n        tl__maint_request_compact(tl);\n    }\n    return TL_OK;\n}"
+mut("F-343-flush-busy", "core", "killed",
+    (TL, _FL_END, _FL_END.replace("tl__maint_request_compact(tl);\n", "tl__maint_request_compact(tl);\n        return TL_EBUSY;   /* MUTANT */\n")),
+    only("f044_flush_loop_next_to_the_worker"), threaded=True,
+    why="tl_flush reports TL_EBUSY when it leaves a compaction due, a status the header says it no longer gives; the "
+        "loop next to the worker took TL_EBUSY from tl_flush as fine (f044_flush_loop_next_to_the_worker)")
 
 
 def failures(out: str, rc: int) -> list[str]:

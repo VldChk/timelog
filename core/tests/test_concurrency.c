@@ -542,7 +542,7 @@ TEST_DECLARE(f116_oracle_readers_during_maintenance) {
             f116_append(&c, base + i * 4);
         }
         tl_status_t fst = (r % 4 == 3) ? tl_flush(c.tl) : TL_OK;
-        if (fst != TL_OK && fst != TL_EBUSY) {  /* EBUSY: publish raced, data kept */
+        if (fst != TL_OK) {   /* tl_flush gives no TL_EBUSY since 1.5 (F-044, F-343) */
             tl_atomic_fetch_add_u32(&c.errors, 1, TL_MO_RELAXED);
         }
         f116_delete(&c, base - 600, base - 500);
@@ -1390,7 +1390,7 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
         tl_ts_t ts = 200 * 1000 + flushes;   /* into the newest windows */
         tl_status_t ast = tl_append(tl, ts, (tl_handle_t)1);
         tl_status_t fst = tl_flush(tl);
-        errors += (ast != TL_OK && ast != TL_EBUSY) || (fst != TL_OK && fst != TL_EBUSY);
+        errors += (ast != TL_OK && ast != TL_EBUSY) || fst != TL_OK;   /* no TL_EBUSY from tl_flush (F-343) */
         if (flushes % 64 == 0 || flushes == F044_FLUSHES / 2) {
             tl_stats_t s = conc_stats(tl);
             peak_l0 = TL_MAX(peak_l0, s.segments_l0);
