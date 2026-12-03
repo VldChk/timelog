@@ -1130,7 +1130,10 @@ TEST_DECLARE(f136_write_waits_for_the_worker) {
 /* F-136: no worker frees the slot in time: the write that waits (sealed_wait_ms
  * > 0) returns TL_EBUSY after its one wait, and it stays stored. The wait
  * ends by its timeout whatever the clock: the worker stays parked until
- * bp_finish, after the write returned. */
+ * bp_finish, after the write returned. The count is no witness of the wait
+ * (one per call that finds the queue full), so the write's own time is: at
+ * least half its wait, as Windows may end a timed wait a clock tick early
+ * (F-343). */
 TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1148,8 +1151,11 @@ TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
     tl_atomic_store_release_u32(&g_bp_gate, 1);   /* park the worker in its first flush */
     tl_status_t st = TL_OK;
     tl_ts_t n = 0;
+    uint64_t took = 0;   /* the last write's time, in ms */
     while (st == TL_OK && n < 100000 && conc_stats(tl).backpressure_waits == 0) {
+        uint64_t t0 = tl_monotonic_ms();
         st = tl_append(tl, n, (tl_handle_t)(n + 1));
+        took = tl_monotonic_ms() - t0;
         n++;
     }
     uint64_t waits = conc_stats(tl).backpressure_waits;
@@ -1157,23 +1163,28 @@ TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
 
     TEST_ASSERT_MSG(waits == 1, "trigger not reached: no write waited");
     TEST_ASSERT_STATUS(TL_EBUSY, st);
+    TEST_ASSERT_MSG(took >= 25, "the write that waited returned in under half its 50 ms: no deadline expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
 /* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
- * one wait counted, nothing sealed, every record stored. */
+ * one wait counted, nothing sealed, every record stored, and the call took
+ * at least half its timeout, as in f136_write_wait_times_out_busy_and_stored. */
 TEST_DECLARE(f003_wait_backpressure_timeout) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
     TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
 
+    uint64_t t0 = tl_monotonic_ms();
     tl_status_t st = tl_wait_backpressure(tl, 20);
+    uint64_t took = tl_monotonic_ms() - t0;
     tl_stats_t s = conc_stats(tl);
     bool stored = bp_finish(tl, n);
 
     TEST_ASSERT_STATUS(TL_EBUSY, st);
     TEST_ASSERT_EQ_U64(1, s.backpressure_waits);
     TEST_ASSERT_EQ_U64(1, s.seals_total);
+    TEST_ASSERT_MSG(took >= 10, "the wait returned in under half its 20 ms: no deadline expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 

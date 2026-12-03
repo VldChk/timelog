@@ -4706,6 +4706,13 @@ mut("F-343-idle-step", "core", "killed",
     only("f087_sweep_append"),
     why="an idle tl_maint_step says it did work: a caller's drain loop never ends; the sweep's own loop hung to the "
         "watchdog before its step budget (f087_sweep_append)")
+mut("F-343-wait-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms / 1000);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout", "f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a backpressure wait takes its milliseconds for seconds: a write or tl_wait_backpressure returns TL_EBUSY a "
+        "thousandth into its wait; the timeout tests checked the count and the status, the relieved tests see the "
+        "slot free within the cut wait (f136_write_wait_times_out_busy_and_stored, f003_wait_backpressure_timeout)")
 
 
 def failures(out: str, rc: int) -> list[str]:
