@@ -2038,14 +2038,16 @@ TEST_DECLARE(f047_build_merges_l1_instead_of_sorting) {
 }
 #endif /* TL_TEST_HOOKS */
 
-/* F-044: an L0 addition goes in by generation among the kept L0 segments, not
- * at the end. Generations wrap modulo 2^32 (F-197): base
- * L0 {MAX - 1, 1}, additions 0 and MAX, in that order. */
-TEST_DECLARE(f044_builder_places_l0_by_generation) {
+/* F-350: an L0 addition goes last, whatever its generation: L0 is in
+ * publication order, which a capped compaction's prefix rests on, and the
+ * 32-bit generation cannot give it (it wraps, and failed attempts move it by
+ * any distance). Base L0 {MAX - 1, 1}, additions 0 and MAX, in that order:
+ * F-044 placed them by generation, as {MAX - 1, MAX, 0, 1}. */
+TEST_DECLARE(f350_builder_keeps_l0_in_publication_order) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
     tl_record_t r[1] = {{10, 1}};
-    const uint32_t gens[4] = {UINT32_MAX - 1, UINT32_MAX, 0, 1};   /* oldest first */
+    const uint32_t gens[4] = {UINT32_MAX - 1, UINT32_MAX, 0, 1};   /* in generation order, across the wrap */
     tl_segment_t* s[4] = {NULL, NULL, NULL, NULL};
     for (int i = 0; i < 4; i++) {
         TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, gens[i], &s[i]));
@@ -2066,9 +2068,10 @@ TEST_DECLARE(f044_builder_places_l0_by_generation) {
     TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
     tl_manifest_builder_destroy(&mb);
 
+    static const int order[4] = {0, 3, 2, 1};   /* the base's two, then the additions as added */
     TEST_ASSERT_EQ(4, tl_manifest_l0_count(m));
     for (uint32_t i = 0; i < 4; i++) {
-        TEST_ASSERT_PTR_EQ(s[i], tl_manifest_l0_get(m, i));
+        TEST_ASSERT_PTR_EQ(s[order[i]], tl_manifest_l0_get(m, i));
     }
     TEST_ASSERT(tl_manifest_validate(m));
 
@@ -2557,7 +2560,7 @@ void run_storage_internal_tests(void) {
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f047_build_merges_l1_instead_of_sorting);
 #endif
-    RUN_TEST(f044_builder_places_l0_by_generation);
+    RUN_TEST(f350_builder_keeps_l0_in_publication_order);
 
     /* Edge case tests */
     RUN_TEST(storage_segment_build_l0_invalid_tombstone_interval);
