@@ -4686,6 +4686,15 @@ mut("F-343-held-view", "core", "killed",
     only("f087_sweep_held_reader"),
     why="a seal filters a run that a held snapshot shares in place: the snapshot keeps its count and reads survivors "
         "shifted over its records (f087_sweep_held_reader)")
+_DROP = "                                      dropped[i].ts,\n                                      dropped[i].handle);\n        }\n"
+mut("F-343-drop-ts", "core", "killed",
+    (TL, _DROP, _DROP.replace("dropped[i].ts,", "dropped[i].ts + 1,   /* MUTANT */")), only("f087_sweep_flush"),
+    why="a seal's and a flush's drops name each record with the wrong timestamp (f087_sweep_flush)")
+mut("F-343-drop-extra", "core", "killed",
+    (TL, _DROP, _DROP + "        tl->config.on_drop_handle(tl->config.on_drop_ctx, 0, 0);   /* MUTANT */\n"),
+    only("f087_sweep_flush"),
+    why="a seal's and a flush's drop loop ends with a drop of handle 0, which no write gave: a binding decodes it as an "
+        "object (f087_sweep_flush)")
 
 
 def failures(out: str, rc: int) -> list[str]:

@@ -100,8 +100,10 @@ typedef struct {
     tl_record_t   recs[SWEEP_MAX];
     uint8_t       dead[SWEEP_MAX + 1];    /* by handle: stored, then deleted */
     uint8_t       drops[SWEEP_MAX + 1];   /* by handle */
+    tl_ts_t       ts_of[SWEEP_MAX + 1];   /* by handle: its record's timestamp */
     tl_handle_t   next_handle;
     uint64_t      enomem;                 /* calls that returned TL_ENOMEM */
+    uint64_t      bad_drops;              /* drops of a handle never written, or with another timestamp */
 } sweep_t;
 
 static sweep_t g_s;
@@ -115,10 +117,14 @@ static char g_why[256];
         } \
     } while (0)
 
+/* A drop names a written handle with its record's timestamp (F-343). */
 static void sweep_on_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
     sweep_t* s = (sweep_t*)ctx;
-    (void)ts;
-    if (h <= SWEEP_MAX && s->drops[h] < UINT8_MAX) {
+    if (h == 0 || h > s->next_handle || ts != s->ts_of[h]) {
+        s->bad_drops++;
+        return;
+    }
+    if (s->drops[h] < UINT8_MAX) {
         s->drops[h]++;
     }
 }
@@ -169,6 +175,8 @@ static bool sweep_check(sweep_t* s, const char* after) {
     SWEEP_CHECK(count_st == TL_OK && count == s->model.len, "after %s: count %s, %" PRIu64 " of %zu",
                 after, tl_strerror(count_st), count, s->model.len);
     SWEEP_CHECK(valid_st == TL_OK, "after %s: tl_validate returned %s", after, tl_strerror(valid_st));
+    SWEEP_CHECK(s->bad_drops == 0, "after %s: %" PRIu64 " drop(s) of a handle never written or with another "
+                "timestamp", after, s->bad_drops);
     for (tl_handle_t h = 1; h <= s->next_handle; h++) {
         SWEEP_CHECK(s->drops[h] <= s->dead[h], "after %s: handle %" PRIu64 " dropped %d times, deleted %d",
                     after, h, s->drops[h], s->dead[h]);
@@ -198,6 +206,7 @@ static bool sweep_flush(sweep_t* s) {
 
 static bool sweep_append(sweep_t* s, tl_ts_t ts) {
     tl_record_t r = { ts, ++s->next_handle };
+    s->ts_of[r.handle] = ts;
     fi_arm();
     tl_status_t st = tl_append(s->tl, ts, r.handle);
     bool hit = fi_disarm();
@@ -214,6 +223,7 @@ static bool sweep_batch(sweep_t* s, tl_ts_t first, tl_ts_t step, size_t n, uint3
     tl_record_t batch[64];
     for (size_t i = 0; i < n; i++) {
         batch[i] = (tl_record_t){ first + (tl_ts_t)i * step, ++s->next_handle };
+        s->ts_of[batch[i].handle] = batch[i].ts;
     }
     fi_arm();
     tl_status_t st = tl_append_batch(s->tl, batch, n, flags);
