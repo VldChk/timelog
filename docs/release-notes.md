@@ -28,6 +28,7 @@ instructions in the extension than in 1.4.0. Other calls are slower than in
 slower, `len()` and `stats()` 5 to 11 %, and `next_ts()` up to 4 %. A count over
 sealed memruns that hold out-of-order runs is 10 to 20 % slower, where 1.4.0 counted
 wrong. The maintenance of a dense stream after a sparse history is 6 to 8 % slower.
+Each snapshot now costs two more atomic operations, one at its acquire and one at its release (F-347): not timed here.
 
 ### Upgrading from 1.4.0
 
@@ -216,6 +217,10 @@ hourly.close()
   1.4.0 ran them where they did not hang: from a drop that a seal or a compaction fired, `tl_flush()` returned
   `TL_OK` and `tl_maint_step()` `TL_OK` or `TL_EOF`, and `tl_maint_stop()` returned `TL_OK` on a log without a
   worker. To do: make these calls after the callback returns, on a thread of your own.
+- `tl_close()` with a snapshot still open is refused: it logs one `TL_LOG_ERROR` line, frees nothing and returns, and
+  the log and its worker stay as they were. 1.4.0's release build freed the log under the snapshot. To do: release
+  every snapshot, then call `tl_close()`. A close that is refused and never repeated keeps the log's memory and its
+  worker thread.
 - A custom allocator is all or nothing, and `tl_open()` rejects a partial set with `TL_EINVAL`. To do: set
   `malloc_fn`, `realloc_fn` and `free_fn` together.
 - `target_records == 0` now means 65,536, not "adaptive sizing off". To do: for a fixed window set `window_size` and
@@ -1013,6 +1018,18 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   from a callback, and nothing else is checked: appends, deletes and reads
   from a drop work today, and an allocator callback that calls timelog under
   the writer's lock waits forever.
+- `tl_close()` with a snapshot still open is refused in every build (F-347).
+  The core counts the snapshots that `tl_snapshot_acquire()` returned and
+  `tl_snapshot_release()` has not taken back. While one is open, `tl_close()`
+  logs one `TL_LOG_ERROR` line with their number and returns before it stops
+  the worker: nothing is freed, and every call and every open snapshot stay
+  valid. A `tl_close()` after the releases closes the log. A build with
+  `TL_DEBUG` logs the line and then asserts, as it asserted before. 1.4.0's
+  release build did not look: it freed the log, and the next use of the
+  snapshot read freed memory. Without a `log_fn` the refusal is silent.
+  Iterators are not counted. The header now lists once, near its top, the
+  seven rules that stay the caller's own, and each sentence that repeats one
+  names it.
 
 #### C library, build and wheels
 

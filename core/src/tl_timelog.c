@@ -335,9 +335,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl->memview_cache = NULL;
     tl->memview_cache_epoch = 0;
 
-#ifdef TL_DEBUG
     tl_atomic_init_u32(&tl->snapshot_count, 0);
-#endif
 
     tl_atomic_init_u64(&tl->seals_total, 0);
     tl_atomic_init_u64(&tl->ooo_budget_hits, 0);
@@ -414,6 +412,24 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
+    /* A snapshot the caller still holds borrows this log's allocator, which a
+     * close frees with the log (F-347). Looked at before the worker is
+     * stopped, so a refused close changes nothing: release the snapshots and
+     * close again. The assertion is under TL_DEBUG only: in a release build
+     * TL_ASSERT is TL_ASSUME, which would let the compiler drop this branch
+     * (F-112). */
+    uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
+    if (outstanding != 0) {
+        TL_LOG_ERROR("tl_close: %u snapshot(s) not released; release every snapshot "
+                     "before tl_close(): refused, nothing was freed and the log stays open",
+                     (unsigned)outstanding);
+#ifdef TL_DEBUG
+        TL_ASSERT_MSG(outstanding == 0,
+            "tl_close() called with outstanding snapshots - caller must release all snapshots first");
+#endif
+        return;
+    }
+
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -427,12 +443,6 @@ void tl_close(tl_timelog_t* tl) {
                      tl_strerror(stop_st));
         abort();
     }
-
-#ifdef TL_DEBUG
-    uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
-    TL_ASSERT_MSG(outstanding == 0,
-        "tl_close() called with outstanding snapshots - caller must release all snapshots first");
-#endif
 
     /* Contract: on_drop_handle fires only for tombstone-driven physical
      * deletes, at a seal, flush or compaction (F-029). Records still present at
@@ -1258,13 +1268,23 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
         return TL_EINVAL;
     }
 
-    return tl_snapshot_acquire_internal((tl_timelog_t*)tl,
-                                        (tl_alloc_ctx_t*)&tl->alloc,
-                                        out);
+    tl_status_t st = tl_snapshot_acquire_internal((tl_timelog_t*)tl,
+                                                  (tl_alloc_ctx_t*)&tl->alloc,
+                                                  out);
+    if (st == TL_OK) {
+        /* One of the caller's: tl_close() refuses while it is open (F-347). */
+        tl_atomic_fetch_add_u32(&((tl_timelog_t*)tl)->snapshot_count, 1, TL_MO_RELAXED);
+    }
+    return st;
 }
 
 void tl_snapshot_release(tl_snapshot_t* s) {
+    tl_timelog_t* tl = (s != NULL) ? (tl_timelog_t*)s->parent : NULL;
     tl_snapshot_release_internal(s);
+    if (tl != NULL) {
+        /* Last: the release above still used the log's allocator. */
+        tl_atomic_fetch_sub_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);
+    }
 }
 
 /*===========================================================================

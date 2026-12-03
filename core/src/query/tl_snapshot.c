@@ -167,7 +167,6 @@ tl_status_t tl_snapshot_acquire_internal(struct tl_timelog* tl,
 
 #ifdef TL_DEBUG
     tl_atomic_init_u32(&snap->iter_count, 0);
-    tl_atomic_fetch_add_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);
 #endif
 
     *out = snap;
@@ -182,9 +181,6 @@ void tl_snapshot_release_internal(tl_snapshot_t* snap) {
 #ifdef TL_DEBUG
     TL_ASSERT(tl_atomic_load_relaxed_u32(&snap->iter_count) == 0 &&
               "Outstanding iterators on snapshot release");
-    if (snap->parent != NULL) {
-        tl_atomic_fetch_sub_u32(&((struct tl_timelog*)snap->parent)->snapshot_count, 1, TL_MO_RELAXED);
-    }
 #endif
 
     tl_memview_shared_release(snap->memview);

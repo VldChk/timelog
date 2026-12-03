@@ -233,15 +233,15 @@ struct tl_timelog {
     tl_atomic_u64   compaction_select_no_work;
     tl_atomic_u64   maint_failures;             /* Failed worker flush/compaction attempts. */
 
-#ifdef TL_DEBUG
     /*-----------------------------------------------------------------------
-     * Debug-only outstanding snapshot count, used by tl_close() to fire
-     * an assertion when callers forget to release their snapshots before
-     * tearing the engine down. Atomic because snapshots can be acquired
-     * and released from arbitrary threads.
+     * The caller's open snapshots (F-347): tl_snapshot_acquire() counts one,
+     * tl_snapshot_release() uncounts it, and tl_close() refuses while any is
+     * open. The engine's own snapshots, a flush's and a compaction's, are not
+     * counted: the worker may hold one when tl_close() looks. Atomic because
+     * snapshots are acquired and released from arbitrary threads; relaxed,
+     * the count orders nothing.
      *-----------------------------------------------------------------------*/
     tl_atomic_u32   snapshot_count;
-#endif
 };
 
 /* The log this thread runs a callback of; defined in tl_timelog.c. */

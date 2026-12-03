@@ -47,13 +47,16 @@ extern "C" {
  *
  * Concurrency contract:
  * - Writes (tl_append*, tl_delete*, tl_wait_backpressure, tl_flush, tl_compact):
- *   Single-writer required. Caller must serialize writes externally.
+ *   Single-writer required. Caller must serialize writes externally
+ *   (caller's rule 1).
  *
  * - Reads (tl_snapshot_acquire, tl_iter_*, tl_scan_*, tl_min/max/next/prev_ts):
  *   Thread-safe. Multiple concurrent readers are supported via snapshots.
  *
  * - Snapshots:
- *   Iterators derived from a snapshot must be destroyed before releasing it.
+ *   Iterators derived from a snapshot must be destroyed before releasing it
+ *   (caller's rule 4). Every snapshot is released before tl_close(), which
+ *   is refused while one is open (see tl_close).
  *
  * - Maintenance (tl_maint_start, tl_maint_stop):
  *   Thread-safe. See function docs for mode constraints and idempotency.
@@ -63,18 +66,56 @@ extern "C" {
  *
  * - Lifecycle (tl_close):
  *   NOT thread-safe. tl_close() must not race with any other API call on
- *   the same instance. Caller must ensure exclusive access during close.
+ *   the same instance. Caller must ensure exclusive access during close
+ *   (caller's rules 2 and 3).
  *
  * - fork():
  *   A child process supports only tl_close() on an instance it inherited
  *   (see tl_close). Open a new instance in the child.
  *
  * - Callbacks (on_drop_handle, log_fn, the allocator):
- *   on_drop_handle and the allocator must not call timelog (see each). Four
- *   calls on the same log are refused when the calling thread is inside
- *   on_drop_handle or is the log's maintenance worker: tl_flush,
- *   tl_maint_step and tl_maint_stop return TL_ESTATE, and tl_close logs an
- *   error and returns (see tl_on_drop_fn). Nothing else is checked.
+ *   None may call timelog (caller's rule 5; see each). Four calls on the
+ *   same log are refused when the calling thread is inside on_drop_handle or
+ *   is the log's maintenance worker: tl_flush, tl_maint_step and
+ *   tl_maint_stop return TL_ESTATE, and tl_close logs an error and returns
+ *   (see tl_on_drop_fn). Nothing else is checked.
+ *===========================================================================*/
+
+/*===========================================================================
+ * The caller's rules
+ *
+ * Seven rules are the caller's own. The library cannot check them, or checks
+ * only what a rule names: no call returns an error for a break, and what
+ * follows is a crash, a hang, a leak, or lost or wrong records. Each is
+ * written once, here; a sentence of this header that repeats one says
+ * "caller's rule N".
+ *
+ * 1. One writer. The caller serializes the write and maintenance calls on an
+ *    instance: tl_append*, tl_delete*, tl_wait_backpressure, tl_flush,
+ *    tl_compact and tl_maint_step. Reads run beside them.
+ * 2. tl_close() alone. While it runs, no other thread is inside any call on
+ *    the instance.
+ * 3. Nothing after tl_close(). A close that was not refused frees the
+ *    instance: any later use of it, tl_close() included, reads freed memory.
+ * 4. Iterators before their snapshot, and one release. Every iterator of a
+ *    snapshot is destroyed before tl_snapshot_release() of it, and a
+ *    snapshot is released once. A build with TL_DEBUG asserts that no
+ *    iterator is left; a release build does not look.
+ * 5. Callbacks. on_drop_handle, log_fn and the allocator functions are
+ *    thread-safe and never call timelog; each has rules of its own where it
+ *    is declared. Four calls from a callback are refused (see tl_on_drop_fn);
+ *    no other call is checked.
+ * 6. Payloads. A handle is an opaque token: timelog never reads or frees
+ *    what it stands for. on_drop_handle reports the records a delete
+ *    physically removed, which an open snapshot may still yield; tl_close()
+ *    reports none. Keep track of the handles you store.
+ * 7. One header. Code is built against the header of the library it links:
+ *    structs grow between releases (tl_stats_t in 1.5), and code built
+ *    against an older header must be rebuilt. Nothing checks it in a static
+ *    link.
+ *
+ * Checked since 1.5, in every build: tl_close() with a snapshot of the
+ * caller's still open is refused, and the log stays as it was (see tl_close).
  *===========================================================================*/
 
 /*===========================================================================
@@ -229,7 +270,8 @@ typedef enum tl_log_level {
  * some internal paths call them while holding timelog mutexes. Implementations
  * must therefore be thread-safe, non-reentrant, bounded, and C-only: they must
  * not call back into timelog APIs, acquire application locks that can call
- * timelog, or execute Python/runtime callbacks from language bindings.
+ * timelog, or execute Python/runtime callbacks from language bindings
+ * (caller's rule 5).
  */
 typedef struct tl_allocator {
     void* ctx;
@@ -242,8 +284,9 @@ typedef struct tl_allocator {
 /**
  * Log callback. Called from API callers' threads and from the maintenance
  * worker (its failures log one TL_LOG_WARN per failure streak), so it must be
- * thread-safe. On the worker's thread the four calls that tl_on_drop_fn names
- * are refused in it as well.
+ * thread-safe, and it must not call timelog (caller's rule 5). On the
+ * worker's thread the four calls that tl_on_drop_fn names are refused in it
+ * as well.
  */
 typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
 
@@ -264,14 +307,16 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  * fire drops until the join ends.
  *
  * WARNING: Existing snapshots may still reference the handle. Do NOT free
- * the payload immediately. Use epoch-based reclamation or reference counting.
+ * the payload immediately. Use epoch-based reclamation or reference counting
+ * (caller's rule 6).
  *
  * Threading: two threads may run it at once, a writer's seal and the worker's
  * flush or compaction, so it must be thread-safe. It runs outside the locks the
  * engine's readers and writers take (a flush still holds its own flush lock).
- * Must not call back into timelog APIs, and must not block on a lock that any
- * thread may hold around its timelog calls: a write that seals runs it on the
- * writer's own thread, inside tl_append*() or tl_delete*().
+ * Must not call back into timelog APIs (caller's rule 5), and must not block
+ * on a lock that any thread may hold around its timelog calls: a write that
+ * seals runs it on the writer's own thread, inside tl_append*() or
+ * tl_delete*().
  *
  * A call from it on the same log (F-337): tl_flush(), tl_maint_step() and
  * tl_maint_stop() return TL_ESTATE and do nothing; tl_close() logs one
@@ -292,7 +337,8 @@ typedef void (*tl_log_fn)(void* ctx, int level, const char* msg);
  *
  * Lifetime: Caller retains ownership of handles not covered by tombstones.
  * At tl_close(), remaining records are NOT reported via this callback;
- * track inserted handles independently if cleanup-at-close is needed.
+ * track inserted handles independently if cleanup-at-close is needed
+ * (caller's rule 6).
  *
  * @param ctx    User-provided context (from tl_config_t.on_drop_ctx)
  * @param ts     Timestamp of the dropped record
@@ -429,7 +475,8 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  * @param tl Instance to close (NULL is safe)
  *
  * The call frees the instance: any later use of tl, by any API call
- * including tl_close() itself, is undefined behaviour.
+ * including tl_close() itself, is undefined behaviour (caller's rule 3). The
+ * two refusals below free nothing and leave tl valid.
  *
  * DATA LOSS WARNING:
  * Timelog is an in-memory engine. tl_close() discards all records, flushed or
@@ -438,10 +485,18 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  * tl_close().
  *
  * Preconditions:
- * - All snapshots and iterators must be released before calling tl_close().
- *   A release build does not check it: tl_close() frees the log, and the next
- *   use of a snapshot or iterator left open is undefined behaviour. A build
- *   with TL_DEBUG counts the snapshots and asserts that none is outstanding.
+ * - Every snapshot is released before tl_close(): each tl_snapshot_acquire()
+ *   that returned TL_OK has had its tl_snapshot_release(). With one still
+ *   open tl_close() is refused (F-347): it logs one TL_LOG_ERROR line with
+ *   their number and returns. Nothing was freed or stopped: the worker runs,
+ *   every call and every open snapshot stay valid, and a tl_close() after
+ *   the releases closes the log. Every build refuses; a build with TL_DEBUG
+ *   then asserts, which aborts. The call returns no status: without a log_fn
+ *   the refusal is silent, and a log that is never closed again leaks.
+ *   Before 1.5 a release build did not look and freed the log under the
+ *   snapshot. tl_close() reads the number once, with no lock, before it
+ *   stops the worker: a release that races it breaks caller's rule 2.
+ *   Iterators are not counted: caller's rule 4.
  * - Background maintenance (if enabled) will be stopped automatically
  * - Not from a callback of this log: on a thread that is inside
  *   on_drop_handle, or that is the log's maintenance worker, tl_close() logs
@@ -449,10 +504,11 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
  *   freed (F-337). The call returns no status: do not call it there.
  *
  * Thread Safety:
- * - tl_close() must NOT race with any other API call on the same instance.
- *   The caller must ensure no other thread is calling tl_append, tl_flush,
- *   tl_snapshot_acquire, tl_maint_start, tl_maint_stop, or any other API
- *   while tl_close() is executing.
+ * - tl_close() must NOT race with any other API call on the same instance
+ *   (caller's rule 2). The caller must ensure no other thread is calling
+ *   tl_append, tl_flush, tl_snapshot_acquire, tl_snapshot_release,
+ *   tl_maint_start, tl_maint_stop, or any other API while tl_close() is
+ *   executing.
  * - This is consistent with the single-writer model: external coordination
  *   is required for lifecycle transitions.
  * - If internal worker stop does not return TL_OK, close aborts rather than
@@ -466,7 +522,7 @@ TL_API tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out);
 TL_API void tl_close(tl_timelog_t* tl);
 
 /*===========================================================================
- * Write API (single-writer externally required)
+ * Write API (single-writer externally required: caller's rule 1)
  *===========================================================================*/
 
 /*
@@ -599,13 +655,17 @@ TL_API tl_status_t tl_compact(tl_timelog_t* tl);
  * memtable's in-order buffer at its capacity included (up to 1.5x
  * memtable_max_bytes at power-of-two sizes while seals succeed), and the
  * snapshots acquired between two growths of that buffer share it.
+ * A snapshot that this call returned with TL_OK is open until its
+ * tl_snapshot_release(), and tl_close() is refused while one is open (see
+ * tl_close). A call that fails opens nothing.
  */
 TL_API tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out);
 
 /**
- * Release a snapshot. All iterators derived from it must be destroyed first.
- * The snapshot pointer is single-owner; callers must not release the same
- * snapshot concurrently or more than once.
+ * Release a snapshot (NULL is safe). All iterators derived from it must be
+ * destroyed first. The snapshot pointer is single-owner; callers must not
+ * release the same snapshot concurrently or more than once (caller's rule
+ * 4).
  */
 TL_API void tl_snapshot_release(tl_snapshot_t* s);
 
@@ -928,7 +988,8 @@ typedef struct tl_stats {
     uint32_t adaptive_failures;        /* 0 since 1.5 */
 
     /* Added in 1.5.0 at the end, so older fields keep their offsets; code
-     * built against an older header must be rebuilt (the struct grew). */
+     * built against an older header must be rebuilt (the struct grew:
+     * caller's rule 7). */
     uint64_t maint_failures;           /* Failed background flush/compaction
                                         * attempts; each one backed off */
 } tl_stats_t;

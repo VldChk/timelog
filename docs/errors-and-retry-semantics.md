@@ -36,6 +36,9 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation; the
   and did nothing: the thread is inside `on_drop_handle` of the same log, or is its maintenance worker. Make the
   call after the callback returns. `tl_close()` there logs one `TL_LOG_ERROR` line and leaves the log open. C only:
   the Python binding runs no Python code in these callbacks.
+- `tl_close()` with a snapshot still open is refused in the same way: one `TL_LOG_ERROR` line, nothing freed, the log
+  and its worker as they were. Release the snapshots, then call it again. C only: Python's `close()` raises
+  `TimelogError` while a reader is open, before the core is asked.
 - The background worker retries a failed step with backoff (10 ms doubling to 100 ms, so at most about 10
   attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
   and compaction), and counts each failure in `tl_stats_t.maint_failures` /

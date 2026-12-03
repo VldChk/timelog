@@ -1,5 +1,6 @@
 /*===========================================================================
- * test_alloc_sweep.c - The public API under allocation failure (F-087, F-022)
+ * test_alloc_sweep.c - The public API under allocation failure (F-087, F-022,
+ * F-347)
  *
  * Each script runs once per allocation its calls make: run k fails the k-th
  * allocation, or, sticky, that one and the rest of its call. A call under
@@ -11,6 +12,8 @@
  *===========================================================================*/
 
 #include "test_harness.h"
+#include "internal/tl_atomic.h"
+#include "internal/tl_timelog_internal.h"   /* snapshot_count, for F-347 */
 
 #include <inttypes.h>
 
@@ -480,9 +483,9 @@ static bool script_compact(sweep_t* s) {
     return true;
 }
 
-/* Every read over L1, L0, a sealed run, the active run, out-of-order records
- * and tombstones at once. */
-static bool script_reads(sweep_t* s) {
+/* L1, L0, a sealed run, the active run, out-of-order records and tombstones
+ * at once, written with the allocator whole. */
+static bool sweep_setup_reads(sweep_t* s) {
     g_fi.setup = true;
     bool ok = true;
     for (tl_ts_t i = 0; ok && i < 40; i++) {
@@ -501,11 +504,42 @@ static bool script_reads(sweep_t* s) {
     }
     ok = ok && sweep_delete(s, 40, 60) && sweep_delete(s, 240, 260);
     g_fi.setup = false;
-    return ok &&
+    return ok;
+}
+
+/* Every read over them. */
+static bool script_reads(sweep_t* s) {
+    return sweep_setup_reads(s) &&
            sweep_iter(s, TL_TS_MIN, TL_TS_MAX, false) && sweep_iter(s, 30, 400, false) &&
            sweep_iter(s, 11, 12, true) && sweep_iter(s, 205, 206, true) && sweep_iter(s, 500, 501, true) &&
            sweep_count(s, 0, 700) && sweep_count(s, 45, 245) &&
            sweep_nav(s, 50) && sweep_nav(s, 250) && sweep_nav(s, 0) && sweep_nav(s, 1000);
+}
+
+/* tl_snapshot_acquire() under failure (F-347): a snapshot that counts once
+ * until its release, or TL_ENOMEM and nothing counted. A count left up would
+ * make every later tl_close() refuse; the one that ends the run frees every
+ * block. Twice: the first builds the memview, the second finds it cached. */
+static bool script_snapshots(sweep_t* s) {
+    if (!sweep_setup_reads(s)) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        tl_snapshot_t* snap = NULL;
+        fi_arm();
+        tl_status_t st = tl_snapshot_acquire(s->tl, &snap);
+        bool hit = fi_disarm();
+        if (!sweep_status(s, "tl_snapshot_acquire", st, hit, st == TL_OK)) {
+            return false;
+        }
+        uint32_t counted = tl_atomic_load_relaxed_u32(&s->tl->snapshot_count);
+        SWEEP_CHECK(counted == (st == TL_OK ? 1u : 0u), "tl_snapshot_acquire returned %s with %u snapshot(s) counted",
+                    tl_strerror(st), (unsigned)counted);
+        tl_snapshot_release(snap);   /* NULL after a failure: a no-op */
+        counted = tl_atomic_load_relaxed_u32(&s->tl->snapshot_count);
+        SWEEP_CHECK(counted == 0, "%u snapshot(s) counted after the release", (unsigned)counted);
+    }
+    return true;
 }
 
 /* A reader holds a snapshot across the writes, so the active run and the
@@ -656,6 +690,10 @@ TEST_DECLARE(f087_sweep_held_reader) {
     sweep("writes under a held reader", script_held_reader, SWEEP_MEMTABLE_BYTES, 10);
 }
 
+TEST_DECLARE(f347_sweep_snapshot_acquire) {
+    sweep("tl_snapshot_acquire", script_snapshots, SWEEP_MEMTABLE_BYTES, 3);
+}
+
 void run_alloc_sweep_tests(void) {
     RUN_TEST(f087_sweep_open);
     RUN_TEST(f087_sweep_append);
@@ -664,4 +702,5 @@ void run_alloc_sweep_tests(void) {
     RUN_TEST(f087_sweep_compact);
     RUN_TEST(f087_sweep_reads);
     RUN_TEST(f087_sweep_held_reader);
+    RUN_TEST(f347_sweep_snapshot_acquire);
 }

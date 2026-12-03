@@ -4574,6 +4574,25 @@ mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", " 
     why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
         "(f337_compaction_drop_calls_are_refused)")
 
+# ---- contract round 2, unit S2 (F-347): tl_close() with a snapshot of the caller's open ----------------------------
+_F347 = "f347_close_with_a_snapshot_is_refused"
+for _name, _old, _new, _test, _why in [
+    ("F-347-close", "    if (outstanding != 0) {\n", "    if (0) {   /* MUTANT */\n", _F347,
+     "tl_close() does not look at the count: it frees the log under the caller's three snapshots"),
+    ("F-347-acquire", "        tl_atomic_fetch_add_u32(&((tl_timelog_t*)tl)->snapshot_count, 1, TL_MO_RELAXED);\n",
+     "        /* MUTANT */\n", _F347,
+     "an acquired snapshot is not counted: the first release takes the count below zero, and the refusal's line "
+     "counts 4294967295 snapshots for three"),
+    ("F-347-acquire-failed", "    if (st == TL_OK) {\n        /* One of the caller's",
+     "    if (1) {   /* MUTANT */\n        /* One of the caller's", "f347_sweep_snapshot_acquire",
+     "a failed tl_snapshot_acquire() counts a snapshot nobody holds: every later tl_close() is refused"),
+    ("F-347-release", "        tl_atomic_fetch_sub_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);\n",
+     "        /* MUTANT */\n", _F347,
+     "a released snapshot stays counted, tl_count()'s own too: the refusal's line counts four for three, and a "
+     "close after every release is refused"),
+]:
+    mut(_name, "core", "killed", (TL, _old, _new), only(_test), why=f"{_why} ({_test})")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its
