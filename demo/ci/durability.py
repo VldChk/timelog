@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import _thread
 import argparse
+import builtins
 import concurrent.futures as cf
 import ctypes
 import dataclasses
@@ -946,7 +947,9 @@ class Program:
         """each() at each of the last 61 depths json reaches, its call made there (at_depth). 3.12 and 3.13 count C
         recursion: this thread. 3.14+ checks the stack itself: a 512 KiB thread, laid out alike every run. No module
         may be imported there: cut off, an import can leave CPython's lock held, and the process hangs at exit
-        (F-289), so every module this path reaches is imported before, and a new one fails the program."""
+        (F-289), so every module this path reaches is imported before, and a new one fails the program. So does
+        every import statement the package's own code runs there, of a module loaded or not: an earlier program of
+        the child may have loaded it, a user's process may not (dur-q-10)."""
         def sweep():
             lo, hi = 1, 2
             while fits(hi):
@@ -957,7 +960,13 @@ class Program:
             for d in range(lo - 60, lo + 1):
                 self.depth = d
                 each()
-        mods, err = set(sys.modules), []
+        mods, err, ran, real = set(sys.modules), [], [], builtins.__import__
+
+        def spy(name, globals=None, *args, **kw):
+            if str((globals or {}).get("__name__", "")).partition(".")[0] == "timelog":
+                ran.append(name)
+            return real(name, globals, *args, **kw)
+        builtins.__import__ = spy
         try:
             if sys.version_info < (3, 14):
                 sweep()
@@ -976,9 +985,10 @@ class Program:
                 if err:
                     raise err[0]
         finally:
-            self.depth = None
+            self.depth, builtins.__import__ = None, real
         self.c["stackends"] += 1
-        expect(set(sys.modules) <= mods, f"a call at the stack's end imported {sorted(set(sys.modules) - mods)}")
+        expect(not ran and set(sys.modules) <= mods,
+               f"a call at the stack's end imported {sorted({*ran} | set(sys.modules) - mods)}")
 
     def arm(self, act, on):
         ACT[0], self.inflight = act, on   # a timer's Ctrl-C lands only in the call

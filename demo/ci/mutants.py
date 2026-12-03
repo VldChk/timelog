@@ -266,6 +266,7 @@ _DUR_KILLS = {
                                                                                        "q2-flush-converted",
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
+        "a call at the stack's end imported": "imp-edge q10-import-warm",
     },
     "durability-ft": {
         "are off their baseline": "F-092",
@@ -4881,6 +4882,22 @@ mut("q3-shared-fresh", "durability-nomem", "killed",   # lens r's plant R3
 for _n in ("F-287-shared-notes", "F-287-shared-cause"):
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-nomem", "killed", *_r["edits"], why=_r["why"])
+# DUR-Q-10: at the stack's end an import statement the package's code runs fails the program, of a module loaded or
+# not: an earlier program of the child may have loaded it (Program.edge's spy on builtins.__import__)
+mut("imp-edge", "durability", "killed",   # lens q's plant
+    (PYF, "        except BaseException as e:      # an extend() the input ran left its note (F-266)\n"
+          "            _CTimelog._renote(self, e, None)\n",
+     "        except BaseException as e:      # an extend() the input ran left its note (F-266)\n"
+     "            import colorsys  # noqa: F401 - MUTANT: a lazy import on the error path\n"
+     "            _CTimelog._renote(self, e, None)\n"),
+    why="an import in extend()'s first except clause, an F-289 class regression: cut off at the stack's end it can "
+        "leave the import lock held; once an earlier program of the child loaded the module, only the spy sees it")
+mut("q10-import-warm", "durability", "killed",
+    ("python/timelog/_api.py", "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n",
+     "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n"
+     "        import warnings   # noqa: F401  MUTANT: an import statement at the stack's end, of a loaded module\n"),
+    why="an import statement of a module every process has loaded, in a delete bound's except clause: sys.modules "
+        "never changes there, the import statement runs")
 # DUR-Q-12: delete() applies the kind's then at caller()'s delete sites 4 and 7, as write() does
 mut("m12-delete-cause", "durability", "killed",
     ("python/timelog/_api.py",
