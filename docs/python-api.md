@@ -123,8 +123,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   open log takes. An argument that is wrong by itself can raise its own `TypeError`, `ValueError` or
   `OverflowError` first, as on an open log: `range(5, 1)` and `append("x", obj)` do, where `delete(5, 1)` raises
   `TimelogError`. The attributes still read (`closed`, `time_unit`, `maintenance_mode`, `busy_policy`,
-  `retired_queue_len`, `alloc_failures`, `busy_events`), `close()` again returns, `bool(log)` is `False` and
-  `repr(log)` reads `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
+  `retired_queue_len`, `alloc_failures`, `busy_events`, `min_ts_floor`, `extend_skipped`), `close()` again returns,
+  `bool(log)` is `False` and `repr(log)` reads `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
   a closed `PageSpan` raises `ValueError` from its attributes, its timestamps and its objects view, while `len(span)`
   is 0.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
