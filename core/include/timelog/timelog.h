@@ -85,8 +85,8 @@ extern "C" {
  * The caller's rules
  *
  * Seven rules are the caller's own. The library cannot check them, or checks
- * only what a rule names: no call returns an error for a break, and what
- * follows is a crash, a hang, a leak, or lost or wrong records. Each is
+ * only what a rule names: a break it does not check returns no error, and
+ * what follows is a crash, a hang, a leak, or lost or wrong records. Each is
  * written once, here; a sentence of this header that repeats one says
  * "caller's rule N".
  *
