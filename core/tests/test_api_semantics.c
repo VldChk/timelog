@@ -2666,7 +2666,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f114_config_rejects_nan_threshold);
     RUN_TEST(f153_config_rejects_degenerate_sizes);
 
-    /* Lifecycle (7 tests) */
+    /* Lifecycle (8 tests) */
     RUN_TEST(api_open_null_out_returns_einval);
     RUN_TEST(api_open_with_defaults);
     RUN_TEST(api_open_with_explicit_config);
@@ -2686,7 +2686,7 @@ void run_api_semantics_tests(void) {
     /* Timestamp type (1 test) */
     RUN_TEST(api_timestamp_type_range);
 
-    /* Write path API (6 tests) */
+    /* Write path API (8 tests) */
     RUN_TEST(api_write_append_single);
     RUN_TEST(api_write_append_batch);
     RUN_TEST(f010_append_at_ts_max_is_rejected);
