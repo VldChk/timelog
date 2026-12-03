@@ -249,7 +249,10 @@ _DUR_KILLS = {
         "reversed, is not empty": "v-rv-slice",
         r"\[-?\d+, -?\d+\) differs from the ledger's": "v-nb-zero",
         r"extend\(\) skipped \d+ row and extend_skipped counted": "v-skip-uncounted",
-        r"floors - .*\bki_wait \d+ <": "c28-nosig",
+        r"floors - .*\bki_wait \d+ <": "c28-nosig c28-nowait",
+        r"floors - .*\bki_flush \d+ <": "q5-noflush",
+        r"a write of \d+ row\(s\) raised TimelogError: another write's TimelogBusyError": "q2-kb-converted "
+                                                                                       "q2-flush-converted",
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
     },
@@ -4711,6 +4714,41 @@ mut("q1-mem-keeps", "durability", "killed",
      "        Py_XDECREF(all);\n"),
     why="the fresh MemoryError that F-264 raises keeps the notes of the one it replaces, another extend()'s too: a "
         "write that stored no row reports that call's count")
+# DUR-Q-2: a signal handler's TimelogBusyError in a write's wait or busy flush passes as it is, the write stored
+mut("q2-kb-converted", "durability", "killed",
+    (PYT, "        return -1;   /* a Ctrl-C in the write's wait (tl_py_unlock_after_write) */",
+     "        (void)tl_py_not_own(self, 0);   /* lens q q2: the wait's signal error through the notes core too */\n"
+     "        return -1;   /* a Ctrl-C in the write's wait (tl_py_unlock_after_write) */"),
+    why="a handler's TimelogBusyError that lands in a write's wait for backpressure relief comes as TimelogError, "
+        "which says the write stored nothing: a loader retries a stored row (lens q's q2-kb-converted)")
+mut("q2-flush-converted", "durability", "killed",
+    (PYT, "        if (PyErr_CheckSignals() < 0) {\n"
+         "            return -1;   /* a Ctrl-C during the flush, as in the wait above */",
+     "        if (PyErr_CheckSignals() < 0) {\n"
+     "            (void)tl_py_not_own(self, 0);   /* MUTANT */\n"
+     "            return -1;   /* a Ctrl-C during the flush, as in the wait above */"),
+    why="the same in the flush of busy_policy=\"flush\": the handler's busy error comes as TimelogError, and the "
+        "write is stored")
+# DUR-Q-5 (COORD-28): wait_ki's two windows count apart, each with a floor, and backpressure has one
+mut("c28-nowait", "durability", "killed",
+    (PYT, "    if (st != TL_EBUSY || wait_ms == 0) {\n"
+         "        TL_PY_UNLOCK(self);\n"
+         "        return st;\n"
+         "    }",
+     "    if (st != TL_EBUSY || wait_ms == 0 || 1) {   /* lens q c28: no write waits */\n"
+     "        TL_PY_UNLOCK(self);\n"
+     "        return st;\n"
+     "    }"),
+    why="no write waits for backpressure relief: every wait_ki phase ends in a miss and no program fails; the floors "
+        "of ki_wait and backpressure do (lens q's c28-nowait)")
+mut("q5-noflush", "durability", "killed",
+    (PYT, "    if (policy == TL_PY_BUSY_FLUSH) {\n"
+         "        tl_status_t flush_st = tl_py_core_call_best_effort(self, tl_flush);\n",
+     "    if (policy == TL_PY_BUSY_FLUSH) {\n"
+     "        tl_status_t flush_st = self == NULL ? tl_py_core_call_best_effort(self, tl_flush) : TL_OK;   /* "
+     "MUTANT: no flush */\n"),
+    why="busy_policy=\"flush\" runs no flush: no interrupt lands in one and no program fails; the floor of ki_flush "
+        "does")
 # DUR-Q-4: an error other code holds keeps its cause and its context, as its notes (one() of caller())
 for _s in DURABILITY:
     mut("W2-edge-held-cause", _s, "killed",

@@ -83,7 +83,10 @@ MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts":
 # of fewer than 100 programs skips a floor only on the builds SLICE_SKIP names for it, where an unmutated slice missed
 # it (dur-n-12): a build in the same words, its modes and "hooks", sorted and "+"-joined, "" for plain. A counter
 # counts outcomes, not draws (dur-j-9). stackends, edge_recursions and ki_long: at most a third of their lowest rate in
-# the slices below; ki_long's is 2 in 400 programs of the 3.13 hook build (dur-n-2, dur-n-7).
+# the slices below; ki_long's is 2 in 400 programs of the 3.13 hook build (dur-n-2, dur-n-7). ki_wait and ki_flush are
+# wait_ki's two windows, counted apart, and backpressure holds the waits of its log: a product whose writes never wait,
+# or whose busy flush never runs, fails a floor where no program fails (dur-q-5). ki_busy: a handler's busy error that
+# came out of either window as it is (dur-q-2).
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
@@ -95,12 +98,15 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
           ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts+timers"),
-          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts+timers"), ("stackends", .1, ""),
+          ("ki_wait", .025, "interrupts+hooks"), ("ki_flush", .025, "interrupts+hooks"),
+          ("ki_busy", .025, "interrupts+hooks"), ("backpressure", .1, "interrupts+hooks"),
+          ("ki_timer", .05, "interrupts+timers"), ("stackends", .1, ""),
           ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
 SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
               "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
               "flush_races": {"faults+hooks+interrupts+threads"},     # 3.14t hooks, 4 of 10
+              "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts"},                # 3.13 hooks, 8 of 10
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
               "skip_warnings": {"interrupts+threads"},               # 3.14t Release 7, 3.14t-debug 10 of 10
@@ -2558,14 +2564,30 @@ class Program:
         each drop), a write waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there (one that
         comes after the write returned is dropped), or what a server's handler raises: SystemExit, or an error of its
         own (dur-j-13). The write, an append, a bulk_append or an extend(), is stored, an extend() up to its note
-        (stored())."""
+        (stored()). Or the handler writes to a busy log of its own and lets that write's TimelogBusyError out
+        (dur-q-2): from an append's or a bulk_append's wait or busy flush it comes as it is, and the write is stored
+        (docs); an extend()'s is the facade's to convert, so none is drawn there. The two windows count apart, ki_wait
+        and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
         r, done, errs = self.rng, threading.Event(), []
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
-        stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal))
+        stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal, TimelogBusyError))
+        none, bt = self.pid_of(None), [0]
+        if stop is TimelogBusyError:   # its sealed queue full, no worker: each append is stored and raises busy
+            n = r.choice((1, 64))
+            b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"),
+                      {})
+            self.stores.append(b)
+            while not b.log.busy_events:
+                bt[0] += 1
+                self.write(b, [(bt[0], None)], lambda: b.log.append(bt[0], None))
 
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
+                if stop is TimelogBusyError:
+                    bt[0] += 1
+                    b.L.add(bt[0], none)
+                    b.log.append(bt[0], None)
                 raise stop
         os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(r.choice((50_000, 200_000)))
         old = signal.signal(signal.SIGINT, handler)
@@ -2598,7 +2620,18 @@ class Program:
                     errs.append(f"{type(e).__name__}: {e}")
 
             def waited(e, m):   # an outcome, not a draw: the call it interrupted waited (dur-j-9)
-                self.c["ki_wait"] += t.log.stats()["operational"][ev] > ev0
+                hit = t.log.stats()["operational"][ev] > ev0
+                self.c["ki_flush" if busyflush else "ki_wait"] += hit
+                self.c["ki_busy"] += hit and isinstance(e, TimelogBusyError)
+
+            def asis(call):   # write() takes a TimelogBusyError as the write's own, stored: here it is the handler's
+                def run():
+                    try:
+                        call()
+                    except TimelogBusyError as e:
+                        waited(e, n)
+                        raise
+                return run
             holds = Timelog._test_holds()
             k = threading.Thread(target=kick)
             k.start()
@@ -2612,9 +2645,9 @@ class Program:
                     rows = [(ts + j, self.pay()) for j in range(n)]
                     tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
                     ev0 = t.log.stats()["operational"][ev]
-                    self.write(t, rows, (lambda: t.log.append(*rows[0])) if n == 1 else
-                               (lambda: t.log.bulk_append(tl, objs)) if n == 64 else (lambda: t.log.extend(rows)),
-                               extend=n == 1500, then=waited)
+                    self.write(t, rows, asis((lambda: t.log.append(*rows[0])) if n == 1 else
+                                             (lambda: t.log.bulk_append(tl, objs)) if n == 64 else
+                                             (lambda: t.log.extend(rows))), extend=n == 1500, then=waited)
                     ts += n
                     if t.log.stats()["operational"][ev]:
                         break
@@ -2630,9 +2663,11 @@ class Program:
         finally:
             del os.environ["TL_PY_TEST_DROP_HOLD_US"]
             signal.signal(signal.SIGINT, old)
+        self.c["backpressure"] += t.log.stats()["operational"]["backpressure_waits"]
         self.check()
-        self.stores.remove(t)
-        self.close(t)
+        for x in (t, b) if stop is TimelogBusyError else (t,):
+            self.stores.remove(x)
+            self.close(x)
 
     # ---- threads ------------------------------------------------------------------------------------------------
     def p_threads(self):
