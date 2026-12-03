@@ -560,14 +560,16 @@ def test_f230_to_numpy_without_numpy_names_the_extra(monkeypatch):
         log.to_numpy()
 
 
-def test_f304_a_numpy_that_lacks_a_module_of_its_own_is_not_called_missing(monkeypatch, tmp_path):
+@pytest.mark.parametrize("missing", ["a_dependency_that_is_missing", "numpy.a_part_that_is_missing"])
+def test_f304_a_numpy_that_lacks_a_module_of_its_own_is_not_called_missing(missing, monkeypatch, tmp_path):
     # F-304: every ModuleNotFoundError of the import became "to_numpy() needs numpy: pip install ...", so a numpy
     # that is installed and fails on another missing module got advice that is false and hid the module's name.
+    # A missing part of numpy itself is the same case: numpy is installed, so the advice to install it is false.
     (tmp_path / "numpy").mkdir()
-    (tmp_path / "numpy" / "__init__.py").write_text("import a_dependency_that_is_missing\n")
+    (tmp_path / "numpy" / "__init__.py").write_text(f"import {missing}\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "numpy", raising=False)   # the import runs again, and finds this one first
     with Timelog(maintenance="disabled") as log, pytest.raises(ModuleNotFoundError) as exc_info:
         log.to_numpy()
-    assert exc_info.value.name == "a_dependency_that_is_missing"
+    assert exc_info.value.name == missing
     assert "timelog-lib" not in str(exc_info.value) and exc_info.value.__cause__ is None
