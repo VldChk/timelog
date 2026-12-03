@@ -1652,6 +1652,23 @@ class TestReopenConfig:
         fresh.__init__(maintenance="disabled")
         fresh.close()
 
+    def test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor(self):
+        """F-300: the facade converts min_ts itself, before the native open, so a reopen() or configure() whose
+        min_ts it refuses opens nothing and saves nothing: the log stays closed with the floor it had, and a reopen()
+        with no argument opens it with that floor."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", min_ts=5)
+        log.close()
+        for method, bad in (("reopen", "x"), ("configure", 1.5), ("reopen", 2**63)):
+            with pytest.raises((TypeError, OverflowError)):
+                getattr(log, method)(min_ts=bad)
+            assert log.closed, f"{method}(min_ts={bad!r}): the log is open"
+            assert log._options["min_ts"] == 5, f"{method}(min_ts={bad!r}): the saved floor changed"
+            log.reopen()
+            assert log.min_ts_floor == 5
+            log.close()
+
     def test_f302_reopen_reads_no_option_it_was_not_passed(self):
         """F-302: the log saved each option as it was passed, so a reopen() that did not pass it converted it again:
         an object with __index__ or __float__ was asked a second time, and the log reopened with another value or
