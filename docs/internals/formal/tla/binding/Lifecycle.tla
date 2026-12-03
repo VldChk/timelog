@@ -94,7 +94,7 @@ variables
   lref = Cardinality(StartLVars) + Cardinality({i \in Rds : StartReaders[i] # "none"})
          + (IF Cycle = "log" THEN 1 ELSE 0),
   core = "none", opbusy = FALSE, opl = "none",
-  \* engines: one per open; the engine context's refcount; the worker (tt:1944-2062)
+  \* engines: one per open; the engine context's refcount; the worker (tt:1953-2071)
   eng = [e \in Engs |-> IF e = 1 THEN (IF Start \in {"open", "finreader"} THEN "open" ELSE "freed") ELSE "none"],
   ecnt = [e \in Engs |-> IF e = 1 /\ Start \in {"open", "finreader"}
                           THEN (IF Start = "open" THEN 1 ELSE 0) + Cardinality({i \in Rds : StartReaders[i] # "none"}) ELSE 0],
@@ -233,18 +233,18 @@ UP1: if (park[upC] # {}) {                                            \* 1.4.0: 
 }
 
 \* ---------------- the engine ----------------
-\* tl_py_engine_ctx_close (pt:135-151), tl_close (tt:394-469)
+\* tl_py_engine_ctx_close (pt:135-151), tl_close (tt:401-476)
 procedure CloseEngine(ceE, ceAllow)
 {
 CE0: if (ceAllow) { ts[self] := "det"; };                             \* Py_BEGIN_ALLOW_THREADS (pt:145)
-CE1: if (forked /\ Variant # "F030") { goto CEre; }                 \* a fork child leaves it to its exit (tt:405-407)
+CE1: if (forked /\ Variant # "F030") { goto CEre; }                 \* a fork child leaves it to its exit (tt:412-414)
      else if (eng[ceE] = "freed") { uaf := uaf \cup {"tl_close of a freed engine"}; goto CEre; }
-     else if (kst[ceE] = "stopping") { crash := "tl_close aborts: the worker is being stopped (tt:440-445)"; goto CEre; }
-     else if (kst[ceE] = "run") { kst[ceE] := "stopping"; }          \* tl_maint_stop (tt:2010-2062)
+     else if (kst[ceE] = "stopping") { crash := "tl_close aborts: the worker is being stopped (tt:447-452)"; goto CEre; }
+     else if (kst[ceE] = "run") { kst[ceE] := "stopping"; }          \* tl_maint_stop (tt:2019-2071)
      else { goto CEfree; };
-CE2: await ~kgone[ceE];                                               \* tl_thread_join (tt:2050)
+CE2: await ~kgone[ceE];                                               \* tl_thread_join (tt:2059)
      kst[ceE] := "stopped";
-CEfree: eng[ceE] := "freed";                                          \* free_fn(tl) (tt:468)
+CEfree: eng[ceE] := "freed";                                          \* free_fn(tl) (tt:475)
 CEre: if (ceAllow) { call Reattach(); };
 CEret: return;
 }
@@ -630,7 +630,7 @@ SM2: if (lw[self] = "closed") { return; }
        smC := lhctx; smE := ltl; hcnt[lhctx] := hcnt[lhctx] + 1;
        opbusy := TRUE; opl := self; core := "none"; ts[self] := "det";
      };
-SM3: if (kst[smE] = "run") { kst[smE] := "stopping"; } else { goto SM5; };   \* tl_maint_stop (tt:2010-2062)
+SM3: if (kst[smE] = "run") { kst[smE] := "stopping"; } else { goto SM5; };   \* tl_maint_stop (tt:2019-2071)
 SM4: await ~kgone[smE]; kst[smE] := "stopped";
 SM5: opbusy := FALSE; opl := "none";
 SM6: call Reattach();
@@ -645,7 +645,7 @@ procedure StartMaint()
 ST1: call LockWritable();
 ST2: if (lw[self] = "closed") { return; }
      else {
-       if (~forked /\ kst[ltl] = "stopped") { kst[ltl] := "run"; };   \* tt:1944-1996
+       if (~forked /\ kst[ltl] = "stopped") { kst[ltl] := "run"; };   \* tt:1953-2005
        core := "none";
        return;
      };
@@ -1505,7 +1505,7 @@ CE1(self) == /\ pc[self] = "CE1"
                                    /\ pc' = [pc EXCEPT ![self] = "CEre"]
                                    /\ UNCHANGED << kst, crash >>
                               ELSE /\ IF kst[ceE[self]] = "stopping"
-                                         THEN /\ crash' = "tl_close aborts: the worker is being stopped (tt:440-445)"
+                                         THEN /\ crash' = "tl_close aborts: the worker is being stopped (tt:447-452)"
                                               /\ pc' = [pc EXCEPT ![self] = "CEre"]
                                               /\ kst' = kst
                                          ELSE /\ IF kst[ceE[self]] = "run"
