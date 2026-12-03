@@ -46,6 +46,8 @@ per row:
           and interrupts, up to the first that fails, then its reach floors (--floors) (F-261); a row dies by the check
           or the floor it names: the words of the failure line (_DUR_KILLS), not its seed
   durability-ft  the same on TL_PY_314T with PYTHON_GIL=0: programs 1-150 with reader and writer threads (threaded)
+  durability-nomem  durability's build: programs 1-150 in the harness's mode nomem, where CPython's own allocations
+          fail in windows once a write's input has raised (harness-q, DUR-Q-3); it needs CPython 3.13+ and _testcapi
 A suite whose interpreter is not set is SKIP. A row whose mutant only breaks the build (build_kills) names the compiler
 message it expects, and a failed build that prints it is the kill; any other mutant that does not build is a harness
 error. Each row names its killer (F-227): "kills", a regex searched in the names failures() reads from a run (pytest -rfE ids,
@@ -101,7 +103,16 @@ SUITES["core-tsan"] = (None, {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_s
 SUITES["enum"] = SUITES["lf"] = (None, {})
 SUITES["durability"] = ("313", {})                         # F-261: demo/ci/durability.py on a hook build
 SUITES["durability-ft"] = ("314T", {"PYTHON_GIL": "0"})
-DURABILITY = {"durability": ("faults,interrupts", 300), "durability-ft": ("threads", 150)}   # modes, programs
+SUITES["durability-nomem"] = SUITES["durability"]          # harness-q, DUR-Q-3: the windows of failing allocations
+DURABILITY = {"durability": ("faults,interrupts", 300), "durability-ft": ("threads", 150),   # modes, programs
+              "durability-nomem": ("nomem", 150)}
+# DUR-FT-NO-FAULTS: no third suite on TL_PY_314T. Mode nomem there, 150 programs, makes about 510 sweeps and 12,200
+# windows, as long a run per surviving row as durability-nomem, and kills no plant that suite misses: the five that die
+# in it die on 3.13, and the two free-threaded list crashes, F-295-own and F-295-copy, pass 150 programs each
+# (harness-q). F-295-own's needs its TimelogError build to fail with no allocation failing, then the list's object to
+# be allocated and its items not, which one window cannot draw; F-295-copy's, the list free list empty at the copy, as
+# a collection leaves it, and no program drew that. py-ft's rows kill both. Faults and interrupts on 3.14t: no
+# free-threaded plant here dies by them; the per-commit slice runs them there.
 THREADED = {"py-ft", "py-dbg", "py-tsanft", "core-tsan", "py-san", "durability-ft"}
 ORACLE_RUNS = [["oracle_diff_model", 1, 40], ["oracle_fuzz_ops", 1, 1, 4000], ["oracle_fuzz_ops", 9, 1, 4000],
                ["oracle_fuzz_ops", 10, 1, 3000], ["oracle_fuzz_ops", 0, 2, 4000, 30]]
@@ -265,6 +276,14 @@ _DUR_KILLS = {
         "raised CopyStops: upstream down": "F-270-ft e2-input-asis",
         r"raised \w+ with an extend\(\) note": "F-287 F-287-raised",
         r"above its baseline|was freed while|crash - the process died \(rc -(?:6|11)\)": "j4-livelock",
+    },
+    # harness-q, DUR-Q-3: a sweep's first failing window names the check; which one comes first moves with the draw
+    "durability-nomem": {
+        r"with an extend\(\) note: another call's|under failing allocations left \d+ of \d+ rows stored, note \d+":
+            "q4-append-fail-nochange q3-noted-nomem",
+        "an error other code holds changed: notes|CPython's shared MemoryError changed|the log differs from its ledger":
+            "F-287-shared-notes",
+        "CPython's shared MemoryError changed": "F-287-shared-cause q3-shared-fresh",
     },
 }
 KILLS.update({_s: {_n: _w for _w, _ns in _t.items() for _n in _ns.split()} for _s, _t in _DUR_KILLS.items()})
@@ -4750,7 +4769,7 @@ mut("q5-noflush", "durability", "killed",
     why="busy_policy=\"flush\" runs no flush: no interrupt lands in one and no program fails; the floor of ki_flush "
         "does")
 # DUR-Q-4: an error other code holds keeps its cause and its context, as its notes (one() of caller())
-for _s in DURABILITY:
+for _s in ("durability", "durability-ft"):
     mut("W2-edge-held-cause", _s, "killed",
         (PYT, "static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)\n"
              "{",
@@ -4819,6 +4838,41 @@ for _s in DURABILITY:
          "            }\n"),
         why="in the F-274 stop path the input's error, which other code holds, is chained to what the write raises: "
             "its __context__ changes at any depth")
+# DUR-Q-3 (COORD-27): CPython's own allocations fail inside the notes core, one, two or three in a row or all to the
+# call's end, from each start the call reaches after its input's raise (the harness's mode nomem, suite
+# durability-nomem). Lens r's R1 and R2 keep the edits of their python/tests rows.
+mut("q4-append-fail-nochange", "durability-nomem", "killed",
+    (PYT, "        } else if (PyList_Append(keep, note) < 0) {\n"
+         "            Py_CLEAR(keep);\n"
+         "            change = 1;\n"
+         "        }",
+     "        } else if (PyList_Append(keep, note) < 0) {\n"
+     "            Py_CLEAR(keep);   /* lens q q4: the loop ends */\n"
+     "        }"),
+    why="a failed append to the list of notes to keep no longer counts as a change: the input's error comes as it is, "
+        "with another extend()'s note (lens q's q4-append-fail-nochange)")
+mut("q3-noted-nomem", "durability-nomem", "killed",
+    (PYT, "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n"
+         "        PyErr_Clear();\n"
+         "    }\n",
+     "                       : PyObject_DelAttrString(err, \"__notes__\")) < 0) {\n"
+     "        int nomem = PyErr_ExceptionMatches(PyExc_MemoryError);   /* MUTANT */\n"
+     "        PyErr_Clear();\n"
+     "        if (nomem) {\n"
+     "            return err;   /* MUTANT: a write that failed for memory counts as taken */\n"
+     "        }\n"
+     "    }\n"),
+    why="a notes write that failed for memory counts as taken: a copy leaves with the list it shares with the "
+        "original, another extend()'s note in it")
+mut("q3-shared-fresh", "durability-nomem", "killed",   # lens r's plant R3
+    (PYT, _F264,
+     "        (void)PyErr_NoMemory();   /* MUTANT: R3 */\n"
+     "        err = tl_py_made(PyErr_GetRaisedException(), keep, &exc);\n"),
+    why="F-264's fresh MemoryError comes from PyErr_NoMemory(): while 16 MemoryErrors live that is CPython's shared one, "
+        "which takes the call's notes and its cause (lens r's R3)")
+for _n in ("F-287-shared-notes", "F-287-shared-cause"):
+    _r = next(r for r in ROWS if r["name"] == _n)
+    mut(_n, "durability-nomem", "killed", *_r["edits"], why=_r["why"])
 
 
 def failures(out: str, rc: int) -> list[str]:

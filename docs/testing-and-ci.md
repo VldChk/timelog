@@ -108,7 +108,7 @@ python3 demo/ci/durability.py --first 1 --count 2000 --jobs 4         # counts o
 
 Modes add adversity: `threads` (reader threads; writer threads on 3.14t), `faults` and `interrupts` (on a build with
 `-DTL_PY_MODULE_TEST_HOOKS`, `Timelog._test_alloc_faults` fails a seeded share of allocations and iterator steps),
-`subinterp` (3.14+), `soak` and `rlimit`. Each program of the errors family also writes and deletes at the stack's
+`subinterp` (3.14+), `soak`, `rlimit`, `nomem`. Each program of the errors family also writes and deletes at the stack's
 end, at each of the last 61 depths `json.dumps` reaches: on the main thread before 3.14, in a 512 KiB thread from
 3.14. A failure prints its program's replay line and its chunk's: a program can draw otherwise after the ones
 before it in its child. `python/tests/test_durability.py` runs 40 programs in every py leg, with `--floors`: a mode
@@ -118,6 +118,13 @@ which Windows lacks. The matrix's `durability` leg runs 40 on 3.13, on 3.14t wit
 faults and interrupts; the rigor tier runs its campaign, `DUR_CAMPAIGN`. The ratchet's `durability` suites plant
 losses it must find. They run with `--floors` too: a plant that only keeps a seam from firing fails no program and
 dies by its floor.
+
+Mode `nomem` needs CPython 3.13 or later with `_testcapi`. Once the input of a write or a delete has raised,
+CPython's own allocations fail: one, two or three in a row, or all to the call's end, from each allocation the call
+makes after the raise. Whatever comes then, the rows are read back, a note is the call's own count or missing, an
+error other code holds stays as it was, and the process lives. 3.12 never returns from an except clause past its 256th
+code unit while every allocation fails. Its programs make many calls each, so no slice runs it: the ratchet does, in
+its suite `durability-nomem` on the 3.13 hook build.
 
 ## Mutation Ratchet
 
