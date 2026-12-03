@@ -2377,7 +2377,7 @@ class DurabilityHarnessTests(unittest.TestCase):
                 self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)", said.getvalue()), low)
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
-                self.assertEqual(drew.exception.args[0], [0, 2] + [1, 5] * timers)
+                self.assertEqual(drew.exception.args[0], [0, 2, 6] + [1, 5] * timers)
 
 
 if __name__ == "__main__":

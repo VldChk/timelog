@@ -231,7 +231,7 @@ _DUR_KILLS = {
         "raised BaseExceptionGroup: tasks failed": "dd4 F-266-ctrl-c F-276-base-group",
         "the log reads closed, the harness left it open": "dd7",
         r"append\(obj\) returned and stored its payload": "dd9",
-        "an error other code holds changed": "F-264 F-270 F-270-q4 W2-edge-held-cause q4-held-context",
+        "an error other code holds changed": "F-264 F-270 F-270-q4 W2-edge-held-cause q4-held-context q8-selfcopy",
         r"a KeyboardInterrupt left \d+ of \d+ rows stored": "F-266 F-275-fallback",
         r"a Ctrl-C near row \d+ stopped extend\(\)": "F-267",
         "the caller's own note is gone": "F-266-whole",
@@ -240,7 +240,7 @@ _DUR_KILLS = {
         "could not take this call's notes": "F-270-copy F-274 F-275",
         "raised ValueError: another type": "F-270-q1",
         "Cached raised from Cached": "F-273 F-273-p4",
-        "a stop other code holds changed": "F-274-p2",
+        "a stop other code holds changed": "F-274-p2 q8-keptbare",
         "raised Hidden: tasks failed": "F-276 F-276-depth F-276-facade",
         r"carries \d+ extend\(\) notes": "F-281 F-281-last-note F-281-group-depth",
         r"raised \w+ with an extend\(\) note": "F-282 F-283 F-283-step F-283-start e1-held-note",
@@ -267,6 +267,14 @@ _DUR_KILLS = {
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
         "a call at the stack's end imported": "imp-edge q10-import-warm",
+        # DUR-Q-8: a write's unexpected outcome, or the kind's then, whichever the draw meets first
+        r"raised TimelogError: another write's TimelogBusyError, or an exception group|a plain group came as":
+            "q8-group-foreign",
+        r"raised ExceptionGroup: a level \(1 sub-exception\)|a group too deep or large to search came as": "q8-deep",
+        r"raised ExceptionGroup: tasks failed \(1001 sub-exceptions\)|a group too deep or large to search came as":
+            "q8-wide",
+        "the holder's notes": "q8-surrogate",
+        "a stop that refuses the note came as": "q8-crx",
     },
     "durability-ft": {
         "are off their baseline": "F-092",
@@ -4695,8 +4703,8 @@ mut("c33-floor", "ci", "killed",
     ("demo/ci/durability.py", '("stream_ki", .05, "interrupts+timers"),\n', '("stream_ki", .05, "interrupts"),\n'),
     why=f"stream_ki's floor asks for the timer's Ctrl-C where p_ki cannot draw it: the slice fails on Windows ({_F261T})")
 mut("c33-draw", "ci", "killed",
-    ("demo/ci/durability.py", "        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)\n",
-     "        f = r.choice([0, 2] + [1, 5] + [3, 4] * HOOKS)\n"),
+    ("demo/ci/durability.py", "        f = r.choice([0, 2, 6] + [1, 5] * TIMERS + [3, 4] * HOOKS)\n",
+     "        f = r.choice([0, 2, 6] + [1, 5] + [3, 4] * HOOKS)\n"),
     why=f"p_ki draws the timer cases where signal.setitimer is missing: an AttributeError in a program there ({_F261T})")
 mut("q7-check-clears", "ci", "killed",   # DUR-Q-7
     ("demo/ci/durability.py",
@@ -4909,6 +4917,40 @@ mut("m12-delete-cause", "durability", "killed",
      "            _CTimelog._renote(log, e, None)\n"),
     why="a delete bound's error that is another call's comes as TimelogError from None, not raised from it: only "
         "the kind's then sees it, which delete() did not apply")
+# DUR-Q-8: the shapes caller() did not draw. Lens q named no plant for them: one each, in the branch of the notes core
+# only that shape reaches. frame_ki's Ctrl-C in the facade's except clause reaches no branch of its own: no row.
+mut("q8-group-foreign", "durability", "killed",
+    (PYT, "    if (depth == TL_PY_GROUP_DEPTH) {\n",
+     "    if (depth >= 0) {   /* MUTANT: every group counts as another call's */\n"),
+    why="every exception group counts as another call's outcome: asyncio.TaskGroup's group of ordinary errors comes as "
+        "TimelogError, which says the write stored nothing but the rows a note names")
+mut("q8-selfcopy", "durability", "killed",
+    (PYT, "    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {\n",
+     "    if (c != NULL && c != exc && (!Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {   /* MUTANT */\n"),
+    why="a __copy__ that returns the error itself counts as its copy: an error other code holds takes the call's notes "
+        "and loses another extend()'s")
+mut("q8-deep", "durability", "killed",
+    (PYT, "#define TL_PY_GROUP_DEPTH 100\n", "#define TL_PY_GROUP_DEPTH 1000   /* MUTANT */\n"),
+    why="a group 101 deep is searched to its end: it finds nothing and comes as itself, where the docs promise "
+        "TimelogError raised from a group too deep to search")
+mut("q8-wide", "durability", "killed",
+    (PYT, "#define TL_PY_GROUP_VISITS 1000000\n", "#define TL_PY_GROUP_VISITS 1000000000   /* MUTANT */\n"),
+    why="a group whose tuples share a member is walked a million times and more: it comes as itself, where the docs "
+        "promise TimelogError raised from a group too large to search")
+mut("q8-surrogate", "durability", "killed",
+    (PYT, "        if (s != NULL && tl_py_is_extend_note(s)) {\n",
+     "        if (s == NULL || tl_py_is_extend_note(s)) {   /* MUTANT: a note UTF-8 cannot hold goes */\n"),
+    why="a note UTF-8 cannot hold goes with another extend()'s, where it is the holder's own and is kept")
+mut("q8-keptbare", "durability", "killed",
+    (PYT, "            if (in != NULL && tl_py_unshared(exc) && (ctx = PyException_GetContext(exc)) == NULL) {\n",
+     "            if (in != NULL && (ctx = PyException_GetContext(exc)) == NULL) {   /* MUTANT */\n"),
+    why="a stop other code holds, which a held error's copy raised with no note of its own, takes the input's error "
+        "as its __context__")
+mut("q8-crx", "durability", "killed",
+    (PYT, "    int change = !known || (seq != NULL && keep == NULL);\n",
+     "    int change = (!known && !sig) || (seq != NULL && keep == NULL);   /* MUTANT */\n"),
+    why="a stop that a held error's copy raised and that refuses every write comes as it is, where TimelogError "
+        "raised from it takes the call's note")
 
 
 def failures(out: str, rc: int) -> list[str]:

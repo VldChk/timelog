@@ -64,6 +64,7 @@ EXPORT_CHUNK = timelog._EXPORT_CHUNK   # the rows an export reads per step; odd 
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
 TIMER = "timer_ki's Ctrl-C"  # the args of the KeyboardInterrupt timer_ki's handler raises: counted apart (dur-l-12)
+FRAMESIG = "frame_ki's Ctrl-C"   # and frame_ki's, raised in the facade's except clause (dur-q-8)
 UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
 GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
 gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
@@ -89,8 +90,10 @@ MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts":
 # the slices below; ki_long's is 2 in 400 programs of the 3.13 hook build (dur-n-2, dur-n-7). ki_wait and ki_flush are
 # wait_ki's two windows, counted apart, and backpressure holds the waits of its log: a product whose writes never wait,
 # or whose busy flush never runs, fails a floor where no program fails (dur-q-5). ki_busy: a handler's busy error that
-# came out of either window as it is (dur-q-2). The nomem counters: a third of the lower rate of 150 programs on the
-# 3.13 and 3.14t hook builds; nomem_shared counts CPython's shared MemoryError in an outcome's place (dur-q-3).
+# came out of either window as it is (dur-q-2). ki_frame: frame_ki's Ctrl-C in the facade's except clause, a third of
+# the lower rate of the 3.13 and 3.14t hook slices, 7 in 40 programs on each (dur-q-8). The nomem counters: a third of
+# the lower rate of 150 programs on the 3.13 and 3.14t hook builds; nomem_shared counts CPython's shared MemoryError in
+# an outcome's place (dur-q-3).
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
@@ -107,16 +110,18 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("ki_timer", .05, "interrupts+timers"), ("stackends", .1, ""),
           ("nomem_sweeps", 1, "nomem"), ("nomem_windows", 25, "nomem"), ("nomem_memerrors", 15, "nomem"),
           ("nomem_shared", 6, "nomem"), ("nomem_deletes", 4, "nomem"), ("nomem_open", .25, "nomem"),
-          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers")]
+          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers"), ("ki_frame", .05, "interrupts")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
 SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
               "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
               "flush_races": {"faults+hooks+interrupts+threads"},     # 3.14t hooks, 4 of 10
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
-              "ki_long": {"faults+hooks+interrupts"},                # 3.13 hooks, 8 of 10
+              "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
+              # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
               "second_logs": {"faults+hooks+interrupts+threads"},    # 3.14t hooks: 5 of 39 at 1, no margin (dur-q-11)
-              "skip_warnings": {"interrupts+threads"},               # 3.14t Release 7, 3.14t-debug 10 of 10
+              "skip_warnings": {"interrupts", "interrupts+threads"},   # 3.14t Release 7, 3.14t-debug 10 of 10; 3.13
+              # Release: 0 in programs 1 to 40 once caller() drew dur-q-8's kinds, 1 to 2 before
               "teardown_reopens": {"faults+hooks+interrupts+threads", "interrupts", "interrupts+threads"}}
 # pop_races: 3.14t hooks 1, 3.14t Release 6 and 3.14t-debug 9 of 10. teardown_reopens: 3.14t hooks 3; 3.12, 3.13 and
 # 3.14 Release 2, 1 and 2; 3.14t Release 2 of 10. No miss on 3.14 ASan or 3.14-debug, the py-asan and py-dbg builds.
@@ -238,13 +243,50 @@ class Drops(Exception):
         pass
 
 
+class SelfCopy(Exception):
+    """dur-q-8: a __copy__ that returns the error itself, so no copy can take a note."""
+
+    def __copy__(self):
+        return self
+
+
+class Refuses(KeyboardInterrupt):
+    """dur-q-8, the model's CRX: a stop whose __setattr__ drops every write, as a held error's copy can raise it."""
+
+    def __setattr__(self, name, value):
+        pass
+
+
+def plain_group(msg):
+    """dur-q-8: what asyncio.TaskGroup lets out, a group of ordinary errors: not another call's."""
+    return ExceptionGroup("tasks failed", [GenError(msg), ValueError("a lookup")])
+
+
+def deep_group(msg):
+    """dur-q-8: a group nested one level past the walk's bound, TL_PY_GROUP_DEPTH: too deep to search (docs)."""
+    e = GenError(msg)
+    for _ in range(101):
+        e = ExceptionGroup("a level", [e])
+    return e
+
+
+def wide_group(msg):
+    """dur-q-8: a group whose tuples share one member, so its walk reads 1,003,003 errors, past TL_PY_GROUP_VISITS:
+    too large to search (docs)."""
+    inner = ExceptionGroup("loads", [GenError(msg)] * 1001)
+    return ExceptionGroup("tasks failed", [inner] * 1001)
+
+
 NOTELESS = (Frozen, Tupled, lambda msg: Tupled(msg, "the caller's context"), ReadOnly, Drops)
 MINE = "extend(): the source went away"   # a note of the caller's own that starts as extend()'s
 # caller()'s kinds; FOREIGN: another call's outcome, which comes as TimelogError raised from it; the "+" kinds carry
 # another extend()'s note. The stack's end draws one of FOREIGN at one site and a "+" kind at each site (p_stackend).
 KINDS = ("busy", "group", "groupnote", "proxy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory",
-         "memory+", "other+", "cached+", "noteless", "queued+", "stop+", "kept+")
-FOREIGN = ("busy", "group", "groupnote", "proxy")
+         "memory+", "other+", "cached+", "noteless", "queued+", "stop+", "kept+", "groupok", "selfcopy+", "crx+",
+         "deep", "wide", "surrogate+", "keptbare+")
+FOREIGN = ("busy", "group", "groupnote", "proxy", "deep", "wide")
+SURROGATE = "while loading \ud800 archive 7"   # a note UTF-8 cannot hold: kept as any note of the holder's (dur-q-8)
+TOOL_ID = 4   # frame_ki's sys.monitoring tool: not the debugger's, coverage's, profiler's or optimizer's
 
 
 class Proxy(ValueError):
@@ -785,13 +827,15 @@ class Program:
         if isinstance(e, KeyboardInterrupt) or self.waitki and isinstance(e, (SystemExit, Signal)):
             self.c["ki"] += 1
             self.c["ki_timer"] += TIMER in e.args
+            self.c["ki_frame"] += FRAMESIG in e.args
             m = self.readback(s, rows, booked)
             # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
             # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
             # is stored, an extend() at least to the chunk that waited (dur-a-1). A handler's own exception there is
             # one too (dur-j-13).
-            if extend:
-                bad = (m != note if note is not None else m not in (0, n)) or (self.waitki and not m)
+            if extend:   # frame_ki's comes after the input's error, which took the note: whole chunks (dur-q-8)
+                bad = (m != note if note is not None else m not in (0, n) and FRAMESIG not in e.args) or (
+                    self.waitki and not m)
             else:
                 bad = m != n if self.waitki else m not in (0, n)
             if bad or (m % CHUNK and m != n):
@@ -1612,9 +1656,12 @@ class Program:
         rebuild, with a note of its own (F-270-q4) or kept with another extend()'s, one whose copy has another type
         (F-270-q1), is a cached instance (F-273) or raises a Ctrl-C or an exit, made there or kept (F-274, F-275), or
         CPython's shared MemoryError (F-264, F-270), or a MemoryError with another extend()'s note, as a nested extend()
-        out of memory lets out, held or made in the raise (dur-q-1). The write stores nothing but the rows its own note
-        names, another write's busy error or a group with another extend()'s note comes as TimelogError raised from
-        it, and an error other code holds stays as it was. windows (p_nomem): one kind at one site, under each
+        out of memory lets out, held or made in the raise (dur-q-1); a plain group of ordinary errors, held or made;
+        one whose __copy__ returns itself; one whose copy raises a stop that refuses the note; a group 101 deep, or
+        one whose walk reads a million errors, at one site a call; a note UTF-8 cannot hold; a kept stop without its
+        note (dur-q-8). The write stores nothing but the rows its own note names, another write's busy error or a
+        group with another extend()'s note comes as TimelogError raised from it, and an error other code holds stays
+        as it was. windows (p_nomem): one kind at one site, under each
         window of failing allocations that starts between its raise and the call's end."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
@@ -1695,7 +1742,8 @@ class Program:
         def proxied():   # its next notes read fails, as at the stack's end or under memory exhaustion (F-288)
             w.fail = fail and fail()
             raise held
-        for kind, at in edge or ([(kind0, site0)] if windows else [(k, None) for k in KINDS]):
+        for kind, at in edge or ([(kind0, site0)] if windows else [   # a million-error walk: at one site (dur-q-8)
+                (k, self.rng.choice((0, 1, 2, 3, 4, 7)) if k == "wide" else None) for k in KINDS]):
             held = fut = then = keep = w = knotes = None   # keep: a stop other code holds, which held's copy raises
             r, stop, notes = self.rng, self.rng.choice((GenError, KeyboardInterrupt)), []   # (F-275)
             if kind in ("busy", "group", "groupnote"):
@@ -1735,6 +1783,18 @@ class Program:
                 then = lambda e, m: expect(type(e) is MemoryError and type(e.__cause__) is MemoryError,
                                            f"a MemoryError with another extend()'s note came as {type(e).__name__} "
                                            f"raised from {e.__cause__!r}")
+            elif kind in ("deep", "wide"):   # too deep or too large to search: TimelogError raised from it (docs)
+                make, cls, queue = deep_group if kind == "deep" else wide_group, ExceptionGroup, []
+                act, ok = popped if edge else made, (TimelogError,)
+                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is ExceptionGroup,
+                                           f"a group too deep or large to search came as {type(e).__name__} raised "
+                                           f"from {e.__cause__!r}")
+            elif kind == "groupok" and r.random() < .5:   # made in the raise, a TaskGroup's: never another call's,
+                make, cls, queue = plain_group, ExceptionGroup, []   # so itself with the note, or where the facade's
+                act, ok = popped if edge else made, (ExceptionGroup,)   # except clause holds it a copy raised from it
+                then = lambda e, m: expect(   # (F-270; sites 5 and 6)
+                    type(e) is ExceptionGroup and (e.__cause__ is None or type(e.__cause__) is ExceptionGroup),
+                    f"a plain group came as {type(e).__name__} raised from {e.__cause__!r}")
             elif kind == "noteless" and r.random() < .5 or kind == "queued+":   # made in the raise: TimelogError takes
                 make = r.choice(NOTELESS) if kind == "noteless" else (   # a note from it; F-287-raised: one whose
                     lambda msg: Tupled(msg, ("the caller's context", NOTE.format(2048))))   # tuple holds another's
@@ -1764,9 +1824,19 @@ class Program:
                     held = r.choice(NOTELESS)("upstream down")
                 elif kind == "stop+":   # its copy raises a Ctrl-C or an exit made there (F-274)
                     held = CopyStops("upstream down", r.choice((KeyboardInterrupt, SystemExit)))
-                else:   # its copy raises one other code keeps, with the note of the call it stopped (F-275)
-                    keep = r.choice((KeyboardInterrupt(), SystemExit(3), Halt("shutting down", 3)))
-                    keep.add_note(NOTE.format(2048))
+                elif kind == "groupok":   # dur-q-8: a TaskGroup's, which a copy of its type takes the note on
+                    held = plain_group("upstream down")
+                elif kind == "selfcopy+":
+                    held = SelfCopy("upstream down")
+                elif kind == "crx+":   # its copy raises a stop made there that refuses the note
+                    held = CopyStops("upstream down", Refuses)
+                elif kind == "surrogate+":
+                    held = GenError("upstream down")
+                    held.add_note(SURROGATE)
+                else:   # its copy raises one other code keeps, with the note of the call it stopped (F-275) or without
+                    keep = r.choice((KeyboardInterrupt(), SystemExit(3), Halt("shutting down", 3)))   # (dur-q-8)
+                    if kind == "kept+":
+                        keep.add_note(NOTE.format(2048))
                     held = CopyStops("upstream down", keep)
                 if kind.endswith("+"):   # kept for a report, with the note of the extend() that raised it first,
                     for n in r.choice(PLUS):   # alone, after a note of its own or before a later one (dur-q-3)
@@ -1776,15 +1846,25 @@ class Program:
                 notes = list(getattr(held, "__notes__", ()))
                 # a copy of its type takes a note; TimelogError where copy.copy cannot rebuild it, its copy has another
                 # type (F-270-q1) or is shared (F-273), or no note can go on it (F-272)
-                want = type(held) if type(held) in (GenError, MemoryError) else TimelogError
+                want = type(held) if type(held) in (GenError, MemoryError, ExceptionGroup) else TimelogError
                 ok, then = (type(held), want), lambda e, m: kept(held, notes, e, m, want)
+                if kind == "surrogate+":   # what comes keeps the holder's own notes, then the call's (docs)
+                    ok, then = ok, lambda e, m: (kept(held, notes, e, m, want), expect(
+                        e is held or getattr(e, "__notes__", None) == [n for n in notes if not NOTE_RE.fullmatch(n)]
+                        + [NOTE.format(m)] * bool(m), f"the holder's notes {notes} came as "
+                                                      f"{getattr(e, '__notes__', None)}"))
                 if kind == "stop+":   # in its place, chained to it; at the stack's end it can count as held: then a
                     ok, then = (held.stop,), lambda e, m: (same(held, notes), expect(   # copy raised from it (docs)
                         type(e) is held.stop and (e.__context__ is held or (
                             bool(edge) and type(e.__cause__) is held.stop and e.__cause__.__context__ is held)),
                         f"{type(e).__name__} came for the {held.stop.__name__} the copy raised"))
+                elif kind == "crx+":   # it cannot take the note: TimelogError raised from it, the input's error its
+                    ok, then = (TimelogError,), lambda e, m: (same(held, notes), expect(   # context (docs, F-274)
+                        type(e) is TimelogError and type(e.__cause__) is Refuses and e.__cause__.__context__ is held,
+                        f"a stop that refuses the note came as {type(e).__name__} raised from {e.__cause__!r}"))
                 elif keep is not None:   # in its place, as any error other code holds
-                    knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
+                    knotes = list(getattr(keep, "__notes__", ()))
+                    kwant = TimelogError if type(keep) is Halt else type(keep)
                     ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
             popper = act is popped
             if edge:   # a RecursionError there is judged by stored() and delete(); an error that is not another call's
@@ -1857,7 +1937,8 @@ class Program:
         except ImportError:   # main() refuses the mode there
             return
         r, self.mem = self.rng, (set_nomemory, remove_mem_hooks)
-        kind, site = r.choice(KINDS), r.choice((0, 0, 0, 1, 2, 3, 4, 7))   # not the warning hooks: logs of their own
+        kind = r.choice([k for k in KINDS if k != "wide"])   # a walk of a million errors under each window: too slow
+        site = r.choice((0, 0, 0, 1, 2, 3, 4, 7))   # not the warning hooks: logs of their own
         shape = (CHUNK + 2, CHUNK + 1) if site == 0 and r.random() < .7 else (r.randint(2, 6), 1)
         width = r.choice((1, 2, 3, 0))
         self.caller(windows=(kind, site, width, r.random() < .5, shape))
@@ -2619,8 +2700,9 @@ class Program:
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
         in a backpressure wait and in the flush of busy_policy="flush"."""
         s, r = self.s, self.rng
-        f = r.choice([0, 2] + [1, 5] * TIMERS + [3, 4] * HOOKS)
-        where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream")[f]
+        f = r.choice([0, 2, 6] + [1, 5] * TIMERS + [3, 4] * HOOKS)
+        where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream",
+                 "in the facade's except clause")[f]
         self.say(f"Ctrl-C {where}")
         if f == 0:
             rows = [(t, self.pay()) for t in self.tss(r.randint(1, 4 * CHUNK))]
@@ -2650,8 +2732,46 @@ class Program:
             it.close()
         elif f == 5:
             self.stream_ki()
+        elif f == 6:
+            self.frame_ki(s)
         else:
             self.wait_ki(busyflush=f == 4)
+
+    def frame_ki(self, s):
+        """dur-q-8, the model's FrameSig: a Ctrl-C in the facade's except clause after an extend() input's error, once
+        the C part stored its chunks: sys.monitoring's EXCEPTION_HANDLED, set for the call alone, raises it as the
+        facade's extend() takes the input's error. It comes with no note: the rows are read back, whole chunks
+        (docs, Ctrl-C). Where another tool holds TOOL_ID, as a coverage run's may, nothing is drawn."""
+        mon, code = sys.monitoring, Timelog.extend.__code__
+        try:
+            mon.use_tool_id(TOOL_ID, "durability")
+        except ValueError:
+            return
+        rows = [(t, self.pay()) for t in self.tss(self.rng.randint(1, 3 * CHUNK))]
+        i = self.rng.randrange(len(rows) + 1)
+
+        def gen():
+            yield from rows[:i]
+            raise GenError("the source went away")
+
+        me = threading.get_ident()   # the events are the process's: another thread's extend() runs on
+
+        def handled(c, _, e):
+            if c is code and type(e) is GenError and threading.get_ident() == me:
+                raise KeyboardInterrupt(FRAMESIG)
+
+        def call():
+            mon.set_events(TOOL_ID, mon.events.EXCEPTION_HANDLED)
+            try:
+                return s.log.extend(gen())
+            finally:
+                mon.set_events(TOOL_ID, 0)
+        mon.register_callback(TOOL_ID, mon.events.EXCEPTION_HANDLED, handled)
+        try:   # GenError, its note on it, where the Ctrl-C did not land: ki_frame's floor sees it
+            self.write(s, rows, call, extend=True, ok=(GenError,))
+        finally:
+            mon.register_callback(TOOL_ID, mon.events.EXCEPTION_HANDLED, None)
+            mon.free_tool_id(TOOL_ID)
 
     def stream_ki(self):
         """F-267: a Ctrl-C while a sized extend()'s C stream runs, which runs no bytecode, stops it at its next chunk,
