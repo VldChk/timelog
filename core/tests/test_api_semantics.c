@@ -1686,14 +1686,17 @@ static void f136_seal_fails_after_the_wait(uint32_t sealed_wait_ms) {
     }
     test_model_t model = { recs, (size_t)n };
     tl_snapshot_t* snap = NULL;
-    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    bool same = test_model_matches(&model, snap);
-    tl_snapshot_release(snap);
+    tl_status_t snap_st = tl_snapshot_acquire(tl, &snap);   /* asserted after the close, as every verdict (F-343) */
+    bool same = snap_st == TL_OK && test_model_matches(&model, snap);
+    if (snap_st == TL_OK) {
+        tl_snapshot_release(snap);
+    }
     tl_close(tl);
 
     TEST_ASSERT_MSG(started && armed == 0, "trigger not reached: no allocation of the writer failed after its wait");
     TEST_ASSERT_STATUS(TL_EBUSY, wait_st);
     TEST_ASSERT_STATUS(TL_OK, flush_st);
+    TEST_ASSERT_STATUS(TL_OK, snap_st);
     TEST_ASSERT_MSG(same, "a record of a write that said TL_EBUSY is gone");
 }
 
@@ -2729,9 +2732,12 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f196_stop_keeps_sampled_compaction);
     RUN_TEST(f196_restart_flushes_runs_left);
     RUN_TEST(f196_failed_flush_asks_the_worker);
-    RUN_TEST_OR_EXIT(f136_seal_fails_after_the_writes_wait);
-    RUN_TEST_OR_EXIT(f136_seal_fails_after_tl_wait_backpressure);
-    RUN_TEST_OR_EXIT(f087_start_stop_race_keeps_every_record);
+    /* No assertion of these three returns while a thread of theirs or their
+     * log is open, so a failure leaves nothing running and the tests after it
+     * still run (F-343). */
+    RUN_TEST(f136_seal_fails_after_the_writes_wait);
+    RUN_TEST(f136_seal_fails_after_tl_wait_backpressure);
+    RUN_TEST(f087_start_stop_race_keeps_every_record);
 
     /* Timelog calls from a callback */
     RUN_TEST(f337_seal_drop_calls_return_estate);
