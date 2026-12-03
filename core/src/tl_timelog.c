@@ -414,8 +414,8 @@ void tl_close(tl_timelog_t* tl) {
     }
 
     if (tl__cb_tl != NULL || tl__cb_user != 0) {
-        TL_LOG_ERROR("tl_close: called from a callback, where no log may be "
-                     "closed: refused, the log stays open");
+        TL_LOG_ERROR("tl_close: called from a callback, or after a longjmp out "
+                     "of one, where no log may be closed: refused, the log stays open");
         return;
     }
 

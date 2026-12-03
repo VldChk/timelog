@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <time.h>
+#include <setjmp.h>
 
 #ifndef _WIN32
 #include <signal.h>
@@ -2290,6 +2291,64 @@ TEST_DECLARE(f337_log_fn_close_is_refused) {
     TEST_ASSERT_EQ(0, rc);
 }
 
+/* F-337: a longjmp out of a drop leaves its thread marked as inside it (the
+ * header's rule 5: a callback returns), so the calls refused there stay
+ * refused, and the refused tl_close() names the longjmp. */
+static jmp_buf g_f337j_jb;
+static int g_f337j_lines;   /* refusal lines that name the longjmp */
+
+static void f337j_on_drop(void* ctx, tl_ts_t ts, tl_handle_t h) {
+    (void)ctx;
+    (void)ts;
+    (void)h;
+    longjmp(g_f337j_jb, 1);
+}
+
+static void f337j_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    if (level == TL_LOG_ERROR && strstr(msg, "longjmp") != NULL) {
+        g_f337j_lines++;
+    }
+}
+
+static int f337_child_longjmp(tl_timelog_t* unused) {
+    (void)unused;
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 64 * 1024;
+    cfg.on_drop_handle = f337j_on_drop;
+    cfg.log_fn = f337j_log_fn;
+    tl_timelog_t* tl = NULL;
+    if (tl_open(&cfg, &tl) != TL_OK) {
+        return 10;
+    }
+    if (setjmp(g_f337j_jb) == 0) {
+        for (tl_ts_t i = 0; i < 100; i++) {
+            (void)tl_append(tl, i, 1);
+        }
+        (void)tl_delete_range(tl, 0, 50);
+        for (tl_ts_t i = 1000; i < 100000; i++) {
+            (void)tl_append(tl, i, 1);   /* a seal fires the drop, which jumps */
+        }
+        return 77;
+    }
+    if (tl_flush(tl) != TL_ESTATE) {
+        return 2;
+    }
+    tl_close(tl);   /* refused; the log is the child's to leak */
+    return g_f337j_lines == 1 ? 0 : 3;
+}
+
+TEST_DECLARE(f337_longjmp_out_of_a_drop_is_named) {
+    int rc = api_run_in_child(NULL, f337_child_longjmp);
+    TEST_ASSERT_MSG(rc != -1, "the child hung");
+    TEST_ASSERT_MSG(rc != 77, "trigger not reached: no seal fired a drop");
+    TEST_ASSERT_MSG(rc != 2, "tl_flush() after a longjmp out of a drop was not refused");
+    TEST_ASSERT_MSG(rc != 3, "the refused tl_close() did not name the longjmp once");
+    TEST_ASSERT_EQ(0, rc);
+}
+
 #ifdef TL_TEST_HOOKS
 /* The worker's WARN line for a failed flush: a callback on the worker's
  * thread that is no drop. Before it the worker has run both drop loops, a
@@ -2528,6 +2587,7 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_cross_log_flush_is_refused);
     RUN_TEST(f337_allocator_calls_are_refused);
     RUN_TEST(f337_log_fn_close_is_refused);
+    RUN_TEST(f337_longjmp_out_of_a_drop_is_named);
 #ifdef TL_TEST_HOOKS
     RUN_TEST(f337_worker_log_line_calls_are_refused);
 #endif

@@ -104,9 +104,11 @@ extern "C" {
  *    snapshot is released once. A build with TL_DEBUG asserts that no
  *    iterator is left; a release build does not look.
  * 5. Callbacks. on_drop_handle, log_fn and the allocator functions are
- *    thread-safe and never call timelog; each has rules of its own where it
- *    is declared. What is refused is listed under Callbacks above; nothing
- *    else is checked.
+ *    thread-safe, never call timelog, and return: a longjmp out of one leaves
+ *    its thread marked as inside it, so the calls refused in a callback stay
+ *    refused on that thread, and a lock the engine held around the callback
+ *    stays held. Each has rules of its own where it is declared. What is
+ *    refused is listed under Callbacks above; nothing else is checked.
  * 6. Payloads. A handle is an opaque token: timelog never reads or frees
  *    what it stands for. on_drop_handle reports the records a delete
  *    physically removed, which an open snapshot may still yield; tl_close()
