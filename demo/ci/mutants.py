@@ -2462,7 +2462,7 @@ mut("F-089-watermark", "core", "killed",
 # range merges only together with the delete's carrier: a capped merge takes an L0 prefix, and L0 keeps
 # publication order (F-350). That merge applies the delete and leaves no residual one (F-041). A cut L1
 # segment keeps its source's records, generation and watermark. So a walk that never stops there is an
-# equivalent mutant (cp7-c's m4); the formal README names that loop as a gap no check covers.
+# equivalent mutant (cp7-c's m4).
 mut("F-233", "core", "killed",
     (_MI, "            it->l1_src = src;\n",
      "            it->l1_src = src;\n"
