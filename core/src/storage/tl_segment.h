@@ -77,7 +77,7 @@ typedef struct tl_segment {
 
     /* Level and generation */
     uint32_t  level;            /* tl_segment_level_t */
-    uint32_t  generation;       /* Monotonic generation counter (diagnostics) */
+    uint32_t  generation;       /* Grows per flush and compaction step, wraps */
     /*
      * Tombstone watermark for this segment.
      *
@@ -93,8 +93,8 @@ typedef struct tl_segment {
      *   - applied_seq >= max(tombstones[i].max_seq) for every tombstone
      *     stored in this segment.
      *   - For L0 segments emitted in flush order, applied_seq is
-     *     non-decreasing with generation because the flush assigns op_seq
-     *     at seal time.
+     *     non-decreasing in publication order because the flush assigns
+     *     op_seq at seal time.
      *
      * During flush, applied_seq and the tombstone set must originate from
      * the same snapshot or the watermark guarantee above breaks.

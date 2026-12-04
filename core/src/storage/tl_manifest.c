@@ -624,9 +624,11 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
         return false;
     }
 
-    /* L0: publication order, which no check can read off the segments: the
-     * 32-bit generation wraps, and failed flushes and compactions move it by
-     * any distance between two publications (F-197, F-350). */
+    /* L0: publication order, which no complete check can read off the
+     * segments: the 32-bit generation wraps, and failed flushes and
+     * compactions move it by any distance between two publications (F-197,
+     * F-350). A flush's applied_seq never decreases along L0, but two flushes
+     * with no write between them tie. */
     for (uint32_t i = 0; i < m->n_l0; i++) {
         if (m->l0[i] == NULL) {
             return false;

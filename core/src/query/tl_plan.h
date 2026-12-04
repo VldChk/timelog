@@ -47,7 +47,7 @@ typedef struct tl_iter_source {
     } iter;
 
     /* For priority in merge: newer sources have higher priority.
-     * Segments: use generation (higher = newer)
+     * Segments: use generation (higher = newer below its 32-bit wrap)
      * Memruns: index in sealed queue (0 = oldest)
      * Active: always highest priority (youngest data) */
     uint32_t priority;

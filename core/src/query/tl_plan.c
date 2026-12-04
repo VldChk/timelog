@@ -238,8 +238,10 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         if (st != TL_OK) goto fail;
     }
 
-    /* L0: segments may overlap each other; merge priority comes from
-     * generation (newer flushes have higher generation). */
+    /* L0: segments may overlap each other, in publication order. Merge
+     * priority, which orders only records of equal timestamp, is the
+     * generation: a newer segment has a higher one below the 32-bit wrap
+     * (F-350). */
     for (size_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
         const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
 
@@ -260,9 +262,10 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         if (st != TL_OK) goto fail;
     }
 
-    /* Memruns rank above any L0 segment by starting from one past the
-     * newest L0 generation, then ordering memruns among themselves by
-     * FIFO index. Loop-invariant: depends only on the manifest. */
+    /* Memruns start one past the generation of the newest L0 segment, the
+     * last published, then order among themselves by FIFO index; below the
+     * 32-bit wrap that ranks them above every L0 segment (F-350).
+     * Loop-invariant: depends only on the manifest. */
     uint32_t memrun_base_priority = 0;
     if (tl_manifest_l0_count(manifest) > 0) {
         uint32_t newest_gen = tl_manifest_l0_get(

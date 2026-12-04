@@ -209,7 +209,7 @@ struct tl_timelog {
      * state, never an intermediate.
      *-----------------------------------------------------------------------*/
     tl_manifest_t*  manifest;
-    uint32_t        next_gen;       /* Monotonic generation handed to new segments. */
+    uint32_t        next_gen;       /* Next segment generation; wraps at 2^32 (F-350). */
 
     /*-----------------------------------------------------------------------
      * Operational Counters

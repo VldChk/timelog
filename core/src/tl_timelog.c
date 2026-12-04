@@ -1004,8 +1004,10 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     }
 #endif
 
-    /* Generation numbers must be globally unique and monotonically increasing
-     * to give the merge iterator a deterministic tie-break. Allocate under
+    /* The 32-bit generation grows with each flush and compaction step, empty
+     * steps and most failed attempts too, and wraps: below the wrap a newer
+     * segment has a higher one. It orders only records of equal timestamp
+     * across sources, and L0 keeps publication order (F-350). Allocate under
      * writer_mu so concurrent flush/compact paths see a consistent counter. */
     TL_LOCK_WRITER(tl);
     uint32_t gen = tl->next_gen++;
