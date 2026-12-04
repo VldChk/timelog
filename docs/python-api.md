@@ -78,7 +78,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `next_batch()`, or give each thread its own log.
 - A write that finds the sealed queue full (background maintenance) waits up to `sealed_wait_ms` for the worker the
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
-  collection does not wait for it.
+  collection does not wait for it. On macOS a wall-clock change can stretch that wait; see
+  `docs/operations.md`, Known Limits.
 - A second writer or lifecycle call from another thread, outside the rule above, waits for the whole long call (or
   that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
   free-threaded builds it waits detached.
@@ -359,7 +360,8 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   `compaction` caps it takes several steps. It does not flush: call `flush()`
   first so that it applies the deletes still in the memtable. A delete it
   leaves pending makes `len()`, `stats()` and each count step over the L1
-  segments the delete covers until a later compaction applies it.
+  segments the delete covers, once a step has written L1 after the delete,
+  until a later compaction applies it.
 - `maint_step()` — perform one unit of maintenance manually (disabled mode):
   returns `True` when it did work, `False` when none is due, and raises when
   the step failed; its inputs stay in place. `MemoryError` is transient: call

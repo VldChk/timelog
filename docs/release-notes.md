@@ -430,42 +430,48 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   timestamps, as `adaptive={"target_records": ...}` does, at 65,536 records
   per window: the lower median of the time 65,536 records take to arrive, in
   ticks. ms, µs and ns integers get the same segments, and one far record
-  never sets the window (F-216, F-205). This changes how data is segmented,
+  never sets the window once the estimate samples three or more records; from
+  two, their gap sets it (F-216, F-205). This changes how data is segmented,
   not what a query returns. 10,000 daily records make 1 L1 segment instead of
   10,000, and 20,000 hourly records 1 instead of 20,000, also written live;
   4,000,000 records at 1 kHz make 62 segments of 65.5 s instead of 2 on ms
-  data, and 200,000 records one per second 4 instead of 56. Settings that count
-  windows count the picked ones: `compaction={"max_windows": N}` caps a step
-  at N windows of about 65,536 records, not N hours. 1.4.0 read its hour
-  as 3,600,000 ticks of any unit: 3.6 ms on ns data. Until the warm-up's
-  first 2^20 stored records, a window change starts an epoch of windows for
-  the newest data; older data keeps its windows, and no record is copied.
-  Then the windows freeze. After loading a history, call `flush()` then
-  `compact()` before live data: a month of minute bars, then 1,000,000 ticks
-  at 1 kHz, keep 19 segments, against 39,567 without the step and 721 for
-  1.4.0's hour. Records that mostly share one timestamp, such as loads
-  stamped with one date, size no window: the log keeps its window until data
-  with spacing arrives (F-235). "The default window" in
-  `docs/configuration.md` counts the shapes the default does not fix, each
-  with its lever: a history compacted
-  with the live data, a history loaded below live data, one record dated
-  ahead of a live stream, a burst in the warm-up's last compaction, phases of
-  density inside the first estimate, dense data turning sparse after the
-  warm-up, and a sparse history of more than 2^20 records before a stream
-  with stragglers. `window_size=3_600_000` on ms data keeps 1.4.0's hour. C:
+  data, and 200,000 records one per second 4 instead of 56. Settings that
+  count windows count the picked ones: `compaction={"max_windows": N}` caps a
+  step at N windows of about 65,536 records, not N hours; a step always takes
+  its first L0 segment, whatever that spans. 1.4.0 read its hour as 3,600,000
+  ticks of any unit: 3.6 ms on ns data. Until the warm-up's first 2^20 stored
+  records, a window more than 2x off can start an epoch of windows for the
+  newest data; older data keeps its windows, and no record is copied. The
+  windows freeze at the first compaction at or past the warm-up's end whose
+  estimate finds a window; records that mostly share one timestamp find none
+  (F-235). After loading a history, call `flush()` then `compact()` before
+  live data: a month of minute bars, then 1,000,000 ticks at 1 kHz, keep 19
+  segments, against 39,567 without the step and 721 for 1.4.0's hour. Records
+  that mostly share one timestamp, such as loads stamped with one date, size
+  no window: the log keeps its window until data with spacing arrives (F-235).
+  "The default window" in `docs/configuration.md` counts the shapes the
+  default does not fix, each with its lever: a history compacted with the live
+  data, a history loaded below live data, one record dated ahead of a live
+  stream, a burst in the warm-up's last compaction, phases of density inside
+  the first estimate, dense data turning sparse after the warm-up, and a
+  sparse history of more than 2^20 records before a stream with stragglers.
+  `window_size=3_600_000` on ms data keeps 1.4.0's hour. C:
   `target_records == 0` now means 65,536, not "adaptive sizing off"; for a
   fixed window set `window_size` and leave `target_records` 0.
 - Adaptive window sizing (`adaptive={"target_records": ...}`) now sizes a
   window from the stored timestamps: the lower median of the time
   `target_records` records take to arrive, in ticks of any unit, so one far
-  record no longer sets it. With one record at ts 0 beside a 100 records/s
+  record no longer sets it once the estimate samples three or more records;
+  from two, their gap does. With one record at ts 0 beside a 100 records/s
   stream (728,001 records, target 4,096) 1.4.0 took a 229-year window and 1
   segment, now 40.96 s and 179 segments (F-221). An estimate past int64 kept
   one hour in `time_unit`: a ns stream got 3.6 ms windows and 728,001
-  segments, at target 65,536 now 655.36 s and 13 (F-222). Until a warm-up of 16 windows' worth
-  of records ends (at most max(2^20, `target_records`)), a window change
-  starts a new epoch of windows for new data; older data keeps its windows,
-  and no record is rewritten. Then the windows freeze.
+  segments, at target 65,536 now 655.36 s and 13 (F-222). Until a warm-up of
+  16 windows' worth of records ends, at most max(2^20, `target_records`), a
+  window more than 2x off can start a new epoch of windows for new data; older
+  data keeps its windows, and no record is rewritten. The windows freeze at
+  the first compaction at or past the warm-up's end whose estimate finds a
+  window.
 - The adaptive `min_window`, `max_window` and `window_quantum` act on every
   log that picks its window, the default included, so they are checked for
   every configuration: a negative value or `min_window` above `max_window`
@@ -603,11 +609,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   (one per window of the log's history): L1 is one source of a read, which
   opens its segments as it reads them, and a count takes the segments inside
   its range from sums each manifest keeps. Over 8,000 one-record segments an
-  open-ended read visits 2 of them, not 8,000, and allocates 1,600 bytes, not
-  1.4 MB; a count visits its two edge segments and two more per pending
-  delete. A delete that a compaction of any window has run after still makes
-  a count visit each L1 segment it covers, until a compaction applies it.
-  `compact()` does not flush: call `flush()` first to apply a delete.
+  open-ended read visits 2 of them to open and return its first row, not
+  8,000, and allocates 1,600 bytes, not 1.4 MB, and opens each further one as
+  it reads into it; a count visits its two edge segments and two more per
+  pending delete. A delete that a compaction of any window has run after still
+  makes a count visit each L1 segment it covers, until a compaction applies
+  it. `compact()` does not flush: call `flush()` first to apply a delete.
 - `page_spans()` and `views()` over a window late in a long history no
   longer step over every earlier L1 segment: over 8,000 one-record segments a
   span of the last two visits 2 of them, not 8,000.
@@ -689,9 +696,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   time-ordered upsert, does not.
 - An open reader keeps the in-order buffer it shares at that buffer's
   capacity: up to 1.5x `memtable_max_bytes` at the presets' sizes while
-  seals succeed, twice what 1.4.0 copied for it at worst. Readers opened
-  between two of its growths share one buffer, where 1.4.0 gave each its own
-  copy (`docs/operations.md`).
+  seals succeed, twice what 1.4.0 copied for it at worst. At those sizes a
+  batch smaller than `memtable_max_bytes` can take it to 3x; at other sizes,
+  or with a larger batch or a memtable that cannot seal, it can go further.
+  Readers opened between two of its growths share one buffer, where 1.4.0 gave
+  each its own copy (`docs/operations.md`).
 - After a flush the flushed memtable is freed as soon as no open reader holds
   it; 1.4.0 kept the last one alive until the next read: 43 instead of 16
   bytes per row on an idle log after a bulk load.
@@ -983,8 +992,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 - A custom allocator is all or nothing. `tl_open()` rejects a partial
   set with `TL_EINVAL`: `malloc_fn`, `realloc_fn` and `free_fn` go together,
-  `calloc_fn` stays optional. 1.4.0 accepted a partial set and silently used
-  libc for every allocation.
+  `calloc_fn` stays optional. 1.4.0 rejected a `malloc_fn` without
+  `realloc_fn` with `TL_EINVAL`; it accepted every other partial set and
+  silently used libc for every allocation.
 - `tl_open()` rejects a NaN `delete_debt_threshold` with `TL_EINVAL`;
   1.4.0 accepted it and silently switched the delete-debt trigger off (Python
   already rejected it).
@@ -993,8 +1003,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - New `tl_wait_backpressure(tl, timeout_ms)` performs the bounded
   backpressure wait outside a write call: open with `sealed_wait_ms = 0`, and
   after a write returns `TL_EBUSY` wait where blocking is acceptable.
-  `backpressure_waits` now counts real waits only: a busy write with
-  `sealed_wait_ms = 0` (as in `Timelog.for_low_latency()`) no longer adds one.
+  `backpressure_waits` now counts one per call that finds the sealed queue
+  full and may wait: a busy write with `sealed_wait_ms = 0`, as in
+  `Timelog.for_low_latency()`, no longer adds one. A `tl_wait_backpressure()`
+  with a timeout of 0 adds one, and so does a call whose slot freed before it
+  waited.
 - `tl_stats_t` gains `maint_failures` at the end. C code that uses
   `tl_stats_t` must be rebuilt against the new header: an old binary run
   against the new shared library gets 8 bytes written past its `tl_stats_t`

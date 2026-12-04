@@ -158,3 +158,4 @@ d6b185694 none  # F-337, B4 of contract round 2 (u-core): tl_on_drop_fn's commen
 5efbc7176 none  # F-351, F-352, unit C3 item 2f (u-core): comments on tl_grid_span, the heap's tie order and the saturated memrun priority; nothing compiled changes
 3e2d4340a none  # F-351, unit C3 item 2g (u-core): in_sorted's bsearch key takes the type its comparator reads; no behaviour changes
 9fc45af1e none  # F-350, unit C3 item 2h (u-core): C2a verifier N2 and N3, the L0 order and generation comments; nothing compiled changes
+4cbdc7959 none  # F-341, F-342, F-348, F-042, unit C3 item 4 (u-core): seven sentences of timelog.h; nothing compiled changes
