@@ -1145,13 +1145,22 @@ TEST_DECLARE(f136_write_waits_for_the_worker) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+/* The least time tl_monotonic_ms shows for a timed wait of ms that ran out:
+ * all of it but the clock's last millisecond on POSIX (macOS waits on
+ * CLOCK_REALTIME); half on Windows, which may end a timed wait a clock tick
+ * early (F-343). */
+#ifdef _WIN32
+#define BP_WAIT_FLOOR_MS(ms) ((ms) / 2)
+#else
+#define BP_WAIT_FLOOR_MS(ms) ((ms) - 1)
+#endif
+
 /* F-136: no worker frees the slot in time: the write that waits (sealed_wait_ms
  * > 0) returns TL_EBUSY after its one wait, and it stays stored. The wait
  * ends by its timeout whatever the clock: the worker stays parked until
  * bp_finish, after the write returned. The count is no witness of the wait
- * (one per call that finds the queue full), so the write's own time is: at
- * least half its wait, as Windows may end a timed wait a clock tick early
- * (F-343). */
+ * (one per call that finds the queue full), so the write's own time is:
+ * BP_WAIT_FLOOR_MS of its wait at least (F-343). */
 TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1181,20 +1190,22 @@ TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
 
     TEST_ASSERT_MSG(waits == 1, "trigger not reached: no write waited");
     TEST_ASSERT_STATUS(TL_EBUSY, st);
-    TEST_ASSERT_MSG(took >= 25, "the write that waited returned in under half its 50 ms: no deadline expired");
+    TEST_ASSERT_MSG(took >= BP_WAIT_FLOOR_MS(50), "the write that waited returned before its 50 ms ran out: "
+                    "no deadline expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
 /* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
  * one wait counted, nothing sealed, every record stored, and the call took
- * at least half its timeout, as in f136_write_wait_times_out_busy_and_stored. */
+ * BP_WAIT_FLOOR_MS of its timeout at least. The timeout outlasts the worker's
+ * default wake-up, 100 ms, so a wait cut into slices of it fails (F-343). */
 TEST_DECLARE(f003_wait_backpressure_timeout) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
     TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
 
     uint64_t t0 = tl_monotonic_ms();
-    tl_status_t st = tl_wait_backpressure(tl, 20);
+    tl_status_t st = tl_wait_backpressure(tl, 250);
     uint64_t took = tl_monotonic_ms() - t0;
     tl_stats_t s = conc_stats(tl);
     bool stored = bp_finish(tl, n);
@@ -1202,7 +1213,8 @@ TEST_DECLARE(f003_wait_backpressure_timeout) {
     TEST_ASSERT_STATUS(TL_EBUSY, st);
     TEST_ASSERT_EQ_U64(1, s.backpressure_waits);
     TEST_ASSERT_EQ_U64(1, s.seals_total);
-    TEST_ASSERT_MSG(took >= 10, "the wait returned in under half its 20 ms: no deadline expired");
+    TEST_ASSERT_MSG(took >= BP_WAIT_FLOOR_MS(250), "the wait returned before its 250 ms ran out: no deadline "
+                    "expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 

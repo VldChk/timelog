@@ -4713,6 +4713,19 @@ mut("F-343-wait-slice", "core", "killed",
     why="a backpressure wait takes its milliseconds for seconds: a write or tl_wait_backpressure returns TL_EBUSY a "
         "thousandth into its wait; the timeout tests checked the count and the status, the relieved tests see the "
         "slot free within the cut wait (f136_write_wait_times_out_busy_and_stored, f003_wait_backpressure_timeout)")
+mut("F-343-wait-half-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms / 2 + 1);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout", "f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a backpressure wait sliced in halves ends on its first slice: TL_EBUSY just past half its timeout, which "
+        "a tolerance of half the timeout passed on POSIX (f003_wait_backpressure_timeout, "
+        "f136_write_wait_times_out_busy_and_stored)")
+mut("F-343-wait-100ms-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms < 100 ? wait_ms : 100);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout"), threaded=True,
+    why="a backpressure wait cut into slices of the worker's default wake-up ends on its first slice: TL_EBUSY "
+        "100 ms into a longer wait, which waits of 50 ms or less never showed (f003_wait_backpressure_timeout)")
 mut("F-343-wait-config-timeout", "core", "killed",
     (TL, "                                                   timeout_ms,\n",
      "                                                   tl->config.sealed_wait_ms,   /* MUTANT */\n"),
