@@ -145,7 +145,7 @@ RBack(i) == /\ rpc[i] = "r_wait" /\ dpc[RD[i]] = "off" /\ rpc' = [rpc EXCEPT ![i
                            guard, pst, pstamp, psnap, pblk, core, wpc, wr, dpc, dret>>
 
 (* ---------------- K: the engine removes a record (any thread, no binding lock) ---------------- *)
-\* the publish that unlinks r (manifest swap and pop, tl_timelog.c:940-952; compaction swap, tl_compaction.c:1219-1220; a seal, tl_memtable.c:769-808)
+\* the publish that unlinks r (manifest swap and pop, tl_timelog.c:943-955; compaction swap, tl_compaction.c:1220-1221; a seal, tl_memtable.c:769-808)
 Unpub(r) == /\ rst[r] = (IF BUG = "stamp_before_publish" THEN "stamped" ELSE "vis")
             /\ cnt[Pay[r]] > 0     \* registered (the seeded ins_after_unlock registers late)
             /\ rst' = [rst EXCEPT ![r] = IF BUG = "stamp_before_publish" THEN "node" ELSE "unpub"]

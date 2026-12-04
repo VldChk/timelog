@@ -415,7 +415,7 @@ NotOwn(m, exc, committed) ==
   \cup (IF committed > 0 THEN Bind(Faults(m, "own note", {"A"}), LAMBDA f : Renote(f.m, exc, NoOwn, FALSE, FALSE))
         ELSE {})
 
-\* _renote (py_timelog.c:3563-3596) as the facade calls it (__init__.py:502, :514, :767; _api.py:133): own is the last
+\* _renote (py_timelog.c:3563-3596) as the facade calls it (__init__.py:503, :515, :768; _api.py:133): own is the last
 \* extend() note on noted, read by tl_py_notes; x is held by the facade's except clause, so it never changes in
 \* place. The call itself can meet the stack's end: RecursionError in x's place.
 OwnOf(m, noted) ==
@@ -429,7 +429,7 @@ FacadeRenote(m, x, noted, close) ==
   IN {[m |-> f.m, r |-> Fresh("Rec")] : f \in Faults(m, "_renote call", {"S"})}
      \cup Bind(OwnOf(m, noted), LAMBDA o : Bind(Renote(o.m, pinned, o.r, FALSE, close), LAMBDA r : Ret(r.m, unpin(r.r))))
 
-\* The facade's deletes (_api.py:131-136, __init__.py:765-768). F283, before 790a94e: the busy test only.
+\* The facade's deletes (_api.py:131-136, __init__.py:766-769). F283, before 790a94e: the busy test only.
 FacadeDelete(m, x) ==
   IF Variant = "F283"
   THEN Bind(Foreign(m, x, 0), LAMBDA f :
@@ -484,9 +484,9 @@ Stream(m, shape, k) ==
                         : f \in Faults(m, "signal after the call", SigKinds)}
   IN early \cup input \cup ends
 
-\* extend()'s close path (__init__.py:504-516) under insert_on_error=True with a row skipped: the C stream's own
+\* extend()'s close path (__init__.py:505-517) under insert_on_error=True with a row skipped: the C stream's own
 \* error at chunk k, the unit warning raised as an error (py_timelog.c:2797), noted; then stream.close() runs the skip
-\* warning (__init__.py:430-435), which as an error, or its showwarning hook's error, replaces it (F-269, F-271).
+\* warning (__init__.py:431-436), which as an error, or its showwarning hook's error, replaces it (F-269, F-271).
 Close(m, shape, k) ==
   Bind(StreamErr(m, Fresh("Gen"), k), LAMBDA s :
   Bind(IF shape = "none" THEN Ret(s.m, Fresh("Gen")) ELSE InputErr(s.m, shape), LAMBDA c :
@@ -502,12 +502,12 @@ RunCall(m, kind, shape, k) ==
          ELSE Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeDelete(i.m, i.r), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extStream" -> Stream(m, shape, k)   \* the input's error through the facade's generator, or the unit
                                                     \* warning's hook in the C stream (py_timelog.c:2797); extend()'s
-                                                    \* except clause re-raises it (__init__.py:504-516)
-    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:499-503, :558-562)
+                                                    \* except clause re-raises it (__init__.py:505-517)
+    [] kind = "extSized" ->   \* a sized input, checked whole before a row is stored (__init__.py:500-504, :559-563)
          Bind(InputErr(m, shape), LAMBDA i : Bind(FacadeRenote(i.m, i.r, NULL, FALSE), LAMBDA o : Done(o.m, o.r, 0)))
     [] kind = "extClose" -> Close(m, shape, k)
 
-\* A signal in the facade's own frame (__init__.py:453-516, :737-779; _api.py:95-136), where its bytecode checks for
+\* A signal in the facade's own frame (__init__.py:454-517, :738-780; _api.py:95-136), where its bytecode checks for
 \* one: as it starts, before anything is stored, or in an except clause after the C part raised, between the calls
 \* there, before its raise. The handler's exception replaces the error; the rows stay as the C part stored them.
 FrameSig(m, kind, res) ==

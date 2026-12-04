@@ -12,23 +12,23 @@
 (* stream. A chunk is one engine write; its rows are one unit here.        *)
 (*                                                                         *)
 (* Code, at the lines cited-lines.txt records:                             *)
-(*  write    core/src/tl_timelog.c:718-829 the four writes, :695-714       *)
+(*  write    core/src/tl_timelog.c:718-832 the four writes, :695-714       *)
 (*           tl__finish_write, :601-673 handle_seal_with_backpressure: the *)
 (*           binding opens the engine with sealed_wait_ms 0               *)
 (*           (bindings/cpython/src/py_timelog.c:2001-2003), so a seal that *)
 (*           finds the queue full returns TL_EBUSY at once                 *)
 (*  wait     py_timelog.c:1260-1285 tl_py_unlock_after_write, under the op *)
-(*           token; tl_timelog.c:833-865 tl_wait_backpressure;             *)
+(*           token; tl_timelog.c:836-868 tl_wait_backpressure;             *)
 (*           core/src/delta/tl_memtable.c:960-991 tl_memtable_wait_for_space *)
 (*  busy     py_timelog.c:909-938 tl_py_handle_write_ebusy: raise, silent, *)
 (*           or flush (:1231-1245 tl_flush under the op token);            *)
 (*           :2588-2624 tl_py_finish_batch_insert, :2759-2870 extend's     *)
 (*           stream: a busy chunk under raise is noted, the stream goes on *)
 (*           and raises once at its end; a flush that fails in tl_flush    *)
-(*           asks the worker, tl_timelog.c:1187-1196 and :1226-1241 (FW-1) *)
-(*  worker   tl_timelog.c:1796-1943 tl__maint_worker_entry; :1096-1118      *)
+(*           asks the worker, tl_timelog.c:1192-1201 and :1231-1246 (FW-1) *)
+(*  worker   tl_timelog.c:1801-1948 tl__maint_worker_entry; :1101-1123      *)
 (*           tl__flush_one; tl_memtable.c:922-947 the pop signals the wait *)
-(*  stop     tl_timelog.c:2019-2071 tl_maint_stop; :1953-2004 tl_maint_start *)
+(*  stop     tl_timelog.c:2024-2076 tl_maint_stop; :1958-2009 tl_maint_start *)
 (*                                                                         *)
 (* Variant plants one ledger bug from its fix's diff, reverted:            *)
 (*  "f031"     F-031, 7bf4990: no wait-free return when no worker runs     *)
@@ -232,7 +232,7 @@ KWake == /\ kst = "idle" /\ (fp \/ kt = 0 \/ shutdown)
                    /\ kst' = IF fp \/ Len(q) > 0 THEN "drain" ELSE "idle"
          /\ dst' = "eof"
          /\ UNCHANGED <<eng, running, shutdown, cw, bt, cback, lastFail>> /\ UNCHANGED wr
-\* one turn of the drain loop: flush the oldest memrun while running (:1882-1890)
+\* one turn of the drain loop: flush the oldest memrun while running (:1887-1895)
 KDrainOK == /\ kst = "drain" /\ running /\ Len(q) > 0 /\ ~Head(q)
             /\ q' = Tail(q) /\ dst' = "ok" /\ lastFail' = FALSE
             /\ \E cut \in (IF CompFails /\ ~cback THEN BOOLEAN ELSE {FALSE}) :
@@ -257,7 +257,7 @@ KRearm == /\ kst = "rearm"
           /\ fp' = (fp \/ (dst # "eof" /\ Len(q) > 0))
           /\ kst' = "comp"
           /\ UNCHANGED <<eng, running, shutdown, cw, dst, kt, bt, cback, lastFail>> /\ UNCHANGED wr
-\* the compaction, if the drain cut in for it and the worker still runs (:1913-1943)
+\* the compaction, if the drain cut in for it and the worker still runs (:1918-1948)
 KComp == /\ kst = "comp"
          /\ IF cw /\ running
               THEN \E ok \in (IF CompFails THEN BOOLEAN ELSE {TRUE}) :

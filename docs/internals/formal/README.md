@@ -468,7 +468,7 @@ Each `BPv_<variant>.cfg` plants one ledger bug from its fix's diff; the module's
 FW-1, fixed: at 0deec50 a `tl_flush` that failed after its own seal asked the worker for nothing, so its memrun
 waited for the worker's timed wake-up. With `sealed_max_runs=1` the next sealing write found the queue full and its
 wait timed out with TL_EBUSY, every row stored. Now a memrun's flush that fails in `tl_flush` asks the worker to
-flush once `flush_mu` is released (`core/src/tl_timelog.c:1187-1196`). The core test
+flush once `flush_mu` is released (`core/src/tl_timelog.c:1192-1201`). The core test
 `f196_failed_flush_asks_the_worker` replays FW-1 with one allocation of `tl_flush` failing: at 0deec50 the wait
 returns TL_EBUSY, with the fix TL_OK, and the log holds every row. The tip's configurations keep the busy flush from
 failing, BFlushFails, so `BPi_fw1.cfg` and `BPi_fw1_live.cfg` let it fail and pass; `BPv_fw1.cfg` and
@@ -516,9 +516,9 @@ loudly instead of planting nothing.
 | | | | PL-02: an OOO run's end one short | fails: the same |
 | Interval insert and union (`core/src/internal/tl_intervals.c:106-220`, `:306-443`) | `iv_harness.c -DNINS1=2 -DNINS2=2`, then `-DNINS1=3 -DNINS2=1`, then `-DNINS1=4 -DNINS2=0`, BEU: inserts into a shared set a reader may hold and into a plain set; endpoints at both ends of the int64 range, seqs 1 to 3, allocation faults, then the union. Only the last bound has an insert that touches more than 3 intervals, the splice's heap path (`:148-151`, `:174-176`) | 24,537,295 cases, then 40,122,397, then 42,279,133, every check held | PL-13: the interval end counts as covered | fails: the cursor's seq at a probe |
 | | | | PL-14: touching pieces join whatever their seq | fails: the lookup's seq at a probe |
-| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:720-862`, `:1080-1093`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, a batch that seals in the write path, a delete at the page's last record, reads of 5 ranges after each | 299,593 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
+| Page sharing, `tl__keep_pages` and the L1 input bookkeeping (`core/src/maint/tl_compaction.c:721-863`, `:1081-1094`) | `eng_harness.c -DNOPS=6`, BEU: up to 6 operations through the public API, 16-record pages, a batch that seals in the write path, a delete at the page's last record, reads of 5 ranges after each | 299,593 cases, every check held | PL-09: an untouched L1 input is removed | fails: a read misses a record, 6 operations |
 | | | | DC-P1: a newer delete that starts at the segment's last record is missed, and its page kept | fails: a read yields a deleted record, 5 operations |
-| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:1023-1037`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
+| The flush's clip of its deletes to the memrun (`core/src/tl_timelog.c:1028-1042`) | the same run | | DC-X: the clip ends at the memrun's last record, not past it | fails: a read yields a deleted record, 3 operations |
 | Read filter's skip, `tl_filter_iter_next` (`core/src/query/tl_filter.c:26-93`) | `filter_harness.c -DNREC=4 --unwind 6`, CBMC: 4 records | 0 of 1,973 properties fail | PL-16: `tl_kmerge_iter_can_skip` always true | 2 of 1,961 properties fail |
 | | `filter_harness.c -DNREC=3`, BEU: 3 records | 730,460,160 cases, every check held | PL-16 | fails: the filter ends early |
 | | `eng_harness.c`, the run above | | PL-16 | fails: a read misses a record, 3 operations |
@@ -574,7 +574,7 @@ Beyond the bounds and the chain's gaps at the top, and each section's own list:
   `proofs/eng_harness.c`, where a delete can land between a seal and its flush.
 - `proofs/filter_harness.c` runs the real filter over a stub merge iterator with the real one's contract;
   `proofs/eng_harness.c` runs the real merge iterator at smaller bounds. Neither runs the loop of
-  `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-259`): no check here covers it.
+  `tl_kmerge_iter_l1_stop` (`core/src/query/tl_merge_iter.c:249-268`): no check here covers it.
 - The payload models cover the payload drain and its gate. `Outcome.tla` covers what a write tells its caller and
   `Lifecycle.tla` the log's close, reopen and exit, each with its own list of what it leaves out. What an iterator or
   an export hands a program is outside these models.

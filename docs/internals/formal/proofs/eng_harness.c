@@ -1,11 +1,11 @@
 /* eng_harness.c: B5 page sharing and B6 the read filter's skip, at 5476c3e, in
  * the engine itself, compiled unmodified and driven through the public C API:
  *  B5 tl__keep_pages, tl__flush_window and the L1 input bookkeeping of
- *     tl_compact_merge (core/src/maint/tl_compaction.c:720-862, :946-958,
- *     :1080-1093);
+ *     tl_compact_merge (core/src/maint/tl_compaction.c:721-863, :947-959,
+ *     :1081-1094);
  *  B6 tl_filter_iter_next (core/src/query/tl_filter.c:26-93) with its skip
  *     past a delete: tl_kmerge_iter_can_skip (core/src/query/tl_merge_iter.h:
- *     122-125). tl_kmerge_iter_l1_stop (tl_merge_iter.c:242-261) never
+ *     122-125). tl_kmerge_iter_l1_stop (tl_merge_iter.c:242-270) never
  *     enters its loop here: every compaction flushes first and merges all of
  *     L0, so a read never meets a live delete with an L1 segment at least as
  *     new as it. No check in this folder covers that loop.
@@ -17,7 +17,7 @@
  * tl_maint_step), with L1 windows of 32 in manual maintenance. The batch fills
  * the memtable (memtable_max_bytes 256), so it seals in the write path and a
  * delete can land between that seal and the flush, which clips the deletes to
- * the memrun's range (tl_timelog.c:1023-1037). [15, 16) starts at the last
+ * the memrun's range (tl_timelog.c:1028-1042). [15, 16) starts at the last
  * record of the batch's page and memrun: a keep or clip one short misses it.
  * Oracle, the contract: after every operation, iteration over each of NR
  * ranges yields exactly the stored records no later delete covers, each once,

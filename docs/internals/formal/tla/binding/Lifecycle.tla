@@ -94,7 +94,7 @@ variables
   lref = Cardinality(StartLVars) + Cardinality({i \in Rds : StartReaders[i] # "none"})
          + (IF Cycle = "log" THEN 1 ELSE 0),
   core = "none", opbusy = FALSE, opl = "none",
-  \* engines: one per open; the engine context's refcount; the worker (tt:1953-2071)
+  \* engines: one per open; the engine context's refcount; the worker (tt:1958-2076)
   eng = [e \in Engs |-> IF e = 1 THEN (IF Start \in {"open", "finreader"} THEN "open" ELSE "freed") ELSE "none"],
   ecnt = [e \in Engs |-> IF e = 1 /\ Start \in {"open", "finreader"}
                           THEN (IF Start = "open" THEN 1 ELSE 0) + Cardinality({i \in Rds : StartReaders[i] # "none"}) ELSE 0],
@@ -240,9 +240,9 @@ CE0: if (ceAllow) { ts[self] := "det"; };                             \* Py_BEGI
 CE1: if (forked /\ Variant # "F030") { goto CEre; }                 \* a fork child leaves it to its exit (tt:412-414)
      else if (eng[ceE] = "freed") { uaf := uaf \cup {"tl_close of a freed engine"}; goto CEre; }
      else if (kst[ceE] = "stopping") { crash := "tl_close aborts: the worker is being stopped (tt:447-452)"; goto CEre; }
-     else if (kst[ceE] = "run") { kst[ceE] := "stopping"; }          \* tl_maint_stop (tt:2019-2071)
+     else if (kst[ceE] = "run") { kst[ceE] := "stopping"; }          \* tl_maint_stop (tt:2024-2076)
      else { goto CEfree; };
-CE2: await ~kgone[ceE];                                               \* tl_thread_join (tt:2059)
+CE2: await ~kgone[ceE];                                               \* tl_thread_join (tt:2064)
      kst[ceE] := "stopped";
 CEfree: eng[ceE] := "freed";                                          \* free_fn(tl) (tt:475)
 CEre: if (ceAllow) { call Reattach(); };
@@ -517,11 +517,11 @@ WX2: if (res[self] # 0 /\ wxExc /\ Variant # "F098") { call CloseNoRaise(TRUE, T
 WX3: return;
 }
 
-\* the facade's reopen and configure (fa:308-325), PyTimelog_init (pt:2081-2099), pytimelog_init_impl (pt:1621-2058)
+\* the facade's reopen and configure (fa:309-326), PyTimelog_init (pt:2081-2099), pytimelog_init_impl (pt:1621-2058)
 procedure Reopen()
   variables roPrev = 0, roPP = 0, roNE = 0;
 {
-RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:317-318)
+RO0: if (~lclosed) { return; }                                      \* "Timelog must be closed to reopen" (fa:318-319)
      else if (Variant = "F005") { goto ROv1; };
 RO1: if (linit) { return; } else { linit := TRUE; };                \* the compare-and-swap (pt:2087-2091)
 RO2: if (ltl # 0) { linit := FALSE; return; }                        \* "Timelog already initialized" (pt:1624-1627)
@@ -630,7 +630,7 @@ SM2: if (lw[self] = "closed") { return; }
        smC := lhctx; smE := ltl; hcnt[lhctx] := hcnt[lhctx] + 1;
        opbusy := TRUE; opl := self; core := "none"; ts[self] := "det";
      };
-SM3: if (kst[smE] = "run") { kst[smE] := "stopping"; } else { goto SM5; };   \* tl_maint_stop (tt:2019-2071)
+SM3: if (kst[smE] = "run") { kst[smE] := "stopping"; } else { goto SM5; };   \* tl_maint_stop (tt:2024-2076)
 SM4: await ~kgone[smE]; kst[smE] := "stopped";
 SM5: opbusy := FALSE; opl := "none";
 SM6: call Reattach();
@@ -645,7 +645,7 @@ procedure StartMaint()
 ST1: call LockWritable();
 ST2: if (lw[self] = "closed") { return; }
      else {
-       if (~forked /\ kst[ltl] = "stopped") { kst[ltl] := "run"; };   \* tt:1953-2005
+       if (~forked /\ kst[ltl] = "stopped") { kst[ltl] := "run"; };   \* tt:1958-2010
        core := "none";
        return;
      };
@@ -733,7 +733,7 @@ EX5: call GC();
 EX6: exited := TRUE; return;
 }
 
-\* os.fork() in the main thread; the rest of its script runs in the child (docs/operations.md:159-171)
+\* os.fork() in the main thread; the rest of its script runs in the child (docs/operations.md:167-179)
 procedure Fork()
 {
 FK1: await \A t \in PyThreads \ {"M"} : pc[t] \in SafeLabels;       \* no other thread inside a call

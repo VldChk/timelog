@@ -35,23 +35,23 @@
 (* seal are each a Seal in a later hold: the standalone Seal covers them. *)
 (*                                                                        *)
 (* Variant "none" is the code. Each other value plants one bug:           *)
-(*  pop_after          PL-39 tl_timelog.c:940-952 swap, then the pop in a *)
+(*  pop_after          PL-39 tl_timelog.c:943-955 swap, then the pop in a *)
 (*                     second writer_mu hold                              *)
 (*  pop_before         PL-38 the pop, then the swap in a second hold      *)
-(*  rebase_stale       PL-19 tl_compaction.c:1200 the publish swaps the   *)
+(*  rebase_stale       PL-19 tl_compaction.c:1201 the publish swaps the   *)
 (*                     manifest built on its stale base                   *)
 (*  seal_ignores_seq   PL-03 tl_memtable.c:256, :791 the seal drops a run *)
 (*                     record any delete covers                           *)
 (*  flush_skips_one    PL-01 tl_flush.c:217 the flush keeps one fewer     *)
-(*  publish_skips_window PL-11 tl_compaction.c:1134 the last output       *)
+(*  publish_skips_window PL-11 tl_compaction.c:1135 the last output       *)
 (*                     window is not added                                *)
-(*  select_by_records  tl_compaction.c:417 L1 selection by record range,  *)
+(*  select_by_records  tl_compaction.c:418 L1 selection by record range,  *)
 (*                     not by window                                      *)
 (*  pop_no_epoch       tl_memtable.c:944 the pop leaves the epoch alone   *)
 (*  install_no_check   tl_snapshot.c:149 the install skips the recheck    *)
-(*  drop_at_merge      tl_compaction.c:1034-1039 on_drop fires at the     *)
-(*                     merge, before the publish (:1433-1440)             *)
-(*  wm_from_input      tl_compaction.c:850 the L1 output takes the oldest *)
+(*  drop_at_merge      tl_compaction.c:1035-1040 on_drop fires at the     *)
+(*                     merge, before the publish (:1434-1441)             *)
+(*  wm_from_input      tl_compaction.c:851 the L1 output takes the oldest *)
 (*                     input watermark, not the snapshot's op_seq         *)
 (*  keep_cache         PL-40 tl_timelog.c:732 an append keeps the cached  *)
 (*                     memview and tl_snapshot.c:114 a cache is reused    *)
@@ -182,7 +182,7 @@ Ins(x, f) ==
   /\ EpochMoves(Variant # "keep_cache")
   /\ UNCHANGED <<dels, atombs, queue, Man, Fl, Co, dropped, bad>>
 
-\* tl_delete_range / tl_delete_before (tl_timelog.c:778-829): op_seq, cache drop,
+\* tl_delete_range / tl_delete_before (tl_timelog.c:781-832): op_seq, cache drop,
 \* tl_memtable_insert_tombstone (tl_memtable.c:604-623)
 Del(rg) ==
   /\ seq < MaxSeq
@@ -193,12 +193,12 @@ Del(rg) ==
   /\ UNCHANGED <<ts, head, oruns, lastts, pend, queue, Man, Fl, Co, dropped, bad>>
 
 \* try_seal_once (tl_timelog.c:555-580) in a write's hold (:620), after the in-write
-\* wait (:665), from tl_wait_backpressure (:863-864) or tl_flush (:1138-1165):
+\* wait (:665), from tl_wait_backpressure (:866-867) or tl_flush (:1143-1170):
 \* tl_memtable_seal_ex (tl_memtable.c:670-896) with applied_seq = op_seq. Room :690-695.
 \* The head flush :761 drops head records a newer delete covers; the run drops
 \* :780-808; existing OOO runs move as they are; the memrun takes the tombstones
 \* :774-776 and is queued :850-855. The sink's drops go to on_drop after the unlock
-\* (tl_timelog.c:709, :1169); the records are out of every source already.
+\* (tl_timelog.c:709, :1174); the records are out of every source already.
 Seal ==
   /\ run # {} \/ head # {} \/ oruns # {} \/ atombs # {}
   /\ Len(queue) < Cap
@@ -220,8 +220,8 @@ Seal ==
 \* The merge's last record (ts, then tie order), for flush_skips_one.
 LastRec(S) == CHOOSE r \in S : \A q \in S : ts[q] < ts[r] \/ (ts[q] = ts[r] /\ q <= r)
 
-\* peek (tl_timelog.c:1101-1104, :1172-1174), gen :1007-1009, the snapshot :1014-1018 with
-\* every tombstone it holds :1027-1037 and its op_seq as applied_seq :1045, then
+\* peek (tl_timelog.c:1106-1109, :1177-1179), gen :1012-1014, the snapshot :1019-1023 with
+\* every tombstone it holds :1032-1042 and its op_seq as applied_seq :1050, then
 \* tl_flush_build off-lock (tl_flush.c:10-261): a record stays iff no tombstone
 \* covers it with a seq above its source's watermark :174-194; kept :217.
 FlushBuild ==
@@ -236,14 +236,14 @@ FlushBuild ==
   /\ UNCHANGED <<Hist, Mem, queue, Man, Co, Ca, dropped, bad>>
 
 \* tl_memtable_pop_oldest (tl_memtable.c:922-949), after the cache drop
-\* (tl_timelog.c:949, :969)
+\* (tl_timelog.c:952, :972)
 Pop ==
   /\ queue' = Tail(queue)
   /\ IF Variant = "pop_no_epoch"
        THEN cache' = NoMv /\ UNCHANGED <<cfresh, rpend, rmv, rmoved>>
        ELSE EpochMoves(TRUE)
 
-\* the drops go to on_drop after the publish (tl_timelog.c:1062, :1067-1068)
+\* the drops go to on_drop after the publish (tl_timelog.c:1067, :1072-1073)
 FlushHand ==
   /\ dropped' = dropped \cup fdrop
   /\ bad' = IF fdrop \cap dropped # {} THEN bad \cup {"ddrop"} ELSE bad
@@ -251,14 +251,14 @@ FlushHand ==
 
 FlushEmpty == fseg.recs = {} /\ fseg.tombs = {}
 
-\* no segment: flush_discard_memrun (tl_timelog.c:1060-1063, :964-977), one hold
+\* no segment: flush_discard_memrun (tl_timelog.c:1065-1068, :967-980), one hold
 FlushDiscard ==
   /\ fpc = "built" /\ FlushEmpty
   /\ Pop /\ FlushHand
   /\ UNCHANGED <<Hist, Mem, Man, Co>>
 
-\* flush_publish (tl_timelog.c:896-962): flush_mu makes the compare :932 pass; the
-\* swap :940-941 and the pop :949-952 in one writer_mu hold
+\* flush_publish (tl_timelog.c:899-965): flush_mu makes the compare :935 pass; the
+\* swap :943-944 and the pop :952-955 in one writer_mu hold
 FlushPublish ==
   /\ fpc = "built" /\ ~FlushEmpty
   /\ CASE Variant = "pop_after" ->
@@ -283,13 +283,13 @@ Recs(P) == {p[1] : p \in P}
 MinTs(S) == Min({ts[q] : q \in S})
 MaxTs(S) == Max({ts[q] : q \in S})
 
-\* tl_compact_select (tl_compaction.c:586-625): the snapshot :593, applied_seq :598,
-\* base :599; a prefix of L0, oldest first, any length a cap allows (:490-580); L1
-\* inputs (:393-458): the segment of each window an input record is in :417-427, and
-\* each segment an input tombstone newer than it overlaps :430-442. tl_compact_merge
-\* off-lock (:868-1107): the snapshot's tombstones :883-912, a record dropped iff one
-\* covers it with a seq above its segment's watermark :1027-1042, outputs by window
-\* :1051-1060 stamped with applied_seq :850.
+\* tl_compact_select (tl_compaction.c:587-626): the snapshot :594, applied_seq :599,
+\* base :600; a prefix of L0, oldest first, any length a cap allows (:491-581); L1
+\* inputs (:394-459): the segment of each window an input record is in :418-428, and
+\* each segment an input tombstone newer than it overlaps :431-443. tl_compact_merge
+\* off-lock (:869-1108): the snapshot's tombstones :884-913, a record dropped iff one
+\* covers it with a seq above its segment's watermark :1028-1043, outputs by window
+\* :1052-1061 stamped with applied_seq :851.
 CompactSelect(k) ==
   /\ cpc = "idle" /\ k \in 1..Len(l0)
   /\ LET in0 == UNION {{<<q, l0[i].wm>> : q \in l0[i].recs} : i \in 1..k}
@@ -315,13 +315,13 @@ CompactSelect(k) ==
   /\ cpc' = "merged"
   /\ UNCHANGED <<Hist, Mem, queue, Man, Fl, Ca>>
 
-\* tl_compact_publish (tl_compaction.c:1161-1243): publish_waiting and flush_mu
-\* :1180-1184, so a flusher between its build and its publish goes first; build
-\* (:1110-1145) and compare :1200; a flush that published since the select moved
-\* the manifest: rebase on the live one :1209-1215, whose L0 is the base's plus the
-\* new segments; the swap :1219-1220. tl_manifest_builder_build refuses two L1
-\* segments in one window (tl_manifest.c:562-576). The drops go to on_drop after
-\* the publish (tl_compaction.c:1428-1442).
+\* tl_compact_publish (tl_compaction.c:1162-1244): publish_waiting and flush_mu
+\* :1181-1185, so a flusher between its build and its publish goes first; build
+\* (:1111-1146) and compare :1201; a flush that published since the select moved
+\* the manifest: rebase on the live one :1210-1216, whose L0 is the base's plus the
+\* new segments; the swap :1220-1221. tl_manifest_builder_build refuses two L1
+\* segments in one window (tl_manifest.c:563-577). The drops go to on_drop after
+\* the publish (tl_compaction.c:1429-1443).
 CompactPublish ==
   /\ cpc = "merged" /\ fpc = "idle"
   /\ LET outW == {w \in Wins : cout[w].has}
