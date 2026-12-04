@@ -4792,6 +4792,12 @@ mut("F-340-last-window-skipped", "core", "killed",
     only("f340_delete_debt_counts_the_last_window"),
     why="the delete-debt loop leaves out the last window of the range again: a delete of all of it reads debt 0 and "
         "never triggers a compaction (f340_delete_debt_counts_the_last_window)")
+_RATIO = "        double ratio = (double)covered / (double)((uint64_t)w_end - (uint64_t)w_start);\n"
+mut("F-340-last-window-plus-one", "core", "killed",
+    (CMP, _RATIO, _RATIO.replace("w_start);", "w_start + w_unbounded);   /* MUTANT */")),
+    only("f340_delete_debt_counts_the_last_window"),
+    why="unit C3's plant: the last window counts TL_TS_MAX as a tick of its own, so a delete of all 7 of its ticks "
+        "reads 7/8 and one of 3 reads 3/8 (f340_delete_debt_counts_the_last_window)")
 _F352 = only("f352_a_finished_l1_source_does_not_stop_a_skip", "f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip")
 _STOP = "            tl_segment_iter_init(&si, seg, ts, *target, !bounded);\n"
 mut("F-352-stop-at-min-ts", "core", "killed",
