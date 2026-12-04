@@ -3,9 +3,9 @@
 #include "internal/tl_alloc.h"
 #include "internal/tl_log.h"
 #include "internal/tl_sync.h"
-#include "internal/tl_seqlock.h"
 #include "internal/tl_search.h"
 #include "internal/tl_locks.h"
+#include "internal/tl_math.h"
 #include "internal/tl_timelog_internal.h"
 #include "delta/tl_memtable.h"
 #include "delta/tl_memview.h"
@@ -14,21 +14,24 @@
 #include "storage/tl_manifest.h"
 #include "storage/tl_window.h"
 #include "query/tl_snapshot.h"
+#include "query/tl_segment_iter.h"
 #include "query/tl_plan.h"
 #include "query/tl_merge_iter.h"
 #include "query/tl_filter.h"
 #include "query/tl_point.h"
 #include "query/tl_segment_range.h"
+#include "query/tl_count.h"
 #include "maint/tl_compaction.h"
 #include "maint/tl_adaptive.h"
 
 #include <string.h>
 
-/* Common precondition check for public API functions. */
+/* Common precondition check for public API functions. There is no "closed"
+ * check: tl_close() frees the instance, so any later call is a use after
+ * free that no flag inside the freed struct could report (F-038). */
 #define TL_CHECK_OPEN(tl) \
     do { \
         if ((tl) == NULL) return TL_EINVAL; \
-        if (!(tl)->is_open) return TL_ESTATE; \
     } while (0)
 
 /*===========================================================================
@@ -95,7 +98,7 @@ tl_status_t tl_config_init_defaults(tl_config_t* cfg) {
     cfg->sealed_wait_ms      = TL_DEFAULT_SEALED_WAIT_MS;
     cfg->maintenance_wakeup_ms = 0;  /* 0 = default (100ms) in normalize */
     cfg->max_delta_segments     = TL_DEFAULT_MAX_DELTA_SEGMENTS;
-    cfg->window_size            = 0;    /* 0 = default based on time_unit */
+    cfg->window_size            = 0;    /* 0 = sized from the data (CP6d) */
     cfg->window_origin          = 0;
     cfg->delete_debt_threshold  = 0.0;  /* disabled */
     cfg->compaction_target_bytes = 0;
@@ -123,8 +126,14 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return TL_EINVAL;
     }
 
-    if (cfg->target_page_bytes > 0 &&
-        cfg->target_page_bytes < TL_RECORD_SIZE * TL_MIN_PAGE_ROWS) {
+    /* Byte sizes are 0 (the default) or at least 256: below that a page
+     * degenerates and a memtable or OOO budget seals on (almost) every
+     * append. The sealed queue is allocated at open, hence its cap (F-153). */
+    const size_t min_bytes = TL_RECORD_SIZE * TL_MIN_PAGE_ROWS;
+    if ((cfg->target_page_bytes > 0 && cfg->target_page_bytes < min_bytes) ||
+        (cfg->memtable_max_bytes > 0 && cfg->memtable_max_bytes < min_bytes) ||
+        (cfg->ooo_budget_bytes > 0 && cfg->ooo_budget_bytes < min_bytes) ||
+        cfg->sealed_max_runs > TL_MAX_SEALED_RUNS) {
         return TL_EINVAL;
     }
 
@@ -133,7 +142,8 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return TL_EINVAL;
     }
 
-    if (cfg->delete_debt_threshold < 0.0 || cfg->delete_debt_threshold > 1.0) {
+    /* Written so that NaN fails too: every comparison with NaN is false. */
+    if (!(cfg->delete_debt_threshold >= 0.0 && cfg->delete_debt_threshold <= 1.0)) {
         return TL_EINVAL;
     }
 
@@ -152,9 +162,14 @@ static tl_status_t validate_config(const tl_config_t* cfg) {
         return adapt_st;
     }
 
-    /* Custom allocators must provide realloc; heap, recvec, and intervals all
-     * grow via realloc and cannot fall back to a malloc/copy/free dance. */
-    if (cfg->allocator.malloc_fn != NULL && cfg->allocator.realloc_fn == NULL) {
+    /* A custom allocator is all or nothing: no hook at all (libc), or
+     * malloc_fn, realloc_fn and free_fn together. calloc_fn is optional
+     * (emulated with malloc + memset); realloc cannot be emulated without the
+     * old size. A partial set used to fall back to libc silently (F-113). */
+    const tl_allocator_t* a = &cfg->allocator;
+    if ((a->malloc_fn != NULL || a->calloc_fn != NULL ||
+         a->realloc_fn != NULL || a->free_fn != NULL) &&
+        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {
         return TL_EINVAL;
     }
 
@@ -180,6 +195,7 @@ static void normalize_config(tl_timelog_t* tl) {
     /* Derived defaults (depend on base config resolved above). */
     tl->effective_window_size = (cfg->window_size == 0)
         ? tl_window_default_size(cfg->time_unit) : cfg->window_size;
+    tl_grid_init(&tl->grid, tl->effective_window_size, cfg->window_origin);
     tl->effective_ooo_budget = (cfg->ooo_budget_bytes == 0)
         ? cfg->memtable_max_bytes / 10 : cfg->ooo_budget_bytes;
 
@@ -202,6 +218,9 @@ static tl_status_t init_locks(tl_timelog_t* tl) {
     s = tl_mutex_init(&tl->flush_mu);
     if (s != TL_OK) goto fail_flush_mu;
 
+    s = tl_cond_init(&tl->publish_done);
+    if (s != TL_OK) goto fail_publish_done;
+
     s = tl_mutex_init(&tl->maint_mu);
     if (s != TL_OK) goto fail_maint_mu;
 
@@ -214,8 +233,6 @@ static tl_status_t init_locks(tl_timelog_t* tl) {
     s = tl_cond_init(&tl->memtable_cond);
     if (s != TL_OK) goto fail_memtable_cond;
 
-    tl_seqlock_init(&tl->view_seq);
-
     return TL_OK;
 
 fail_memtable_cond:
@@ -225,6 +242,8 @@ fail_memtable_mu:
 fail_maint_cond:
     tl_mutex_destroy(&tl->maint_mu);
 fail_maint_mu:
+    tl_cond_destroy(&tl->publish_done);
+fail_publish_done:
     tl_mutex_destroy(&tl->flush_mu);
 fail_flush_mu:
     tl_mutex_destroy(&tl->writer_mu);
@@ -236,6 +255,7 @@ static void destroy_locks(tl_timelog_t* tl) {
     tl_mutex_destroy(&tl->memtable_mu);
     tl_cond_destroy(&tl->maint_cond);
     tl_mutex_destroy(&tl->maint_mu);
+    tl_cond_destroy(&tl->publish_done);
     tl_mutex_destroy(&tl->flush_mu);
     tl_mutex_destroy(&tl->writer_mu);
 }
@@ -275,6 +295,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
 
     memset(tl, 0, sizeof(*tl));
     tl->config = *cfg;
+    tl->owner_pid = tl_process_id();
     tl__alloc_init(&tl->alloc, &cfg->allocator);
     tl__log_init(&tl->log, cfg->log_fn, cfg->log_ctx, cfg->log_level);
     normalize_config(tl);
@@ -317,17 +338,17 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl_atomic_init_u64(&tl->compaction_select_l0_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_l1_inputs, 0);
     tl_atomic_init_u64(&tl->compaction_select_no_work, 0);
+    tl_atomic_init_u64(&tl->maint_failures, 0);
 
-    tl->is_open = true;
     tl->maint_state = TL_WORKER_STOPPED;
     tl->maint_shutdown = false;
     tl->flush_pending = false;
     tl->compact_pending = false;
-    tl_adaptive_state_init(&tl->adaptive);
+    tl_atomic_init_u32(&tl->maint_running, 0);
+    tl_atomic_init_u32(&tl->publish_waiting, 0);
 
-    /* Once any L1 segment exists the window grid must be frozen: L1 segments
-     * partition the time domain into non-overlapping windows, so changing the
-     * window size after the fact would break that partitioning. */
+    /* The grid freezes at the warm-up's end (tl_compact_one); until then a
+     * window change starts an epoch, so L1 keeps its windows (C-10). */
     tl->window_grid_frozen = (tl_manifest_l1_count(tl->manifest) > 0);
 
     if (tl->config.maintenance_mode == TL_MAINT_BACKGROUND) {
@@ -365,11 +386,16 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
-    if (!tl->is_open) {
+    tl_log_ctx_t* log = &tl->log;
+
+    /* fork() child: the inherited locks may be held, or waited on, by parent
+     * threads that do not exist here, so stopping, destroying or freeing could
+     * block forever (pthread_cond_destroy did, F-030). Leave it all to process
+     * exit. */
+    if (tl->owner_pid != tl_process_id()) {
         return;
     }
 
-    tl_log_ctx_t* log = &tl->log;
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -384,8 +410,6 @@ void tl_close(tl_timelog_t* tl) {
         abort();
     }
 
-    tl->is_open = false;
-
 #ifdef TL_DEBUG
     uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
     TL_ASSERT_MSG(outstanding == 0,
@@ -393,8 +417,8 @@ void tl_close(tl_timelog_t* tl) {
 #endif
 
     /* Contract: on_drop_handle fires only for tombstone-driven physical
-     * deletes during flush/compaction. Records still present at close are NOT
-     * surfaced; the binding layer must track its own owned references. */
+     * deletes, at a seal, flush or compaction (F-029). Records still present at
+     * close are NOT surfaced; the binding layer must track its own references. */
     if (tl->manifest != NULL) {
         tl_manifest_release(tl->manifest);
         tl->manifest = NULL;
@@ -424,6 +448,19 @@ void tl_close(tl_timelog_t* tl) {
  * writer_mu, but the definition lives with the maintenance plumbing below. */
 static void tl__maint_request_flush(tl_timelog_t* tl);
 static void tl__maint_request_compact(tl_timelog_t* tl);
+
+/* Drop the cached memview before the memtable or its sealed queue changes.
+ * The change makes it stale anyway (the epoch moves on), but while it lives
+ * it shares the active buffers, so the writer would copy them to grow or
+ * seal (F-043), and it pins a popped memrun until the next snapshot (F-161).
+ * Under writer_mu: a reference drop, the memview's destruction when it was
+ * the last one. */
+static void tl__drop_memview_cache(tl_timelog_t* tl) {
+    if (tl->memview_cache != NULL) {
+        tl_memview_shared_release(tl->memview_cache);
+        tl->memview_cache = NULL;
+    }
+}
 
 static void tl__emit_drop_callbacks(tl_timelog_t* tl,
                                     tl_record_t* dropped,
@@ -483,6 +520,7 @@ static tl_status_t try_seal_once(tl_timelog_t* tl,
                                  size_t* out_dropped_len) {
     tl_record_t* dropped = NULL;
     size_t dropped_len = 0;
+    tl__drop_memview_cache(tl);   /* a reader may have filled it while we waited */
     tl_status_t seal_st = tl_memtable_seal_ex(&tl->memtable,
                                                &tl->memtable_mu,
                                                NULL,
@@ -555,7 +593,13 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
         return TL_EBUSY;
     }
 
-    if (tl->config.maintenance_mode == TL_MAINT_DISABLED) {
+    /* No worker runs (manual mode, or stopped): nothing can free a slot, so
+     * waiting would only stall the writer for sealed_wait_ms (F-031). A stop
+     * that lands during a wait ends it.
+     * sealed_wait_ms == 0: no wait and no count; a caller that waits does so
+     * in tl_wait_backpressure, which counts the event once (F-003). */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
+        tl->config.sealed_wait_ms == 0) {
         return TL_EBUSY;
     }
 
@@ -570,7 +614,8 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
     bool have_space = tl_memtable_wait_for_space(&tl->memtable,
                                                    &tl->memtable_mu,
                                                    &tl->memtable_cond,
-                                                   tl->config.sealed_wait_ms);
+                                                   tl->config.sealed_wait_ms,
+                                                   &tl->maint_running);
     TL_UNLOCK_MEMTABLE(tl);
 
     TL_LOCK_WRITER(tl);
@@ -590,7 +635,8 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
 }
 
 /**
- * Shared write-path epilogue for the four write entrypoints.
+ * Shared write-path epilogue for the four write entrypoints and the seal of
+ * tl_wait_backpressure.
  *
  * Called with writer_mu held; releases it. Seal/backpressure decisions
  * happen under writer_mu, but condvar signalling and user callbacks run
@@ -599,9 +645,10 @@ static tl_status_t handle_seal_with_backpressure(tl_timelog_t* tl,
  * deferred order (unlock -> flush request -> drop callbacks) is contract.
  *
  * @param insert_st TL_OK or TL_EBUSY from the insert (EBUSY means the
- *        write IS committed — never retried, never rolled back). Since
- *        handle_seal_with_backpressure returns only TL_OK/TL_EBUSY, the
- *        combine below reduces to `return seal_st` when insert_st is
+ *        write IS committed — never retried, never rolled back), kept in
+ *        tl->insert_busy for tl_wait_backpressure, which passes it back.
+ *        Since handle_seal_with_backpressure returns only TL_OK/TL_EBUSY,
+ *        the combine below reduces to `return seal_st` when insert_st is
  *        TL_OK, matching the delete entrypoints exactly.
  *
  * Kept small and static so it inlines; the append hot path is
@@ -614,6 +661,7 @@ static tl_status_t tl__finish_write(tl_timelog_t* tl, tl_status_t insert_st) {
 
     tl_status_t seal_st = handle_seal_with_backpressure(tl, &need_signal,
                                                         &dropped, &dropped_len);
+    tl->insert_busy = insert_st == TL_EBUSY;
 
     TL_UNLOCK_WRITER(tl);
 
@@ -631,6 +679,9 @@ static tl_status_t tl__finish_write(tl_timelog_t* tl, tl_status_t insert_st) {
 
 tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {
     TL_CHECK_OPEN(tl);
+    if (ts == TL_TS_MAX) {
+        return TL_EINVAL;   /* D5: no delete could reach it (F-010) */
+    }
 
     TL_LOCK_WRITER(tl);
 
@@ -640,6 +691,7 @@ tl_status_t tl_append(tl_timelog_t* tl, tl_ts_t ts, tl_handle_t handle) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t insert_st = tl_memtable_insert(&tl->memtable, ts, handle, seq);
     if (insert_st != TL_OK && insert_st != TL_EBUSY) {
         TL_UNLOCK_WRITER(tl);
@@ -658,6 +710,11 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
     if (records == NULL) {
         return TL_EINVAL;
     }
+    for (size_t i = 0; i < n; i++) {
+        if (records[i].ts == TL_TS_MAX) {
+            return TL_EINVAL;   /* D5, as tl_append: the batch stores nothing */
+        }
+    }
 
     TL_LOCK_WRITER(tl);
 
@@ -667,6 +724,7 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t insert_st = tl_memtable_insert_batch(&tl->memtable, records, n,
                                                       flags, seq);
     if (insert_st != TL_OK && insert_st != TL_EBUSY) {
@@ -697,6 +755,7 @@ tl_status_t tl_delete_range(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, t1, t2, seq);
     if (st != TL_OK) {
         TL_UNLOCK_WRITER(tl);
@@ -721,6 +780,7 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
         TL_UNLOCK_WRITER(tl);
         return seq_st;
     }
+    tl__drop_memview_cache(tl);
     tl_status_t st = tl_memtable_insert_tombstone(&tl->memtable, TL_TS_MIN, cutoff, seq);
     if (st != TL_OK) {
         TL_UNLOCK_WRITER(tl);
@@ -730,22 +790,50 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
     return tl__finish_write(tl, TL_OK);
 }
 
-/*===========================================================================
- * Compaction Delegation
- *===========================================================================*/
+/* The in-write wait of handle_seal_with_backpressure as a call of its own,
+ * entered with no engine lock held (F-003). */
+tl_status_t tl_wait_backpressure(tl_timelog_t* tl, uint32_t timeout_ms) {
+    TL_CHECK_OPEN(tl);
 
-/* Cap on publish retries when a concurrent writer races us during compaction:
- * we rebuild and try again, but bound the loop so a runaway producer cannot
- * starve the maintenance worker. */
-#define TL_COMPACT_MAX_RETRIES 3
+    /* No worker runs: nothing can free a slot (F-031). No seal pending: the
+     * write's TL_EBUSY came from its insert (an OOO head flush that failed),
+     * not from the sealed queue, so there is nothing to wait for and the
+     * TL_EBUSY stands (F-209). Only write calls change the active memtable,
+     * and this is one: the check needs no lock. */
+    if (tl_atomic_load_relaxed_u32(&tl->maint_running) == 0 ||
+        !tl_memtable_should_seal(&tl->memtable)) {
+        return TL_EBUSY;
+    }
+
+    TL_LOCK_MEMTABLE(tl);
+    if (tl->memtable.sealed_len >= tl->memtable.sealed_max_runs) {
+        tl_atomic_inc_u64(&tl->backpressure_waits);   /* counted when a wait starts */
+    }
+    bool have_space = tl_memtable_wait_for_space(&tl->memtable,
+                                                   &tl->memtable_mu,
+                                                   &tl->memtable_cond,
+                                                   timeout_ms,
+                                                   &tl->maint_running);
+    TL_UNLOCK_MEMTABLE(tl);
+    if (!have_space) {
+        return TL_EBUSY;
+    }
+
+    /* Perform the seal the write could not; same epilogue as a write. A write
+     * whose insert was busy too stays busy, as its in-write wait left it in
+     * 1.4.0 (F-209). */
+    TL_LOCK_WRITER(tl);
+    return tl__finish_write(tl, tl->insert_busy ? TL_EBUSY : TL_OK);
+}
 
 /*===========================================================================
  * Flush Implementation
  *
- * Flush uses the rebase-publish pattern (shared with compaction) to keep the
- * writer_mu critical section to a pointer compare and pointer swap. All page
- * and segment construction happens off-lock; only manifest publication and
- * the seqlock transition run while writers are blocked.
+ * A flush publishes under flush_mu, and so does a compaction, the only other
+ * publisher, so nothing moves the manifest while a flush publishes. Only a
+ * compaction rebases (F-044). The writer_mu critical section is the pointer
+ * compare, the pointer swap and the memrun pop. All page and segment
+ * construction happens off-lock.
  *===========================================================================*/
 
 /**
@@ -758,14 +846,14 @@ tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff) {
  *   2. Build the new manifest off-lock using the manifest builder; all
  *      allocations happen here.
  *   3. Under writer_mu, confirm the manifest pointer still equals our base
- *      (no concurrent compaction published in the meantime); if so, swap
- *      atomically inside a seqlock write critical section so snapshots
- *      either see the old or new manifest, never a torn intermediate.
+ *      (flush_mu rules out anything else); then swap it.
+ *      A snapshot capture holds writer_mu as well, so it sees the old or the
+ *      new manifest, never a torn intermediate.
  *
  * @return TL_OK     swap succeeded; seg and mr ownership released here.
- *         TL_EBUSY  manifest moved underneath us; seg and mr NOT released
- *                   so the caller can retry against the new base.
- *         Other     allocation/build failure; seg released here, mr retained.
+ *         TL_EINTERNAL  the manifest moved, a bug: flush_mu rules it out.
+ *         Other     allocation/build failure. In both, seg is released here
+ *                   and mr retained.
  */
 static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t* seg) {
     tl_status_t st;
@@ -799,32 +887,31 @@ static tl_status_t flush_publish(tl_timelog_t* tl, tl_memrun_t* mr, tl_segment_t
         return st;
     }
 
-    /* Compare-and-swap publication: a concurrent compaction may have moved
-     * the manifest pointer while we built our delta off-lock. If so, abort
-     * and let the caller rebuild against the new base. */
+    /* Compare and swap. Every publisher holds flush_mu, as this flush does, so
+     * the compare can only fail on a bug: a conflict here is nothing to retry. */
     TL_LOCK_WRITER(tl);
 
     if (tl->manifest != base) {
         TL_UNLOCK_WRITER(tl);
         tl_manifest_release(new_manifest);
         tl_manifest_release(base);
-        return TL_EBUSY;
+        tl_segment_release(seg);
+        return TL_EINTERNAL;
     }
 
-    tl_seqlock_write_begin(&tl->view_seq);
     tl_manifest_t* old = tl->manifest;
     tl->manifest = new_manifest;
 
-    /* The memrun pop happens inside the same seqlock write window as the
-     * manifest swap. This is the invariant that prevents a reader from
-     * counting a record twice (once in the new segment and once in the
-     * still-queued memrun) or zero times (segment not yet visible, memrun
-     * already popped). Both transitions are observed atomically. */
+    /* The memrun pop happens in the same writer_mu hold as the manifest swap,
+     * and a snapshot capture holds writer_mu too. This is the invariant that
+     * prevents a reader from counting a record twice (once in the new segment
+     * and once in the still-queued memrun) or zero times (segment not yet
+     * visible, memrun already popped). Both transitions are
+     * observed atomically. */
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
-
-    tl_seqlock_write_end(&tl->view_seq);
     TL_UNLOCK_WRITER(tl);
 
     tl_manifest_release(base);
@@ -841,16 +928,21 @@ static void flush_discard_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     TL_ASSERT(mr != NULL);
 
     TL_LOCK_WRITER(tl);
-    tl_seqlock_write_begin(&tl->view_seq);
+    tl__drop_memview_cache(tl);   /* it pins the popped memrun (F-161) */
     TL_LOCK_MEMTABLE(tl);
     tl_memtable_pop_oldest(&tl->memtable, &tl->memtable_cond);
     TL_UNLOCK_MEMTABLE(tl);
-    tl_seqlock_write_end(&tl->view_seq);
     TL_UNLOCK_WRITER(tl);
 
     tl_memrun_release(mr);
     tl_atomic_inc_u64(&tl->flushes_total);
 }
+
+#ifdef TL_TEST_HOOKS
+/* Test-only failpoint: when non-zero, every flush fails with this status
+ * before it does any work. Atomic: the worker reads it while a test writes it. */
+tl_atomic_u32 tl_test_flush_fail_status = 0;
+#endif
 
 /**
  * Build an L0 segment from a single memrun and publish it.
@@ -863,6 +955,13 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     TL_ASSERT(mr != NULL);
 
     tl_status_t st;
+
+#ifdef TL_TEST_HOOKS
+    st = (tl_status_t)tl_atomic_load_relaxed_u32(&tl_test_flush_fail_status);
+    if (st != TL_OK) {
+        return st;
+    }
+#endif
 
     /* Generation numbers must be globally unique and monotonically increasing
      * to give the merge iterator a deterministic tie-break. Allocate under
@@ -885,12 +984,10 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
 
     tl_ts_t min_ts = tl_memrun_min_ts(mr);
     tl_ts_t max_ts = tl_memrun_max_ts(mr);
-    tl_ts_t t2 = 0;
-    bool t2_unbounded = false;
-    tl__range_end_from_inclusive_max(max_ts, &t2, &t2_unbounded);
+    tl_ts_t t2 = max_ts + 1;   /* D5: no record, and no bounded delete, at TL_TS_MAX */
 
     st = tl_snapshot_collect_tombstones(snap, &tombs,
-                                        min_ts, t2, t2_unbounded);
+                                        min_ts, t2, false);
     if (st != TL_OK) {
         tl_intervals_destroy(&tombs);
         tl_snapshot_release_internal(snap);
@@ -898,11 +995,7 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     }
 
     if (!tl_intervals_is_empty(&tombs)) {
-        if (t2_unbounded) {
-            tl_intervals_clip_lower(&tombs, min_ts);
-        } else {
-            tl_intervals_clip(&tombs, min_ts, t2);
-        }
+        tl_intervals_clip(&tombs, min_ts, t2);
     }
 
     /* Segment construction runs entirely off-lock; only the final manifest
@@ -932,40 +1025,35 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
         return TL_OK;
     }
 
-    /* Bounded retry: a concurrent compaction may move the manifest while we
-     * publish. Rebuild and try again, but cap the loop so a heavy writer
-     * cannot starve the flusher. */
-    for (int attempt = 0; attempt < 3; attempt++) {
-        st = flush_publish(tl, mr, seg);
-        if (st != TL_EBUSY) {
-            if (st == TL_OK) {
-                tl__emit_drop_callbacks(tl, dropped, dropped_len);
-            } else if (dropped != NULL) {
-                /* Publish failed: records were never published, so no drop
-                 * callbacks by contract — free only. */
-                tl__free(&tl->alloc, dropped);
-            }
-            return st;
-        }
-    }
-
-    /* Retries exhausted: discard the segment we built and surface EBUSY so
-     * the caller (or worker loop) can rebuild against a newer manifest.
-     * Free-only, NOT tl__emit_drop_callbacks: nothing was published, and
-     * on_drop_handle fires only after a successful manifest publish. */
-    tl_segment_release(seg);
-    if (dropped != NULL) {
+    st = flush_publish(tl, mr, seg);
+    if (st == TL_OK) {
+        tl__emit_drop_callbacks(tl, dropped, dropped_len);
+    } else if (dropped != NULL) {
+        /* Publish failed: records were never published, so no drop
+         * callbacks by contract — free only. */
         tl__free(&tl->alloc, dropped);
     }
-    return TL_EBUSY;
+    return st;
+}
+
+/* Called holding flush_mu before each memrun of a tl_flush(): a compaction
+ * publish that asked for flush_mu goes first (F-214). flush_mu is not fair: a
+ * flusher that took it again before the woken publish ran kept the publish
+ * waiting for thousands of flushes while L0 grew. The wait gives flush_mu up,
+ * so the caller reads its state (the memrun to flush) after it. tl__flush_one
+ * needs no wait: the worker publishes on its own thread, and the contract
+ * serializes tl_maint_step with the other maintenance calls. */
+static void flush_let_publish_first(tl_timelog_t* tl) {
+    while (tl_atomic_load_u32(&tl->publish_waiting, TL_MO_SEQ_CST) != 0) {
+        tl_cond_wait(&tl->publish_done, &tl->flush_mu);
+    }
 }
 
 /*===========================================================================
  * tl__flush_one
  *
  * Maintenance-thread entry point: pop the oldest sealed memrun, build an L0
- * segment, publish it, and feed the resulting size into the adaptive window
- * sizer so future segments can be tuned.
+ * segment and publish it.
  *===========================================================================*/
 static tl_status_t tl__flush_one(tl_timelog_t* tl) {
     TL_ASSERT(tl != NULL);
@@ -982,51 +1070,12 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
         return TL_EOF;
     }
 
-    /* Capture the memrun's raw bounds before flushing so the adaptive sizer
-     * sees pre-tombstone metrics (post-tombstone counts are not yet known). */
-    tl_flush_metrics_t metrics = { 0 };
-    if (tl->config.adaptive.target_records > 0) {
-        size_t run_len = tl_memrun_run_len(mr);
-        size_t ooo_len = tl_memrun_ooo_len(mr);
-        metrics.record_count = (uint64_t)(run_len + ooo_len);
-
-        if (metrics.record_count > 0) {
-            const tl_record_t* run = tl_memrun_run_data(mr);
-            tl_ts_t ooo_min = mr->ooo_min_ts;
-            tl_ts_t ooo_max = mr->ooo_max_ts;
-
-            /* The in-order run is sorted; the OOO portion carries
-             * precomputed min/max so we avoid a second pass. */
-            if (run_len > 0 && ooo_len > 0) {
-                metrics.min_ts = TL_MIN(run[0].ts, ooo_min);
-                metrics.max_ts = TL_MAX(run[run_len - 1].ts, ooo_max);
-            } else if (run_len > 0) {
-                metrics.min_ts = run[0].ts;
-                metrics.max_ts = run[run_len - 1].ts;
-            } else {  /* ooo_len > 0 */
-                metrics.min_ts = ooo_min;
-                metrics.max_ts = ooo_max;
-            }
-        }
-    }
-
     st = flush_one_memrun(tl, mr);
     if (st != TL_OK) {
         tl_memrun_release(mr);
     }
 
     TL_UNLOCK_FLUSH(tl);
-
-    /* Adaptive update runs after dropping flush_mu: it acquires maint_mu,
-     * which sits to the left of flush_mu in the lock order. */
-    if (st == TL_OK && tl->config.adaptive.target_records > 0) {
-        TL_LOCK_MAINT(tl);
-        tl_adaptive_update_density(&tl->adaptive,
-                                   &tl->config.adaptive,
-                                   &metrics);
-        TL_UNLOCK_MAINT(tl);
-    }
-
     return st;
 }
 
@@ -1041,6 +1090,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
      * sealed memrun. Repeat until both the active run and the sealed queue
      * are empty, so on return all data is durably in segments. */
     for (;;) {
+        flush_let_publish_first(tl);
         tl_record_t* seal_dropped = NULL;
         size_t seal_dropped_len = 0;
 
@@ -1054,6 +1104,7 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
              * natural retention order cutoff() -> flush() (records that
              * never reached a segment have no other drop path). v1.2 bug,
              * found by the v1.3 usability lab's TTL-cache persona. */
+            tl__drop_memview_cache(tl);
             st = tl_memtable_seal_ex(&tl->memtable,
                                      &tl->memtable_mu,
                                      NULL,
@@ -1065,6 +1116,9 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
                 tl__emit_drop_callbacks(tl, seal_dropped, seal_dropped_len);
                 TL_UNLOCK_FLUSH(tl);
                 return st;
+            }
+            if (st == TL_OK) {
+                tl_atomic_inc_u64(&tl->seals_total);
             }
         }
         TL_UNLOCK_WRITER(tl);
@@ -1093,6 +1147,10 @@ tl_status_t tl_flush(tl_timelog_t* tl) {
         if (st != TL_OK) {
             tl_memrun_release(mr);
             TL_UNLOCK_FLUSH(tl);
+            /* FW-1: the memrun stays queued, maybe this call's own seal, which
+             * asked the worker for nothing: ask now, not at its timed wake-up.
+             * After flush_mu: maint_mu sits to its left in the lock order. */
+            tl__maint_request_flush(tl);
             return st;
         }
     }
@@ -1175,9 +1233,6 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     return tl_snapshot_acquire_internal((tl_timelog_t*)tl,
                                         (tl_alloc_ctx_t*)&tl->alloc,
@@ -1209,7 +1264,9 @@ static tl_status_t iter_create_internal(tl_snapshot_t* snap,
     tl_alloc_ctx_t* alloc = snap->alloc;
     tl_status_t st;
 
-    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);
+    /* malloc, not TL_NEW's calloc: glibc serves calloc without its thread
+     * cache, and the memset zeroes it anyway (F-109). */
+    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));
     if (it == NULL) {
         return TL_ENOMEM;
     }
@@ -1312,7 +1369,7 @@ tl_status_t tl_iter_point(const tl_snapshot_t* snap, tl_ts_t ts,
     *out = NULL;
 
     tl_alloc_ctx_t* alloc = snap->alloc;
-    tl_iter_t* it = TL_NEW(alloc, tl_iter_t);
+    tl_iter_t* it = tl__malloc(alloc, sizeof(*it));   /* F-109: see iter_create_internal */
     if (it == NULL) {
         return TL_ENOMEM;
     }
@@ -1325,7 +1382,8 @@ tl_status_t tl_iter_point(const tl_snapshot_t* snap, tl_ts_t ts,
     tl_status_t st = tl_point_lookup(&it->point_result, snap, ts, alloc);
     if (st != TL_OK) {
         tl__free(alloc, it);
-        return st;
+        /* More matches than a point lookup holds: stream them (F-049). */
+        return (st == TL_EOVERFLOW) ? tl_iter_equal(snap, ts, out) : st;
     }
 
     it->done = (it->point_result.count == 0);
@@ -1432,9 +1490,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
-    if (!tl->is_open) {
-        return TL_ESTATE;
-    }
 
     tl_snapshot_t* snap = NULL;
     tl_status_t st = tl_snapshot_acquire(tl, &snap);
@@ -1450,9 +1505,6 @@ tl_status_t tl_count_range(const tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2,
 tl_status_t tl_count(const tl_timelog_t* tl, uint64_t* out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
-    }
-    if (!tl->is_open) {
-        return TL_ESTATE;
     }
 
     tl_snapshot_t* snap = NULL;
@@ -1496,38 +1548,78 @@ static tl_status_t tl__nav_first_since(const tl_snapshot_t* snap, tl_ts_t t1,
     return st;
 }
 
+#ifdef TL_TEST_HOOKS
+/* The steps of tl_max_ts and tl_prev_ts: each count of their search, counted
+ * while tl_test_l1_visits_on is set (tl_manifest.h), as the L1 visits are.
+ * The F-106 tests read it; unset, a count costs one relaxed load. */
+tl_atomic_u64 tl_test_nav_steps;
+#endif
+
+/* Whether [a, b] holds a visible record; b == TL_TS_MAX counts to +inf. */
+static tl_status_t tl__nav_any(const tl_snapshot_t* snap, tl_ts_t a, tl_ts_t b,
+                               bool* any) {
+#ifdef TL_TEST_HOOKS
+    if (tl_atomic_load_relaxed_u32(&tl_test_l1_visits_on)) {
+        tl_atomic_fetch_add_u64(&tl_test_nav_steps, 1, TL_MO_RELAXED);
+    }
+#endif
+    tl_ts_t t2 = 0;
+    bool t2_unbounded = false;
+    tl__range_end_from_inclusive_max(b, &t2, &t2_unbounded);
+    uint64_t n = 0;
+    tl_status_t st = tl_snapshot_count_range_internal(snap, a, t2, t2_unbounded, &n);
+    *any = (n > 0);
+    return st;
+}
+
 /**
- * Last visible record of [TL_TS_MIN, t2) — or of the full set when
- * t2_unbounded (shared by tl_max_ts / tl_prev_ts). The merge iterator is
- * forward-only, so this walks the entire visible range; cheaper than
- * maintaining a reverse iterator for documented O(N) diagnostics.
+ * Last visible record in [lo, hi] (F-106; shared by tl_max_ts / tl_prev_ts).
+ * A count is exact, so [x, hi] holds a visible record for every x up to the
+ * answer and for none past it. Windows [hi - d, hi] of 1, 2, 4, ... timestamps
+ * step down from hi until one holds a record (exponential search), and
+ * halving that window finds the answer (binary search): at most
+ * 2 floor(log2(gap + 1)) + 1 counts, gap = hi - answer. A count's error is
+ * returned, never read as "no record".
  */
-static tl_status_t tl__nav_last_of_scan(const tl_snapshot_t* snap, tl_ts_t t2,
-                                        bool t2_unbounded, tl_ts_t* out) {
-    tl_iter_t* it = NULL;
-    tl_status_t st = t2_unbounded
-        ? tl_iter_since(snap, TL_TS_MIN, &it)
-        : tl_iter_range(snap, TL_TS_MIN, t2, &it);
-    if (st != TL_OK) {
-        return st;
+static tl_status_t tl__nav_last_in(const tl_snapshot_t* snap, tl_ts_t lo,
+                                   tl_ts_t hi, tl_ts_t* out) {
+    bool any = false;
+    tl_status_t st;
+    tl_ts_t d = 0;
+    for (;;) {
+        tl_ts_t x;
+        if (tl_sub_overflow_i64(hi, d, &x) || x < lo) {
+            x = lo;
+        }
+        st = tl__nav_any(snap, x, hi, &any);
+        if (st != TL_OK) {
+            return st;
+        }
+        if (any) {
+            lo = x;
+            break;
+        }
+        if (x == lo) {
+            return TL_EOF;
+        }
+        hi = x - 1;
+        d = (d > INT64_MAX / 2) ? INT64_MAX : 2 * d + 1;
     }
 
-    tl_record_t rec;
-    tl_ts_t last_ts = 0;
-    bool found = false;
-
-    while (tl_iter_next(it, &rec) == TL_OK) {
-        last_ts = rec.ts;
-        found = true;
+    /* [lo, hi] holds the answer and hi - lo <= d, so nothing below overflows. */
+    while (lo < hi) {
+        tl_ts_t mid = hi - (hi - lo) / 2;   /* lo < mid <= hi */
+        st = tl__nav_any(snap, mid, hi, &any);
+        if (st != TL_OK) {
+            return st;
+        }
+        if (any) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
-
-    tl_iter_destroy(it);
-
-    if (!found) {
-        return TL_EOF;
-    }
-
-    *out = last_ts;
+    *out = lo;
     return TL_OK;
 }
 
@@ -1542,6 +1634,8 @@ tl_status_t tl_min_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
     return tl__nav_first_since(snap, TL_TS_MIN, out);
 }
 
+static void stats_record_bounds(const tl_snapshot_t* snap, tl_stats_t* out);   /* with tl_stats */
+
 tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
     if (snap == NULL || out == NULL) {
         return TL_EINVAL;
@@ -1550,7 +1644,14 @@ tl_status_t tl_max_ts(const tl_snapshot_t* snap, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    return tl__nav_last_of_scan(snap, 0, true, out);
+    /* From the last stored record, not the snapshot's bound, which a pending
+     * delete's end can raise to TL_TS_MAX (cp7-b-2). */
+    tl_stats_t b;
+    stats_record_bounds(snap, &b);
+    if (b.max_ts < b.min_ts) {
+        return TL_EOF;   /* no stored record */
+    }
+    return tl__nav_last_in(snap, b.min_ts, b.max_ts, out);
 }
 
 tl_status_t tl_next_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
@@ -1580,9 +1681,14 @@ tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
         return TL_EOF;
     }
 
-    /* Forward scan of [TL_TS_MIN, ts): the last record yielded is the
-     * predecessor of ts. */
-    return tl__nav_last_of_scan(snap, ts, false, out);
+    /* The stored records' bounds enclose every record (cp7-b-2). */
+    tl_stats_t b;
+    stats_record_bounds(snap, &b);
+    tl_ts_t hi = TL_MIN(ts - 1, b.max_ts);
+    if (hi < b.min_ts) {
+        return TL_EOF;
+    }
+    return tl__nav_last_in(snap, b.min_ts, hi, out);
 }
 
 /*===========================================================================
@@ -1605,8 +1711,8 @@ tl_status_t tl_prev_ts(const tl_snapshot_t* snap, tl_ts_t ts, tl_ts_t* out) {
  * eliminating the classic lost-wakeup race between set-flag and signal.
  *===========================================================================*/
 
-/* Exponential backoff bounds for transient maintenance failures. Keeps the
- * worker from busy-spinning on persistent ENOMEM/EBUSY conditions. */
+/* Exponential backoff bounds for failed maintenance steps: a step that keeps
+ * failing runs at most about 10 times per second instead of spinning. */
 #define TL_MAINT_BACKOFF_INIT_MS   10
 #define TL_MAINT_BACKOFF_MAX_MS    100
 
@@ -1617,22 +1723,50 @@ typedef enum tl_work_t {
     TL_WORK_COMPACT_HEURISTIC  = 1u << 2
 } tl_work_t;
 
+/* The one error arm of the worker, for any failure of a flush or compaction
+ * step: count it, log the first failure of a streak, double the backoff
+ * (capped) and return the delay to back off for. The caller resets
+ * *backoff_ms when a step succeeds. */
+static uint32_t tl__maint_backoff(tl_timelog_t* tl, const char* what,
+                                  tl_status_t st, uint32_t* backoff_ms) {
+    tl_atomic_inc_u64(&tl->maint_failures);
+    if (*backoff_ms == TL_MAINT_BACKOFF_INIT_MS) {
+        tl_log_ctx_t* log = &tl->log;
+        TL_LOG_WARN("%s failed (%s); retrying with backoff", what, tl_strerror(st));
+    }
+    uint32_t delay_ms = *backoff_ms;
+    *backoff_ms = TL_MIN(*backoff_ms * 2, TL_MAINT_BACKOFF_MAX_MS);
+    return delay_ms;
+}
+
 static void* tl__maint_worker_entry(void* arg) {
     tl_timelog_t* tl = (tl_timelog_t*)arg;
-    uint32_t backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
+    /* One streak per operation: a flush that succeeds must not restart the
+     * streak of a compaction that keeps failing (one WARN per streak). */
+    uint32_t flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
+    uint32_t compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
+    /* A failed compaction backs off until this monotonic time while the
+     * worker keeps flushing; a failed flush sleeps the worker (F-198). */
+    uint64_t compact_at = 0;
 
     for (;;) {
         tl_work_t work = TL_WORK_NONE;
 
         /* Predicate-guarded wait. The timed wait is defensive — under
          * correct signalling we'd be woken explicitly, but timing out
-         * lets the worker recover from any missed wake-up. */
+         * lets the worker recover from any missed wake-up. An explicit
+         * request counts once a failed compaction's backoff has passed.
+         * ponytail: the wait is not cut to that deadline, so a retry waits
+         * for the next wake-up (maintenance_wakeup_ms at most); shorten the
+         * timeout if long wake-up intervals ever need prompt retries. */
         TL_LOCK_MAINT(tl);
+        bool compact_due = tl->compact_pending && tl_monotonic_ms() >= compact_at;
         while (!tl->maint_shutdown &&
                !tl->flush_pending &&
-               !tl->compact_pending) {
+               !compact_due) {
             bool signalled = tl_cond_timedwait(&tl->maint_cond, &tl->maint_mu,
                                                tl->config.maintenance_wakeup_ms);
+            compact_due = tl->compact_pending && tl_monotonic_ms() >= compact_at;
             if (!signalled) {
                 break;
             }
@@ -1644,16 +1778,17 @@ static void* tl__maint_worker_entry(void* arg) {
         }
 
         /* Sample then clear under maint_mu so any new request set after we
-         * release the lock will arm the flag again and trigger another loop. */
+         * release the lock will arm the flag again and trigger another loop.
+         * An explicit request that is not due yet stays armed. */
         if (tl->flush_pending) {
             work |= TL_WORK_FLUSH;
         }
-        if (tl->compact_pending) {
+        if (compact_due) {
             work |= TL_WORK_COMPACT_EXPLICIT;
+            tl->compact_pending = false;
         }
 
         tl->flush_pending = false;
-        tl->compact_pending = false;
 
         TL_UNLOCK_MAINT(tl);
 
@@ -1670,50 +1805,44 @@ static void* tl__maint_worker_entry(void* arg) {
         /* Evaluate the compaction heuristic on EVERY wake-up, not only when
          * this worker is about to flush. Triggers can change without worker
          * flush activity: a user-called tl_flush() publishes L0 segments
-         * directly, and delete-debt grows from tombstone insertion alone
-         * (delete-heavy retention workloads with no new writes). The check
+         * directly, and its tombstones then add delete debt with no new
+         * writes. Delete debt counts only tombstones already in L0 segments:
+         * a delete that is never flushed adds none, so an idle instance
+         * reclaims nothing until tl_flush() (docs/operations.md). The check
          * is cheap (manifest counters + cursor sweep) and runs at most once
          * per maintenance_wakeup_ms when idle. Previously this was gated on
          * pending flush work, which let user-flushed L0 grow unboundedly and
          * left delete_debt_threshold inert on idle instances (v1.3 usability
-         * lab findings). */
+         * lab findings). A compaction backing off is not due (F-198). */
         if (!(work & TL_WORK_COMPACT_EXPLICIT)) {
-            if (tl_compact_needed(tl)) {
+            if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {
                 work |= TL_WORK_COMPACT_HEURISTIC;
             }
         }
 
-        /* Drain flushes but break out as soon as compaction becomes due.
-         * This keeps L0 from growing unboundedly when ingest is heavy: we
-         * interleave flush and compaction rather than starving compaction. */
+        /* Drain flushes, but stop as soon as compaction becomes due (so L0
+         * cannot grow unbounded under heavy ingest; not while a failed
+         * compaction backs off, F-198) or a stop is requested (so
+         * tl_maint_stop waits for one step at most; the sealed runs left
+         * stay readable, F-042). */
         if (work & TL_WORK_FLUSH) {
-            tl_status_t st;
-            while ((st = tl__flush_one(tl)) == TL_OK) {
-                if (tl_compact_needed(tl)) {
+            tl_status_t st = TL_EOF;
+            while (tl_atomic_load_relaxed_u32(&tl->maint_running) != 0 &&
+                   (st = tl__flush_one(tl)) == TL_OK) {
+                if (tl_monotonic_ms() >= compact_at && tl_compact_needed(tl)) {
                     work |= TL_WORK_COMPACT_HEURISTIC;
                     break;
                 }
             }
 
-            /* Transient failure (allocator pressure, manifest contention):
-             * sleep with exponential backoff so we don't peg a CPU core. */
-            if (st == TL_ENOMEM || st == TL_EBUSY || st == TL_EINTERNAL) {
-                tl_sleep_ms(backoff_ms);
-                backoff_ms = (backoff_ms * 2 > TL_MAINT_BACKOFF_MAX_MS)
-                           ? TL_MAINT_BACKOFF_MAX_MS : backoff_ms * 2;
-
-                {
-                    tl_log_ctx_t* log = &tl->log;
-                    TL_LOG_WARN("Flush failed (%s), retrying after %u ms backoff",
-                                tl_strerror(st), backoff_ms);
-                    (void)log;
-                }
+            if (st == TL_OK || st == TL_EOF) {
+                flush_backoff = TL_MAINT_BACKOFF_INIT_MS;
             } else {
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
+                tl_sleep_ms(tl__maint_backoff(tl, "Flush", st, &flush_backoff));
             }
 
             /* Anything other than TL_EOF means we stopped early (compaction
-             * cut-in, or transient error); ensure the worker will revisit
+             * cut-in, a stop, or a failure); ensure the worker will revisit
              * the flush queue on the next iteration. */
             if (st != TL_EOF) {
                 TL_LOCK_MEMTABLE(tl);
@@ -1727,34 +1856,32 @@ static void* tl__maint_worker_entry(void* arg) {
             }
         }
 
-        if (work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) {
-            tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+        if ((work & (TL_WORK_COMPACT_EXPLICIT | TL_WORK_COMPACT_HEURISTIC)) &&
+            tl_atomic_load_relaxed_u32(&tl->maint_running) != 0) {
+            bool capped = false;
+            tl_status_t st = tl_compact_one(tl, &capped);
 
-            if (st == TL_ENOMEM || st == TL_EBUSY || st == TL_EINTERNAL) {
-                tl_sleep_ms(backoff_ms);
-                backoff_ms = (backoff_ms * 2 > TL_MAINT_BACKOFF_MAX_MS)
-                           ? TL_MAINT_BACKOFF_MAX_MS : backoff_ms * 2;
+            if (st == TL_OK || st == TL_EOF) {
+                compact_backoff = TL_MAINT_BACKOFF_INIT_MS;
+            } else {
+                compact_at = tl_monotonic_ms() +
+                             tl__maint_backoff(tl, "Compaction", st, &compact_backoff);
+            }
 
-                {
-                    tl_log_ctx_t* log = &tl->log;
-                    TL_LOG_WARN("Compaction failed (%s), retrying after %u ms backoff",
-                                tl_strerror(st), backoff_ms);
-                    (void)log;
-                }
-
+            /* Retry transient failures; keep an explicit request armed while
+             * a cap left L0 work, so one tl_compact() runs to the end (F-155). */
+            if (st == TL_ENOMEM || st == TL_EBUSY ||
+                (st == TL_OK && capped && (work & TL_WORK_COMPACT_EXPLICIT))) {
                 TL_LOCK_MAINT(tl);
                 tl->compact_pending = true;
                 TL_UNLOCK_MAINT(tl);
-            } else if (st == TL_EOVERFLOW) {
-                /* Window span exceeds tl_ts_t range — not retryable.
-                 * Reset the backoff and let any pending request stay clear. */
-                tl_log_ctx_t* log = &tl->log;
-                TL_LOG_ERROR("Compaction failed: window span overflow (TL_EOVERFLOW)");
-                (void)log;
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
-            } else if (st == TL_OK) {
-                backoff_ms = TL_MAINT_BACKOFF_INIT_MS;
             }
+        } else if (work & TL_WORK_COMPACT_EXPLICIT) {
+            /* A stop skipped the step: the request waits for a restarted
+             * worker (F-196). */
+            TL_LOCK_MAINT(tl);
+            tl->compact_pending = true;
+            TL_UNLOCK_MAINT(tl);
         }
     }
 
@@ -1771,8 +1898,9 @@ static void* tl__maint_worker_entry(void* arg) {
 
 tl_status_t tl_maint_start(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
-    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND) {
-        return TL_ESTATE;
+    if (tl->config.maintenance_mode != TL_MAINT_BACKGROUND ||
+        tl->owner_pid != tl_process_id()) {
+        return TL_ESTATE;  /* a fork() child owns no worker (F-030) */
     }
 
     TL_LOCK_MAINT(tl);
@@ -1795,10 +1923,22 @@ tl_status_t tl_maint_start(tl_timelog_t* tl) {
                                        tl);
     if (st != TL_OK) {
         TL_UNLOCK_MAINT(tl);
+        tl_log_ctx_t* log = &tl->log;
+        TL_LOG_ERROR("could not start the maintenance thread "
+                     "(OS thread limit?); use TL_MAINT_DISABLED for many instances");
         return TL_EINTERNAL;
     }
 
     tl->maint_state = TL_WORKER_RUNNING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 1);
+
+    /* Sealed runs a stop left behind are flush work for the new worker, which
+     * sees only the flags (F-196). */
+    TL_LOCK_MEMTABLE(tl);
+    if (tl_memtable_has_sealed(&tl->memtable)) {
+        tl->flush_pending = true;
+    }
+    TL_UNLOCK_MEMTABLE(tl);
 
     /* If any writer queued work before the worker was started, deliver the
      * wake-up now so we don't sleep on a non-empty work set. */
@@ -1826,6 +1966,9 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl == NULL) {
         return TL_EINVAL;
     }
+    if (tl->owner_pid != tl_process_id()) {
+        return TL_OK;  /* fork() child: no worker to join, no lock to trust */
+    }
 
     TL_LOCK_MAINT(tl);
 
@@ -1841,9 +1984,18 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     }
 
     tl->maint_state = TL_WORKER_STOPPING;
+    tl_atomic_store_relaxed_u32(&tl->maint_running, 0);
     tl->maint_shutdown = true;
     tl_cond_signal(&tl->maint_cond);
     TL_UNLOCK_MAINT(tl);
+
+    /* End a backpressure wait now: no worker will free a slot. The waiter
+     * re-checks maint_running under memtable_mu, so the wake-up is not lost.
+     * ponytail: a signal, not a broadcast: the single-writer rule allows one
+     * waiter on memtable_cond. */
+    TL_LOCK_MEMTABLE(tl);
+    tl_cond_signal(&tl->memtable_cond);
+    TL_UNLOCK_MEMTABLE(tl);
 
     /* Join the worker thread itself — must reference the struct member, not
      * a copy, since pthread_join consumes the handle in place. */
@@ -1866,7 +2018,8 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
  *
  * Manual-mode entry point: perform exactly one unit of maintenance work
  * (flush a sealed memrun if any is pending, otherwise advance compaction
- * by one step). Returns TL_EOF when no work is currently due.
+ * by one step). Returns TL_EOF when no work is currently due, and the
+ * status of a failed step (its inputs stay in place for the next call).
  *===========================================================================*/
 
 tl_status_t tl_maint_step(tl_timelog_t* tl) {
@@ -1881,8 +2034,8 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
 
     if (has_sealed) {
         tl_status_t st = tl__flush_one(tl);
-        if (st == TL_OK || st == TL_ENOMEM) {
-            return st;
+        if (st != TL_EOF) {
+            return st;  /* TL_OK, or the failure: the memrun stays queued */
         }
     }
 
@@ -1898,21 +2051,16 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     bool do_compact = was_explicit || tl_compact_needed(tl);
 
     if (do_compact) {
-        tl_status_t st = tl_compact_one(tl, TL_COMPACT_MAX_RETRIES);
+        bool capped = false;
+        tl_status_t st = tl_compact_one(tl, &capped);
 
-        /* For explicit requests, consume the flag on success, on no-work, or
-         * on non-retryable failure. On transient errors we leave it armed so
-         * the next tl_maint_step() will pick the request up again. */
-        if (was_explicit && (st == TL_OK || st == TL_EOF || st == TL_EOVERFLOW)) {
+        /* An explicit request stays armed while a cap left L0 work (F-155)
+         * and after a transient failure; anything else consumes it. */
+        bool keep = (st == TL_OK && capped) || st == TL_ENOMEM || st == TL_EBUSY;
+        if (was_explicit && !keep) {
             TL_LOCK_MAINT(tl);
             tl->compact_pending = false;
             TL_UNLOCK_MAINT(tl);
-        }
-
-        if (st == TL_EOVERFLOW) {
-            tl_log_ctx_t* log = &tl->log;
-            TL_LOG_ERROR("Compaction failed: window span overflow (TL_EOVERFLOW)");
-            (void)log;
         }
 
         return st;
@@ -1924,6 +2072,66 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
 /*===========================================================================
  * Statistics and Diagnostics
  *===========================================================================*/
+
+/* Widen the stats bounds to include records in [lo, hi]. */
+static void stats_widen(tl_stats_t* out, tl_ts_t lo, tl_ts_t hi) {
+    out->min_ts = TL_MIN(out->min_ts, lo);
+    out->max_ts = TL_MAX(out->max_ts, hi);
+}
+
+/* Bounds of the memview's records, tombstones excluded. The active run and
+ * the OOO head are sorted (the head in every snapshot); OOO runs and sealed
+ * memruns carry their own record bounds. */
+static void stats_memview_record_bounds(const tl_memview_t* mv, tl_stats_t* out) {
+    const tl_record_t* r = tl_memview_run_data(mv);
+    size_t n = tl_memview_run_len(mv);
+    if (n > 0) {
+        stats_widen(out, r[0].ts, r[n - 1].ts);
+    }
+    r = tl_memview_ooo_head_data(mv);
+    n = tl_memview_ooo_head_len(mv);
+    if (n > 0) {
+        stats_widen(out, r[0].ts, r[n - 1].ts);
+    }
+    const tl_ooorunset_t* runs = tl_memview_ooo_runs(mv);
+    for (size_t i = 0; i < tl_ooorunset_count(runs); i++) {
+        const tl_ooorun_t* run = tl_ooorunset_run_at(runs, i);
+        if (tl_ooorun_len(run) > 0) {
+            stats_widen(out, tl_ooorun_min_ts(run), tl_ooorun_max_ts(run));
+        }
+    }
+    for (size_t i = 0; i < tl_memview_sealed_len(mv); i++) {
+        tl_ts_t lo;
+        tl_ts_t hi;
+        if (tl__memrun_record_bounds(tl_memview_sealed_get(mv, i), &lo, &hi)) {
+            stats_widen(out, lo, hi);
+        }
+    }
+}
+
+/* Bounds of the stored records in out->min_ts and out->max_ts (F-039), not
+ * the snapshot's pruning bounds, which span tombstones too. No record leaves
+ * the sentinels, min_ts > max_ts. Segment record bounds come without scanning
+ * rows; L1 is sorted and each of its segments holds records, so its bounds are
+ * those of its first and last segment (F-089). O(K): tl_stats, tl_max_ts and
+ * tl_prev_ts (cp7-b-2). */
+static void stats_record_bounds(const tl_snapshot_t* snap, tl_stats_t* out) {
+    const tl_manifest_t* manifest = tl_snapshot_manifest(snap);
+    out->min_ts = TL_TS_MAX;
+    out->max_ts = TL_TS_MIN;
+    stats_memview_record_bounds(tl_snapshot_memview(snap), out);
+    for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l0_get(manifest, i);
+        if (tl_segment_has_records(seg)) {
+            stats_widen(out, seg->record_min_ts, seg->record_max_ts);
+        }
+    }
+    uint32_t n_l1 = tl_manifest_l1_count(manifest);
+    if (n_l1 > 0) {
+        stats_widen(out, tl_manifest_l1_get(manifest, 0)->record_min_ts,
+                    tl_manifest_l1_get(manifest, n_l1 - 1)->record_max_ts);
+    }
+}
 
 tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
     if (snap == NULL || out == NULL) {
@@ -1937,21 +2145,18 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
 
     out->segments_l0 = tl_manifest_l0_count(manifest);
     out->segments_l1 = tl_manifest_l1_count(manifest);
+    stats_record_bounds(snap, out);
 
-    /* Count pages without scanning rows. */
-    uint64_t total_pages = 0;
+    /* Count pages without scanning rows: L1's are the manifest's total (F-089). */
+    uint64_t total_pages = manifest->l1_pages_total;
     for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
         total_pages += tl_manifest_l0_get(manifest, i)->page_count;
-    }
-    for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        total_pages += tl_manifest_l1_get(manifest, i)->page_count;
     }
     out->pages_total = total_pages;
 
     /* Tombstone-visible record estimate: identical to the unbounded
      * count query — the full-extent counting helpers were the range
-     * variants specialized to [TL_TS_MIN, +inf) (B5). Iterating the
-     * manifest again is fine on this cold diagnostics path. */
+     * variants specialized to [TL_TS_MIN, +inf) (B5). */
     tl_status_t count_st = tl_snapshot_count_range_internal(snap,
                                                             TL_TS_MIN,
                                                             0,
@@ -1959,16 +2164,6 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
                                                             &out->records_estimate);
     if (count_st != TL_OK) {
         return count_st;
-    }
-
-    /* Reports the raw, pre-tombstone min/max stored on the snapshot. For
-     * the bounds of currently-visible records call tl_min_ts/tl_max_ts. */
-    if (tl_snapshot_has_data(snap)) {
-        out->min_ts = tl_snapshot_min_ts(snap);
-        out->max_ts = tl_snapshot_max_ts(snap);
-    } else {
-        out->min_ts = TL_TS_MAX;
-        out->max_ts = TL_TS_MIN;
     }
 
     /* Aggregate raw tombstone counts from every component. Not deduplicated
@@ -2015,17 +2210,14 @@ tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out) {
         out->compaction_select_l0_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l0_inputs);
         out->compaction_select_l1_inputs = tl_atomic_load_relaxed_u64(&tl->compaction_select_l1_inputs);
         out->compaction_select_no_work = tl_atomic_load_relaxed_u64(&tl->compaction_select_no_work);
+        out->maint_failures = tl_atomic_load_relaxed_u64(&tl->maint_failures);
 
-        /* Adaptive metrics live behind maint_mu; when adaptive sizing is
-         * disabled the fields are left at zero. */
-        if (tl->config.adaptive.target_records > 0) {
-            TL_LOCK_MAINT(tl);
-            out->adaptive_window = tl->effective_window_size;
-            out->adaptive_ewma_density = tl->adaptive.ewma_density;
-            out->adaptive_flush_count = tl->adaptive.flush_count;
-            out->adaptive_failures = tl->adaptive.consecutive_failures;
-            TL_UNLOCK_MAINT(tl);
-        }
+        /* The window lives behind maint_mu: the picked one, or window_size,
+         * in every mode (F-104, CP6d). The three EWMA fields read 0 since 1.5
+         * (F-213): the memset above. */
+        TL_LOCK_MAINT(tl);
+        out->adaptive_window = tl->effective_window_size;
+        TL_UNLOCK_MAINT(tl);
     }
 
     return TL_OK;
@@ -2036,17 +2228,54 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
         return TL_EINVAL;
     }
 
-#ifndef TL_DEBUG
-    (void)snap;
-    return TL_OK;
-#else
-    /* Debug builds validate from the leaves up: each component checks its
+    /* Validate from the leaves up, in every build: each component checks its
      * own invariants, then we verify cross-component bounds at the top. */
     const tl_manifest_t* manifest = tl_snapshot_manifest(snap);
     const tl_memview_t* memview = tl_snapshot_memview(snap);
 
     if (!tl_manifest_validate(manifest)) {
         return TL_EINTERNAL;
+    }
+
+    /* Every page of an L1 segment but its last holds the log's page capacity:
+     * compaction cuts pages at capacity and keeps only full ones, so the pages
+     * it keeps are those of a full rewrite (F-103). */
+    const size_t cap = tl_page_builder_compute_capacity(snap->parent->config.target_page_bytes);
+    for (uint32_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
+        for (uint32_t p = 0; p + 1 < seg->page_count; p++) {
+            if (seg->catalog.pages[p].count != cap) {
+                return TL_EINTERNAL;
+            }
+        }
+    }
+
+    /* An L0 delete at or below an L1 segment's watermark was applied when the
+     * segment was built (tl_segment.h), so it covers none of its records; one
+     * above it is pending. A cut keeps its segment's watermark (CP6d): a newer
+     * one would hide a pending delete from the segment's records. One binary
+     * search per delete, one seek per segment it overlaps. */
+    for (uint32_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
+        tl_intervals_imm_t tombs = tl_segment_tombstones_imm(tl_manifest_l0_get(manifest, i));
+        for (size_t t = 0; t < tombs.len; t++) {
+            const tl_interval_t* iv = &tombs.data[t];
+            for (size_t k = tl_manifest_l1_find_first_overlap(manifest, iv->start);
+                 k < tl_manifest_l1_count(manifest); k++) {
+                const tl_segment_t* seg = tl_manifest_l1_get(manifest, k);
+                if (!iv->end_unbounded && seg->min_ts >= iv->end) {
+                    break;
+                }
+                if (iv->max_seq > tl_segment_applied_seq(seg)) {
+                    continue;
+                }
+                tl_segment_iter_t it;
+                tl_record_t rec;
+                tl_segment_iter_init(&it, seg, iv->start, iv->end, iv->end_unbounded);
+                if (tl_segment_iter_next(&it, &rec) == TL_OK) {
+                    return TL_EINTERNAL;   /* an applied delete over a live record */
+                }
+            }
+        }
     }
 
     if (!tl_memview_validate(memview)) {
@@ -2060,11 +2289,4 @@ tl_status_t tl_validate(const tl_snapshot_t* snap) {
     }
 
     return TL_OK;
-#endif /* TL_DEBUG */
 }
-
-/* Manifest publication keeps writer_mu acquisition and seqlock entry as
- * separate steps rather than a combined helper: validation that the base
- * manifest is still current must happen between acquiring writer_mu and
- * opening the seqlock window, and bailing out cleanly across both is
- * easier with explicit calls. */

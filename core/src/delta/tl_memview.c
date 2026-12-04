@@ -4,15 +4,7 @@
 #include "../internal/tl_locks.h"
 #include "../internal/tl_records.h"
 #include "../internal/tl_recvec.h"
-#include <stdlib.h>  /* qsort */
 #include <string.h>
-
-/* Test hooks let unit tests force the capture path into its retry/fallback
- * branches that are otherwise hard to reach under normal scheduling. */
-#ifdef TL_TEST_HOOKS
-volatile int tl_test_memview_force_retry_count = 0;
-volatile int tl_test_memview_used_fallback = 0;
-#endif
 
 /*===========================================================================
  * Internal Helpers
@@ -143,96 +135,37 @@ static void* dup_array(tl_alloc_ctx_t* alloc,
 }
 
 /*
- * Copy and pin the sealed memrun array using an epoch-validated two-phase
- * approach (H-09): snapshot the queue metadata under the lock, drop the lock
- * to allocate, then re-acquire and verify the queue is unchanged before
- * pinning. If the queue mutated under us we retry; after max_retries failed
- * attempts the final pass does both the allocation and the pin under the
- * lock, which is always correct and immune to livelock from a thrashing
- * producer but holds the lock longer.
+ * Pin the sealed memruns, oldest first. The caller holds writer_mu, which
+ * every seal and pop holds too, so the queue cannot change during the
+ * capture: the array is allocated off memtable_mu and the memruns pinned
+ * under it (D24: the epoch-validated retry and its locked fallback were
+ * dead code outside a test hook).
  */
 static tl_status_t copy_sealed_memruns(tl_memview_t* mv,
                                         const tl_memtable_t* mt,
                                         tl_mutex_t* memtable_mu) {
-    const int max_retries = 3;
-
-    /* Attempts 0..max_retries-1 allocate off-lock; the pass at max_retries is
-     * the under-lock fallback, which always succeeds or fails definitively,
-     * so the loop can only exit via return. */
-    for (int attempt = 0; ; attempt++) {
-        bool alloc_under_lock = (attempt >= max_retries);
-
-#ifdef TL_TEST_HOOKS
-        if (alloc_under_lock) {
-            tl_test_memview_used_fallback = 1;
-        }
-#endif
-
-        TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-        size_t len = mt->sealed_len;
-        size_t head = mt->sealed_head;
-        uint64_t epoch = mt->sealed_epoch;
-        if (len == 0) {
-            mv->sealed = NULL;
-            mv->sealed_len = 0;
-            TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            return TL_OK;
-        }
-
-        if (!alloc_under_lock) {
-            TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-        }
-
-        if (tl__alloc_would_overflow(len, sizeof(tl_memrun_t*))) {
-            if (alloc_under_lock) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            }
-            return TL_EOVERFLOW;
-        }
-
-        tl_memrun_t** sealed = (tl_memrun_t**)tl__malloc(mv->alloc,
-                                                          len * sizeof(tl_memrun_t*));
-        if (sealed == NULL) {
-            if (alloc_under_lock) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            }
-            return TL_ENOMEM;
-        }
-
-        if (!alloc_under_lock) {
-            /* Validate the snapshot is still current. Any change to length,
-             * head, or epoch means a seal/pop happened while the lock was
-             * released and the pointers we are about to read could now be
-             * stale. */
-            TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-            if (mt->sealed_len != len ||
-                mt->sealed_head != head ||
-                mt->sealed_epoch != epoch) {
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-                tl__free(mv->alloc, sealed);
-                continue;
-            }
-
-#ifdef TL_TEST_HOOKS
-            if (tl_test_memview_force_retry_count > 0) {
-                tl_test_memview_force_retry_count--;
-                TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-                tl__free(mv->alloc, sealed);
-                continue;
-            }
-#endif
-        }
-
-        for (size_t i = 0; i < len; i++) {
-            tl_memrun_t* mr = tl_memtable_sealed_at(mt, i);
-            sealed[i] = tl_memrun_acquire(mr);
-        }
-        TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
-
-        mv->sealed = sealed;
-        mv->sealed_len = len;
+    size_t len = mt->sealed_len;
+    if (len == 0) {
         return TL_OK;
     }
+    if (tl__alloc_would_overflow(len, sizeof(tl_memrun_t*))) {
+        return TL_EOVERFLOW;
+    }
+    tl_memrun_t** sealed = (tl_memrun_t**)tl__malloc(mv->alloc, len * sizeof(tl_memrun_t*));
+    if (sealed == NULL) {
+        return TL_ENOMEM;
+    }
+
+    TL_LOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
+    TL_ASSERT(mt->sealed_len == len);
+    for (size_t i = 0; i < len; i++) {
+        sealed[i] = tl_memrun_acquire(tl_memtable_sealed_at(mt, i));
+    }
+    TL_UNLOCK(memtable_mu, TL_LOCK_MEMTABLE_MU);
+
+    mv->sealed = sealed;
+    mv->sealed_len = len;
+    return TL_OK;
 }
 
 /*===========================================================================
@@ -240,7 +173,7 @@ static tl_status_t copy_sealed_memruns(tl_memview_t* mv,
  *===========================================================================*/
 
 tl_status_t tl_memview_capture(tl_memview_t* mv,
-                                const tl_memtable_t* mt,
+                                tl_memtable_t* mt,
                                 tl_mutex_t* memtable_mu,
                                 tl_alloc_ctx_t* alloc) {
     TL_ASSERT(mv != NULL);
@@ -254,18 +187,17 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
 
     tl_status_t status;
 
-    /* Caller holds writer_mu, so the active buffers cannot mutate while we
-     * deep-copy them into the memview. */
-    size_t run_len = tl_memtable_run_len(mt);
-    status = tl_records_copy(alloc, tl_memtable_run_data(mt), run_len, &mv->active_run);
-    if (status != TL_OK) {
-        goto fail;
-    }
-    mv->active_run_len = run_len;
-    mv->active_run_seqs = dup_array(alloc, tl_memtable_run_seqs(mt), run_len,
-                                    sizeof(tl_seq_t), &status);
-    if (status != TL_OK) {
-        goto fail;
+    /* Caller holds writer_mu. The writer only appends past run_len and
+     * tombs_len, so the view shares the run's and the tombstones' buffers
+     * instead of copying them (F-043): the slots it was given never change
+     * while it holds them. */
+    if (mt->run_len > 0) {
+        TL_ASSERT(mt->run_len <= mt->run->cap && mt->run_len <= mt->run_seqs->cap);
+        mv->run_buf = tl_rcbuf_acquire(mt->run);
+        mv->run_seq_buf = tl_rcbuf_acquire(mt->run_seqs);
+        mv->active_run = TL_RCBUF_DATA(mv->run_buf, const tl_record_t);
+        mv->active_run_seqs = TL_RCBUF_DATA(mv->run_seq_buf, const tl_seq_t);
+        mv->active_run_len = mt->run_len;
     }
 
     size_t ooo_head_len = tl_memtable_ooo_head_len(mt);
@@ -288,16 +220,14 @@ tl_status_t tl_memview_capture(tl_memview_t* mv,
     /* Saturating helper guards the head_len + runs_len addition. */
     mv->active_ooo_total_len = tl_memtable_ooo_total_len(mt);
 
-    tl_intervals_imm_t tombs_imm = tl_memtable_tombs_imm(mt);
-    mv->active_tombs = dup_array(alloc, tombs_imm.data, tombs_imm.len,
-                                 sizeof(tl_interval_t), &status);
-    if (status != TL_OK) {
-        goto fail;
+    if (mt->tombs_len > 0) {
+        TL_ASSERT(mt->tombs_len <= mt->tombs->cap);
+        mv->tombs_buf = tl_rcbuf_acquire(mt->tombs);
+        mv->active_tombs = TL_RCBUF_DATA(mv->tombs_buf, const tl_interval_t);
+        mv->active_tombs_len = mt->tombs_len;
     }
-    mv->active_tombs_len = tombs_imm.len;
 
-    /* Sealed memruns live behind memtable_mu; the helper acquires it as part
-     * of its epoch-validated capture protocol. */
+    /* Sealed memruns live behind memtable_mu; the helper pins them under it. */
     status = copy_sealed_memruns(mv, mt, memtable_mu);
     if (status != TL_OK) {
         goto fail;
@@ -361,11 +291,11 @@ void tl_memview_destroy(tl_memview_t* mv) {
         return;
     }
 
-    tl__free(mv->alloc, mv->active_run);
-    tl__free(mv->alloc, mv->active_run_seqs);
+    tl_rcbuf_release(mv->run_buf);
+    tl_rcbuf_release(mv->run_seq_buf);
     tl__free(mv->alloc, mv->active_ooo_head);
     tl__free(mv->alloc, mv->active_ooo_head_seqs);
-    tl__free(mv->alloc, mv->active_tombs);
+    tl_rcbuf_release(mv->tombs_buf);
 
     if (mv->active_ooo_runs != NULL) {
         tl_ooorunset_release(mv->active_ooo_runs);
@@ -388,7 +318,7 @@ void tl_memview_destroy(tl_memview_t* mv) {
  *===========================================================================*/
 
 tl_status_t tl_memview_shared_capture(tl_memview_shared_t** out,
-                                       const tl_memtable_t* mt,
+                                       tl_memtable_t* mt,
                                        tl_mutex_t* memtable_mu,
                                        tl_alloc_ctx_t* alloc,
                                        uint64_t epoch) {
@@ -464,10 +394,8 @@ bool tl_memview_overlaps(const tl_memview_t* mv, tl_ts_t t1, tl_ts_t t2,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 #include "../internal/tl_intervals.h"
 #include "../internal/tl_recvec.h"
@@ -561,7 +489,8 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     size_t sealed_len = tl_memview_sealed_len(mv);
     for (size_t i = 0; i < sealed_len; i++) {
-        if (tl_memview_sealed_get(mv, i) == NULL) {
+        const tl_memrun_t* mr = tl_memview_sealed_get(mv, i);
+        if (mr == NULL || !tl_memrun_validate(mr)) {
             return false;
         }
     }
@@ -578,5 +507,3 @@ bool tl_memview_validate(const tl_memview_t* mv) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

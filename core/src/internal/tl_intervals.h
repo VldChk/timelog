@@ -3,20 +3,22 @@
 
 #include "tl_defs.h"
 #include "tl_alloc.h"
+#include "tl_rcbuf.h"
 
 /*===========================================================================
  * Interval Set
  *
  * Canonical store for tombstone intervals. The set is kept in a fully
- * canonical form: half-open [start, end) intervals, sorted by start,
- * non-overlapping and non-adjacent (any touching intervals are coalesced).
- * Each interval also carries the maximum tombstone sequence number that
- * covered it, which the read path uses to enforce write-vs-delete ordering.
+ * canonical form: half-open [start, end) intervals, sorted by start and
+ * non-overlapping. Each interval also carries the maximum tombstone sequence
+ * number that covered it, which the read path uses to enforce write-vs-delete
+ * ordering. Touching intervals merge only when their max_seq is equal: merging
+ * [0, 10)@1 with [10, 20)@2 would delete a record re-inserted in between.
  *
  * The same data layout is exposed mutably (with coalescing insert) and as
  * an immutable view; the mutable form is used while building tombstones in
  * the memtable, the immutable form is what gets attached to sealed runs
- * and on-disk segments and what the read path scans.
+ * and segments and what the read path scans.
  *
  * Not thread-safe; callers serialise access externally.
  *===========================================================================*/
@@ -81,11 +83,14 @@ void tl_intervals_clear(tl_intervals_t* iv);
  *
  * @return TL_OK on success (including no-op for t1==t2)
  *         TL_EINVAL if t1 > t2
- *         TL_ENOMEM on allocation failure
+ *         TL_ENOMEM on allocation failure; the set is then unchanged
+ *         (deletes rely on this all-or-nothing guarantee, F-022)
  *
  * Coalescing rules:
- * - Overlapping intervals are merged.
- * - Adjacent intervals (end1 == start2) are merged.
+ * - Overlapping intervals become fragments: each part keeps the larger max_seq
+ *   of the intervals that cover it.
+ * - Adjacent intervals (end1 == start2) are merged only when their max_seq is
+ *   equal.
  * - Unboundedness propagates: merging with [x, +inf) yields unbounded result.
  */
 tl_status_t tl_intervals_insert(tl_intervals_t* iv,
@@ -96,15 +101,29 @@ tl_status_t tl_intervals_insert(tl_intervals_t* iv,
 /**
  * Insert an unbounded interval [t1, +inf).
  *
- * This interval contains ALL timestamps >= t1, including INT64_MAX.
- * When merged with any overlapping/adjacent bounded interval, the result
- * is unbounded.
+ * This interval contains ALL timestamps >= t1, including INT64_MAX. The last
+ * interval of the result is unbounded; a touching interval with another
+ * max_seq stays apart from it.
  *
- * @return TL_OK on success, TL_ENOMEM on allocation failure
+ * @return TL_OK on success, TL_ENOMEM on allocation failure (set unchanged)
  */
 tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv,
                                            tl_ts_t t1,
                                            tl_seq_t seq);
+
+/**
+ * tl_intervals_insert on a set that readers share (F-043): its array is the
+ * first *len intervals of the refcounted buffer *rc (NULL while empty), and a
+ * reader holds a reference and some prefix of them. The insert writes in place
+ * while no reader shares *rc, or when it leaves the first *len intervals as
+ * they are and only appends after them: every insert later than the last
+ * interval, adjacent or not. Any other insert under a reader moves the set to
+ * a new buffer (copy on write) and leaves the old one to its readers; growth
+ * under a reader copies too. TL_ENOMEM leaves *rc and *len unchanged.
+ */
+tl_status_t tl_intervals_insert_shared(tl_rcbuf_t** rc, size_t* len,
+                                       tl_alloc_ctx_t* alloc,
+                                       tl_ts_t t1, tl_ts_t t2, tl_seq_t seq);
 
 /*---------------------------------------------------------------------------
  * Point Containment
@@ -188,16 +207,6 @@ TL_INLINE tl_intervals_imm_t tl_intervals_as_imm(const tl_intervals_t* iv) {
     return imm;
 }
 
-/**
- * Detach the underlying array and transfer ownership to the caller. The
- * source set becomes empty (its capacity is released too). The returned
- * buffer must be freed with the same allocator that was used to construct
- * the set.
- *
- * @return Array pointer, or NULL if the set was empty.
- */
-tl_interval_t* tl_intervals_take(tl_intervals_t* iv, size_t* out_len);
-
 /*---------------------------------------------------------------------------
  * Cursor-Based Iteration
  *
@@ -258,21 +267,19 @@ bool tl_intervals_cursor_skip_to(tl_intervals_cursor_t* cur, tl_ts_t ts,
  *   1. Bounded intervals satisfy start < end.
  *   2. Intervals are sorted by start.
  *   3. They are pairwise non-overlapping (prev->end <= cur->start).
- *   4. They are coalesced (prev->end != cur->start).
+ *   4. They are coalesced: prev->end == cur->start only with different max_seq.
  *   5. No bounded interval follows an unbounded one.
  *   6. Every interval carries a non-zero max_seq.
  *
- * Compiled in release builds too: tl_segment_build_l0 depends on it for the
- * invariant-mandated canonical-form EINVAL contract.
+ * tl_segment_build_l0 also depends on it for the invariant-mandated
+ * canonical-form EINVAL contract.
  *
  * @param data May be NULL when len == 0.
  * @return true on a valid array, false on any invariant violation.
  */
 bool tl_intervals_arr_validate(const tl_interval_t* data, size_t len);
 
-#ifdef TL_DEBUG
 /** Convenience wrapper that validates the array embedded in iv. */
 bool tl_intervals_validate(const tl_intervals_t* iv);
-#endif
 
 #endif /* TL_INTERVALS_H */

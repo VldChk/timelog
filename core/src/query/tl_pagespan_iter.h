@@ -13,7 +13,7 @@
  * - Spans are contiguous slices of page memory (zero-copy)
  * - Each span view owns a reference to the owner; caller must decref
  * - Views remain valid after iterator close (each holds its own owner ref)
- * - Empty ranges (t1 >= t2) return TL_OK; first next() returns TL_EOF
+ * - Empty bounded ranges (t1 >= t2) return TL_OK; first next() returns TL_EOF
  *   (owner/hooks are still created and released on close)
  *
  * Thread safety:
@@ -24,10 +24,6 @@
 
 #include "timelog/timelog.h"
 #include <string.h>  /* For memset in view_release inline */
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /*===========================================================================
  * Opaque Types
@@ -108,6 +104,11 @@ typedef struct tl_pagespan_owner_hooks {
  *   implemented.
  * - TL_PAGESPAN_VISIBLE_ONLY is reserved; setting it returns TL_EINVAL
  *   until tombstone-aware filtering is implemented.
+ * - TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf) and t2 is not
+ *   read. No record is at TL_TS_MAX (D5), so t2 = TL_TS_MAX gives the same
+ *   records.
+ *   Pass it with the others (TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED):
+ *   alone it lacks SEGMENTS_ONLY and returns TL_EINVAL.
  * - flags == 0 is normalised to TL_PAGESPAN_DEFAULT.
  *===========================================================================*/
 
@@ -115,7 +116,9 @@ enum {
     TL_PAGESPAN_SEGMENTS_ONLY    = 1u << 0,  /**< Ignore memview/memtable */
     TL_PAGESPAN_INCLUDE_L0       = 1u << 1,  /**< Include L0 segments */
     TL_PAGESPAN_INCLUDE_L1       = 1u << 2,  /**< Include L1 segments */
-    TL_PAGESPAN_VISIBLE_ONLY     = 1u << 3   /**< Reserved; returns EINVAL */
+    TL_PAGESPAN_VISIBLE_ONLY     = 1u << 3,  /**< Reserved; returns EINVAL */
+    /* 1u << 4 stays unused: the removed REQUIRE_ZEROCOPY bit (see below) */
+    TL_PAGESPAN_T2_UNBOUNDED     = 1u << 5   /**< Range [t1, +inf); t2 unused */
 };
 
 /**
@@ -136,12 +139,13 @@ enum {
  *===========================================================================*/
 
 /**
- * Open a pagespan iterator for the half-open range [t1, t2).
+ * Open a pagespan iterator for the half-open range [t1, t2), or for
+ * [t1, +inf) when flags has TL_PAGESPAN_T2_UNBOUNDED (t2 is then not read).
  *
  * Acquires a snapshot internally; resources are pinned until all returned
  * views are released.
  *
- * Empty range behavior (t1 >= t2):
+ * Empty range behavior (t1 >= t2, bounded ranges only):
  * - Returns TL_OK and creates a valid iterator
  * - First call to iter_next() returns TL_EOF
  * - Owner/hooks are still created and released on close
@@ -149,14 +153,13 @@ enum {
  *
  * @param tl     Open timelog instance (must not be NULL)
  * @param t1     Range start (inclusive)
- * @param t2     Range end (exclusive)
+ * @param t2     Range end (exclusive; ignored with TL_PAGESPAN_T2_UNBOUNDED)
  * @param flags  Combination of TL_PAGESPAN_* flags (0 = DEFAULT)
  * @param hooks  Optional release hooks (may be NULL)
  * @param out    Output iterator pointer (must not be NULL)
  *
  * @return TL_OK      - Iterator created successfully
  * @return TL_EINVAL  - NULL tl/out, unsupported flags, or flag violation
- * @return TL_ESTATE  - Timelog not open
  * @return TL_ENOMEM  - Allocation failure
  */
 TL_API tl_status_t tl_pagespan_iter_open(
@@ -240,9 +243,5 @@ static inline void tl_pagespan_view_release(tl_pagespan_view_t* v) {
         memset(v, 0, sizeof(*v));
     }
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PAGESPAN_ITER_H */

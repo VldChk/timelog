@@ -37,10 +37,6 @@
 #include "timelogpy/py_span.h"
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /*===========================================================================
  * PyPageSpanIter Type
  *
@@ -105,17 +101,15 @@ int TlPyPageSpanIter_Check(PyObject* op, const tl_py_module_state_t* st);
  *
  * @param timelog PyTimelog instance
  * @param t1      Range start (inclusive)
- * @param t2      Range end (exclusive)
+ * @param t2      Range end (exclusive; ignored when t2_unbounded)
+ * @param t2_unbounded  Nonzero: the range is [t1, +inf)
  * @param kind    "segment" (currently supported value)
  * @return New PageSpanIter object, or NULL on error with exception set
  */
 PyObject* PyPageSpanIter_Create(PyObject* timelog,
                                 tl_ts_t t1,
                                 tl_ts_t t2,
+                                int t2_unbounded,
                                 const char* kind);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_SPAN_ITER_H */

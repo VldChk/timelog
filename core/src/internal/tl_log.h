@@ -35,7 +35,13 @@ void tl__log_init(tl_log_ctx_t* log, tl_log_fn fn, void* ctx, tl_log_level_t lev
 /**
  * Log a message at the specified level.
  * Thread-safe if the user's log function is thread-safe.
+ * GCC and Clang check each call's format against its arguments (F-117).
+ * MinGW's GCC is left out: it checks printf by Microsoft's rules, which may
+ * reject the %zu the callers use.
  */
+#if defined(__GNUC__) && !defined(__MINGW32__)
+__attribute__((format(printf, 3, 4)))
+#endif
 void tl__log(tl_log_ctx_t* log, tl_log_level_t level,
              const char* fmt, ...);
 

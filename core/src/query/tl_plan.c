@@ -1,7 +1,6 @@
 #include "tl_plan.h"
 #include "../internal/tl_range.h"
 #include "../internal/tl_intervals.h"
-#include "../internal/tl_tombstone_utils.h"
 #include "../storage/tl_manifest.h"
 #include <string.h>
 #include <stdlib.h>
@@ -69,12 +68,53 @@ static tl_status_t add_segment_source(tl_plan_t* plan,
     src->kind = TL_ITER_SEGMENT;
     src->priority = priority;
     src->watermark = tl_segment_applied_seq(seg);
+    src->l1 = NULL;
 
     tl_segment_iter_init(&src->iter.segment, seg,
                          plan->t1, plan->t2, plan->t2_unbounded);
 
     /* Only add if not immediately exhausted */
     if (!tl_segment_iter_done(&src->iter.segment)) {
+        plan->source_count++;
+    }
+
+    return TL_OK;
+}
+
+bool tl_iter_source_l1_open(tl_iter_source_t* src, size_t i,
+                            tl_ts_t t1, tl_ts_t t2, bool t2_unbounded) {
+    const tl_manifest_t* m = src->l1;
+    /* At most two rounds: a segment that reaches t1 but holds nothing in the
+     * range has its last record at or past t2, so the next one starts past t2. */
+    for (; i < tl_manifest_l1_count(m); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(m, i);
+        if (!t2_unbounded && seg->min_ts >= t2) {
+            break;   /* L1 is sorted: the rest starts past the range */
+        }
+        src->l1_next = i + 1;
+        src->priority = seg->generation;
+        src->watermark = tl_segment_applied_seq(seg);
+
+        tl_segment_iter_init(&src->iter.segment, seg, t1, t2, t2_unbounded);
+        if (!tl_segment_iter_done(&src->iter.segment)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Add the L1 source: one for all of L1, from the first segment that reaches t1. */
+static tl_status_t add_l1_source(tl_plan_t* plan, const tl_manifest_t* m) {
+    tl_status_t st = ensure_source_capacity(plan);
+    if (st != TL_OK) {
+        return st;
+    }
+
+    tl_iter_source_t* src = &plan->sources[plan->source_count];
+    src->kind = TL_ITER_SEGMENT;
+    src->l1 = m;
+    if (tl_iter_source_l1_open(src, tl_manifest_l1_find_first_overlap(m, plan->t1),
+                               plan->t1, plan->t2, plan->t2_unbounded)) {
         plan->source_count++;
     }
 
@@ -94,6 +134,7 @@ static tl_status_t add_memrun_source(tl_plan_t* plan,
     src->kind = TL_ITER_DELTA;
     src->priority = priority;
     src->watermark = tl_memrun_applied_seq(mr);
+    src->l1 = NULL;
 
     tl_status_t init_st = tl_delta_iter_init_memrun(&src->iter.delta, mr,
                                                     plan->t1, plan->t2,
@@ -126,6 +167,7 @@ static tl_status_t add_active_source(tl_plan_t* plan,
     src->kind = TL_ITER_DELTA;
     src->priority = UINT32_MAX;  /* Active is always highest priority */
     src->watermark = 0;
+    src->l1 = NULL;
 
     tl_status_t init_st = tl_delta_iter_init_memview(&src->iter.delta, mv,
                                                      plan->t1, plan->t2,
@@ -180,8 +222,7 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
 
     const tl_manifest_t* manifest = snapshot->manifest;
     const tl_memview_t* mv = tl_snapshot_memview(snapshot);
-    tl_intervals_t tombs;
-    tl_intervals_init(&tombs, alloc);
+    tl_intervals_init(&plan->tomb_buf, alloc);
     tl_status_t st;
 
     /* Empty range short-circuit (unbounded ranges are never empty). */
@@ -189,28 +230,11 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         return TL_OK;
     }
 
-    /* L1: non-overlapping, sorted by window_start. Binary-search to
-     * the first window that can overlap [t1, ...), then linear-scan
-     * forward until past t2. */
-    size_t l1_start = tl_manifest_l1_find_first_overlap(manifest, t1);
-    for (size_t i = l1_start; i < tl_manifest_l1_count(manifest); i++) {
-        const tl_segment_t* seg = tl_manifest_l1_get(manifest, i);
-
-        if (!t2_unbounded && seg->min_ts >= t2) {
-            break;
-        }
-
-        if (!tl_range_overlaps(seg->min_ts, seg->max_ts, t1, t2, t2_unbounded)) {
-            continue;
-        }
-
-        st = add_segment_source(plan, seg, seg->generation);
-        if (st != TL_OK) goto fail;
-
-        /* L1 segments are tombstone-free by invariant; collect
-         * defensively to remain correct if that ever changes. */
-        st = tl_tombstones_add_intervals(&tombs, tl_segment_tombstones_imm(seg),
-                                         t1, t2, t2_unbounded);
+    /* L1: non-overlapping, sorted by window_start, so one source walks the
+     * segments the range overlaps (F-089); it opens each when it reads it.
+     * L1 segments hold no tombstones (both L1 builders, tl_segment_validate). */
+    if (tl_manifest_l1_count(manifest) > 0) {
+        st = add_l1_source(plan, manifest);
         if (st != TL_OK) goto fail;
     }
 
@@ -233,10 +257,6 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
         }
 
         st = add_segment_source(plan, seg, seg->generation);
-        if (st != TL_OK) goto fail;
-
-        st = tl_tombstones_add_intervals(&tombs, tl_segment_tombstones_imm(seg),
-                                         t1, t2, t2_unbounded);
         if (st != TL_OK) goto fail;
     }
 
@@ -275,10 +295,6 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
 
         st = add_memrun_source(plan, mr, priority);
         if (st != TL_OK) goto fail;
-
-        st = tl_tombstones_add_intervals(&tombs, tl_memrun_tombs_imm(mr),
-                                         t1, t2, t2_unbounded);
-        if (st != TL_OK) goto fail;
     }
 
     /* Active memview holds the most recent writes; always max priority. */
@@ -290,30 +306,19 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
             st = add_active_source(plan, mv);
             if (st != TL_OK) goto fail;
         }
-
-        st = tl_tombstones_add_intervals(&tombs, tl_memview_tombs_imm(mv),
-                                         t1, t2, t2_unbounded);
-        if (st != TL_OK) goto fail;
     }
 
-    /* Clip the accumulated tombstones to the query range so the
-     * filter pass never visits intervals that cannot affect output. */
-    if (!tl_intervals_is_empty(&tombs)) {
-        if (t2_unbounded) {
-            tl_intervals_clip_lower(&tombs, t1);
-        } else {
-            tl_intervals_clip(&tombs, t1, t2);
-        }
-    }
-
-    plan->tombstones = tl_intervals_take(&tombs, &plan->tomb_count);
-
-    tl_intervals_destroy(&tombs);
+    /* The deletes over the range (F-102): one source's are read in place for
+     * the snapshot's lifetime, several are unioned into tomb_buf. Unclipped:
+     * the filter takes intervals that reach past the range, since a seek past
+     * t2 ends every source. */
+    st = tl_snapshot_tombstones(snapshot, &plan->tomb_buf, &plan->tombs,
+                                t1, t2, t2_unbounded);
+    if (st != TL_OK) goto fail;
 
     return TL_OK;
 
 fail:
-    tl_intervals_destroy(&tombs);
     tl_plan_destroy(plan);
     return st;
 }
@@ -337,9 +342,7 @@ void tl_plan_destroy(tl_plan_t* plan) {
     plan->source_capacity = 0;
     plan->has_active_source = false;
 
-    if (plan->tombstones != NULL) {
-        tl__free(plan->alloc, plan->tombstones);
-        plan->tombstones = NULL;
-    }
-    plan->tomb_count = 0;
+    tl_intervals_destroy(&plan->tomb_buf);
+    plan->tombs.data = NULL;
+    plan->tombs.len = 0;
 }

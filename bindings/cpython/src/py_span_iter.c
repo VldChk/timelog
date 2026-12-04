@@ -44,6 +44,7 @@ static void pagespaniter_cleanup(PyPageSpanIter* self);
 typedef struct tl_py_pagespan_hook_ctx {
     tl_py_handle_ctx_t* ctx;    /**< Strong lifetime ref */
     tl_py_engine_ctx_t* engine_ctx; /**< Strong engine lifetime ref */
+    tl_py_pin_t* pin;           /**< The owner's snapshot pin */
     int armed;                  /**< 0 until iter_open succeeds */
 } tl_py_pagespan_hook_ctx_t;
 
@@ -69,7 +70,7 @@ static void tl_py_pagespan_on_release(void* user)
 
     /* Exit pins (may drain retired objects via Py_DECREF). */
     if (hook_ctx->ctx != NULL) {
-        tl_py_pins_exit_and_maybe_drain(hook_ctx->ctx);
+        tl_py_pins_exit_and_maybe_drain(hook_ctx->ctx, hook_ctx->pin);
     }
     if (hook_ctx->engine_ctx != NULL) {
         tl_py_engine_ctx_decref(hook_ctx->engine_ctx);
@@ -92,12 +93,13 @@ static void tl_py_pagespan_on_release(void* user)
 PyObject* PyPageSpanIter_Create(PyObject* timelog,
                                 tl_ts_t t1,
                                 tl_ts_t t2,
+                                int t2_unbounded,
                                 const char* kind)
 {
-    /* Only "segment" kind is supported. */
+    /* Only "segment" kind is supported. No function name: views() reaches here too (F-133). */
     if (kind == NULL || strcmp(kind, "segment") != 0) {
         PyErr_Format(PyExc_ValueError,
-            "page_spans: kind must be 'segment', got '%s'", kind ? kind : "(null)");
+            "kind must be 'segment', got '%s'", kind ? kind : "(null)");
         return NULL;
     }
 
@@ -125,6 +127,7 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
     hook_ctx->armed = 0;
     hook_ctx->ctx = NULL;
     hook_ctx->engine_ctx = NULL;
+    hook_ctx->pin = NULL;
 
     /*
      * Acquire all lifetime guards under core_lock so a concurrent close()
@@ -149,18 +152,25 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
                         "timelog context is unavailable");
         return NULL;
     }
+    tl_py_pin_t* pin = tl_py_pins_enter(hctx);
+    if (pin == NULL) {
+        TL_PY_UNLOCK(tl_obj);
+        PyMem_Free(hook_ctx);
+        PyErr_NoMemory();
+        return NULL;
+    }
     tl_py_handle_ctx_incref(hctx);
     tl_py_engine_ctx_incref(ectx);
-    tl_py_pins_enter(hctx);
     hook_ctx->ctx = hctx;
     hook_ctx->engine_ctx = ectx;
+    hook_ctx->pin = pin;
 
     tl_pagespan_owner_hooks_t hooks = {
         .user = hook_ctx,
         .on_release = tl_py_pagespan_on_release
     };
 
-    uint32_t flags = TL_PAGESPAN_DEFAULT;
+    uint32_t flags = TL_PAGESPAN_DEFAULT | (t2_unbounded ? TL_PAGESPAN_T2_UNBOUNDED : 0);
     tl_pagespan_iter_t* core_iter = NULL;
     tl_status_t st = tl_pagespan_iter_open(tl_obj->tl, t1, t2, flags, &hooks, &core_iter);
     TL_PY_UNLOCK(tl_obj);
@@ -168,7 +178,7 @@ PyObject* PyPageSpanIter_Create(PyObject* timelog,
     if (st != TL_OK) {
         /* iter_open failed: hook not armed, manual cleanup required.
          * Release outside the lock (pins_exit may drain Python objects). */
-        tl_py_pins_exit_and_maybe_drain(hctx);
+        tl_py_pins_exit_and_maybe_drain(hctx, pin);
         tl_py_engine_ctx_decref(ectx);
         tl_py_handle_ctx_decref(hctx);
         PyMem_Free(hook_ctx);
@@ -365,11 +375,13 @@ TL_PY_DEFINE_CLOSED_GETTER(PyPageSpanIter_get_closed, PyPageSpanIter)
 
 static PyMethodDef PyPageSpanIter_methods[] = {
     {"close", (PyCFunction)PyPageSpanIter_close, METH_NOARGS,
-     "close() -> None\n\nRelease iterator resources. Idempotent."},
+     "close($self, /)\n--\n\nRelease iterator resources. Idempotent."},
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyPageSpanIter_exit, METH_VARARGS,
-     "Context manager exit (closes iterator)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes iterator)."},
+    {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 
