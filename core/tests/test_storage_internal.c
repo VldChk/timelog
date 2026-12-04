@@ -166,6 +166,19 @@ TEST_DECLARE(storage_window_ts_max_unbounded) {
     TEST_ASSERT_EQ(TL_TS_MAX, end);
 }
 
+/* F-351: an id past the last window's names no timestamp. Its window is
+ * empty, as one below the range is; it was reported as [TL_TS_MAX, +inf). */
+TEST_DECLARE(f351_window_above_the_range_is_empty) {
+    tl_ts_t start, end;
+    bool unbounded;
+    tl_window_bounds(2, (tl_ts_t)1 << 62, 0, &start, &end, &unbounded);      /* ids 0 and 1 hold the range's top */
+    TEST_ASSERT(start == end && !unbounded);
+    tl_window_bounds(922337203685477581LL, 10, 3, &start, &end, &unbounded); /* one past the last id */
+    TEST_ASSERT(start == end && !unbounded);
+    tl_window_bounds(922337203685477580LL, 10, 3, &start, &end, &unbounded); /* the last id: unbounded, as before */
+    TEST_ASSERT(start == TL_TS_MAX - 4 && end == TL_TS_MAX && unbounded);
+}
+
 TEST_DECLARE(storage_window_id_overflow_underflow) {
     int64_t id;
     tl_ts_t start, end;
@@ -2488,6 +2501,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_basic);
     RUN_TEST(storage_window_bounds_negative_id);
     RUN_TEST(storage_window_ts_max_unbounded);
+    RUN_TEST(f351_window_above_the_range_is_empty);
     RUN_TEST(storage_window_id_overflow_underflow);
     RUN_TEST(f023_f024_window_grid_total_and_consistent);
     RUN_TEST(storage_window_id_zero_size_invalid);

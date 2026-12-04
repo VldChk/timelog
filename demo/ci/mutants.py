@@ -4804,6 +4804,13 @@ mut("F-352-stop-search-from-min-ts", "core", "killed",
     _F352,
     why="unit C3's plant: the stop's search starts at the segment's first record, behind the read, and stops every "
         "skip there (the two f352 tests)")
+_ABOVE = ("        *out_start = TL_TS_MAX;\n        *out_end = TL_TS_MAX;\n        *end_unbounded = false;\n"
+          "        return;\n    }\n    int64_t start")
+mut("F-351-window-above-unbounded", "core", "killed",
+    ("core/src/storage/tl_window.c", _ABOVE, _ABOVE.replace("= false;", "= true;   /* MUTANT */")),
+    only("f351_window_above_the_range_is_empty"),
+    why="an id past the last window's reads as [TL_TS_MAX, +inf) again, a window no timestamp has "
+        "(f351_window_above_the_range_is_empty)")
 
 
 def failures(out: str, rc: int) -> list[str]:

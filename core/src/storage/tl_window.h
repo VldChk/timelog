@@ -69,7 +69,8 @@ tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
  * when comparing timestamps against window_end.
  *
  * Returns the exact window clipped to the int64 range: the window containing
- * TL_TS_MIN starts at TL_TS_MIN, a window entirely below TL_TS_MIN is empty.
+ * TL_TS_MIN starts at TL_TS_MIN, a window entirely below TL_TS_MIN or above
+ * TL_TS_MAX is empty.
  * Bounds are consistent with tl_window_id_for_ts(): ts lies in the window of
  * its own id, and consecutive ids tile the range without gap or overlap.
  *
