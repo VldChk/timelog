@@ -4790,6 +4790,20 @@ mut("F-340-last-window-skipped", "core", "killed",
     only("f340_delete_debt_counts_the_last_window"),
     why="the delete-debt loop leaves out the last window of the range again: a delete of all of it reads debt 0 and "
         "never triggers a compaction (f340_delete_debt_counts_the_last_window)")
+_F352 = only("f352_a_finished_l1_source_does_not_stop_a_skip", "f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip")
+_STOP = "            tl_segment_iter_init(&si, seg, ts, *target, !bounded);\n"
+mut("F-352-stop-at-min-ts", "core", "killed",
+    (_MI, _STOP + "            if (tl_segment_iter_next(&si, &first) == TL_OK) {\n                *target = first.ts;\n",
+     _STOP + "            if (tl_segment_iter_next(&si, &first) == TL_OK || 1) {   /* MUTANT */\n"
+     "                *target = TL_MAX(seg->min_ts, ts);\n"),
+    _F352,
+    why="a skip stops at an L1 segment as new as the delete at max(min_ts, ts), as at 9bace75: once the read is inside "
+        "the segment or past its end, every deleted record is dropped one by one (the two f352 tests)")
+mut("F-352-stop-search-from-min-ts", "core", "killed",
+    (_MI, _STOP, _STOP.replace("seg, ts,", "seg, seg->min_ts,   /* MUTANT */")),
+    _F352,
+    why="unit C3's plant: the stop's search starts at the segment's first record, behind the read, and stops every "
+        "skip there (the two f352 tests)")
 
 
 def failures(out: str, rc: int) -> list[str]:
