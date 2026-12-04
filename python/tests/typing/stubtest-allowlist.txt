@@ -1,0 +1,11 @@
+# python -m mypy.stubtest timelog._timelog --ignore-disjoint-bases --allowlist python/tests/typing/stubtest-allowlist.txt
+# An entry is a stubtest error the stub keeps on purpose, with the reason above it. The list only shrinks.
+
+# The stub types append() as its two call forms, append(obj_or_ts, /, *, ts=None) and append(obj_or_ts, obj_or_none, /),
+# with the runtime's names. The runtime signature, (obj_or_ts, obj_or_none=None, *, ts=None), also takes obj_or_ts and
+# obj_or_none as keywords, deprecation candidates (docs/python-api.md) that the stub leaves out: stubtest's two errors
+# here, "should be positional or keyword". An entry hides every error of its name, so
+# test_facade.py::TestTyping::test_f012_the_allowlist_hides_only_appends_positional_only_parameters runs stubtest
+# without this list and with --ignore-positional-only: any other mismatch on append fails it. client_bad.py fails a
+# loosened overload.
+timelog._timelog.Timelog.append

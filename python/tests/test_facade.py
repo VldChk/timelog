@@ -1,8 +1,13 @@
 """Tests for the Python facade layer."""
 
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 import gc
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 import tomllib
 import weakref
 import pytest
@@ -52,10 +57,146 @@ class TestReexports:
         for name in timelog.__all__:
             assert hasattr(timelog, name), f"{name} in __all__ but not in module"
 
+    def test_f126_star_import_exports_the_documented_names(self):
+        """from timelog import * brings TL_TS_MIN and TL_TS_MAX, which the docs use; 1.4.0 left them out of __all__."""
+        ns: dict = {}
+        exec("from timelog import *", ns)
+        assert (ns.get("TL_TS_MIN"), ns.get("TL_TS_MAX")) == (-2**63, 2**63 - 1)
+        assert {"TimelogOptions", "AdaptiveConfig", "CompactionConfig", "__version__"} <= ns.keys()
+
+
+# =============================================================================
+# Category 1b: Typing (F-120) and introspection (F-132)
+# =============================================================================
+
+TYPING = Path(__file__).parent / "typing"
+
+
+def _package_dir():
+    """The directory that holds the package under test (the staged or installed one, not the source tree)."""
+    import timelog
+    return str(Path(timelog.__file__).resolve().parents[1])
+
+
+def _check_clients(tool):
+    """mypy --strict or pyright (as installed for this interpreter) on the two typing clients, run as a user's project:
+    the package under test comes from PYTHONPATH, as an installed one would, so the checkers apply their rules for a
+    typed library (pyright: names not in __all__ are private). Returns (exit status, files checked, report)."""
+    pytest.importorskip(tool, reason=f"{tool} is not installed here; the typing job and the py-313 leg run this test")
+    # pyright: this interpreter's search paths, not those of the first python on PATH
+    args = ["--strict", "--cache-dir", os.devnull] if tool == "mypy" else ["--outputjson", "--pythonpath", sys.executable]
+    proc = subprocess.run([sys.executable, "-m", tool, *args, "client_ok.py", "client_bad.py"], capture_output=True,
+                          text=True, cwd=TYPING, env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
+    if tool == "mypy":
+        m = re.search(r"(\d+) source files?\)?$", proc.stdout.strip())
+        return proc.returncode, int(m.group(1)) if m else 0, proc.stdout + proc.stderr
+    try:
+        report = json.loads(proc.stdout)
+    except ValueError:
+        return proc.returncode, 0, proc.stdout + proc.stderr
+    diags = [f"{d['file']}:{d['range']['start']['line'] + 1}: {d['message']}" for d in report["generalDiagnostics"]]
+    return proc.returncode, report["summary"]["filesAnalyzed"], "\n".join(diags)
+
+
+class TestTyping:
+
+    @pytest.mark.parametrize("tool", ["mypy", "pyright"])
+    def test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad(self, tool):
+        """client_ok.py (the README and getting-started code, assert_type on each facade type) gets no error, and each
+        line of client_bad.py the error its targeted ignore names: an ignore that a loosened type leaves unused is an
+        error. On 1.4.0 the facade was untyped: mypy --strict rejected the constructor and nine methods, pyright the
+        README loop, and both accepted Timelog(time_unit=5, bogus=True)."""
+        rc, checked, out = _check_clients(tool)
+        assert checked == 2, f"trigger not reached: {tool} checked {checked} files\n{out[-4000:]}"
+        assert rc == 0, out[-4000:]
+
+    def test_f012_the_allowlist_hides_only_appends_positional_only_parameters(self, tmp_path):
+        """stubtest-allowlist.txt hides every stubtest error on Timelog.append: here, without it, only the positional-
+        only check is off, so append's stub must match the runtime in names, defaults and kinds (CP3-C-8). The first
+        1.5 drafts named the stub's parameters obj and ts: 5 errors."""
+        pytest.importorskip("mypy", reason="mypy is not installed here; the typing job and the py-313 leg run this test")
+        proc = subprocess.run([sys.executable, "-m", "mypy.stubtest", "timelog._timelog", "--ignore-disjoint-bases",
+                               "--ignore-positional-only"], capture_output=True, text=True, cwd=tmp_path,
+                              env={**os.environ, "PYTHONPATH": _package_dir()}, timeout=600)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+class TestIntrospection:
+
+    def test_f132_every_c_method_has_a_signature(self):
+        """inspect.signature works on every method of the C types: each C docstring starts with its text signature.
+        1.4.0 raised ValueError for the 16 listed here on 3.13 and 3.14, and for 46 methods on 3.12."""
+        import inspect
+        import types
+        from timelog import _timelog
+
+        listed = {"Timelog." + m for m in ("range", "since", "until", "point", "equal", "next_ts", "prev_ts",
+                                           "delete_range", "delete_before", "bulk_append", "page_spans", "extend")}
+        listed |= {t + ".__exit__" for t in ("Timelog", "TimelogIter", "PageSpanIter", "PageSpan")}
+        seen, missing = set(), []
+        for t in (_timelog.Timelog, _timelog.TimelogIter, _timelog.PageSpan, _timelog.PageSpanIter,
+                  _timelog.PageSpanObjectsView):
+            for name, attr in vars(t).items():
+                if isinstance(attr, types.MethodDescriptorType):
+                    seen.add(f"{t.__name__}.{name}")
+                    try:
+                        inspect.signature(attr)
+                    except ValueError:
+                        missing.append(f"{t.__name__}.{name}")
+        assert listed <= seen, f"trigger not reached: no C method {sorted(listed - seen)}"
+        assert missing == []
+
+    def test_f132_exceptions_are_documented_and_named_timelog(self):
+        """The exceptions carry their contract and live in timelog: tracebacks print timelog.TimelogError and pickle
+        finds the class through the facade. 1.4.0: no docstring, module timelog._timelog."""
+        import pickle
+        import traceback
+        from timelog import TimelogBusyError, TimelogError
+
+        assert (TimelogError.__module__, TimelogBusyError.__module__) == ("timelog", "timelog")
+        assert TimelogError.__doc__ and "WAS committed" in TimelogBusyError.__doc__
+        assert traceback.format_exception_only(TimelogError("boom")) == ["timelog.TimelogError: boom\n"]
+        err = pickle.loads(pickle.dumps(TimelogBusyError("x")))
+        assert type(err) is TimelogBusyError and err.args == ("x",)
+
 
 # =============================================================================
 # Category 2: Version and Metadata
 # =============================================================================
+
+
+def _copy_package(dst):
+    """Copy the timelog package this process imported, with its extension, to dst/timelog; returns dst."""
+    import timelog
+    from timelog import _timelog
+
+    shutil.copytree(Path(timelog.__file__).parent, dst / "timelog", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(_timelog.__file__, dst / "timelog")  # an editable install keeps the extension elsewhere
+    return dst
+
+
+def _fresh_python(code, path, cwd):
+    """Run code in a fresh interpreter that imports timelog from path. -S: no site, so no .pth finder (an editable
+    install) redirects the import, and nothing is imported before code runs."""
+    return subprocess.run([sys.executable, "-S", "-c", code], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": str(path)}, cwd=cwd, timeout=60)
+
+
+def _installed_metadata():
+    """The metadata of the distribution this process imported timelog from. A source-tree import (PYTHONPATH, as the
+    matrix's py legs run) has no distribution, so no metadata defect can exist there: the pkg leg, packaging-pr and
+    cibuildwheel run these tests against an installed sdist or wheel."""
+    import importlib.metadata
+
+    import timelog
+
+    try:
+        dist = importlib.metadata.distribution("timelog-lib")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("timelog is imported from a source tree, not an installed distribution: no metadata to check")
+    if Path(dist.locate_file("timelog/__init__.py")).resolve() != Path(timelog.__file__).resolve():
+        pytest.skip("the installed timelog-lib is not the timelog this process imported")
+    return dist.metadata
 
 
 class TestVersion:
@@ -73,62 +214,83 @@ class TestVersion:
 
         assert "__version__" in timelog.__all__
 
-    def test_resolve_version_prefers_source_tree_pyproject(self, monkeypatch):
-        """Source-tree imports must not report a stale installed distribution."""
+    def test_f014_version_is_the_extension_version(self):
+        """timelog.__version__ is the version the extension was built from (test_f130 ties that to pyproject.toml)."""
         import timelog
+        from timelog import _timelog
 
-        # This invariant only holds when `timelog` itself is imported from the
-        # source tree. Under cibuildwheel the package is installed into
-        # site-packages with no adjacent pyproject.toml, so the resolver
-        # correctly falls back to distribution metadata. Probe the package's own
-        # source-tree detector (not this test file's location, which still sees
-        # the mounted source) so the test scopes itself to its stated premise.
-        if timelog._resolve_local_version() is None:
-            pytest.skip("timelog imported as an installed wheel, not a source tree")
+        assert timelog.__version__ == _timelog.__version__
 
-        project_root = Path(__file__).resolve().parents[2]
-        pyproject_version = tomllib.loads(
-            (project_root / "pyproject.toml").read_text(encoding="utf-8")
-        )["project"]["version"]
+    @pytest.mark.parametrize("app_pyproject", [
+        b'[project]\nname = "my-service"\nversion = "9.9.9"\n',
+        b'project = "x"\n',
+        b'[project]\nname = "caf\xe9"\n',
+    ], ids=["other-version", "project-not-a-table", "not-utf8"])
+    def test_f014_app_pyproject_does_not_change_version(self, tmp_path, app_pyproject):
+        """A --target install in app/deps ignores app/pyproject.toml: 1.4.0 read it and reported 9.9.9, or failed to
+        import with AttributeError or UnicodeDecodeError."""
+        from timelog import _timelog
 
-        monkeypatch.setattr(importlib_metadata, "version", lambda _dist_name: "0.0.1-stale")
-        assert timelog._resolve_version() == pyproject_version
+        deps = _copy_package(tmp_path / "app" / "deps")
+        (tmp_path / "app" / "pyproject.toml").write_bytes(app_pyproject)
+        proc = _fresh_python("import timelog; print(timelog.__file__); print(timelog.__version__)", deps, tmp_path)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        path, version = proc.stdout.splitlines()
+        assert Path(path).parent == deps / "timelog", "trigger not reached: the child did not import the copy"
+        assert version == _timelog.__version__
 
-    def test_resolve_version_prefers_timelog_lib(self, monkeypatch):
-        """Version resolver should prefer timelog-lib distribution metadata."""
-        import timelog
+    def test_f122_import_loads_no_version_lookup_stdlib(self, tmp_path):
+        """import timelog loads neither importlib.metadata (with its email parser) nor tomllib; 1.4.0 imported both
+        to compute __version__, most of its import time."""
+        code = ("import sys; before = set(sys.modules); import timelog\n"
+                "print(*sorted(before)); print(*sorted(set(sys.modules) - before))")
+        proc = _fresh_python(code, _copy_package(tmp_path / "deps"), tmp_path)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        before, loaded = (set(line.split()) for line in proc.stdout.splitlines())
+        watch = {"importlib.metadata", "tomllib"}
+        assert "timelog._timelog" in loaded and not watch & before, "trigger not reached"
+        assert not watch & loaded, f"import timelog loaded {sorted(watch & loaded)}"
 
-        calls = []
+    def test_f130_extension_version_single_source(self):
+        """The extension carries the version CMake read from pyproject.toml."""
+        from timelog import _timelog
 
-        def _fake_version(dist_name):
-            calls.append(dist_name)
-            if dist_name == "timelog-lib":
-                return "1.0.0"
-            raise importlib_metadata.PackageNotFoundError(dist_name)
+        # The tests live in <project>/python/tests in every layout that runs them
+        # (source tree, CI, cibuildwheel's {project}), installed wheel or not.
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        assert _timelog.__version__ == expected
 
-        monkeypatch.setattr(timelog, "_resolve_local_version", lambda: None)
-        monkeypatch.setattr(importlib_metadata, "version", _fake_version)
-        assert timelog._resolve_version() == "1.0.0"
-        assert calls == ["timelog-lib"]
+    def test_f018_metadata_declares_the_license_in_the_pep_639_form(self):
+        """License-Expression and License-File, with no License field and no licence classifier (PEP 639 forbids one
+        next to an expression); 1.4.0's wheel had Metadata-Version 2.2 with the whole LICENSE text in License:."""
+        meta = _installed_metadata()
+        assert (meta.get("License-Expression"), meta.get_all("License-File")) == ("MIT", ["LICENSE"])
+        assert "License" not in meta
+        assert [c for c in meta.get_all("Classifier", []) if c.startswith("License ::")] == []
 
-    def test_resolve_version_falls_back_to_timelog(self, monkeypatch):
-        """Version resolver should fall back to legacy timelog metadata."""
-        import timelog
+    def test_f081_the_wheel_holds_only_the_package(self):
+        """wheel.packages copies a stray file under python/timelog into every wheel, and no sdist check reads a wheel
+        (cp9b-b-4). Installs only: RECORD lists what the wheel put there, and pip adds the bytecode."""
+        import importlib.metadata
 
-        calls = []
+        _installed_metadata()
+        names = [f.name for f in importlib.metadata.files("timelog-lib")
+                 if f.parts[0] == "timelog" and "__pycache__" not in f.parts]
+        assert sorted(re.sub(r"^_timelog\..*\.(so|pyd)$", "the extension", n) for n in names) == [
+            "__init__.py", "_api.py", "_timelog.pyi", "py.typed", "the extension"]
 
-        def _fake_version(dist_name):
-            calls.append(dist_name)
-            if dist_name == "timelog-lib":
-                raise importlib_metadata.PackageNotFoundError(dist_name)
-            if dist_name == "timelog":
-                return "0.9.9"
-            raise AssertionError(f"unexpected distribution lookup: {dist_name}")
-
-        monkeypatch.setattr(timelog, "_resolve_local_version", lambda: None)
-        monkeypatch.setattr(importlib_metadata, "version", _fake_version)
-        assert timelog._resolve_version() == "0.9.9"
-        assert calls == ["timelog-lib", "timelog"]
+    def test_f088_metadata_has_the_numpy_extra_the_typing_classifiers_and_the_docs(self):
+        """pip install timelog-lib[numpy] brings to_numpy() its numpy; the classifiers say typed (py.typed ships),
+        CPython only and free-threaded; the project links its docs and changelog. 1.4.0 had none of these."""
+        meta = _installed_metadata()
+        assert "numpy" in meta.get_all("Provides-Extra", [])
+        assert [r for r in meta.get_all("Requires-Dist", []) if r.startswith("numpy") and 'extra == "numpy"' in r]
+        classifiers = meta.get_all("Classifier", [])
+        assert {"Typing :: Typed", "Programming Language :: Python :: Implementation :: CPython"} <= set(classifiers)
+        assert [c for c in classifiers if c.startswith("Programming Language :: Python :: Free Threading :: ")]
+        assert {"Documentation", "Changelog"} <= {u.split(",")[0] for u in meta.get_all("Project-URL", [])}
+        assert "time series" in meta.get("Keywords", "")  # cp9b-b-11: PyPI's search reads them
 
 
 # =============================================================================
@@ -184,6 +346,39 @@ class TestCoercion:
             _coerce_ts(TL_TS_MIN - 1)
         with pytest.raises(OverflowError, match="outside int64 range"):
             _coerce_ts(TL_TS_MAX + 1)
+
+
+class TestWriteOverheads:
+    """F-107: log[ts] = obj is the C append(ts, obj); extend() reuses the caller's exact (int, obj) tuples."""
+
+    def test_f107_setitem_is_the_c_append(self):
+        import timelog
+
+        assert timelog.Timelog.__setitem__ is timelog._timelog.Timelog.append
+
+    def test_f107_setitem_coerces_guards_and_inserts(self):
+        from timelog import Timelog
+
+        log = Timelog(min_ts=100)
+        with pytest.raises(TypeError, match="bool not allowed"):
+            log[True] = "x"
+        with pytest.raises(TypeError, match="not float"):
+            log[1.5] = "x"
+        with pytest.raises(ValueError, match="min_ts"):
+            log[50] = "x"
+        log.close()
+        log = Timelog()
+        log[5] = "a"
+        assert log.at(5) == ["a"]
+        log.close()
+
+    def test_f107_extend_reuses_exact_int_tuples(self):
+        from timelog import Timelog
+
+        log = Timelog()
+        batch = [(1, "a"), (2, "b")]
+        assert all(a is b for a, b in zip(Timelog._valid_pairs(log, batch, None, []), batch, strict=True))
+        log.close()
 
 
 # =============================================================================
@@ -317,17 +512,62 @@ class TestSlicing:
             it.close()
             assert len(it) == 0
 
+    def test_f089_len_counted_on_first_use_is_exact(self):
+        """F-089: an iterator counts its range on the first len() or repr(), not at creation (the counted test is
+        test_py_iter.c's f089_iterator_creation_does_not_count). Asked first after k rows were consumed, through
+        next() or next_batch(), len() and repr() report the n - k left. Records in L1, L0 and the memtable, with
+        duplicates and a delete; to_dict() loops on the same len() (test_export.py checks to_numpy()'s sizes)."""
+        from timelog import Timelog
+
+        with Timelog(maintenance="disabled", busy_policy="flush") as log:
+            log.extend((ts, ts) for ts in range(0, 300, 3))
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            log.extend((ts, ts) for ts in range(1, 300, 3))
+            log.flush()
+            log.extend((ts, ts) for ts in range(2, 300, 3))
+            log.extend([(150, "dup"), (150, "dup2")])
+            del log[10:20]
+            s = log.stats()["storage"]
+            assert s["segments_l1"] > 0 and s["segments_l0"] > 0, f"trigger not reached: {s}"
+            makes = [lambda: log[:], lambda: log[5:200], lambda: log.since(100), lambda: log.until(100),
+                     lambda: log.point(150), lambda: log.equal(11), lambda: log[400:]]
+            for make in makes:
+                rows = list(make())
+                n = len(rows)
+                for k in sorted({0, min(1, n), n // 2, n}):
+                    for first in ("len", "repr"):
+                        it = make()
+                        if k == 1:
+                            next(it)
+                        elif k:
+                            it.next_batch(k)
+                        if first == "repr":
+                            assert f"remaining={n - k}>" in repr(it)
+                        assert len(it) == n - k
+                        assert f"remaining={n - k}>" in repr(it)
+                        assert list(it) == rows[k:]
+                        assert len(it) == 0 and repr(it) == "<TimelogIter closed>"
+            rows = list(log[:])
+            assert len(rows) == 300 - 10 + 2
+            assert len(log.to_dict()) == len({t for t, _ in rows})
+
 
 
     def test_point_max_timestamp_len_matches_equal(self):
-        """len(log.point(TL_TS_MAX)) handles max timestamp without range overflow."""
+        """len(log.point(TL_TS_MAX)) handles max timestamp without range overflow; TL_TS_MAX - 1 is the largest
+        stamp a record may have (D5)."""
         from timelog import Timelog
         from timelog._api import TL_TS_MAX
 
-        with Timelog() as log:
-            log.append(TL_TS_MAX, "max")
-            assert len(log.point(TL_TS_MAX)) == 1
-            assert len(log.equal(TL_TS_MAX)) == 1
+        with Timelog(time_unit="ms") as log:
+            log.append(TL_TS_MAX - 1, "max")
+            assert len(log.point(TL_TS_MAX - 1)) == 1
+            assert len(log.equal(TL_TS_MAX - 1)) == 1
+            assert len(log.point(TL_TS_MAX)) == 0
+            assert len(log.equal(TL_TS_MAX)) == 0
 
     def test_int_key_returns_list(self):
         """log[t] returns list of objects at that timestamp."""
@@ -387,10 +627,63 @@ class TestIteration:
             result = list(log)
             assert result == []
 
+    def test_f096_next_batch_allocates_for_the_rows_it_returns(self):
+        """1.4.0 preallocated n slots: next_batch(10**7) on 3 rows peaked at 160 MB (the list, then the trim's copy of
+        its empty slots), next_batch(sys.maxsize) raised MemoryError."""
+        import tracemalloc
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(i, i) for i in range(3)])
+        rows = [(0, 0), (1, 1), (2, 2)]
+        it = log[:]
+        tracemalloc.start()
+        try:
+            assert it.next_batch(10**7) == rows
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 1 << 20, f"next_batch(10**7) on 3 rows peaked at {peak:,} bytes"
+        assert log[:].next_batch(sys.maxsize) == rows
+        log.close()
+
+    def test_f096_next_batch_frees_the_rows_past_its_first_4096(self):
+        """next_batch fills 4096 preallocated slots, then appends: every row it returns is freed with its list."""
+        from timelog import Timelog
+
+        payload = object()
+        base = sys.getrefcount(payload)
+        log = Timelog(maintenance="disabled")
+        log.extend((i, payload) for i in range(5000))
+        assert len(log[:].next_batch(5000)) == 5000
+        log.close()
+        assert sys.getrefcount(payload) == base
+
 
 # =============================================================================
 # Category 6: at() Method
 # =============================================================================
+
+
+class TestDeleteRanges:
+    def test_f090_reversed_and_empty_ranges(self):
+        """docs/python-api.md, Delete API: a reversed delete or view raises, a reversed slice is empty, an empty delete
+        is a no-op with no tombstone."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend((ts, ts) for ts in range(10))
+        log.flush()
+        for reversed_call in (lambda: log.__delitem__(slice(8, 7)), lambda: log.delete(8, 7), lambda: log.views(5, 1),
+                              lambda: log.page_spans(5, 1), lambda: log.range(8, 7)):
+            with pytest.raises(ValueError, match=r"t1 \(\d\) must be <= t2 \(\d\)"):
+                reversed_call()
+        assert list(log[8:7]) == []
+        del log[7:7]
+        log.delete(7, 7)
+        assert log.stats()["storage"]["tombstone_count"] == 0
+        assert len(log) == 10
+        log.close()
 
 
 class TestAt:
@@ -475,6 +768,91 @@ class TestIntegration:
             log.flush()
             with log.views(0, 100) as spans_iter:
                 assert isinstance(spans_iter, PageSpanIter)
+
+    @pytest.mark.parametrize("level", ["l0", "l1"])
+    def test_f010_unbounded_span_queries_include_the_largest_stamp(self, level):
+        """views(), all()/since()/point(TL_TS_MAX - 1).view() and page_spans(t1, None) include a record at
+        TL_TS_MAX - 1, the largest stamp (D5), alone in the top L1 window too; with nothing at TL_TS_MAX a bounded
+        t2 = TL_TS_MAX gives the same rows."""
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX
+
+        def rows(spans):
+            with spans:
+                return sorted(t for s in spans for t in s.copy_timestamps())
+
+        def view(it):
+            with it:
+                return rows(it.view())
+
+        top = TL_TS_MAX - 1
+        with Timelog(maintenance="disabled", window_size=1000, time_unit="ms") as log:
+            log.append(0, "zero")
+            log.append(top, "max")
+            log.flush()
+            if level == "l1":  # the top record alone in the top L1 window
+                log.compact()
+                while log.maint_step():
+                    pass
+            storage = log.stats()["storage"]
+            assert (storage["segments_l0"], storage["segments_l1"]) == {"l0": (1, 0), "l1": (0, 2)}[level], \
+                "trigger not reached"
+            assert rows(log.views()) == rows(log.views(0, TL_TS_MAX)) == [0, top]
+            assert view(log.all()) == view(log.since(0)) == view(log.range(0, TL_TS_MAX)) == [0, top]
+            assert view(log.point(top)) == [top]
+            assert view(log.point(TL_TS_MAX)) == []
+            assert rows(log.page_spans(0, None)) == rows(log.page_spans(0, TL_TS_MAX)) == [0, top]
+
+    def test_f010_deletes_reach_every_record(self):
+        """D5 (F-010's delete side): no record is stored at TL_TS_MAX, so every half-open delete can reach every
+        record. 1.4.0 stored one there, and only close() dropped it."""
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX
+
+        def fill(log):
+            log.append(0, "zero")
+            log.append(TL_TS_MAX - 1, "top")
+            with pytest.raises(ValueError, match="TL_TS_MAX"):
+                log.append(TL_TS_MAX, "max")
+            assert len(log) == 2
+
+        with Timelog(maintenance="disabled", time_unit="ms") as log:
+            for delete in (lambda: log.__delitem__(slice(None)), lambda: log.__delitem__(slice(0, None)),
+                           lambda: log.cutoff(TL_TS_MAX), lambda: log.delete(0, TL_TS_MAX)):
+                fill(log)
+                delete()
+                assert list(log) == []
+            with pytest.raises(ValueError, match="TL_TS_MAX"):
+                log.delete(TL_TS_MAX)
+
+    def test_f010_writes_at_ts_max_raise_and_store_nothing(self):
+        """D5: append(), log[ts] = obj, extend() and bulk_append() refuse TL_TS_MAX (sys.maxsize on 64-bit) with a
+        ValueError that names the limit; a query bound of TL_TS_MAX stays valid and reaches every record."""
+        import array
+        import sys
+        import warnings
+        from timelog import Timelog
+        from timelog._api import TL_TS_MAX, TL_TS_MIN
+
+        assert sys.maxsize == TL_TS_MAX or sys.maxsize < 2**32
+        with Timelog(maintenance="disabled", time_unit="ms") as log:
+            log.append(TL_TS_MAX - 1, "top")
+            writes = [lambda: log.append(TL_TS_MAX, "x"), lambda: log.append("x", ts=TL_TS_MAX),
+                      lambda: log.__setitem__(TL_TS_MAX, "x"),
+                      lambda: log.extend([(1, "a"), (TL_TS_MAX, "x")]),
+                      lambda: log.extend(iter([(1, "a"), (TL_TS_MAX, "x")])),
+                      lambda: log.extend([1, TL_TS_MAX], ["a", "x"]),
+                      lambda: log.bulk_append(array.array("q", [1, TL_TS_MAX, 2]), ["a", "x", "b"])]
+            for write in writes:
+                with pytest.raises(ValueError, match=r"TL_TS_MAX, which no record may have.*9223372036854775806"):
+                    write()
+            assert list(log) == [(TL_TS_MAX - 1, "top")]
+            with warnings.catch_warnings(record=True) as caught:   # the deprecated skip treats it as invalid
+                warnings.simplefilter("always")
+                log.extend([(1, "a"), (TL_TS_MAX, "x"), (2, "b")], insert_on_error=True)
+            assert [w.category for w in caught] == [DeprecationWarning, RuntimeWarning]
+            assert [t for t, _ in log] == [1, 2, TL_TS_MAX - 1]
+            assert [t for t, _ in log.range(TL_TS_MIN, TL_TS_MAX)] == [1, 2, TL_TS_MAX - 1]
 
     def test_runtime_error_matches_reexported_exception(self):
         """Runtime TL_ESTATE translation still uses the facade TimelogError."""
@@ -591,6 +969,42 @@ class TestPageSpanBuffers:
                 span.close()
             if span_iter is not None:
                 span_iter.close()
+            log.close()
+
+    def test_f009_objects_view_negative_index_out_of_range_raises(self):
+        """CPython adds len() to a negative index before the view sees it; 1.4.0 added it again: view[-4] was 'c'."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            view = span.objects()
+            assert len(view) == 3, "trigger not reached: the 3 records are not in one span"
+            assert (view[-1], view[-3], view[2]) == ("c", "a", "c")
+            for i in (-4, -6, 3):
+                with pytest.raises(IndexError):
+                    view[i]
+        finally:
+            span.close()
+            log.close()
+
+    def test_f013_exhausted_objects_iterator_stays_exhausted_after_close(self):
+        """StopIteration is final; 1.4.0 raised ValueError('PageSpan is closed') once the span closed."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.extend([(0, "a"), (1, "b"), (2, "c")])
+        log.flush()
+        span = next(log.views())
+        try:
+            it = iter(span.objects())
+            assert list(it) == ["a", "b", "c"]
+            span.close()
+            assert next(it, "STOP") == "STOP"
+        finally:
+            span.close()
             log.close()
 
 
@@ -892,6 +1306,33 @@ class TestNonContextManagerLifecycle:
         assert box_ref() is None
         assert not gc.garbage
 
+    def test_f101_uninitialised_instance_reports_closed(self):
+        """__new__ without __init__ has no engine and every method raises 'Timelog is closed'; 1.4.0's closed read
+        False."""
+        import timelog
+        from timelog import _timelog
+
+        assert _timelog.Timelog.__new__(_timelog.Timelog).closed is True
+        log = timelog.Timelog.__new__(timelog.Timelog)
+        assert log.closed is True and repr(log) == "<Timelog closed>"
+
+    def test_f101_never_opened_facade_has_no_unit(self):
+        """A never-opened object read time_unit 's', the zero enum (1.4.0 too; CP3-B-10); an opened log keeps its
+        unit after close()."""
+        import timelog
+
+        assert timelog.Timelog.__new__(timelog.Timelog).time_unit is None
+        opened = timelog.Timelog(time_unit="us", maintenance="disabled")
+        opened.close()
+        assert opened.time_unit == "us"
+
+    def test_f101_never_opened_facade_reopen_raises_closed(self):
+        """The first 1.5 drafts raised AttributeError on the unset _options slot (CP3-B-10)."""
+        import timelog
+
+        with pytest.raises(timelog.TimelogError, match="^Timelog is closed$"):
+            timelog.Timelog.__new__(timelog.Timelog).reopen()
+
 
 # =============================================================================
 # Category 11: Error Messages
@@ -908,6 +1349,17 @@ class TestErrorMessages:
         with pytest.raises(TypeError) as exc_info:
             _coerce_ts(True)
         assert "bool" in str(exc_info.value).lower()
+
+    def test_f125_constructor_errors_name_timelog(self):
+        """1.4.0: "this function got an unexpected keyword argument 'foo'", and the raw type took positionals."""
+        from timelog import Timelog
+        from timelog._timelog import Timelog as RawTimelog
+
+        with pytest.raises(TypeError, match=r"^Timelog\(\) got an unexpected keyword argument 'foo'$"
+                                            r"|^'foo' is an invalid keyword argument for Timelog\(\)$"):  # 3.12
+            Timelog(foo=1)
+        with pytest.raises(TypeError, match=r"^Timelog\(\) takes no positional arguments$"):
+            RawTimelog("ms")
 
 
 # =============================================================================
@@ -961,6 +1413,83 @@ class TestFinalization:
         assert ref() is None
         assert not gc.garbage
 
+    def test_f006_cycle_through_live_iterator_frees_the_log(self):
+        """The weakref test above passes even when the log leaks: count objects."""
+        from timelog import Timelog
+
+        class Log(Timelog):
+            pass
+
+        class Box:
+            pass
+
+        log = Log(maintenance="disabled")
+        box = Box()
+        log.append(1, box)
+        box.iterator = log.all()            # payload -> pinned reader -> log
+
+        del log, box
+        gc.collect()
+        gc.collect()
+
+        assert not [o for o in gc.get_objects() if type(o) is Log]
+
+    def test_f093_log_resurrected_by_its_finalizer_stays_gc_tracked(self):
+        """A payload __del__ run by the finalizer's close() resurrects the log."""
+        from timelog._timelog import Timelog as RawTimelog
+
+        saved = []
+        log = RawTimelog(maintenance="disabled")
+        log_ref = weakref.ref(log)
+
+        class Payload:
+            def __del__(self):
+                obj = log_ref()
+                if obj is not None:
+                    saved.append(obj)
+
+        log.append(1, Payload())
+        del log
+        assert saved, "the finalizer did not resurrect the log"
+        assert gc.is_tracked(saved[0])
+        saved.clear()
+        gc.collect()
+
+    def test_f006_reopen_refuses_while_old_readers_live(self):
+        """A log its finalizer closed with a reader open refuses reopen() until the reader is gone."""
+        from timelog import Timelog, TimelogError
+
+        keep = []
+
+        class Box:
+            def __del__(self):
+                keep.append(self)            # resurrects the box, its reader and the log
+
+        log = Timelog(maintenance="disabled")
+        box = Box()
+        log.append(1, box)
+        p = object()
+        log.append(2, p)
+        box.it, box.log = iter(log[0:10]), log
+        del log, box
+        gc.collect()
+        assert keep, "the finalizer did not run"
+        log, it = keep[0].log, keep[0].it
+        keep.clear()
+
+        with pytest.raises(TimelogError, match="Cannot reopen: 1 reader"):
+            log.reopen()
+        assert [ts for ts, _ in it] == [1, 2]  # the old reader still works
+        del it
+        gc.collect()
+        held = sys.getrefcount(p)            # the closed log still holds p...
+        log.close()                          # ...until close() releases what it kept
+        assert sys.getrefcount(p) == held - 1
+        log.reopen()
+        log.append(2, "x")
+        assert list(log) == [(2, "x")]
+        log.close()
+
     def test_gc_cycle_with_live_pagespan_releases_safely(self):
         """A cycle through PageSpan/objects() must preserve snapshot lifetime."""
         from timelog import Timelog
@@ -981,3 +1510,224 @@ class TestFinalization:
 
         assert ref() is None
         assert not gc.garbage
+
+
+# =============================================================================
+# Category 13: reopen() / configure() keep the configuration (F-121, F-127)
+# =============================================================================
+
+
+def _window_after(log):
+    """20,000 records one tick apart, flushed and compacted: the window (F-213)."""
+    for t in range(20_000):
+        log.append(t, None)
+    log.flush()
+    log.compact()
+    while log.maint_step():
+        pass
+    return log.stats()["adaptive"]["window"]
+
+
+class TestReopenConfig:
+    """reopen() and configure() reopen with the previous options, updated by the ones passed."""
+
+    def test_f121_reopen_and_configure_keep_the_options_not_passed(self):
+        """1.4.0 reset every option but min_ts and mostly_ordered_default: ms, a worker, raise."""
+        from timelog import Timelog
+
+        want = {"time_unit": "ns", "maintenance": "disabled", "busy_policy": "silent", "min_ts": 100,
+                "mostly_ordered_default": False}
+        log = Timelog(time_unit="ns", maintenance="disabled", busy_policy="silent", min_ts=100,
+                      mostly_ordered_default=False)
+        log.close()
+        log.configure(memtable_max_bytes=64 << 20)
+        assert log.stats()["config"] == want
+        log.close()
+        log.reopen(time_unit="ms")
+        assert log.stats()["config"] == {**want, "time_unit": "ms"}
+        log.close()
+        with pytest.raises(ValueError):
+            log.reopen(memtable_max_bytes=-1)       # a failed reopen keeps the options
+        log.reopen(min_ts=None)
+        assert log.stats()["config"] == {**want, "time_unit": "ms", "min_ts": None}
+        log.close()
+
+    def test_f121_configure_keeps_the_memtable_size(self):
+        """20,000 appends seal a 64 KiB memtable; 1.4.0's configure() reset it to the default and none sealed."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", busy_policy="silent", memtable_max_bytes=64 << 10)
+        log.close()
+        log.configure(time_unit="us")
+        for t in range(20_000):
+            log.append(t, t)
+        assert log.stats()["operational"]["seals_total"] > 0
+        log.close()
+
+    def test_f121_reopen_replaces_a_group_dict_whole(self):
+        """adaptive and compaction: kept as they were at open when not passed, replaced as a whole when passed."""
+        from timelog import Timelog
+
+        adaptive = {"target_records": 1000}
+        log = Timelog(maintenance="disabled", adaptive=adaptive)
+        adaptive["target_records"] = 0                 # the caller reuses its dict
+        log.close()
+        log.reopen(time_unit="us")
+        assert _window_after(log) == 1000              # the stored target_records, not the caller's later 0
+        log.close()
+        with pytest.warns(DeprecationWarning):
+            log.reopen(adaptive={"alpha": 0.5})        # replaced whole: no target_records, the default 65,536
+        assert _window_after(log) == 65_536
+        log.close()
+
+    def test_f121_a_flat_key_changes_one_key_of_the_stored_group(self):
+        """reopen(adaptive_alpha=...) keeps the rest of the stored adaptive dict; the first 1.5 drafts replaced the
+        group with {'alpha': ...}, which turned adaptive sizing off (CP3-A-6, CP3-B-6)."""
+        from timelog import Timelog
+
+        with pytest.warns(DeprecationWarning):
+            log = Timelog(maintenance="disabled", adaptive={"target_records": 100, "alpha": 0.5})
+        log.close()
+        with pytest.warns(DeprecationWarning):
+            log.reopen(adaptive_alpha=0.3)
+        assert _window_after(log) == 100, "the default window: target_records was lost"
+        log.close()
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
+            log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error
+
+    def test_f127_min_ts_plants_no_tombstone(self):
+        """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
+        from timelog import Timelog
+
+        log = Timelog(min_ts=100, maintenance="disabled")
+        for _ in range(2):                             # open, then reopen
+            assert log.stats()["storage"]["tombstone_count"] == 0
+            assert log.min_ts() is None and "[" not in repr(log)
+            log.append(150, "y")
+            log.flush()
+            assert log.stats()["storage"]["tombstone_count"] == 0
+            assert log.min_ts() == 150 and repr(log).endswith(" [150..150]>")
+            log.close()
+            log.reopen()
+        log.close()
+
+
+# =============================================================================
+# Category 14: pickling, copying and truthiness (F-133, F-020)
+# =============================================================================
+
+
+class TestProtocols:
+    """A log and its readers refuse pickling and copying at dump time; bool(log) means open and non-empty."""
+
+    @pytest.mark.parametrize("name", ["Timelog", "TimelogIter", "PageSpanIter", "PageSpan", "PageSpanObjectsView"])
+    def test_f133_pickle_and_copy_refuse_at_dump_time(self, name):
+        """Every protocol, copy.copy and copy.deepcopy raise one TypeError naming the type. 1.4.0: the readers'
+        protocols 0-1 wrote a payload that failed only at pickle.loads, possibly in another process, and the log's
+        said "argument 1 must be str"."""
+        import copy
+        import pickle
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.append(0, "a")
+        log.flush()
+        it, spans = log.all(), log.views()
+        span = next(spans)
+        obj = {type(o).__name__: o for o in (log, it, spans, span, span.objects())}[name]
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            with pytest.raises(TypeError, match=rf"^cannot pickle '{name}' object$"):
+                pickle.dumps(obj, protocol)
+        for clone in (copy.copy, copy.deepcopy):
+            with pytest.raises(TypeError, match=rf"^cannot pickle '{name}' object$"):
+                clone(obj)
+        for reader in (it, spans, span):
+            reader.close()
+        log.close()
+
+    def test_f020_bool_is_open_and_non_empty(self):
+        """1.4.0: bool() of a closed log raised TimelogError, so `if log: log.close()` raised after a close."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        assert not log                          # empty: container truthiness, as for list and dict
+        log.append(0, "a")
+        assert log
+        log.close()
+        assert not log
+        if log:
+            log.close()
+
+    def test_f049_contains_reads_one_record_and_never_counts(self):
+        """F-049: `ts in log` asks whether point(ts) yields a record. 1.4.0 asked len(point(ts)), which counts
+        every match in every source. Counted: the len() calls on the point iterator, through a subclass whose
+        point() returns a counting wrapper."""
+        from timelog import Timelog
+
+        wrappers = []
+
+        class Counted:
+            def __init__(self, it):
+                self.it, self.lens = it, 0
+                wrappers.append(self)
+
+            def __len__(self):
+                self.lens += 1
+                return len(self.it)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self.it)
+
+            def close(self):
+                self.it.close()
+
+        class Spy(Timelog):
+            def point(self, ts):
+                return Counted(super().point(ts))
+
+        with Spy(maintenance="disabled") as log:
+            log.extend([(5, None)] * 1000)
+            assert 5 in log
+            assert 6 not in log
+        assert len(wrappers) == 2, "trigger not reached: `in` did not call point()"
+        assert [w.lens for w in wrappers] == [0, 0], "`in` asked the point iterator's len()"
+
+    def test_f049_contains_in_every_layer(self):
+        """F-049: `ts in log` is True for 1 and 1,000 records at ts (a None payload included) and False for none and
+        for a deleted ts, with the records in L1, in L0 and in the memtable, and the deletes pending above them."""
+        from timelog import Timelog
+
+        bases = (0, 10_000, 20_000)                 # L1, L0, memtable
+        # a fixed window: CP6d sizes a default one from the data, and the L1 records would fill three windows
+        with Timelog(maintenance="disabled", busy_policy="flush", window_size=3_600_000) as log:
+            for base in bases:
+                log.append(base + 1, None)
+                log.extend([(base + 2, k) for k in range(1000)])
+                log.append(base + 3, "deleted")
+                if base != bases[2]:
+                    log.flush()
+                if base == bases[0]:
+                    log.compact()
+                    while log.maint_step():
+                        pass
+            for base in bases:
+                del log[base + 3]
+            s = log.stats()["storage"]
+            assert s["segments_l1"] == 1 and s["segments_l0"] == 1, f"trigger not reached: {s}"
+            for base in bases:
+                assert [base + k in log for k in (1, 2, 3, 4)] == [True, True, False, False], base
+
+    def test_f133_views_is_the_facade_name_only(self):
+        """1.4.0: _timelog.Timelog.views was a second name of page_spans, and a views() error named page_spans."""
+        from timelog import Timelog
+        from timelog._timelog import Timelog as RawTimelog
+
+        assert not hasattr(RawTimelog, "views")
+        with Timelog() as log:
+            with pytest.raises(ValueError, match=r"^kind must be 'segment', got 'other'$"):
+                log.views(kind="other")
+            with pytest.raises(TypeError, match=r"^views\(\) kind must be str, not int$"):   # was page_spans()'s
+                log.views(kind=1)

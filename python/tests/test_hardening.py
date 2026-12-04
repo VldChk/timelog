@@ -12,10 +12,23 @@ run and fails only if a future change regresses the property:
    is never exposed as numeric zero-copy data -- doing so would disclose/forge
    pointers (UAF). Decoded objects are reachable only as real Python objects.
 3. PageSpan satisfies the PEP 688 buffer protocol (``collections.abc.Buffer``).
+
+Regression tests for review findings follow the same idea (``test_fNNN_*``).
 """
 from __future__ import annotations
 
 import collections.abc
+import copy
+import copyreg
+import dataclasses
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import textwrap
 
 import pytest
 
@@ -134,3 +147,2789 @@ class TestPep688Buffer:
         finally:
             span.close()
             log.close()
+
+
+def test_f153_degenerate_sizes_rejected():
+    # F-153: v1.4.0 accepted these: a 1-byte memtable sealed on every append,
+    # and sealed_max_runs reserved its whole queue at open.
+    for kwargs in ({"memtable_max_bytes": 1}, {"ooo_budget_bytes": 255},
+                   {"sealed_max_runs": 65537}):
+        with pytest.raises(ValueError):
+            Timelog(maintenance="disabled", **kwargs)
+    Timelog(maintenance="disabled", memtable_max_bytes=256, ooo_budget_bytes=256,
+            sealed_max_runs=65536).close()
+
+
+# Parent: a background log (its worker thread idles in a condvar wait), then
+# one fork() child per way a child can let go of the inherited log. A child
+# still running after 10 s counts as hung and is killed.
+_FORK_SCRIPT = textwrap.dedent("""
+    import gc, os, signal, sys, time, warnings
+    from timelog import Timelog
+
+    warnings.simplefilter("ignore", DeprecationWarning)  # fork() with threads
+    log = Timelog()
+    log.extend([(i, i) for i in range(1000)])
+    time.sleep(0.05)  # let the worker reach its wait
+    if os.path.isdir("/proc/self/task") and len(os.listdir("/proc/self/task")) < 2:
+        sys.exit("trigger not reached: no maintenance thread at fork time")
+
+    def close():
+        log.close()
+
+    def drop():  # the finalizer path
+        global log
+        del log
+        gc.collect()
+
+    def wait(pid):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(0.01)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return "hung"
+
+    results = {}
+    for name in ("close", "drop", "exit"):
+        pid = os.fork()
+        if pid == 0:
+            if name == "exit":
+                sys.exit(0)  # interpreter finalization closes the log
+            code = 1
+            try:
+                globals()[name]()
+                code = 0
+            finally:
+                os._exit(code)  # no finalization, no LeakSanitizer pass
+        results[name] = wait(pid)
+    log.close()
+    print(results)
+    sys.exit(0 if set(results.values()) == {0} else 1)
+""")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork() on this platform")
+def test_f030_fork_child_close_does_not_hang():
+    # F-030: a fork() child can close, drop or exit with an inherited
+    # background log. v1.4.0 hung in tl_close() in all three.
+    proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
+
+
+# F-066: a thread that raises ends the child with rc 70, so its test fails (conftest's THREADS_FAIL).
+_THREADS_FAIL = ("import os, sys, threading\n"
+                 "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
+                 "sys.stderr.flush(), os._exit(70))\n")
+
+
+def _child(script: str, *args: str) -> dict:
+    """Run script in a fresh interpreter; return the JSON of its last stdout line."""
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + script, *args], capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+# One allocation failure at a time (n = 1..120) during the constructor. A child process: an allocation failure
+# can upset the interpreter itself, and the parent must survive to report it.
+_F162_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    import timelog._timelog as ext
+
+    def sweep(kw):  # a function: module-level names live in a dict, and storing one can allocate
+        seen = {}
+        for n in range(1, 121):
+            log = err = None
+            _testcapi.set_nomemory(n - 1, n)
+            try:
+                log = ext.Timelog(maintenance="disabled", **kw)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e  # its name is read once the hooks are gone: type.__name__ allocates
+            finally:
+                _testcapi.remove_mem_hooks()
+            res = "constructed" if err is None else type(err).__name__
+            seen[res] = seen.get(res, 0) + 1
+            if log is not None:
+                log.close()
+        return seen
+
+    print(json.dumps({
+        "delete_debt_threshold=nan": sweep({"delete_debt_threshold": float("nan")}),
+        "adaptive={'alpha': 'x'}": sweep({"adaptive": {"alpha": "x"}}),
+        "adaptive={'target_records': 'x'}": sweep({"adaptive": {"target_records": "x"}}),
+        "valid": sweep({}),
+    }))
+""")
+
+
+def test_f162_config_values_survive_one_allocation_failure():
+    # F-162: on CPython 3.12 the dict-lookup fallback read a MemoryError as "key absent", so a value the caller
+    # passed was silently replaced by its default (cp312 wheels), and the finalizing check turned a pending
+    # MemoryError into SystemError (debug builds). 3.13+ never had either, so this fails only on a 3.12 that
+    # ships _testcapi.
+    testcapi = pytest.importorskip("_testcapi", reason="needs _testcapi.set_nomemory to inject the failure")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("needs _testcapi.set_nomemory to inject the failure")
+    out = _child(_F162_SCRIPT)
+    assert all(seen.get("MemoryError") for seen in out.values()), f"trigger not reached: {out}"
+    for name, seen in out.items():
+        allowed = {"constructed", "MemoryError"} if name == "valid" else {"ValueError", "TypeError", "MemoryError"}
+        assert set(seen) <= allowed, f"{name}: {seen}"
+
+
+def _need_set_nomemory():
+    testcapi = pytest.importorskip("_testcapi", reason="needs _testcapi.set_nomemory to inject the failure")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("needs _testcapi.set_nomemory to inject the failure")
+
+
+# One allocation failure at a time (k = 0..39) inside each C write of a busy log. write() owns its frame object before
+# the hook, so CPython can only replace the busy error when a traceback cannot be allocated, and then keeps it as the
+# MemoryError's __context__.
+_DUR_D1_SCRIPT = textwrap.dedent("""
+    import json, sys, _testcapi
+    from array import array
+    from timelog import Timelog, TimelogBusyError, _timelog
+    C = _timelog.Timelog
+
+    def write(fn, args, k):
+        sys._getframe()
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            fn(*args)
+        finally:
+            _testcapi.remove_mem_hooks()
+
+    def sweep(name):
+        seen = {}
+        for k in range(40):
+            log = Timelog(busy_policy="raise", maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256)
+            ts = 0
+            while log.busy_events == 0:
+                ts += 1
+                try:
+                    log.append(ts, ts)
+                except TimelogBusyError:
+                    pass
+            o = object()
+            fn, args = {"append": (log.append, (5000, o)), "bulk_append": (log.bulk_append, (array("q", [5000]), [o])),
+                        "extend_iter": (C.extend, (log, iter([(5000, o)]))), "extend_list": (C.extend, (log, [(5000, o)])),
+                        "delete_range": (C.delete_range, (log, 1, 3)), "delete_before": (C.delete_before, (log, 3))}[name]
+            err = None
+            try:
+                write(fn, args, k)
+            except BaseException as e:
+                err = e
+            stored = len(log[1:3]) == 0 if name.startswith("delete") else len(log[5000]) == 1
+            if err is None or isinstance(err, TimelogBusyError):
+                res = "returned" if err is None else "busy"
+            elif isinstance(err, MemoryError) and isinstance(err.__context__, TimelogBusyError):
+                res = "MemoryError from CPython's traceback"
+            else:
+                res = type(err).__name__ + (" with the write stored" if stored else "")
+            seen[res] = seen.get(res, 0) + 1
+            log.close()
+        return seen
+
+    print(json.dumps({n: sweep(n) for n in ("append", "bulk_append", "extend_iter", "extend_list", "delete_range",
+                                            "delete_before")}))
+""")
+
+
+def test_f263_a_stored_write_never_raises_memory_error():
+    """F-263: under busy_policy="raise" a write that met backpressure is stored before TimelogBusyError is built. When
+    that fails, the binding raised the MemoryError, which the retry table reads as nothing stored: a retry doubled the
+    rows, a retried delete removed rows written since. The write now returns as stored, its busy event counted."""
+    _need_set_nomemory()
+    out = _child(_DUR_D1_SCRIPT)
+    for name, seen in out.items():
+        bad = [r for r in seen if r.endswith("stored")]
+        assert not bad, f"{name}: a stored write raised {bad}: {seen}"
+        assert seen.get("returned"), f"trigger not reached, no busy error failed to build: {name} {seen}"
+
+
+# 16 live MemoryErrors empty CPython's free list: then PyErr_NoMemory() hands out one shared last-resort object.
+_DUR_D2_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog
+
+    def rows(fail_at):
+        for i in range(3000):
+            if i == fail_at:
+                _testcapi.set_nomemory(0, 1)    # the next allocation fails: this one, at this row on every version,
+                bytearray(8)                    # as on 3.15.2 the rows allocated nothing until the first chunk stored
+            yield (i, i)
+
+    def main():
+        kept = []
+        for _ in range(20):
+            try:
+                _testcapi.set_nomemory(0, 1)
+                bytearray(1 << 20)
+            except MemoryError as e:
+                kept.append(e)
+            finally:
+                _testcapi.remove_mem_hooks()
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        calls = []
+        for fail_at in (1500, 10):              # the first commits a chunk of 1,024, the second nothing
+            before, err = len(log), None
+            try:
+                log.extend(rows(fail_at))
+            except MemoryError as e:
+                err = e
+                kept.append(e)                  # kept, as a loader keeps its errors for a report
+            finally:
+                _testcapi.remove_mem_hooks()
+            calls.append([len(log) - before, [n for n in getattr(err, "__notes__", ()) if n.startswith("extend()")],
+                          err is kept[16], getattr(err, "__cause__", None) is kept[16],
+                          getattr(kept[16], "__notes__", [])])
+        print(json.dumps({"shared": kept[16] is kept[19], "calls": calls}))
+
+    main()
+""")
+
+
+def test_f264_extend_never_notes_a_memory_error_cpython_shares():
+    """F-264: extend() wrote its note onto CPython's shared last-resort MemoryError, so a later extend() that stored
+    nothing raised it with the earlier call's count, and a loader resuming after that count lost those rows. The note
+    now goes on a fresh MemoryError raised from the original."""
+    _need_set_nomemory()
+    out = _child(_DUR_D2_SCRIPT)
+    assert out["shared"], f"trigger not reached, CPython handed out fresh MemoryErrors: {out}"
+    (stored1, notes1, *shared1), (stored2, notes2, *_) = out["calls"]
+    assert stored1 == 1024 and notes1 == ["extend(): 1024 record(s) from this iterable were committed before this "
+                                          "error; later records were not inserted"], out
+    # dur-e-2: seen at once, before the second call, whose note drop (F-266) would wipe a note on the shared object
+    assert shared1 == [False, True, []], f"[raised it, raised from it, its notes]: the note went on it: {out}"
+    assert stored2 == 0 and notes2 == [], f"an extend that stored nothing carries a note: {out}"
+
+
+_NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+
+
+def test_f265_a_write_never_passes_on_another_write_s_busy_error():
+    """F-265 (dur-d-5): TimelogBusyError means "stored, never retry". A write let out unchanged the TimelogBusyError of
+    another write that code it called made (an extend() input, a sized input's __iter__, an objects sequence, a
+    timestamp's __index__), so the caller dropped rows the write never stored, and took a delete for applied. The write
+    now raises TimelogError from it, with extend()'s note. dur-h-7: also from the repr of a bad step, which the
+    facade's ValueError text runs."""
+    from array import array
+
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def other_write():
+        busy.append(0, 0)   # stored, and raises TimelogBusyError: no worker drains the full sealed queue
+
+    with pytest.raises(TimelogBusyError):
+        other_write()       # trigger reached
+
+    class Ts:
+        def __index__(self):
+            other_write()
+            return 5
+
+    class Step(int):        # dur-e-4: del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            other_write()
+            return int(self) != other
+
+    class BadStep(int):     # dur-h-7: a step that is not 1, whose repr the facade's ValueError text runs
+        def __repr__(self):
+            other_write()
+            return "BadStep(2)"
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                other_write()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(10)
+
+    class Objects:
+        def __len__(self):
+            return 3000
+
+        def __getitem__(self, i):
+            if i >= 3000:
+                raise IndexError
+            if i == 10:
+                other_write()
+            return i
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(2500)), 2048),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("bulk_append", lambda log: log.bulk_append(array("q", range(3000)), Objects()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("log[ts] = obj", lambda log: log.__setitem__(Ts(), "x"), 0),
+              ("delete", lambda log: log.delete(0, Ts()), 2),
+              ("cutoff", lambda log: log.cutoff(Ts()), 2),
+              ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts())), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2),
+              ("del log[a:b:bad step]", lambda log: log.__delitem__(slice(0, 10, BadStep(2))), 2),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete_before", lambda log: log.delete_before(Ts()), 2)]
+    for name, write, left in writes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        if name.startswith(("del", "cut")):
+            log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+        with pytest.raises(TimelogError) as ei:
+            write(log)
+        err = ei.value
+        assert type(err) is TimelogError and type(err.__cause__) is TimelogBusyError, f"{name}: {err!r}"
+        notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+        assert (len(log), getattr(err, "__notes__", [])) == (left, notes), name
+        log.close()
+    busy.close()
+
+
+def test_f266_an_extend_note_is_only_ever_the_call_s_own():
+    """F-266 (dur-d-8): an extend() input that ran a failing extend() of another log let that call's note out with its
+    error, and the outer extend() added its own after it, or none: a caller that resumed after the first note skipped
+    rows never stored. The error now carries only the call's own note, or none when it stored nothing."""
+    class SourceDown(Exception):
+        pass
+
+    def archive_load(err):  # another log's extend(): commits 2,048 rows, then raises with its note
+        def batch():
+            yield from ((10_000 + j, j) for j in range(2500))
+            raise err
+        archive = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            archive.extend(batch())
+        finally:
+            archive.close()
+
+    def gen(at, err=SourceDown):
+        for i in range(3000):
+            if i == at:
+                archive_load(err)
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __init__(self, err=SourceDown):
+            self.err = err
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(2500, self.err)
+
+    for name, load, stored, err in (("after a chunk", lambda log: log.extend(gen(1500)), 1024, SourceDown),
+                                    ("before a chunk", lambda log: log.extend(gen(500)), 0, SourceDown),
+                                    ("sized", lambda log: log.extend(Sized()), 0, SourceDown),
+                                    # dur-e-3: a Ctrl-C in the archive's load, a BaseException the drop must take too
+                                    ("sized, Ctrl-C", lambda log: log.extend(Sized(KeyboardInterrupt)), 0,
+                                     KeyboardInterrupt)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(err) as ei:
+            load(log)
+        notes = [n for n in getattr(ei.value, "__notes__", []) if n.startswith("extend(): ")]
+        assert (len(log), notes) == (stored, [_NOTE.format(stored)] if stored else []), name
+        log.close()
+
+    # dur-e-5: the caller's own note that only starts as timelog's does stays, in the C stream and the facade's drop
+    mine = "extend(): failed in batch 7 of source s3://bucket/x"
+
+    def rows():
+        yield from ((i, i) for i in range(1500))
+        e = SourceDown()
+        e.add_note(mine)
+        raise e
+
+    class Mine:
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows()
+
+    for name, load, notes in (("iterator", lambda log: log.extend(rows()), [mine, _NOTE.format(1024)]),
+                              ("sized", lambda log: log.extend(Mine()), [mine])):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(SourceDown) as ei:
+            load(log)
+        assert ei.value.__notes__ == notes, f"{name}: the caller's own note is dropped"
+        log.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
+def test_f267_a_ctrl_c_stops_extend_s_stream_at_a_chunk_with_its_note():
+    """F-267 (dur-d-3): the C stream that stores the facade's checked rows runs no bytecode, so a Ctrl-C waited until
+    every row was stored, then raised with no note, which reads as nothing stored. The stream now takes it after each
+    chunk of 1,024 and at the input's end. libc's raise() through ctypes leaves SIGINT pending (signal.raise_signal()
+    and os.kill() run its handler at once), and map() calls extend() next with no bytecode between: the Ctrl-C is
+    pending when the stream starts."""
+    import operator
+    import signal
+    from functools import partial
+
+    ctypes = pytest.importorskip("ctypes")
+    trip = partial(getattr(ctypes.CDLL(None), "raise"), signal.SIGINT)
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        for n, stored in ((5000, 1024), (500, 0)):   # stops after the first chunk; at the end of a short input
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            stream = partial(_timelog.Timelog.extend, log, iter([(i, i) for i in range(n)]))
+            with pytest.raises(KeyboardInterrupt) as ei:
+                list(map(operator.call, [trip, stream]))
+            notes = [_NOTE.format(stored)] if stored else []
+            assert (len(log), getattr(ei.value, "__notes__", [])) == (stored, notes), f"{n} rows"
+            log.close()
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
+def test_f269_a_skip_warning_that_replaces_extend_s_error_carries_its_note():
+    """F-269: under the deprecated insert_on_error=True, extend() closes its input after the C stream raised, and the
+    skip warning raised there as an error replaced the stream's error and its note. A write that raised with no note
+    reads as nothing stored, so a retry doubled every row the note named. The warning now carries the note, and none
+    when the stream stored nothing."""
+    import warnings
+
+    def rows(unit_at):
+        yield ("bad", 0)                                   # skipped, and warned when extend() closes its input
+        for i in range(2100):
+            yield (i, i)
+            if i == unit_at:
+                yield (10**15, "us")                       # the time-unit warning: the log has no time_unit
+
+    for unit_at, stored in ((2099, 2048), (499, 0)):       # after two chunks; before the first
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)   # insert_on_error's own
+            warnings.simplefilter("error", UserWarning)           # the time-unit warning stops the stream
+            warnings.simplefilter("error", RuntimeWarning)        # the skip warning, at close(), replaces it
+            with pytest.raises(RuntimeWarning) as ei:
+                log.extend(rows(unit_at), insert_on_error=True)
+        notes = [_NOTE.format(stored)] if stored else []
+        assert (len(log), getattr(ei.value, "__notes__", [])) == (stored, notes), f"{stored} rows stored"
+        log.close()
+
+
+class _SourceDown(Exception):
+    pass
+
+
+class _FetchError(Exception):   # copy.copy rebuilds an error from its args: this __init__ takes others
+    def __init__(self, url, status):
+        super().__init__(f"{url}: {status}")
+
+
+def _failed_future(exc):
+    import concurrent.futures as cf
+
+    fut = cf.Future()
+    fut.set_exception(exc)
+    return fut
+
+
+def test_f270_a_shared_error_is_copied_with_the_call_s_own_note():
+    """F-270 (dur-e-1): a failed concurrent.futures.Future raises one stored exception to every caller of result().
+    extend() wrote its note on that object, and the next extend() whose input raised it dropped the note or swapped in
+    its own: a loader that resumed after the note it read lost or doubled rows. An error other code can hold now comes
+    as a copy of its type with the call's own note, raised from it, and stays as it was; with no note to add or drop,
+    as it is."""
+    fut = _failed_future(_SourceDown("upstream down"))
+    held = fut.exception()
+
+    def rows(name, fail_at, start=0):
+        for i in range(start, 3000):
+            if i == fail_at:
+                fut.result()
+            yield (i, (name, i))
+
+    logs, errors = {}, {}
+    for name, fail_at in (("a", 1500), ("b", 500)):   # a stores a chunk of 1,024 first, b nothing
+        logs[name] = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(_SourceDown) as ei:
+            logs[name].extend(rows(name, fail_at))
+        errors[name] = ei.value
+    assert getattr(held, "__notes__", []) == [], "the Future's exception changed"
+    for name, stored in (("a", 1024), ("b", 0)):
+        err, notes = errors[name], [_NOTE.format(stored)] if stored else []
+        assert (err is held, err.__cause__ is held, len(logs[name]), getattr(err, "__notes__", [])) == \
+            (not stored, bool(stored), stored, notes), name
+        logs[name].extend(rows(name, None, stored))   # the documented resume, after the note's count
+        assert sorted(ts for ts, _ in logs[name]) == list(range(3000)), f"{name}: rows lost or doubled"
+        logs[name].close()
+
+    kept = _SourceDown("kept for a report")   # an error a caller kept and its input raises again
+    kept.add_note(_NOTE.format(2048))         # with the note of the extend() that raised it first
+
+    def again(at):
+        for i in range(3000):
+            if i == at:
+                raise kept
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return again(2500)
+
+    for name, load, stored in (("iterator", lambda log: log.extend(again(1500)), 1024),
+                               ("sized", lambda log: log.extend(Sized()), 0)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(_SourceDown) as ei:
+            load(log)
+        err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+        assert (err is kept, err.__cause__ is kept, len(log), err.__notes__) == (False, True, stored, notes), name
+        assert kept.__notes__ == [_NOTE.format(2048)], f"{name}: the kept error changed"
+        log.close()
+
+
+def _extend_with_skip_hook(hook, unit_at):
+    """extend() under the deprecated insert_on_error=True of one skipped row and 3,000 good ones, whose C stream the
+    time-unit warning after row unit_at stops, as an error. Closing the input then warns the skip, and hook runs there.
+    Returns the log and the error extend() raised."""
+    import warnings
+
+    def rows():
+        yield ("bad", 0)                       # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            yield (i, i)
+            if i == unit_at:
+                yield (10**15, "us")           # the time-unit warning, an error here, stops the C stream
+
+    def show(message, category, filename, lineno, file=None, line=None):
+        if category is RuntimeWarning:
+            hook()
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("error", UserWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the caller asserts what came
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    return log, ei.value
+
+
+def test_f270_a_held_error_at_the_skip_warning_stays_as_it_was():
+    """F-270 with F-269: extend() wrote the stream's note onto the error that closing its input raised. A warning hook
+    can raise an object it holds there: the next call raised it with the old count, and the documented resume lost
+    those rows. The note now goes on a copy raised from it. dur-f-7: the held error has a note of its own, so its copy
+    shares that list, and no note may be added to it."""
+    mine = "while loading archive 7"
+    held = RuntimeError("held by the caller's module")
+    held.add_note(mine)
+
+    def hook():
+        raise held
+
+    for unit_at, stored in ((2099, 2048), (499, 0)):   # after two chunks; before the first
+        log, err = _extend_with_skip_hook(hook, unit_at)
+        notes = [mine, _NOTE.format(stored)] if stored else [mine]
+        assert (err is held, err.__cause__ is held, len(log), err.__notes__) == \
+            (not stored, bool(stored), stored, notes), f"{stored} rows stored"
+        assert held.__notes__ == [mine], "the held error changed"
+        log.extend((i, i) for i in range(stored, 3000))   # the documented resume
+        assert sorted(ts for ts, _ in log) == list(range(3000)), f"{stored}: rows lost or doubled"
+        log.close()
+
+
+class _CopyOther(Exception):   # dur-f-6: its __copy__ gives another type, which a handler of its own type misses
+    def __copy__(self):
+        return ValueError("another type")
+
+
+def test_f270_a_shared_error_that_cannot_be_copied_comes_as_timelog_error():
+    """F-270: a shared error copy.copy cannot rebuild, whose __init__ takes other arguments than its args, or whose
+    copy has another type, comes as TimelogError with the call's note, raised from it, in the C stream and the facade;
+    the error stays as it was."""
+    import copy
+
+    from timelog import TimelogError
+
+    fut = _failed_future(_FetchError("s3://bucket/x", 503))
+    held = fut.exception()
+    with pytest.raises(TypeError):
+        copy.copy(held)                        # trigger: no copy can be made
+    kept = _FetchError("s3://bucket/y", 500)   # a kept error with another extend()'s note
+    kept.add_note(_NOTE.format(2048))
+    other = _CopyOther("upstream down")        # the same, its copy of another type
+    other.add_note(_NOTE.format(2048))
+
+    def rows(at, raise_it):
+        for i in range(3000):
+            if i == at:
+                raise_it()
+            yield (i, i)
+
+    def raiser(err):
+        def raise_it():
+            raise err
+        return raise_it
+
+    class Sized:
+        def __init__(self, err):
+            self.err = err
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(2500, raiser(self.err))
+
+    for name, load, stored, cause in (
+            ("iterator", lambda log: log.extend(rows(1500, fut.result)), 1024, held),
+            ("sized", lambda log: log.extend(Sized(kept)), 0, kept),
+            ("iterator, a copy of another type", lambda log: log.extend(rows(1500, raiser(other))), 1024, other),
+            ("sized, a copy of another type", lambda log: log.extend(Sized(other)), 0, other)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+            load(log)
+        notes = [_NOTE.format(stored)] if stored else []
+        assert (type(ei.value), ei.value.__cause__ is cause, len(log), ei.value.__notes__) == \
+            (TimelogError, True, stored, notes), name
+        log.close()
+    assert (getattr(held, "__notes__", []), kept.__notes__, other.__notes__) == \
+        ([], [_NOTE.format(2048)], [_NOTE.format(2048)]), "a shared error changed"
+
+
+def test_f270_an_error_only_the_input_holds_is_raised_itself_with_its_note():
+    """F-270: the common failures, a bad row or an error of the input after a commit, raise the input's own error with
+    the note, as before: only an error other code can hold is copied."""
+    made = []
+
+    def bad_source():
+        e = _SourceDown("source down")
+        made.append(id(e))                     # an id holds no reference
+        return e
+
+    def rows(bad):
+        yield from ((i, i) for i in range(1500))
+        if bad:
+            yield ("bad", 0)                   # the facade's check raises TypeError
+        raise bad_source()
+
+    for name, bad, err_type in (("bad row", True, TypeError), ("input's error", False, _SourceDown)):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(err_type) as ei:
+            log.extend(rows(bad))
+        assert (ei.value.__cause__, len(log), ei.value.__notes__) == (None, 1024, [_NOTE.format(1024)]), name
+        if not bad:
+            assert id(ei.value) == made[-1], "the input's error was copied"
+        log.close()
+
+
+def test_f271_another_write_s_busy_error_at_extend_s_close_comes_as_timelog_error():
+    """F-271 (dur-f-1): under the deprecated insert_on_error=True, extend() closes its input after the C stream raised,
+    and a warning hook at the skip warning can make another write. That write's TimelogBusyError came out as the
+    extend's own: a loader that never retries a busy error lost every row the call did not store. It now comes as
+    TimelogError from it, with the call's note, as at every other site (F-265)."""
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def other_write():
+        busy.append(0, 0)   # stored, and raises TimelogBusyError: no worker drains the full sealed queue
+
+    with pytest.raises(TimelogBusyError):
+        other_write()       # trigger reached
+    for unit_at, stored in ((2099, 2048), (499, 0)):   # after two chunks; before the first
+        log, err = _extend_with_skip_hook(other_write, unit_at)
+        notes = [_NOTE.format(stored)] if stored else []
+        assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+            (TimelogError, TimelogBusyError, stored, notes), f"{stored} rows stored"
+        log.close()
+    busy.close()
+
+
+def test_f271_renote_s_arity_error_names_its_arity():
+    """dur-g-3: Timelog._renote, the facade's way into the one notes core, said "err must be an exception" when it got
+    a wrong number of arguments."""
+    log = Timelog(maintenance="disabled")
+    for args in ((ValueError(),), (ValueError(), None, None)):
+        with pytest.raises(TypeError, match=rf"takes exactly 2 arguments \({len(args)} given\)"):
+            log._renote(*args)
+    log.close()
+
+
+@dataclasses.dataclass(frozen=True)
+class _Frozen(Exception):   # every setattr raises FrozenInstanceError, add_note()'s too
+    source: str
+
+
+class _TupleNotes(Exception):
+    def __init__(self, msg):
+        super().__init__(msg)
+        self.__notes__ = ("the caller's context",)   # not a list, which add_note() refuses
+
+
+class _StrNotes(Exception):
+    def __init__(self, msg):
+        super().__init__(msg)
+        self.__notes__ = "the caller's context"
+
+
+class _ReadOnlyNotes(Exception):
+    @property
+    def __notes__(self):
+        return ["the caller's context"]
+
+
+class _DropsSetattr(Exception):
+    def __setattr__(self, name, value):
+        pass   # every attribute write does nothing
+
+
+def test_f272_an_error_that_cannot_take_the_note_comes_as_timelog_error_with_it():
+    """F-272 (dur-f-2): an error whose notes cannot change came after a commit with no note, which reads as nothing
+    stored, so a retry doubled every row stored: a frozen dataclass error, a __notes__ that is not a list, a read-only
+    one, a __setattr__ that drops the write. A change now counts only when it reads back; else TimelogError takes the
+    note, raised from the error, which stays as it was. Built in the raise, or held, in the C stream and at the skip
+    warning (F-269). F-294: notes that are not an exact list are unknown, so TimelogError takes only the call's."""
+    from timelog import TimelogError
+
+    def rows(raise_it):
+        for i in range(3000):
+            if i == 1500:
+                raise_it()
+            yield (i, i)
+
+    for cls in (_Frozen, _TupleNotes, _StrNotes, _ReadOnlyNotes, _DropsSetattr):
+        held = cls("upstream down")
+        before = getattr(held, "__notes__", None)
+
+        def built(cls=cls):
+            raise cls("upstream down")
+
+        def again(held=held):
+            raise held
+
+        for how, raise_it in (("built in the raise", built), ("held", again)):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+                log.extend(rows(raise_it))
+            ours = [n for n in getattr(ei.value, "__notes__", []) if str(n).startswith("extend(): ")]
+            assert (type(ei.value), type(ei.value.__cause__), len(log), ours) == \
+                (TimelogError, cls, 1024, [_NOTE.format(1024)]), f"{cls.__name__}, {how}"
+            log.close()
+        assert getattr(held, "__notes__", None) == before, f"{cls.__name__}: the held error changed"
+
+    def hook():
+        raise _TupleNotes("warnings sink")
+
+    log, err = _extend_with_skip_hook(hook, 2099)
+    assert (type(err), type(err.__cause__), len(log), err.__notes__) == \
+        (TimelogError, _TupleNotes, 2048, [_NOTE.format(2048)]), "at the skip warning"
+    log.close()
+
+
+# One allocation failure at a time (k = 0..299) after the raise, in a child: an allocation failure can upset the
+# interpreter itself, and the parent must survive to report it. Its arguments name the input errors it sweeps.
+_F272_SWEEP = textwrap.dedent("""
+    import json, sys, _testcapi
+    from timelog import Timelog
+
+    NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
+    drops = [0]
+
+    class Drops(Exception):   # its __setattr__ drops every write
+        def __setattr__(self, name, value):
+            drops[0] += 1
+
+    class CopyRaises(ValueError):
+        def __copy__(self):
+            raise Drops("the copy failed")
+
+    def boom(shape):   # an error with another extend()'s note
+        e = {"copy raises": CopyRaises, "memory": MemoryError}.get(shape, ValueError)("upstream down")
+        if shape == "tuple":
+            e.__notes__ = (NOTE.format(2048),)   # notes timelog does not read: TimelogError takes the call's
+        else:
+            e.add_note(NOTE.format(2048))
+        return e
+
+    def shared_memory_error():   # CPython's one shared MemoryError: an allocation failure with its free list empty
+        spare = [MemoryError() for _ in range(16)]
+        try:
+            _testcapi.set_nomemory(0, 8)
+            bytearray(1 << 20)
+        except MemoryError as e:
+            return e
+        finally:
+            _testcapi.remove_mem_hooks()
+
+    SHARED = shared_memory_error()
+
+    def state(e):   # what other code that holds e sees change: its notes and its cause; CPython itself notes the
+        notes = e.__dict__.get("__notes__")   # shared one when it cannot build an error ("Normalization failed")
+        return (e.__cause__, notes, [n for n in notes or () if not str(n).startswith("Normalization failed")])
+
+    def run(k, shape, held):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        base = shape.removesuffix(", shared")
+        keep = [boom(base)] if held else None
+        # 16 live MemoryErrors empty CPython's free list: an allocation failure then raises its one shared MemoryError
+        spare = [MemoryError() for _ in range(16)] if shape != base else None
+        was = state(keep[0]) if held else None
+        cpython = state(SHARED)
+
+        def rows():
+            for i in range(1100):
+                yield (i, i)
+            box = [keep[0] if held else boom(base)]
+            junk = [[] for _ in range(100)]   # fill the list free list: on 3.14t a list made with it empty crashes
+            del junk                          # CPython when its array's allocation fails, as a class's copy code can
+            _testcapi.set_nomemory(k, k + 1)
+            raise box.pop()   # alone, only the raise holds it: its notes change in place
+        got = None
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        foreign = any("2048 record(s)" in str(n) for n in (getattr(got, "__notes__", None) or []))
+        now = state(SHARED)
+        changed = [held and state(keep[0]) != was and "the held error",
+                   (now[0] is not cpython[0] or now[2] != cpython[2]) and "CPython's MemoryError"]
+        log.close()
+        del spare
+        return type(got).__name__ + (" with note 2048" if foreign else "") + "".join(
+            f", changed {c}" for c in changed if c)
+
+    out = {}
+    for shape in sys.argv[1:]:
+        for held in (False, True):
+            seen = {}
+            for k in range(300):
+                kind = run(k, shape, held)
+                seen[kind] = seen.get(kind, 0) + 1
+            out[f"{shape}, {'held' if held else 'alone'}"] = seen
+    print(json.dumps({"drops": drops[0], "out": out}))
+""")
+
+
+def test_f272_a_failed_write_never_leaves_another_call_s_note():
+    """F-272 under F-294: no error whose assignment can refuse a note reaches a write now, so the guard catches a write
+    that fails, as under memory exhaustion. An extend() stores 1,024 rows, then its input raises a ValueError carrying
+    another extend()'s note 2048: alone, so its notes change in place, or held, so a copy takes them. One allocation
+    fails at a time after the raise: no outcome may carry note 2048, which a loader reads as this call's, and neither
+    the held error nor CPython's shared MemoryError may change, as other code holds both (F-270, dur-r-1)."""
+    _need_set_nomemory()
+    out = _child(_F272_SWEEP, "plain")["out"]
+    for how, seen in out.items():
+        assert not [kind for kind in seen if "with note 2048" in kind or ", changed " in kind], f"{how}: {seen}"
+        assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
+
+
+def test_f287_an_error_that_cannot_take_the_notes_never_brings_back_another_call_s_note():
+    """F-287 (VF-DUR-O-4): when the error built to take the call's notes, TimelogError or F-264's fresh MemoryError,
+    could not take them under memory exhaustion, the write raised the input's error as it came, with another extend()'s
+    note 2048, or wrote the notes on what the copy raised, running its __setattr__. Now the error built comes without
+    them, or what its build raised, or CPython's shared MemoryError unchanged: a note can be missing (D6), never
+    another call's. One allocation fails at a time after the raise, over a held error whose copy raises an error that
+    drops writes, a tuple of notes and a MemoryError, each alone and held, and each with CPython's free list of
+    MemoryErrors empty, so its shared one comes. Neither the held error nor CPython's shared MemoryError may change
+    (dur-r-1)."""
+    _need_set_nomemory()
+    got = _child(_F272_SWEEP, "copy raises", "tuple", "memory", "copy raises, shared", "tuple, shared",
+                 "memory, shared")
+    for how, seen in got["out"].items():
+        assert not [kind for kind in seen if "with note 2048" in kind or ", changed " in kind], f"{how}: {seen}"
+        assert {"TimelogError", "MemoryError"} & set(seen), f"{how}: no write failed: {seen}"
+    assert got["drops"] == 0, "the copy's error's __setattr__ ran"
+
+
+# One allocation failure at a time (k = 0..299) after an extend() input lets out another write's TimelogBusyError, in a
+# child: an allocation failure can upset the interpreter itself.
+_F265_MADE = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog, TimelogBusyError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def run(k):
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            box = []
+            try:
+                busy.append(0, 0)   # another write: stored, and its TimelogBusyError comes
+            except TimelogBusyError as e:
+                box.append(e)
+            _testcapi.set_nomemory(k, k + 1)
+            raise box.pop()         # only the raise holds it
+        got = ["returned", "NoneType", None]
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
+        finally:
+            _testcapi.remove_mem_hooks()
+        got.append(len(log))
+        log.close()
+        return got
+
+    print(json.dumps([run(k) for k in range(300)]))
+""")
+
+
+def test_f265_what_a_failed_timelog_error_build_raised_keeps_the_call_s_note():
+    """FO-2 (F-265): when the TimelogError that takes another write's TimelogBusyError could not be built, the write
+    raised what that build raised, with no note and no cause, though only the write held it. It now takes the call's
+    note as tl_py_made gives it, raised from the busy error, as F-264's and F-287's builds do. One allocation fails at a
+    time after the input's raise: the build's MemoryError carries the note of the 1,024 rows stored, and no outcome is
+    the busy error itself. A free-threaded build before 3.14 counts every error as shared, so there it comes as is."""
+    import sysconfig
+
+    _need_set_nomemory()
+    out = _child(_F265_MADE)
+    kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in out})   # (type, cause, noted)
+    assert not [o for o in out if o[0] == "TimelogBusyError"], f"the busy error passed as the write's own: {kinds}"
+    made = [o for o in out if o[:2] == ["MemoryError", "TimelogBusyError"]]
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):
+        assert made, f"no MemoryError from the busy error: the build's came bare: {kinds}"
+    assert all(o[2:] == [[_NOTE.format(1024)], 1024] for o in made), made
+
+
+# The TimelogError build for another write's busy error fails with no allocation failure, as at the stack's end, and
+# then one allocation fails, the j-th from there (j = 0..39; None: none fails), in a child: a crash kills it. The
+# layout is _F295_SCRIPT's: stale one-item tuples where a new list's memory is, and the list free list empty ("cold")
+# or with four lists in it ("warm"). What the build raises is held by other code, or fresh, so it takes the note.
+_F295_OWN = textwrap.dedent("""
+    import gc, json, _testcapi
+    from timelog import Timelog, TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    held = RecursionError("as at the stack's end")
+    hold, how = [], []   # how: the run's j, cold and fresh
+
+    def failing_init(self, *args, **kwargs):
+        if type(self) is not TimelogError:      # TimelogBusyError inherits this __init__: its build must work
+            return Exception.__init__(self, *args)
+        j, cold, fresh = how
+        hold.append([[] for _ in range(300)])   # the list free list is empty now
+        if not cold:
+            a, b, c, d = [], [], [], []
+            del a, b, c, d                      # four lists back in it, each with its item pointer cleared
+        if j is not None:
+            _testcapi.set_nomemory(j, j + 1)
+        raise RecursionError("as at the stack's end") if fresh else held
+
+    TimelogError.__init__ = failing_init
+
+    def run(j, cold, fresh):
+        how[:] = j, cold, fresh
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            box = []
+            try:
+                busy.append(0, 0)   # another write: stored, and its TimelogBusyError comes
+            except TimelogBusyError as e:
+                box.append(e)
+            raise box.pop()         # only the raise holds it
+
+        tuples = [(object(),) for _ in range(40000)]   # stale one-item tuples: what a new list's memory then holds
+        keep = tuples[::2]
+        del tuples
+        gc.disable()
+        got = ["returned", "NoneType", None]
+        try:
+            log.extend(rows())
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            _testcapi.remove_mem_hooks()
+            got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
+        finally:
+            _testcapi.remove_mem_hooks()
+            gc.enable()
+        got.append(len(log))
+        del keep
+        log.close()
+        return got
+
+    out = {f"{'cold' if cold else 'warm'}, {'a fresh' if fresh else 'a held'} error":
+           [run(j, cold, fresh) for j in (None, *range(40))] for cold in (True, False) for fresh in (False, True)}
+    print(json.dumps({"out": out, "builds": len(hold)}))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource, which turns the child's core dumps off, is POSIX only")
+def test_f295_a_write_survives_a_failed_timelog_error_build_and_an_allocation_failure_after_it():
+    """F-295 in FO-2's branch: when the TimelogError for another write's TimelogBusyError cannot be built, tl_py_renote
+    builds a list of the call's note for what that build raised. Built as Py_BuildValue("[O]", own), which is
+    PyList_New(1), as fix-notes's patch first had it, that list crashed a free-threaded process when its item array
+    could not be allocated either, and every open log was lost; it starts empty and takes the note by an append. Here
+    the build fails as at the stack's end, with no allocation failure, and then one allocation fails, each of the 40
+    that follow in turn, with the list free list empty and with four lists in it, and with what the build raised held
+    by other code or fresh. The child lives through all of them; each write stored its 1,024 rows, no outcome is the
+    busy error itself, and an error carries the call's note or none (D6): a fresh error whose note list could not be
+    built comes from the busy error without it. The child starts with core dumps off, as red it dies of a signal."""
+    import resource
+
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("the crash is free-threaded CPython's: a GIL build's PyList_New(1) fails cleanly")
+    _need_set_nomemory()
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F295_OWN], capture_output=True, text=True,
+                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert got["builds"] == 4 * 41, f"trigger not reached: {got['builds']} TimelogError builds in 164 writes"
+    for how, (unfailed, *seen) in got["out"].items():
+        kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in seen})   # (type, cause, noted)
+        assert any(t == "MemoryError" for t, _, _ in kinds), f"{how}: no allocation failure was reached: {kinds}"
+        assert seen[-8:] == [unfailed] * 8, f"{how}: the sweep ended before the write's last allocation: {seen[-8:]}"
+        assert not [o for o in seen if o[0] == "TimelogBusyError"], f"{how}: the busy error passed as the write's own"
+        assert all(o[2:] in ([None, 1024], [[_NOTE.format(1024)], 1024]) for o in [unfailed, *seen]), f"{how}: {seen}"
+        if "fresh" in how and sys.version_info >= (3, 14):   # before 3.14 every error counts as shared: none is noted
+            assert ("RecursionError", "TimelogBusyError", False) in kinds, f"{how}: no note list failed: {kinds}"
+
+
+def test_f287_a_timelog_error_built_here_takes_the_notes_though_it_reads_as_shared(monkeypatch):
+    """VF-DUR-P-2 (F-287): tl_py_made writes the notes on a TimelogError it built whatever its reference count says,
+    as only this code holds it: one can read as shared near the stack's end on 3.14t, and always on 3.13t. Without that,
+    it came in the input's error's place with no note and no cause. Here TimelogError.__init__ keeps a reference to
+    each instance, so a fresh one reads as shared on every build. An extend() stores 1,024 rows, then its input raises
+    an error whose notes timelog does not read, alone or held: TimelogError takes the call's note, raised from it."""
+    from timelog import TimelogError
+
+    kept = []
+    init = TimelogError.__init__
+
+    def keeping(self, *args, **kwargs):
+        kept.append(self)   # a second reference: the TimelogError built reads as shared
+        init(self, *args, **kwargs)
+    monkeypatch.setattr(TimelogError, "__init__", keeping)
+
+    def make():
+        e = ValueError("upstream down")
+        e.__notes__ = (_NOTE.format(2048),)   # a tuple: notes timelog does not read
+        return e
+
+    held = make()
+    for how, err in (("alone", None), ("held", held)):
+        def rows(err=err):
+            yield from ((i, i) for i in range(1100))
+            raise make() if err is None else err
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(TimelogError) as ei:
+            log.extend(rows())
+        e = ei.value
+        assert (type(e.__cause__), getattr(e, "__notes__", None), len(log)) == \
+            (ValueError, [_NOTE.format(1024)], 1024), how
+        log.close()
+    assert len(kept) == 2, "trigger not reached: no TimelogError was built"
+
+
+def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
+    """F-272 under F-294: the notes core reads an error's class before the copy, and the copy runs Python code, which
+    can change that class. Here __copy__ gives it a __setattr__ that drops every write, so the note write does nothing
+    and only its read-back sees it: what comes must not carry another extend()'s note 2048 the copy shares."""
+    from timelog import TimelogError
+
+    class Morph(ValueError):
+        def __copy__(self):
+            new = Morph(*self.args)
+            new.__dict__.update(self.__dict__)   # the notes list too, as copy.copy shares it
+            Morph.__setattr__ = lambda self, name, value: None
+            return new
+
+    held = Morph("upstream down")
+    held.add_note(_NOTE.format(2048))
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        raise held
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+        log.extend(rows())
+    e = ei.value
+    assert (type(e), e.__cause__ is held, getattr(e, "__notes__", None), len(log)) == \
+        (TimelogError, True, [_NOTE.format(1024)], 1024)
+    assert held.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+    log.close()
+
+
+# One allocation failure at a time in each call that builds a list, in a child: a crash kills it. Lens r's layout: a
+# 3.14 list and a 1-tuple share a size class, and a freed tuple's cached hash, -1, lies where a list keeps its item
+# pointer; every other tuple stays, so the freed ones' bytes stay too.
+_F295_SCRIPT = textwrap.dedent("""
+    import collections, copy, gc, json, sys, sysconfig, _testcapi
+    from array import array
+    from timelog import Timelog, _timelog
+
+    p = object()   # the payload: every reference a call takes it gives back
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    log.extend([(i, p) for i in range(100)])
+    log.flush()
+    span = next(iter(log.views()))
+    objs = span.objects()
+    it = log.all()
+    w = Timelog(maintenance="disabled", busy_policy="silent")   # the writes' log
+
+    class Sub(list):   # a list subclass: a list to bulk_append(), an iterable to tuple() (dur-s-3)
+        pass
+
+    class Keeps(ValueError):   # its copy code keeps four new lists, as many as timelog frees before a copy (dur-s-1)
+        def __reduce__(self):
+            return (type(self), self.args, {"a": [1], "b": [2], "c": [3], "d": [4]})
+
+    rows, ts, dq, row9 = [(i, p) for i in range(20)], array("q", range(20)), collections.deque([p] * 20), [
+        collections.deque([p] * 9)]
+    sub, pre = Sub([p] * 20), [(i, p) for i in range(1100)]
+
+    def copied(cls=ValueError):
+        held = (cls("upstream down"),)   # an error other code holds: extend() copies it to note it; a
+        # tuple, as a list display here, under the failure, is itself free-threaded CPython's PyList_New
+        yield from pre
+        raise held[0]
+
+    calls = {"next_batch": lambda: it.next_batch(5), "copy_timestamps": span.copy_timestamps,
+             "objects().copy()": objs.copy, "extend(a list)": lambda: w.extend(rows),
+             "bulk_append(a deque)": lambda: w.bulk_append(ts, dq),
+             "bulk_append(a list subclass)": lambda: w.bulk_append(ts, sub),
+             "a row that is not a tuple": lambda: _timelog.Timelog.extend(w, row9),
+             "extend()'s copy of a held error": lambda: w.extend(copied()),
+             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
+        calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
+    try:
+        import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
+        nlog = Timelog(maintenance="disabled")
+        nlog.extend([(i, float(i)) for i in range(20)])
+        calls["to_numpy"] = nlog.to_numpy
+    except ImportError:
+        pass
+
+    arm = []   # the failure to arm at the copy's first Python frame, after a collection
+
+    def at_copy(code, offset):   # copy.copy's entry; a free-threaded build calls copy._reconstruct, not copy.copy
+        if arm:
+            gc.collect()
+            _testcapi.set_nomemory(arm[0], arm[0] + 1)
+            arm.clear()
+
+    sys.monitoring.use_tool_id(4, "f295")
+    sys.monitoring.register_callback(4, sys.monitoring.events.PY_START, at_copy)
+    for code in (copy.copy.__code__, copy._reconstruct.__code__):
+        sys.monitoring.set_local_events(4, code, sys.monitoring.events.PY_START)
+
+    def one(name, call, k):
+        tuples = [(object(),) for _ in range(40000)]
+        keep = tuples[::2]
+        del tuples
+        hold = [[] for _ in range(300)]   # empties the list free list: a list it gives has its item pointer cleared
+        err = None
+        # A collection empties the list free list on a free-threaded build: off here, so a call's only collection is
+        # the one at_copy makes, at a fixed point (dur-s-1).
+        gc.disable()
+        if "collection" in name:
+            arm.append(k)
+        else:
+            _testcapi.set_nomemory(k, k + 1)
+        try:
+            call()
+        except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+            err = e   # its name is read once the hooks are gone: type.__name__ allocates
+        finally:
+            _testcapi.remove_mem_hooks()
+            arm.clear()
+            gc.enable()
+        del hold, keep
+        got = "returned" if err is None else type(err).__name__
+        del err
+        gc.collect()   # a held error's traceback cycle, before CPython runs out of MemoryErrors and shares one
+        return got
+
+    refs = sys.getrefcount(p)
+    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
+           for name, call in calls.items()}
+    w.close()
+    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs}))
+""")
+
+
+def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
+    """F-295 (dur-r-5): free-threaded CPython 3.13 to 3.15 releases a list that PyList_New(n > 0) could not take from
+    its free list before it sets the item pointer, when the item array cannot be allocated, and the process crashes,
+    losing every open log. next_batch(), copy_timestamps(), objects().copy(), extend() of a sized input, bulk_append()
+    of a deque, a raw extend() row that is not a tuple, to_numpy() and extend()'s copy of a held error reached it.
+    One allocation fails at a time in each, on every build: each raises MemoryError at least once, the process lives,
+    the log keeps its rows and every reference to the payload comes back, on 3.13 and later: 3.12's own copy.copy can
+    keep its argument alive after a failed allocation, with no timelog code involved. dur-s-1: copy.copy's own list
+    crashed after a collection, which empties the free list, and after a class's copy code took the free lists, so a
+    free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
+    tuple() would iterate."""
+    _need_set_nomemory()
+    got = _child(_F295_SCRIPT)
+    for name, seen in got["out"].items():
+        assert "MemoryError" in seen, f"{name}: the failure was not reached: {seen}"
+    assert got["rows"] == 100
+    assert got["refs"] == 0 or sys.version_info < (3, 13), got["refs"]
+
+
+class _CopyNone(ValueError):   # getattr(cls, "__copy__", None) is None: the reduce steps follow
+    __copy__ = None
+
+
+class _ReduceStr(ValueError):   # rv is a str: copy.copy returns x itself
+    def __reduce_ex__(self, protocol):
+        return "a global name"
+
+
+class _ReduceExNone(ValueError):   # __reduce_ex__ is None: copy.copy takes __reduce__
+    __reduce_ex__ = None
+
+    def __reduce__(self):
+        return (type(self), ("made by __reduce__",))
+
+
+class _BothNone(ValueError):   # neither: copy.Error
+    __reduce_ex__ = None
+    __reduce__ = None
+
+
+class _Registered(ValueError):   # copyreg's dispatch table
+    pass
+
+
+copyreg.pickle(_Registered, lambda e: (_Registered, ("made by copyreg",)))
+
+
+class _NotIterable(ValueError):   # *rv of what is not iterable: TypeError
+    def __reduce__(self):
+        return 5
+
+
+class _WithState(ValueError):   # a state dict: __setstate__ sets it on the copy
+    def __reduce__(self):
+        return (type(self), ("upstream down",), {"tag": "state"})
+
+
+class _CopyMeta(type):
+    def __getattr__(cls, name):   # getattr(cls, "__copy__", None) finds it on the metaclass
+        if name == "__copy__":
+            return lambda x: type(x)("made by the metaclass")
+        raise AttributeError(name)
+
+
+class _MetaCopy(ValueError, metaclass=_CopyMeta):
+    pass
+
+
+_COPY_STEPS = [   # the class, then what extend() raises: its type, its __context__'s type, its first argument
+    (_CopyNone, "_CopyNone", None, "upstream down"), (_ReduceStr, "TimelogError", None, None),
+    (_ReduceExNone, "_ReduceExNone", None, "made by __reduce__"), (_BothNone, "TimelogError", copy.Error, None),
+    (_Registered, "_Registered", None, "made by copyreg"), (_NotIterable, "TimelogError", TypeError, None),
+    (_WithState, "_WithState", None, "upstream down"), (_MetaCopy, "_MetaCopy", None, "made by the metaclass")]
+
+
+@pytest.mark.parametrize(("cls", "name", "context", "arg"), _COPY_STEPS, ids=[s[0].__name__ for s in _COPY_STEPS])
+def test_f295_extend_copies_a_held_error_in_copy_copy_s_steps(cls, name, context, arg):
+    """dur-s-1: a free-threaded build takes copy.copy's steps in C, with no list; every build must copy a held error
+    as copy.copy does, by each step: __copy__ on the class or its metaclass, copyreg's table, __reduce_ex__(4),
+    __reduce__, copy.Error, a str rv, an rv that is not iterable, a state. 3.13t makes no copy (VF-DUR-R-3)."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    held = cls("upstream down")
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        raise held
+    log = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+        log.extend(rows())
+    e = ei.value
+    assert (type(e).__name__, e.__cause__ is held, None if e.__context__ is None else type(e.__context__),
+            e.__notes__) == (name, True, context, [_NOTE.format(1024)])
+    if arg is not None:   # a copy: its own arguments, and the state's attribute
+        assert (e.args[0], vars(e).get("tag")) == (arg, "state" if cls is _WithState else None)
+    assert vars(held) == {}, "the error the caller holds changed"
+    log.close()
+
+
+# One allocation failure at a time in extend() of a sized input whose last row is bad, in both forms.
+_F297_SCRIPT = textwrap.dedent("""
+    import json, _testcapi
+    from timelog import Timelog
+
+    def sweep(two):
+        seen = set()
+        ts = list(range(1099)) + ["x"]   # the last timestamp raises TypeError: nothing may be stored (F-007)
+        objs = [None] * 1100
+        rows = list(zip(ts, objs))
+        for k in range(160):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            err = None
+            _testcapi.set_nomemory(k, k + 1)
+            try:
+                if two:
+                    log.extend(ts, objs)
+                else:
+                    log.extend(rows)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e   # its name is read once the hooks are gone: type.__name__ allocates
+            finally:
+                _testcapi.remove_mem_hooks()
+            seen.add(("returned" if err is None else type(err).__name__, len(log)))
+            del err
+            log.close()
+        return sorted(seen)
+
+    print(json.dumps({"one": sweep(False), "two": sweep(True)}))
+""")
+
+
+def test_f297_a_sized_input_with_a_bad_row_stores_nothing_under_one_allocation_failure():
+    """F-297 (dur-s-6): CPython 3.12 drops a generator's error when one allocation fails as it releases the generator's
+    frame, and list() then ends early with no error. The facade checks a sized input in such a generator: under one
+    failure, extend() of a list with a bad last row stored the rows before it and returned, and extend(ts, objs) stored
+    a chunk and raised zip()'s ValueError. One allocation fails at a time: no call returns, none stores a row."""
+    _need_set_nomemory()
+    got = _child(_F297_SCRIPT)
+    for form, seen in got.items():
+        assert all(kind != "returned" and rows == 0 for kind, rows in seen), f"{form}: {seen}"
+        assert ["TypeError", 0] in seen, f"{form}: the bad row was not reached: {seen}"
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["pairs", "two containers"])
+def test_f297_a_check_that_ends_early_stores_nothing(monkeypatch, two):
+    """F-297: when the facade's check of a sized input ends before its loop does, as CPython 3.12 ends it when it
+    drops the check's error, extend() raises MemoryError before it stores a row, in both forms."""
+    real = Timelog._valid_pairs
+
+    def early(self, rows, insert_on_error, done):   # three rows, then the end a dropped error makes
+        it = real(self, rows, insert_on_error, [])
+        for _ in range(3):
+            yield next(it)
+
+    monkeypatch.setattr(Timelog, "_valid_pairs", early)
+    log = Timelog(maintenance="disabled")
+    with pytest.raises(MemoryError, match="ended early"):
+        if two:
+            log.extend(range(10), [None] * 10)
+        else:
+            log.extend([(i, None) for i in range(10)])
+    assert len(log) == 0
+    log.close()
+
+
+class _CopyCached(Exception):   # a flyweight: its copy is one cached instance of the type
+    def __copy__(self):
+        return _CACHED
+
+
+_CACHED = _CopyCached("the cached instance")
+
+
+def _cached():
+    return _CACHED_TOO
+
+
+class _ReduceCached(Exception):   # copy.copy rebuilds it through a registry that gives one cached instance
+    def __reduce_ex__(self, protocol):
+        return (_cached, ())
+
+
+_CACHED_TOO = _ReduceCached("the cached instance")
+
+
+def test_f273_a_copy_other_code_holds_never_takes_the_note():
+    """F-273 (dur-f-3): a __copy__ or __reduce_ex__ can give one cached instance of the type, and extend() wrote its
+    note on it: every call raised that shared object with the last call's note, and a loader that resumed after the
+    note it read lost rows. A copy counts only when this code holds its only reference; else TimelogError takes the
+    note, raised from the error. dur-g-6: only the module holds the cached instance during the calls, so a test that
+    allows the copy one more reference, copy.copy's say, takes it."""
+    from timelog import TimelogError
+
+    def rows(err, at, start=0):
+        for i in range(start, 3000):
+            if i == at:
+                raise err
+            yield (i, i)
+
+    for cls in (_CopyCached, _ReduceCached):
+        held = cls("upstream down")
+        logs, errors = {}, {}
+        for name, at in (("a", 1500), ("b", 2500)):   # a stores 1,024 rows, b 2,048
+            logs[name] = Timelog(maintenance="disabled", busy_policy="silent")
+            with pytest.raises(Exception) as ei:   # noqa: PT011 - the type is the assert's first item
+                logs[name].extend(rows(held, at))
+            errors[name] = ei.value
+        cached = _CACHED if cls is _CopyCached else _CACHED_TOO   # fetched now: no local held it during the calls
+        assert getattr(cached, "__notes__", []) == [], f"{cls.__name__}: the cached instance changed"
+        for name, stored in (("a", 1024), ("b", 2048)):
+            err = errors[name]
+            assert (type(err), err.__cause__ is held, len(logs[name]), err.__notes__) == \
+                (TimelogError, True, stored, [_NOTE.format(stored)]), f"{cls.__name__}, {name}"
+            logs[name].extend(rows(held, None, stored))   # the documented resume, after the note's count
+            assert sorted(ts for ts, _ in logs[name]) == list(range(3000)), f"{cls.__name__}, {name}: rows lost"
+            logs[name].close()
+
+
+class _CopyStops(Exception):   # a Ctrl-C, or a SIGTERM handler's SystemExit, taken while extend() copies it
+    def __init__(self, msg, stop):
+        super().__init__(msg, stop)
+        self.stop = stop
+
+    def __copy__(self):
+        raise self.stop
+
+
+def test_f274_a_ctrl_c_in_the_copy_comes_with_the_call_s_note():
+    """F-274 (dur-f-4): extend()'s C stream cleared a KeyboardInterrupt or SystemExit raised while it copied a shared
+    error, and raised TimelogError: the Ctrl-C was lost, and a service did not stop on SIGTERM. It now comes in the
+    error's place, with the call's note when rows were stored, as the facade's path lets it out; so does any error that
+    is not an Exception, such as a cancelled task's. dur-g-2: an Exception raised there, such as a watchdog's
+    TimeoutError, was cleared without trace; it is now the __context__ of the TimelogError that takes the note."""
+    import asyncio
+
+    from timelog import TimelogError
+
+    def rows(err, at):
+        for i in range(3000):
+            if i == at:
+                raise err
+            yield (i, i)
+
+    class Sized:   # the facade checks a sized input whole, before a row is stored
+        def __init__(self, err):
+            self.err = err
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(self.err, 2500)
+
+    for stop in (KeyboardInterrupt, SystemExit, asyncio.CancelledError, TimeoutError):
+        held = _CopyStops("upstream down", stop)
+        held.add_note(_NOTE.format(2048))   # another call's note, which the call must drop: it copies the error
+        # in the error's place with the held error as its context; an Exception makes no copy: TimelogError comes
+        chain = (TimelogError, held, stop) if issubclass(stop, Exception) else (stop, None, _CopyStops)
+        for name, load, stored in (("iterator", lambda log, held=held: log.extend(rows(held, 1500)), 1024),
+                                   ("sized", lambda log, held=held: log.extend(Sized(held)), 0)):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                load(log)
+            err, notes = ei.value, [_NOTE.format(stored)] if stored else []
+            assert ((type(err), err.__cause__, type(err.__context__)), len(log), getattr(err, "__notes__", [])) == \
+                (chain, stored, notes), f"{stop.__name__}, {name}"
+            assert held.__notes__ == [_NOTE.format(2048)], "the held error changed"
+            log.close()
+
+
+class _Stop(BaseException):   # a framework's stop, not an Exception, which copy.copy cannot rebuild from its args
+    def __init__(self, why, code):
+        super().__init__(why)
+        self.code = code
+
+
+class _CopyRaises(Exception):   # its copy runs raise_it, as a SIGTERM handler or an __init__ copy.copy calls can
+    def __init__(self, msg, raise_it):
+        super().__init__(msg)
+        self.raise_it = raise_it
+
+    def __copy__(self):
+        self.raise_it()
+
+
+def _bound_exit():
+    exc = SystemExit(3)   # named before it is raised, as handlers often do: its frame, which its traceback keeps, holds it
+    raise exc
+
+
+def test_f275_a_held_ctrl_c_or_exit_in_the_copy_comes_with_the_call_s_own_note():
+    """F-275 (dur-g-1): a KeyboardInterrupt, SystemExit or other error that is not an Exception, raised while extend()
+    copied an error, came as it was when other code held it: a prebuilt one, one bound to a local first, one an
+    earlier call noted. After a commit it had no note, so a retry doubled the rows, or the earlier call's, so a resume
+    lost them. It now takes the same steps as any held error: a copy with the call's own note, raised from it, else
+    TimelogError, and stays as it was (dur-g-5: timelog sets no __context__ on it). The copy keeps its arguments, so
+    a SystemExit its exit status (dur-h-8), and the input's error as its __context__ (dur-h-4)."""
+    from timelog import TimelogError
+
+    exit3 = SystemExit(3)                      # a SIGTERM handler's prebuilt exit
+    ctrl_c = KeyboardInterrupt("kept")         # a Ctrl-C a retry loop kept, with the note of the call it stopped
+    ctrl_c.add_note(_NOTE.format(2048))
+    stop = _Stop("shutting down", 3)
+
+    def raiser(obj):
+        def raise_it():
+            raise obj
+        return raise_it
+
+    def rows(held, at):
+        for i in range(3000):
+            if i == at:
+                raise held
+            yield (i, i)
+
+    class Sized:   # the facade checks a sized input whole, before a row is stored
+        def __init__(self, held):
+            self.held = held
+
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return rows(self.held, 2500)
+
+    for what, raise_it, obj in (("a prebuilt SystemExit", raiser(exit3), exit3),
+                                ("a Ctrl-C an earlier call noted", raiser(ctrl_c), ctrl_c),
+                                ("a SystemExit bound to a local", _bound_exit, None),
+                                ("a stop copy.copy cannot rebuild", raiser(stop), stop)):
+        before = (getattr(obj, "__notes__", None), obj.__context__) if obj is not None else None
+        held = _CopyRaises("upstream down", raise_it)
+        held.add_note(_NOTE.format(2048))      # another call's note, which the call must drop: it copies the error
+        for path, load, stored in (("iterator", lambda log, h=held: log.extend(rows(h, 1500)), 1024),
+                                   ("iterator, before a chunk", lambda log, h=held: log.extend(rows(h, 500)), 0),
+                                   ("sized", lambda log, h=held: log.extend(Sized(h)), 0),
+                                   ("at the skip warning", None, 2048)):
+            if load is None:
+                log, err = _extend_with_skip_hook(raiser(held), 2099)
+            else:
+                log = Timelog(maintenance="disabled", busy_policy="silent")
+                with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                    load(log)
+                err = ei.value
+            kind = TimelogError if obj is stop and stored else type(obj) if obj is not None else SystemExit
+            ours = [n for n in getattr(err, "__notes__", []) if str(n).startswith("extend(): ")]
+            assert (type(err), len(log), ours) == (kind, stored, [_NOTE.format(stored)] if stored else []), \
+                f"{what}, {path}"
+            assert obj is None or err is obj or err.__cause__ is obj, f"{what}, {path}: not raised from it"
+            if kind is not TimelogError:   # dur-h-8: a copy keeps the stop's arguments, so a SystemExit its code
+                assert err.args == (obj.args if obj is not None else (3,)), f"{what}, {path}: its arguments changed"
+                # dur-h-4: a copy only timelog holds keeps the input's error, why the load stopped, in its chain
+                assert err.__cause__ is None or err.__context__ is held, f"{what}, {path}: the input's error is lost"
+            if obj is not None:   # the copy hook's own raise chains it when a facade except clause runs it
+                now = (getattr(obj, "__notes__", None), obj.__context__)
+                assert now[0] == before[0] and (now[1] is before[1] or not path.startswith("iterator")), \
+                    f"{what}, {path}: the held object changed"
+            log.close()
+
+
+def test_f276_another_write_s_busy_error_in_an_exception_group_comes_as_timelog_error():
+    """F-276 (dur-g-4): code that runs tasks, as asyncio.TaskGroup does, lets out an ExceptionGroup, which holds the
+    TimelogBusyError of a task's write that met backpressure. A write let the group out as it was, so except*
+    TimelogBusyError took it for the write's own and never retried: the rows the write did not store were lost, and a
+    delete not applied read as applied. A group that holds one at any depth now comes as TimelogError from it, with
+    the call's note, at every site. dur-h-6: a BaseExceptionGroup too, as a cancelled task beside it makes one.
+    dur-h-5: a group nested deeper than the busy walk searches counts, on every build; 3.13 counted it, 3.14 not."""
+    import asyncio
+
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    deep = ValueError("no busy error in here")
+    for _ in range(1000):
+        deep = ExceptionGroup("nested", [deep])
+    shapes = [(ExceptionGroup, lambda e: ExceptionGroup("tasks failed", [ValueError("a lookup"),
+                                                                         ExceptionGroup("writes", [e])])),
+              (BaseExceptionGroup, lambda e: BaseExceptionGroup("tasks", [asyncio.CancelledError(),
+                                                                          ExceptionGroup("writes", [e])])),
+              (ExceptionGroup, lambda e: deep)]
+    shape = [shapes[0][1]]
+
+    def tasks_failed():   # one task's write is stored and raises TimelogBusyError: no worker drains the sealed queue
+        try:
+            busy.append(0, 0)
+        except TimelogBusyError as e:
+            raise shape[0](e) from None
+
+    with pytest.raises(ExceptionGroup):
+        tasks_failed()      # trigger reached
+
+    class Ts:
+        def __index__(self):
+            tasks_failed()
+            return 5
+
+    class Step(int):        # del log[a:b:step] compares its step with 1
+        def __ne__(self, other):
+            tasks_failed()
+            return int(self) != other
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                tasks_failed()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(10)
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(1500)), 1024),
+              ("extend(generator), before a chunk", lambda log: log.extend(gen(500)), 0),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete", lambda log: log.delete(0, Ts()), 2),
+              ("cutoff", lambda log: log.cutoff(Ts()), 2),
+              ("del log[ts]", lambda log: log.__delitem__(Ts()), 2),
+              ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))), 2)]
+    for n, (group, make) in enumerate(shapes):
+        shape[0] = make
+        for name, write, left in writes:
+            log = Timelog(maintenance="disabled", time_unit="ms")
+            if name.startswith(("del", "cut")):
+                log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                write(log)
+            err = ei.value
+            notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+            assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+                (TimelogError, group, left, notes), f"shape {n}, {name}"
+            log.close()
+    busy.close()
+
+
+def test_f276_a_group_whose_tuples_share_members_ends_its_walk():
+    """F-276 (dur-i-4): the walk reads a group's tuples as except* does, once per path, so a group whose tuple holds
+    one group twice at each of 40 levels cost 2**40 reads, and a write never ended. The walk now visits at most a
+    million errors: a larger group counts as another call's outcome, as one nested too deep does. 20 levels ended
+    before, after 2**20 reads, with the group as it was. dur-k-6: each note read counts as a visit, so 2,000 slots of
+    one error with 1,000 notes end too, where they read 2,000,000 notes before. F-294: the walk runs no code, so
+    plain errors with notes in a list make the shapes, and the outcome alone shows that the walk ended at its budget:
+    walked to its end, either group finds nothing and passes as it is."""
+    noted = ValueError("a lookup")
+    noted.__notes__ = [f"retry {i}" for i in range(1000)]
+    group = ExceptionGroup("tasks", [ValueError("a lookup")])
+    for _ in range(20):
+        group = ExceptionGroup("shared", [group, group])
+    for shape in (group, ExceptionGroup("tasks", [noted] * 2000)):
+        class Ts:
+            def __index__(self):
+                raise shape
+
+        for name, delete in (("delete_range", lambda log: log.delete_range(0, Ts())),
+                             ("delete", lambda log: log.delete(0, Ts()))):
+            log = Timelog(maintenance="disabled")
+            log.extend([(1, "a"), (2, "b")])
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                delete(log)
+            got = (type(ei.value).__name__, ei.value.__cause__ is shape, len(log))
+            assert got == ("TimelogError", True, 2), f"{len(shape.exceptions)} members, {name}"   # no repr of it
+            log.close()
+
+
+def test_f281_another_extend_s_note_on_a_group_member_comes_as_timelog_error():
+    """F-281 (dur-h-1): code that runs tasks, as asyncio.TaskGroup does, lets out an exception group whose member is
+    the error of another log's failed extend(), with that call's note. The write dropped another call's note only on
+    the error itself, so the member kept it, and an except* loader, which reads the note on the error it is handed,
+    resumed after rows never stored. A group that holds such a member at any depth now comes as TimelogError from it,
+    with the call's own note, as a group with another write's busy error does (F-276). dur-i-6 to dur-i-8: the
+    member right in the group, as asyncio.TaskGroup raises it; with a note of the task's own after the archive's; a
+    member group the archive's extend() noted, as its input ran tasks too."""
+    from timelog import TimelogError
+
+    def bad_row():
+        yield from ((10_000 + j, j) for j in range(2500))
+        yield 7             # the archive's own ValueError
+
+    def tasks_out():
+        yield from ((10_000 + j, j) for j in range(2500))
+        raise ExceptionGroup("archive tasks", [ValueError("an archive lookup")])   # extend() notes this group
+
+    def annotated(e):
+        e.add_note("while loading the archive")   # after the archive's note
+        return e
+
+    shapes = [("two groups down", bad_row, lambda e: [KeyError("a lookup"), ExceptionGroup("loads", [e])]),
+              ("in the group", bad_row, lambda e: [e]),
+              ("a later note", bad_row, lambda e: [KeyError("a lookup"), ExceptionGroup("loads", [annotated(e)])]),
+              ("a noted member group", tasks_out, lambda e: [KeyError("a lookup"), e])]
+    shape = list(shapes[0])
+
+    def tasks_failed():   # a task: another log's extend() commits 2,048 rows, then its input fails, with its note
+        archive = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            archive.extend(shape[1]())
+        except Exception as e:
+            raise ExceptionGroup("tasks failed", shape[2](e)) from None
+        finally:
+            archive.close()
+
+    def notes_in(g):        # every note of the group's members, at any depth
+        return [n for m in g.exceptions for n in [*getattr(m, "__notes__", []),
+                                                  *(notes_in(m) if isinstance(m, BaseExceptionGroup) else [])]]
+
+    for s in shapes:
+        shape[:] = s
+        with pytest.raises(ExceptionGroup) as ei:
+            tasks_failed()  # trigger reached: a member carries the archive's note
+        assert _NOTE.format(2048) in notes_in(ei.value), s[0]
+
+    def gen(at):
+        for i in range(3000):
+            if i == at:
+                tasks_failed()
+            yield (i, i)
+
+    class Sized:            # the facade checks a sized input whole, before a row is stored
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            return gen(2500)
+
+    class Ts:
+        def __index__(self):
+            tasks_failed()
+            return 5
+
+    writes = [("extend(generator)", lambda log: log.extend(gen(1500)), 1024),
+              ("extend(generator), before a chunk", lambda log: log.extend(gen(500)), 0),
+              ("extend(sized)", lambda log: log.extend(Sized()), 0),
+              ("append", lambda log: log.append(Ts(), "x"), 0),
+              ("delete_range", lambda log: log.delete_range(0, Ts()), 2),
+              ("delete", lambda log: log.delete(0, Ts()), 2)]
+    for s in shapes:
+        shape[:] = s
+        for name, write, left in writes:
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            if name.startswith("del"):
+                log.extend([(1, "a"), (2, "b")])   # a delete that raised is not applied: both rows stay
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                write(log)
+            err = ei.value
+            notes = [_NOTE.format(left)] if name == "extend(generator)" else []
+            assert (type(err), type(err.__cause__), len(log), getattr(err, "__notes__", [])) == \
+                (TimelogError, ExceptionGroup, left, notes), f"{s[0]}, {name}"
+            log.close()
+
+
+def test_f281_a_member_s_notes_read_that_writes_again_never_crashes_the_walk(run_isolated):
+    """F-281 (dur-i-2): the walk read a member's __notes__, as except* does, and that read could make another write
+    whose error is such a group again, so walks nested, each up to 100 C frames deep. dur-h-5 had dropped the recursion
+    guard for the depth bound, and 3.13 crashed on groups 95 deep. F-294 (dur-o-4): the walk runs no code now, so no
+    walk nests: a member whose class defines __notes__ counts unread as another call's outcome, and the group comes as
+    TimelogError raised from it. A child process: a crash must fail the test, not end pytest."""
+    assert run_isolated(textwrap.dedent("""
+        import json
+        from timelog import Timelog
+        log = Timelog(maintenance="disabled", busy_policy="silent")
+        reads = [0]
+
+        class Member(ValueError):
+            @property
+            def __notes__(self):
+                reads[0] += 1
+                log.append(Ts(), "nested")   # another write, whose timestamp lets out such a group again
+                return []
+
+        class Ts:
+            def __index__(self):
+                g = Member("a lookup")
+                for _ in range(99):
+                    g = ExceptionGroup("tasks", [g])
+                raise g
+
+        try:
+            log.append(Ts(), "outer")
+            got = "returned"
+        except BaseException as e:
+            got = f"{type(e).__name__} from {type(e.__cause__).__name__}"
+        print(json.dumps([got, len(log), reads[0]]))
+    """)) == ["TimelogError from ExceptionGroup", 0, 0]
+
+
+def test_f282_the_facade_runs_no_code_of_a_timestamp_or_group_before_its_busy_test():
+    """F-282 (dur-h-2): the facade's deletes read a timestamp's __class__ through isinstance() before their busy test,
+    ran a float's __repr__ outside it, and walked a group's exceptions, which a subclass can redefine. So another
+    write's TimelogBusyError from such code came out plain with the delete not applied, which reads as applied; a
+    group that hides its members, or is also a TypeError, passed to except* as the delete's own; and a group whose
+    exceptions names itself never ended. The facade now runs that code inside its busy test, which is the C one."""
+    from timelog import TimelogBusyError, TimelogError
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def other_write():
+        busy.append(0, 0)   # stored, and raises TimelogBusyError: no worker drains the full sealed queue
+
+    with pytest.raises(TimelogBusyError):
+        other_write()       # trigger reached
+
+    class ClassProp:        # its __class__ makes the other write; the C deletes never read it
+        @property
+        def __class__(self):
+            other_write()
+            return ClassProp
+
+        def __index__(self):
+            return 5
+
+    class Float(float):     # no __index__: the facade's hint shows its repr, which makes the other write
+        def __repr__(self):
+            other_write()
+            return "1.5"
+
+    deletes = [("delete", lambda log, ts: log.delete(ts)), ("cutoff", lambda log, ts: log.cutoff(ts)),
+               ("del log[ts]", lambda log, ts: log.__delitem__(ts)),
+               ("del log[a:b]", lambda log, ts: log.__delitem__(slice(0, ts)))]
+    for name, delete in deletes:
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        log.extend([(1, "a"), (5, "b")])
+        delete(log, ClassProp())   # applied, as delete_range(0, ClassProp()) is
+        assert len(log) == 1, f"{name}: a __class__ property ran"
+        with pytest.raises(TimelogError) as ei:
+            delete(log, Float(1.5))
+        assert (type(ei.value), type(ei.value.__cause__), len(log)) == (TimelogError, TimelogBusyError, 1), name
+        log.close()
+
+    def busy_error():
+        try:
+            other_write()
+        except TimelogBusyError as e:
+            return e
+
+    class Hidden(ExceptionGroup):   # its exceptions hides its members; except* reads the group's own
+        @property
+        def exceptions(self):
+            return ()
+
+    class TypeGroup(ExceptionGroup, TypeError):
+        pass
+
+    class Itself(ExceptionGroup):   # its exceptions names itself: a walk of it never ends
+        reads = 0
+
+        @property
+        def exceptions(self):
+            Itself.reads += 1
+            if Itself.reads > 100:
+                raise RecursionError("the walk never ends")
+            return (self,)
+
+    group = [None]
+
+    class Ts:
+        def __index__(self):
+            raise group[0]
+
+    for make, want in ((lambda: Hidden("tasks", [busy_error()]), TimelogError),
+                       (lambda: TypeGroup("tasks", [busy_error()]), TimelogError),
+                       (lambda: Itself("tasks", [ValueError("a lookup")]), Itself)):
+        for name, delete in deletes:
+            group[0] = make()
+            log = Timelog(maintenance="disabled", time_unit="ms")
+            log.extend([(1, "a"), (5, "b")])
+            with pytest.raises(BaseException) as ei:   # noqa: PT011 - the type is the assert's first item
+                delete(log, Ts())
+            got = (type(ei.value), ei.value.__cause__ if want is TimelogError else ei.value, len(log))
+            assert got == (want, group[0], 2), f"{type(group[0]).__name__}, {name}"
+            log.close()
+    assert Itself.reads == 0, "the facade walked a group's exceptions"
+    busy.close()
+
+
+def test_f283_a_delete_drops_another_extend_s_note_as_the_c_deletes_do():
+    """F-283 (verify-dur-h's v04): the facade's deletes gave an error of a bound's or a step's code only the busy test,
+    so another extend()'s note on it passed on, where the C deletes drop it. They now take the notes core,
+    Timelog._renote, as the C deletes do: what comes carries no other call's note, and the error the caller's code
+    holds keeps its own. dur-k-4: a slice's start bound too. dur-o-5: another extend()'s TimelogError, which a busy
+    error its input let out made, with that call's note: the renote reads the notes of every error it did not build."""
+    from timelog import TimelogBusyError, TimelogError
+
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    noted = ei.value
+    assert noted.__notes__ == [_NOTE.format(2048)]   # trigger reached
+
+    busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+    for i in range(2000):
+        try:
+            busy.append(i, i)
+        except TimelogBusyError:
+            pass
+
+    def busy_rows():   # 1,100 rows, then another write's busy error: no worker drains the full sealed queue
+        yield from ((10_000 + j, j) for j in range(1100))
+        busy.append(0, 0)
+
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(TimelogError) as ei:
+        side.extend(busy_rows())
+    side.close()
+    busy.close()
+    ours = ei.value
+    assert ours.__notes__ == [_NOTE.format(1024)]   # trigger reached
+    raised = [noted]
+
+    class Ts:
+        def __index__(self):
+            raise raised[0]
+
+    class Step(int):
+        def __ne__(self, other):
+            raise raised[0]
+
+    deletes = [("delete_range", lambda log: log.delete_range(0, Ts())), ("delete", lambda log: log.delete(0, Ts())),
+               ("delete(ts)", lambda log: log.delete(Ts())), ("cutoff", lambda log: log.cutoff(Ts())),
+               ("del log[ts]", lambda log: log.__delitem__(Ts())),
+               ("del log[a:b]", lambda log: log.__delitem__(slice(0, Ts()))),
+               ("del log[ts:b]", lambda log: log.__delitem__(slice(Ts(), 10))),
+               ("del log[ts:]", lambda log: log.__delitem__(slice(Ts(), None))),
+               ("del log[a:b:step]", lambda log: log.__delitem__(slice(0, 10, Step(1))))]
+    for held, kind, note in ((noted, ValueError, 2048), (ours, TimelogError, 1024)):
+        raised[0] = held
+        for name, delete in deletes:
+            log = Timelog(maintenance="disabled")
+            log.extend([(1, "a"), (2, "b")])
+            with pytest.raises(kind) as ei:
+                delete(log)
+            assert (getattr(ei.value, "__notes__", []), ei.value.__cause__ is held, len(log)) == ([], True, 2), \
+                f"{kind.__name__}, {name}"
+            log.close()
+        assert held.__notes__ == [_NOTE.format(note)], "the error the caller holds changed"
+
+
+class _Wrapper(ValueError):   # a task wrapper that shows its inner error's notes, as code that wraps a cause can
+    def __init__(self, inner, fail=None):
+        super().__init__(inner)
+        self.inner, self.fail = inner, fail
+
+    @property
+    def __notes__(self):
+        fail, self.fail = self.fail, None
+        if fail is not None:   # its first read fails, as at the stack's end or under memory exhaustion
+            raise fail
+        return self.inner.__notes__
+
+
+def test_f288_a_notes_read_that_fails_hides_no_other_extend_s_note():
+    """F-288 (dur-m-1): near the stack's end a wrapper's __notes__ property cannot run, and its read fails with
+    RecursionError, or with MemoryError under memory exhaustion. The notes core took that for no note, so a held
+    wrapper of another extend()'s error, or a group holding one, passed as is: a loader that read its notes later
+    resumed after rows never stored. Notes a read missed are unknown now: such a group counts as another call's
+    outcome, and such an error takes no note, so either comes as TimelogError raised from it, with no other note."""
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    inner = ei.value
+    assert inner.__notes__ == [_NOTE.format(2048)]   # trigger reached
+
+    def notes(e):   # each extend() note a loader can read on e, or on a member of it at any depth
+        return [n for n in getattr(e, "__notes__", []) if n.startswith("extend()")] + [
+            n for x in getattr(e, "exceptions", ()) for n in notes(x)]
+
+    writes = {"append": lambda log, ts: log.append(ts, "x"), "delete_range": lambda log, ts: log.delete_range(0, ts),
+              "delete": lambda log, ts: log.delete(0, ts)}
+    for shape in ("wrapper", "group"):
+        for fail in (RecursionError, MemoryError):
+            for name, write in writes.items():
+                held = _Wrapper(inner, fail())
+                held = held if shape == "wrapper" else ExceptionGroup("tasks", [held])
+
+                class Ts:
+                    def __index__(self, held=held):
+                        raise held
+
+                log = Timelog(maintenance="disabled")
+                log.extend([(1, "a"), (2, "b")])
+                try:
+                    write(log, Ts())
+                    got = ("returned",)
+                except BaseException as e:   # noqa: BLE001 - what the write raised, whatever it is
+                    got = (type(e).__name__, e.__cause__ is held, notes(e), len(log))
+                assert got == ("TimelogError", True, [], 2), (shape, fail.__name__, name, got)
+                log.close()
+    assert inner.__notes__ == [_NOTE.format(2048)], "the error the caller holds changed"
+
+
+def test_f294_a_write_reads_notes_only_where_no_code_runs():
+    """F-294 (dur-o-4): the notes core read an input error's __notes__ through its class's own code: a property, a
+    __getattr__, a __getattribute__ or a list subclass's __iter__. Near the stack's end such code can answer [] or
+    another error, and a held wrapper of another extend()'s error passed as is: a loader that read its notes later
+    resumed after rows never stored. Notes are read only from an exact list in the error's own __dict__, under the
+    generic attribute access; any other error's notes are unknown, so it, or a group holding it, comes as TimelogError
+    raised from it, and no code of it runs, which each class here counts at a normal depth. dur-p-1: a property a base
+    class defines counts too, so the check reads the whole MRO."""
+    side = Timelog(maintenance="disabled", busy_policy="silent")
+    with pytest.raises(ValueError) as ei:
+        side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows, a bad row
+    side.close()
+    inner = ei.value
+    assert inner.__notes__ == [_NOTE.format(2048)]   # trigger reached
+    calls = [0]
+
+    class Prop(ValueError):         # a task wrapper that shows its inner error's notes
+        @property
+        def __notes__(self):
+            calls[0] += 1
+            return inner.__notes__
+
+    class InheritsProp(Prop):       # an application's error under that wrapper: the property is a base class's
+        pass
+
+    class GetAttr(ValueError):      # one that delegates what it lacks
+        def __getattr__(self, name):
+            calls[0] += 1
+            return getattr(inner, name)
+
+    class GetAttribute(ValueError):
+        def __getattribute__(self, name):
+            calls[0] += 1
+            return inner.__notes__ if name == "__notes__" else super().__getattribute__(name)
+
+    class SetAttr(ValueError):      # its notes in its own dict, and a __setattr__ that logs each change
+        def __setattr__(self, name, value):
+            calls[0] += 1
+            super().__setattr__(name, value)
+
+    class IterNotes(list):          # notes a loader reads through a Python __iter__
+        def __iter__(self):
+            calls[0] += 1
+            return iter(inner.__notes__)
+
+    def setattr_err():
+        e = SetAttr("a lookup")
+        e.__dict__["__notes__"] = list(inner.__notes__)
+        return e
+
+    def iter_err():
+        e = ValueError("a lookup")
+        e.__notes__ = IterNotes()
+        return e
+
+    makers = {"property": lambda: Prop("a lookup"), "an inherited property": lambda: InheritsProp("a lookup"),
+              "__getattr__": lambda: GetAttr("a lookup"),
+              "__getattribute__": lambda: GetAttribute("a lookup"), "__setattr__": setattr_err,
+              "a list subclass": iter_err}
+    writes = {"append": lambda log, ts: log.append(ts, "x"), "delete_range": lambda log, ts: log.delete_range(0, ts),
+              "delete": lambda log, ts: log.delete(0, ts)}
+    for shape, make in makers.items():
+        for group in (False, True):
+            for name, write in writes.items():
+                held = make()
+                held = ExceptionGroup("tasks", [held]) if group else held
+
+                class Ts:
+                    def __index__(self, held=held):
+                        raise held
+
+                rows = [] if name == "append" else [(1, "a"), (2, "b")]
+                log = Timelog(maintenance="disabled")
+                log.extend(rows)
+                calls[0] = 0
+                try:
+                    write(log, Ts())
+                    got = ("returned",)
+                except BaseException as e:   # noqa: BLE001 - what the write raised, whatever it is
+                    got = (type(e).__name__, e.__cause__ is held, getattr(e, "__notes__", []), len(log) == len(rows),
+                           calls[0])
+                assert got == ("TimelogError", True, [], True, 0), (shape, group, name, got)
+                log.close()
+
+
+# Lens k's shape for the stack's end (dur-k-1, dur-k-3, dur-k-5): a write made in a json.dumps default hook nested
+# `depth` lists deep, at each of the last 60 depths json reaches, so the write meets the stack's end at every depth.
+# 3.13 counts C recursion: its main thread. 3.14 checks the stack itself: a 512 KiB thread, laid out alike every run.
+# The hook keeps what the write raised with a dict store, which runs no call that could raise there itself.
+_EDGE = textwrap.dedent("""
+    import json, re, sys, threading
+    from timelog import Timelog, TimelogBusyError
+
+    NOTE = re.compile(r"extend\\(\\): (\\d+) record")
+
+    def noted(e):   # the rows each extend() note on e names
+        return [int(m[1]) for n in getattr(e, "__notes__", None) or [] if isinstance(n, str) and (m := NOTE.match(n))]
+
+    def nest(depth, leaf):
+        for _ in range(depth):
+            leaf = [leaf]
+        return leaf
+
+    def fits(depth):
+        try:
+            json.dumps(nest(depth, 0))
+            return True
+        except RecursionError:
+            return False
+
+    def at_edge(rows, write):   # each (error, rows left) of write(log), log holding rows, at the last 60 depths
+        lo, hi = 1, 2
+        while fits(hi):
+            lo, hi = hi, 2 * hi
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+        out = []
+        for depth in range(lo - 60, lo + 1):
+            log = Timelog(maintenance="disabled", busy_policy="silent")
+            log.extend(rows)
+            got = {}
+
+            def hook(_):
+                try:
+                    write(log)
+                    got["e"] = None
+                except BaseException as e:
+                    got["e"] = e
+                return 0
+            try:
+                json.dumps(nest(depth, object()), default=hook)
+            except RecursionError:
+                pass
+            if "e" in got:
+                out.append((got["e"], len(log)))
+            log.close()
+        return out
+
+    def run(main):
+        if sys.version_info < (3, 14):
+            return main()
+        threading.stack_size(512 * 1024)
+        out = []
+        t = threading.Thread(target=lambda: out.append(main()))
+        t.start()
+        t.join()
+        return out[0]
+""")
+
+
+def test_f286_extend_keeps_its_note_at_the_stack_s_end(run_isolated):
+    """F-286 (dur-k-1): extend()'s except clause ran isinstance(stream, Generator), an ABC's check, after the C stream
+    raised. Near the stack's end that check raised RecursionError in place of the noted error, so a loader that read
+    no note sent again the 1,024 rows stored, on 3.13 and 3.14. The clause runs no code that can raise before its
+    raise."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        def rows():
+            yield from ((i, i) for i in range(1100))
+            raise ValueError("source row 1100 bad")
+
+        def main():
+            return [(type(e).__name__, n, noted(e)) for e, n in at_edge([], lambda log: log.extend(rows()))]
+        print(json.dumps(run(main)))
+    """))
+    assert any(n == 1024 for _, n, _ in out), "trigger not reached: no extend() stored a chunk"
+    assert any(t == "RecursionError" for t, _, _ in out), "trigger not reached: no write met the stack's end"
+    assert [s for s in out if s[2] != ([s[1]] if s[1] else [])] == []
+
+
+def test_f287_a_write_passes_on_no_other_extend_s_note_at_the_stack_s_end(run_isolated):
+    """F-287 (dur-k-5): near the stack's end on 3.14, the copy of a held error with another extend()'s note failed, and
+    so did its TimelogError, and the write raised the error itself with that note: a delete not applied read as one
+    that stored 2,048 rows, and a loader resumed after rows never stored. What the failed call raised, which only the
+    write holds, now takes the notes, raised from the error."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        def held():   # another log's extend(): 2,048 rows, then a bad row; its error, with that call's note
+            side = Timelog(maintenance="disabled", busy_policy="silent")
+            try:
+                side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+            except ValueError as e:
+                return e
+            finally:
+                side.close()
+
+        def main():
+            err = held()
+
+            class Ts:
+                def __index__(self):
+                    raise err
+            def queued():   # dur-m-2: an error only the raise holds, as a queue's pop() gives, whose tuple of notes
+                q = ValueError("a queued task's error")   # takes no note (F-272): when TimelogError cannot be
+                q.__notes__ = tuple(err.__notes__)   # built either, F-287's fallback, not the copy's, drops it
+                return q
+
+            class Queued:
+                def __index__(self):
+                    raise queued()
+            out = [noted(err)]
+            two = [(1, "a"), (2, "b")]
+            for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                      ("delete_range", two, lambda log: log.delete_range(0, Ts())),
+                                      ("delete", two, lambda log: log.delete(0, Ts())),
+                                      ("del log[a:b]", two, lambda log: log.__delitem__(slice(0, Ts()))),
+                                      ("append, queued", [], lambda log: log.append(Queued(), "x")),
+                                      ("delete_range, queued", two, lambda log: log.delete_range(0, Queued())),
+                                      ("delete, queued", two, lambda log: log.delete(0, Queued())),
+                                      ("del log[a:b], queued", two, lambda log: log.__delitem__(slice(0, Queued())))):
+                out += [(name, type(e).__name__, n == len(rows), noted(e)) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert out[0] == [2048], "trigger not reached: the held error has no extend() note"
+    assert [s for s in out[1:] if s[2:] != [True, []]] == []
+
+
+def test_f288_a_wrapper_s_note_at_the_stack_s_end_is_never_the_write_s(run_isolated):
+    """F-288 (dur-m-1), lens m's m02: a task wrapper whose __notes__ property shows another extend()'s note, held,
+    alone or in a group as asyncio.TaskGroup raises it, is raised by a write's bound at each of the last 60 depths.
+    Near the stack's end the property could not run, and the write passed the error on as is with that note. Now no
+    outcome carries it, nothing is stored or applied, and a TimelogError comes from the error itself. F-294 (dur-o-4,
+    dur-o-5): lens o's wrappers, whose property answers [] or LookupError there, and notes in a list subclass whose
+    __iter__ is Python code, which a read that runs it can take for none. dur-p-1: an application's subclass of the
+    defensive wrapper, whose property only a base class defines."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        class Proxy(ValueError):   # a task wrapper that shows its inner error's notes
+            def __init__(self, inner):
+                super().__init__(inner)
+                self.inner = inner
+
+            @property
+            def __notes__(self):
+                return self.inner.__notes__
+
+        class Quiet(Proxy):   # a defensive one: [] when anything fails, as at the stack's end
+            @property
+            def __notes__(self):
+                try:
+                    str(self.inner)
+                    return self.inner.__notes__
+                except Exception:
+                    return []
+
+        class Inherits(Quiet):   # an application's error under that wrapper: the property is a base class's
+            pass
+
+        class Lookup(Proxy):   # one that reports a failure as its own error type
+            @property
+            def __notes__(self):
+                try:
+                    str(self.inner)
+                    return self.inner.__notes__
+                except RecursionError as e:
+                    raise LookupError("notes unavailable") from e
+
+        class IterNotes(list):   # notes kept in a list subclass whose __iter__ is Python code
+            def __iter__(self):
+                return super().__iter__()
+
+        def listed(inner):
+            e = ValueError("a lookup")
+            e.__notes__ = IterNotes(inner.__notes__)
+            return e
+
+        def held():   # another log's extend(): 2,048 rows, then a bad row; its error, with that call's note
+            side = Timelog(maintenance="disabled", busy_policy="silent")
+            try:
+                side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))
+            except ValueError as e:
+                return e
+            finally:
+                side.close()
+
+        def deep(e):   # each extend() note a loader can read on e, or on a member of it at any depth
+            return noted(e) + [n for x in getattr(e, "exceptions", ()) for n in deep(x)]
+
+        def main():
+            inner = held()
+            out = [noted(inner)]
+            two = [(1, "a"), (2, "b")]
+            leaves = {"wrapper": Proxy, "quiet": Quiet, "inherited": Inherits, "lookup": Lookup,
+                      "list subclass": listed}
+            for shape in (*leaves, *(f"{k} in a group" for k in leaves), "wrapper in a deep group"):
+                err = leaves[shape.split(" in a ")[0]](inner)
+                if " in a " in shape:
+                    err = ExceptionGroup("tasks", [err] if shape.endswith(" a group") else
+                                         [ValueError("a lookup"), ExceptionGroup("loads", [err])])
+
+                class Ts:
+                    def __index__(self, err=err):
+                        raise err
+                for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                          ("delete_range", two, lambda log: log.delete_range(0, Ts())),
+                                          ("delete", two, lambda log: log.delete(0, Ts()))):
+                    out += [(shape, name, type(e).__name__, n == len(rows), deep(e),
+                             type(e).__name__ != "TimelogError" or e.__cause__ is err) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert out[0] == [2048], "trigger not reached: the held error has no extend() note"
+    assert any(s[2] == "RecursionError" for s in out[1:]), "trigger not reached: no write met the stack's end"
+    assert [s for s in out[1:] if s[3:] != [True, [], True]] == []
+
+
+def test_f285_a_group_the_recursion_guard_refuses_comes_as_timelog_error(run_isolated):
+    """F-285 (dur-k-3): near the stack's end the walk's recursion guard refuses to search a group further. The refusal
+    counts as another call's outcome, as the depth and visit bounds do. Counted as nothing found, a group that holds
+    another write's busy error 50 groups down passed, and except* TimelogBusyError read a write that stored nothing,
+    or a delete not applied, as standing. Each group and error carries a note, read with no code run and no
+    exception made: a notes read that fails there counts too (F-288), so only the guard may stop the walk."""
+    out = run_isolated(_EDGE + textwrap.dedent("""
+        busy = Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, time_unit="ms")
+        for i in range(2000):
+            try:
+                busy.append(i, i)
+            except TimelogBusyError:
+                pass
+
+        def group():   # a task's ValueError and, 50 groups down, another write's busy error
+            try:
+                busy.append(0, 0)
+            except TimelogBusyError as e:
+                g = e
+            for _ in range(49):
+                g = ExceptionGroup("writes", [g])
+                g.add_note("a level")
+            v = ValueError("a lookup")
+            v.add_note("a lookup's note")
+            top = ExceptionGroup("tasks", [v, g])
+            top.add_note("a task's note")
+            return top
+
+        class Ts:
+            def __index__(self):
+                raise group()
+
+        def taken(e):   # except* TimelogBusyError runs for e: the write reads as standing
+            ran = []
+            try:
+                raise e
+            except* TimelogBusyError:
+                ran.append(1)
+            except* BaseException:
+                pass
+            return bool(ran)
+
+        def main():
+            out = []
+            for name, rows, write in (("append", [], lambda log: log.append(Ts(), "x")),
+                                      ("delete_range", [(1, "a"), (2, "b")], lambda log: log.delete_range(0, Ts())),
+                                      ("delete", [(1, "a"), (2, "b")], lambda log: log.delete(0, Ts()))):
+                out += [(name, type(e).__name__, n == len(rows), taken(e)) for e, n in at_edge(rows, write)]
+            return out
+        print(json.dumps(run(main)))
+    """))
+    assert any(t == "TimelogError" for _, t, _, _ in out), "trigger not reached: no group converted"
+    assert any(t == "RecursionError" for _, t, _, _ in out), "trigger not reached: no write met the stack's end"
+    assert [s for s in out if s[2:] != [True, False]] == []
+
+
+def test_f289_a_write_imports_no_module(run_isolated):
+    """F-289 (MC-L-1): the notes core imported Python's copy module on the process's first copy. Made near the stack's
+    end, that import could leave CPython's import lock held, and the process hung at its exit. Copy is imported with
+    the module now: a write whose error takes the copy path, through C or the facade, adds no module to sys.modules,
+    even in a process that never kept copy. No function of the facade imports a module but to_numpy() numpy.
+    F-292 (dur-o-1): CPython's display of a write's warning imports linecache and tokenize, the same hang on 3.14; the
+    package imports both, so no warning write adds a module either."""
+    out = run_isolated(textwrap.dedent("""
+        import json, sys, warnings
+        from array import array
+        from timelog import Timelog
+
+        side = Timelog(maintenance="disabled", busy_policy="silent")
+        try:
+            side.extend(iter([*((10_000 + j, j) for j in range(2500)), 7]))   # another extend(): 2,048 rows
+        except ValueError as e:
+            held = e   # held, so a write copies it to drop that note
+        side.close()
+
+        class Ts:
+            def __index__(self):
+                raise held
+
+        sys.modules.pop("copy", None)   # as a process that never imported it
+        before = set(sys.modules)
+        out = []
+        for name, write in (("append", lambda log: log.append(Ts(), "x")), ("delete", lambda log: log.delete(0, Ts()))):
+            log = Timelog(maintenance="disabled")
+            try:
+                write(log)
+            except ValueError as e:
+                out.append([name, type(e) is ValueError and e is not held and e.__cause__ is held, e.__notes__])
+            log.close()
+        out.append(sorted(set(sys.modules) - before))
+
+        warnings.simplefilter("always")   # each warning is shown by CPython's own display, which a hook only counts
+        show, shown = warnings.showwarning, []
+        warnings.showwarning = lambda *a, **k: shown.append(a[1].__name__) or show(*a, **k)
+        for name, write in (("append's time-unit warning", lambda log: log.append(10**16, "us-like")),
+                            ("bulk_append's", lambda log: log.bulk_append(array("q", [10**16]), ["us-like"])),
+                            ("extend's stream's", lambda log: log.extend(iter([(10**16, "us-like")]))),
+                            ("insert_on_error", lambda log: log.extend([(1, "a"), ("x", "b")], insert_on_error=True)),
+                            ("extend_skipped", lambda log: log.extend_skipped),
+                            ("a deprecated keyword",
+                             lambda log: Timelog(maintenance="disabled", adaptive_target_records=1000).close())):
+            log = Timelog(maintenance="disabled")   # no time_unit: a us-like timestamp warns, once per log
+            before, shown[:] = set(sys.modules), []
+            write(log)
+            out.append([name, bool(shown), sorted(set(sys.modules) - before)])
+            log.close()
+        print(json.dumps(out))
+    """))
+    assert out[:2] == [["append", True, []], ["delete", True, []]], f"trigger not reached: no copy made: {out}"
+    assert out[2] == [], f"a write imported {out[2]}"
+    assert [w for w in out[3:] if not w[1]] == [], f"trigger not reached: no warning shown: {out[3:]}"
+    assert [w for w in out[3:] if w[2]] == [], f"a write's warning imported modules: {out[3:]}"
+    import ast
+    import pathlib
+
+    import timelog
+    for path in pathlib.Path(timelog.__file__).parent.glob("*.py"):
+        late = [(f.name, [a.name for a in n.names]) for f in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(f, ast.FunctionDef) for n in ast.walk(f) if isinstance(n, (ast.Import, ast.ImportFrom))]
+        assert late in ([], [("to_numpy", ["numpy"])]), f"{path.name}: a function imports a module: {late}"
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")   # adaptive alpha does nothing (F-213)
+def test_f011_extreme_config_values_are_honoured_or_rejected():
+    # F-011: v1.4.0 used the minimum int as "omitted": window_origin=-2**63, a valid origin, was dropped, and the
+    # minimum of every other numeric option passed its range check unseen and left the default.
+    def l1_segments(origin):
+        log = Timelog(maintenance="disabled", window_size=3600, window_origin=origin, time_unit="s")
+        try:
+            for i in range(20):  # 1_700_000_000 is 800 s into an hour: one window at offset 0, two at offset 1792
+                log.append(1_700_000_000 + 100 * i, i)
+            log.flush()
+            log.compact()
+            while log.maint_step():
+                pass
+            return log.stats()["storage"]["segments_l1"]
+        finally:
+            log.close()
+
+    assert l1_segments(-2**63 + 3600) == 2, "trigger not reached: the grid at offset 1792 splits the records"
+    assert l1_segments(-2**63) == 2  # the same grid; v1.4.0 dropped the origin: 1 segment
+    for kwargs in ({"memtable_max_bytes": -2**63}, {"window_size": -2**63},
+                   {"adaptive": {"min_window": -2**63}}, {"compaction": {"max_inputs": -2**63}},
+                   {"delete_debt_threshold": -1.0}, {"adaptive": {"alpha": -1.0}}):
+        with pytest.raises(ValueError):
+            Timelog(maintenance="disabled", **kwargs)
+
+
+@pytest.mark.parametrize("kwargs, exc, name", [
+    ({"time_unit": None}, TypeError, "time_unit"),
+    ({"memtable_max_bytes": "x"}, TypeError, "memtable_max_bytes"),
+    ({"memtable_max_bytes": 2**70}, OverflowError, "memtable_max_bytes"),
+    ({"window_size": 2**70}, OverflowError, "window_size"),
+    ({"delete_debt_threshold": "x"}, TypeError, "delete_debt_threshold"),
+    ({"adaptive": {"target_records": "x"}}, TypeError, "adaptive['target_records']"),
+])
+def test_f125_type_and_overflow_errors_name_the_parameter(kwargs, exc, name):
+    # F-125 (CP3-B-4): getargs' own text named no parameter: "Timelog() argument 1 must be str, not None" for
+    # time_unit=None, "Python int too large to convert to C ssize_t" for memtable_max_bytes=2**70.
+    with pytest.raises(exc, match=rf"^Timelog\(\) {re.escape(name)}: "):
+        Timelog(maintenance="disabled", **kwargs)
+
+
+def test_f098_with_on_a_never_initialised_log_raises():
+    # CP3-A-7: __enter__ checked only `closed`, which __new__ leaves 0, so `with Timelog.__new__(Timelog):` entered a
+    # log that reports itself closed (F-101 item 4).
+    log = Timelog.__new__(Timelog)
+    with pytest.raises(_timelog.TimelogError, match="^Timelog is closed$"):
+        with log:
+            pass
+
+
+# A config value whose __index__ calls reopen() while the outer reopen() parses its arguments.
+_F005_REENTRANT = textwrap.dedent("""
+    import json, os, threading, time
+    from timelog import Timelog, TimelogError
+
+    def threads(want=None):
+        if not os.path.isdir("/proc/self/task"):
+            return None
+        for _ in range(100):  # a joined thread stays listed for a moment: wait up to 5 s for `want`
+            n = len(os.listdir("/proc/self/task"))
+            if n == want or want is None:
+                break
+            time.sleep(0.05)
+        return n
+
+    def base_threads():  # count once a first thread has come and gone (a TSan runtime adds a helper with it)
+        t = threading.Thread(target=int)
+        t.start()
+        t.join()
+        for _ in range(100):
+            if not os.path.exists(f"/proc/self/task/{t.native_id}"):
+                break
+            time.sleep(0.05)
+        return threads()
+
+    base = base_threads()  # before any log: no worker yet
+    log = Timelog()
+    log.close()
+    refused = []
+
+    class Size:
+        def __index__(self):
+            try:
+                log.reopen()
+            except TimelogError as e:
+                refused.append(str(e))
+            return 1 << 20
+
+    log.reopen(memtable_max_bytes=Size())
+    opened = threads(base + 1) if base else None
+    log.append(1, "x")
+    rows = list(log)
+    log.close()
+    print(json.dumps({"refused": refused, "rows": len(rows), "threads": [base, opened, threads(base)]}))
+""")
+
+
+def test_f005_reentrant_reopen_from_a_conversion_is_refused():
+    # F-005 (a): v1.4.0 let the inner reopen() open an engine, then the outer one overwrote it: one engine and its
+    # worker thread leaked per call.
+    out = _child(_F005_REENTRANT)
+    assert out["refused"] == ["Timelog initialization already in progress"], out
+    assert out["rows"] == 1, out  # the outer engine works
+    base, opened, closed = out["threads"]
+    if base is not None:  # Linux: one worker while open, none after close()
+        assert (opened, closed) == (base + 1, base), out
+
+
+# RLIMIT_NPROC=1: the OS refuses every new thread of this user. The first log starts its worker before the limit.
+_F154_SCRIPT = textwrap.dedent("""
+    import json, resource
+    from timelog import Timelog
+
+    def outcome(fn):
+        try:
+            fn()
+            return "ok"
+        except Exception as e:  # noqa: BLE001 - the parent judges the type and the text
+            return f"{type(e).__name__}: {e}"
+
+    running = Timelog()
+    running.stop_maintenance()
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
+    out = {"open": outcome(Timelog), "start": outcome(running.start_maintenance),
+           "enter": outcome(running.__enter__)}
+    manual = Timelog(maintenance="disabled")
+    manual.append(1, "x")
+    out["manual_len"] = len(manual)
+    manual.close()
+    running.close()
+    print(json.dumps(out))
+""")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_NPROC limits threads only on Linux")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="root is exempt from RLIMIT_NPROC")
+def test_f154_thread_limit_raises_timelog_error():
+    # F-154: a background log whose worker thread cannot start raised SystemError("internal error").
+    out = _child(_F154_SCRIPT)
+    assert out["open"] != "ok", f"trigger not reached: a worker thread started under RLIMIT_NPROC=1 {out}"
+    for key in ("open", "start", "enter"):
+        assert out[key].startswith("TimelogError: could not start the background maintenance thread"), out
+    assert out["manual_len"] == 1, out
+
+
+def test_f028_stats_count_maintenance_failures():
+    # F-028: stats() exposes the worker's failed flush/compaction attempts
+    # (v1.4.0 had no such counter); a healthy log reports none.
+    log = Timelog()
+    try:
+        log.extend([(i, i) for i in range(1000)])
+        log.flush()
+        log.compact()
+        assert log.stats()["operational"]["maintenance_failures"] == 0
+    finally:
+        log.close()
+
+
+def test_f039_stats_bounds_ignore_tombstones():
+    # F-039: stats() bounds are those of the stored records. v1.4.0 included
+    # tombstone extents: a log holding only cutoff(100) (the state every
+    # Timelog(min_ts=100) opened with, F-127) showed [-9223372036854775808..99]
+    # in stats() and repr().
+    log = Timelog(maintenance="disabled")
+    try:
+        log.cutoff(100)
+        s = log.stats()["storage"]
+        assert s["tombstone_count"] == 1, "trigger not reached: no tombstone"
+        assert (s["min_ts"], s["max_ts"]) == (None, None)
+        assert "[" not in repr(log)
+        log.extend([(150, "a"), (160, "b")])
+        log.delete(1000, 2000)
+        log.flush()
+        s = log.stats()["storage"]
+        assert (s["min_ts"], s["max_ts"]) == (150, 160)
+        assert repr(log).endswith(" [150..160]>")
+    finally:
+        log.close()
+
+
+# Payloads whose __del__ calls back into the log (max_ts takes a reader pin,
+# so pin_lock) are released by the drain that follows the flush dropping them.
+# A release under any internal lock deadlocks there (the binding's hard
+# invariant), so the child runs under a timeout.
+_REENTRANT_DEL_SCRIPT = textwrap.dedent("""
+    from timelog import Timelog
+
+    log = Timelog(maintenance="disabled")
+    seen = []
+
+    class Payload:
+        def __del__(self):
+            seen.append(log.max_ts())
+
+    for t in range(100):
+        log.append(t, Payload())
+    log.append(1000, "kept")
+    log.cutoff(100)   # deletes the 100 payload rows
+    log.flush()       # drops them; the drain after it runs each __del__
+    assert len(seen) == 100, ("trigger not reached: payloads released", len(seen))
+    assert seen == [1000] * 100, seen[:3]
+    assert len(log) == 1
+    log.close()
+    print("ok")
+""")
+
+
+def test_f143_payload_del_reenters_the_log_during_release():
+    # F-143: dropped payloads are released with no internal lock held, so a
+    # __del__ may use the log. A release under pin_lock deadlocks on every
+    # build, but the only test of it ran on 3.14t alone.
+    proc = subprocess.run([sys.executable, "-c", _REENTRANT_DEL_SCRIPT], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "ok"), proc.stdout + proc.stderr[-2000:]
+
+
+def test_f040_the_extension_carries_no_test_seams():
+    """F-040: the extension links libtimelog, not the tests' timelog_hooks. nm
+    reads a build tree's module; a wheel's stripped module has no symbols."""
+    nm = shutil.which("nm")
+    if nm is None:
+        pytest.skip("no nm")
+    p = subprocess.run([nm, _timelog.__file__], capture_output=True, text=True)
+    if "no symbols" in p.stderr:
+        pytest.skip("a stripped module: the build tree's run checks it")
+    assert p.returncode == 0, p.stderr
+    seams = sorted(set(re.findall(r" [A-Za-z] (tl_+test_\w+)$", p.stdout, re.M)))
+    assert not seams, f"the extension carries the test seams {', '.join(seams)} (F-040)"
+
+
+def test_f250_a_call_holds_its_keyword_arguments(run_isolated):
+    # F-250 (cp12-d-1): PyArg_ParseTupleAndKeywords borrows from the call's kwargs dict, which gc.get_objects()
+    # reaches, as _thread.start_new_thread's own dict is reachable. A callback inside the call clears it; the call must
+    # still hold every argument it parsed.
+    assert run_isolated(textwrap.dedent("""
+        import array, gc, json, os
+        from timelog import Timelog, _timelog
+        dead = []
+        class S(str):
+            def __del__(self): dead.append(1)
+        class A(array.array):
+            def __del__(self): dead.append(1)
+        class D(dict):
+            def __del__(self): dead.append(1)
+        class Ix:
+            def __init__(self, v, keys=None): self.v, self.keys = v, keys
+            def __index__(self):
+                if self.keys: clear(self.keys)
+                return self.v
+            def __del__(self): dead.append(1)
+        class Seq:
+            def __len__(self): return 2
+            def __getitem__(self, i):
+                if i == 0: clear({"timestamps", "objects"})
+                if i < 2: return i
+                raise IndexError
+        def clear(keys):   # the caller's d and the call's own copy of it
+            for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+                o.clear()
+            if dead:
+                os._exit(3)   # an argument the call still uses was freed
+        log = Timelog(maintenance="disabled")
+        d = dict(time_unit=S("us"), maintenance=S("disabled"),
+                 adaptive=D(target_records=Ix(1000, {"time_unit", "maintenance", "adaptive"})))
+        _timelog.Timelog(**d).close()
+        dead.clear()
+        d = dict(timestamps=A("q", [1, 2]), objects=Seq())
+        log.bulk_append(**d)
+        dead.clear()
+        d = dict(t1=Ix(0, {"t1", "t2", "kind"}), t2=Ix(10), kind=S("segment"))
+        log.page_spans(**d).close()
+        print(json.dumps(len(log)))
+    """)) == 2
+
+
+def test_f250_a_call_parses_its_own_copy_of_the_keywords(run_isolated):
+    # F-250 (cp12f-a-1): the parser looks each keyword up in the dict as it goes, while Timelog()'s converters run
+    # Python. A converter that swaps a later keyword's value in the call's dict handed the parser a value nothing held,
+    # and the next swap freed it. The call parses a copy no Python code can reach, filled without running Python:
+    # PyDict_Copy runs a dict subclass's __getitem__, which can keep the copy and free what it returned.
+    assert run_isolated(textwrap.dedent("""
+        import ctypes, gc, json, os
+        from timelog import Timelog, _timelog
+        keys = {"memtable_max_bytes", "busy_policy", "ooo_budget_bytes"}
+        class Ix:
+            def __index__(self):
+                for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+                    o["busy_policy"] = "".join(("fl", "ush"))
+                return 1 << 20
+        log = _timelog.Timelog(memtable_max_bytes=Ix(), busy_policy="silent", ooo_budget_bytes=Ix())
+        policy = log.busy_policy
+        log.close()
+        kept = []
+        class S(str):
+            def __del__(self): os._exit(3)   # the parsed kind was freed in the call
+        class T:
+            def __index__(self):
+                for c in kept: c["kind"] = "segment"
+                return 0
+        class D(dict):   # passed by reference, as _thread.start_new_thread passes its dict
+            def __iter__(self): return iter(list(dict.keys(self)))
+            def __getitem__(self, k):
+                kept.extend(o for o in gc.get_objects() if type(o) is dict and o.keys() == {"t1", "t2"})
+                return S("segment") if k == "kind" else dict.__getitem__(self, k)
+        call = ctypes.pythonapi.PyObject_Call
+        call.restype, call.argtypes = ctypes.py_object, [ctypes.py_object] * 3
+        log = Timelog(maintenance="disabled")
+        call(log.page_spans, (), D(t1=T(), t2=10, kind="segment")).close()
+        print(json.dumps(policy))
+    """)) == "silent"

@@ -6,25 +6,31 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: sanitizers-${{ github.ref }}
+  # The event too: a release run that calls this from main must not cancel main's push run (workflow_call).
+  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
   UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
 
+permissions:
+  contents: read
+
 jobs:
   sanitizers:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
@@ -104,7 +110,7 @@ jobs:
 
       - name: Upload sanitizer artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sanitizers-failure-logs
           path: |
@@ -114,19 +120,61 @@ jobs:
             ${{ runner.temp }}/sanitizers-pyfacade.log
             ${{ runner.temp }}/sanitizers-demo.log
 
-  thread-sanitizer-subinterpreters:
-    name: thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)
+  thread-sanitizer-core:
+    # The C core suite under ThreadSanitizer (F-059): RelWithDebInfo (-O2, the
+    # shipped code shape), no suppressions file, any report fails its group.
+    # validate_matrix.py's c-tsan leg runs the same build and command locally.
+    name: thread-sanitizer-core (ubuntu-latest)
     runs-on: ubuntu-latest
-    continue-on-error: true
-    env:
-      TSAN_OPTIONS: halt_on_error=1:report_signal_unsafe=0
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Configure (RelWithDebInfo + ThreadSanitizer, core only)
+        run: >
+          cmake -S . -B build-tsan-core -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DTIMELOG_SANITIZER=thread
+          -DTIMELOG_BUILD_PYTHON=OFF
+          -DTIMELOG_BUILD_PY_TESTS=OFF
+          -DTIMELOG_BUILD_DEMOS=OFF
+
+      - name: Build core tests
+        run: cmake --build build-tsan-core --target test_timelog -j 2
+
+      - name: Run core groups under ThreadSanitizer
+        shell: bash
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        # setarch -R disables ASLR: TSan otherwise fails with "unexpected
+        # memory mapping" on recent kernels. The step's status is ctest's,
+        # whatever the shell's pipefail setting (cp2b-a-5).
+        run: |
+          set +e
+          setarch -R ctest --test-dir build-tsan-core -L core_group -j 4 \
+            --output-on-failure --no-tests=error \
+            2>&1 | tee "${RUNNER_TEMP}/tsan-core.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Upload ThreadSanitizer artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tsan-core
+          path: ${{ runner.temp }}/tsan-core.log
+
+  thread-sanitizer-subinterpreters:
+    name: thread-sanitizer-subinterpreters (ubuntu-latest, 3.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14"
           allow-prereleases: true
@@ -154,8 +202,12 @@ jobs:
 
       - name: Run subinterpreter tests under ThreadSanitizer
         shell: bash
+        env:
+          # The same reports, files and gate as the free-threaded job below.
+          TSAN_OPTIONS: "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:ignore_noninstrumented_modules=1:log_path=${{ runner.temp }}/tsan/report"
         run: |
           set +e
+          mkdir -p "${RUNNER_TEMP}/tsan"
           # Keep libtsan scoped to the Python test process. If it is exported
           # through GITHUB_ENV, the Node-based Actions cleanup/upload steps run
           # under TSan and report unrelated V8/libuv races.
@@ -168,35 +220,41 @@ jobs:
               --summary-md "${RUNNER_TEMP}/tsan-subinterpreters.md" \
             2>&1 | tee "${RUNNER_TEMP}/tsan-subinterpreters.log"
           exit_code=${PIPESTATUS[0]}
+          # --gil-build: TSan sees the GIL's mutex, which orders every object
+          # access, so this job counts the races the free-threaded job leaves
+          # out (after a finished thread, in the collector's traversal).
+          python demo/ci/validate_matrix.py tsan-gate \
+            "${RUNNER_TEMP}/tsan-subinterpreters.log" "${RUNNER_TEMP}/tsan" --gil-build || exit 1
           exit $exit_code
 
       - name: Upload ThreadSanitizer artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-subinterpreters
           path: |
             ${{ runner.temp }}/tsan-subinterpreters.json
             ${{ runner.temp }}/tsan-subinterpreters.md
             ${{ runner.temp }}/tsan-subinterpreters.log
+            ${{ runner.temp }}/tsan/
 
   thread-sanitizer-freethreaded:
     # ThreadSanitizer + free-threaded CPython 3.14t. This is the only CI
     # leg that combines genuine Py_GIL_DISABLED parallelism with TSan
     # instrumentation — the right place to surface free-threading races
-    # in the Layer B synchronization primitives. Marked continue-on-error
-    # while 3.14t runner availability and TSan/CPython interaction
-    # stabilize; will become required once consistently green.
+    # in the Layer B synchronization primitives. The interpreter is a stock
+    # build: TSan sees neither its allocator nor its thread joins, so the
+    # gate counts reports as the local ft-tsan leg does (F-084, F-175).
     name: thread-sanitizer-freethreaded (ubuntu-latest, 3.14t)
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14t"
           allow-prereleases: true
@@ -232,17 +290,20 @@ jobs:
             echo "LIBTSAN=${libtsan}" >> "${GITHUB_ENV}"
           fi
 
-      - name: Run freethreading + stress legs under ThreadSanitizer
+      - name: Run freethreading leg under ThreadSanitizer
         shell: bash
         env:
-          TIMELOG_SHORT_STRESS: "1"
-          # log_path routes TSan reports to files (pytest's capture swallows the
-          # inline report). suppressions filters known CPython-internal BRC noise
-          # so only timelog-frame races surface. runner.temp is only valid once a
-          # job is assigned to a runner, so keep this at step scope.
-          TSAN_OPTIONS: "halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:suppressions=${{ github.workspace }}/.tsan-suppressions:log_path=${{ runner.temp }}/tsan-report"
+          # The stress tests run at full depth (F-083).
+          # log_path: the reports go to files (pytest's capture swallows
+          # stderr). exitcode=0: the leg's status stays pytest's (a crash still
+          # fails it) and the gate below counts timelog's reports
+          # (validate_matrix.tsan_findings); there is no suppressions file
+          # (F-084). runner.temp is only valid once a job is assigned to a
+          # runner, so keep this at step scope.
+          TSAN_OPTIONS: "halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:ignore_noninstrumented_modules=1:log_path=${{ runner.temp }}/tsan/report"
         run: |
           set +e
+          mkdir -p "${RUNNER_TEMP}/tsan"
           # setarch -R disables ASLR: TSan otherwise fails with
           # "unexpected memory mapping" on recent kernels.
           setarch -R env \
@@ -255,29 +316,17 @@ jobs:
               --summary-md "${RUNNER_TEMP}/tsan-freethreaded.md" \
             2>&1 | tee "${RUNNER_TEMP}/tsan-freethreaded.log"
           exit_code=${PIPESTATUS[0]}
-          # TSan writes unsuppressed reports to ${RUNNER_TEMP}/tsan-report.<pid>.
-          # Count any surviving TSan report there (not pytest stdout, which
-          # swallows the inline report). Suppressed CPython-BRC noise is excluded
-          # by the suppressions file, so any remaining report is actionable.
-          tsan_reports=0
-          for f in "${RUNNER_TEMP}"/tsan-report.*; do
-            [ -e "${f}" ] || continue
-            n=$(grep -cE "(WARNING|ERROR): ThreadSanitizer" "${f}" || true)
-            tsan_reports=$((tsan_reports + n))
-          done
-          if [ "${tsan_reports}" -gt 0 ]; then
-            echo "::error::ThreadSanitizer reported ${tsan_reports} unsuppressed issues"
-            cat "${RUNNER_TEMP}"/tsan-report.* 2>/dev/null || true
-            exit 1
-          fi
+          python demo/ci/validate_matrix.py tsan-gate \
+            "${RUNNER_TEMP}/tsan-freethreaded.log" "${RUNNER_TEMP}/tsan" || exit 1
           exit $exit_code
 
       - name: Upload ThreadSanitizer artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-freethreaded
           path: |
             ${{ runner.temp }}/tsan-freethreaded.json
             ${{ runner.temp }}/tsan-freethreaded.md
             ${{ runner.temp }}/tsan-freethreaded.log
+            ${{ runner.temp }}/tsan/

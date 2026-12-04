@@ -487,3 +487,24 @@ def test_subinterpreter_bulk_append(compat_runtime, compat_package_root):
         assert tuple(payload[2]) == (50,)
     finally:
         interp.close()
+
+
+def test_f251_two_isolated_interpreters_import_timelog(run_isolated):
+    # F-251 (cp12-c-1): CPython 3.12's and 3.13's _datetime crashes the process in a second isolated interpreter, so the
+    # package must not import datetime. A child process runs it, so a crash fails this test, not the run. 3.12 has
+    # only _xxsubinterpreters, 3.13 and later _interpreters.
+    assert run_isolated(
+        "import json\n"
+        "try:\n"
+        "    import _interpreters as I\n"
+        "    ids, run = [I.create('isolated') for _ in range(2)], I.exec\n"
+        "except ImportError:\n"
+        "    import _xxsubinterpreters as I\n"
+        "    ids, run = [I.create(isolated=True) for _ in range(2)], I.run_string\n"
+        "for i in ids:\n"
+        "    assert run(i, 'from timelog import Timelog\\nwith Timelog() as log:\\n'\n"
+        "                  '    log.append(1, \"a\")\\n    assert list(log) == [(1, \"a\")]') is None\n"
+        "for i in ids:\n"
+        "    I.destroy(i)\n"
+        "print(json.dumps('ok'))\n"
+    ) == "ok"

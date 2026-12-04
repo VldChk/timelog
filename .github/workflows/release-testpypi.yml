@@ -3,33 +3,67 @@ name: Release (TestPyPI)
 on:
   workflow_dispatch:
 
+# Every job reads only; publish-testpypi alone adds an OIDC token. A called workflow runs with its caller's token, so
+# tests-pr and sanitizers never hold one.
+permissions:
+  contents: read
+
+# The dry run of release-pypi.yml on the branch it is dispatched from, with the same gates but the two that need a
+# tag: the tag-on-main check and the tag-equals-version check (F-061).
 jobs:
+  tests:
+    uses: ./.github/workflows/tests-pr.yml
+
+  sanitizers:
+    uses: ./.github/workflows/sanitizers.yml
+
   build-sdist:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
       - name: Install sdist build tools
-        run: python -m pip install --upgrade pip build
+        run: python -m pip install -c .github/release-requirements.txt build twine
 
       - name: Build sdist
+        env:
+          PIP_CONSTRAINT: .github/build-requirements.txt
         run: python -m build --sdist --outdir dist
 
+      - name: Verify sdist metadata
+        run: python -m twine check dist/*
+
+      - name: Verify sdist contents
+        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz
+
+      # The sdist alone builds the package and passes the suite (F-061), as packaging-pr's cp313 leg checks it.
+      - name: Sdist install + tests
+        shell: bash
+        run: |
+          python -m venv .venv-sdist
+          source .venv-sdist/bin/activate
+          python -m pip install --upgrade pip
+          sdist_path="$(ls dist/timelog_lib-*.tar.gz)"
+          python -m pip install "${sdist_path}[test]"
+          python -m pytest python/tests -q -m "not stress"
+
       - name: Upload sdist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdist
           path: dist/*.tar.gz
 
   build-wheels:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -37,24 +71,26 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
       - name: Setup QEMU (Linux cross-arch wheels)
         if: runner.os == 'Linux'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0  # latest floats, and it runs privileged
           platforms: arm64
 
       - name: Install wheel build tools
-        run: python -m pip install --upgrade pip cibuildwheel
+        run: python -m pip install -c .github/release-requirements.txt cibuildwheel
 
       - name: Build wheels
         env:
+          CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt
           CIBW_CONFIG_SETTINGS: >-
             cmake.define.TIMELOG_BUILD_PYTHON=true
             cmake.define.TIMELOG_BUILD_PY_TESTS=false
@@ -65,15 +101,22 @@ jobs:
             cmake.define.TIMELOG_BUILD_SHARED=false
         run: python -m cibuildwheel --output-dir wheelhouse
 
+      # Full RELRO, stack protector and FORTIFY in every Linux wheel, x86_64
+      # and aarch64 (F-085); readelf exists on the Linux runner only.
+      - name: Verify wheel hardening (Linux wheels)
+        if: runner.os == 'Linux'
+        run: python demo/ci/wheel_hardening.py wheelhouse
+
       - name: Upload wheel artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
 
   publish-testpypi:
-    needs: [build-sdist, build-wheels]
+    needs: [tests, sanitizers, build-sdist, build-wheels]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
@@ -82,25 +125,21 @@ jobs:
 
     steps:
       - name: Download sdist artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sdist
           path: dist
 
       - name: Download wheel artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: wheels-*
           path: dist
           merge-multiple: true
 
-      - name: Verify artifacts
-        run: |
-          python -m pip install --upgrade pip twine
-          python -m twine check dist/*
-
+      # The action checks every file's metadata before it uploads (verify-metadata, on by default).
       - name: Publish to TestPyPI (OIDC)
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist

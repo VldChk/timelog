@@ -7,6 +7,8 @@ on:
       - "core/**"
       - "bindings/**"
       - "python/**"
+      - "CMakeLists.txt"
+      - "pyproject.toml"
       - "demo/**"
       - ".github/workflows/benchmark-methodology-pr.yml"
 
@@ -14,9 +16,13 @@ concurrency:
   group: methodology-pr-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   methodology-pr:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,12 +30,20 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
+
+      - name: Install numpy
+        # F4 and F5 read spans as NumPy arrays: without it they pass with 0 records. tests-pr's typing job has this pin.
+        run: python -m pip install numpy==2.5.3
+
+      - name: Install sortedcontainers
+        # The comparison's SortedKeyList cells: without it they report skipped.
+        run: python -m pip install sortedcontainers==2.4.0
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -49,25 +63,37 @@ jobs:
       - name: Run methodology PR profile
         shell: bash
         run: |
+          mkdir -p demo/benchmark_runs
           set +e
           python demo/timelog_benchmark.py \
             --profile pr \
             --data demo/generated_5pct.csv \
+            --no-tracemalloc \
             --export-json demo/benchmark_runs/methodology_pr_${{ runner.os }}.json \
             --export-md demo/benchmark_runs/methodology_pr_${{ runner.os }}.md \
             2>&1 | tee demo/benchmark_runs/methodology_pr_${{ runner.os }}.log
           exit_code=${PIPESTATUS[0]}
-          exit $exit_code
+          exit "$exit_code"
+
+      - name: Run the comparison with plain Python structures
+        # Does every cell of docs/performance.md's comparison work? Smoke size: its timings mean nothing.
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python
+        run: |
+          python demo/compare_baselines.py --smoke --json demo/benchmark_runs/compare_baselines_${{ runner.os }}.json
+          python demo/compare_baselines.py --check demo/benchmark_runs/compare_baselines_${{ runner.os }}.json
 
       - name: Upload benchmark artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: methodology-pr-${{ runner.os }}
           path: |
             demo/benchmark_runs/methodology_pr_${{ runner.os }}.json
             demo/benchmark_runs/methodology_pr_${{ runner.os }}.md
             demo/benchmark_runs/methodology_pr_${{ runner.os }}.log
+            demo/benchmark_runs/compare_baselines_${{ runner.os }}.json
 
       - name: Append summary
         if: always()
@@ -91,11 +117,9 @@ jobs:
                       out.write(f"- summary JSON parse error: {exc}\n")
                   else:
                       counts = d.get("summary", {}).get("gate_counts", {})
-                      throughput = counts.get("throughput", {})
                       correctness = counts.get("correctness", {})
                       complexity = counts.get("complexity", {})
                       out.write(f"- platform: {d.get('platform')}\n")
                       out.write(f"- correctness fail: {correctness.get('fail', 0)}\n")
                       out.write(f"- complexity fail: {complexity.get('fail', 0)}\n")
-                      out.write(f"- throughput warn (advisory): {throughput.get('warn', 0)}\n")
           PY
