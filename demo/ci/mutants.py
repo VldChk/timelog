@@ -4153,7 +4153,32 @@ mut("F-300-other", "py", "killed",
     why="a reopen() whose native open raised closes a log that reads open: another thread's reopen() opened it, that "
         "call and its append returned, and the row is gone "
         "(test_f300_a_reopen_that_raises_leaves_another_call_s_log_open)")
-_F302 = "test_f302_reopen_reads_no_option_it_was_not_passed"
+_F300_OPEN = "        super().__init__(**native)\n" + _F300_STORES
+mut("F-300-floor-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)   # MUTANT: the floor before the open\n"
+     "        super().__init__(**native)\n        self._mostly_ordered_default = mostly_ordered_default\n"
+     "        self._extend_skipped = 0\n        self._options = saved\n"),
+    why="the floor is set before the native open: a reopen() that the open refuses leaves its floor on the closed log, "
+        "and the log that a reopen() from min_ts's __index__ opened gets the outer call's floor, which refuses rows "
+        "its options allow (test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor, "
+        "test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
+mut("F-300-stores-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        self._mostly_ordered_default = mostly_ordered_default   # MUTANT: the stores before the open\n"
+     "        self._extend_skipped = 0\n        super().__init__(**native)\n"
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n        self._options = saved\n"),
+    why="the stores run before the native open: a reopen() that the open refuses resets the closed log's skip counter "
+        "(test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor)")
+mut("F-300-default-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        self._mostly_ordered_default = mostly_ordered_default   # MUTANT: the default before the open\n"
+     "        super().__init__(**native)\n        self._extend_skipped = 0\n"
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n        self._options = saved\n"),
+    why="the default is set before the native open: the log that a reopen() from min_ts's __index__ opened gets the "
+        "outer call's mostly_ordered_default, which its stats() reports "
+        "(test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
+_F302 ="test_f302_reopen_reads_no_option_it_was_not_passed"
 _F302_WHY = "and the log reopens with another value, or fails on an option the call never named"
 mut("F-302", "py", "killed",
     (PYF, "                native[name] = value if name in _TEXT else _read_once(saved, name)\n",

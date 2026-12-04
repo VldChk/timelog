@@ -1655,7 +1655,10 @@ class TestReopenConfig:
     def test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor(self):
         """F-300: the facade converts min_ts itself, before the native open, so a reopen() or configure() whose
         min_ts it refuses opens nothing and saves nothing: the log stays closed with the floor it had, and a reopen()
-        with no argument opens it with that floor."""
+        with no argument opens it with that floor. A good min_ts with an option the native open refuses keeps the
+        floor and the skip counter too: an edit that stored either before that open passed every other test."""
+        import warnings
+
         from timelog import Timelog
 
         log = Timelog(maintenance="disabled", min_ts=5)
@@ -1668,6 +1671,16 @@ class TestReopenConfig:
             log.reopen()
             assert log.min_ts_floor == 5
             log.close()
+        log.reopen()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            log.extend([(6, "a"), ("bad", "b")], insert_on_error=True)
+        log.close()
+        with pytest.raises(ValueError):   # min_ts is good; the native open refuses window_size
+            log.reopen(min_ts=10, window_size=-5)
+        assert log.closed and (log.min_ts_floor, log._options["min_ts"]) == (5, 5), "the refused reopen() set its floor"
+        with pytest.warns(DeprecationWarning):   # the closed log still reads it, docs/python-api.md
+            assert log.extend_skipped == 1, "the refused reopen() reset the skip counter"
 
     def test_f300_a_reopen_that_raises_leaves_another_call_s_log_open(self):
         """F-300: a reopen() whose native open raised opened nothing and closes nothing. Another thread's reopen() can
@@ -1906,7 +1919,8 @@ class TestReopenConfig:
         __index__ calls opens the log, and the outer call raises TypeError("Timelog already initialized"). The
         outer call opened nothing and closes nothing: the inner call's log stays open with its row and options.
         Two edits passed every test of the merge check and closed that log: the closed state read before min_ts
-        runs, and min_ts converted after the native open."""
+        runs, and min_ts converted after the native open. Two more, the floor or the mostly_ordered_default set
+        before the native open, put the outer call's value on that log."""
         from timelog import Timelog
 
         log = Timelog(maintenance="disabled")
@@ -1919,10 +1933,12 @@ class TestReopenConfig:
                 return 5
 
         with pytest.raises(TypeError, match="already initialized"):
-            log.reopen(min_ts=Floor())
+            log.reopen(min_ts=Floor(), mostly_ordered_default=False)
         assert not log.closed, "the outer reopen() closed the log its min_ts reopened"
         assert log.at(42) == ["the inner call's row"]
         assert log._options["window_size"] == 5000
+        assert log.min_ts_floor is None, "the outer reopen() set its floor on the log its min_ts reopened"
+        assert log.stats()["config"]["mostly_ordered_default"] is True, "the outer reopen() set its default there"
         log.close()
 
     def test_f127_min_ts_plants_no_tombstone(self):
