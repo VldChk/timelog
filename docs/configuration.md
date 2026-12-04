@@ -122,8 +122,8 @@ the newest switch. `window_size=3_600_000` on ms data keeps 1.4.0's hour.
 
 The warm-up is the first 2^20 stored records (16 windows' worth for a target
 below 65,536). The first compaction estimates the window, then again each time
-the stored records have doubled, and once when they reach 2^20. The windows
-freeze at the first estimate, from 2^20 stored records on, that finds a
+the stored records have doubled, and once at the warm-up's end. The windows
+freeze at the first estimate at or past the warm-up's end that finds a
 window; after one that finds none, the next compaction estimates again. An
 estimate more than 2x off the window of the newest data can start a new epoch:
 from past the last L1 segment that starts at or below the median new record,
