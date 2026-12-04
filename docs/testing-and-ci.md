@@ -27,13 +27,6 @@
   coverage when the ratchet was set, 93.41 % with the runner's gcc-13, less about 1.4 points. Raise
   the number as tests are added.
 - Docs consistency workflow: `.github/workflows/docs-check.yml`
-- Formal models workflow: `.github/workflows/formal-models.yml`. It runs
-  `docs/internals/formal/cite_check.py`, which fails when the code a model cites
-  has changed, when a citation names no file or no line of it, and when the
-  workflow would not run on a change to a cited file; its `--remap` moves the
-  citations whose code moved unchanged. It then runs the TLC configurations of
-  `docs/internals/formal/ci-models.txt`, each of which must give its listed
-  result, a pass with its listed count of distinct states
 - Security analysis: `.github/workflows/codeql.yml` and `.github/workflows/dependency-review.yml`
 - TestPyPI release workflow: `.github/workflows/release-testpypi.yml`
 - PyPI release workflow: `.github/workflows/release-pypi.yml`

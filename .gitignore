@@ -84,8 +84,6 @@ dist/
 # Temp script files
 *.bat
 *.sh
-!docs/internals/formal/proofs/*.sh
-!docs/internals/formal/proofs/cbmc/*.sh
 
 # Static analysis output
 *.plist

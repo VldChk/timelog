@@ -1585,7 +1585,7 @@ TEST_DECLARE(f196_restart_flushes_runs_left) {
 
 /* FW-1, under F-196: a tl_flush that fails after its own seal asks the worker to flush. 0deec50 asked for nothing, so
  * with sealed_max_runs 1 the run waited for the timed wake-up: the next sealing write said TL_EBUSY and its wait
- * timed out with every row stored (formal-wait's replay, fw1.c). */
+ * timed out with every row stored. */
 TEST_DECLARE(f196_failed_flush_asks_the_worker) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);

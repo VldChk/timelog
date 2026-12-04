@@ -34,7 +34,7 @@
  * shipped constants with 256-byte memtable and pages, 12-record batches. E0-E4 need the small build (ENUM_CFLAGS:
  * TL_MIN_PAGE_ROWS=1 TL_OOO_CHUNK_MIN_RECORDS=2 TL_DEFAULT_OOO_RUN_LIMIT=2 TL_COMPACT_TOMBSTONE_TRIGGER=2
  * TL_POINT_EAGER_MAX=2 TL_POINT_INIT_CAP=1), E5 a build without them (the matrix: the oracle build, ORACLE_CFLAGS).
- * Single-threaded and manual: what needs two threads at once is fuzz_ops' readers and the TLA+ models.
+ * Single-threaded and manual: fuzz_ops' readers cover what needs two threads at once.
  * ponytail: replay from scratch per sequence, no state hashing: slower, but a wrong digest would prune real states. */
 #include <inttypes.h>
 #include <signal.h>
