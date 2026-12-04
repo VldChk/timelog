@@ -4812,6 +4812,12 @@ mut("F-352-stop-search-from-min-ts", "core", "killed",
     _F352,
     why="unit C3's plant: the stop's search starts at the segment's first record, behind the read, and stops every "
         "skip there (the two f352 tests)")
+mut("F-352-stop-past-the-skip", "core", "killed",
+    (_MI, _STOP, _STOP.replace("!bounded);", "bounded);   /* MUTANT: the search runs past a bounded skip */")),
+    only("f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip"),
+    why="unit C3's verifier plant V3: the stop's search runs to +inf on a bounded skip, finds the L1 segment's next "
+        "record, 100,005, past the skip's end, and the seek passes the older L0 segment's live row 100,001 "
+        "(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip)")
 _ABOVE = ("        *out_start = TL_TS_MAX;\n        *out_end = TL_TS_MAX;\n        *end_unbounded = false;\n"
           "        return;\n    }\n    int64_t start")
 mut("F-351-window-above-unbounded", "core", "killed",

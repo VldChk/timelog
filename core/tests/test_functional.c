@@ -2287,7 +2287,9 @@ TEST_DECLARE(f352_a_finished_l1_source_does_not_stop_a_skip) {
  * its rows 0 to 9 and 100,005, so its source is not done when the 500 deleted
  * rows of [40500, 100000) come, and the stop at the segment's first record,
  * behind the read, dropped them one by one. Its first record in the skip is
- * none: one drop and one seek. */
+ * none: one drop and one seek, to the skip's end. The older L0 segment's live
+ * row 100,001 lies between that end and the segment's next record, so a stop
+ * whose search ran past the skip seeked over it. */
 TEST_DECLARE(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -2304,6 +2306,7 @@ TEST_DECLARE(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip) {
     for (tl_ts_t ts = 40000; ts < 41000; ts++) {
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
     }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100001, 100002));     /* live: past the delete, before 100,005 */
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
     TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 40500, 100000));
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
@@ -2323,7 +2326,8 @@ TEST_DECLARE(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip) {
     tl_status_t st = tl_iter_range(snap, 0, 200000, &it);
     tl_record_t rec;
     while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK) {
-        tl_ts_t want = (rows < 10) ? (tl_ts_t)rows : (rows < 510) ? (tl_ts_t)rows - 10 + 40000 : 100005;
+        tl_ts_t want = (rows < 10) ? (tl_ts_t)rows : (rows < 510) ? (tl_ts_t)rows - 10 + 40000
+                     : (rows == 510) ? 100001 : 100005;
         exact = exact && rec.ts == want && rec.handle == (tl_handle_t)want + 1;
         rows++;
     }
@@ -2334,9 +2338,9 @@ TEST_DECLARE(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip) {
     tl_close(tl);
     char msg[200];
     snprintf(msg, sizeof(msg), "F-352: the read gave %llu rows%s, end %d, and dropped %llu deleted records one by "
-             "one; want 511 rows in order, TL_EOF and 1", (unsigned long long)rows, exact ? "" : " not as written",
+             "one; want 512 rows in order, TL_EOF and 1", (unsigned long long)rows, exact ? "" : " not as written",
              (int)st, (unsigned long long)drops);
-    TEST_ASSERT_MSG(exact && st == TL_EOF && rows == 511 && drops == 1, msg);
+    TEST_ASSERT_MSG(exact && st == TL_EOF && rows == 512 && drops == 1, msg);
 }
 
 /* F-049: a point lookup copied every match into one doubling array before it
