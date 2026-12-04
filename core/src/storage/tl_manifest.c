@@ -1,6 +1,12 @@
 #include "tl_manifest.h"
 #include "../internal/tl_refcount.h"
-#include <stdlib.h>  /* qsort */
+#include "../internal/tl_sort.h"
+#include <stdlib.h>  /* bsearch */
+
+#ifdef TL_TEST_HOOKS
+tl_atomic_u32 tl_test_l1_visits_on;   /* tl_manifest.h: the L1 segments a read visits */
+tl_atomic_u64 tl_test_l1_visits;
+#endif
 
 /*===========================================================================
  * Internal: Destroy Manifest (called when refcnt hits 0)
@@ -22,6 +28,9 @@ static void manifest_destroy(tl_manifest_t* m) {
     }
     if (m->l1 != NULL) {
         TL_FREE(alloc, m->l1);
+    }
+    if (m->l1_prefix != NULL) {
+        TL_FREE(alloc, m->l1_prefix);
     }
     TL_FREE(alloc, m);
 }
@@ -102,6 +111,28 @@ size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1) {
     return lo;
 }
 
+size_t tl_manifest_l1_find_window(const tl_manifest_t* m, tl_ts_t ts) {
+    TL_ASSERT(m != NULL);
+
+    /* The last segment whose window starts at or before ts, if its window
+     * reaches ts: windows are sorted by start and disjoint. */
+    size_t lo = 0;
+    size_t hi = m->n_l1;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (m->l1[mid]->window_start <= ts) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) {
+        return m->n_l1;
+    }
+    const tl_segment_t* seg = m->l1[lo - 1];
+    return (ts < seg->window_end) ? lo - 1 : m->n_l1;
+}
+
 /*===========================================================================
  * Builder: Lifecycle
  *
@@ -110,6 +141,8 @@ size_t tl_manifest_l1_find_first_overlap(const tl_manifest_t* m, tl_ts_t t1) {
  * - Segments must remain valid until build() completes or builder is destroyed
  * - On build() success: new manifest acquires refs; caller may release originals
  * - On build() failure: caller still owns segments, must handle cleanup
+ * - build() sorts the removal lists in place by address, add_l1 by address
+ *   and then by window
  * - destroy() frees internal arrays only, does NOT release segments
  *
  * Rollback safety:
@@ -213,15 +246,21 @@ static tl_status_t ensure_capacity(tl_alloc_ctx_t* alloc,
     return TL_OK;
 }
 
-static bool is_in_removal_set(const tl_segment_t* seg,
-                               tl_segment_t* const* remove_arr,
-                               size_t remove_len) {
-    for (size_t i = 0; i < remove_len; i++) {
-        if (remove_arr[i] == seg) {
-            return true;
-        }
-    }
-    return false;
+/* build() sorts the lists whose order does not matter by address, so a
+ * membership test is a bsearch, not a scan (F-047: a compaction that removed
+ * and re-added 100k L1 segments took 13 s). */
+static int compare_seg_addr(const void* a, const void* b) {
+    uintptr_t x = (uintptr_t)*(tl_segment_t* const*)a;
+    uintptr_t y = (uintptr_t)*(tl_segment_t* const*)b;
+    return (x > y) - (x < y);
+}
+
+static void sort_by_addr(tl_segment_t** arr, size_t len) {
+    tl__sort((void*)arr, len, sizeof(*arr), compare_seg_addr);
+}
+
+static bool in_sorted(const tl_segment_t* seg, tl_segment_t* const* arr, size_t len) {
+    return len > 0 && bsearch(&seg, arr, len, sizeof(*arr), compare_seg_addr) != NULL;
 }
 
 /*===========================================================================
@@ -298,7 +337,16 @@ tl_status_t tl_manifest_builder_remove_l1(tl_manifest_builder_t* mb,
  * Builder: Comparator for L1 Sorting
  *===========================================================================*/
 
+#ifdef TL_TEST_HOOKS
+/* Calls of compare_l1_by_window_start: a test counts the sort work of a
+ * build's L1 placement (F-047, CP5-A-4). */
+tl_atomic_u64 tl_test_l1_order_compares;
+#endif
+
 static int compare_l1_by_window_start(const void* a, const void* b) {
+#ifdef TL_TEST_HOOKS
+    tl_atomic_fetch_add_u64(&tl_test_l1_order_compares, 1, TL_MO_RELAXED);
+#endif
     const tl_segment_t* sa = *(const tl_segment_t**)a;
     const tl_segment_t* sb = *(const tl_segment_t**)b;
 
@@ -316,46 +364,48 @@ static int compare_l1_by_window_start(const void* a, const void* b) {
  *===========================================================================*/
 
 /*
- * Each removal must reference a distinct segment present in the base manifest.
- * Catching duplicates and missing entries here keeps count_kept and the later
- * acquire loop from over- or under-counting, which would corrupt refcounts.
+ * Each removal must reference a distinct segment present in the base list;
+ * *kept is the number of base segments that survive, which sizes the new
+ * array. remove_arr is sorted by address, so duplicates are adjacent, and as
+ * base entries are distinct, every removal exists iff remove_len of them are
+ * found. This is also the presence check of a compaction that rebased onto a
+ * newer manifest (F-044): its inputs must all still be there.
  */
 static tl_status_t validate_removals(tl_segment_t* const* base_arr, uint32_t base_len,
-                                      tl_segment_t* const* remove_arr, size_t remove_len) {
-    for (size_t i = 0; i < remove_len; i++) {
-        const tl_segment_t* target = remove_arr[i];
+                                      tl_segment_t* const* remove_arr, size_t remove_len,
+                                      size_t* kept) {
+    size_t found = 0;
+    for (uint32_t k = 0; k < base_len; k++) {
+        found += in_sorted(base_arr[k], remove_arr, remove_len);
+    }
+    *kept = base_len - found;
 
-        for (size_t j = 0; j < i; j++) {
-            if (remove_arr[j] == target) {
-                return TL_EINVAL;
-            }
-        }
-
-        bool found = false;
-        for (uint32_t k = 0; k < base_len; k++) {
-            if (base_arr[k] == target) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+    for (size_t i = 1; i < remove_len; i++) {
+        if (remove_arr[i] == remove_arr[i - 1]) {
             return TL_EINVAL;
         }
     }
-
-    return TL_OK;
+    return (found == remove_len) ? TL_OK : TL_EINVAL;
 }
 
 /*
  * Reject additions that would violate manifest invariants: wrong level,
  * duplicates within the same add list, a segment that is simultaneously
- * being removed, the same segment appearing in both L0 and L1 add lists, or
- * a segment that already exists in the base manifest.
+ * being removed, or a segment that already exists in the base manifest. The
+ * level checks also keep a segment out of both add lists, and a removal (a
+ * base segment) or a base segment of the other level can never match, so
+ * each list is checked against its own level only. add_l1 and the removal
+ * lists are sorted by address; add_l0 keeps its order.
  */
 static tl_status_t validate_adds(const tl_manifest_builder_t* mb) {
+    const tl_manifest_t* base = mb->base;
+
+    /* ponytail: add_l0 holds a flush's segment, so its checks stay linear in
+     * its length. */
     for (size_t i = 0; i < mb->add_l0_len; i++) {
         const tl_segment_t* seg = mb->add_l0[i];
-        if (seg == NULL || seg->level != TL_SEG_L0) {
+        if (seg == NULL || seg->level != TL_SEG_L0 ||
+            in_sorted(seg, mb->remove_l0, mb->remove_l0_len)) {
             return TL_EINVAL;
         }
         for (size_t j = 0; j < i; j++) {
@@ -363,16 +413,8 @@ static tl_status_t validate_adds(const tl_manifest_builder_t* mb) {
                 return TL_EINVAL;
             }
         }
-        if (is_in_removal_set(seg, mb->remove_l0, mb->remove_l0_len) ||
-            is_in_removal_set(seg, mb->remove_l1, mb->remove_l1_len)) {
-            return TL_EINVAL;
-        }
-        if (is_in_removal_set(seg, mb->add_l1, mb->add_l1_len)) {
-            return TL_EINVAL;
-        }
-        if (mb->base != NULL) {
-            if (is_in_removal_set(seg, mb->base->l0, mb->base->n_l0) ||
-                is_in_removal_set(seg, mb->base->l1, mb->base->n_l1)) {
+        for (uint32_t k = 0; base != NULL && k < base->n_l0; k++) {
+            if (base->l0[k] == seg) {
                 return TL_EINVAL;
             }
         }
@@ -380,48 +422,31 @@ static tl_status_t validate_adds(const tl_manifest_builder_t* mb) {
 
     for (size_t i = 0; i < mb->add_l1_len; i++) {
         const tl_segment_t* seg = mb->add_l1[i];
-        if (seg == NULL || seg->level != TL_SEG_L1) {
+        if (seg == NULL || seg->level != TL_SEG_L1 ||
+            (i > 0 && mb->add_l1[i - 1] == seg) ||
+            in_sorted(seg, mb->remove_l1, mb->remove_l1_len)) {
             return TL_EINVAL;
         }
-        for (size_t j = 0; j < i; j++) {
-            if (mb->add_l1[j] == seg) {
-                return TL_EINVAL;
-            }
-        }
-        if (is_in_removal_set(seg, mb->remove_l0, mb->remove_l0_len) ||
-            is_in_removal_set(seg, mb->remove_l1, mb->remove_l1_len)) {
+    }
+    for (uint32_t k = 0; base != NULL && k < base->n_l1; k++) {
+        if (in_sorted(base->l1[k], mb->add_l1, mb->add_l1_len)) {
             return TL_EINVAL;
-        }
-        if (mb->base != NULL) {
-            if (is_in_removal_set(seg, mb->base->l0, mb->base->n_l0) ||
-                is_in_removal_set(seg, mb->base->l1, mb->base->n_l1)) {
-                return TL_EINVAL;
-            }
         }
     }
 
     return TL_OK;
 }
 
-/*
- * Count base segments that survive removal. Caller must have already
- * validated removals so the count is exact and we can size the new arrays
- * with a single allocation.
- */
-static size_t count_kept(tl_segment_t* const* base_arr, uint32_t base_len,
-                          tl_segment_t* const* remove_arr, size_t remove_len) {
-    size_t kept = 0;
-    for (uint32_t i = 0; i < base_len; i++) {
-        if (!is_in_removal_set(base_arr[i], remove_arr, remove_len)) {
-            kept++;
-        }
-    }
-    return kept;
-}
-
 /*===========================================================================
  * Builder: Build
  *===========================================================================*/
+
+/* Generation a was allocated after b. The 32-bit counter wraps, and the live
+ * L0 span stays far below 2^31 (F-197; tl_manifest_validate). */
+static bool gen_after(uint32_t a, uint32_t b) {
+    uint32_t step = a - b;
+    return step != 0 && step <= UINT32_MAX / 2;
+}
 
 tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
                                        tl_manifest_t** out) {
@@ -429,38 +454,30 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
     TL_ASSERT(out != NULL);
 
     tl_alloc_ctx_t* alloc = mb->alloc;
+    tl_status_t st = TL_OK;
 
-    if (mb->base != NULL) {
-        tl_status_t st = validate_removals(mb->base->l0, mb->base->n_l0,
-                                            mb->remove_l0, mb->remove_l0_len);
-        if (st != TL_OK) {
-            return st;
-        }
-        st = validate_removals(mb->base->l1, mb->base->n_l1,
-                                mb->remove_l1, mb->remove_l1_len);
-        if (st != TL_OK) {
-            return st;
-        }
-    } else {
-        /* An initial build has nothing to remove from. */
-        if (mb->remove_l0_len > 0 || mb->remove_l1_len > 0) {
-            return TL_EINVAL;
-        }
-    }
-
-    {
-        tl_status_t st = validate_adds(mb);
-        if (st != TL_OK) {
-            return st;
-        }
-    }
+    /* The order of these lists does not matter (add_l1 is sorted by window
+     * once validated); add_l0 keeps its order. */
+    sort_by_addr(mb->remove_l0, mb->remove_l0_len);
+    sort_by_addr(mb->remove_l1, mb->remove_l1_len);
+    sort_by_addr(mb->add_l1, mb->add_l1_len);
 
     size_t kept_l0 = 0, kept_l1 = 0;
     if (mb->base != NULL) {
-        kept_l0 = count_kept(mb->base->l0, mb->base->n_l0,
-                              mb->remove_l0, mb->remove_l0_len);
-        kept_l1 = count_kept(mb->base->l1, mb->base->n_l1,
-                              mb->remove_l1, mb->remove_l1_len);
+        st = validate_removals(mb->base->l0, mb->base->n_l0,
+                               mb->remove_l0, mb->remove_l0_len, &kept_l0);
+        if (st == TL_OK) {
+            st = validate_removals(mb->base->l1, mb->base->n_l1,
+                                   mb->remove_l1, mb->remove_l1_len, &kept_l1);
+        }
+    } else if (mb->remove_l0_len > 0 || mb->remove_l1_len > 0) {
+        st = TL_EINVAL;   /* An initial build has nothing to remove from. */
+    }
+    if (st == TL_OK) {
+        st = validate_adds(mb);
+    }
+    if (st != TL_OK) {
+        return st;
     }
 
     size_t new_l0_count = kept_l0 + mb->add_l0_len;
@@ -490,50 +507,64 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
 
     if (new_l1_count > 0) {
         m->l1 = TL_NEW_ARRAY(alloc, tl_segment_t*, new_l1_count);
-        if (m->l1 == NULL) {
+        m->l1_prefix = tl__mallocarray(alloc, new_l1_count + 1, sizeof(uint64_t));
+        if (m->l1 == NULL || m->l1_prefix == NULL) {
             if (m->l0 != NULL) TL_FREE(alloc, m->l0);
+            if (m->l1 != NULL) TL_FREE(alloc, m->l1);
+            if (m->l1_prefix != NULL) TL_FREE(alloc, m->l1_prefix);
             TL_FREE(alloc, m);
             return TL_ENOMEM;
         }
     }
 
-    /* L0 ordering is flush order: surviving base segments first (preserving
-     * generation order), new additions appended after. */
+    /* L0 is in generation order, oldest first: surviving base segments keep
+     * theirs, and each addition goes in by its generation (F-044). ponytail:
+     * defensive only. A flush adds the only L0 segments, under flush_mu, so
+     * each addition is the newest and the loop moves nothing; past a 2^31
+     * wrap it would move one, and tl_manifest_validate would not see the wrap. */
     if (new_l0_count > 0) {
         if (mb->base != NULL) {
             for (uint32_t i = 0; i < mb->base->n_l0; i++) {
                 const tl_segment_t* seg = mb->base->l0[i];
-                if (!is_in_removal_set(seg, mb->remove_l0, mb->remove_l0_len)) {
+                if (!in_sorted(seg, mb->remove_l0, mb->remove_l0_len)) {
                     m->l0[m->n_l0++] = tl_segment_acquire((tl_segment_t*)seg);
                 }
             }
         }
         for (size_t i = 0; i < mb->add_l0_len; i++) {
-            m->l0[m->n_l0++] = tl_segment_acquire(mb->add_l0[i]);
+            tl_segment_t* seg = mb->add_l0[i];
+            uint32_t pos = m->n_l0++;
+            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {
+                m->l0[pos] = m->l0[pos - 1];
+                pos--;
+            }
+            m->l0[pos] = tl_segment_acquire(seg);
         }
     } else {
         TL_ASSERT(mb->add_l0_len == 0);
     }
 
-    /* L1 will be re-sorted by window_start below. */
+    /* L1 in window order: the kept base L1 is in window order already, so the
+     * additions, sorted by window, are merged into it. A flush adds none and
+     * sorts nothing (CP5-A-4: 1.4.0 re-sorted all of L1 on every build). */
     if (new_l1_count > 0) {
-        if (mb->base != NULL) {
-            for (uint32_t i = 0; i < mb->base->n_l1; i++) {
-                const tl_segment_t* seg = mb->base->l1[i];
-                if (!is_in_removal_set(seg, mb->remove_l1, mb->remove_l1_len)) {
-                    m->l1[m->n_l1++] = tl_segment_acquire((tl_segment_t*)seg);
-                }
+        tl__sort((void*)mb->add_l1, mb->add_l1_len, sizeof(*mb->add_l1), compare_l1_by_window_start);
+        size_t j = 0;
+        for (uint32_t i = 0; mb->base != NULL && i < mb->base->n_l1; i++) {
+            tl_segment_t* seg = mb->base->l1[i];
+            if (in_sorted(seg, mb->remove_l1, mb->remove_l1_len)) {
+                continue;
             }
+            while (j < mb->add_l1_len && mb->add_l1[j]->window_start < seg->window_start) {
+                m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[j++]);
+            }
+            m->l1[m->n_l1++] = tl_segment_acquire(seg);
         }
-        for (size_t i = 0; i < mb->add_l1_len; i++) {
-            m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[i]);
+        while (j < mb->add_l1_len) {
+            m->l1[m->n_l1++] = tl_segment_acquire(mb->add_l1[j++]);
         }
     } else {
         TL_ASSERT(mb->add_l1_len == 0);
-    }
-
-    if (m->n_l1 > 1) {
-        qsort((void*)m->l1, m->n_l1, sizeof(tl_segment_t*), compare_l1_by_window_start);
     }
 
     /* L1 segments must partition the time domain into non-overlapping
@@ -553,6 +584,19 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
                 tl_manifest_release(m);
                 return TL_EINVAL;
             }
+        }
+    }
+
+    /* L1 summaries (F-089): a count takes the segments inside its range from
+     * the prefix sums, stats the page total, and the merge iterator the largest
+     * watermark of its one L1 source. */
+    if (m->n_l1 > 0) {
+        m->l1_prefix[0] = 0;
+        for (uint32_t i = 0; i < m->n_l1; i++) {
+            const tl_segment_t* seg = m->l1[i];
+            m->l1_prefix[i + 1] = m->l1_prefix[i] + seg->record_count;
+            m->l1_pages_total += seg->page_count;
+            m->l1_max_applied_seq = TL_MAX(m->l1_max_applied_seq, seg->applied_seq);
         }
     }
 
@@ -582,17 +626,18 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_manifest_validate(const tl_manifest_t* m) {
     if (m == NULL) {
         return false;
     }
 
-    /* L0: flush order, so generations are non-decreasing. */
+    /* L0: generation order (the builder places each addition by generation),
+     * so generations are non-decreasing modulo 2^32: the 32-bit counter
+     * wraps, and the live L0 span stays far below 2^31 (compaction always
+     * takes the oldest L0 segments first, F-197). */
     for (uint32_t i = 0; i < m->n_l0; i++) {
         if (m->l0[i] == NULL) {
             return false;
@@ -601,7 +646,8 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
             return false;
         }
 
-        if (i > 0 && m->l0[i]->generation < m->l0[i - 1]->generation) {
+        if (i > 0 &&
+            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {
             return false;
         }
 
@@ -614,11 +660,17 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
      * window must be the very last entry. */
     tl_ts_t prev_window_end = TL_TS_MIN;
     bool prev_window_unbounded = false;
+    uint64_t l1_records = 0;
+    uint64_t l1_pages = 0;
+    tl_seq_t l1_max_seq = 0;
 
     for (uint32_t i = 0; i < m->n_l1; i++) {
-        if (m->l1[i] == NULL) {
+        if (m->l1[i] == NULL || m->l1_prefix[i] != l1_records) {
             return false;
         }
+        l1_records += m->l1[i]->record_count;
+        l1_pages += m->l1[i]->page_count;
+        l1_max_seq = TL_MAX(l1_max_seq, m->l1[i]->applied_seq);
         if (m->l1[i]->level != TL_SEG_L1) {
             return false;
         }
@@ -644,6 +696,10 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
         prev_window_end = m->l1[i]->window_end;
         prev_window_unbounded = m->l1[i]->window_end_unbounded;
     }
+    if ((m->n_l1 > 0 && m->l1_prefix[m->n_l1] != l1_records) ||
+        m->l1_pages_total != l1_pages || m->l1_max_applied_seq != l1_max_seq) {
+        return false;
+    }
 
     /* Cached bounds, if present, must match a fresh scan of the segments. */
     if (m->has_bounds && (m->n_l0 > 0 || m->n_l1 > 0)) {
@@ -666,5 +722,3 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

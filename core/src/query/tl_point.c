@@ -13,7 +13,9 @@
  * Constants
  *===========================================================================*/
 
+#ifndef TL_POINT_INIT_CAP   /* the enumerator's build shrinks it below TL_POINT_EAGER_MAX: a result grows */
 #define TL_POINT_INIT_CAP 8
+#endif
 
 /*===========================================================================
  * Internal Helpers
@@ -50,8 +52,11 @@ static tl_status_t ensure_capacity(tl_point_result_t* result, size_t additional)
     return TL_OK;
 }
 
-/** Append a record to the result. */
+/** Append a record to the result; TL_EOVERFLOW past TL_POINT_EAGER_MAX (F-049). */
 static tl_status_t add_record(tl_point_result_t* result, tl_ts_t ts, tl_handle_t handle) {
+    if (result->count == TL_POINT_EAGER_MAX) {
+        return TL_EOVERFLOW;
+    }
     tl_status_t st = ensure_capacity(result, 1);
     if (st != TL_OK) {
         return st;
@@ -283,6 +288,7 @@ static tl_seq_t segment_tomb_seq_at(const tl_segment_t* seg, tl_ts_t ts) {
 /**
  * Maximum tombstone seq covering `ts` across every source in the
  * snapshot. Bounds-prunes sources whose [min_ts, max_ts] excludes ts.
+ * L1 segments hold no tombstones (both L1 builders, tl_segment_validate).
  *
  * Returning the per-source maximum is what lets the caller decide
  * visibility row-by-row: a row with watermark w is dropped iff
@@ -317,15 +323,6 @@ static tl_seq_t max_tomb_seq_at(const tl_snapshot_t* snap, tl_ts_t ts) {
 
     for (size_t i = 0; i < tl_manifest_l0_count(manifest); i++) {
         seq = segment_tomb_seq_at(tl_manifest_l0_get(manifest, i), ts);
-        if (seq > max_seq) {
-            max_seq = seq;
-        }
-    }
-
-    /* L1 segments are tombstone-free by invariant, but check
-     * defensively to stay correct if that ever changes. */
-    for (size_t i = 0; i < tl_manifest_l1_count(manifest); i++) {
-        seq = segment_tomb_seq_at(tl_manifest_l1_get(manifest, i), ts);
         if (seq > max_seq) {
             max_seq = seq;
         }

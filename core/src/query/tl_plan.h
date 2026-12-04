@@ -54,7 +54,24 @@ typedef struct tl_iter_source {
 
     /* Tombstone watermark for immutable sources (segments/memruns). */
     tl_seq_t watermark;
+
+    /* The L1 source (F-089), NULL for every other source. L1 is sorted and
+     * disjoint, so one segment source walks the segments a range overlaps in
+     * window order: on EOF it opens segment l1_next, a seek binary-searches
+     * the catalog. priority and watermark follow the segment it reads. */
+    const tl_manifest_t* l1;
+    size_t               l1_next;
 } tl_iter_source_t;
+
+/**
+ * Point the L1 source src (src->l1 set) at the first segment from index i on
+ * that holds a record in [t1, t2), or [t1, +inf) when t2_unbounded: its
+ * segment iterator, priority (generation) and watermark (applied_seq). It
+ * stops at the first segment that starts at or past t2. Returns false when no
+ * segment is left; the source is then exhausted.
+ */
+bool tl_iter_source_l1_open(tl_iter_source_t* src, size_t i,
+                            tl_ts_t t1, tl_ts_t t2, bool t2_unbounded);
 
 /*---------------------------------------------------------------------------
  * Query Plan Structure
@@ -77,11 +94,11 @@ typedef struct tl_plan {
     size_t          source_count;
     size_t          source_capacity;
 
-    /* Tombstone intervals from all sources.
-     * Merged and sorted for efficient filtering.
-     * Intervals are COPIED into this array. */
-    tl_interval_t*  tombstones;
-    size_t          tomb_count;
+    /* The deletes over the range, canonical and unclipped (F-102): when one
+     * source holds them all, tombs views that source's array, which lives as
+     * long as the snapshot; otherwise it views their union in tomb_buf. */
+    tl_intervals_imm_t tombs;
+    tl_intervals_t     tomb_buf;
 
     /* True iff the active memview was added as a source (per-record
      * watermarks). Set ONLY when the active source is actually added
@@ -98,10 +115,12 @@ typedef struct tl_plan {
  * Build a query plan from a snapshot.
  *
  * This function:
- * 1. Prunes segments that don't overlap [t1, t2)
+ * 1. Prunes segments that don't overlap [t1, t2); all of L1 is one source
+ *    that starts at the first segment reaching t1 (F-089)
  * 2. Prunes memruns that don't overlap [t1, t2)
  * 3. Creates iterators for overlapping sources
- * 4. Collects and clips tombstone intervals
+ * 4. Collects the tombstone intervals over the range (L1 holds none), in
+ *    place when one source holds them (tl_snapshot_tombstones)
  *
  * @param plan         Plan to initialize
  * @param snapshot     Source snapshot (must remain valid)
@@ -149,13 +168,13 @@ TL_INLINE tl_iter_source_t* tl_plan_source(tl_plan_t* plan, size_t idx) {
 /** Get tombstone intervals. */
 TL_INLINE const tl_interval_t* tl_plan_tombstones(const tl_plan_t* plan) {
     TL_ASSERT(plan != NULL);
-    return plan->tombstones;
+    return plan->tombs.data;
 }
 
 /** Get tombstone count. */
 TL_INLINE size_t tl_plan_tomb_count(const tl_plan_t* plan) {
     TL_ASSERT(plan != NULL);
-    return plan->tomb_count;
+    return plan->tombs.len;
 }
 
 /** Check if plan is empty (no data sources). */

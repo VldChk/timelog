@@ -9,10 +9,6 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct {
     int initialized;
     PyObject* exc_timelog_error;
@@ -23,6 +19,7 @@ typedef struct {
     PyObject* type_pagespan_iter;
     PyObject* type_pagespan_objects_view;
     PyObject* type_pagespan_objects_view_iter;
+    PyObject* copy_module;   /* Python's copy, imported at exec: no write imports a module (F-289) */
 } tl_py_module_state_t;
 
 /* The project floor is Python 3.12 (pyproject requires-python >= 3.12), so the
@@ -75,10 +72,6 @@ int TlPy_Test_ExecModule(PyObject* module);
 void TlPy_Test_SetExecFailpoint(tl_py_module_failpoint_t failpoint);
 int TlPy_Test_ModuleDeclaresPerInterpreterGil(void);
 Py_ssize_t TlPy_Test_ModuleStateSize(void);
-#endif
-
-#ifdef __cplusplus
-}
 #endif
 
 #endif /* TL_PY_MODULE_STATE_H */

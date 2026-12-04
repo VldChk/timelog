@@ -3,108 +3,162 @@
 
 #include <Python.h>
 #include <pythread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 
-/* Python 3.12 fallback for Py_IsFinalizing (3.13+ public API). */
+/* Runtime finalization: Py_IsFinalizing (3.13+) is 3.12's exported _Py_IsFinalizing. Neither calls Python, touches
+ * the error indicator or needs an attached thread state (F-162: 3.12 used to call sys.is_finalizing()). */
 #if PY_VERSION_HEX < 0x030D0000
-static inline int tl_py_is_finalizing_compat(void)
-{
-    PyObject* func = PySys_GetObject("is_finalizing"); /* borrowed */
-    if (func == NULL) {
-        return 1;
-    }
-    PyObject* res = PyObject_CallNoArgs(func);
-    if (res == NULL) {
-        PyErr_Clear();
-        return 1;
-    }
-    int is_final = PyObject_IsTrue(res);
-    Py_DECREF(res);
-    if (is_final < 0) {
-        PyErr_Clear();
-        return 1;
-    }
-    return is_final;
-}
-#define TL_PY_IS_FINALIZING() tl_py_is_finalizing_compat()
+#define TL_PY_IS_FINALIZING() _Py_IsFinalizing()
 #else
 #define TL_PY_IS_FINALIZING() Py_IsFinalizing()
 #endif
 
+/* PyDict_GetItemStringRef (3.13+) on every version: 1 and a new reference in *out when found, 0 when absent, -1 with
+ * an exception set on error. 3.12's PyDict_GetItemString swallows errors, so a MemoryError read as "absent" (F-162). */
+static inline int tl_py_dict_get_string_ref(PyObject* dict, const char* key, PyObject** out)
+{
+#if PY_VERSION_HEX >= 0x030D0000
+    return PyDict_GetItemStringRef(dict, key, out);
+#else
+    *out = NULL;
+    PyObject* k = PyUnicode_FromString(key);
+    if (k == NULL) {
+        return -1;
+    }
+    PyObject* v = PyDict_GetItemWithError(dict, k); /* borrowed; 3.12 has no free-threaded build */
+    Py_DECREF(k);
+    if (v == NULL) {
+        return PyErr_Occurred() ? -1 : 0;
+    }
+    *out = Py_NewRef(v);
+    return 1;
+#endif
+}
+
+/* PyObject_GetOptionalAttr (3.13+) is 3.12's exported _PyObject_LookupAttr: 1 and a new reference in *out when found,
+ * 0 when absent, which makes no AttributeError, -1 with an exception set on error. */
+#if PY_VERSION_HEX >= 0x030D0000
+#define TL_PY_GET_OPTIONAL_ATTR(obj, name, out) PyObject_GetOptionalAttr((obj), (name), (out))
+#else
+#define TL_PY_GET_OPTIONAL_ATTR(obj, name, out) _PyObject_LookupAttr((obj), (name), (out))
+#endif
+
+#ifndef TL_PY_TSAN_ENABLED
+#  if defined(__has_feature)
+#    if __has_feature(thread_sanitizer)
+#      define TL_PY_TSAN_ENABLED 1
+#    endif
+#  endif
+#  if !defined(TL_PY_TSAN_ENABLED) && defined(__SANITIZE_THREAD__)
+#    define TL_PY_TSAN_ENABLED 1
+#  endif
+#  if !defined(TL_PY_TSAN_ENABLED)
+#    define TL_PY_TSAN_ENABLED 0
+#  endif
+#endif
+
+#if TL_PY_TSAN_ENABLED
+/* CPython critical sections live in libpython, which stock and CI interpreters
+ * do not compile with TSan. Mirror their synchronization edges so TSan can see
+ * the protection around the fields they guard. */
+void __tsan_acquire(void* addr);
+void __tsan_release(void* addr);
+#define TL_PY_TSAN_ACQUIRE(addr) __tsan_acquire((void*)(addr))
+#define TL_PY_TSAN_RELEASE(addr) __tsan_release((void*)(addr))
+#else
+#define TL_PY_TSAN_ACQUIRE(addr) ((void)(addr))
+#define TL_PY_TSAN_RELEASE(addr) ((void)(addr))
+#endif
+
 /*===========================================================================
- * Mutex compat — PyMutex (3.13+) vs PyThread_type_lock fallback (3.12)
+ * Binding mutex (pin_lock, live_lock): a yield spinlock on every version
  *
- * Both branches expose:
- *   tl_py_mutex_t           opaque storage type (embed by value)
- *   tl_py_mutex_init(m)     returns 0 on success, -1 on failure
- *   tl_py_mutex_deinit(m)   releases resources (NULL-safe)
- *   TL_PY_MUTEX_LOCK(m)     blocking acquire
- *   TL_PY_MUTEX_UNLOCK(m)   release
+ *   tl_py_mutex_t           embed by value; nothing to free
+ *   tl_py_mutex_init(m)     cannot fail
+ *   TL_PY_MUTEX_LOCK(m)     acquire ordering; spins, yielding the CPU, never parks
+ *   TL_PY_MUTEX_UNLOCK(m)   release ordering
  *
- * Memory model:
- *   Acquire is a full memory barrier; release pairs with acquire on any
- *   other thread's acquire of the same mutex. PyMutex (3.13+) and
- *   PyThread_type_lock both honor this.
- *
- * Failure model:
- *   PyMutex is statically zero-initializable so init cannot fail on 3.13+.
- *   The 3.12 fallback allocates a PyThread_type_lock and CAN fail;
- *   callers MUST check the int return.
+ * A waiter never detaches its thread state (F-167). A contended PyMutex parked
+ * detached, and CPython handed it to a waiter parked for more than 1 ms before
+ * that waiter re-attached; a daemon thread that re-attaches once interpreter
+ * finalization has begun is frozen for ever, so it froze owning the lock and a
+ * teardown hook that needed the lock hung. A waiter that stays attached cannot
+ * be frozen owning the lock. The price: it holds up a stop-the-world until it
+ * has the lock, hence the holder rule in py_handle.h. With a GIL the lock is
+ * never contended (a holder keeps the GIL for its whole section).
+ * PyThread_type_lock also waits attached, but a lock pair costs ~175 more
+ * instructions on 3.14t (a call into libpython, a clock read, two semaphore
+ * operations) and min_ts takes two pairs.
+ * ponytail: a spin, no queue. A waiter burns a CPU for as long as a long hold
+ * lasts: a live-table rebuild, O(the table), which only a write runs (a
+ * growth, or the shrink after deletes) and a write of at most 4096 payloads
+ * runs with core_lock released (F-173). The other holds are bounded: a write
+ * registers at most 4096 payloads per live_lock hold (F-211); a drain looks up
+ * the epochs of at most 4096 nodes per live_lock hold, gates as many per
+ * pin_lock hold and drops one payload per live_lock hold; release_all only
+ * detaches the tables; a reader exit is O(1) (F-171 c). Park attached (futex) if a long hold ever shows in a profile.
  *===========================================================================*/
 
-#if PY_VERSION_HEX >= 0x030D0000
+typedef struct {
+    atomic_int held;                 /* 1 while owned */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    _Atomic(uint64_t) ops;           /* test builds: acquisitions */
+    _Atomic(uint64_t) max_hold_ns;   /* test builds: the longest hold */
+    _Atomic(uint64_t) max_steps;     /* test builds: the most work in one hold (TL_PY_MUTEX_NOTE_STEPS) */
+    uint64_t since_ns;               /* test builds: start of the current hold (the holder's) */
+#endif
+} tl_py_mutex_t;
 
-typedef PyMutex tl_py_mutex_t;
-
-static inline int tl_py_mutex_init(tl_py_mutex_t* m)
+/* Test builds: the holder records the work units of its hold (pin_lock: the
+ * pin-list steps of a drain gate; live_lock: the payloads a write registers),
+ * for Timelog._lock_stats(). Written only by holders. */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+static inline void tl_py_test_note_max(_Atomic(uint64_t)* mx, uint64_t v)
 {
-    /* PyMutex is statically zero-initializable. Be explicit. */
-    PyMutex zero = {0};
-    *m = zero;
-    return 0;
-}
-static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
-{
-    (void)m; /* PyMutex needs no explicit teardown. */
-}
-#define TL_PY_MUTEX_LOCK(m)   PyMutex_Lock(m)
-#define TL_PY_MUTEX_UNLOCK(m) PyMutex_Unlock(m)
-
-/* Non-blocking acquire: succeed only from the fully-unlocked state. This is
- * exactly PyMutex_Lock's documented inline fast path (cpython/lock.h: CAS
- * _bits UNLOCKED->LOCKED) minus the parking slow path. Used by tp_traverse,
- * which must NEVER park: during a free-threaded stop-the-world collection
- * the lock holder may be a frozen thread that cannot run to release it. */
-static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
-{
-    uint8_t expected = _Py_UNLOCKED;
-    return _Py_atomic_compare_exchange_uint8(&m->_bits, &expected, _Py_LOCKED);
-}
-
-#else /* PY_VERSION_HEX < 0x030D0000 */
-
-typedef PyThread_type_lock tl_py_mutex_t;
-
-static inline int tl_py_mutex_init(tl_py_mutex_t* m)
-{
-    *m = PyThread_allocate_lock();
-    return *m == NULL ? -1 : 0;
-}
-static inline void tl_py_mutex_deinit(tl_py_mutex_t* m)
-{
-    if (*m != NULL) {
-        PyThread_free_lock(*m);
-        *m = NULL;
+    if (v > atomic_load_explicit(mx, memory_order_relaxed)) {
+        atomic_store_explicit(mx, v, memory_order_relaxed);
     }
 }
-#define TL_PY_MUTEX_LOCK(m)   ((void)PyThread_acquire_lock(*(m), WAIT_LOCK))
-#define TL_PY_MUTEX_UNLOCK(m) PyThread_release_lock(*(m))
+#define TL_PY_MUTEX_NOTE_STEPS(m, k) tl_py_test_note_max(&(m)->max_steps, (uint64_t)(k))
+#else
+#define TL_PY_MUTEX_NOTE_STEPS(m, k) ((void)(k))
+#endif
 
-static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
+void tl_py_mutex_wait(tl_py_mutex_t* m);      /* py_handle.c: the contended path */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+void tl_py_mutex_note_lock(tl_py_mutex_t* m);    /* py_handle.c: count and time each hold */
+void tl_py_mutex_note_unlock(tl_py_mutex_t* m);
+#endif
+
+static inline void tl_py_mutex_init(tl_py_mutex_t* m)
 {
-    return PyThread_acquire_lock(*(m), NOWAIT_LOCK) == PY_LOCK_ACQUIRED;
+    atomic_init(&m->held, 0);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    atomic_init(&m->ops, 0);
+    atomic_init(&m->max_hold_ns, 0);
+    atomic_init(&m->max_steps, 0);
+    m->since_ns = 0;
+#endif
 }
-
-#endif /* PY_VERSION_HEX */
+static inline void tl_py_mutex_lock(tl_py_mutex_t* m)
+{
+    if (atomic_exchange_explicit(&m->held, 1, memory_order_acquire) != 0) {
+        tl_py_mutex_wait(m);
+    }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    tl_py_mutex_note_lock(m);
+#endif
+}
+static inline void tl_py_mutex_unlock(tl_py_mutex_t* m)
+{
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    tl_py_mutex_note_unlock(m);
+#endif
+    atomic_store_explicit(&m->held, 0, memory_order_release);
+}
+#define TL_PY_MUTEX_LOCK(m)   tl_py_mutex_lock(m)
+#define TL_PY_MUTEX_UNLOCK(m) tl_py_mutex_unlock(m)
 
 /*===========================================================================
  * Critical-section compat — Py_BEGIN_CRITICAL_SECTION (3.13+)
@@ -144,33 +198,6 @@ static inline int tl_py_mutex_trylock(tl_py_mutex_t* m)
  *       waiting on this CS, and doing so closes the close-vs-iternext UAF
  *       window. Do NOT generalize this to other tl_* calls that may block.
  *===========================================================================*/
-
-#ifndef TL_PY_TSAN_ENABLED
-#  if defined(__has_feature)
-#    if __has_feature(thread_sanitizer)
-#      define TL_PY_TSAN_ENABLED 1
-#    endif
-#  endif
-#  if !defined(TL_PY_TSAN_ENABLED) && defined(__SANITIZE_THREAD__)
-#    define TL_PY_TSAN_ENABLED 1
-#  endif
-#  if !defined(TL_PY_TSAN_ENABLED)
-#    define TL_PY_TSAN_ENABLED 0
-#  endif
-#endif
-
-#if TL_PY_TSAN_ENABLED
-/* CPython critical sections live in libpython, which local/CI pyenv builds may
- * not compile with TSan. Mirror those synchronization edges so TSan can see the
- * protection around Timelog extension-object fields. */
-void __tsan_acquire(void* addr);
-void __tsan_release(void* addr);
-#define TL_PY_TSAN_ACQUIRE(addr) __tsan_acquire((void*)(addr))
-#define TL_PY_TSAN_RELEASE(addr) __tsan_release((void*)(addr))
-#else
-#define TL_PY_TSAN_ACQUIRE(addr) ((void)(addr))
-#define TL_PY_TSAN_RELEASE(addr) ((void)(addr))
-#endif
 
 #if PY_VERSION_HEX >= 0x030D0000
 #define TL_PY_OBJ_LOCK(obj)                                           \
@@ -266,6 +293,51 @@ void __tsan_release(void* addr);
     }
 
 /*
+ * A list for n items that fails cleanly (F-295). Free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, releases a
+ * list it could not take from its free list before it sets the list's item pointer, when the item array cannot be
+ * allocated; list_dealloc then reads stale bytes as items, and the process crashes. There a list starts empty and
+ * grows by tl_py_list_put's appends, whose failure leaves it whole; GIL builds preallocate. *cap gets the slots that
+ * tl_py_list_put fills in place.
+ */
+static inline PyObject* tl_py_list_new(Py_ssize_t n, Py_ssize_t* cap)
+{
+#ifdef Py_GIL_DISABLED
+    n = 0;
+#endif
+    *cap = n;
+    return PyList_New(n);
+}
+
+/* Puts item, a new reference it steals, at index i of a tl_py_list_new list: in place below cap, else appended. -1
+ * with an error set when the append fails. */
+static inline int tl_py_list_put(PyObject* list, Py_ssize_t i, Py_ssize_t cap, PyObject* item)
+{
+    if (i < cap) {
+        PyList_SET_ITEM(list, i, item);
+        return 0;
+    }
+    int rc = PyList_Append(list, item);
+    Py_DECREF(item);
+    return rc;
+}
+
+/* PySequence_Tuple, which 3.14 and 3.15 build through PyList_New(16) for an iterable of more than 8 items that is not a
+ * list or a tuple (F-295): on free-threaded builds such an iterable goes through PySequence_List's list, which grows by
+ * appends, and that list's tuple. */
+static inline PyObject* tl_py_sequence_tuple(PyObject* v)
+{
+#ifdef Py_GIL_DISABLED
+    if (!PyList_CheckExact(v) && !PyTuple_CheckExact(v)) {
+        PyObject* list = PySequence_List(v);
+        PyObject* t = list != NULL ? PyList_AsTuple(list) : NULL;
+        Py_XDECREF(list);
+        return t;
+    }
+#endif
+    return PySequence_Tuple(v);
+}
+
+/*
  * Shared __enter__ for context-manager heap types whose entry is exactly
  * "return self" (PageSpan, TimelogIter, PageSpanIter). PyTimelog's __enter__
  * is deliberately NOT a user — it also restarts maintenance.
@@ -274,6 +346,24 @@ static inline PyObject* tl_py_enter_self(PyObject* self, PyObject* noargs)
 {
     (void)noargs;
     return Py_NewRef(self);
+}
+
+/*
+ * Shared __reduce__ of the reader types (TimelogIter, PageSpanIter, PageSpan,
+ * PageSpanObjectsView): a reader views a live snapshot, so pickle.dumps (every
+ * protocol), copy.copy and copy.deepcopy raise TypeError (F-133). Without it,
+ * copyreg pickled protocols 0-1 through object, and the payload failed only at
+ * pickle.loads.
+ */
+static inline PyObject* tl_py_reduce_refuse(PyObject* self, PyObject* noargs)
+{
+    (void)noargs;
+    PyObject* name = PyType_GetName(Py_TYPE(self));
+    if (name != NULL) {
+        PyErr_Format(PyExc_TypeError, "cannot pickle '%U' object", name);
+        Py_DECREF(name);
+    }
+    return NULL;
 }
 
 #endif /* TIMELOGPY_PY_COMPAT_H */

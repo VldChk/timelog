@@ -13,24 +13,29 @@
  *   from independent threads.
  *
  *   The binding's internal synchronization layers:
- *     - per-instance core_lock (PyThread_type_lock)
+ *     - per-instance core_lock (PyThread_type_lock), held only briefly
+ *     - per-instance op token (op_busy + op_lock) for long engine calls
  *     - atomic mirrors for the hot-path closed/tl fields
  *     - per-object Py_BEGIN_CRITICAL_SECTION on mutable extension fields
  *     - live_lock on the handle context's live-handle table
+ *     - pin_lock on the handle context's open readers (the interval gate)
  *     - atomic refcount on the core tl_pagespan_owner
- *     - lock-free retired-stack between maintenance thread and drain
+ *     - lock-free retired-stack between the engine threads that drop
+ *       records (on_drop_handle) and the drain
  *
  *   Thread states required, not the GIL: Python C-API access requires an
  *   attached thread state on the owning interpreter. The binding detaches
  *   the active thread state, releasing a GIL where present, around long
  *   core calls such as flush(), compact(), maint_step(), stop_maintenance(),
- *   and explicit close(). Iterator range-count precomputation deliberately
- *   stays attached (per-creation detach reset GIL fairness timers and let a
- *   hot reader loop starve the writer; v1.3 fix). Finalizer and dealloc
- *   cleanup keep the thread state attached.
+ *   a write's backpressure wait (F-003) and explicit close(); the long calls
+ *   hold the op token, not core_lock, so other threads' reads never wait for
+ *   them (F-002). The lazy range count of len(it) and repr(it)
+ *   deliberately stays attached (a detach per call reset GIL fairness
+ *   timers and let a hot reader loop starve the writer; v1.3 fix).
+ *   Finalizer and dealloc cleanup keep the thread state attached.
  *
  *   Supported builds:
- *     - Regular CPython 3.12-3.14 (single interpreter).
+ *     - Regular CPython 3.12-3.15 (single interpreter).
  *     - Isolated subinterpreters with per-interpreter GIL (3.12+).
  *     - Free-threaded CPython 3.14t (Py_GIL_DISABLED=1): the module's
  *       PyModuleDef declares Py_mod_gil = Py_MOD_GIL_NOT_USED.
@@ -61,10 +66,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct tl_py_engine_ctx {
     _Atomic(uint64_t) refcnt;
     tl_timelog_t* tl;
@@ -79,8 +80,8 @@ typedef struct tl_py_engine_ctx {
  * WAS successfully inserted, but backpressure occurred. This is NOT a
  * failure - the data is in the engine.
  *
- * Note: TL_EBUSY can also be returned by flush/maintenance publish retries
- * (safe to retry). Busy policy only applies to write operations.
+ * Note: tl_flush and tl_maint_step no longer return TL_EBUSY for a publish
+ * conflict (F-044). Busy policy only applies to write operations.
  *
  * Policy options:
  * - RAISE:  Raise TimelogBusyError (record IS inserted)
@@ -126,6 +127,14 @@ typedef struct {
     _Atomic(uint8_t) closed;
 
     /**
+     * 1 while __init__ / reopen() runs (F-005). Set by a compare-and-swap
+     * from 0 before anything else, cleared on every return: a second
+     * initializer (re-entrant from a conversion callback, or concurrent)
+     * is refused instead of overwriting the first one's engine.
+     */
+    _Atomic(uint8_t) initializing;
+
+    /**
      * Refcounted handle/lifetime context.
      * Iterators and PageSpan owner hooks hold independent references so GC
      * clearing a Timelog cannot invalidate active snapshot pins.
@@ -149,20 +158,44 @@ typedef struct {
     tl_py_engine_ctx_t* engine_ctx;
 
     /**
-     * Per-instance lock to serialize all core calls.
-     * Protects against concurrent use while GIL is released.
+     * Per-instance lock around every engine entry and lifecycle step. Held
+     * only for short attached sections: never across a detach (F-002).
      */
     PyThread_type_lock core_lock;
+
+    /**
+     * The op token (F-002): one thread at a time runs a long engine call
+     * (flush, compact, maint_step, stop_maintenance) detached WITHOUT
+     * core_lock, so readers and getters keep running.
+     * The holder sets op_busy under core_lock and holds op_lock for the
+     * whole call; it clears op_busy, then releases op_lock, before it
+     * re-attaches. Writers and lifecycle calls wait until op_busy is clear
+     * (tl_py_lock_writable), so writes and long calls stay mutually
+     * exclusive as the engine requires; readers never look at it. op_lock is
+     * allocated next to core_lock, kept across reopen, freed in tp_dealloc.
+     */
+    _Atomic(uint8_t) op_busy;
+    PyThread_type_lock op_lock;
+
+    /**
+     * The unit hint (F-216): 1 while the log, opened without time_unit, has
+     * not warned that a timestamp looks like us or ns (tl_py_unit_check).
+     * Stored under core_lock at every (re)open; read relaxed and cleared by
+     * an exchange on the write paths, without core_lock.
+     */
+    _Atomic(uint8_t) unit_hint;
 
     /**
      * Config introspection (stored for Python access).
      * Set during init. `time_unit` is read on the append auto-timestamp hot
      * path (tl_py_now_ts) without core_lock, so it is atomic: written with
-     * release at (re)open, read with acquire. `maint_mode` is touched only by
-     * its getter, so it stays a plain field.
+     * release at (re)open, read with acquire. `maint_mode` and `busy_policy`
+     * are read without core_lock too (getters, __enter__, the busy path), so
+     * they are relaxed atomics: a reopen racing them is misuse, but no torn
+     * read (CP3-A-8).
      */
     _Atomic(tl_time_unit_t) time_unit;
-    tl_maint_mode_t maint_mode;
+    _Atomic(tl_maint_mode_t) maint_mode;
 
     /*
      * min_ts floor guard (single source of truth for the facade's min_ts).
@@ -190,7 +223,16 @@ typedef struct {
      * Backpressure policy.
      * Controls behavior when TL_EBUSY is returned.
      */
-    tl_py_busy_policy_t busy_policy;
+    _Atomic(tl_py_busy_policy_t) busy_policy;
+
+    /**
+     * The configured sealed_wait_ms (F-003). The engine is opened with
+     * sealed_wait_ms = 0, so no write call waits inside it; a write that
+     * returns TL_EBUSY waits up to bp_wait_ms in tl_wait_backpressure()
+     * instead, under the op token, detached and without core_lock
+     * (tl_py_unlock_after_write). Written and read under core_lock.
+     */
+    uint32_t bp_wait_ms;
 
     /**
      * Cumulative count of write-path TL_EBUSY events, regardless of
@@ -198,6 +240,11 @@ typedef struct {
      * to operators). Relaxed atomic; read via the busy_events property.
      */
     _Atomic(uint64_t) busy_events;
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    _Atomic(uint64_t) test_core_lock_ops;   /**< test builds: core_lock acquisitions (Timelog._lock_stats) */
+    _Atomic(uint64_t) test_core_lock_noted; /**< test builds: most payloads registered in one core_lock hold */
+#endif
 
 } PyTimelog;
 
@@ -250,15 +297,73 @@ int tl_py_lock_checked(PyTimelog* self);
         } \
     } while (0)
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+#define TL_PY_NOTE_CORE_LOCK(self) \
+    atomic_fetch_add_explicit(&(self)->test_core_lock_ops, 1, memory_order_relaxed)
+/* Test seam (F-001): TL_PY_TEST_WAIT_HOLD_US keeps a free-threaded waiter that
+ * just took the lock holding it that long, detached, as if it were preempted
+ * between taking and releasing it. Read on every wait. */
+#define TL_PY_TEST_WAIT_HOLD() tl_py_test_hold_env("TL_PY_TEST_WAIT_HOLD_US")
+#else
+#define TL_PY_NOTE_CORE_LOCK(self) ((void)0)
+#define TL_PY_TEST_WAIT_HOLD() ((void)0)
+#endif
+
 /**
- * Serialize core calls. No-op if lock is NULL.
+ * Wait until `lock` (core_lock or op_lock) is free, without keeping it.
+ *
+ * Free-threaded builds (F-001): wait detached. A waiter blocked attached holds
+ * up every stop-the-world (gc.collect(), interpreter exit) for as long as the
+ * holder keeps the lock, and an op_lock holder is detached in a long engine
+ * call. The lock is released before re-attaching, so no thread re-attaches
+ * owning it (a daemon frozen at re-attach during finalization would keep it).
+ * GIL builds: wait attached, keeping the GIL. Every holder releases its lock
+ * before it re-attaches, so the wait ends; and the waiter runs as soon as the
+ * lock is free, before the releasing thread gets the GIL back, so it cannot be
+ * starved (a detached wait starves or convoys behind the GIL: V-FIX-2,
+ * FIXSTACK-2).
  */
+#ifdef Py_GIL_DISABLED
+#define TL_PY_WAIT_FREE(lock) \
+    do { \
+        Py_BEGIN_ALLOW_THREADS \
+        PyThread_acquire_lock((lock), 1); \
+        TL_PY_TEST_WAIT_HOLD(); \
+        PyThread_release_lock((lock)); \
+        Py_END_ALLOW_THREADS \
+    } while (0)
+#else
+#define TL_PY_WAIT_FREE(lock) \
+    do { \
+        PyThread_acquire_lock((lock), 1); \
+        PyThread_release_lock((lock)); \
+    } while (0)
+#endif
+
+/**
+ * Take core_lock. No-op if lock is NULL. Free-threaded builds never block on
+ * it attached (TL_PY_WAIT_FREE); GIL builds keep the plain blocking acquire,
+ * since no holder keeps core_lock across a detach.
+ */
+#ifdef Py_GIL_DISABLED
+#define TL_PY_LOCK(self) \
+    do { \
+        if ((self)->core_lock) { \
+            while (!PyThread_acquire_lock((self)->core_lock, 0)) { \
+                TL_PY_WAIT_FREE((self)->core_lock); \
+            } \
+            TL_PY_NOTE_CORE_LOCK(self); \
+        } \
+    } while (0)
+#else
 #define TL_PY_LOCK(self) \
     do { \
         if ((self)->core_lock) { \
             PyThread_acquire_lock((self)->core_lock, 1); \
+            TL_PY_NOTE_CORE_LOCK(self); \
         } \
     } while (0)
+#endif
 
 #define TL_PY_UNLOCK(self) \
     do { \
@@ -269,17 +374,13 @@ int tl_py_lock_checked(PyTimelog* self);
 
 /**
  * Non-blocking core_lock acquire. Evaluates to nonzero on success.
- * Required by tp_traverse: parking on core_lock during a free-threaded
- * stop-the-world collection deadlocks when the holder is a frozen thread
- * (it can never run to release; the GC can never finish to unfreeze it).
+ * GIL builds only, for tp_traverse: a collection holds the GIL and must not
+ * wait for core_lock. Free-threaded builds traverse without the lock (F-001):
+ * a detached waiter can take core_lock while the world is stopped.
  */
 #define TL_PY_TRYLOCK(self) \
     ((self)->core_lock \
          ? (PyThread_acquire_lock((self)->core_lock, 0) == 1) \
          : 1)
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_TIMELOG_H */

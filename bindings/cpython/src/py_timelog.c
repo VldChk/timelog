@@ -14,14 +14,20 @@
  * - Single-writer model: external synchronization required for writes
  * - CPython entry points require an attached thread state; on free-threaded
  *   builds there may be no process-wide GIL.
- * - Core calls are serialized by core_lock and mutable Python-object fields use
- *   per-object critical sections / atomics where they can race.
+ * - Engine entries take core_lock for short attached sections; mutable
+ *   Python-object fields use per-object critical sections / atomics where they
+ *   can race.
  * - Thread state is detached, releasing a GIL where present, around long
  *   core calls: flush, compact, maint_step, stop_maintenance, explicit
- *   close() — after preserving Python lifetimes. Iterator range-count
- *   precomputation deliberately stays attached (GIL-fairness; v1.3).
+ *   close() — after preserving Python lifetimes. The long calls hold the op
+ *   token instead of core_lock (F-002): reads go on, writes and lifecycle
+ *   calls wait for the token (tl_py_lock_writable). The lazy range count
+ *   of len(it) and repr(it) stays attached (GIL fairness; v1.3).
  *   Finalizer/dealloc cleanup keeps the thread state attached.
- * - Write operations keep the caller's Python thread state attached throughout
+ * - Write operations stay attached, except the backpressure wait of a write
+ *   that returned TL_EBUSY: the engine is opened with sealed_wait_ms = 0 and
+ *   the wait runs in tl_wait_backpressure under the op token, detached and
+ *   without core_lock (tl_py_unlock_after_write, F-003).
  */
 
 #define PY_SSIZE_T_CLEAN
@@ -68,7 +74,7 @@ static tl_status_t tl_py_core_call_best_effort(PyTimelog* self,
                                                 tl_py_core_call_fn fn);
 
 /* Internal non-throwing close helper */
-static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer);
+static uint64_t pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach);
 static void tl_py_timelog_drop_handle_ctx(PyTimelog* self);
 static void tl_py_timelog_drop_engine_ctx(PyTimelog* self);
 
@@ -78,13 +84,25 @@ static void tl_py_timelog_drop_engine_ctx(PyTimelog* self);
 #define TL_PY_RAISE_STATUS_FMT(self, status, ...) \
     TlPy_RaiseFromObjectFmt((PyObject*)(self), (status), __VA_ARGS__)
 
+/* F-154: tl_maint_start returns TL_EINTERNAL only when the OS refuses the
+ * worker thread, and so does tl_open in background mode (its lock setup
+ * cannot fail on glibc). A TimelogError that names the cause and the way
+ * out, not SystemError("internal error"). */
+static PyObject* tl_py_raise_no_worker(PyTimelog* self)
+{
+    return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+        "could not start the background maintenance thread (OS thread "
+        "limit?); use maintenance=\"disabled\" for many instances");
+}
+
 static void tl_py_timelog_drop_handle_ctx(PyTimelog* self)
 {
     if (self == NULL) {
         return;
     }
-    /* Atomically detach so this is consistent with the atomic field used by
-     * the lock-free mutation/maintenance capture paths. */
+    /* tp_dealloc and tp_clear only: the object is unreachable, so no method
+     * can be taking a reference and no core_lock is needed. A reachable log
+     * detaches the context under core_lock (close(), reopen(): F-174). */
     tl_py_handle_ctx_t* ctx =
         atomic_exchange_explicit(&self->handle_ctx, NULL, memory_order_acq_rel);
     if (ctx == NULL) {
@@ -245,26 +263,10 @@ static int parse_busy_policy(const char* s, tl_py_busy_policy_t* out)
 }
 
 static int
-tl_py_dict_get_item_string_ref(PyObject* dict, const char* key, PyObject** out)
-{
-    *out = NULL;
-#if PY_VERSION_HEX >= 0x030D0000
-    return PyDict_GetItemStringRef(dict, key, out) < 0 ? -1 : 0;
-#else
-    PyObject* val = PyDict_GetItemString(dict, key);
-    if (val == NULL) {
-        return PyErr_Occurred() ? -1 : 0;
-    }
-    *out = Py_NewRef(val);
-    return 0;
-#endif
-}
-
-static int
 tl_py_dict_has_key_string(PyObject* dict, const char* key, int* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
+    if (tl_py_dict_get_string_ref(dict, key, &val) < 0) {
         return -1;
     }
     *out = val != NULL;
@@ -273,35 +275,10 @@ tl_py_dict_has_key_string(PyObject* dict, const char* key, int* out)
 }
 
 /**
- * Check whether a kwarg was provided (positional or keyword).
- *
- * Returns 0 on success, -1 on error (exception set).
- */
-static int
-kwarg_was_provided(PyObject* args, PyObject* kwds,
-                   int index, const char* name, int* out)
-{
-    *out = 0;
-    if (kwds != NULL) {
-        if (tl_py_dict_has_key_string(kwds, name, out) < 0) {
-            return -1;
-        }
-        if (*out) return 0;
-    }
-    if (args != NULL) {
-        Py_ssize_t nargs = PyTuple_GET_SIZE(args);
-        if (nargs > index) {
-            *out = 1;
-        }
-    }
-    return 0;
-}
-/**
  * Validate timestamp range (defense-in-depth).
  *
- * PyArg_ParseTuple("L") already enforces LLONG range; this keeps
- * error handling consistent with append() and future-proofs if
- * TL_TS_* diverge from LLONG limits.
+ * The timestamp parsers already enforce the LLONG range; this
+ * future-proofs if TL_TS_* diverge from LLONG limits.
  */
 static int tl_py_validate_ts(long long v, const char* name)
 {
@@ -314,81 +291,60 @@ static int tl_py_validate_ts(long long v, const char* name)
 }
 
 /**
- * Extract an int64 from a single METH_FASTCALL argument, matching
- * PyArg_ParseTuple "L" semantics exactly. PyLong_AsLongLong, like "L", is
- * __index__-based since CPython 3.10 (requires-python >= 3.12, so always):
- * it accepts int and __index__-able objects, rejects float/str/None with
- * TypeError, and raises OverflowError beyond the int64 range. Returns 0 on
- * success (*out set), or -1 with a Python exception set on failure.
+ * A record's timestamp: in int64 and below TL_TS_MAX (D5). No half-open delete
+ * reaches a record at TL_TS_MAX, so tl_append refuses it; this raises first, with
+ * a message that names the limit. Query bounds keep tl_py_validate_ts.
  */
-static int tl_py_fast_i64(PyObject* arg, long long* out)
+static int tl_py_validate_record_ts(long long v)
 {
-    long long v = PyLong_AsLongLong(arg);
-    if (v == -1 && PyErr_Occurred()) {
+    if (tl_py_validate_ts(v, "timestamp") < 0) {
         return -1;
     }
-    *out = v;
+    if (v == TL_TS_MAX) {
+        PyErr_Format(PyExc_ValueError,
+            "timestamp %lld is TL_TS_MAX, which no record may have: no delete "
+            "could reach it; the largest record timestamp is %lld",
+            v, (long long)TL_TS_MAX - 1);
+        return -1;
+    }
     return 0;
 }
 
+/* The ms value of 9999-12-31T23:59:59.999, datetime.max: ms data never
+ * passes it; us since 1970 do from 1978 on, ns from 1970-01-03 on. */
+#define TL_PY_UNIT_BOUND 253402300799999LL
+
 /**
- * Parse the METH_FASTCALL argument vector shared by the timestamp query and
- * delete methods: exact-arity TypeError, tl_py_fast_i64 coercion ("L"
- * semantics), tl_py_validate_ts range check, and (for 2-argument methods)
- * the t1 <= t2 ordering check. `name` is the Python method name used in the
- * arity TypeError; arg1/arg2 are the per-method ARGUMENT names embedded in
- * the validate_ts OverflowError ('t', 'ts', 'cutoff', 't1'/'t2'), so every
- * message stays byte-identical to the pre-fold longhand. Pass arg2/out2 as
- * NULL for 1-argument methods.
- *
- * NOTE: deliberately does NOT touch closed state — the callers' CHECK_CLOSED
- * asymmetry (present in delete_range, delete_before, next_ts, prev_ts,
- * min_ts, max_ts; absent in since, until, equal, point, range, where
- * make_iter enforces it) stays at the call sites.
+ * F-216: one UserWarning per open log when time_unit was not passed and an
+ * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
+ * changes nothing. TL_TS_MAX - 1 is the far future sentinel that the ValueError
+ * of TL_TS_MAX advises, not a unit mistake, so it neither warns nor spends the
+ * warning. Call with no internal lock held: the warning may run Python code.
+ * -1 when it raises (-W error).
  */
-static int
-tl_py_parse_ts_args(const char* name, PyObject *const *args, Py_ssize_t nargs,
-                    const char* arg1, long long* out1,
-                    const char* arg2, long long* out2)
+static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
-    Py_ssize_t expected = (out2 != NULL) ? 2 : 1;
-    Py_ssize_t n = PyVectorcall_NARGS(nargs);
-    if (n != expected) {
-        PyErr_Format(PyExc_TypeError,
-            "%s() takes exactly %zd argument%s (%zd given)",
-            name, expected, expected == 2 ? "s" : "", n);
-        return -1;
+    if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||
+        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
+        !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
+        return 0;
     }
-    if (tl_py_fast_i64(args[0], out1) < 0) {
-        return -1;
-    }
-    if (out2 != NULL && tl_py_fast_i64(args[1], out2) < 0) {
-        return -1;
-    }
-    if (tl_py_validate_ts(*out1, arg1) < 0) {
-        return -1;
-    }
-    if (out2 != NULL) {
-        if (tl_py_validate_ts(*out2, arg2) < 0) {
-            return -1;
-        }
-        /* t1 > t2 is invalid; t1 == t2 is an empty range (no-op). */
-        if (*out1 > *out2) {
-            PyErr_Format(PyExc_ValueError,
-                "t1 (%lld) must be <= t2 (%lld)", *out1, *out2);
-            return -1;
-        }
-    }
-    return 0;
+    int ns = ts >= 100000000000000000LL;
+    return PyErr_WarnFormat(PyExc_UserWarning, stacklevel,
+        "Timelog: timestamp %lld looks like %s since 1970, but time_unit was "
+        "not passed, so the log assumes 'ms'. If so, pass time_unit='%s'. "
+        "Passing any time_unit silences this. The unit sets the append(obj) "
+        "clock, the labels, and the window before the first compaction.",
+        ts, ns ? "nanoseconds" : "microseconds", ns ? "ns" : "us");
 }
 
 /**
  * Coerce a timestamp argument matching the facade _coerce_ts EXACTLY:
  * reject bool -> TypeError("timestamp must be int (bool not allowed)");
  * coerce via __index__ (PyNumber_Index) so float/str/None -> TypeError; and on
- * out-of-int64 raise OverflowError with the facade's exact message. Used by the
- * append fold's explicit-ts paths. (Distinct from tl_py_fast_i64, which ACCEPTS
- * bool, for the idea-2 query/delete methods.) Returns 0 (*out set) or -1 w/ exc.
+ * out-of-int64 raise OverflowError with the facade's exact message. The one
+ * policy for every timestamp argument of the C methods (F-015): append,
+ * extend, page_spans and tl_py_parse_ts_args. Returns 0 (*out set) or -1 w/ exc.
  */
 static int tl_py_coerce_ts(PyObject* x, long long* out)
 {
@@ -438,6 +394,56 @@ static int tl_py_coerce_ts(PyObject* x, long long* out)
 }
 
 /**
+ * Parse the METH_FASTCALL argument vector shared by the timestamp query and
+ * delete methods: exact-arity TypeError, tl_py_coerce_ts coercion,
+ * tl_py_validate_ts range check, and (for 2-argument methods)
+ * the t1 <= t2 ordering check. `name` is the Python method name used in the
+ * arity TypeError; arg1/arg2 are the per-method ARGUMENT names embedded in
+ * the validate_ts OverflowError ('t', 'ts', 'cutoff', 't1'/'t2'). Pass
+ * arg2/out2 as NULL for 1-argument methods.
+ *
+ * NOTE: deliberately does NOT touch closed state — the callers' CHECK_CLOSED
+ * asymmetry (present in delete_range, delete_before, next_ts, prev_ts,
+ * min_ts, max_ts; absent in since, until, equal, point, range, where
+ * make_iter enforces it) stays at the call sites.
+ */
+static int
+tl_py_parse_ts_args(const char* name, PyObject *const *args, Py_ssize_t nargs,
+                    const char* arg1, long long* out1,
+                    const char* arg2, long long* out2)
+{
+    Py_ssize_t expected = (out2 != NULL) ? 2 : 1;
+    Py_ssize_t n = PyVectorcall_NARGS(nargs);
+    if (n != expected) {
+        PyErr_Format(PyExc_TypeError,
+            "%s() takes exactly %zd argument%s (%zd given)",
+            name, expected, expected == 2 ? "s" : "", n);
+        return -1;
+    }
+    if (tl_py_coerce_ts(args[0], out1) < 0) {
+        return -1;
+    }
+    if (out2 != NULL && tl_py_coerce_ts(args[1], out2) < 0) {
+        return -1;
+    }
+    if (tl_py_validate_ts(*out1, arg1) < 0) {
+        return -1;
+    }
+    if (out2 != NULL) {
+        if (tl_py_validate_ts(*out2, arg2) < 0) {
+            return -1;
+        }
+        /* t1 > t2 is invalid; t1 == t2 is an empty range (no-op). */
+        if (*out1 > *out2) {
+            PyErr_Format(PyExc_ValueError,
+                "t1 (%lld) must be <= t2 (%lld)", *out1, *out2);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/**
  * Wall-clock auto-timestamp matching the facade _now_ts: time.time_ns() scaled
  * by the instance's time_unit. time.time_ns() is CLOCK_REALTIME-based; use the
  * portable C11 timespec_get(TIME_UTC) (works on Linux/macOS/Windows). The clock
@@ -483,6 +489,417 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
     return 0;
 }
 
+/*
+ * Raise TimelogBusyError for a write that is stored. If it cannot be built,
+ * its MemoryError would say the write stored nothing (F-263): the write
+ * returns as stored instead, its busy event counted. Built here, not by
+ * PyErr_Format, whose failed build notes the MemoryError, which CPython may
+ * share (F-264). Returns 0, or -1 with the busy error set.
+ */
+static int tl_py_raise_busy(PyTimelog* self, const char* msg)
+{
+    tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
+    PyObject* exc = st != NULL ? PyObject_CallFunction(st->exc_timelog_busy_error, "s", msg) : NULL;
+    if (exc == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    PyErr_SetObject((PyObject*)Py_TYPE(exc), exc);
+    Py_DECREF(exc);
+    return -1;
+}
+
+/* extend()'s note, as error_stream writes it. tl_py_is_extend_note matches it whole: a caller's own note that only
+ * starts alike stays (dur-e-5). */
+#define TL_PY_EXTEND_NOTE_TAIL \
+    " record(s) from this iterable were committed before this error; later records were not inserted"
+
+static int tl_py_is_extend_note(const char* s)
+{
+    size_t digits = strncmp(s, "extend(): ", 10) == 0 ? strspn(s + 10, "0123456789") : 0;
+    return digits > 0 && strcmp(s + 10 + digits, TL_PY_EXTEND_NOTE_TAIL) == 0;
+}
+
+/* True when the caller's reference is the only one, so a change to obj reaches no other code (F-270). A
+ * free-threaded build before 3.14 cannot tell: every object counts as shared there. */
+static int tl_py_unshared(PyObject* obj)
+{
+#ifndef Py_GIL_DISABLED
+    return Py_REFCNT(obj) == 1;
+#elif PY_VERSION_HEX >= 0x030E0000
+    return PyUnstable_Object_IsUniquelyReferenced(obj);
+#else
+    (void)obj;
+    return 0;
+#endif
+}
+
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030E0000
+/* copy.copy(x) for an exception x, in the steps CPython 3.13 to 3.15 take, but with no list (dur-s-1): copy.copy
+ * calls _reconstruct(x, None, *rv), a list display, and free-threaded CPython's PyList_New crashes when that list's item
+ * array fails and the list free list is empty, as any collection leaves it (F-295). It differs from copy.copy in two
+ * places only: it skips the atomic, container and metaclass tests, which no exception's type passes, so a metaclass's
+ * own __hash__ or __eq__ does not run there; and an rv that is not iterable raises tuple()'s TypeError message. */
+static PyObject* tl_py_copy_steps(PyObject* mod, PyObject* x)
+{
+    PyObject* cls = (PyObject*)Py_TYPE(x);
+    PyObject* f = NULL;
+    PyObject* rv = NULL;
+    if (PyObject_GetOptionalAttrString(cls, "__copy__", &f) < 0) {
+        return NULL;
+    }
+    if (f != NULL && f != Py_None) {   /* copier(x) */
+        rv = PyObject_CallOneArg(f, x);
+        Py_DECREF(f);
+        return rv;
+    }
+    Py_XDECREF(f);
+    PyObject* table = PyObject_GetAttrString(mod, "dispatch_table");   /* copy's global: copyreg's dict */
+    f = table != NULL ? PyObject_CallMethod(table, "get", "O", cls) : NULL;
+    Py_XDECREF(table);
+    if (f != NULL && f != Py_None) {   /* reductor(x) */
+        rv = PyObject_CallOneArg(f, x);
+    } else if (f != NULL) {
+        Py_CLEAR(f);
+        int r = PyObject_GetOptionalAttrString(x, "__reduce_ex__", &f);
+        if (r > 0 && f != Py_None) {   /* reductor(4) */
+            rv = PyObject_CallFunction(f, "i", 4);
+        } else if (r == 0 || f == Py_None) {
+            Py_CLEAR(f);
+            r = PyObject_GetOptionalAttrString(x, "__reduce__", &f);
+            r = r > 0 ? PyObject_IsTrue(f) : r;   /* if reductor: */
+            if (r > 0) {
+                rv = PyObject_CallNoArgs(f);
+            } else if (r == 0) {
+                PyObject* error = PyObject_GetAttrString(mod, "Error");
+                if (error != NULL) {
+                    PyErr_Format(error, "un(shallow)copyable object of type %S", cls);
+                    Py_DECREF(error);
+                }
+            }
+        }
+    }
+    Py_XDECREF(f);
+    PyObject* str = (PyObject*)Py_TYPE(Py_GetConstantBorrowed(Py_CONSTANT_EMPTY_STR));   /* no static type's address */
+    int s = rv != NULL ? PyObject_IsInstance(rv, str) : -1;
+    if (s != 0) {   /* isinstance(rv, str): x is its own copy */
+        Py_XDECREF(rv);
+        return s > 0 ? Py_NewRef(x) : NULL;
+    }
+    PyObject* rec = PyObject_GetAttrString(mod, "_reconstruct");   /* loaded before rv is unpacked, as copy.copy does */
+    PyObject* t = rec != NULL ? tl_py_sequence_tuple(rv) : NULL;
+    PyObject* head = t != NULL ? PyTuple_Pack(2, x, Py_None) : NULL;
+    PyObject* args = head != NULL ? PySequence_Concat(head, t) : NULL;   /* (x, None, *rv), a tuple */
+    PyObject* c = args != NULL ? PyObject_Call(rec, args, NULL) : NULL;
+    Py_XDECREF(args);
+    Py_XDECREF(head);
+    Py_XDECREF(t);
+    Py_XDECREF(rec);
+    Py_DECREF(rv);
+    return c;
+}
+#endif
+
+/* copy.copy(exc) when it is a new object of exc's type that only this code holds, else NULL (F-270, F-273), with the
+ * error the copy raised, if any, still set: a Ctrl-C its bytecode takes, or a signal handler's error (F-274, F-275).
+ * The module comes from the module state: an import here, near the stack's end, can leave CPython's import lock held,
+ * and the process then hangs at its exit (F-289). Free-threaded builds build no list here (dur-s-1): 3.14 and later
+ * take copy.copy's steps in tl_py_copy_steps; 3.13t makes no copy, since every object counts as shared there
+ * (tl_py_unshared), so a copy would be dropped (VF-DUR-R-3). Called with no error set. */
+static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
+{
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX < 0x030E0000
+    (void)st;
+    (void)exc;
+    return NULL;
+#else
+#ifdef Py_GIL_DISABLED
+    /* The class's own copy code, a __copy__, a __reduce__ or its __init__, can build lists. Empty lists freed first fill
+     * the list free list, whose lists 3.14 and 3.15 keep with the item pointer cleared, so such a build fails cleanly
+     * unless a collection empties the free list first: that crash is CPython's (dur-s-1). */
+    PyObject* warm[4];
+    for (int i = 0; i < 4; i++) {
+        warm[i] = PyList_New(0);
+    }
+    for (int i = 0; i < 4; i++) {
+        Py_XDECREF(warm[i]);
+    }
+    PyErr_Clear();   /* a list not made is one fewer in the free list */
+    PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;
+#else
+    PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
+#endif
+    if (c != NULL && (c == exc || !Py_IS_TYPE(c, Py_TYPE(exc)) || !tl_py_unshared(c))) {
+        Py_CLEAR(c);
+    }
+    return c;
+#endif
+}
+
+/* e's notes, read where no code of e's type runs (dur-o-4): an exact list in e's own __dict__, under a type whose
+ * attribute lookup and assignment are the generic ones and whose MRO defines no __notes__. Any other error's notes are
+ * unknown: a property, a __getattr__ or a list subclass's __iter__ can answer otherwise near the stack's end, where a
+ * loader's later read finds another call's note (dur-m-1); so are notes a failed read missed, as under memory
+ * exhaustion. Returns 1 with *seq a tuple of the notes, or NULL when there are none; 0 when they are unknown. Sets no
+ * error. */
+static int tl_py_notes(PyObject* e, PyObject** seq)
+{
+    PyTypeObject* tp = Py_TYPE(e);
+    PyObject* name = PyUnicode_InternFromString("__notes__");
+    PyObject* notes = NULL;
+    *seq = NULL;
+    int known = name != NULL && tp->tp_getattro == PyObject_GenericGetAttr && tp->tp_setattro == PyObject_GenericSetAttr
+                /* the whole MRO (dur-p-1): a base class's property runs code too, and a class's own dict misses it */
+                && _PyType_Lookup(tp, name) == NULL && TL_PY_GET_OPTIONAL_ATTR(e, name, &notes) >= 0
+                && (notes == NULL || (PyList_CheckExact(notes) && (*seq = PyList_AsTuple(notes)) != NULL));
+    PyErr_Clear();
+    Py_XDECREF(notes);
+    Py_XDECREF(name);
+    return known;
+}
+
+/* True when e's notes hold an extend() note, are unknown (tl_py_notes), or are more than the walk's visit budget has
+ * left: each note counts as a visit, so a member with many notes ends the walk too (dur-k-6). */
+static int tl_py_has_extend_note(PyObject* e, Py_ssize_t* visits)
+{
+    PyObject* seq = NULL;
+    int found = !tl_py_notes(e, &seq) || (seq != NULL && (*visits -= PyTuple_GET_SIZE(seq)) < 0);
+    for (Py_ssize_t i = 0; !found && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
+        PyObject* note = PyTuple_GET_ITEM(seq, i);
+        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
+        PyErr_Clear();
+        found = s != NULL && tl_py_is_extend_note(s);
+    }
+    Py_XDECREF(seq);
+    return found;
+}
+
+/* The deepest exception group tl_py_foreign searches, and the most errors and notes one walk reads: a deeper or larger
+ * group counts, so every build gives one answer, whatever its recursion guard allows (dur-h-5), and a group whose
+ * tuples share a member, walked once per path as except* walks it, ends (dur-i-4), as does one whose members hold
+ * many notes (dur-k-6). */
+#define TL_PY_GROUP_DEPTH 100
+#define TL_PY_GROUP_VISITS 1000000
+
+/* Another call's outcome, which except* would take for this one's: another write's TimelogBusyError, or an exception
+ * group that holds one, or an error with an extend() note or with unknown notes, at any depth (F-265, F-276, F-281,
+ * dur-o-4). The group's own tuple is read, as except* reads it, so the walk ends, and no code of its types runs; a
+ * group nested deeper than TL_PY_GROUP_DEPTH, one whose walk reads more than *visits errors and notes, or one the
+ * recursion guard refuses, as near the stack's end, where its C frames could overrun the stack, counts. The one test of
+ * the C writes and the facade's (F-282). */
+static int tl_py_foreign(PyObject* exc, PyObject* busy, int depth, Py_ssize_t* visits)
+{
+    if (--*visits < 0) {
+        return 1;
+    }
+    if (PyObject_TypeCheck(exc, (PyTypeObject*)busy) || (depth > 0 && tl_py_has_extend_note(exc, visits))) {
+        return 1;
+    }
+    if (!PyObject_TypeCheck(exc, (PyTypeObject*)PyExc_BaseExceptionGroup)) {
+        return 0;
+    }
+    if (depth == TL_PY_GROUP_DEPTH) {
+        return 1;
+    }
+    if (Py_EnterRecursiveCall(" in an exception group walk")) {
+        PyErr_Clear();   /* its RecursionError */
+        return 1;
+    }
+    PyObject* excs = ((PyBaseExceptionGroupObject*)exc)->excs;   /* set at its creation, and no code runs here */
+    int found = 0;
+    for (Py_ssize_t i = 0; !found && excs != NULL && i < PyTuple_GET_SIZE(excs); i++) {
+        found = tl_py_foreign(PyTuple_GET_ITEM(excs, i), busy, depth + 1, visits);
+    }
+    Py_LeaveRecursiveCall();
+    return found;
+}
+
+/* err when its __notes__ reads back as notes, or as none when notes is NULL: a change that took. A setattr that fails
+ * or does nothing, as a frozen dataclass, a property or a __setattr__ makes it, gives NULL (F-272). Steals err. */
+static PyObject* tl_py_noted(PyObject* err, PyObject* notes)
+{
+    if (err == NULL) {
+        return NULL;
+    }
+    if ((notes != NULL ? PyObject_SetAttrString(err, "__notes__", notes)
+                       : PyObject_DelAttrString(err, "__notes__")) < 0) {
+        PyErr_Clear();
+    }
+    PyObject* now = PyObject_GetAttrString(err, "__notes__");
+    PyErr_Clear();
+    if (now != notes) {
+        Py_CLEAR(err);
+    }
+    Py_XDECREF(now);
+    return err;
+}
+
+/* The error that takes notes in place of *exc: made, an error this code built for it (F-264's MemoryError, F-287's
+ * TimelogError), with the notes, or with none when it cannot take them (D6); else what that build raised, the same way
+ * when only this code holds it, as a fresh RecursionError near the stack's end; never what a copy raised, whose type's
+ * code the write would run. CPython's shared MemoryError takes nothing: it comes as it is, in *exc's place (F-264).
+ * So *exc never comes back with another call's note when its replacement cannot take the notes (VF-DUR-O-4). Sets no
+ * error. */
+static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
+{
+    int ours = made != NULL;   /* built here: only this code holds it, even where it counts as shared (dur-m-2) */
+    PyObject* err = ours ? made : PyErr_GetRaisedException();
+    if (err != NULL && !ours && !tl_py_unshared(err)) {
+        Py_SETREF(*exc, err);
+        return NULL;
+    }
+    if (err != NULL) {
+        Py_XDECREF(tl_py_noted(Py_NewRef(err), notes));
+    }
+    return err;
+}
+
+/*
+ * The error a write raises for exc, an error of code it called back into (its
+ * input, a timestamp's __index__, an objects sequence, a buffer, a warning or
+ * a signal handler), with own, extend()'s note of the rows stored, when not
+ * NULL. It must not read as the write's own outcome:
+ * - F-265: another write's TimelogBusyError (stored, never retry), or a group
+ *   that holds one (F-276) or another extend()'s note (F-281), becomes
+ *   TimelogError from it: this write stored nothing but the rows the note
+ *   names. If that cannot be built, what its build raised says the same,
+ *   with the call's note as tl_py_made gives it (FO-2).
+ * - F-266: another extend()'s note goes; own comes last (F-007).
+ * - F-270: timelog changes no object other code can hold, such as a Future's
+ *   stored exception, which every caller of result() raises, or CPython's
+ *   shared MemoryError (F-264). The error changes in place only when this code
+ *   holds its only reference. Else a copy that only this code holds takes the
+ *   notes and the original as its cause (F-273): copy.copy's, or a fresh
+ *   MemoryError for a plain one. A change counts only when it reads back
+ *   (F-272). When no error of its type takes the notes, or its notes cannot
+ *   be read where no code of its type runs (tl_py_notes), TimelogError
+ *   does, with none when it cannot take them, but CPython's shared
+ *   MemoryError comes as it is, in exc's place (D6, tl_py_made).
+ *   An Exception the copy raised is that TimelogError's __context__. Nothing
+ *   changes when no note comes or goes.
+ * - F-274: an error that is not an Exception, such as a KeyboardInterrupt or
+ *   SystemExit, raised in the copy takes the error's place and the same steps
+ *   once (F-275; sig: exc is that error, so what its copy raises goes on the
+ *   TimelogError).
+ * The notes go in a new list, never edited in place: a copy shares the list.
+ * No internal lock is held: the copy runs Python code. Steals exc; returns
+ * the error to raise.
+ */
+static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
+{
+    Py_ssize_t visits = TL_PY_GROUP_VISITS;
+    if (st != NULL && tl_py_foreign(exc, st->exc_timelog_busy_error, 0, &visits)) {
+        PyObject* err = PyObject_CallFunction(st->exc_timelog_error, "s",
+            "another write's TimelogBusyError, or an exception group that holds one or another extend()'s note "
+            "or is too deep or too large to search, raised in code this write called: "
+            "this write stored nothing but the rows an extend() note names");
+        if (err == NULL) {   /* what that build raised takes the call's note when only this code holds it (FO-2) */
+            PyObject* raised = PyErr_GetRaisedException();
+            PyObject* notes = own != NULL ? PyList_New(0) : NULL;   /* empty, then appended: no PyList_New(1) (F-295) */
+            if (notes != NULL && PyList_Append(notes, own) < 0) {
+                Py_CLEAR(notes);   /* none built: it is missing (D6) */
+            }
+            PyErr_SetRaisedException(raised);
+            if ((err = tl_py_made(NULL, notes, &exc)) != NULL) {
+                PyException_SetCause(err, exc);   /* steals exc */
+                exc = err;
+            }
+            Py_XDECREF(notes);
+            return exc;
+        }
+        PyException_SetCause(err, exc);   /* steals exc */
+        exc = err;
+    }
+    /* The notes the error raised carries: its own but extend()'s, then the call's. Unknown notes may hold another
+     * call's note, so such an error takes no note (F-272, dur-o-4): it is not written either, as code could run. */
+    PyObject* seq = NULL;
+    int known = tl_py_notes(exc, &seq);
+    PyObject* keep = PyList_New(0);
+    PyErr_Clear();
+    /* Notes it cannot keep go, so another call's does not stay (D6: one can be missing). An error whose notes are
+     * unknown takes none: TimelogError, or F-287's fallback, takes the call's, raised from it. */
+    int change = !known || (seq != NULL && keep == NULL);
+    for (Py_ssize_t i = 0; keep != NULL && seq != NULL && i < PyTuple_GET_SIZE(seq); i++) {
+        PyObject* note = PyTuple_GET_ITEM(seq, i);
+        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
+        PyErr_Clear();   /* a note UTF-8 cannot hold is kept */
+        if (s != NULL && tl_py_is_extend_note(s)) {
+            change = 1;
+        } else if (PyList_Append(keep, note) < 0) {
+            Py_CLEAR(keep);
+            change = 1;
+        }
+    }
+    if (own != NULL && keep != NULL && PyList_Append(keep, own) == 0) {
+        change = 1;
+    }
+    PyErr_Clear();   /* no note added: it is missing (D6) */
+    PyObject* err = NULL;   /* the error that takes keep, or loses its notes when there is none */
+    PyObject* raised = NULL;   /* what the copy raised */
+    if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {
+        err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */
+    } else if (change) {
+        if (known && tl_py_unshared(exc)) {
+            err = Py_NewRef(exc);
+        } else if (known) {
+            err = tl_py_copy(st, exc);
+            raised = err == NULL ? PyErr_GetRaisedException() : NULL;
+        }
+        if (raised != NULL && !sig && !PyErr_GivenExceptionMatches(raised, PyExc_Exception)) {   /* F-274 */
+            PyObject* in = NULL;   /* the input's error, for a copy or TimelogError that comes in raised's place */
+            if (tl_py_unshared(raised)) {
+                PyException_SetContext(raised, exc);   /* steals exc */
+            } else {
+                in = exc;
+            }
+            exc = tl_py_renote(st, raised, own, 1);   /* steals raised; held, it gets a copy (F-275) */
+            raised = NULL;
+            PyObject* ctx = NULL;   /* what comes keeps a context of its own, such as what its copy raised */
+            if (in != NULL && tl_py_unshared(exc) && (ctx = PyException_GetContext(exc)) == NULL) {
+                PyException_SetContext(exc, in);   /* steals in: only this code holds what comes (dur-h-4) */
+                in = NULL;
+            }
+            Py_XDECREF(ctx);
+            Py_XDECREF(in);
+        } else if ((err = tl_py_noted(err, keep)) == NULL && st != NULL) {
+            err = tl_py_made(PyObject_CallFunction(st->exc_timelog_error, "s",
+                "the error of code this write called, or a copy of it, could not take this call's notes: "
+                "it is this error's __cause__"), keep, &exc);
+            if (err != NULL && raised != NULL) {
+                PyException_SetContext(err, Py_NewRef(raised));   /* the copy's error is kept, not lost (F-274) */
+            }
+        }
+    }
+    Py_XDECREF(raised);
+    PyErr_Clear();
+    if (err != NULL && err != exc) {
+        PyException_SetCause(err, exc);   /* steals exc */
+        exc = Py_NewRef(err);
+    }
+    Py_XDECREF(err);
+    Py_XDECREF(keep);
+    Py_XDECREF(seq);
+    PyErr_Clear();
+    return exc;
+}
+
+/* tl_py_renote for the error pending, with extend()'s note when committed > 0.
+ * Returns NULL, the error set. */
+static PyObject* tl_py_not_own(PyTimelog* self, size_t committed)
+{
+    PyObject* exc = PyErr_GetRaisedException();
+    if (exc == NULL) {
+        return NULL;
+    }
+    tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
+    PyObject* own = committed > 0
+        ? PyUnicode_FromFormat("extend(): %zu" TL_PY_EXTEND_NOTE_TAIL, committed) : NULL;
+    PyErr_Clear();   /* no module state: no busy error of ours to convert; no note built: it is missing (D6) */
+    PyErr_SetRaisedException(tl_py_renote(st, exc, own, 0));
+    Py_XDECREF(own);
+    return NULL;
+}
+
 /**
  * Handle TL_EBUSY for write operations.
  *
@@ -491,23 +908,29 @@ static int tl_py_now_ts(const PyTimelog* self, long long* out)
  */
 static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
 {
+    if (PyErr_Occurred()) {
+        return -1;   /* a Ctrl-C in the write's wait (tl_py_unlock_after_write) */
+    }
     /* Count every surfaced write-path EBUSY regardless of policy so
      * operators can alert on chronic backpressure even under 'silent'
      * or 'flush' (v1.3 usability lab: stats offered no trace). */
     atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+    tl_py_busy_policy_t policy = atomic_load_explicit(&self->busy_policy, memory_order_relaxed);
 
-    if (self->busy_policy == TL_PY_BUSY_RAISE) {
-        TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY, "%s", msg);
-        return -1;
+    if (policy == TL_PY_BUSY_RAISE) {
+        return tl_py_raise_busy(self, msg);
     }
 
-    if (self->busy_policy == TL_PY_BUSY_FLUSH) {
+    if (policy == TL_PY_BUSY_FLUSH) {
         tl_status_t flush_st = tl_py_core_call_best_effort(self, tl_flush);
 
         if (flush_st != TL_OK && flush_st != TL_EOF) {
 #ifndef NDEBUG
             fprintf(stderr, "WARNING: flush after EBUSY failed: %d\n", flush_st);
 #endif
+        }
+        if (PyErr_CheckSignals() < 0) {
+            return -1;   /* a Ctrl-C during the flush, as in the wait above */
         }
     }
 
@@ -531,6 +954,54 @@ int tl_py_lock_checked(PyTimelog* self)
 }
 
 /*
+ * core_lock for a write or a lifecycle call (F-002): as tl_py_lock_checked,
+ * then wait until no long engine call holds the op token, so writes and long
+ * calls never overlap (the engine's single-writer rule). Readers take plain
+ * core_lock and never wait for a long call. Returns 0 with core_lock held, or
+ * -1 on a closed log with no lock held (the exception set if raise_closed).
+ */
+static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
+{
+    TL_PY_LOCK(self);
+    for (;;) {
+        if (self->closed || self->tl == NULL) {
+            TL_PY_UNLOCK(self);
+            if (raise_closed) {
+                TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            }
+            return -1;
+        }
+        if (!atomic_load_explicit(&self->op_busy, memory_order_acquire)) {
+            return 0;
+        }
+        TL_PY_UNLOCK(self);
+        TL_PY_WAIT_FREE(self->op_lock);
+        TL_PY_LOCK(self);
+    }
+}
+
+/*
+ * Take the op token, from a tl_py_lock_writable() hold, and release core_lock:
+ * the caller's long engine call comes next, detached, ended by
+ * tl_py_end_long_op() before it re-attaches. op_lock is free here, or held for
+ * an instant by a waiter's TL_PY_WAIT_FREE.
+ */
+static void tl_py_begin_long_op_locked(PyTimelog* self)
+{
+    atomic_store_explicit(&self->op_busy, 1, memory_order_relaxed);
+    PyThread_acquire_lock(self->op_lock, 1);
+    TL_PY_UNLOCK(self);
+}
+
+/* Give the op token back. Detached, before re-attaching (no thread re-attaches
+ * owning a binding lock). */
+static void tl_py_end_long_op(PyTimelog* self)
+{
+    atomic_store_explicit(&self->op_busy, 0, memory_order_release);
+    PyThread_release_lock(self->op_lock);
+}
+
+/*
  * Capture an OWNED reference to handle_ctx while core_lock is already held by
  * the caller. The owned ref keeps the context (and its live/retired tables)
  * alive across post-unlock bookkeeping even if a concurrent close() drops the
@@ -551,8 +1022,7 @@ static tl_py_handle_ctx_t* tl_py_own_handle_ctx_locked(PyTimelog* self)
 }
 
 /*
- * Same, but acquires core_lock itself. For paths (flush/compact/maintenance)
- * that release the lock inside a core-call helper before draining.
+ * Same, but acquires core_lock itself: the getters and tl_py_drain_owned.
  */
 static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -562,13 +1032,14 @@ static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
     return h;
 }
 
+#ifndef Py_GIL_DISABLED
 /*
- * Non-blocking variant for tp_traverse, which must never park: during a
- * free-threaded stop-the-world collection core_lock can be held by a FROZEN
- * thread that will only run again after the GC finishes — and the GC cannot
- * finish while traverse is parked on the lock. Returns NULL when the lock
- * is contended; the caller under-reports for this GC cycle (over-retention
- * for one cycle, which is always sound).
+ * Non-blocking variant for tp_traverse on GIL builds: a collection holds the
+ * GIL and must never block on core_lock. No detached call holds core_lock
+ * since F-002, so a miss is rare (defense in depth).
+ * Returns NULL when the lock is contended; the caller under-reports for this
+ * GC cycle (over-retention for one cycle, which is always sound).
+ * Free-threaded builds traverse lock-free (F-001).
  */
 static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
 {
@@ -578,6 +1049,125 @@ static tl_py_handle_ctx_t* tl_py_try_acquire_owned_handle_ctx(PyTimelog* self)
     tl_py_handle_ctx_t* h = tl_py_own_handle_ctx_locked(self);
     TL_PY_UNLOCK(self);
     return h;
+}
+#endif
+
+/*
+ * F-092, F-173: take core_lock for a write of n payloads (tl_py_lock_writable)
+ * and, in the same hold, register them in the live table before the engine
+ * call: one core_lock acquisition per write. The F-152 insert epoch is sampled
+ * inside the hold (py_handle.h). Lock order core_lock -> live_lock. Payloads
+ * that need a rebuild of the table (O(the table) under live_lock: no room, or
+ * the shrink after deletes) make the write rebuild it first with core_lock
+ * released, so no reader waits for the rebuild, and take core_lock a second
+ * time.
+ *
+ * Success: returns 0 with core_lock HELD, *out_hctx an owned reference, and
+ * every objs[i] registered in *out_hctx. The caller already owns one strong
+ * reference per payload (the INCREF precedes this call), so the table never
+ * reports a reference that does not exist. A delete can only retire a record
+ * after it is committed, i.e. after it is registered: no drain can meet a
+ * committed-but-unregistered payload. If the engine then rejects the write
+ * the caller must tl_py_live_unnote_n() before rolling the INCREFs back;
+ * TL_EBUSY is NOT a rejection (the records are in the log).
+ *
+ * Failure: returns -1 with an exception set, nothing registered, lock not
+ * held (closed log, or the table could not grow: nothing was inserted).
+ *
+ * F-211: a write of more than TL_PY_NOTE_CHUNK payloads registers them before
+ * it takes core_lock for the insert, TL_PY_NOTE_CHUNK per live_lock hold, so
+ * a reader's core_lock wait and a drain's live_lock wait are bounded by a
+ * chunk, not by the batch. Its insert epoch, sampled before the insert's
+ * hold, is older than one sampled inside it: conservative (py_handle.h). A
+ * log closed meanwhile, or reopened with a new handle context, gets the
+ * registration rolled back with no lock held; then the write raises, or
+ * registers again in the new context.
+ */
+static int
+tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
+                             tl_py_handle_ctx_t** out_hctx)
+{
+    for (;;) {
+        tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
+        if (hctx == NULL) {
+            (void)TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            return -1;
+        }
+        uint64_t ins = tl_py_pin_epoch_now(hctx);
+        size_t done = 0;
+        tl_status_t st = TL_OK;
+        while (st == TL_OK && done < n) {
+            size_t k = n - done < TL_PY_NOTE_CHUNK ? n - done : TL_PY_NOTE_CHUNK;
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            /* Test seam (F-211): TL_PY_TEST_NOTE_FAIL_CHUNK=c fails the c-th
+             * chunk as a table that cannot grow does. Read on every chunk. */
+            const char* fail = getenv("TL_PY_TEST_NOTE_FAIL_CHUNK");
+            if (fail != NULL && strtoull(fail, NULL, 10) == done / TL_PY_NOTE_CHUNK + 1) {
+                st = TL_ENOMEM;
+                break;
+            }
+#endif
+            st = tl_py_live_note_n(hctx, objs + done, k, ins, 1);   /* no core_lock: it may grow */
+            done += st == TL_OK ? k : 0;
+        }
+        int rc = st == TL_OK ? tl_py_lock_writable(self, 1) : -1;
+        if (rc == 0 && atomic_load_explicit(&self->handle_ctx, memory_order_acquire) == hctx) {
+            *out_hctx = hctx;
+            return 0;
+        }
+        if (rc == 0) {
+            TL_PY_UNLOCK(self);   /* reopened meanwhile */
+        }
+        tl_py_live_unnote_n(hctx, objs, done);
+        {
+            TL_PY_PRESERVE_EXC_BEGIN;
+            tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
+            TL_PY_PRESERVE_EXC_END;
+        }
+        if (st != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, st);
+            return -1;
+        }
+        if (rc < 0) {
+            return -1;   /* closed: tl_py_lock_writable raised */
+        }
+    }
+}
+
+static int
+tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
+                       tl_py_handle_ctx_t** out_hctx)
+{
+    if (n > TL_PY_NOTE_CHUNK) {
+        return tl_py_prenote_large_and_lock(self, objs, n, out_hctx);
+    }
+    for (int grow = 0;; grow = 1) {   /* at most twice: grow == 1 never returns TL_EBUSY */
+        if (tl_py_lock_writable(self, 1) < 0) {
+            return -1;
+        }
+        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+        tl_status_t st = tl_py_live_note_n(hctx, objs, n, tl_py_pin_epoch_now(hctx), grow);
+        if (st == TL_OK) {
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            tl_py_test_note_max(&self->test_core_lock_noted, n);
+#endif
+            *out_hctx = hctx;
+            return 0;
+        }
+        TL_PY_UNLOCK(self);
+        if (st == TL_EBUSY) {
+            st = tl_py_live_reserve(hctx, objs, n);   /* the rebuild, outside core_lock */
+        }
+        {
+            TL_PY_PRESERVE_EXC_BEGIN;
+            tl_py_handle_ctx_decref(hctx);   /* may run the context teardown */
+            TL_PY_PRESERVE_EXC_END;
+        }
+        if (st != TL_OK) {
+            (void)TL_PY_RAISE_STATUS(self, st);
+            return -1;
+        }
+    }
 }
 
 /*
@@ -595,50 +1185,103 @@ static void tl_py_drain_owned(PyTimelog* self)
     }
 }
 
+/*
+ * A long engine call (flush, compact, maint_step, stop_maintenance): detached,
+ * under the op token and without core_lock, so other threads' reads go on
+ * (F-002). Then the opportunistic drain, through the handle context owned in
+ * the same core_lock hold. Returns 0 with *out_status set, or -1 with an
+ * exception set (closed log, nothing called; or a signal's handler raised
+ * after the call).
+ */
 static int
 tl_py_core_call_strict(PyTimelog* self, tl_py_core_call_fn fn, tl_status_t* out_status)
 {
-    if (self == NULL || fn == NULL || out_status == NULL) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return -1;
     }
-
-    if (tl_py_lock_checked(self) < 0) {
-        return -1;
-    }
+    tl_timelog_t* tl = self->tl;
+    tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+    tl_py_begin_long_op_locked(self);
 
     Py_BEGIN_ALLOW_THREADS
-    *out_status = fn(self->tl);
-    /* Release core_lock before re-attaching the thread state to prevent an
-     * ABBA deadlock on GIL builds. */
-    PyThread_release_lock(self->core_lock);
+    *out_status = fn(tl);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Test seam (F-001, F-002): TL_PY_TEST_CALL_HOLD_US stretches the engine
+     * call, detached, under the op token. Read on every call. */
+    tl_py_test_hold_env("TL_PY_TEST_CALL_HOLD_US");
+#endif
+    tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
 
-    return 0;
+    /* A Ctrl-C that came while detached raises here: a payload's __del__ run
+     * by the drain would swallow it. The nodes stay queued for the next drain. */
+    int sig = PyErr_CheckSignals();
+    if (hctx != NULL) {
+        if (sig == 0) {
+            tl_py_drain_retired(hctx, 0);
+        }
+        tl_py_handle_ctx_decref(hctx);
+    }
+    return sig;
 }
 
+/* The same call for busy_policy="flush": a closed log is TL_ESTATE, no
+ * exception, and the writer that called it drains afterwards. */
 static tl_status_t
 tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
 {
-    if (self == NULL || fn == NULL) {
-        return TL_EINVAL;
+    if (tl_py_lock_writable(self, 0) < 0) {
+        return TL_ESTATE;
     }
+    tl_timelog_t* tl = self->tl;
+    tl_py_begin_long_op_locked(self);
 
-    tl_status_t st = TL_ESTATE;
-    TL_PY_LOCK(self);
-    if (!self->closed && self->tl != NULL) {
-        Py_BEGIN_ALLOW_THREADS
-        st = fn(self->tl);
-        /*
-         * Release core_lock BEFORE re-attaching the thread state to prevent
-         * ABBA deadlock on GIL builds: Thread A holds core_lock + wants the
-         * GIL, Thread B holds the GIL + wants core_lock.
-         */
-        PyThread_release_lock(self->core_lock);
-        Py_END_ALLOW_THREADS
-    } else {
+    tl_status_t st;
+    Py_BEGIN_ALLOW_THREADS
+    st = fn(tl);
+    tl_py_end_long_op(self);
+    Py_END_ALLOW_THREADS
+    return st;
+}
+
+/*
+ * End a write's core_lock hold; st is the engine write's status (F-003). The
+ * engine runs with sealed_wait_ms = 0, so a write whose seal found the sealed
+ * queue full returns TL_EBUSY at once. The configured wait (bp_wait_ms) runs
+ * here instead: tl_wait_backpressure, a write call, under the op token,
+ * detached and without core_lock, so other threads run and read meanwhile.
+ * It may call on_drop_handle on this thread (the seal it completes).
+ * Returns TL_OK when the wait relieved the queue, else st (TL_EBUSY: the
+ * write stands and the busy policy applies). An EBUSY of the insert itself
+ * stays TL_EBUSY (F-209): at once, counting no wait, when it left no seal
+ * pending, and after the seal when its seal found the queue full too.
+ */
+static tl_status_t
+tl_py_unlock_after_write(PyTimelog* self, tl_status_t st)
+{
+    uint32_t wait_ms = self->bp_wait_ms;
+    if (st != TL_EBUSY || wait_ms == 0) {
         TL_PY_UNLOCK(self);
+        return st;
     }
+    tl_timelog_t* tl = self->tl;
+    tl_py_begin_long_op_locked(self);
 
+    Py_BEGIN_ALLOW_THREADS
+    st = tl_wait_backpressure(tl, wait_ms) == TL_OK ? TL_OK : TL_EBUSY;
+    tl_py_end_long_op(self);
+    Py_END_ALLOW_THREADS
+    /* A Ctrl-C during the wait raises from the write through its busy path,
+     * the record stored: the write's drain would run a payload's __del__
+     * first, which takes the interrupt and loses it (cp11-c-2). That path
+     * returns at the exception before it counts, so a wait that timed out
+     * counts its busy event here (cp12f-a-3). */
+    if (PyErr_CheckSignals() < 0) {
+        if (st == TL_EBUSY) {
+            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+        }
+        return TL_EBUSY;
+    }
     return st;
 }
 
@@ -654,7 +1297,7 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
  *   - own a reference on engine_ctx (so the core tl_timelog_t cannot be
  *     freed by a concurrent close's final engine_ctx_decref while our
  *     snapshot still points into it — tl_close asserts snapshot_count==0);
- *   - enter the pin (blocks retired-object drain while the snapshot lives);
+ *   - enter the pin (the interval gate keeps what this snapshot can yield);
  *   - acquire the snapshot itself.
  *
  * On success returns 0 and the caller owns (snap, hctx, ectx); it MUST
@@ -664,11 +1307,13 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
 static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
                                          tl_snapshot_t** out_snap,
                                          tl_py_handle_ctx_t** out_hctx,
-                                         tl_py_engine_ctx_t** out_ectx)
+                                         tl_py_engine_ctx_t** out_ectx,
+                                         tl_py_pin_t** out_pin)
 {
     *out_snap = NULL;
     *out_hctx = NULL;
     *out_ectx = NULL;
+    *out_pin = NULL;
 
     if (tl_py_lock_checked(self) < 0) {
         return -1;
@@ -680,13 +1325,16 @@ static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
     tl_py_engine_ctx_t* ectx = self->engine_ctx;
     tl_py_handle_ctx_incref(hctx);
     tl_py_engine_ctx_incref(ectx);
-    tl_py_pins_enter(hctx);
+    tl_py_pin_t* pin = tl_py_pins_enter(hctx);
 
-    tl_status_t st = tl_snapshot_acquire(self->tl, out_snap);
+    tl_status_t st = (pin != NULL)
+        ? tl_snapshot_acquire(self->tl, out_snap) : TL_ENOMEM;
     TL_PY_UNLOCK(self);
 
     if (st != TL_OK) {
-        tl_py_pins_exit_and_maybe_drain(hctx);
+        if (pin != NULL) {
+            tl_py_pins_exit_and_maybe_drain(hctx, pin);
+        }
         tl_py_engine_ctx_decref(ectx);
         tl_py_handle_ctx_decref(hctx);
         TL_PY_RAISE_STATUS(self, st);
@@ -695,12 +1343,14 @@ static int tl_py_acquire_snapshot_pinned(PyTimelog* self,
 
     *out_hctx = hctx;
     *out_ectx = ectx;
+    *out_pin = pin;
     return 0;
 }
 
 static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
                                           tl_py_handle_ctx_t* hctx,
-                                          tl_py_engine_ctx_t* ectx)
+                                          tl_py_engine_ctx_t* ectx,
+                                          tl_py_pin_t* pin)
 {
     /* Order: release the snapshot first (drops engine snapshot_count) so
      * that if our engine_ctx_decref below is the last ref and triggers
@@ -709,91 +1359,170 @@ static void tl_py_release_snapshot_pinned(tl_snapshot_t* snap,
     if (snap != NULL) {
         tl_snapshot_release(snap);
     }
-    tl_py_pins_exit_and_maybe_drain(hctx);
+    tl_py_pins_exit_and_maybe_drain(hctx, pin);
     tl_py_engine_ctx_decref(ectx);
     tl_py_handle_ctx_decref(hctx);
 }
 
 /*===========================================================================
- * Dict kwarg helpers for grouped config (adaptive={...}, compaction={...})
+ * Optional numeric options (PyTimelog_init)
+ *
+ * F-011: an option carries whether the caller passed it; no value stands for
+ * "omitted" (1.4.0 used the minimum int and -1.0, which swallowed those values
+ * when they were passed). Each converter runs the getargs conversion ("n",
+ * "L", "d", "s"); its error names no keyword parameter ("argument 1 must be
+ * str", "Python int too large to convert to C ssize_t"), so the option's name
+ * goes in front (F-125). The same converters read the values of the
+ * adaptive={...} / compaction={...} dicts, whose options carry their dict
+ * spelling.
  *===========================================================================*/
 
-/**
- * Get an optional integer value from a Python dict.
- * Returns 0 on success, -1 on error (exception set).
- * If key is not present, *out is unchanged.
- */
-static int
-dict_get_ssize(PyObject* dict, const char* key, Py_ssize_t* out)
+/* cp12-d-1, cp12f-a-1: PyArg_ParseTupleAndKeywords borrows from the kwargs dict
+ * and looks each keyword up as it goes, while the converters run Python
+ * (__index__, __float__) and the call runs more after. That code reaches the
+ * dict through gc.get_objects(), or holds it, as _thread.start_new_thread
+ * passes its own, or rewrites it from another thread, and can free a value the
+ * parse handed out. So the three keyword entries (__init__, bulk_append,
+ * page_spans) parse a private copy. It owns its values; it is filled without
+ * running Python (exact str keys; PyDict_Copy calls a dict subclass's
+ * __getitem__); untracked, no gc call returns it. Py_None for no keywords,
+ * NULL with an exception set. */
+static PyObject* tl_py_hold_kwargs(PyObject* kwds)
 {
-    PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
-        return -1;
+    if (kwds == NULL) {
+        return Py_NewRef(Py_None);
     }
-    if (val == NULL) {
-        return 0;
+    PyObject* copy = PyDict_New();
+    int rc = copy != NULL ? 0 : -1;
+    TL_PY_OBJ_LOCK(kwds);
+    Py_ssize_t pos = 0;
+    PyObject *k, *v;
+    while (rc == 0 && PyDict_Next(kwds, &pos, &k, &v)) {
+        PyObject* key = PyUnicode_Check(k) ? PyUnicode_FromObject(k) : NULL;
+        rc = key != NULL ? PyDict_SetItem(copy, key, v) : -1;
+        Py_XDECREF(key);
     }
-    Py_ssize_t v = PyLong_AsSsize_t(val);
-    Py_DECREF(val);
-    if (v == -1 && PyErr_Occurred()) return -1;
-    *out = v;
+    TL_PY_OBJ_UNLOCK();
+    if (rc < 0) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_TypeError, "keywords must be strings");
+        }
+        Py_XDECREF(copy);
+        return NULL;
+    }
+    PyObject_GC_UnTrack(copy);
+    return copy;
+}
+
+static void tl_py_release_held(PyObject* held)
+{
+    TL_PY_PRESERVE_EXC_BEGIN;
+    Py_DECREF(held);
+    TL_PY_PRESERVE_EXC_END;
+}
+
+typedef struct { Py_ssize_t v; int set; const char* name; } tl_py_opt_ssize_t;
+typedef struct { long long v; int set; const char* name; } tl_py_opt_ll_t;
+typedef struct { double v; int set; const char* name; } tl_py_opt_double_t;
+typedef struct { const char* v; const char* name; } tl_py_opt_str_t;
+
+/* A conversion failed: getargs' TypeError, ValueError or OverflowError again,
+ * with the option's name; any other exception (from the caller's own __index__
+ * or __float__) as it is. Returns 0, the converter's failure. */
+static int tl_py_opt_failed(const char* name)
+{
+    PyObject* exc = PyErr_GetRaisedException();
+    PyObject* type = (PyObject*)Py_TYPE(exc);
+    if (type == PyExc_TypeError || type == PyExc_ValueError || type == PyExc_OverflowError) {
+        PyErr_Format(type, "Timelog() %s: %S", name, exc);
+        Py_DECREF(exc);
+    } else {
+        PyErr_SetRaisedException(exc);
+    }
     return 0;
 }
 
-/**
- * Get an optional long long value from a Python dict.
- */
-static int
-dict_get_llong(PyObject* dict, const char* key, long long* out)
+static int tl_py_opt_ssize(PyObject* o, void* out)
 {
-    PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
-        return -1;
-    }
-    if (val == NULL) return 0;
-    long long v = PyLong_AsLongLong(val);
-    Py_DECREF(val);
-    if (v == -1 && PyErr_Occurred()) return -1;
-    *out = v;
-    return 0;
+    tl_py_opt_ssize_t* p = out;
+    p->set = PyArg_Parse(o, "n", &p->v);
+    return p->set || tl_py_opt_failed(p->name);
+}
+
+static int tl_py_opt_ll(PyObject* o, void* out)
+{
+    tl_py_opt_ll_t* p = out;
+    p->set = PyArg_Parse(o, "L", &p->v);
+    return p->set || tl_py_opt_failed(p->name);
+}
+
+static int tl_py_opt_double(PyObject* o, void* out)
+{
+    tl_py_opt_double_t* p = out;
+    p->set = PyArg_Parse(o, "d", &p->v);
+    return p->set || tl_py_opt_failed(p->name);
+}
+
+static int tl_py_opt_str(PyObject* o, void* out)
+{
+    tl_py_opt_str_t* p = out;
+    return PyArg_Parse(o, "s", &p->v) || tl_py_opt_failed(p->name);
 }
 
 /**
- * Get an optional double value from a Python dict.
+ * Read an optional key of a config dict through an option converter.
+ * Returns 0 on success (an absent key leaves *out unchanged), -1 with an
+ * exception set.
  */
 static int
-dict_get_double(PyObject* dict, const char* key, double* out)
+dict_get_opt(PyObject* dict, const char* key, int (*conv)(PyObject*, void*), void* out)
 {
     PyObject* val = NULL;
-    if (tl_py_dict_get_item_string_ref(dict, key, &val) < 0) {
-        return -1;
+    int found = tl_py_dict_get_string_ref(dict, key, &val);
+    if (found <= 0) {
+        return found;
     }
-    if (val == NULL) return 0;
-    double v = PyFloat_AsDouble(val);
+    int ok = conv(val, out);
     Py_DECREF(val);
-    if (v == -1.0 && PyErr_Occurred()) return -1;
-    *out = v;
-    return 0;
+    return ok ? 0 : -1;
 }
 
 /**
  * Validate that a dict contains only known keys.
  * Returns 0 on success, -1 on error (exception set).
+ *
+ * Walks a private copy (F-004): PyDict_Copy holds the dict's critical section
+ * on free-threaded builds and the copy owns its keys, so another thread
+ * mutating the caller's dict cannot free a key under the walk.
  */
 static int
 dict_validate_keys(PyObject* dict, const char* dict_name,
                    const char* const* known_keys, size_t nkeys)
 {
+    PyObject* copy = PyDict_Copy(dict);
+    if (copy == NULL) {
+        return -1;
+    }
+    int rc = 0;
     PyObject *key, *value;
     Py_ssize_t pos = 0;
-    while (PyDict_Next(dict, &pos, &key, &value)) {
+    while (PyDict_Next(copy, &pos, &key, &value)) {
+#ifdef TL_PY_MODULE_TEST_HOOKS
+        /* Test seam (F-200): TL_PY_TEST_DICT_WALK_HOLD_US waits that long after
+         * each key, as if the walking thread were preempted there. */
+        tl_py_test_hold_env("TL_PY_TEST_DICT_WALK_HOLD_US");
+#endif
         if (!PyUnicode_Check(key)) {
             PyErr_Format(PyExc_TypeError,
                 "%s keys must be str", dict_name);
-            return -1;
+            rc = -1;
+            break;
         }
         const char* ks = PyUnicode_AsUTF8(key);
-        if (ks == NULL) return -1;
+        if (ks == NULL) {
+            rc = -1;
+            break;
+        }
         int found = 0;
         for (size_t i = 0; i < nkeys; i++) {
             if (strcmp(ks, known_keys[i]) == 0) { found = 1; break; }
@@ -801,69 +1530,72 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
         if (!found) {
             PyErr_Format(PyExc_ValueError,
                 "Unknown key '%s' in %s dict", ks, dict_name);
-            return -1;
+            rc = -1;
+            break;
         }
     }
-    return 0;
+    Py_DECREF(copy);
+    return rc;
 }
 
 /*===========================================================================
  * Numeric config-override shapes (PyTimelog_init)
  *
- * Each helper is a no-op when the kwarg was omitted (sentinel), validates the
- * range, and stores into the tl_config_t field. Error messages are preserved
- * byte-for-byte from the pre-fold longhand blocks. Stragglers with their own
- * shapes (window_origin, the two doubles, adaptive_target_records) stay
- * hand-written at the call site.
+ * Each helper is a no-op when the option was not passed, validates the range,
+ * and stores into the tl_config_t field. Messages name the keyword; adaptive
+ * and compaction values go by their dict key, the one spelling the facade
+ * passes since it folds the deprecated flat keywords (F-124, F-125).
+ * Stragglers with their own shapes (window_origin, the two doubles,
+ * adaptive target_records) stay hand-written at the call site.
  *===========================================================================*/
 
 /* size_t shape: >= 0, must fit in size_t on this platform. */
 static int
-apply_size_kwarg(Py_ssize_t value, const char* name, size_t* dest)
+apply_size_kwarg(tl_py_opt_ssize_t o, const char* name, size_t* dest)
 {
-    if (value == PY_SSIZE_T_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0) {
+    if (o.v < 0) {
         PyErr_Format(PyExc_ValueError, "%s must be >= 0", name);
         return -1;
     }
-    if ((size_t)value != (uint64_t)value) {
+    if ((size_t)o.v != (uint64_t)o.v) {
         PyErr_Format(PyExc_OverflowError,
                      "%s too large for this platform", name);
         return -1;
     }
-    *dest = (size_t)value;
+    *dest = (size_t)o.v;
     return 0;
 }
 
 /* u32 shape: 0..UINT32_MAX. */
 static int
-apply_u32_kwarg(Py_ssize_t value, const char* name, uint32_t* dest)
+apply_u32_kwarg(tl_py_opt_ssize_t o, const char* name, uint32_t* dest)
 {
-    if (value == PY_SSIZE_T_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0 || (uint64_t)value > UINT32_MAX) {
+    if (o.v < 0 || (uint64_t)o.v > UINT32_MAX) {
         PyErr_Format(PyExc_ValueError, "%s must be 0-4294967295", name);
         return -1;
     }
-    *dest = (uint32_t)value;
+    *dest = (uint32_t)o.v;
     return 0;
 }
 
 /* ts shape: non-negative timestamp domain [0, INT64_MAX]. */
 static int
-apply_ts_kwarg(long long value, const char* name, tl_ts_t* dest)
+apply_ts_kwarg(tl_py_opt_ll_t o, const char* name, tl_ts_t* dest)
 {
-    if (value == LLONG_MIN) {
+    if (!o.set) {
         return 0;
     }
-    if (value < 0 || value > (long long)TL_TS_MAX) {
+    if (o.v < 0 || o.v > (long long)TL_TS_MAX) {
         PyErr_Format(PyExc_ValueError, "%s must be in [0, INT64_MAX]", name);
         return -1;
     }
-    *dest = (tl_ts_t)value;
+    *dest = (tl_ts_t)o.v;
     return 0;
 }
 
@@ -871,8 +1603,22 @@ apply_ts_kwarg(long long value, const char* name, tl_ts_t* dest)
  * PyTimelog_init (tp_init)
  *===========================================================================*/
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test seam (F-003): TL_PY_TEST_DROP_HOLD_US stretches every drop callback,
+ * so the worker's flush of a run that a delete covers takes that long.
+ * Installed only when the variable is set when the log opens. */
+static void tl_py_test_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle)
+{
+    tl_py_test_hold_env("TL_PY_TEST_DROP_HOLD_US");
+    tl_py_on_drop_handle(ctx, ts, handle);
+}
+#endif
+
+/* The body of __init__ / reopen(); PyTimelog_init admits one caller at a time.
+ * Builds the new engine in locals and publishes it in one core_lock hold:
+ * error paths free only locals, and no method sees a half-built log. */
 static int
-PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
+pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
     /* Re-init not allowed. */
     if (atomic_load_explicit(&self->tl, memory_order_acquire) != NULL) {
@@ -880,39 +1626,32 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
-    /* Keep partially initialized and facade-reopened instances observably
-     * closed until every lifetime guard (handle_ctx, engine_ctx, core_lock)
-     * has been installed. A subclass can leak `self` from __new__ under a
-     * free-threaded build; methods seeing this object during __init__ must
-     * fail closed rather than running with a half-published core pointer. */
+    /* Observably closed until the publication below: a subclass can leak
+     * `self` from __new__ on a free-threaded build, and a method that sees it
+     * during __init__ must fail closed. */
     atomic_store_explicit(&self->closed, 1, memory_order_release);
-
-    /* core_lock is per-PyObject, not per-engine. A closed instance may be
-     * reopened by the Python facade, so preserve an existing lock instead of
-     * losing its pointer and leaking it. Fresh tp_alloc memory is already
-     * zeroed, so new instances still start with core_lock == NULL. */
-    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
-    self->engine_ctx = NULL;
 
     if (TlPy_StateFromObject((PyObject*)self) == NULL) {
         return -1;
     }
 
-    if (self->core_lock == NULL) {
-        self->core_lock = PyThread_allocate_lock();
-        if (self->core_lock == NULL) {
-            PyErr_NoMemory();
-            return -1;
-        }
+    /* A log its finalizer closed while readers pinned it (then resurrected)
+     * still owns its handle_ctx: refuse while those readers live, since they
+     * pin payloads that only this object reports to the GC. Read under
+     * core_lock, where close() detaches it and the publication below replaces
+     * it (F-174). A closed log takes no new pins, so a zero stays zero until
+     * the publication drops the context. */
+    TL_PY_LOCK(self);
+    tl_py_handle_ctx_t* prev = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+    uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
+    TL_PY_UNLOCK(self);
+    if (prev_pins != 0) {
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+            "Cannot reopen: %llu reader(s) of the previous engine are "
+            "still open; close them first",
+            (unsigned long long)prev_pins);
+        return -1;
     }
-
-    /* Positional indexes into kwlist below, consumed by kwarg_was_provided
-     * for the two double kwargs (doubles have no clean unset sentinel).
-     * MUST stay in lockstep with the kwlist order. */
-    enum {
-        KW_DELETE_DEBT_THRESHOLD = 13,
-        KW_ADAPTIVE_ALPHA = 22
-    };
 
     static char* kwlist[] = {
         "time_unit",             /* s - string */
@@ -947,65 +1686,52 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
         NULL
     };
 
-    const char* time_unit_str = NULL;
-    const char* maint_str = NULL;
-    Py_ssize_t memtable_max_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t target_page_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t sealed_max_runs = PY_SSIZE_T_MIN;
-    Py_ssize_t drain_batch_limit = PY_SSIZE_T_MIN;
-    const char* busy_policy_str = NULL;
-    Py_ssize_t ooo_budget_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t sealed_wait_ms = PY_SSIZE_T_MIN;
-    Py_ssize_t maintenance_wakeup_ms = PY_SSIZE_T_MIN;
-    Py_ssize_t max_delta_segments = PY_SSIZE_T_MIN;
-    long long window_size = LLONG_MIN;
-    long long window_origin = LLONG_MIN;
-    double delete_debt_threshold = -1.0;
-    Py_ssize_t compaction_target_bytes = PY_SSIZE_T_MIN;
-    Py_ssize_t max_compaction_inputs = PY_SSIZE_T_MIN;
-    Py_ssize_t max_compaction_windows = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_target_records = PY_SSIZE_T_MIN;
-    long long adaptive_min_window = LLONG_MIN;
-    long long adaptive_max_window = LLONG_MIN;
-    Py_ssize_t adaptive_hysteresis_pct = PY_SSIZE_T_MIN;
-    long long adaptive_window_quantum = LLONG_MIN;
-    double adaptive_alpha = -1.0;
-    Py_ssize_t adaptive_warmup_flushes = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_stale_flushes = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_failure_backoff_threshold = PY_SSIZE_T_MIN;
-    Py_ssize_t adaptive_failure_backoff_pct = PY_SSIZE_T_MIN;
+#define OPT(n) {.name = n}
+    tl_py_opt_str_t time_unit_str = OPT("time_unit"), maint_str = OPT("maintenance"),
+        busy_policy_str = OPT("busy_policy");
+    tl_py_opt_ssize_t memtable_max_bytes = OPT("memtable_max_bytes"),
+        target_page_bytes = OPT("target_page_bytes"), sealed_max_runs = OPT("sealed_max_runs"),
+        drain_batch_limit = OPT("drain_batch_limit"), ooo_budget_bytes = OPT("ooo_budget_bytes"),
+        sealed_wait_ms = OPT("sealed_wait_ms"), maintenance_wakeup_ms = OPT("maintenance_wakeup_ms"),
+        max_delta_segments = OPT("max_delta_segments"),
+        compaction_target_bytes = OPT("compaction['target_bytes']"),
+        max_compaction_inputs = OPT("compaction['max_inputs']"),
+        max_compaction_windows = OPT("compaction['max_windows']"),
+        adaptive_target_records = OPT("adaptive['target_records']"),
+        adaptive_hysteresis_pct = OPT("adaptive['hysteresis_pct']"),
+        adaptive_warmup_flushes = OPT("adaptive['warmup_flushes']"),
+        adaptive_stale_flushes = OPT("adaptive['stale_flushes']"),
+        adaptive_failure_backoff_threshold = OPT("adaptive['failure_backoff_threshold']"),
+        adaptive_failure_backoff_pct = OPT("adaptive['failure_backoff_pct']");
+    tl_py_opt_ll_t window_size = OPT("window_size"), window_origin = OPT("window_origin"),
+        adaptive_min_window = OPT("adaptive['min_window']"), adaptive_max_window = OPT("adaptive['max_window']"),
+        adaptive_window_quantum = OPT("adaptive['window_quantum']");
+    tl_py_opt_double_t delete_debt_threshold = OPT("delete_debt_threshold"), adaptive_alpha = OPT("adaptive['alpha']");
+#undef OPT
     PyObject* adaptive_dict = NULL;
     PyObject* compaction_dict = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|ssnnnnsnnnnLLdnnnnLLnLdnnnnOO", kwlist,
-            &time_unit_str, &maint_str,
-            &memtable_max_bytes, &target_page_bytes, &sealed_max_runs,
-            &drain_batch_limit, &busy_policy_str,
-            &ooo_budget_bytes, &sealed_wait_ms, &maintenance_wakeup_ms,
-            &max_delta_segments, &window_size, &window_origin,
-            &delete_debt_threshold, &compaction_target_bytes,
-            &max_compaction_inputs, &max_compaction_windows,
-            &adaptive_target_records, &adaptive_min_window, &adaptive_max_window,
-            &adaptive_hysteresis_pct, &adaptive_window_quantum,
-            &adaptive_alpha, &adaptive_warmup_flushes, &adaptive_stale_flushes,
-            &adaptive_failure_backoff_threshold, &adaptive_failure_backoff_pct,
+            "|$O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
+            tl_py_opt_str, &time_unit_str, tl_py_opt_str, &maint_str,
+            tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
+            tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
+            tl_py_opt_str, &busy_policy_str,
+            tl_py_opt_ssize, &ooo_budget_bytes, tl_py_opt_ssize, &sealed_wait_ms,
+            tl_py_opt_ssize, &maintenance_wakeup_ms, tl_py_opt_ssize, &max_delta_segments,
+            tl_py_opt_ll, &window_size, tl_py_opt_ll, &window_origin,
+            tl_py_opt_double, &delete_debt_threshold,
+            tl_py_opt_ssize, &compaction_target_bytes, tl_py_opt_ssize, &max_compaction_inputs,
+            tl_py_opt_ssize, &max_compaction_windows, tl_py_opt_ssize, &adaptive_target_records,
+            tl_py_opt_ll, &adaptive_min_window, tl_py_opt_ll, &adaptive_max_window,
+            tl_py_opt_ssize, &adaptive_hysteresis_pct, tl_py_opt_ll, &adaptive_window_quantum,
+            tl_py_opt_double, &adaptive_alpha,
+            tl_py_opt_ssize, &adaptive_warmup_flushes, tl_py_opt_ssize, &adaptive_stale_flushes,
+            tl_py_opt_ssize, &adaptive_failure_backoff_threshold,
+            tl_py_opt_ssize, &adaptive_failure_backoff_pct,
             &adaptive_dict, &compaction_dict)) {
         return -1;
     }
-
-    int delete_debt_threshold_set = 0;
-    int adaptive_alpha_flat_set = 0;
-    int adaptive_alpha_set = 0;
-    if (kwarg_was_provided(args, kwds, KW_DELETE_DEBT_THRESHOLD,
-                           "delete_debt_threshold", &delete_debt_threshold_set) < 0) {
-        return -1;
-    }
-    if (kwarg_was_provided(args, kwds, KW_ADAPTIVE_ALPHA,
-                           "adaptive_alpha", &adaptive_alpha_flat_set) < 0) {
-        return -1;
-    }
-    adaptive_alpha_set = adaptive_alpha_flat_set;
 
     /*
      * Parse adaptive={...} dict kwarg.
@@ -1030,9 +1756,9 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             return -1;
 
         /* Conflict detection: flat kwarg vs dict key */
-#define CHECK_ADAPTIVE_CONFLICT(flat_var, sentinel, key_name)           \
+#define CHECK_ADAPTIVE_CONFLICT(flat_var, key_name)                     \
         do {                                                            \
-            if ((flat_var) != (sentinel)) {                             \
+            if ((flat_var).set) {                                       \
                 int _present = 0;                                       \
                 if (tl_py_dict_has_key_string(                          \
                         adaptive_dict, key_name, &_present) < 0) {      \
@@ -1047,52 +1773,32 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             }                                                           \
         } while (0)
 
-        CHECK_ADAPTIVE_CONFLICT(adaptive_target_records, PY_SSIZE_T_MIN, "target_records");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_min_window, LLONG_MIN, "min_window");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_max_window, LLONG_MIN, "max_window");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_hysteresis_pct, PY_SSIZE_T_MIN, "hysteresis_pct");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_window_quantum, LLONG_MIN, "window_quantum");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_warmup_flushes, PY_SSIZE_T_MIN, "warmup_flushes");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_stale_flushes, PY_SSIZE_T_MIN, "stale_flushes");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_threshold, PY_SSIZE_T_MIN, "failure_backoff_threshold");
-        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_pct, PY_SSIZE_T_MIN, "failure_backoff_pct");
-
-        if (adaptive_alpha_flat_set) {
-            int _present = 0;
-            if (tl_py_dict_has_key_string(adaptive_dict, "alpha",
-                                          &_present) < 0) {
-                return -1;
-            }
-            if (_present) {
-                PyErr_Format(PyExc_ValueError,
-                    "Cannot specify both adaptive_alpha and "
-                    "adaptive={'alpha': ...}");
-                return -1;
-            }
-        }
+        CHECK_ADAPTIVE_CONFLICT(adaptive_target_records, "target_records");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_min_window, "min_window");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_max_window, "max_window");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_hysteresis_pct, "hysteresis_pct");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_window_quantum, "window_quantum");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_warmup_flushes, "warmup_flushes");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_stale_flushes, "stale_flushes");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_threshold, "failure_backoff_threshold");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_failure_backoff_pct, "failure_backoff_pct");
+        CHECK_ADAPTIVE_CONFLICT(adaptive_alpha, "alpha");
 #undef CHECK_ADAPTIVE_CONFLICT
 
         /* Extract values from dict into the flat variables */
-        if (dict_get_ssize(adaptive_dict, "target_records", &adaptive_target_records) < 0 ||
-            dict_get_llong(adaptive_dict, "min_window", &adaptive_min_window) < 0 ||
-            dict_get_llong(adaptive_dict, "max_window", &adaptive_max_window) < 0 ||
-            dict_get_ssize(adaptive_dict, "hysteresis_pct", &adaptive_hysteresis_pct) < 0 ||
-            dict_get_llong(adaptive_dict, "window_quantum", &adaptive_window_quantum) < 0 ||
-            dict_get_double(adaptive_dict, "alpha", &adaptive_alpha) < 0 ||
-            dict_get_ssize(adaptive_dict, "warmup_flushes", &adaptive_warmup_flushes) < 0 ||
-            dict_get_ssize(adaptive_dict, "stale_flushes", &adaptive_stale_flushes) < 0 ||
-            dict_get_ssize(adaptive_dict, "failure_backoff_threshold", &adaptive_failure_backoff_threshold) < 0 ||
-            dict_get_ssize(adaptive_dict, "failure_backoff_pct", &adaptive_failure_backoff_pct) < 0) {
+        if (dict_get_opt(adaptive_dict, "target_records", tl_py_opt_ssize, &adaptive_target_records) < 0 ||
+            dict_get_opt(adaptive_dict, "min_window", tl_py_opt_ll, &adaptive_min_window) < 0 ||
+            dict_get_opt(adaptive_dict, "max_window", tl_py_opt_ll, &adaptive_max_window) < 0 ||
+            dict_get_opt(adaptive_dict, "hysteresis_pct", tl_py_opt_ssize, &adaptive_hysteresis_pct) < 0 ||
+            dict_get_opt(adaptive_dict, "window_quantum", tl_py_opt_ll, &adaptive_window_quantum) < 0 ||
+            dict_get_opt(adaptive_dict, "alpha", tl_py_opt_double, &adaptive_alpha) < 0 ||
+            dict_get_opt(adaptive_dict, "warmup_flushes", tl_py_opt_ssize, &adaptive_warmup_flushes) < 0 ||
+            dict_get_opt(adaptive_dict, "stale_flushes", tl_py_opt_ssize, &adaptive_stale_flushes) < 0 ||
+            dict_get_opt(adaptive_dict, "failure_backoff_threshold", tl_py_opt_ssize,
+                         &adaptive_failure_backoff_threshold) < 0 ||
+            dict_get_opt(adaptive_dict, "failure_backoff_pct", tl_py_opt_ssize,
+                         &adaptive_failure_backoff_pct) < 0) {
             return -1;
-        }
-
-        int alpha_present = 0;
-        if (tl_py_dict_has_key_string(adaptive_dict, "alpha",
-                                      &alpha_present) < 0) {
-            return -1;
-        }
-        if (alpha_present) {
-            adaptive_alpha_set = 1;
         }
     }
 
@@ -1114,9 +1820,9 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             return -1;
 
         /* Conflict detection */
-#define CHECK_COMPACTION_CONFLICT(flat_var, sentinel, key_name, flat_name) \
+#define CHECK_COMPACTION_CONFLICT(flat_var, key_name, flat_name)        \
         do {                                                              \
-            if ((flat_var) != (sentinel)) {                               \
+            if ((flat_var).set) {                                         \
                 int _present = 0;                                         \
                 if (tl_py_dict_has_key_string(                            \
                         compaction_dict, key_name, &_present) < 0) {      \
@@ -1131,34 +1837,27 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
             }                                                             \
         } while (0)
 
-        CHECK_COMPACTION_CONFLICT(compaction_target_bytes, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(compaction_target_bytes,
             "target_bytes", "compaction_target_bytes");
-        CHECK_COMPACTION_CONFLICT(max_compaction_inputs, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(max_compaction_inputs,
             "max_inputs", "max_compaction_inputs");
-        CHECK_COMPACTION_CONFLICT(max_compaction_windows, PY_SSIZE_T_MIN,
+        CHECK_COMPACTION_CONFLICT(max_compaction_windows,
             "max_windows", "max_compaction_windows");
 #undef CHECK_COMPACTION_CONFLICT
 
         /* Extract values */
-        if (dict_get_ssize(compaction_dict, "target_bytes", &compaction_target_bytes) < 0 ||
-            dict_get_ssize(compaction_dict, "max_inputs", &max_compaction_inputs) < 0 ||
-            dict_get_ssize(compaction_dict, "max_windows", &max_compaction_windows) < 0) {
+        if (dict_get_opt(compaction_dict, "target_bytes", tl_py_opt_ssize, &compaction_target_bytes) < 0 ||
+            dict_get_opt(compaction_dict, "max_inputs", tl_py_opt_ssize, &max_compaction_inputs) < 0 ||
+            dict_get_opt(compaction_dict, "max_windows", tl_py_opt_ssize, &max_compaction_windows) < 0) {
             return -1;
         }
     }
 
-    /* Validate drain_batch_limit range */
-    if (drain_batch_limit != PY_SSIZE_T_MIN) {
-        if (drain_batch_limit < 0 || (uint64_t)drain_batch_limit > UINT32_MAX) {
-            PyErr_SetString(PyExc_ValueError,
-                "drain_batch_limit must be 0-4294967295");
-            return -1;
-        }
+    /* drain_batch_limit: 0 (unlimited) unless passed */
+    uint32_t drain_limit = 0;
+    if (apply_u32_kwarg(drain_batch_limit, "drain_batch_limit", &drain_limit) < 0) {
+        return -1;
     }
-
-    /* Map unset to 0 (unlimited) for ctx init */
-    uint32_t drain_limit = (drain_batch_limit == PY_SSIZE_T_MIN) ? 0
-        : (uint32_t)drain_batch_limit;
 
     /* Build tl_config_t */
     tl_config_t cfg;
@@ -1166,21 +1865,20 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Parse and apply time_unit */
     int time_unit_set;
-    if (parse_time_unit(time_unit_str, &cfg.time_unit, &time_unit_set) < 0) {
+    if (parse_time_unit(time_unit_str.v, &cfg.time_unit, &time_unit_set) < 0) {
         return -1;
     }
 
     /* Parse and apply maintenance mode */
-    if (parse_maint_mode(maint_str, &cfg.maintenance_mode) < 0) {
+    if (parse_maint_mode(maint_str.v, &cfg.maintenance_mode) < 0) {
         return -1;
     }
 
-    /* Parse and apply busy_policy */
-    if (parse_busy_policy(busy_policy_str, &self->busy_policy) < 0) {
+    /* Parse busy_policy (published with the engine below) */
+    tl_py_busy_policy_t busy_policy;
+    if (parse_busy_policy(busy_policy_str.v, &busy_policy) < 0) {
         return -1;
     }
-    /* Fresh engine (init or reopen): backpressure counter starts at zero. */
-    atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
 
     /* Apply numeric overrides with range/overflow validation, in the
      * pre-fold kwarg order. */
@@ -1204,142 +1902,200 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Straggler shape: window_origin spans the FULL int64 domain (may be
      * negative), unlike the [0, INT64_MAX] ts shape. */
-    if (window_origin != LLONG_MIN) {
-        if (window_origin < (long long)TL_TS_MIN ||
-            window_origin > (long long)TL_TS_MAX) {
+    if (window_origin.set) {
+        if (window_origin.v < (long long)TL_TS_MIN ||
+            window_origin.v > (long long)TL_TS_MAX) {
             PyErr_SetString(PyExc_OverflowError,
                 "window_origin out of int64 range");
             return -1;
         }
-        cfg.window_origin = (tl_ts_t)window_origin;
+        cfg.window_origin = (tl_ts_t)window_origin.v;
     }
 
-    if (delete_debt_threshold_set) {
-        if (!isfinite(delete_debt_threshold)) {
+    if (delete_debt_threshold.set) {
+        if (!isfinite(delete_debt_threshold.v)) {
             PyErr_SetString(PyExc_ValueError,
                 "delete_debt_threshold must be finite");
             return -1;
         }
-        if (delete_debt_threshold < 0.0 || delete_debt_threshold > 1.0) {
+        if (delete_debt_threshold.v < 0.0 || delete_debt_threshold.v > 1.0) {
             PyErr_SetString(PyExc_ValueError,
                 "delete_debt_threshold must be in [0.0, 1.0]");
             return -1;
         }
-        cfg.delete_debt_threshold = delete_debt_threshold;
+        cfg.delete_debt_threshold = delete_debt_threshold.v;
     }
 
-    if (apply_size_kwarg(compaction_target_bytes, "compaction_target_bytes",
+    if (apply_size_kwarg(compaction_target_bytes, "compaction['target_bytes']",
                          &cfg.compaction_target_bytes) < 0 ||
-        apply_u32_kwarg(max_compaction_inputs, "max_compaction_inputs",
+        apply_u32_kwarg(max_compaction_inputs, "compaction['max_inputs']",
                         &cfg.max_compaction_inputs) < 0 ||
-        apply_u32_kwarg(max_compaction_windows, "max_compaction_windows",
+        apply_u32_kwarg(max_compaction_windows, "compaction['max_windows']",
                         &cfg.max_compaction_windows) < 0) {
         return -1;
     }
 
     /* Straggler shape: >= 0 only, into uint64 (no platform-overflow arm). */
-    if (adaptive_target_records != PY_SSIZE_T_MIN) {
-        if (adaptive_target_records < 0) {
+    if (adaptive_target_records.set) {
+        if (adaptive_target_records.v < 0) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_target_records must be >= 0");
+                "adaptive['target_records'] must be >= 0");
             return -1;
         }
-        cfg.adaptive.target_records = (uint64_t)adaptive_target_records;
+        cfg.adaptive.target_records = (uint64_t)adaptive_target_records.v;
     }
 
-    if (apply_ts_kwarg(adaptive_min_window, "adaptive_min_window",
+    if (apply_ts_kwarg(adaptive_min_window, "adaptive['min_window']",
                        &cfg.adaptive.min_window) < 0 ||
-        apply_ts_kwarg(adaptive_max_window, "adaptive_max_window",
+        apply_ts_kwarg(adaptive_max_window, "adaptive['max_window']",
                        &cfg.adaptive.max_window) < 0 ||
-        apply_u32_kwarg(adaptive_hysteresis_pct, "adaptive_hysteresis_pct",
+        apply_u32_kwarg(adaptive_hysteresis_pct, "adaptive['hysteresis_pct']",
                         &cfg.adaptive.hysteresis_pct) < 0 ||
-        apply_ts_kwarg(adaptive_window_quantum, "adaptive_window_quantum",
+        apply_ts_kwarg(adaptive_window_quantum, "adaptive['window_quantum']",
                        &cfg.adaptive.window_quantum) < 0) {
         return -1;
     }
 
-    if (adaptive_alpha_set) {
-        if (!isfinite(adaptive_alpha)) {
+    if (adaptive_alpha.set) {
+        if (!isfinite(adaptive_alpha.v)) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_alpha must be finite");
+                "adaptive['alpha'] must be finite");
             return -1;
         }
-        if (adaptive_alpha < 0.0 || adaptive_alpha > 1.0) {
+        if (adaptive_alpha.v < 0.0 || adaptive_alpha.v > 1.0) {
             PyErr_SetString(PyExc_ValueError,
-                "adaptive_alpha must be in [0.0, 1.0]");
+                "adaptive['alpha'] must be in [0.0, 1.0]");
             return -1;
         }
-        cfg.adaptive.alpha = adaptive_alpha;
+        cfg.adaptive.alpha = adaptive_alpha.v;
     }
 
-    if (apply_u32_kwarg(adaptive_warmup_flushes, "adaptive_warmup_flushes",
+    if (apply_u32_kwarg(adaptive_warmup_flushes, "adaptive['warmup_flushes']",
                         &cfg.adaptive.warmup_flushes) < 0 ||
-        apply_u32_kwarg(adaptive_stale_flushes, "adaptive_stale_flushes",
+        apply_u32_kwarg(adaptive_stale_flushes, "adaptive['stale_flushes']",
                         &cfg.adaptive.stale_flushes) < 0 ||
         apply_u32_kwarg(adaptive_failure_backoff_threshold,
-                        "adaptive_failure_backoff_threshold",
+                        "adaptive['failure_backoff_threshold']",
                         &cfg.adaptive.failure_backoff_threshold) < 0 ||
         apply_u32_kwarg(adaptive_failure_backoff_pct,
-                        "adaptive_failure_backoff_pct",
+                        "adaptive['failure_backoff_pct']",
                         &cfg.adaptive.failure_backoff_pct) < 0) {
         return -1;
     }
 
-    /* Initialize the handle context only now, AFTER all validation has
-     * passed: no error path above needs to drop it, and drop callbacks
-     * cannot fire before tl_open below. self->closed is still 1, so no
-     * concurrent method can observe the late-published context. */
+    /* The handle context only now, after all validation: drop callbacks
+     * cannot fire before tl_open below. */
     tl_py_handle_ctx_t* hctx = tl_py_handle_ctx_new(drain_limit);
     if (hctx == NULL) {
         return -1;
     }
-    atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
-
-    /* Wire up drop callback */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Only when asked for at open: no other log's worker reads the environment. */
+    cfg.on_drop_handle = getenv("TL_PY_TEST_DROP_HOLD_US") != NULL ? tl_py_test_on_drop
+                                                                    : tl_py_on_drop_handle;
+    cfg.allocator = tl_py_test_fault_allocator;   /* inert until Timelog._test_alloc_faults arms it (F-261) */
+#else
     cfg.on_drop_handle = tl_py_on_drop_handle;
+#endif
     cfg.on_drop_ctx = hctx;
-
-    /* Open the timelog. tl_open writes its result through a plain
-     * tl_timelog_t** out-parameter; self->tl is _Atomic so we can't take
-     * its address directly (would be UB per C11). Stage through a local
-     * and publish under memory_order_release once the engine is open. */
-    tl_timelog_t* tl_local = NULL;
-    tl_status_t st = tl_open(&cfg, &tl_local);
-    if (st != TL_OK) {
-        tl_py_timelog_drop_handle_ctx(self);
-        atomic_store_explicit(&self->tl, NULL, memory_order_release);
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
-        TL_PY_RAISE_STATUS(self, st);
-        return -1;
-    }
-
-    self->engine_ctx = tl_py_engine_ctx_new(tl_local);
-    if (self->engine_ctx == NULL) {
-        tl_close(tl_local);
-        atomic_store_explicit(&self->tl, NULL, memory_order_release);
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
-        tl_py_timelog_drop_handle_ctx(self);
-        return -1;
-    }
-
-    /* Success - store introspection fields */
-    atomic_store_explicit(&self->time_unit,
-                          time_unit_set ? cfg.time_unit : TL_TIME_MS,
-                          memory_order_release);
-    atomic_store_explicit(&self->tl, tl_local, memory_order_release);
-    atomic_store_explicit(&self->closed, 0, memory_order_release);
-    self->maint_mode = cfg.maintenance_mode;
-    /* Deliberately do NOT reset the min_ts floor here. Fresh tp_alloc memory is
-     * already zeroed (no guard); on reopen the facade re-applies the floor via
-     * _set_min_ts_floor() as the sole authority. Resetting here would briefly
-     * expose a no-guard window if an append raced a reopen. Leaving the prior
-     * floor preserves the pre-fold facade's persistent `_min_ts` slot until the
-     * new floor is applied. Writes racing lifecycle/reopen are outside the
-     * public single-writer/lifecycle serialization contract. */
+    /* F-003: no write call waits inside the engine; tl_py_unlock_after_write
+     * waits the configured time, detached, outside core_lock. */
+    uint32_t bp_wait_ms = cfg.sealed_wait_ms;
+    cfg.sealed_wait_ms = 0;
 
     /* tl_open() auto-starts maintenance in background mode. */
+    tl_timelog_t* tl = NULL;
+    tl_status_t st = tl_open(&cfg, &tl);
+    if (st != TL_OK) {
+        tl_py_handle_ctx_decref(hctx);
+        if (st == TL_EINTERNAL && cfg.maintenance_mode == TL_MAINT_BACKGROUND) {
+            tl_py_raise_no_worker(self);
+        } else if (st == TL_EINVAL) {
+            /* F-125: the rules of validate_config that the checks above leave
+             * to the engine; keep the text in step with it. */
+            TL_PY_RAISE_STATUS_FMT(self, TL_EINVAL,
+                "Timelog(): invalid configuration: target_page_bytes, "
+                "memtable_max_bytes and ooo_budget_bytes must be 0 or at least "
+                "256, sealed_max_runs at most 65536, adaptive min_window "
+                "<= max_window; with adaptive target_records > 0, "
+                "hysteresis_pct <= 100");
+        } else {
+            TL_PY_RAISE_STATUS(self, st);
+        }
+        return -1;
+    }
+    tl_py_engine_ctx_t* ectx = tl_py_engine_ctx_new(tl);
+    if (ectx == NULL) {
+        tl_close(tl);
+        TL_PY_PRESERVE_EXC_BEGIN;
+        tl_py_handle_ctx_decref(hctx);
+        TL_PY_PRESERVE_EXC_END;
+        return -1;
+    }
 
+    /* Publish (F-005): one core_lock hold, so a method that takes core_lock
+     * sees the closed log or the whole new engine; a lock-free reader that
+     * sees closed == 0 sees the rest (release). The min_ts floor is left
+     * alone: fresh memory has none, and on reopen the facade re-applies it
+     * via _set_min_ts_floor() (resetting it here would open a no-guard
+     * window for an append racing the reopen). */
+    TL_PY_LOCK(self);
+    prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
+    atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
+    self->engine_ctx = ectx;
+    atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);
+    self->bp_wait_ms = bp_wait_ms;
+    atomic_store_explicit(&self->maint_mode, cfg.maintenance_mode, memory_order_relaxed);
+    atomic_store_explicit(&self->busy_events, 0, memory_order_relaxed);
+    atomic_store_explicit(&self->time_unit, time_unit_set ? cfg.time_unit : TL_TIME_MS,
+                          memory_order_release);
+    atomic_store_explicit(&self->unit_hint, time_unit_set ? 0 : 1, memory_order_relaxed);
+    atomic_store_explicit(&self->tl, tl, memory_order_release);
+    atomic_store_explicit(&self->closed, 0, memory_order_release);
+    TL_PY_UNLOCK(self);
+    tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
+}
+
+/* core_lock and op_lock are per object, not per engine: allocated here, kept
+ * by close() and reopen(), freed in tp_dealloc. Allocated by the first
+ * __init__ instead, a close() racing it on an object leaked from __new__ could
+ * read core_lock NULL to lock and set to unlock (CP3-A-5). */
+static PyObject*
+PyTimelog_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
+{
+    PyTimelog* self = (PyTimelog*)PyType_GenericNew(type, args, kwds);
+    if (self == NULL) {
+        return NULL;
+    }
+    self->core_lock = PyThread_allocate_lock();
+    self->op_lock = PyThread_allocate_lock();
+    if (self->core_lock == NULL || self->op_lock == NULL) {
+        Py_DECREF(self);   /* tp_dealloc frees the one that was allocated */
+        return PyErr_NoMemory();
+    }
+    return (PyObject*)self;
+}
+
+static int
+PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    /* One initializer at a time (F-005): argument conversion can run Python
+     * (__index__, __float__) that re-enters __init__ / reopen(), and on a
+     * free-threaded build two threads can reopen one closed log. A second
+     * caller would build its own engine and overwrite the first one's. */
+    uint8_t idle = 0;
+    if (!atomic_compare_exchange_strong(&self->initializing, &idle, 1)) {
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog initialization already in progress");
+        return -1;
+    }
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    int rc = held ? pytimelog_init_impl(self, args, kwds ? held : NULL) : -1;
+    atomic_store_explicit(&self->initializing, 0, memory_order_release);
+    if (held) {
+        tl_py_release_held(held);
+    }
+    return rc;
 }
 
 /*===========================================================================
@@ -1347,11 +2103,14 @@ PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
  *===========================================================================*/
 
 /**
- * Non-throwing close helper (close, finalizer, dealloc).
+ * Non-throwing close helper (close(), __exit__, tp_finalize, tp_clear).
  * Skips Python handle drain during interpreter finalization.
+ * from_finalizer: open readers defer the engine close to the last of them
+ * instead of refusing; detach: the engine close (a worker join) runs detached,
+ * as a user call does (close(), __exit__), never a finalizer.
  */
 static uint64_t
-pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
+pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach)
 {
     if (self == NULL) {
         return 0;
@@ -1368,15 +2127,15 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
         return 0;
     }
     int finalizing = TL_PY_IS_FINALIZING();
-    int allow_threads = (!finalizing && !from_finalizer);
+    int allow_threads = (!finalizing && detach);
     uint64_t pins = 0;
     int defer_engine_close = 0;
     tl_py_engine_ctx_t* engine_ctx = NULL;
     tl_py_handle_ctx_t* handle_ctx = NULL;
 
-    TL_PY_LOCK(self);
-    if (self->closed || self->tl == NULL || self->engine_ctx == NULL) {
-        TL_PY_UNLOCK(self);
+    /* Wait out another thread's long engine call: it runs on the engine
+     * without core_lock (F-002). engine_ctx goes NULL in lockstep with tl. */
+    if (tl_py_lock_writable(self, 0) < 0) {
         return 0;
     }
     handle_ctx = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
@@ -1406,8 +2165,21 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
      * either captured a ref before us (keeping the context alive until it
      * decrefs) or sees the field already NULL and skips. Either way there is
      * no torn field read and no teardown racing in-flight bookkeeping.
+     *
+     * EXCEPT on the finalizer path with live pins (V-MEM-6): the readers
+     * inherit the engine, but the payload references held by the context's
+     * live table must stay reported to the cyclic GC, and tp_traverse of THIS
+     * object is the only place that reports them. Detaching here made every
+     * payload look externally referenced after the finalizer ran, so a
+     * garbage cycle payload -> reader -> log was resurrected forever (log,
+     * engine, worker thread and payloads leaked). Keep the canonical
+     * reference; tp_clear or tp_dealloc drops it exactly once.
      */
-    atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    if (defer_engine_close) {
+        handle_ctx = NULL;      /* not ours to release below */
+    } else {
+        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    }
     TL_PY_UNLOCK(self);
 
     if (!defer_engine_close) {
@@ -1419,12 +2191,6 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
     /* Degradation metrics read from our captured ref (field already NULL). */
     uint64_t alloc_failures = handle_ctx != NULL ?
         tl_py_alloc_failures(handle_ctx) : 0;
-    int live_tracking_failed = 0;
-    if (handle_ctx != NULL) {
-        live_tracking_failed = atomic_load_explicit(
-            &handle_ctx->live_tracking_failed,
-            memory_order_acquire) != 0;
-    }
 
     /*
      * Drop the canonical handle_ctx reference. We deliberately do NOT drain
@@ -1444,12 +2210,11 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
         TL_PY_PRESERVE_EXC_END;
     }
 
-    if (!finalizing && (alloc_failures > 0 || live_tracking_failed)) {
+    if (!finalizing && alloc_failures > 0) {
         TL_PY_PRESERVE_EXC_BEGIN;
         if (PyErr_WarnFormat(PyExc_ResourceWarning, 1,
                              "Timelog close detected handle-tracking degradation "
-                             "(live_tracking_failed=%d, alloc_failures=%llu)",
-                             live_tracking_failed,
+                             "(alloc_failures=%llu)",
                              (unsigned long long)alloc_failures) < 0) {
             PyErr_Clear();
         }
@@ -1473,22 +2238,34 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer)
 static PyObject*
 PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
-    if (atomic_load_explicit(&self->closed, memory_order_acquire)) {
-        Py_RETURN_NONE;
-    }
-
-    /* Engine already NULL (partial init failure). */
-    if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
-        atomic_store_explicit(&self->closed, 1, memory_order_release);
-        tl_py_timelog_drop_engine_ctx(self);
-        tl_py_timelog_drop_handle_ctx(self);
+    if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
+        /* Closed, or never initialized. A finalizer-closed log may still own
+         * its handle_ctx (V-MEM-6 fix); once its readers are gone close()
+         * releases it. Under core_lock (F-174): methods take their reference
+         * to the context under it, so they get the context or NULL, never
+         * freed memory. A reopen that won the lock first leaves tl set; this
+         * close() then came before it and does nothing. */
+        tl_py_handle_ctx_t* left = NULL;
+        TL_PY_LOCK(self);
+        if (atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
+            atomic_store_explicit(&self->closed, 1, memory_order_release);
+            left = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+            if (left != NULL && tl_py_pins_count(left) == 0) {
+                atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+            } else {
+                left = NULL;
+            }
+        }
+        TL_PY_UNLOCK(self);
+        tl_py_handle_ctx_decref(left);  /* NULL-safe; after unlocking */
         Py_RETURN_NONE;
     }
 
     /* Reject close with active pins to avoid inconsistent state. The helper
      * performs this check under core_lock so the handle context cannot be
      * detached between loading it and counting pins. */
-    uint64_t pins = pytimelog_close_no_raise(self, 0);
+    uint64_t pins = pytimelog_close_no_raise(self, 0, 1);
     if (pins != 0) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "Cannot close: %llu active reader(s) still pinned "
@@ -1510,7 +2287,7 @@ PyTimelog_finalize(PyObject* self_obj)
 {
     PyTimelog* self = (PyTimelog*)self_obj;
     TL_PY_PRESERVE_EXC_BEGIN;
-    pytimelog_close_no_raise(self, 1);
+    pytimelog_close_no_raise(self, 1, 0);
     if (PyErr_Occurred()) {
         PyErr_WriteUnraisable(self_obj);
     }
@@ -1522,17 +2299,16 @@ PyTimelog_dealloc(PyTimelog* self)
 {
     PyTypeObject* tp = Py_TYPE(self);
 
-    PyObject_GC_UnTrack((PyObject*)self);
-
-    /* Run tp_finalize before deallocation. */
+    /* Finalizer first, while the object is GC-tracked (re-track it when we
+     * arrive from subtype_dealloc), untrack afterwards: a debug build of
+     * CPython aborts when a finalizer runs on an untracked object (F-093). */
+    if (!PyObject_GC_IsTracked((PyObject*)self)) {
+        PyObject_GC_Track((PyObject*)self);
+    }
     if (PyObject_CallFinalizerFromDealloc((PyObject*)self) < 0) {
         return;
     }
-
-    /* Resurrected by finalizer. */
-    if (Py_REFCNT(self) > 0) {
-        return;
-    }
+    PyObject_GC_UnTrack((PyObject*)self);
 
     PyObject_ClearWeakRefs((PyObject*)self);
 
@@ -1540,6 +2316,10 @@ PyTimelog_dealloc(PyTimelog* self)
         PyThread_type_lock lk = self->core_lock;
         self->core_lock = NULL;
         PyThread_free_lock(lk);
+    }
+    if (self->op_lock) {
+        PyThread_free_lock(self->op_lock);
+        self->op_lock = NULL;
     }
 
     tl_py_timelog_drop_engine_ctx(self);
@@ -1554,6 +2334,19 @@ PyTimelog_traverse(PyTimelog* self, visitproc visit, void* arg)
 {
     Py_VISIT(Py_TYPE(self));
 
+#ifdef Py_GIL_DISABLED
+    /* No core_lock here (F-001): tp_traverse runs under stop-the-world, and
+     * handle_ctx is only ever detached/freed by ATTACHED code, so a plain
+     * atomic load is stable for the whole traversal AND across the collector's
+     * passes (a try-lock is not, once core_lock is taken by detached threads).
+     * No ctx refcount is needed for the same reason. */
+    tl_py_handle_ctx_t* hctx =
+        atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
+    if (hctx == NULL) {
+        return 0;
+    }
+    return tl_py_handle_ctx_traverse(hctx, visit, arg);
+#else
     /* MUST be the non-blocking acquire: tp_traverse parking on core_lock
      * during a stop-the-world collection is a deadlock (the holder may be a
      * frozen thread). NULL (contended or already closed) => under-report
@@ -1566,19 +2359,23 @@ PyTimelog_traverse(PyTimelog* self, visitproc visit, void* arg)
     int rc = tl_py_handle_ctx_traverse(hctx, visit, arg);
     tl_py_handle_ctx_decref(hctx);
     return rc;
+#endif
 }
 
 static int
 PyTimelog_clear(PyTimelog* self)
 {
     /*
-     * tp_finalize performs lifecycle close. tp_clear only breaks Python
-     * reference cycles after the object is already API-closed, avoiding
-     * maintenance-thread joins from the GC clear phase.
+     * The finalizer's close, for a subclass whose __del__ replaced tp_finalize
+     * (F-097): a garbage cycle through a payload without tp_clear (a tuple, a
+     * bound method, the log itself) breaks only when the live table lets go,
+     * and the engine must stop first. With live pins the engine close waits
+     * for the readers, whose own context references keep the table alive.
+     * tp_clear runs only on unreachable objects, so no method is in flight;
+     * the worker join is the one tp_finalize already does in a collection.
      */
-    if (self->closed || self->tl == NULL) {
-        tl_py_timelog_drop_handle_ctx(self);
-    }
+    (void)pytimelog_close_no_raise(self, 1, 0);
+    tl_py_timelog_drop_handle_ctx(self);
     return 0;
 }
 
@@ -1599,9 +2396,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
      *   append(obj, ts=X)    -> explicit keyword timestamp
      *   append(ts, obj)      -> legacy 2-positional
      * Matches the (now-deleted) Python override, including: ts=None means
-     * auto-timestamp; a ts= kw is IGNORED when the object is provided via the
-     * second positional/obj_or_none path; and the old exposed parameter names
-     * obj_or_ts / obj_or_none remain accepted for compatibility. */
+     * auto-timestamp; and the old exposed parameter names obj_or_ts /
+     * obj_or_none remain accepted for compatibility. A non-None ts= kw with
+     * the second positional/obj_or_none form raises TypeError (F-123: 1.4.0
+     * ignored it); ts=None stays accepted there. */
     Py_ssize_t n = PyVectorcall_NARGS(nargs);
     Py_ssize_t nkw = (kwnames == NULL) ? 0 : PyTuple_GET_SIZE(kwnames);
 
@@ -1653,6 +2451,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
 
     long long ts_ll;
     PyObject* obj;
+    int ts_given = 1;   /* not the append(obj) clock: the unit check reads it */
     if (obj_or_ts == NULL) {
         PyErr_SetString(PyExc_TypeError,
             "append() missing required argument 'obj_or_ts'");
@@ -1663,16 +2462,22 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         obj = obj_or_ts;
         if (ts_kw != NULL && ts_kw != Py_None) {   /* append(obj, ts=X) */
             if (tl_py_coerce_ts(ts_kw, &ts_ll) < 0) {
-                return NULL;
+                return tl_py_not_own(self, 0);   /* its __index__ (F-265) */
             }
         } else {                                  /* append(obj) or append(obj, ts=None) */
             if (tl_py_now_ts(self, &ts_ll) < 0) {
                 return NULL;
             }
+            ts_given = 0;
         }
-    } else {                                       /* append(ts, obj); ts= kw ignored, like the facade */
-        if (tl_py_coerce_ts(obj_or_ts, &ts_ll) < 0) {
+    } else {                                       /* append(ts, obj) */
+        if (ts_kw != NULL && ts_kw != Py_None) {  /* F-123: a second timestamp */
+            PyErr_SetString(PyExc_TypeError,
+                "append() got multiple values for argument 'ts'");
             return NULL;
+        }
+        if (tl_py_coerce_ts(obj_or_ts, &ts_ll) < 0) {
+            return tl_py_not_own(self, 0);
         }
         obj = obj_or_none;
     }
@@ -1693,14 +2498,18 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         }
     }
 
-    /* Validate timestamp range (defense-in-depth) */
-    if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
+    /* int64 (defense-in-depth) and below TL_TS_MAX (D5) */
+    if (tl_py_validate_record_ts(ts_ll) < 0) {
         return NULL;
     }
 
     /* Preserve the old facade ordering: Python argument binding/coercion and
      * the min_ts guard ran before super().append() observed closed state. */
     CHECK_CLOSED(self);
+
+    if (ts_given && tl_py_unit_check(self, ts_ll, 1) < 0) {
+        return tl_py_not_own(self, 0);   /* -W error or a warning hook: nothing stored */
+    }
 
     /* INCREF object (engine-owned reference) */
     Py_INCREF(obj);
@@ -1709,25 +2518,21 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
     tl_handle_t h = tl_py_handle_encode(obj);
     tl_ts_t ts = (tl_ts_t)ts_ll;
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    /* Register obj BEFORE the engine call (F-092); hctx is an owned ref. */
+    tl_py_handle_ctx_t* hctx = NULL;
+    if (tl_py_prenote_and_lock(self, &obj, 1, &hctx) < 0) {
         Py_DECREF(obj);
         return NULL;
     }
-    /* Own handle_ctx under core_lock so post-unlock bookkeeping is immune to a
-     * concurrent close() dropping/freeing the context. */
-    tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_append(self->tl, ts, h);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     if (st == TL_OK) {
-        (void)tl_py_live_note_insert(hctx, obj);
         goto success;
     }
 
     if (st == TL_EBUSY) {
-        /* Record IS in engine; do NOT rollback INCREF or retry. */
-        (void)tl_py_live_note_insert(hctx, obj);
-
+        /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */
         if (tl_py_handle_write_ebusy(self,
                 "Record inserted but backpressure occurred. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
@@ -1737,7 +2542,8 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         goto success;
     }
 
-    /* True failure - rollback INCREF */
+    /* True failure - the engine holds nothing: un-register, rollback INCREF */
+    tl_py_live_unnote_n(hctx, &obj, 1);
     Py_DECREF(obj);
     tl_py_handle_ctx_decref(hctx);
     return TL_PY_RAISE_STATUS(self, st);
@@ -1771,9 +2577,8 @@ success:
  * back and the status is raised (previously the chunk/tail paths returned
  * NULL without setting an exception -> SystemError).
  *
- * drain_now=1 drains the retired queue on success (single-batch sequence
- * path); the chunked streaming paths pass 0 and defer to tl_py_drain_owned
- * at end of stream.
+ * drain_now=1 drains the retired queue on success (the sequence path and the
+ * streaming path's last chunk); full streaming chunks pass 0.
  *
  * Returns 0 on success, -1 with a Python exception set on failure. On -1 the
  * caller must NOT touch objs[0..n-1] again: they are either committed to the
@@ -1782,14 +2587,16 @@ success:
 static int
 tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
                           PyObject** objs, size_t n, tl_status_t st,
-                          int drain_now)
+                          int drain_now, int* deferred_busy)
 {
     if (st == TL_OK || st == TL_EBUSY) {
-        for (size_t i = 0; i < n; i++) {
-            (void)tl_py_live_note_insert(hctx, objs[i]);
-        }
-
-        if (st == TL_EBUSY) {
+        /* The payloads were registered before the engine call
+         * (tl_py_prenote_and_lock); nothing to note here. */
+        if (st == TL_EBUSY && deferred_busy != NULL && !PyErr_Occurred() &&
+            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {
+            atomic_fetch_add_explicit(&self->busy_events, 1, memory_order_relaxed);
+            *deferred_busy = 1;
+        } else if (st == TL_EBUSY) {
             if (tl_py_handle_write_ebusy(self,
                     "Backpressure during batch insert. "
                     "All records were committed. "
@@ -1806,13 +2613,41 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         return 0;
     }
 
-    /* True failure: rollback the batch's INCREFs and raise. */
+    /* True failure: un-register, rollback the batch's INCREFs and raise. */
+    tl_py_live_unnote_n(hctx, objs, n);
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
     tl_py_handle_ctx_decref(hctx);
     (void)TL_PY_RAISE_STATUS(self, st);
     return -1;
+}
+
+/*
+ * Parse one extend() item into (ts, obj); *obj is a new reference. One
+ * timestamp conversion per item, and its error propagates (F-099: 1.4.0
+ * cleared it and converted again). Returns 0, or -1 with an exception set.
+ */
+static int
+tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
+{
+    PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
+    if (pair == NULL) {
+        return -1;
+    }
+    if (PyTuple_GET_SIZE(pair) != 2) {
+        Py_DECREF(pair);
+        PyErr_SetString(PyExc_ValueError, "extend() expects (ts, obj) pairs");
+        return -1;
+    }
+    if (tl_py_coerce_ts(PyTuple_GET_ITEM(pair, 0), ts) < 0 ||
+        tl_py_validate_record_ts(*ts) < 0) {
+        Py_DECREF(pair);
+        return -1;
+    }
+    *obj = Py_NewRef(PyTuple_GET_ITEM(pair, 1));
+    Py_DECREF(pair);
+    return 0;
 }
 
 static PyObject*
@@ -1822,11 +2657,11 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     PyObject* iterable = NULL;
     int mostly_ordered = 0;
-    static char* kwlist[] = {"iterable", "mostly_ordered", NULL};
+    static char* kwlist[] = {"", "mostly_ordered", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|p", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|$p:extend", kwlist,
                                      &iterable, &mostly_ordered)) {
-        return NULL;
+        return tl_py_not_own(self, 0);   /* mostly_ordered's __bool__ */
     }
 
     /* Fast path for concrete sequences. Snapshot the outer list/tuple so later
@@ -1860,57 +2695,25 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
         memset(objs, 0, (size_t)n * sizeof(PyObject*));
 
         for (Py_ssize_t i = 0; i < n; i++) {
-            PyObject* item = PyTuple_GET_ITEM(seq, i); /* borrowed from our tuple */
             long long ts_ll;
             PyObject* obj;
-            int obj_is_strong = 0;
-
-            if (PyArg_ParseTuple(item, "LO", &ts_ll, &obj)) {
-                /* Parsed tuple directly */
-            } else {
-                PyErr_Clear();
-                PyObject* pair = PySequence_Tuple(item);
-                if (pair == NULL) {
-                    goto error_seq;
-                }
-                if (PyTuple_GET_SIZE(pair) != 2) {
-                    Py_DECREF(pair);
-                    PyErr_SetString(PyExc_ValueError,
-                        "extend() expects (ts, obj) pairs");
-                    goto error_seq;
-                }
-                PyObject* ts_obj = PyTuple_GET_ITEM(pair, 0);
-                obj = PyTuple_GET_ITEM(pair, 1);
-                ts_ll = PyLong_AsLongLong(ts_obj);
-                if (PyErr_Occurred()) {
-                    Py_DECREF(pair);
-                    goto error_seq;
-                }
-                /* obj may be owned only by this temporary tuple. */
-                Py_INCREF(obj);
-                obj_is_strong = 1;
-                Py_DECREF(pair);
-            }
-
-            if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
-                if (obj_is_strong) {
-                    Py_DECREF(obj);
-                }
+            /* item borrowed from our tuple; obj is a new reference */
+            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
                 goto error_seq;
-            }
-
-            if (!obj_is_strong) {
-                Py_INCREF(obj);
             }
             objs[i] = obj;
             records[i].ts = (tl_ts_t)ts_ll;
             records[i].handle = tl_py_handle_encode(obj);
+            if (tl_py_unit_check(self, ts_ll, 1) < 0) {
+                goto error_seq;   /* -W error: nothing stored */
+            }
         }
 
         {
             uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
             tl_status_t st;
-            if (tl_py_lock_checked(self) < 0) {
+            tl_py_handle_ctx_t* hctx = NULL;
+            if (tl_py_prenote_and_lock(self, objs, (size_t)n, &hctx) < 0) {
                 for (Py_ssize_t i = 0; i < n; i++) {
                     Py_DECREF(objs[i]);
                 }
@@ -1919,14 +2722,13 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                 Py_DECREF(seq);
                 return NULL;
             }
-            tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
             st = tl_append_batch(self->tl, records, (size_t)n, flags);
-            TL_PY_UNLOCK(self);
+            st = tl_py_unlock_after_write(self, st);
 
             /* Committed-or-rolled-back either way: objs must not be touched
              * again, so free the arrays and return directly (no error_seq). */
             int rc = tl_py_finish_batch_insert(self, hctx, objs, (size_t)n,
-                                               st, /*drain_now=*/1);
+                                               st, /*drain_now=*/1, NULL);
             free(records);
             free(objs);
             Py_DECREF(seq);
@@ -1945,13 +2747,13 @@ error_seq:
         free(records);
         free(objs);
         Py_DECREF(seq);
-        return NULL;
+        return tl_py_not_own(self, 0);   /* a row's __iter__ or __index__, a warning hook */
     }
 
     /* Streaming path for non-sequence iterables (generator-friendly). */
     PyObject* it = PyObject_GetIter(iterable);
     if (it == NULL) {
-        return NULL;
+        return tl_py_not_own(self, 0);
     }
 
     const size_t chunk_cap = 1024;
@@ -1965,12 +2767,16 @@ error_seq:
     }
 
     size_t n = 0;
+    size_t committed = 0;   /* records of committed chunks, for the error note */
+    int busy_seen = 0;
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
 
     for (;;) {
         PyObject* item = PyIter_Next(it); /* new ref or NULL */
         if (item == NULL) {
-            if (PyErr_Occurred()) {
+            /* F-267: also a Ctrl-C that came at the input's end, which can
+             * free it whole (the facade's checked list) */
+            if (PyErr_Occurred() || PyErr_CheckSignals() < 0) {
                 goto error_stream;
             }
             break; /* end of iterator */
@@ -1978,40 +2784,9 @@ error_seq:
 
         long long ts_ll;
         PyObject* obj;
-        if (PyArg_ParseTuple(item, "LO", &ts_ll, &obj)) {
-            /* INCREF obj before DECREF item: obj is borrowed from tuple. */
-            Py_INCREF(obj);
-        } else {
-            PyErr_Clear();
-            PyObject* pair = PySequence_Tuple(item);
-            if (pair == NULL) {
-                Py_DECREF(item);
-                goto error_stream;
-            }
-            if (PyTuple_GET_SIZE(pair) != 2) {
-                Py_DECREF(pair);
-                Py_DECREF(item);
-                PyErr_SetString(PyExc_ValueError,
-                    "extend() expects (ts, obj) pairs");
-                goto error_stream;
-            }
-            PyObject* ts_obj = PyTuple_GET_ITEM(pair, 0);
-            obj = PyTuple_GET_ITEM(pair, 1);
-            ts_ll = PyLong_AsLongLong(ts_obj);
-            /* INCREF obj before DECREF pair: obj is borrowed from pair. */
-            Py_INCREF(obj);
-            Py_DECREF(pair);
-            if (PyErr_Occurred()) {
-                Py_DECREF(obj);
-                Py_DECREF(item);
-                goto error_stream;
-            }
-        }
-        /* obj is a strong reference from either path above. */
+        int prc = tl_py_parse_pair(item, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
-
-        if (tl_py_validate_ts(ts_ll, "timestamp") < 0) {
-            Py_DECREF(obj);
+        if (prc < 0) {
             goto error_stream;
         }
 
@@ -2019,50 +2794,80 @@ error_seq:
         records[n].ts = (tl_ts_t)ts_ll;
         records[n].handle = tl_py_handle_encode(obj);
         n++;
+        if (tl_py_unit_check(self, ts_ll, 2) < 0) {   /* 2: past the facade's extend */
+            goto error_stream;   /* -W error: this chunk stores nothing */
+        }
 
         if (n == chunk_cap) {
             tl_status_t st;
-            if (tl_py_lock_checked(self) < 0) {
+            tl_py_handle_ctx_t* hctx = NULL;
+            if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
                 goto error_stream;
             }
-            tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+            /* Test seam (F-136): TL_PY_TEST_BATCH_FAIL_CHUNK=c answers TL_ENOMEM for the c-th chunk of the stream, with
+             * nothing of it stored, as an engine out of memory does. */
+            const char* fail = getenv("TL_PY_TEST_BATCH_FAIL_CHUNK");
+            st = fail != NULL && strtoull(fail, NULL, 10) == committed / chunk_cap + 1
+                     ? TL_ENOMEM : tl_append_batch(self->tl, records, n, flags);
+#else
             st = tl_append_batch(self->tl, records, n, flags);
-            TL_PY_UNLOCK(self);
+#endif
+            st = tl_py_unlock_after_write(self, st);
 
             if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                          /*drain_now=*/0) < 0) {
+                                          /*drain_now=*/0, &busy_seen) < 0) {
                 /* This chunk is committed (EBUSY raise) or already rolled
                  * back (true failure); either way error_stream must not
                  * DECREF it again. */
+                committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
                 n = 0;
                 goto error_stream;
             }
+            committed += n;
             n = 0;
+            /* F-267: a C input (the facade's checked rows) runs no bytecode, so
+             * a Ctrl-C waited for the whole input. It stops at each chunk now,
+             * and the note counts what is stored. A generator takes one in its
+             * own bytecode at its next row, and is not left suspended. */
+            if (!PyGen_Check(it) && PyErr_CheckSignals() < 0) {
+                goto error_stream;
+            }
             continue;
         }
     }
 
-    /* Flush remaining chunk */
+    /* Flush remaining chunk. It drains through its own handle context, so an
+     * extend() of up to one chunk takes core_lock once (F-173). */
     if (n > 0) {
         tl_status_t st;
-        if (tl_py_lock_checked(self) < 0) {
+        tl_py_handle_ctx_t* hctx = NULL;
+        if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
             goto error_stream;
         }
-        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
         st = tl_append_batch(self->tl, records, n, flags);
-        TL_PY_UNLOCK(self);
+        st = tl_py_unlock_after_write(self, st);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
-                                      /*drain_now=*/0) < 0) {
+                                      /*drain_now=*/1, &busy_seen) < 0) {
+            committed += (st == TL_OK || st == TL_EBUSY) ? n : 0;
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
+    } else {
+        tl_py_drain_owned(self);   /* empty, or ended on a chunk boundary */
     }
 
     free(records);
     free(objs);
     Py_DECREF(it);
-    tl_py_drain_owned(self);
+    /* Every record of the stream is committed now, so the message is true. */
+    if (busy_seen && tl_py_raise_busy(self,
+            "Backpressure during batch insert. "
+            "All records were committed. "
+            "Call flush() or wait for background maintenance to relieve.") < 0) {
+        return NULL;
+    }
     Py_RETURN_NONE;
 
 error_stream:
@@ -2072,7 +2877,10 @@ error_stream:
     free(records);
     free(objs);
     Py_DECREF(it);
-    return NULL;
+    /* The stream raises its own TimelogBusyError only at the end, never here:
+     * one here came from the input or a signal handler (F-265, F-266). After a
+     * commit the error carries its note (F-007). */
+    return tl_py_not_own(self, committed);
 }
 
 /*===========================================================================
@@ -2092,7 +2900,8 @@ error_stream:
  * critical-section snapshot (PyList_AsTuple under the list's per-object
  * lock on free-threaded builds); for other sequences PySequence_Tuple
  * falls back to itemwise iteration, which is memory-safe via owned
- * references but not an atomic point-in-time copy. All later item reads
+ * references but not an atomic point-in-time copy, through a list on
+ * free-threaded builds (tl_py_sequence_tuple, F-295). All later item reads
  * go through our owned tuple.
  *===========================================================================*/
 
@@ -2128,7 +2937,7 @@ tl_py_buffer_fmt_is_native_i64(const char* fmt)
 }
 
 static PyObject*
-PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
 {
     CHECK_CLOSED(self);
 
@@ -2163,7 +2972,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     }
 
     /* Immutable snapshot (owned): FT-safe borrowed access from here on. */
-    PyObject* seq = PySequence_Tuple(objects);
+    PyObject* seq = tl_py_sequence_tuple(objects);   /* F-295 */
     if (seq == NULL) {
         return NULL;
     }
@@ -2331,10 +3140,12 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     }
 
     const int64_t* ts_arr = (const int64_t*)ts_view.buf;
+    int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
         long long ts_ll = (long long)ts_arr[i];
-        if (tl_py_validate_ts(ts_ll, "timestamp") < 0 ||
-            (has_floor && ts_ll < floor_v)) {
+        if (tl_py_validate_record_ts(ts_ll) < 0 ||
+            (has_floor && ts_ll < floor_v) ||
+            (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
             if (!PyErr_Occurred()) {
                 PyErr_Format(PyExc_ValueError,
                     "bulk_append() timestamp %lld at index %zd is below "
@@ -2358,7 +3169,10 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
     {
         uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
         tl_status_t st;
-        if (tl_py_lock_checked(self) < 0) {
+        /* seq is OUR tuple: its item array is stable for the whole call. */
+        PyObject* const* items = ((PyTupleObject*)seq)->ob_item;
+        tl_py_handle_ctx_t* hctx = NULL;
+        if (tl_py_prenote_and_lock(self, items, (size_t)bn, &hctx) < 0) {
             for (Py_ssize_t i = 0; i < bn; i++) {
                 Py_DECREF(PyTuple_GET_ITEM(seq, i));
             }
@@ -2366,14 +3180,11 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
             Py_DECREF(seq);
             return NULL;
         }
-        tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
         st = tl_append_batch(self->tl, records, (size_t)bn, flags);
-        TL_PY_UNLOCK(self);
+        *stored = 1;
+        st = tl_py_unlock_after_write(self, st);
 
         if (st == TL_OK || st == TL_EBUSY) {
-            for (Py_ssize_t i = 0; i < bn; i++) {
-                (void)tl_py_live_note_insert(hctx, PyTuple_GET_ITEM(seq, i));
-            }
             PyMem_Free(records);
             if (st == TL_EBUSY) {
                 if (tl_py_handle_write_ebusy(self,
@@ -2381,7 +3192,6 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
                         "All records were committed. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {
-                    tl_py_drain_retired(hctx, 0);
                     tl_py_handle_ctx_decref(hctx);
                     Py_DECREF(seq);
                     return NULL;
@@ -2394,6 +3204,7 @@ PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
         }
 
         /* True failure (ENOMEM/EOVERFLOW/...): engine inserted nothing. */
+        tl_py_live_unnote_n(hctx, items, (size_t)bn);
         for (Py_ssize_t i = 0; i < bn; i++) {
             Py_DECREF(PyTuple_GET_ITEM(seq, i));
         }
@@ -2449,16 +3260,16 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
     long long t1_ll, t2_ll;
     if (tl_py_parse_ts_args("delete_range", args, nargs,
                             "t1", &t1_ll, "t2", &t2_ll) < 0) {
-        return NULL;
+        return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
     }
 
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_range(self->tl, (tl_ts_t)t1_ll, (tl_ts_t)t2_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }
@@ -2475,16 +3286,16 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     long long cutoff_ll;
     if (tl_py_parse_ts_args("delete_before", args, nargs,
                             "cutoff", &cutoff_ll, NULL, NULL) < 0) {
-        return NULL;
+        return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
     }
 
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
     st = tl_delete_before(self->tl, (tl_ts_t)cutoff_ll);
-    TL_PY_UNLOCK(self);
+    st = tl_py_unlock_after_write(self, st);
 
     return tl_py_finish_tombstone_write(self, hctx, st);
 }
@@ -2503,18 +3314,9 @@ PyTimelog_flush(PyTimelog* self, PyObject* Py_UNUSED(args))
         return NULL;
     }
 
-    if (st == TL_EBUSY) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_EBUSY,
-            "Flush publish retry exhausted (safe to retry)");
-    }
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Drain under GIL, holding an owned handle_ctx ref so a concurrent
-     * close() cannot free the context mid-drain. */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -2535,11 +3337,6 @@ PyTimelog_compact(PyTimelog* self, PyObject* Py_UNUSED(args))
     if (st != TL_OK && st != TL_EOF) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Opportunistic drain after compact (owned ref guards against a
-     * concurrent close() freeing the context). */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -2555,14 +3352,15 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_stats_t stats;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = tl_stats(snap, &stats);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
@@ -2575,7 +3373,7 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
     return Py_BuildValue(
         "{s:{s:K,s:K,s:K,s:K,s:L,s:L,s:K},"
         "s:{s:K,s:K,s:K},"
-        "s:{s:K,s:K,s:K,s:K,s:K,s:K,s:K},"
+        "s:{s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K},"
         "s:{s:K,s:K,s:K,s:K},"
         "s:{s:L,s:d,s:K,s:K}}",
         "storage",
@@ -2599,6 +3397,7 @@ PyTimelog_stats(PyTimelog* self, PyObject* Py_UNUSED(args))
             "compaction_retries", (unsigned long long)stats.compaction_retries,
             "compaction_publish_ebusy",
                 (unsigned long long)stats.compaction_publish_ebusy,
+            "maintenance_failures", (unsigned long long)stats.maint_failures,
         "compaction_selection",
             "select_calls", (unsigned long long)stats.compaction_select_calls,
             "select_l0_inputs",
@@ -2622,13 +3421,17 @@ PyTimelog_maint_step(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
 
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_DISABLED) {
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+            "maint_step() requires maintenance='disabled'");
+    }
+
     tl_status_t st;
     if (tl_py_core_call_strict(self, tl_maint_step, &st) < 0) {
         return NULL;
     }
 
     if (st == TL_OK) {
-        tl_py_drain_owned(self);
         Py_RETURN_TRUE;
     }
     if (st == TL_EOF) {
@@ -2653,14 +3456,15 @@ tl_py_snap_query_ts0(PyTimelog* self, tl_py_snap_ts0_fn fn)
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_ts_t out;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = fn(snap, &out);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st == TL_EOF) {
         Py_RETURN_NONE;
@@ -2677,14 +3481,15 @@ tl_py_snap_query_ts1(PyTimelog* self, tl_py_snap_ts1_fn fn, tl_ts_t ts)
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
+    tl_py_pin_t* pin = NULL;
     tl_ts_t out;
 
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
     tl_status_t st = fn(snap, ts, &out);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
     if (st == TL_EOF) {
         Py_RETURN_NONE;
@@ -2710,7 +3515,7 @@ PyTimelog_max_ts(PyTimelog* self, PyObject* Py_UNUSED(args))
 }
 
 /*===========================================================================
- * min_ts floor guard (single source of truth; facade `_min_ts` property)
+ * min_ts floor guard (single source of truth; facade `min_ts_floor` property)
  *
  * NOTE: distinct from min_ts() above, which returns the engine's smallest
  * stored timestamp. The "floor" is the facade's lower-bound REJECTION guard.
@@ -2746,6 +3551,61 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
     }
     return PyLong_FromLongLong(
         atomic_load_explicit(&self->min_ts_floor, memory_order_acquire));
+}
+
+/* _renote(err, noted): the error the facade's extend() raises for err, an error
+ * of code it ran, as tl_py_renote makes the C stream's, with noted's extend()
+ * note when noted is not None (F-269). One implementation for both: the
+ * facade's except clause holds err, so a change goes on a copy. Returns err
+ * when it is that error, else raises the error here, as the C stream does: a
+ * raise in the facade's except clause would replace its __context__, such as
+ * what the copy raised (F-274), on an object other code may hold. */
+static PyObject*
+PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
+{
+    if (nargs != 2) {
+        PyErr_Format(PyExc_TypeError, "_renote() takes exactly 2 arguments (%zd given)", nargs);
+        return NULL;
+    }
+    if (!PyExceptionInstance_Check(args[0])) {
+        PyErr_SetString(PyExc_TypeError, "_renote(err, noted): err must be an exception");
+        return NULL;
+    }
+    PyObject* seq = NULL;   /* unknown notes give no note, which the picks allow under memory exhaustion (D6) */
+    if (args[1] != Py_None) {
+        (void)tl_py_notes(args[1], &seq);
+    }
+    PyObject* own = NULL;   /* the C stream's note on noted, its last */
+    for (Py_ssize_t i = seq != NULL ? PyTuple_GET_SIZE(seq) : 0; own == NULL && i-- > 0;) {
+        PyObject* note = PyTuple_GET_ITEM(seq, i);
+        const char* s = PyUnicode_Check(note) ? PyUnicode_AsUTF8(note) : NULL;
+        own = s != NULL && tl_py_is_extend_note(s) ? Py_NewRef(note) : NULL;
+        PyErr_Clear();
+    }
+    Py_XDECREF(seq);
+    tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
+    PyErr_Clear();   /* no module state: no busy error of ours to convert */
+    PyObject* err = tl_py_renote(st, Py_NewRef(args[0]), own, 0);
+    Py_XDECREF(own);
+    if (err != args[0]) {
+        PyErr_SetRaisedException(err);   /* steals err */
+        return NULL;
+    }
+    return err;
+}
+
+/* _foreign(err): tl_py_foreign for the facade, which raises TimelogError from err when it is true, as tl_py_renote
+ * does. One test for both, which runs no code of err's type or its members' (F-282, dur-o-4). */
+static PyObject*
+PyTimelog__foreign(PyObject* cls, PyObject* err)
+{
+    tl_py_module_state_t* st = TlPy_StateFromType((PyTypeObject*)cls);
+    if (st == NULL) {
+        return NULL;
+    }
+    Py_ssize_t visits = TL_PY_GROUP_VISITS;
+    return PyBool_FromLong(PyExceptionInstance_Check(err)
+                           && tl_py_foreign(err, st->exc_timelog_busy_error, 0, &visits));
 }
 
 static PyObject*
@@ -2786,13 +3646,22 @@ PyTimelog_validate(PyTimelog* self, PyObject* Py_UNUSED(args))
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    tl_py_pin_t* pin = NULL;
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
 
-    tl_status_t st = tl_validate(snap);
-    tl_py_release_snapshot_pinned(snap, hctx, ectx);
+    /* O(N) walk of a pinned snapshot; no internal lock is held. */
+    tl_status_t st;
+    Py_BEGIN_ALLOW_THREADS
+    st = tl_validate(snap);
+    Py_END_ALLOW_THREADS
+    tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
 
+    if (st == TL_EINTERNAL) {
+        /* TimelogError, as documented; TL_EINTERNAL maps to SystemError elsewhere. */
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "snapshot validation failed");
+    }
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
@@ -2812,7 +3681,7 @@ static PyObject*
 tl_py_maint_start_locked(PyTimelog* self)
 {
     tl_status_t st;
-    if (tl_py_lock_checked(self) < 0) {
+    if (tl_py_lock_writable(self, 1) < 0) {
         return NULL;
     }
     st = tl_maint_start(self->tl);
@@ -2820,6 +3689,9 @@ tl_py_maint_start_locked(PyTimelog* self)
 
     /* TL_OK = started or already running (idempotent);
      * TL_EBUSY = stop in progress, caller should retry. */
+    if (st == TL_EINTERNAL) {
+        return tl_py_raise_no_worker(self);
+    }
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
@@ -2831,7 +3703,7 @@ PyTimelog_start_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
 
-    if (self->maint_mode != TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_BACKGROUND) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
             "start_maintenance requires maintenance='background'");
     }
@@ -2856,11 +3728,6 @@ PyTimelog_stop_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
     if (st != TL_OK) {
         return TL_PY_RAISE_STATUS(self, st);
     }
-
-    /* Drain after stop - no more on_drop callbacks possible. Owned ref guards
-     * against a concurrent close() freeing the context mid-drain. */
-    tl_py_drain_owned(self);
-
     Py_RETURN_NONE;
 }
 
@@ -2871,13 +3738,11 @@ PyTimelog_stop_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 static PyObject*
 PyTimelog_enter(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
-    if (self->closed) {
-        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
-    }
+    CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */
 
     /* Idempotent: re-starts maintenance if previously stopped. Unlike
      * start_maintenance(), a non-background mode is silently skipped. */
-    if (self->maint_mode == TL_MAINT_BACKGROUND) {
+    if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) == TL_MAINT_BACKGROUND) {
         PyObject* r = tl_py_maint_start_locked(self);
         if (r == NULL) {
             return NULL;
@@ -2907,8 +3772,13 @@ PyTimelog_exit(PyTimelog* self, PyObject* args)
         if (exc_type == Py_None) {
             return NULL;  /* Propagate close() error. */
         }
-        /* Suppress close() error to preserve original exception. */
+        /* Keep the body's exception, and close anyway (F-098): the
+         * finalizer's close marks the log closed and leaves the engine to the
+         * open readers, which keep their snapshots; the engine closes when
+         * the last one ends. Detached: if the reader ended since, the engine
+         * closes here, joining the worker (CP3-A-4). */
         PyErr_Clear();
+        (void)pytimelog_close_no_raise(self, 1, 1);
         Py_RETURN_FALSE;
     }
 
@@ -2963,7 +3833,8 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     tl_snapshot_t* snap = NULL;
     tl_py_handle_ctx_t* hctx = NULL;
     tl_py_engine_ctx_t* ectx = NULL;
-    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx) < 0) {
+    tl_py_pin_t* pin = NULL;
+    if (tl_py_acquire_snapshot_pinned(self, &snap, &hctx, &ectx, &pin) < 0) {
         return NULL;
     }
     tl_status_t st;
@@ -2988,13 +3859,13 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
 
         default:
             /* Unreachable: enum covers all cases, but satisfy -Wswitch-default */
-            tl_py_release_snapshot_pinned(snap, hctx, ectx);
+            tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
             PyErr_SetString(PyExc_SystemError, "Invalid iterator mode");
             return NULL;
     }
 
     if (st != TL_OK) {
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
+        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
         return TL_PY_RAISE_STATUS(self, st);
     }
 
@@ -3002,7 +3873,7 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     PyTimelogIter* pyit = (PyTimelogIter*)iter_type->tp_alloc(iter_type, 0);
     if (!pyit) {
         tl_iter_destroy(it);
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
+        tl_py_release_snapshot_pinned(snap, hctx, ectx, pin);
         return PyErr_NoMemory();
     }
 
@@ -3014,72 +3885,34 @@ static PyObject* pytimelog_make_iter(PyTimelog* self,
     pyit->iter = it;
     pyit->handle_ctx = hctx;
     pyit->engine_ctx = ectx;
-    pyit->remaining_count = 0;
+    pyit->pin = pin;
     pyit->closed = 0;
 
-    /* Normalized range for view()/__len__/repr plus the count-precompute bounds,
-     * assigned per mode in ONE switch. The two encodings deliberately
-     * DIVERGE at the TS_MAX edge (half-open invariant): SINCE normalizes
-     * range_t2 to TL_TS_MAX but counts UNBOUNDED (includes TS_MAX), while
-     * RANGE(t1, TS_MAX) stays bounded (excludes TS_MAX); EQUAL/POINT at
-     * t1 == TS_MAX likewise counts unbounded. Never derive one encoding
-     * from the other — they differ by exactly one record at the boundary. */
-    tl_ts_t count_t1, count_t2;
-    int count_unbounded;
+    /* The normalized range of view(), len() and repr, one switch per mode.
+     * range_unbounded marks [range_t1, +inf): since(), all() and
+     * point(TL_TS_MAX); range_t2 is then TL_TS_MAX, which the count ignores.
+     * RANGE(t1, TS_MAX) stays bounded (the half-open invariant); no record is
+     * at TL_TS_MAX (D5), so the two read the same records. len() counts this
+     * range in the pinned snapshot on first use, never here (F-089). */
     switch (mode) {
         case ITER_MODE_RANGE:
-            pyit->range_t1 = t1; pyit->range_t2 = t2;
-            count_t1 = t1; count_t2 = t2; count_unbounded = 0;
+            pyit->range_t1 = t1; pyit->range_t2 = t2; pyit->range_unbounded = 0;
             break;
         case ITER_MODE_SINCE:
-            pyit->range_t1 = t1; pyit->range_t2 = TL_TS_MAX;
-            count_t1 = t1; count_t2 = 0; count_unbounded = 1;
+            pyit->range_t1 = t1; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;
             break;
         case ITER_MODE_UNTIL:
-            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2;
-            count_t1 = TL_TS_MIN; count_t2 = t2; count_unbounded = 0;
+            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = t2; pyit->range_unbounded = 0;
             break;
         case ITER_MODE_EQUAL:
         case ITER_MODE_POINT:
             pyit->range_t1 = t1;
             pyit->range_t2 = (t1 < TL_TS_MAX) ? t1 + 1 : TL_TS_MAX;
-            count_t1 = t1;
-            count_t2 = (t1 < TL_TS_MAX) ? t1 + 1 : 0;
-            count_unbounded = (t1 == TL_TS_MAX) ? 1 : 0;
+            pyit->range_unbounded = (t1 == TL_TS_MAX) ? 1 : 0;
             break;
         default:
-            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = TL_TS_MAX;
-            count_t1 = TL_TS_MIN; count_t2 = 0; count_unbounded = 1;
+            pyit->range_t1 = TL_TS_MIN; pyit->range_t2 = TL_TS_MAX; pyit->range_unbounded = 1;
             break;
-    }
-
-    /* Deliberately NO thread-state detach here. The count is a cheap
-     * fence-pointer walk (O(K log P)), but detaching on EVERY iterator
-     * creation signals the GIL condvar and resets other threads'
-     * switch-interval timers: a hot reader loop creating slices
-     * back-to-back then wins every GIL handoff race indefinitely,
-     * starving the writer (measured 461x ingest collapse; v1.3
-     * usability lab, hft persona). Keeping the state attached restores
-     * normal ~5ms GIL fairness; on free-threaded builds there is no
-     * GIL to release anyway. */
-    st = tl_snapshot_count_range(snap, count_t1, count_t2,
-                                  count_unbounded,
-                                  &pyit->remaining_count);
-    if (st != TL_OK) {
-        /* Clear the iterator's pointers before Py_DECREF so its cleanup
-         * does not double-release the resources we release manually here
-         * via tl_py_release_snapshot_pinned. */
-        pyit->iter = NULL;
-        pyit->pinned_snapshot = NULL;
-        pyit->handle_ctx = NULL;
-        pyit->engine_ctx = NULL;
-        pyit->closed = 1;
-        tl_iter_destroy(it);
-        Py_DECREF(pyit->owner);
-        pyit->owner = NULL;
-        tl_py_release_snapshot_pinned(snap, hctx, ectx);
-        Py_DECREF(pyit);
-        return TL_PY_RAISE_STATUS(self, st);
     }
 
     return (PyObject*)pyit;
@@ -3188,25 +4021,33 @@ static PyObject* PyTimelog_point(PyTimelog* self, PyObject *const *args, Py_ssiz
  * read-only memoryview via the buffer protocol.
  *
  * @param t1   Range start (inclusive)
- * @param t2   Range end (exclusive)
+ * @param t2   Range end (exclusive), or None for [t1, +inf), the same rows as
+ *             t2 = TL_TS_MAX: no record is stored there (D5)
  * @param kind "segment" (currently supported value)
  * @return PageSpanIter iterator
  */
-static PyObject* PyTimelog_page_spans(PyTimelog* self,
-                                       PyObject* args,
-                                       PyObject* kwds)
+static PyObject* page_spans_impl(PyTimelog* self,
+                                 PyObject* args,
+                                 PyObject* kwds)
 {
     static char* kwlist[] = {"t1", "t2", "kind", NULL};
-    long long t1, t2;
+    PyObject* t1_obj;
+    PyObject* t2_obj;
+    long long t1, t2 = TL_TS_MAX;
     const char* kind = "segment";
 
     CHECK_CLOSED(self);
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "LL|s", kwlist,
-                                     &t1, &t2, &kind)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|s:page_spans", kwlist,
+                                     &t1_obj, &t2_obj, &kind)) {
         return NULL;
     }
 
+    int t2_unbounded = (t2_obj == Py_None);
+    if (tl_py_coerce_ts(t1_obj, &t1) < 0 ||
+        (!t2_unbounded && tl_py_coerce_ts(t2_obj, &t2) < 0)) {
+        return NULL;
+    }
     if (tl_py_validate_ts(t1, "t1") < 0 ||
         tl_py_validate_ts(t2, "t2") < 0) {
         return NULL;
@@ -3216,7 +4057,8 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
             "t1 (%lld) must be <= t2 (%lld)", t1, t2);
     }
 
-    return PyPageSpanIter_Create((PyObject*)self, (tl_ts_t)t1, (tl_ts_t)t2, kind);
+    return PyPageSpanIter_Create((PyObject*)self, (tl_ts_t)t1, (tl_ts_t)t2,
+                                 t2_unbounded, kind);
 }
 
 /*===========================================================================
@@ -3226,9 +4068,11 @@ static PyObject* PyTimelog_page_spans(PyTimelog* self,
 static PyObject* PyTimelog_get_closed(PyTimelog* self, void* Py_UNUSED(closure))
 {
     /* Unlocked read; must be atomic so concurrent Python threads (e.g.,
-     * one reading .closed while another runs .close()) cannot race. */
-    uint8_t c = atomic_load_explicit(&self->closed, memory_order_acquire);
-    return PyBool_FromLong((long)c);
+     * one reading .closed while another runs .close()) cannot race. Closed
+     * as CHECK_CLOSED sees it: a __new__-only instance has no engine (F-101). */
+    return PyBool_FromLong(
+        atomic_load_explicit(&self->closed, memory_order_acquire) ||
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);
 }
 
 static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closure))
@@ -3247,7 +4091,7 @@ static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closur
 static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* mode_str;
-    switch (self->maint_mode) {
+    switch (atomic_load_explicit(&self->maint_mode, memory_order_relaxed)) {
         case TL_MAINT_DISABLED:   mode_str = "disabled";   break;
         case TL_MAINT_BACKGROUND: mode_str = "background"; break;
         default:                  mode_str = "unknown";    break;
@@ -3258,7 +4102,7 @@ static PyObject* PyTimelog_get_maintenance_mode(PyTimelog* self, void* Py_UNUSED
 static PyObject* PyTimelog_get_busy_policy(PyTimelog* self, void* Py_UNUSED(closure))
 {
     const char* policy_str;
-    switch (self->busy_policy) {
+    switch (atomic_load_explicit(&self->busy_policy, memory_order_relaxed)) {
         case TL_PY_BUSY_RAISE:  policy_str = "raise";  break;
         case TL_PY_BUSY_SILENT: policy_str = "silent"; break;
         case TL_PY_BUSY_FLUSH:  policy_str = "flush";  break;
@@ -3287,6 +4131,81 @@ static PyObject* PyTimelog_get_alloc_failures(PyTimelog* self, void* Py_UNUSED(c
     return PyLong_FromUnsignedLongLong(failures);
 }
 
+#ifdef TL_PY_MODULE_TEST_HOOKS
+/* Test builds: _lock_stats(reset=False) -> {"pin_lock": (acquisitions, longest
+ * hold in ns of the holder's CPU time, most pin-list steps of one drain gate
+ * hold), "live_lock": (acquisitions, longest hold, most payloads one write
+ * registered in one hold)} of the current handle context, "core_lock":
+ * (acquisitions, 0, most payloads registered in one hold) of this object
+ * (holds are not timed), "live_cap", the live table's capacity,
+ * "pushes", the retired-stack pushes (a reader exit hands its blocked nodes
+ * back in one), and "rebuilds": (rebuilds that replaced a table, of them the
+ * shrinks, rebuilds that kept the replaced table for a registered walker);
+ * reset zeroes the counters after the read. */
+static PyObject* PyTimelog__lock_stats(PyTimelog* self, PyObject* args)
+{
+    int reset = 0;
+    if (!PyArg_ParseTuple(args, "|p", &reset)) {
+        return NULL;
+    }
+    tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
+    if (hctx == NULL) {
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+    }
+    tl_py_mutex_t* locks[2] = {&hctx->pin_lock, &hctx->live_lock};
+    unsigned long long v[6];
+    for (int i = 0; i < 2; i++) {
+        v[3 * i] = atomic_load_explicit(&locks[i]->ops, memory_order_relaxed);
+        v[3 * i + 1] = atomic_load_explicit(&locks[i]->max_hold_ns, memory_order_relaxed);
+        v[3 * i + 2] = atomic_load_explicit(&locks[i]->max_steps, memory_order_relaxed);
+        if (reset) {
+            atomic_store_explicit(&locks[i]->ops, 0, memory_order_relaxed);
+            atomic_store_explicit(&locks[i]->max_hold_ns, 0, memory_order_relaxed);
+            atomic_store_explicit(&locks[i]->max_steps, 0, memory_order_relaxed);
+        }
+    }
+    unsigned long long cap = tl_py_test_live_cap(hctx);
+    unsigned long long pushes = reset
+        ? atomic_exchange_explicit(&hctx->test_pushes, 0, memory_order_relaxed)
+        : atomic_load_explicit(&hctx->test_pushes, memory_order_relaxed);
+    _Atomic(uint64_t)* table[3] = {&hctx->test_rebuilds, &hctx->test_shrinks, &hctx->test_kept};
+    unsigned long long rebuilds[3];
+    for (int i = 0; i < 3; i++) {
+        rebuilds[i] = reset ? atomic_exchange_explicit(table[i], 0, memory_order_relaxed)
+                            : atomic_load_explicit(table[i], memory_order_relaxed);
+    }
+    tl_py_handle_ctx_decref(hctx);
+    unsigned long long core = (reset   /* minus this call's own acquisition */
+        ? atomic_exchange_explicit(&self->test_core_lock_ops, 0, memory_order_relaxed)
+        : atomic_load_explicit(&self->test_core_lock_ops, memory_order_relaxed)) - 1;
+    unsigned long long noted = reset
+        ? atomic_exchange_explicit(&self->test_core_lock_noted, 0, memory_order_relaxed)
+        : atomic_load_explicit(&self->test_core_lock_noted, memory_order_relaxed);
+    return Py_BuildValue("{s:(KKK),s:(KKK),s:(KKK),s:K,s:K,s:(KKK)}", "pin_lock", v[0], v[1], v[2],
+                         "live_lock", v[3], v[4], v[5], "core_lock", core, 0ULL, noted, "live_cap", cap,
+                         "pushes", pushes, "rebuilds", rebuilds[0], rebuilds[1], rebuilds[2]);
+}
+
+/* Test builds: Timelog._test_holds() -> the seam holds begun so far in this
+ * process; a test waits for the hold it needs instead of sleeping. */
+static PyObject* PyTimelog__test_holds(PyObject* Py_UNUSED(cls), PyObject* Py_UNUSED(args))
+{
+    return PyLong_FromUnsignedLongLong(tl_py_test_holds_begun());
+}
+
+/* Test builds (F-261): Timelog._test_alloc_faults(seed, permille) -> the faults fired since the last call; fails
+ * that share of every log's engine allocations, of py_handle.c's mallocs and of iterator steps; 0 disarms. */
+static PyObject* PyTimelog__test_alloc_faults(PyObject* Py_UNUSED(cls), PyObject* args)
+{
+    unsigned long long seed;
+    unsigned int permille;
+    if (!PyArg_ParseTuple(args, "KI", &seed, &permille)) {
+        return NULL;
+    }
+    return PyLong_FromUnsignedLongLong(tl_py_test_faults_arm(seed, permille < 1000 ? permille : 1000));
+}
+#endif
+
 static PyObject* PyTimelog_get_busy_events(PyTimelog* self, void* Py_UNUSED(closure))
 {
     uint64_t n = atomic_load_explicit(&self->busy_events, memory_order_relaxed);
@@ -3314,7 +4233,8 @@ static PyGetSetDef PyTimelog_getset[] = {
      "Approximate number of objects in retired queue awaiting DECREF.", NULL},
 
     {"alloc_failures", (getter)PyTimelog_get_alloc_failures, NULL,
-     "Number of allocation failures in on_drop callback (objects leaked).", NULL},
+     "Number of allocation failures in on_drop callback (each keeps a "
+     "removed payload alive until close()).", NULL},
 
     {"busy_events", (getter)PyTimelog_get_busy_events, NULL,
      "Cumulative write-path backpressure (TL_EBUSY) events, counted under "
@@ -3322,6 +4242,34 @@ static PyGetSetDef PyTimelog_getset[] = {
 
     {NULL, NULL, NULL, NULL, NULL}
 };
+
+/* cp12-d-1: the keyword entries hold their arguments (tl_py_hold_kwargs). */
+static PyObject*
+PyTimelog_bulk_append(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    int stored = 0;
+    PyObject* r = bulk_append_impl(self, args, kwds ? held : NULL, &stored);
+    tl_py_release_held(held);
+    /* F-265: an error before the engine call came from the caller's objects
+     * sequence, buffer or mostly_ordered, or a warning hook. */
+    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;
+}
+
+static PyObject*
+PyTimelog_page_spans(PyTimelog* self, PyObject* args, PyObject* kwds)
+{
+    PyObject* held = tl_py_hold_kwargs(kwds);
+    if (held == NULL) {
+        return NULL;
+    }
+    PyObject* r = page_spans_impl(self, args, kwds ? held : NULL);
+    tl_py_release_held(held);
+    return r;
+}
 
 /*===========================================================================
  * Method Table
@@ -3335,71 +4283,80 @@ static PyMethodDef PyTimelog_methods[] = {
      "append(obj) | append(obj, ts=X) | append(ts, obj) -> None\n\n"
      "Append a record. With one positional arg and no ts, the timestamp is\n"
      "taken from the wall clock (scaled by time_unit). 'ts' may be given as a\n"
-     "keyword; the 2-positional form is (ts, obj).\n\n"
+     "keyword; the 2-positional form is (ts, obj).\n"
+     "A ts of TL_TS_MAX raises ValueError; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the record WAS committed; do not retry."},
 
-    {"extend", (PyCFunction)PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
-     "extend(iterable, *, mostly_ordered=False) -> None\n\n"
+    {"extend", (PyCFunction)(void(*)(void))PyTimelog_extend, METH_VARARGS | METH_KEYWORDS,
+     "extend($self, iterable, /, *, mostly_ordered=False)\n--\n\n"
      "Append multiple (ts, obj) records from an iterable.\n"
-     "For sequences, uses a single batch append (all-or-nothing).\n"
-     "For generators, uses chunked batches; records from completed chunks\n"
-     "are committed even if a later chunk fails.\n"
+     "For a list or tuple, uses a single batch append (all-or-nothing).\n"
+     "Any other iterable is read in chunks of 1024 records; the chunks\n"
+     "committed before an error stay, and the error carries a note with\n"
+     "their count.\n"
      "mostly_ordered is accepted for compatibility and currently ignored;\n"
      "sortedness is always verified, so the flag has no effect.\n\n"
-     "Note: TimelogBusyError means the records WERE committed; do not retry."},
+     "Note: TimelogBusyError means the records WERE committed; do not retry.\n"
+     "Under busy_policy='raise' it comes once, after the whole input is stored."},
 
     {"bulk_append", (PyCFunction)(void(*)(void))PyTimelog_bulk_append,
      METH_VARARGS | METH_KEYWORDS,
-     "bulk_append(timestamps, objects, *, mostly_ordered=None) -> None\n\n"
+     "bulk_append($self, timestamps, objects, *, mostly_ordered=None)\n--\n\n"
      "Fast-path bulk append from a contiguous 1-D native-endian int64\n"
      "timestamp buffer (numpy int64 array, array.array('q'), memoryview)\n"
      "and a parallel concrete sequence of payload objects.\n\n"
      "Single all-or-nothing batch append. mostly_ordered=None uses the\n"
      "instance's mostly_ordered_default; the flag is accepted for\n"
      "compatibility and currently ignored (sortedness is always verified).\n"
-     "Respects min_ts.\n\n"
+     "Respects min_ts. A timestamp of TL_TS_MAX raises ValueError and stores\n"
+     "nothing; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry."},
 
     {"delete_range", (PyCFunction)(void(*)(void))PyTimelog_delete_range, METH_FASTCALL,
-     "delete_range(t1, t2) -> None\n\n"
+     "delete_range($self, t1, t2, /)\n--\n\n"
      "Mark records in [t1, t2) for deletion (tombstone).\n\n"
      "Note: TimelogBusyError means the tombstone WAS committed; do not retry."},
 
     {"delete_before", (PyCFunction)(void(*)(void))PyTimelog_delete_before, METH_FASTCALL,
-     "delete_before(cutoff) -> None\n\n"
+     "delete_before($self, cutoff, /)\n--\n\n"
      "Mark records in [MIN, cutoff) for deletion.\n\n"
      "Note: TimelogBusyError means the tombstone WAS committed; do not retry."},
 
     {"flush", (PyCFunction)PyTimelog_flush, METH_NOARGS,
-     "flush() -> None\n\n"
+     "flush($self, /)\n--\n\n"
      "Synchronously flush memtable to L0 segments.\n"
-     "Raises TimelogBusyError if publish retry is exhausted (safe to retry)."},
+     "Since 1.5 it does not raise TimelogBusyError: flushes and compactions\n"
+     "publish in turn."},
 
     {"compact", (PyCFunction)PyTimelog_compact, METH_NOARGS,
-     "compact() -> None\n\n"
-     "Request compaction. In maintenance='disabled', call maint_step()\n"
-     "to perform the work explicitly."},
+     "compact($self, /)\n--\n\n"
+     "Request compaction of all L0 work. In maintenance='disabled', call\n"
+     "maint_step() until it returns False to perform it (with compaction\n"
+     "caps it takes several steps). It does not flush: call flush() first\n"
+     "so that it applies the deletes still in the memtable."},
 
     {"maint_step", (PyCFunction)PyTimelog_maint_step, METH_NOARGS,
-     "maint_step() -> bool\n\n"
+     "maint_step($self, /)\n--\n\n"
      "Perform one unit of maintenance work in manual mode.\n"
-     "Returns True if work was done, False if no work was needed."},
+     "Returns True if work was done, False if no work was due. Raises when\n"
+     "the step fails (its data stays in place); MemoryError is transient:\n"
+     "call it again."},
 
     {"stats", (PyCFunction)PyTimelog_stats, METH_NOARGS,
-     "stats() -> dict\n\n"
+     "stats($self, /)\n--\n\n"
      "Return nested statistics dict by category (storage, memtable,\n"
      "operational, compaction_selection, adaptive)."},
 
     {"start_maintenance", (PyCFunction)PyTimelog_start_maint, METH_NOARGS,
-     "start_maintenance() -> None\n\n"
+     "start_maintenance($self, /)\n--\n\n"
      "Start background maintenance worker (background mode only)."},
 
     {"stop_maintenance", (PyCFunction)PyTimelog_stop_maint, METH_NOARGS,
-     "stop_maintenance() -> None\n\n"
+     "stop_maintenance($self, /)\n--\n\n"
      "Stop background maintenance worker and wait for it to exit."},
 
     {"close", (PyCFunction)PyTimelog_close, METH_NOARGS,
-     "close() -> None\n\n"
+     "close($self, /)\n--\n\n"
      "Close the timelog. Idempotent. Releases all resources.\n\n"
      "WARNING: Timelog is in-memory; close() discards all records. flush()\n"
      "only materializes pending writes for readers while the log is open.\n"
@@ -3408,65 +4365,72 @@ static PyMethodDef PyTimelog_methods[] = {
 
     /* Iterator factory methods */
     {"range", (PyCFunction)(void(*)(void))PyTimelog_range, METH_FASTCALL,
-     "range(t1, t2) -> TimelogIter\n\n"
+     "range($self, t1, t2, /)\n--\n\n"
      "Return an iterator over records in [t1, t2).\n"
      "If t1 > t2, raises ValueError; t1 == t2 yields an empty iterator."},
 
     {"since", (PyCFunction)(void(*)(void))PyTimelog_since, METH_FASTCALL,
-     "since(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts >= t."},
+     "since($self, ts, /)\n--\n\n"
+     "Return an iterator over the records at or after ts."},
 
     {"until", (PyCFunction)(void(*)(void))PyTimelog_until, METH_FASTCALL,
-     "until(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts < t."},
+     "until($self, ts, /)\n--\n\n"
+     "Return an iterator over the records before ts."},
 
     {"all", (PyCFunction)PyTimelog_all, METH_NOARGS,
-     "all() -> TimelogIter\n\n"
+     "all($self, /)\n--\n\n"
      "Return an iterator over all records."},
 
     {"equal", (PyCFunction)(void(*)(void))PyTimelog_equal, METH_FASTCALL,
-     "equal(t) -> TimelogIter\n\n"
-     "Return an iterator over records with ts == t."},
+     "equal($self, ts, /)\n--\n\n"
+     "Return an iterator over the records at ts."},
 
     {"point", (PyCFunction)(void(*)(void))PyTimelog_point, METH_FASTCALL,
-     "point(t) -> TimelogIter\n\n"
-     "Return an iterator for the exact timestamp t.\n"
+     "point($self, ts, /)\n--\n\n"
+     "Return an iterator for the exact timestamp ts.\n"
      "Alias for equal() for point query semantics."},
 
     {"min_ts", (PyCFunction)PyTimelog_min_ts, METH_NOARGS,
-     "min_ts() -> int | None\n\n"
+     "min_ts($self, /)\n--\n\n"
      "Return minimum timestamp in snapshot, or None if empty."},
 
     {"_set_min_ts_floor", (PyCFunction)PyTimelog__set_min_ts_floor, METH_O,
-     "_set_min_ts_floor(value) -> None\n\n"
+     "_set_min_ts_floor($self, min_ts, /)\n--\n\n"
      "Internal: set (int) or clear (None) the min_ts rejection floor."},
 
     {"_min_ts_floor", (PyCFunction)PyTimelog__min_ts_floor, METH_NOARGS,
-     "_min_ts_floor() -> int | None\n\n"
+     "_min_ts_floor($self, /)\n--\n\n"
      "Internal: the min_ts rejection floor (None if unset)."},
 
+    {"_renote", (PyCFunction)(void(*)(void))PyTimelog__renote, METH_FASTCALL,
+     "_renote($self, err, noted, /)\n--\n\n"
+     "Internal: the error extend() raises for err, an error of code it ran, with noted's extend() note."},
+
+    {"_foreign", (PyCFunction)PyTimelog__foreign, METH_O | METH_CLASS,
+     "_foreign($cls, err, /)\n--\n\n"
+     "Internal: whether err, an error of code a call ran, is another call's outcome that the call must not pass on."},
+
     {"max_ts", (PyCFunction)PyTimelog_max_ts, METH_NOARGS,
-     "max_ts() -> int | None\n\n"
-     "Return maximum timestamp in snapshot, or None if empty.\n"
-     "WARNING: O(N) complexity."},
+     "max_ts($self, /)\n--\n\n"
+     "Return maximum timestamp in snapshot, or None if empty."},
 
     {"next_ts", (PyCFunction)(void(*)(void))PyTimelog_next_ts, METH_FASTCALL,
-     "next_ts(ts) -> int | None\n\n"
+     "next_ts($self, ts, /)\n--\n\n"
      "Return next timestamp strictly greater than ts, or None."},
 
     {"prev_ts", (PyCFunction)(void(*)(void))PyTimelog_prev_ts, METH_FASTCALL,
-     "prev_ts(ts) -> int | None\n\n"
-     "Return previous timestamp strictly less than ts, or None.\n"
-     "WARNING: O(N) complexity."},
+     "prev_ts($self, ts, /)\n--\n\n"
+     "Return previous timestamp strictly less than ts, or None."},
 
     {"validate", (PyCFunction)PyTimelog_validate, METH_NOARGS,
-     "validate() -> None\n\n"
-     "Run snapshot validation; raises TimelogError on invariant failure."},
+     "validate($self, /)\n--\n\n"
+     "Walk the snapshot (O(N)); raises TimelogError on an invariant violation."},
 
     /* PageSpan factory methods */
-    {"page_spans", (PyCFunction)PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
-     "page_spans(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
-     "Return an iterator yielding PageSpan objects for [t1, t2).\n"
+    {"page_spans", (PyCFunction)(void(*)(void))PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
+     "page_spans($self, t1, t2, kind='segment')\n--\n\n"
+     "Return an iterator yielding PageSpan objects for [t1, t2), or for\n"
+     "[t1, +inf) when t2 is None (as t2=TL_TS_MAX: no record is stored there).\n"
      "Each PageSpan exposes a contiguous slice of page timestamps\n"
      "as a read-only memoryview (zero-copy). Use for bulk timestamp\n"
      "access without per-record Python object allocation.\n\n"
@@ -3474,20 +4438,27 @@ static PyMethodDef PyTimelog_methods[] = {
      "flush() first, or this yields nothing while len(log) is non-zero.\n\n"
      "Parameters:\n"
      "  t1: Range start (inclusive)\n"
-     "  t2: Range end (exclusive)\n"
+     "  t2: Range end (exclusive), or None for no end\n"
      "  kind: 'segment' (currently supported value)\n\n"
      "Returns:\n"
      "  PageSpanIter yielding PageSpan objects"},
 
-    {"views", (PyCFunction)PyTimelog_page_spans, METH_VARARGS | METH_KEYWORDS,
-     "views(t1, t2, *, kind='segment') -> PageSpanIter\n\n"
-     "Alias for page_spans()."},
-
     {"__enter__", (PyCFunction)PyTimelog_enter, METH_NOARGS,
-     "Context manager entry."},
+     "__enter__($self, /)\n--\n\nContext manager entry."},
 
     {"__exit__", (PyCFunction)PyTimelog_exit, METH_VARARGS,
-     "Context manager exit (closes the timelog)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes the timelog)."},
+
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    {"_lock_stats", (PyCFunction)PyTimelog__lock_stats, METH_VARARGS,
+     "_lock_stats($self, reset=False, /)\n--\n\nTest builds only: per lock (acquisitions, longest hold in ns of the "
+     "holder's CPU time, most work in one hold), live_cap, pushes and rebuilds."},
+    {"_test_holds", (PyCFunction)PyTimelog__test_holds, METH_NOARGS | METH_STATIC,
+     "_test_holds()\n--\n\nTest builds only: the seam holds begun so far in this process."},
+    {"_test_alloc_faults", (PyCFunction)PyTimelog__test_alloc_faults, METH_VARARGS | METH_STATIC,
+     "_test_alloc_faults(seed, permille, /)\n--\n\nTest builds only: fail that share of allocations and iterator "
+     "steps; 0 disarms; returns the faults fired since the last call."},
+#endif
 
     {NULL, NULL, 0, NULL}
 };
@@ -3498,6 +4469,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
 static PyType_Slot PyTimelog_slots[] = {
     {Py_tp_doc, PyDoc_STR(
+        "Timelog(**kwargs)\n--\n\n"  /* keywords only; inspect and stubtest read it (F-012) */
         "Timelog engine wrapper.\n\n"
         "A time-indexed multimap for (timestamp, object) records.\n\n"
         "Thread Safety:\n"
@@ -3505,7 +4477,7 @@ static PyType_Slot PyTimelog_slots[] = {
         "    concurrent writes or lifecycle operations. Snapshot-based iterators\n"
         "    are safe for concurrent reads.\n"
     )},
-    {Py_tp_new, PyType_GenericNew},
+    {Py_tp_new, (void*)PyTimelog_new},
     {Py_tp_init, (void*)PyTimelog_init},
     {Py_tp_dealloc, (void*)PyTimelog_dealloc},
     {Py_tp_finalize, (void*)PyTimelog_finalize},

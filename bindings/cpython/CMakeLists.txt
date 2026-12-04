@@ -15,12 +15,17 @@ if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW)
 endif()
 
-# Root build enables warnings-as-errors globally for core. Disable that policy
-# in bindings so Python/C API header warnings do not break extension builds.
+# On Linux Python.h defines _POSIX_C_SOURCE itself (CPython 3.15: 202405L, 3.14: 200809L), and every binding source
+# includes it first. The root's command-line value would redefine it, an error under TIMELOG_STRICT_WARNINGS on 3.15.
+# On macOS Python.h defines none, so the binding builds without it.
+get_directory_property(_tl_defs COMPILE_DEFINITIONS)
+list(REMOVE_ITEM _tl_defs _POSIX_C_SOURCE=200809L)
+set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${_tl_defs}")
+
+# TIMELOG_STRICT_WARNINGS makes binding warnings errors too (GCC/Clang). MSVC
+# keeps /WX- until a Windows build shows the binding clean at /W4.
 if(MSVC)
     add_compile_options(/WX-)
-else()
-    add_compile_options(-Wno-error)
 endif()
 
 # =============================================================================
@@ -59,6 +64,10 @@ if(TIMELOG_PY_GIL_DISABLED)
     add_compile_definitions(Py_GIL_DISABLED=1)
     message(STATUS "Python3 free-threaded build detected: defining Py_GIL_DISABLED=1 for CPython bindings")
 endif()
+
+# _timelog.__version__: the package version the root CMakeLists.txt read from
+# pyproject.toml.
+add_compile_definitions(TIMELOG_VERSION=\"${TIMELOG_VERSION_STRING}\")
 
 # Ensure embedded-Python test executables can locate the Python runtime DLL.
 if(WIN32)
@@ -156,8 +165,10 @@ if(MSVC)
         /experimental:c11atomics
     )
 else()
+    # -Wno-pedantic: the PyType_Slot tables need function pointer <-> void*
+    # conversions, which ISO C does not define; the C-API requires them.
     target_compile_options(_timelog PRIVATE
-        -Wall -Wextra -Wpedantic
+        -Wall -Wextra -Wno-pedantic
         -Wno-unused-parameter
         -fvisibility=hidden
     )
@@ -237,7 +248,13 @@ if(TIMELOG_BUILD_PY_TESTS)
         if(arg_NO_CORE_LINK)
             target_link_libraries(${arg_NAME} PRIVATE ${Python3_LIBRARIES})
         else()
-            target_link_libraries(${arg_NAME} PRIVATE timelog ${Python3_LIBRARIES})
+            target_link_libraries(${arg_NAME} PRIVATE timelog_hooks ${Python3_LIBRARIES})
+        endif()
+        # A static libpython, as pyenv builds by default, needs libdl and libm, and the modules it imports need its
+        # symbols exported. Linux only: macOS and Windows wait for CI (D20).
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(${arg_NAME} PRIVATE ${CMAKE_DL_LIBS} m)
+            set_target_properties(${arg_NAME} PROPERTIES ENABLE_EXPORTS ON)
         endif()
 
         timelog_copy_python_runtime(${arg_NAME})
@@ -252,7 +269,7 @@ if(TIMELOG_BUILD_PY_TESTS)
             )
         else()
             target_compile_options(${arg_NAME} PRIVATE
-                -Wall -Wextra -Wpedantic
+                -Wall -Wextra -Wno-pedantic
                 -Wno-unused-parameter
             )
         endif()
@@ -274,6 +291,7 @@ if(TIMELOG_BUILD_PY_TESTS)
     timelog_add_py_test(NAME test_py_handle
         SOURCES tests/test_py_handle.c src/py_handle.c
         OMIT_CORE_INCLUDES
+        EXTRA_DEFS TL_PY_MODULE_TEST_HOOKS
     )
     timelog_add_py_test(NAME test_py_timelog
         SOURCES tests/test_py_timelog.c ${_timelog_py_test_sources}
@@ -302,6 +320,11 @@ if(TIMELOG_BUILD_PY_TESTS)
     timelog_add_py_test(NAME test_py_module_exec
         SOURCES tests/test_py_module_exec.c ${_timelog_py_test_sources}
         EXTRA_DEFS TL_PY_MODULE_TEST_HOOKS
+    )
+    timelog_add_py_test(NAME f082_harness_canary
+        SOURCES tests/f082_harness_canary.c
+        NO_CORE_LINK
+        OMIT_CORE_INCLUDES
     )
 
     # =========================================================================
@@ -349,6 +372,30 @@ if(TIMELOG_BUILD_PY_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
 
+    # F-147: a hung binding test fails after 300 s instead of holding its CI job (the core groups have 600 s).
+    set_tests_properties(
+        py_handle_tests py_timelog_tests py_iter_tests py_span_tests py_maint_b5_tests py_errors_tests
+        py_module_tests py_module_exec_tests
+        PROPERTIES TIMEOUT 300
+    )
+
+    # F-080: a compiler warning in binding code fails a strict build. The
+    # canary compiles with _timelog's flags; the test passes only when the
+    # compiler reports the canary's -Wreturn-type warning as an error.
+    if(TIMELOG_STRICT_WARNINGS AND NOT MSVC)
+        add_library(f080_warning_canary OBJECT EXCLUDE_FROM_ALL tests/f080_warning_canary.c)
+        target_compile_options(f080_warning_canary PRIVATE
+            $<TARGET_PROPERTY:_timelog,COMPILE_OPTIONS>)
+        add_test(NAME py_f080_strict_warnings_tests
+            COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+                    --target f080_warning_canary
+        )
+        set_tests_properties(py_f080_strict_warnings_tests PROPERTIES
+            PASS_REGULAR_EXPRESSION "Werror[=,](-W)?return-type"
+            TIMEOUT 300
+        )
+    endif()
+
     set(_timelog_py_test_env "")
     if(TIMELOG_TEST_PYTHONHOME)
         list(APPEND _timelog_py_test_env "PYTHONHOME=${TIMELOG_TEST_PYTHONHOME}")
@@ -374,6 +421,19 @@ if(TIMELOG_BUILD_PY_TESTS)
         )
     endif()
 
+    # F-082: a failed assertion prints FAIL and no PASS, the next test still runs, and the run exits non-zero. The harness
+    # prints every other PASS after a test's name, so only the failed test's would start a line.
+    add_test(NAME py_f082_harness_tests COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:f082_harness_canary>
+        "-DREGEX=harness_fails... FAIL.*harness_passes... PASS.*Summary: 2 run, 1 failed"
+        -P ${TIMELOG_ROOT}/core/tests/expect_fail.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(py_f082_harness_tests PROPERTIES
+        ENVIRONMENT "${_timelog_py_test_env}"
+        FAIL_REGULAR_EXPRESSION "\nPASS"
+        TIMEOUT 300
+    )
+
     set(_timelog_py_module_test_env ${_timelog_py_test_env})
     list(APPEND _timelog_py_module_test_env "PYTHONPATH=${TIMELOG_ROOT}/python")
     set_tests_properties(
@@ -386,7 +446,7 @@ if(TIMELOG_BUILD_PY_TESTS)
     # Note: -C $<CONFIG> is required for multi-config generators (MSVC)
     add_custom_target(run_all_tests
         COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure
-        DEPENDS _timelog test_py_handle test_py_timelog test_py_iter test_py_span test_py_maint_b5 test_py_errors test_py_module test_py_module_exec
+        DEPENDS _timelog test_py_handle test_py_timelog test_py_iter test_py_span test_py_maint_b5 test_py_errors test_py_module test_py_module_exec f082_harness_canary
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         COMMENT "Running all CPython binding tests..."
     )

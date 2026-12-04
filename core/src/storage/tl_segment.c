@@ -91,9 +91,9 @@ static void segment_destroy(tl_segment_t* seg) {
     TL_ASSERT(seg != NULL);
     tl_alloc_ctx_t* alloc = seg->alloc;
 
+    /* A page can belong to the segment's successor too (F-103). */
     for (uint32_t i = 0; i < seg->catalog.n_pages; i++) {
-        tl_page_t* page = seg->catalog.pages[i].page;
-        tl_page_destroy(page, alloc);
+        tl_page_release(seg->catalog.pages[i].page, alloc);
     }
 
     tl_page_catalog_destroy(&seg->catalog);
@@ -291,41 +291,20 @@ tl_status_t tl_segment_build_l0(tl_alloc_ctx_t* alloc,
 }
 
 /*===========================================================================
- * L1 Segment Builder
+ * L1 Segment Builders
  *===========================================================================*/
 
-tl_status_t tl_segment_build_l1(tl_alloc_ctx_t* alloc,
-                                 const tl_record_t* records, size_t record_count,
-                                 size_t target_page_bytes,
-                                 tl_ts_t window_start, tl_ts_t window_end,
-                                 bool window_end_unbounded,
-                                 uint32_t generation,
-                                 tl_seq_t applied_seq,
-                                 tl_segment_t** out) {
-    TL_ASSERT(alloc != NULL);
-    TL_ASSERT(out != NULL);
-    *out = NULL;
-
-    /* Invariant enforced in release builds: an unbounded window is encoded
-     * by (window_end_unbounded=true, window_end=TL_TS_MAX). Allowing any
-     * other window_end would break window-comparison logic downstream. */
-    if (window_end_unbounded && window_end != TL_TS_MAX) {
-        return TL_EINVAL;
-    }
-
-    if (applied_seq == 0) {
-        return TL_EINVAL;
-    }
-
-    /* An L1 segment exists only to hold records; tombstone-only L1 segments
-     * are not produced by compaction. */
-    if (record_count == 0 || records == NULL) {
-        return TL_EINVAL;
-    }
-
+/* An L1 segment for the window with an empty catalog, or NULL (ENOMEM).
+ * Invariant enforced in release builds by both builders: an unbounded window
+ * is encoded by (window_end_unbounded=true, window_end=TL_TS_MAX); any other
+ * window_end would break window-comparison logic downstream. */
+static tl_segment_t* l1_new(tl_alloc_ctx_t* alloc,
+                            tl_ts_t window_start, tl_ts_t window_end,
+                            bool window_end_unbounded,
+                            uint32_t generation, tl_seq_t applied_seq) {
     tl_segment_t* seg = TL_NEW(alloc, tl_segment_t);
     if (seg == NULL) {
-        return TL_ENOMEM;
+        return NULL;
     }
 
     /* TL_NEW is calloc-backed: tombstones/bounds/prefix fields start zeroed. */
@@ -339,42 +318,115 @@ tl_status_t tl_segment_build_l1(tl_alloc_ctx_t* alloc,
     tl_atomic_init_u32(&seg->refcnt, 1);
 
     tl_page_catalog_init(&seg->catalog, alloc);
+    return seg;
+}
 
-    tl_status_t st = build_pages(seg, records, record_count, target_page_bytes);
+/* Complete an L1 segment whose catalog holds its pages: counts, prefix sums
+ * and bounds. Checked in release builds, because the pages can come from
+ * several segments (F-103): records sorted across every page edge (H-13; each
+ * page is sorted inside) and inside the window (H-12), else neighbouring L1
+ * segments could overlap. Destroys the segment on failure. */
+static tl_status_t l1_finish(tl_segment_t* seg, tl_segment_t** out) {
+    const tl_page_catalog_t* cat = &seg->catalog;
+    for (uint32_t i = 1; i < cat->n_pages; i++) {
+        if (cat->pages[i - 1].max_ts > cat->pages[i].min_ts) {
+            segment_destroy(seg);
+            return TL_EINVAL;
+        }
+    }
+
+    seg->page_count = cat->n_pages;
+    tl_status_t st = build_prefix_counts(seg);
     if (st != TL_OK) {
         segment_destroy(seg);
         return st;
     }
-
-    seg->record_count = (uint64_t)record_count;
-    seg->page_count = seg->catalog.n_pages;
-
-    if (seg->page_count > 0) {
-        st = build_prefix_counts(seg);
-        if (st != TL_OK) {
-            segment_destroy(seg);
-            return st;
-        }
-    }
+    seg->record_count = seg->page_prefix_counts[seg->page_count];
 
     /* L1 segments never carry tombstones, so the segment bounds collapse to
      * the page bounds. */
-    seg->record_min_ts = seg->catalog.pages[0].min_ts;
-    seg->record_max_ts = seg->catalog.pages[seg->catalog.n_pages - 1].max_ts;
+    seg->record_min_ts = cat->pages[0].min_ts;
+    seg->record_max_ts = cat->pages[cat->n_pages - 1].max_ts;
     seg->min_ts = seg->record_min_ts;
     seg->max_ts = seg->record_max_ts;
 
-    /* Enforce in release builds that every record falls inside the declared
-     * window. A violation here would let neighbouring L1 segments overlap
-     * and break the partitioning invariant. */
-    if (seg->min_ts < window_start ||
-        (!window_end_unbounded && seg->max_ts >= window_end)) {
+    if (seg->min_ts < seg->window_start ||
+        (!seg->window_end_unbounded && seg->max_ts >= seg->window_end)) {
         segment_destroy(seg);
         return TL_EINVAL;
     }
 
     *out = seg;
     return TL_OK;
+}
+
+tl_status_t tl_segment_build_l1(tl_alloc_ctx_t* alloc,
+                                 const tl_record_t* records, size_t record_count,
+                                 size_t target_page_bytes,
+                                 tl_ts_t window_start, tl_ts_t window_end,
+                                 bool window_end_unbounded,
+                                 uint32_t generation,
+                                 tl_seq_t applied_seq,
+                                 tl_segment_t** out) {
+    TL_ASSERT(alloc != NULL);
+    TL_ASSERT(out != NULL);
+    *out = NULL;
+
+    /* An L1 segment exists only to hold records; tombstone-only L1 segments
+     * are not produced by compaction. */
+    if ((window_end_unbounded && window_end != TL_TS_MAX) || applied_seq == 0 ||
+        record_count == 0 || records == NULL) {
+        return TL_EINVAL;
+    }
+
+    tl_segment_t* seg = l1_new(alloc, window_start, window_end, window_end_unbounded,
+                               generation, applied_seq);
+    if (seg == NULL) {
+        return TL_ENOMEM;
+    }
+
+    tl_status_t st = build_pages(seg, records, record_count, target_page_bytes);
+    if (st != TL_OK) {
+        segment_destroy(seg);
+        return st;
+    }
+    return l1_finish(seg, out);
+}
+
+tl_status_t tl_segment_build_l1_pages(tl_alloc_ctx_t* alloc,
+                                       tl_page_t* const* pages, size_t n_pages,
+                                       tl_ts_t window_start, tl_ts_t window_end,
+                                       bool window_end_unbounded,
+                                       uint32_t generation,
+                                       tl_seq_t applied_seq,
+                                       tl_segment_t** out) {
+    TL_ASSERT(alloc != NULL);
+    TL_ASSERT(out != NULL);
+    *out = NULL;
+
+    if ((window_end_unbounded && window_end != TL_TS_MAX) || applied_seq == 0 ||
+        n_pages == 0 || pages == NULL) {
+        return TL_EINVAL;
+    }
+
+    tl_segment_t* seg = l1_new(alloc, window_start, window_end, window_end_unbounded,
+                               generation, applied_seq);
+    if (seg == NULL) {
+        return TL_ENOMEM;
+    }
+
+    tl_status_t st = tl_page_catalog_reserve(&seg->catalog, n_pages);
+    for (size_t i = 0; i < n_pages && st == TL_OK; i++) {
+        st = tl_page_catalog_push(&seg->catalog, pages[i]);
+        if (st == TL_OK) {
+            tl_page_acquire(pages[i]);
+        }
+    }
+    if (st != TL_OK) {
+        segment_destroy(seg);   /* releases the pages it took */
+        return st;
+    }
+    return l1_finish(seg, out);
 }
 
 /*===========================================================================
@@ -409,10 +461,8 @@ void tl_segment_release(tl_segment_t* seg) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_segment_validate(const tl_segment_t* seg) {
     if (seg == NULL) {
@@ -583,5 +633,3 @@ bool tl_segment_validate(const tl_segment_t* seg) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

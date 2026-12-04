@@ -12,13 +12,6 @@
 volatile int tl_test_kmerge_force_error_count = 0;
 #endif
 
-/* MSVC C4702: LTCG proves the defensive enum fallbacks below are
- * unreachable. They are kept for safety against future enum additions. */
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable: 4702)
-#endif
-
 /** Advance a source iterator and get the next record. */
 static tl_status_t source_next(tl_iter_source_t* src, tl_record_t* out,
                                tl_seq_t* out_watermark) {
@@ -29,18 +22,20 @@ static tl_status_t source_next(tl_iter_source_t* src, tl_record_t* out,
     }
 #endif
     if (src->kind == TL_ITER_SEGMENT) {
-        tl_status_t st = tl_segment_iter_next(&src->iter.segment, out);
+        tl_segment_iter_t* si = &src->iter.segment;
+        tl_status_t st = tl_segment_iter_next(si, out);
+        /* The L1 source goes on with its next segment (F-089). */
+        if (st == TL_EOF && src->l1 != NULL &&
+            tl_iter_source_l1_open(src, src->l1_next, si->t1, si->t2, si->t2_unbounded)) {
+            st = tl_segment_iter_next(si, out);
+        }
         if (st == TL_OK && out_watermark != NULL) {
             *out_watermark = src->watermark;
         }
         return st;
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_next(&src->iter.delta, out, out_watermark);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return TL_EINVAL;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_next(&src->iter.delta, out, out_watermark);
 }
 
 /** Check if a source is done. */
@@ -48,31 +43,29 @@ static bool source_done(const tl_iter_source_t* src) {
     if (src->kind == TL_ITER_SEGMENT) {
         return tl_segment_iter_done(&src->iter.segment);
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_done(&src->iter.delta);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return true;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_done(&src->iter.delta);
 }
 
 /** Seek a source to target timestamp (forward-only). */
 static tl_status_t source_seek(tl_iter_source_t* src, tl_ts_t target) {
     if (src->kind == TL_ITER_SEGMENT) {
-        tl_segment_iter_seek(&src->iter.segment, target);
+        tl_segment_iter_t* si = &src->iter.segment;
+        tl_segment_iter_seek(si, target);
+        /* Past its segment the L1 source binary-searches for the first one
+         * that reaches target, never one before its next (F-089). Afterwards
+         * it is done only when L1 holds nothing more in the range, so
+         * source_done stays exact. A seek target lies past the range start. */
+        if (src->l1 != NULL && tl_segment_iter_done(si)) {
+            size_t i = tl_manifest_l1_find_first_overlap(src->l1, target);
+            (void)tl_iter_source_l1_open(src, TL_MAX(i, src->l1_next),
+                                         target, si->t2, si->t2_unbounded);
+        }
         return TL_OK;
     }
-    if (src->kind == TL_ITER_DELTA) {
-        return tl_delta_iter_seek(&src->iter.delta, target);
-    }
-    /* Should never reach here - all enum values handled above */
-    TL_ASSERT(false && "Invalid source kind");
-    return TL_EINVAL;
+    TL_ASSERT(src->kind == TL_ITER_DELTA);
+    return tl_delta_iter_seek(&src->iter.delta, target);
 }
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
 /** Prime a source with next() and push initial entry onto heap. */
 static tl_status_t push_initial_entry(tl_heap_t* h,
@@ -129,12 +122,17 @@ tl_status_t tl_kmerge_iter_init(tl_kmerge_iter_t* it,
     /* Compute skip-ahead metadata. The plan records whether the active
      * memview was added as a source (per-record watermarks); its
      * source-level watermark is set to 0 at plan build, so folding it
-     * unconditionally cannot raise the max. */
+     * unconditionally cannot raise the max. The L1 source's watermark
+     * follows its segment, so it stays out of the max: a skip asks
+     * tl_kmerge_iter_l1_stop about the segments it would pass (F-233). */
     it->max_watermark = 0;
     it->has_variable_watermark = plan->has_active_source;
+    it->l1_src = NULL;
     for (size_t i = 0; i < plan->source_count; i++) {
         const tl_iter_source_t* src = tl_plan_source(plan, i);
-        if (src->watermark > it->max_watermark) {
+        if (src->l1 != NULL) {
+            it->l1_src = src;
+        } else if (src->watermark > it->max_watermark) {
             it->max_watermark = src->watermark;
         }
     }
@@ -174,6 +172,7 @@ void tl_kmerge_iter_destroy(tl_kmerge_iter_t* it) {
     it->error = TL_OK;
     it->max_watermark = 0;
     it->has_variable_watermark = false;
+    it->l1_src = NULL;
 }
 
 /*===========================================================================
@@ -207,16 +206,17 @@ tl_status_t tl_kmerge_iter_next(tl_kmerge_iter_t* it, tl_record_t* out,
     }
 
     tl_iter_source_t* src = (tl_iter_source_t*)peek->iter;
-    uint32_t tie_id = peek->tie_break_key;
 
     tl_record_t next_rec;
     tl_seq_t next_watermark = 0;
     tl_status_t st = source_next(src, &next_rec, &next_watermark);
 
     if (st == TL_OK) {
+        /* The tie key is the source's priority after the read: the L1
+         * source's follows the segment it reads (F-089). */
         tl_heap_entry_t new_entry = {
             .ts = next_rec.ts,
-            .tie_break_key = tie_id,
+            .tie_break_key = src->priority,
             .handle = next_rec.handle,
             .watermark = next_watermark,
             .iter = src
@@ -237,6 +237,27 @@ tl_status_t tl_kmerge_iter_next(tl_kmerge_iter_t* it, tl_record_t* out,
     }
 
     return TL_OK;
+}
+
+bool tl_kmerge_iter_l1_stop(const tl_kmerge_iter_t* it, tl_seq_t tomb_seq,
+                            tl_ts_t ts, bool bounded, tl_ts_t* target) {
+    const tl_iter_source_t* src = it->l1_src;
+    if (src == NULL || tomb_seq > src->l1->l1_max_applied_seq) {
+        return false;   /* every L1 segment is older than the delete */
+    }
+    const tl_plan_t* plan = it->plan;
+    for (size_t i = src->l1_next - 1; i < tl_manifest_l1_count(src->l1); i++) {
+        const tl_segment_t* seg = tl_manifest_l1_get(src->l1, i);
+        if ((bounded && seg->min_ts >= *target) ||
+            (!plan->t2_unbounded && seg->min_ts >= plan->t2)) {
+            return false;   /* L1 is sorted: the rest starts past the skip */
+        }
+        if (tl_segment_applied_seq(seg) >= tomb_seq) {
+            *target = TL_MAX(seg->min_ts, ts);
+            return true;
+        }
+    }
+    return false;
 }
 
 /*===========================================================================
@@ -305,7 +326,7 @@ void tl_kmerge_iter_seek(tl_kmerge_iter_t* it, tl_ts_t target) {
 
         tl_heap_entry_t entry = {
             .ts = rec.ts,
-            .tie_break_key = popped.tie_break_key,
+            .tie_break_key = src->priority,
             .handle = rec.handle,
             .watermark = watermark,
             .iter = src
