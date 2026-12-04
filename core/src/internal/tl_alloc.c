@@ -73,8 +73,8 @@ void tl__alloc_destroy(tl_alloc_ctx_t* ctx) {
         uint64_t total = tl_atomic_load_u64(&ctx->total_allocated, TL_MO_RELAXED);
         /* The allocator carries no log context, so this leak warning bypasses
          * the structured logging facility and writes straight to stderr. */
-        fprintf(stderr, "[WARN] Memory leak detected: %zu allocations, %zu bytes\n",
-                (size_t)count, (size_t)total);
+        fprintf(stderr, "[WARN] Memory leak detected: %zu allocations not freed (%zu bytes allocated over the "
+                        "context's life, resizes not counted)\n", (size_t)count, (size_t)total);
     }
 #endif
 
