@@ -342,11 +342,11 @@ class Timelog(_CTimelog):
         # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
         # reusing its dict does not change them. It is whole before the native open, so a call that raises before
         # that open returns has opened nothing and saved nothing (F-300). Only stores follow the open. An
-        # exception among them, such as a signal handler's, leaves the log open on the new engine with the options it
-        # had: this call cannot tell its engine from one that another call's close() and reopen() put there
-        # meanwhile, and closing that one would lose that call's rows. The open reads native, the same values,
-        # those that run the caller's code through a _ReadOnce, which puts what the open read into saved (F-302).
-        # By key, never the items view: F-314.
+        # exception among them, such as a signal handler's, leaves the log open on the new engine, the stores before it
+        # done and the old options saved: this call cannot tell its engine from one that another call's close() and
+        # reopen() put there meanwhile, and closing that one would lose that call's rows. The open reads native,
+        # the same values, those that run the caller's code through a _ReadOnce, which puts what the open read into
+        # saved (F-302). By key, never the items view: F-314.
         saved: dict[str, Any] = {}
         native: dict[str, Any] = {}
         for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids
@@ -375,8 +375,8 @@ class Timelog(_CTimelog):
         configuration, create a new Timelog(). A call that raises opens
         nothing and keeps the options the log had. One case is left: a
         signal handler's exception, such as the KeyboardInterrupt of a
-        Ctrl-C, that Python raises just after the open leaves the log open
-        on the new engine with the options it had; close() it and reopen.
+        Ctrl-C, that Python raises after the open leaves the log open on
+        the new engine with old, new or mixed options; close() it and reopen.
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
