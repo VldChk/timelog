@@ -33,40 +33,33 @@ def build_markdown_report(payload: dict[str, Any]) -> str:
     gate_counts = summary.get("gate_counts", {})
     lines.append("## Gate Summary")
     lines.append("")
-    lines.append("| Gate | pass | fail | warn | na |")
-    lines.append("|---|---:|---:|---:|---:|")
-    for gate in ("correctness", "complexity", "throughput"):
+    lines.append("| Gate | pass | fail | na |")
+    lines.append("|---|---:|---:|---:|")
+    for gate in ("correctness", "complexity"):
         c = gate_counts.get(gate, {})
-        lines.append(
-            f"| {gate} | {c.get('pass', 0)} | {c.get('fail', 0)} | {c.get('warn', 0)} | {c.get('na', 0)} |"
-        )
+        lines.append(f"| {gate} | {c.get('pass', 0)} | {c.get('fail', 0)} | {c.get('na', 0)} |")
 
     lines.append("")
     lines.append("## Scenario Results")
     lines.append("")
     lines.append(
-        "| Scenario | Name | Type | Unit | Median | p95 | p99 | Correctness | Complexity | Throughput |"
+        "| Scenario | Name | Type | Unit | Median | p95 | p99 | Correctness | Complexity |"
     )
-    lines.append("|---|---|---|---|---:|---:|---:|---|---|---|")
+    lines.append("|---|---|---|---|---:|---:|---:|---|---|")
 
+    num = lambda v: "-" if v is None else f"{v:,.3f}"  # noqa: E731  (p95 and p99 need 10 samples)
     for s in scenarios:
         stats = s.get("stats", {})
         gates = s.get("gates", {})
-        median = stats.get("median_rate", 0.0)
-        p95 = stats.get("p95_rate", 0.0)
-        p99 = stats.get("p99_rate", 0.0)
         lines.append(
             f"| {s.get('scenario_id')} | {s.get('name')} | {s.get('measurement_type')} | {s.get('primary_unit')} "
-            f"| {median:,.3f} | {p95:,.3f} | {p99:,.3f} "
+            f"| {num(stats.get('median_rate', 0.0))} | {num(stats.get('p95_rate'))} | {num(stats.get('p99_rate'))} "
             f"| {_fmt_gate(gates.get('correctness', 'na'))} "
-            f"| {_fmt_gate(gates.get('complexity', 'na'))} "
-            f"| {_fmt_gate(gates.get('throughput', 'na'))} |"
+            f"| {_fmt_gate(gates.get('complexity', 'na'))} |"
         )
 
     lines.append("")
-    lines.append("## Apples Contract")
-    lines.append("")
-    lines.append("Methodology comparison is performed only when scenario apples-contract metadata matches baseline.")
+    lines.append("Throughput is reported, not gated: judge a regression with an interleaved A/B on one machine.")
     lines.append("")
     return "\n".join(lines)
 

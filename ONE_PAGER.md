@@ -19,7 +19,7 @@ Timelog fills this gap: a lightweight, embedded, C‑native timestamp index with
 Timelog stores **(timestamp → one or more values)** (multimap semantics; duplicate timestamps are valid).  
 All time ranges are **half‑open**: **`[t1, t2)`**.  
 Reads are **snapshot‑consistent**: a query operates over a stable view even while writes and maintenance continue.  
-Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit; readers do not block).
+Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit; readers hold the writer lock only for an O(1) + O(out-of-order buffer) + O(sealed memtables) capture that shares the in-order records and pending deletes).
 
 Deletes are **logical time‑range deletes** (tombstones). The engine is built to preserve correct “insert → delete → insert” semantics by sequencing deletes relative to inserts.
 
@@ -33,12 +33,12 @@ The goal is predictable query behavior without turning ingestion into a write‑
 ## Performance / Complexity Positioning (Scoped Claims)
 These are the intended, defensible claims (not marketing promises):
 
-- **Append / batch append:** amortized **O(1)** per record on the memtable path, with bounded contention from maintenance.  
-- **Delete range:** inserts a tombstone interval into an interval structure; cost is typically **logarithmic + local merge work**, nearly constant time.  
-- **Point lookup:** near **O(log N)** when read fan‑out is bounded (practically: log + duplicates).  
-- **Range query:** seek cost plus scan; near **O(log N + M)** with bounded fan‑out, where **M** is results returned.
+- **Append / batch append:** amortized **O(1)** per in-order record on the memtable path. An out-of-order record adds its share of one sort, and of one pass over the memtable's deletes, per head chunk.
+- **Delete range:** inserts a tombstone interval into a sorted array: **O(log T + k)** for T pending intervals, k of them touched, plus one **O(T)** shift when the delete lands before pending ones.
+- **Point lookup:** one binary search in the L1 segment that can hold the timestamp, and one in every L0 segment and memtable run that can. It grows with those sources, not only with the data.
+- **Range query:** one seek per source, then **O(M log K)** for **M** results over **K** sources.
 
-(Where “bounded fan‑out” is the key assumption: flush/compaction exist largely to keep it true.)
+Flush and compaction exist largely to keep **K** small. `docs/performance.md` holds every cost, with its terms and conditions.
 
 ## Where It Fits
 Timelog is a good fit when you want timestamp slicing as a primitive inside Python:
@@ -52,13 +52,14 @@ Timelog is a good fit when you want timestamp slicing as a primitive inside Pyth
 - **In‑memory only**: no durable storage layer and no SQL/query language.  
 - Not positioned as a distributed TSDB; it is an embedded engine.  
 - Write concurrency is intentionally constrained (single writer) to keep the core simple and fast.
-- NumPy support is limited to timestamp buffers accepted by `bulk_append()` and
-  read-only memoryviews from `PageSpan.timestamps`; Timelog is not a vectorized
+- NumPy support is limited to timestamp buffers accepted by `bulk_append()`,
+  read-only memoryviews from `PageSpan.timestamps` and the arrays `to_numpy()`
+  copies out; Timelog is not a vectorized
   payload analytics engine.
 
 ## Quality and Delivery Confidence
 - Large C test surface (hundreds of assertions across core suites), plus binding and Python façade tests.  
-- Cross‑platform CI (Linux/Windows) for PR validation.  
+- Cross‑platform CI (Linux, Windows, macOS) for PR validation.  
 - Separate correctness and benchmark/methodology workflows (intended for reproducible evaluation).
 
 **Short definition:**  

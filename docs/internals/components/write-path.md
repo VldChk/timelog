@@ -15,10 +15,13 @@ Sources:
 
 ## Data Structures (Current)
 
-- active run + seq vector
+- in-order run + its seqs, and the coalesced tombstone intervals: refcounted buffers (`tl_rcbuf_t`) that a
+  snapshot shares instead of copying (F-043); the writer appends past every length it handed out and copies a
+  buffer a snapshot holds instead of growing, rewriting or shrinking it
 - OOO head + seq vector
 - immutable OOO runset
-- coalesced tombstone intervals
+- `pending_drops`: records a tombstone deleted in an OOO head flush; the next seal hands them out for their
+  drop callbacks, and close frees them without callbacks (F-046)
 - fixed-capacity sealed memrun ring queue
 
 ## Write-Path Guarantees

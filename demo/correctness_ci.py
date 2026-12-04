@@ -14,7 +14,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SEED = 12345
-FAIL_STATUSES = "CONFIRMED_ENGINE_BUG,CHECKER_BUG"
+CHECKER = "demo/correctness_checker.py"
 
 
 def _utc_now_iso() -> str:
@@ -95,15 +95,13 @@ def _run_leg(
     bundle_out = failure_bundle_dir / f"{leg.leg_id}.failure_bundle.tar.gz"
     run_id = f"{leg.leg_id}_seed{seed}"
 
-    cmd = [
+    cmd = [  # the gate fails on the checker's default fail statuses (correctness_checker.DEFAULT_FAIL_STATUSES)
         python_exe,
-        "demo/correctness_checker.py",
+        CHECKER,
         "--ci-profile",
         leg.ci_profile,
         "--artifact-mode",
         "fail-bundle",
-        "--fail-statuses",
-        FAIL_STATUSES,
         "--duration-seconds",
         str(leg.duration_seconds),
         "--seed",
@@ -162,13 +160,14 @@ def _run_leg(
     if proc.stderr:
         print(proc.stderr, end="", file=sys.stderr)
 
-    summary: dict[str, Any] | None = None
-    if summary_json.exists():
-        summary = _load_json(summary_json)
+    try:
+        summary: dict[str, Any] | None = _load_json(summary_json)
+    except (OSError, ValueError):  # missing, or cut short by a crash
+        summary = None
 
-    result = "fail" if proc.returncode != 0 else "pass"
-    if summary is not None and summary.get("result") in {"pass", "fail"}:
-        result = str(summary["result"])
+    # A crash after the summary was written (interpreter teardown, a finalizer) fails the leg too.
+    passed = proc.returncode == 0 and summary is not None and summary.get("result") == "pass"
+    result = "pass" if passed else "fail"
 
     artifacts = {
         "summary_json": str(summary_json),

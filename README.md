@@ -4,19 +4,18 @@ In-memory, LSM-inspired, time-indexed multimap for Python.
 
 Timelog stores many Python objects per timestamp, supports out-of-order ingest,
 and answers timestamp/range queries from a native C17 engine through a CPython
-extension. Current package version: **1.3.0**.
+extension.
 
 [![License](https://img.shields.io/github/license/VldChk/timelog)](LICENSE)
 [![PyPI version](https://img.shields.io/pypi/v/timelog-lib.svg)](https://pypi.org/project/timelog-lib/)
 [![Python versions](https://img.shields.io/pypi/pyversions/timelog-lib.svg)](https://pypi.org/project/timelog-lib/)
-[![Tests (PR)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml)
-[![Packaging (PR)](https://github.com/VldChk/timelog/actions/workflows/packaging-pr.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/packaging-pr.yml)
+[![Tests (PR)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml/badge.svg?branch=main&event=push)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml)
+[![Packaging (PR)](https://github.com/VldChk/timelog/actions/workflows/packaging-pr.yml/badge.svg?branch=main&event=push)](https://github.com/VldChk/timelog/actions/workflows/packaging-pr.yml)
 [![Dependency Review](https://github.com/VldChk/timelog/actions/workflows/dependency-review.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/dependency-review.yml)
 [![Release (PyPI)](https://github.com/VldChk/timelog/actions/workflows/release-pypi.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/release-pypi.yml)
 [![Coverage](https://codecov.io/gh/VldChk/timelog/branch/main/graph/badge.svg)](https://codecov.io/gh/VldChk/timelog)
 [![CodeQL](https://github.com/VldChk/timelog/actions/workflows/codeql.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/codeql.yml)
 [![Sanitizers](https://github.com/VldChk/timelog/actions/workflows/sanitizers.yml/badge.svg)](https://github.com/VldChk/timelog/actions/workflows/sanitizers.yml)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/VldChk/timelog/badge)](https://securityscorecards.dev/viewer/?uri=github.com/VldChk/timelog)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://github.com/VldChk/timelog)
 
 ## Why Timelog
@@ -35,6 +34,11 @@ Use it when you want a local Python object index optimized for:
 - concurrent snapshot readers over live Python objects,
 - zero-copy timestamp views for analytics-style scans.
 
+For one thread, records in order and one payload object per record, two plain lists are the better tool: at 1,000,000
+records they append 3.1 times faster and read a range 4.2 times faster. Timelog leads when records arrive out of order
+and readers need a time-ordered view during ingest: 114 times at 1,000,000 records with a read every 100 writes. See
+[Compared with plain Python structures](https://github.com/VldChk/timelog/blob/main/docs/performance.md#compared-with-plain-python-structures).
+
 ## Installation
 
 Install from PyPI:
@@ -49,6 +53,8 @@ Or with `uv`:
 uv add timelog-lib
 ```
 
+`to_numpy()` needs numpy, an optional dependency: `pip install "timelog-lib[numpy]"`.
+
 Distribution name is `timelog-lib`, import namespace stays `timelog`:
 
 ```python
@@ -57,28 +63,43 @@ from timelog import Timelog
 
 ## Runtime Support
 
-- Regular CPython **3.12-3.14**.
+- Regular CPython **3.12-3.15**.
 - Isolated subinterpreters with a per-interpreter GIL.
-- Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`) on the supported wheel set;
+- Free-threaded CPython **3.14t** (`Py_GIL_DISABLED=1`), Linux wheels only;
   importing Timelog does not re-enable the GIL.
 - Typed package metadata is included (`py.typed` and `_timelog.pyi`).
+- Platforms: 64-bit Linux (x86-64 and aarch64, glibc), macOS (x86-64 and
+  arm64) and Windows x64. Not supported: 32-bit x86, and targets without
+  native 64-bit atomics (mips32, ppc32, riscv32). Linux aarch64 and Intel macOS
+  wheels pass the Python test suite under emulation: QEMU on x86-64, and
+  Rosetta. `tests-pr.yml` also builds and runs every suite natively on Linux
+  arm64, for 3.13 and 3.14t.
+- The C library builds as a static archive by default,
+  `-DTIMELOG_BUILD_SHARED=ON` as a shared library. The
+  shared library's soname carries the minor version
+  (`libtimelog.so.<major>.<minor>`), so C code linked against it is rebuilt for
+  each minor release. Its five `tl_pagespan_*` exports are internal to the
+  Python binding, not part of the C API.
+- Embedding the C library: `add_subdirectory()` after setting
+  `TIMELOG_BUILD_PYTHON`, `TIMELOG_BUILD_CORE_TESTS` and `TIMELOG_BUILD_DEMOS`
+  to `OFF` (as `core/tests/consumer/CMakeLists.txt` does), or link the
+  installed `libtimelog.a` (`cmake --install <build> --component core`) with
+  `-lpthread -lm`. A vendored copy needs `pyproject.toml` next to
+  `CMakeLists.txt`: CMake reads the version from it. GCC and Clang Release
+  builds keep a packager's `CMAKE_C_FLAGS_RELEASE`; MSVC builds replace it
+  with their own (`/O2 /Ob2 /DNDEBUG /GL`).
 
 The Python API remains single-writer at the instance level: writes and lifecycle
 operations must be externally serialized. Independent snapshot readers can run
 concurrently.
 
-## What Changed in 1.2 and 1.3
+## Highlights
 
-`1.2.0` rebuilt the CPython runtime boundary: `_timelog` now uses
-multi-phase module initialization, module-local exceptions and heap types,
-per-interpreter-safe state recovery, and explicit synchronization for the
-supported free-threaded wheel family.
-
-`1.3.0` keeps that runtime contract and focuses on the hot user paths:
-auto-timestamp `append(obj)` moved from Python into C, common positional
-methods use lower-overhead dispatch, `bulk_append()` ingests typed timestamp
-buffers directly, and core lower/upper-bound searches use a measured
-size-gated branchless path.
+Isolated subinterpreters and free-threaded CPython are supported. Auto-timestamp
+`append(obj)` runs in C, `bulk_append()` ingests typed timestamp buffers directly,
+and `to_numpy()` and `to_dict()` export a range. The
+[release notes](https://github.com/VldChk/timelog/blob/main/docs/release-notes.md)
+say what each release changed, and what an upgrade asks of you.
 
 ## Quickstart: Streaming
 
@@ -95,7 +116,7 @@ log[1_700_000_000_000] = {"event": "tick"}
 
 # Half-open range query [t1, t2)
 rows = list(log[1_700_000_000_000:1_700_000_000_001])
-print(rows)
+print(rows)  # [(1700000000000, {'event': 'tick'})]
 
 log.close()  # deterministic cleanup; finalizer cleanup is best-effort
 ```
@@ -153,7 +174,8 @@ Core Python facade surface:
   `for_low_latency(...)`.
 - Writes:
   - `append(obj)`, `append(obj, ts=...)`, `append(ts, obj)`.
-  - `extend([(ts, obj), ...], mostly_ordered=..., insert_on_error=...)`.
+  - `extend([(ts, obj), ...])` and `extend(timestamps, objects)`: an invalid
+    timestamp raises as in `append()` (`insert_on_error=` is deprecated).
   - `bulk_append(timestamps, objects)` for contiguous native-endian int64 buffers
     plus a same-length list/tuple of payloads.
   - `log[ts] = obj`, `delete(t1, t2)`, `delete(ts)`, `cutoff(ts)`.
@@ -163,7 +185,8 @@ Core Python facade surface:
   - named iterators: `range`, `since`, `until`, `all`, `point` / `equal`.
   - iterator helpers: `len(it)`, `next_batch(n)`, and `it.view()`.
 - Introspection and views:
-  - `stats()`, `busy_events`, `extend_skipped`, `retired_queue_len`.
+  - `stats()`, `busy_events`, `retired_queue_len` (`extend_skipped` is
+    deprecated with `insert_on_error`).
   - `views(...)` / `page_spans(...)` for zero-copy timestamp spans.
   - `PageSpan.timestamps` is a read-only memoryview; `PageSpan.objects()` lazily
     exposes the corresponding Python payloads.
@@ -217,36 +240,42 @@ records.
 
 ## Performance at a Glance
 
-Same-harness v1.3 A/B against the v1.2.0 wheel, Linux x86_64, pinned CPU,
-CPython `3.13.12`, median of 5:
+Measured on v1.5.0, same-harness A/B against v1.4.0 with `demo/bench_api.py`, AMD Ryzen AI 7 PRO 350, power-saver
+profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, commit `28d6c90`, five interleaved runs per side
+(provenance, the 3.14t ratios and the limits: `docs/performance.md`):
 
-| Operation | v1.2.0 | v1.3.0 | Change |
-|---|---:|---:|---:|
-| `append(obj)` | 513.9 ns | 117.1 ns | 4.39x faster |
-| `append(ts, obj)` | 352.1 ns | 103.9 ns | 3.39x faster |
-| `append(obj, ts=...)` | 364.7 ns | 109.6 ns | 3.33x faster |
-| `point(ts)` | 457.1 ns | 337.1 ns | 1.36x faster |
-| `equal(ts)` | 548.8 ns | 429.3 ns | 1.28x faster |
-| `next_ts(ts)` | 393.8 ns | 299.8 ns | 1.31x faster |
-| `range(t1, t2)` | 575.9 ns | 458.0 ns | 1.26x faster |
-| `delete_range(t1, t2)` | 18,059.6 ns | 13,289.3 ns | 1.36x faster |
-| `delete_before(ts)` | 109.7 ns | 80.8 ns | 1.36x faster |
+| Operation | Unit | v1.4.0 | v1.5.0 | Change |
+|---|---|---:|---:|---:|
+| `append(obj)` | ns per call | 287.1 | 314.8 | 1.10x slower |
+| `append(ts, obj)` | ns per call | 261.0 | 283.6 | 1.09x slower |
+| `append(obj, ts=...)` | ns per call | 277.0 | 298.9 | 1.08x slower |
+| `point(ts)`, random keys | ns per iterator, no record read | 745.0 | 622.7 | 1.20x faster |
+| `equal(ts)`, random keys | ns per iterator, no record read | 779.5 | 696.3 | 1.12x faster |
+| `next_ts(ts)`, random keys | ns per call | 682.1 | 699.8 | 1.03x slower |
+| `range(t1, t2)`, random keys | ns per iterator, no record read | 823.0 | 734.9 | 1.12x faster |
+| `delete_range(t1, t2)`, first 100,000 | ns per call | 25,868.8 | 327.6 | 79x faster |
+| `delete_before(ts)` | ns per call | 176.6 | 209.0 | 1.18x slower |
 
-New v1.3 ingest fast path:
+The `append` rows hold with another log alive in the process. While a log's payload table grows into memory the
+process has not used, v1.5.0 is faster: 0.85 times v1.4.0 by `benchmarks/ab.py`'s `py_append`. On a log at a steady
+size it runs about 80 more instructions per append in the extension.
 
-- `bulk_append(np.int64 array, list)`: **113.3 ns/record** on a 200k-record
-  measured batch.
-- In that benchmark, `bulk_append` was **2.23x** faster than a post-v1.3
-  per-record append loop and **3.51x** faster than `extend(zip(...))`.
+Batch writes, on the same run:
 
-Search-path optimization:
+- `bulk_append(array('q'), list)`: **101.9 ns/record** on 200,000 records, 1.51x faster than v1.4.0
+  (`docs/benchmarks/bulk_append.md`).
+- `bulk_append` is **2.78x** faster than an `append(ts, obj)` loop and **2.75x** faster than `extend(zip(...))`.
+- `extend(zip(...))` is 1.63x faster than v1.4.0.
 
-- Size-gated branchless lower/upper-bound search measured **1.9x-5.0x faster**
+Search-path optimization, `core/tests/bench_search_lower_bound.c` on the same machine:
+
+- Size-gated branchless lower/upper-bound search measured **1.9x-4.9x faster**
   at gated sizes up to 262,144 records, and falls back to the neutral path for
   very large arrays where it no longer wins.
 
-Historical scale snapshot (`2026-02-15`, Linux x86_64, CPython `3.13.12`,
-dataset `11,550,000` rows):
+Historical scale snapshot (V0.9.3, `2026-02-15`, Linux x86_64, CPython `3.13.12`,
+the 1 GB dataset `order_book_1GB_7pct_ooo_clean.csv`, `11,550,000` rows, 7% out of
+order; a smaller dataset gives different numbers, `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`):
 
 - Batch ingest (`A2`): `191,105` records/sec.
 - Full scan (`B4`): `18,088,679` records/sec.
@@ -266,11 +295,12 @@ Methodology and context:
 - `docs/BENCHMARK_1GB_7PCT_OOO_UNIX.md`
 - `docs/BENCHMARK_REPORT.md`
 
-Complexity claims should be interpreted with stated assumptions. In practice:
+Each data operation's cost, with its terms and conditions, is in the Complexity table of `docs/performance.md`. In short:
 
-- append path is amortized O(1) at memtable layer,
-- point/range behavior approaches logarithmic seek + linear output scan when source fan-out is bounded by maintenance,
-- delete cost depends on tombstone interval state.
+- in-order append is amortized O(1); an out-of-order record adds its share of one sort per head chunk,
+- point and range reads cost one search per source, and maintenance keeps the sources few,
+- a delete costs O(log T + k) for T pending tombstone intervals, k of them touched, plus one O(T) shift when it lands
+  before pending ones.
 
 ## Documentation
 
@@ -288,12 +318,14 @@ MIT. See `LICENSE`.
 
 ## Contributing
 
-PRs are welcome. Run core validation locally:
+PRs are welcome. Run core validation locally. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+`-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash
+python -m pip install -r requirements-test.txt build twine
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON
 cmake --build build --target timelog_e2e_build --config Release -j 2
-ctest --test-dir build -C Release --output-on-failure -R '^py_.*_tests$'
+ctest --test-dir build -C Release --output-on-failure
 cmake -E env PYTHONPATH="$PWD/python" python -m pytest python/tests -q
 ```
 
