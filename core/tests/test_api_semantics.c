@@ -1904,6 +1904,7 @@ static struct {
     tl_atomic_u32 refusals;    /* ERROR lines that say "refused" */
     int           on_owner;    /* the calls ran on the thread that opened the log */
     tl_status_t   flush, step, stop, append, count;
+    tl_timelog_t* b;           /* nested: the trigger writes to b, and b's drop makes the calls */
 } g_f337;
 static TL_THREAD_LOCAL int g_f337_owner;  /* 1 on the thread that opened the log */
 
@@ -1928,13 +1929,36 @@ static bool f337_take(uint32_t armed) {
     return tl_atomic_cas_u32(&g_f337.armed, &armed, 0, TL_MO_ACQ_REL, TL_MO_RELAXED);
 }
 
+/* Nested: thirty records into the second log b, on this thread. Its 512-byte
+ * memtable seals there, and the seal drops the ten records under its delete:
+ * b's drop then makes the calls on this log, two callbacks deep. */
+static void f337_trigger(void) {
+    if (g_f337.b == NULL) {
+        f337_calls();
+        return;
+    }
+    tl_atomic_store_u32(&g_f337.armed, 3, TL_MO_RELEASE);
+    for (tl_ts_t ts = 100; ts < 130; ts++) {
+        (void)tl_append(g_f337.b, ts, (tl_handle_t)(ts + 1));
+    }
+}
+
+static void f337_b_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ctx;
+    (void)ts;
+    (void)handle;
+    if (f337_take(3)) {
+        f337_calls();
+    }
+}
+
 static void f337_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
     (void)ctx;
     (void)ts;
     (void)handle;
     tl_atomic_fetch_add_u32(&g_f337.drops, 1, TL_MO_RELAXED);
     if (f337_take(1)) {
-        f337_calls();
+        f337_trigger();
     }
 }
 
@@ -1944,7 +1968,7 @@ static void f337_log_fn(void* ctx, int level, const char* msg) {
         tl_atomic_fetch_add_u32(&g_f337.refusals, 1, TL_MO_RELAXED);
     }
     if (level == TL_LOG_WARN && !g_f337_owner && f337_take(2)) {
-        f337_calls();
+        f337_trigger();
     }
 }
 
@@ -1959,6 +1983,7 @@ static tl_status_t f337_open(tl_maint_mode_t mode, size_t memtable_max_bytes,
     tl_atomic_store_relaxed_u32(&g_f337.drops, 0);
     tl_atomic_store_relaxed_u32(&g_f337.refusals, 0);
     g_f337.with_close = with_close;
+    g_f337.b = NULL;
     g_f337_owner = 1;
 
     tl_config_t cfg;
@@ -2574,6 +2599,66 @@ TEST_DECLARE(f337_longjmp_out_of_a_drop_is_named) {
     TEST_ASSERT_EQ(0, rc);
 }
 
+/* The second log of the nested cases: manual, 512 bytes, ten records under a
+ * delete; the thirty more that f337_trigger writes seal it. */
+static tl_status_t f337_open_b(void) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.memtable_max_bytes = 512;
+    cfg.on_drop_handle = f337_b_drop;
+    tl_status_t st = tl_open(&cfg, &g_f337.b);
+    if (st != TL_OK) {
+        g_f337.b = NULL;
+        return st;
+    }
+    for (tl_ts_t ts = 0; ts < 10; ts++) {
+        (void)tl_append(g_f337.b, ts, (tl_handle_t)(ts + 1));
+    }
+    return tl_delete_range(g_f337.b, 0, 10);
+}
+
+/* Two callbacks deep on the owner's thread: tl_flush() fires a drop of this
+ * log, which writes to the second log, whose drop calls back into this one. */
+static int f337_child_nested_drop(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_DISABLED, 0, true, &tl) != TL_OK || f337_open_b() != TL_OK) {
+        return 10;
+    }
+    f337_fill(tl);
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    (void)tl_flush(tl);
+    return f337_verdict(tl, true, TL_OK);
+}
+
+/* The same on the worker's thread: its flush fires the first drop. */
+static int f337_child_nested_worker(tl_timelog_t* unused) {
+    (void)unused;
+    tl_timelog_t* tl = NULL;
+    if (f337_open(TL_MAINT_BACKGROUND, 4096, true, &tl) != TL_OK || f337_open_b() != TL_OK) {
+        return 10;
+    }
+    tl_atomic_store_relaxed_u32(&g_f337.armed, 1);
+    f337_worker_drop(tl);
+    for (int i = 0; i < 500 && !f337_done(); i++) {
+        tl_sleep_ms(10);  /* until the calls returned (up to 5 s) */
+    }
+    return f337_verdict(tl, false, TL_OK);
+}
+
+/* F-337 two callbacks deep, through a second log's drop. With one pointer the
+ * inner drop hid the outer mark: tl_flush() waited for the flush lock its own
+ * thread held, and tl_maint_stop() on the worker failed its join, after which
+ * tl_close() aborted. */
+TEST_DECLARE(f337_nested_drop_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_nested_drop));
+}
+
+TEST_DECLARE(f337_nested_worker_calls_are_refused) {
+    f337_expect(api_run_in_child(NULL, f337_child_nested_worker));
+}
+
 #ifdef TL_TEST_HOOKS
 /* The worker's WARN line for a failed flush: a callback on the worker's
  * thread that is no drop. Before it the worker has run both drop loops, a
@@ -2815,6 +2900,8 @@ void run_api_semantics_tests(void) {
     RUN_TEST(f337_worker_drop_calls_are_refused);
     RUN_TEST(f337_cross_log_calls_are_refused);
     RUN_TEST(f337_nested_drop_loop_keeps_the_mark);
+    RUN_TEST(f337_nested_drop_calls_are_refused);
+    RUN_TEST(f337_nested_worker_calls_are_refused);
     RUN_TEST(f337_allocator_calls_are_refused);
     RUN_TEST(f337_each_allocator_function_is_refused);
     RUN_TEST(f337_log_fn_close_is_refused);
