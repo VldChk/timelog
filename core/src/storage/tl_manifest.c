@@ -259,7 +259,8 @@ static void sort_by_addr(tl_segment_t** arr, size_t len) {
     tl__sort((void*)arr, len, sizeof(*arr), compare_seg_addr);
 }
 
-static bool in_sorted(const tl_segment_t* seg, tl_segment_t* const* arr, size_t len) {
+static bool in_sorted(const tl_segment_t* key, tl_segment_t* const* arr, size_t len) {
+    tl_segment_t* seg = (tl_segment_t*)key;   /* the type compare_seg_addr reads both sides as (C17 6.5p7) */
     return len > 0 && bsearch(&seg, arr, len, sizeof(*arr), compare_seg_addr) != NULL;
 }
 
