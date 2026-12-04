@@ -1,4 +1,4 @@
-# The cited text at d2a5d87, one row per citation in its file's order: the citing file, the range, the hash of its text and the hash with 2 lines on each side; written by cite_check.py
+# The cited text at ec3930b, one row per citation in its file's order: the citing file, the range, the hash of its text and the hash with 2 lines on each side; written by cite_check.py
 README.md core/src/query/tl_snapshot.c:114-114 03a1218387dc3ee5 b993f6a15c6b1795
 README.md bindings/cpython/src/py_handle.c:650-650 af3d1246215b7657 ba023a4293d62669
 README.md core/src/tl_timelog.c:1146-1155 881f4ac9144a775a 1663e5c08b128f3f
@@ -336,10 +336,10 @@ tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2271-2310 527c65b8c4
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2273-2294 eeadb04eb43201e1 b15654cfa43947d9
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3791-3819 95e64e4279e41cea e3f997a39649671e
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:3801-3813 bd3cd0fa3ebffb4b 07d7fc11fc1a168a
-tla/binding/Lifecycle.tla python/timelog/__init__.py:367-389 ae557b7f79118860 51e1ceadc722bd3c
+tla/binding/Lifecycle.tla python/timelog/__init__.py:367-389 9afeef35d39ba382 206aa479f53d0507
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2113-2131 68b2df8446b67a0a 0f32c21aa2b33a6e
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1645-2090 d564847dc6b6ed0a 5229b736ff458c47
-tla/binding/Lifecycle.tla python/timelog/__init__.py:381-382 383dc2fd665011dd 02ea1849485f3dcc
+tla/binding/Lifecycle.tla python/timelog/__init__.py:381-382 383dc2fd665011dd eeb475b838fad6d7
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:2119-2123 c5a92f4b1f0f9f8c 5dd410a2671e1910
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1648-1651 4ff27ee2459c65e1 738e61288f762475
 tla/binding/Lifecycle.tla bindings/cpython/src/py_timelog.c:1667-1679 ee599c8b1ed4801b 5b3cfd88f66b3778
