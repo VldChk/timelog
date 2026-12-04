@@ -221,9 +221,10 @@ static double tl__compute_delete_debt(const tl_timelog_t* tl,
         bool w_unbounded;
         tl_grid_window(g, from, &w_start, &w_end, &w_unbounded);
 
-        /* Skip unbounded windows for delete debt (infinite debt is meaningless):
-         * only the last window is unbounded */
-        if (w_unbounded) {
+        /* Only the last window is unbounded. No record lies at TL_TS_MAX,
+         * its reported end, so it counts as [w_start, TL_TS_MAX) (F-340);
+         * with a window of 1 that is empty. */
+        if (w_unbounded && w_start == w_end) {
             break;
         }
         from = w_end;

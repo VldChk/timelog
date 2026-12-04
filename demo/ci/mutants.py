@@ -4784,6 +4784,12 @@ mut("F-351-batch-scan-first", "core", "killed",
     only("f351_batch_count_past_size_max_is_eoverflow"),
     why="tl_append_batch scans a count past SIZE_MAX/16 for TL_TS_MAX before it refuses it: the scan reads past the "
         "caller's array, 3cc6b7d's crash (f351_batch_count_past_size_max_is_eoverflow)")
+mut("F-340-last-window-skipped", "core", "killed",
+    (CMP, "        if (w_unbounded && w_start == w_end) {\n            break;\n",
+     "        if (w_unbounded) {   /* MUTANT */\n            break;\n"),
+    only("f340_delete_debt_counts_the_last_window"),
+    why="the delete-debt loop leaves out the last window of the range again: a delete of all of it reads debt 0 and "
+        "never triggers a compaction (f340_delete_debt_counts_the_last_window)")
 
 
 def failures(out: str, rc: int) -> list[str]:
