@@ -366,10 +366,11 @@ typedef void (*tl_on_drop_fn)(void* ctx, tl_ts_t ts, tl_handle_t handle);
  * records (0: 65,536) take to arrive, in ticks of any unit, clamped to
  * [min_window, max_window], snapped to window_quantum, clamped again. Until a
  * warm-up of min(16 x target, max(2^20, target)) stored records ends, a
- * window more than 2x off starts a new epoch of the grid for new data (older
- * data keeps its windows); then the grid freezes. Only target_records, the
- * bounds and the quantum act. The six others are ignored since 1.5 and
- * removed in 2.0 (alpha and hysteresis_pct validated only with
+ * window more than 2x off can start a new epoch of the grid for new data, and
+ * older data keeps its windows; the grid freezes at the first compaction at
+ * or past the warm-up's end whose estimate finds a window. Only
+ * target_records, the bounds and the quantum act. The six others are ignored
+ * since 1.5 and removed in 2.0 (alpha and hysteresis_pct validated only with
  * target_records > 0, as in 1.4.0; the four others never).
  * Zeros no longer mean disabled: set window_size for a fixed window.
  */
@@ -553,7 +554,10 @@ TL_API void tl_close(tl_timelog_t* tl);
  *   A writer waits up to sealed_wait_ms for a free slot only while the worker
  *   runs; manual mode, or after tl_maint_stop(), returns TL_EBUSY at once.
  *   With sealed_wait_ms == 0 no write waits; tl_wait_backpressure() does the
- *   same wait as a call of its own.
+ *   same wait as a call of its own. On a platform without
+ *   pthread_condattr_setclock, macOS among them, these waits follow the wall
+ *   clock, and a clock change can stretch or shorten one; see
+ *   docs/operations.md.
  *
  * TL_ENOMEM / TL_EOVERFLOW (true failures):
  * - These mean NO data was inserted - operation has all-or-nothing semantics.
@@ -611,7 +615,9 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  * may call on_drop_handle for records it drops, like a write. A write whose
  * TL_EBUSY came from its insert (an out-of-order head flush that failed:
  * cause (c) above) stays busy, as after an in-write wait: TL_EBUSY at once
- * when it left no seal pending, else after the seal it left pending.
+ * when it left no seal pending, else after the seal it left pending. On a
+ * platform without pthread_condattr_setclock this wait follows the wall
+ * clock, as above.
  *
  * @return TL_OK     Room in the queue, and the pending seal is done
  *         TL_EBUSY  Timeout, or the seal failed (the records stay stored); or
@@ -624,8 +630,12 @@ TL_API tl_status_t tl_delete_before(tl_timelog_t* tl, tl_ts_t cutoff);
  * backpressure_waits counts one per wait that starts (the sealed queue full
  * when the call begins); a write that returned TL_EBUSY without waiting
  * (sealed_wait_ms == 0) counts none, so an event counts once. A
- * tl_maint_stop() that lands during the wait ends it (TL_EBUSY), as it ends
- * a write's in-call wait.
+ * tl_maint_stop() that lands during the wait ends it with TL_EBUSY, as it
+ * ends a write's in-call wait, with two exceptions. If a flush already in
+ * flight frees a slot first, the wait ends relieved: the call seals and
+ * returns as above, TL_OK unless the write's insert was busy (c). If a
+ * tl_maint_start() follows before the waiting thread wakes, the wait goes on.
+ * The write is stored in every case.
  *
  * Threading: a write call, under the same contract as tl_append (serialize
  * it with the other writes; never race tl_close()).
@@ -655,7 +665,8 @@ TL_API tl_status_t tl_flush(tl_timelog_t* tl);
  * step consumes it (logged once and counted in maint_failures by the worker).
  * It does not flush: call tl_flush first so that it applies the memtable's
  * deletes. A delete it leaves pending makes each count step over the L1
- * segments the delete covers (see tl_snapshot_count_range).
+ * segments the delete covers once a step has written L1 after the delete (see
+ * tl_snapshot_count_range).
  */
 TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 
@@ -666,9 +677,13 @@ TL_API tl_status_t tl_compact(tl_timelog_t* tl);
 /**
  * Acquire a consistent read snapshot. Thread-safe (multiple concurrent readers).
  * Until released, a snapshot keeps alive what it can read, the active
- * memtable's in-order buffer at its capacity included (up to 1.5x
- * memtable_max_bytes at power-of-two sizes while seals succeed), and the
- * snapshots acquired between two growths of that buffer share it.
+ * memtable's in-order buffer at its capacity included, and the snapshots
+ * acquired between two growths of that buffer share it. While seals succeed
+ * and records come one at a time, that buffer stays within 1.5x
+ * memtable_max_bytes at power-of-two sizes. At those sizes a
+ * tl_append_batch() smaller than memtable_max_bytes can take it to 3x. At
+ * other sizes, or with a larger batch or a memtable that cannot seal, it can
+ * go further.
  * A snapshot that this call returned with TL_OK is open until its
  * tl_snapshot_release(), and tl_close() is refused while one is open (see
  * tl_close). A call that fails opens nothing. TL_ESTATE: called inside
@@ -924,8 +939,9 @@ TL_API tl_status_t tl_maint_stop(tl_timelog_t* tl);
  * call it again later. Any other status is a failure to surface, not to retry
  * in a loop: its inputs stay, so a failing flush fails again on the next call.
  * An explicit tl_compact() request stays pending while compaction caps leave
- * L0 work (one capped step per call) and after TL_ENOMEM or TL_EBUSY; any
- * other failure consumes it.
+ * L0 work, one capped step per call; after any failed flush; and after a
+ * compaction that failed with TL_ENOMEM or TL_EBUSY. Any other compaction
+ * failure consumes it.
  *
  * @param tl Timelog instance
  * @return TL_OK       Work was performed
@@ -1011,8 +1027,10 @@ typedef struct tl_stats {
 /** Gather aggregate statistics from a snapshot into out. */
 TL_API tl_status_t tl_stats(const tl_snapshot_t* snap, tl_stats_t* out);
 
-/** Validate snapshot invariants. Walks every component of the snapshot (O(N))
- *  in every build; returns TL_EINTERNAL on an invariant violation. */
+/** Validate snapshot invariants in every build: one walk over every
+ *  component, O(N), then for each delete pending in an L0 segment one step
+ *  per L1 segment it overlaps; k deletes over one L1 segment visit it k
+ *  times. Returns TL_EINTERNAL on an invariant violation. */
 TL_API tl_status_t tl_validate(const tl_snapshot_t* snap);
 
 #ifdef __cplusplus
