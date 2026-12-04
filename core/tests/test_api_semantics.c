@@ -855,6 +855,27 @@ static int f030_child_maint(tl_timelog_t* tl) {
     return 0;
 }
 
+/* A parent thread in the worker's condvar wait at fork time, as the idle
+ * worker is once the scheduler lets it get there. It sets in_wait under
+ * maint_mu, which the wait alone gives up, so a thread that holds maint_mu
+ * and reads it set knows the waiter sits in the wait (F-343). */
+typedef struct {
+    tl_timelog_t* tl;
+    bool in_wait;   /* both under maint_mu */
+    bool done;
+} f030_waiter_t;
+
+static void* f030_waiter(void* arg) {
+    f030_waiter_t* w = (f030_waiter_t*)arg;
+    tl_mutex_lock(&w->tl->maint_mu);
+    w->in_wait = true;
+    while (!w->done) {
+        (void)tl_cond_timedwait(&w->tl->maint_cond, &w->tl->maint_mu, 60000);
+    }
+    tl_mutex_unlock(&w->tl->maint_mu);
+    return NULL;
+}
+
 /* F-030: a fork() child of a process that owns a background instance can
  * close it. v1.4.0 hung in tl_close(): pthread_cond_destroy() waited for the
  * parent's worker, which sat in its condvar wait at fork time. */
@@ -868,24 +889,42 @@ TEST_DECLARE(f030_fork_child_close_does_not_hang) {
     for (tl_ts_t ts = 0; ts < 1000; ts++) {
         TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
     }
-    /* Trigger state: the worker runs (start is idempotent) and has had time
-     * to reach its wait. */
+    /* Trigger state: the worker runs (start is idempotent), and a parent
+     * thread sits in its condvar wait at fork time: the test's own, by
+     * receipt, so the worker's timing does not decide the test (F-343). */
     TEST_ASSERT_STATUS(TL_OK, tl_maint_start(tl));
-    struct timespec settle = {0, 50 * 1000 * 1000};
-    nanosleep(&settle, NULL);
+    f030_waiter_t w = { .tl = tl };
+    tl_thread_t th;
+    bool started = tl_thread_create(&th, f030_waiter, &w) == TL_OK;
+    bool waiting = false;
+    for (int i = 0; started && !waiting && i < 5000; i++) {
+        tl_mutex_lock(&tl->maint_mu);
+        waiting = w.in_wait;
+        tl_mutex_unlock(&tl->maint_mu);
+        if (!waiting) {
+            tl_sleep_ms(1);   /* liveness poll, up to 5 s */
+        }
+    }
 
     int rc_close = api_run_in_child(tl, f030_child_close);
     /* Fork with maint_mu held, as when the worker holds it at fork time: the
      * child inherits it locked, so a tl_maint_stop() there that took it would
-     * block (cp2a-c-3). The parent's worker sleeps in its wait meanwhile. */
+     * block (cp2a-c-3). The waiter sleeps in its wait meanwhile, and leaves it
+     * before tl_close(), whose stop signals one waiter of maint_cond. */
     tl_mutex_lock(&tl->maint_mu);
     int rc_maint = api_run_in_child(tl, f030_child_maint);
+    w.done = true;
+    tl_cond_broadcast(&tl->maint_cond);
     tl_mutex_unlock(&tl->maint_mu);
+    if (started) {
+        tl_thread_join(&th, NULL);
+    }
 
     uint64_t n = 0;
     tl_status_t count_st = tl_count(tl, &n);
     tl_close(tl);
 
+    TEST_ASSERT_MSG(waiting, "trigger not reached: no parent thread sat in the worker's condvar wait");
     TEST_ASSERT_MSG(rc_close != -1, "fork child hung in tl_close()");
     TEST_ASSERT_EQ(0, rc_close);
     TEST_ASSERT_MSG(rc_maint != 2, "fork child: tl_maint_start() did not return TL_ESTATE");

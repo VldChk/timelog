@@ -4765,6 +4765,16 @@ mut("F-343-select-newest", "core", "killed",
     why="a capped compaction step takes the newest L0 segment first, not the oldest: it retires a delete alone and "
         "the rows it covers come back; f197's wrap test passes it "
         "(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range)")
+mut("F-343-fork-late-worker", "core", "killed",
+    (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n",
+     "    if (tl->owner_pid != tl_process_id()) {\n        tl_cond_destroy(&tl->maint_cond);   /* MUTANT */\n"
+     "        return;\n    }\n"),
+    (TL, "    tl_timelog_t* tl = (tl_timelog_t*)arg;\n    /* One streak per operation",
+     "    tl_timelog_t* tl = (tl_timelog_t*)arg;\n    tl_sleep_ms(100);   /* MUTANT: the worker reaches its wait late */\n"
+     "    /* One streak per operation"),
+    only("f030_fork_child_close_does_not_hang"), threaded=True,
+    why="a fork child's tl_close destroys the worker's condvar, v1.4.0's hang, and the worker reaches its wait 100 ms "
+        "late: the fork test slept 50 ms for that wait and saw no waiter (f030_fork_child_close_does_not_hang)")
 
 
 def failures(out: str, rc: int) -> list[str]:
