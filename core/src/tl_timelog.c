@@ -748,6 +748,9 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
     if (records == NULL) {
         return TL_EINVAL;
     }
+    if (tl__alloc_would_overflow(n, sizeof(tl_record_t))) {
+        return TL_EOVERFLOW;   /* no array holds n records: refused before the scan reads one */
+    }
     for (size_t i = 0; i < n; i++) {
         if (records[i].ts == TL_TS_MAX) {
             return TL_EINVAL;   /* D5, as tl_append: the batch stores nothing */

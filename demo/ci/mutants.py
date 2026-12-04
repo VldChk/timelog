@@ -4776,6 +4776,15 @@ mut("F-343-fork-late-worker", "core", "killed",
     why="a fork child's tl_close destroys the worker's condvar, v1.4.0's hang, and the worker reaches its wait 100 ms "
         "late: the fork test slept 50 ms for that wait and saw no waiter (f030_fork_child_close_does_not_hang)")
 
+# ---- unit C3 (F-340, F-351, F-352): the core lenses' claims on Codex's second board --------------------------------
+_BATCH_GUARD = ("    if (tl__alloc_would_overflow(n, sizeof(tl_record_t))) {\n        return TL_EOVERFLOW;   /* no array "
+                "holds n records: refused before the scan reads one */\n    }\n")
+mut("F-351-batch-scan-first", "core", "killed",
+    (TL, _BATCH_GUARD, ""),
+    only("f351_batch_count_past_size_max_is_eoverflow"),
+    why="tl_append_batch scans a count past SIZE_MAX/16 for TL_TS_MAX before it refuses it: the scan reads past the "
+        "caller's array, 3cc6b7d's crash (f351_batch_count_past_size_max_is_eoverflow)")
+
 
 def failures(out: str, rc: int) -> list[str]:
     """Every failure a run names, in this order: pytest FAILED, ERROR and SUBFAILED ids (-rfE; an oracle run writes its

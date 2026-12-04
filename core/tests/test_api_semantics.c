@@ -429,6 +429,34 @@ TEST_DECLARE(api_write_append_batch) {
     tl_close(tl);
 }
 
+/* F-351 (CB-108-6): a count whose byte size overflows size_t describes no
+ * array, so tl_append_batch refuses it with TL_EOVERFLOW before it reads a
+ * record, as 1.4.0 did; 3cc6b7d's reserved-timestamp scan read past the
+ * caller's array first. Nothing is stored, and a valid batch still gets the
+ * reserved-timestamp check. */
+TEST_DECLARE(f351_batch_count_past_size_max_is_eoverflow) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+
+    tl_record_t rec[2] = {{.ts = 100, .handle = 1}, {.ts = 200, .handle = 2}};
+    TEST_ASSERT_STATUS(TL_EOVERFLOW,
+                       tl_append_batch(tl, rec, SIZE_MAX / sizeof(tl_record_t) + 1, 0));
+    TEST_ASSERT_STATUS(TL_EOVERFLOW, tl_append_batch(tl, rec, SIZE_MAX, 0));
+    uint64_t count = 1;
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &count));
+    TEST_ASSERT_EQ(0, count);
+
+    rec[1].ts = TL_TS_MAX;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append_batch(tl, rec, 2, 0));
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &count));
+    TEST_ASSERT_EQ(0, count);
+
+    tl_close(tl);
+}
+
 /* F-010, D5: no record is stored at TL_TS_MAX, so a range [t1, t2) with
  * t2 <= TL_TS_MAX can cover every record and every delete can reach it.
  * tl_append and tl_append_batch refuse such a record with TL_EINVAL, and a
@@ -2725,9 +2753,10 @@ void run_api_semantics_tests(void) {
     /* Timestamp type (1 test) */
     RUN_TEST(api_timestamp_type_range);
 
-    /* Write path API (8 tests) */
+    /* Write path API (9 tests) */
     RUN_TEST(api_write_append_single);
     RUN_TEST(api_write_append_batch);
+    RUN_TEST(f351_batch_count_past_size_max_is_eoverflow);
     RUN_TEST(f010_append_at_ts_max_is_rejected);
     RUN_TEST(api_write_delete_range);
     RUN_TEST(f051_delete_range_empty_is_a_no_op_reversed_is_einval);
