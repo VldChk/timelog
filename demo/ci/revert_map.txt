@@ -156,3 +156,4 @@ ddaf3975a none  # F-337, S1 of contract round 2 (u-core): one sentence of the ca
 d6b185694 none  # F-337, B4 of contract round 2 (u-core): tl_on_drop_fn's comment in timelog.h names a drop that waits for a thread; nothing compiled changes
 25a63034f none  # F-337, contract round 2 (u-core): the CMake thread-local check's comment says the core has more than one thread-local; nothing built changes
 5efbc7176 none  # F-351, F-352, unit C3 item 2f (u-core): comments on tl_grid_span, the heap's tie order and the saturated memrun priority; nothing compiled changes
+3e2d4340a none  # F-351, unit C3 item 2g (u-core): in_sorted's bsearch key takes the type its comparator reads; no behaviour changes

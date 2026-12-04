@@ -4811,6 +4811,13 @@ mut("F-351-window-above-unbounded", "core", "killed",
     only("f351_window_above_the_range_is_empty"),
     why="an id past the last window's reads as [TL_TS_MAX, +inf) again, a window no timestamp has "
         "(f351_window_above_the_range_is_empty)")
+_CAP = "        if (ctx->input_l0_len > 0 && (windows_exceed || bytes_exceed)) {\n            break;\n"
+mut("F-350-select-past-a-cap", "core", "killed",
+    (CMP, _CAP, _CAP.replace("break;", "continue;   /* MUTANT: skip a segment over a cap, try the next */")),
+    only("f350_capped_selection_takes_an_l0_prefix"),
+    why="a capped step's selection skips an L0 segment over its byte cap and takes a later one: it merges a delete "
+        "without the rows under it, retires it, and the 2,000 rows read back; C2a's verifier plant P3, killed then by "
+        "one oracle seed only (f350_capped_selection_takes_an_l0_prefix)")
 
 
 def failures(out: str, rc: int) -> list[str]:

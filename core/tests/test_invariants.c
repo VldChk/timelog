@@ -472,6 +472,47 @@ TEST_DECLARE(f350_validate_accepts_l0_half_the_generation_range_apart) {
     TEST_ASSERT_EQ_U64(3, n);
 }
 
+/* F-350: a capped step's L0 inputs are a prefix of L0: the first segment over
+ * a byte or window cap ends the selection. L0 is one row at 10, then 2,000
+ * rows at 100 to 2,099, then their delete, all in one window with a byte cap
+ * of 4,096: the rows' segment with the first is over the cap, the delete's is
+ * not. A selection that went past the rows took the delete without them,
+ * retired it, and the 2,000 rows read back for good. */
+TEST_DECLARE(f350_capped_selection_takes_an_l0_prefix) {
+    uint64_t drops = 0;
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000000;
+    cfg.compaction_target_bytes = 4096;
+    cfg.on_drop_handle = f350_count_drop;
+    cfg.on_drop_ctx = &drops;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_status_t st = tl_append(tl, 10, 1);
+    if (st == TL_OK) st = tl_flush(tl);
+    for (tl_ts_t ts = 100; ts < 2100 && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)ts);
+    }
+    if (st == TL_OK) st = tl_flush(tl);
+    if (st == TL_OK) st = tl_delete_range(tl, 100, 2100);
+    if (st == TL_OK) st = tl_flush(tl);
+    if (st == TL_OK) st = tl_compact(tl);
+    if (st == TL_OK) st = tl_maint_step(tl);             /* one capped step */
+    uint64_t after_step = 99, after_all = 99;
+    if (st == TL_OK) st = tl_count(tl, &after_step);
+    for (int i = 0; st == TL_OK && i < 32 && tl_maint_step(tl) == TL_OK; i++) {
+    }
+    if (st == TL_OK) st = tl_count(tl, &after_all);
+    tl_close(tl);
+
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s: %llu rows after one capped step, %llu after the drain, %llu dropped; want 1, 1 "
+             "and 2000", tl_strerror(st), (unsigned long long)after_step, (unsigned long long)after_all,
+             (unsigned long long)drops);
+    TEST_ASSERT_MSG(st == TL_OK && after_step == 1 && after_all == 1 && drops == 2000, msg);
+}
+
 /*===========================================================================
  * Corruption Detection (F-135, F-163)
  *
@@ -664,16 +705,17 @@ void run_invariants_tests(void) {
     RUN_TEST(inv_validate_record_at_ts_max);
     RUN_TEST(inv_validate_tombstone_ending_at_ts_max);
 
-    /* L0 order and the generation (4 tests) */
+    /* L0 order and the generation (5 tests) */
     RUN_TEST(inv_l0_generation_ordering_after_flush);
     RUN_TEST(f197_validate_accepts_generation_wrap);
     RUN_TEST(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range);
     RUN_TEST(f350_validate_accepts_l0_half_the_generation_range_apart);
+    RUN_TEST(f350_capped_selection_takes_an_l0_prefix);
 
     /* Corruption detection, every build (3 tests) */
     RUN_TEST(f135_validate_detects_unsorted_segment_page);
     RUN_TEST(f163_validate_detects_corrupt_sealed_memrun);
     RUN_TEST(f163_validate_detects_corrupt_sealed_ooo_runs);
 
-    /* Total: 17 tests */
+    /* Total: 18 tests */
 }
