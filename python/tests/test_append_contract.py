@@ -6,8 +6,11 @@ extend), overflow, and arity/keyword errors. These must pass on the current faca
 stay passing after the fold.
 """
 from __future__ import annotations
+import array
 import inspect
+import re
 import time
+from pathlib import Path
 import pytest
 
 import timelog
@@ -61,12 +64,14 @@ class TestAppendSignatures:
         assert got[0][1] == "obj"
         tl.close()
 
-    def test_two_positional_with_ts_kw_ignores_kw(self):
-        # Quirk of the current override: 2-positional path ignores a ts= kwarg.
+    def test_f123_two_positional_with_ts_kw_raises(self):
+        # 1.4.0 ignored ts=9 and stored the record at 5.
         tl = timelog.Timelog()
-        tl.append(5, "obj", ts=9)           # inserts at ts=5, NOT 9
-        assert list(tl.point(5)) == [(5, "obj")]
-        assert list(tl.point(9)) == []
+        with pytest.raises(TypeError, match="multiple values"):
+            tl.append(5, "obj", ts=9)
+        assert list(tl.all()) == []
+        tl.append(5, "obj", ts=None)        # code that forwards ts=None keeps working
+        assert list(tl.all()) == [(5, "obj")]
         tl.close()
 
     def test_legacy_parameter_name_keywords_preserved(self):
@@ -83,8 +88,12 @@ class TestAppendSignatures:
         assert auto[0][1] == "auto"
 
         tl.append(obj_or_ts="kw-ts", ts=7)
-        tl.append(obj_or_ts=5, obj_or_none="both-kw", ts=9)
-        tl.append(6, obj_or_none="mixed", ts=10)
+        with pytest.raises(TypeError, match="multiple values"):   # F-123: two timestamps
+            tl.append(obj_or_ts=5, obj_or_none="both-kw", ts=9)
+        with pytest.raises(TypeError, match="multiple values"):
+            tl.append(6, obj_or_none="mixed", ts=10)
+        tl.append(obj_or_ts=5, obj_or_none="both-kw")
+        tl.append(6, obj_or_none="mixed")
         assert list(tl.point(7)) == [(7, "kw-ts")]
         assert list(tl.point(5)) == [(5, "both-kw")]
         assert list(tl.point(6)) == [(6, "mixed")]
@@ -215,7 +224,7 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError):
             tl.append(50, "a")
         with pytest.raises(ValueError):
-            tl.extend([(50, "b")], insert_on_error=False)
+            tl.extend([(50, "b")])
         tl.close()
 
     def test_reopen_clears_guard(self):
@@ -238,14 +247,14 @@ class TestAppendMinTsGuard:
             tl.append(50, "below-old")
         tl.close()
         tl.reopen(min_ts=200)               # raise the floor
-        assert tl._min_ts == 200            # property reads the C field
+        assert tl.min_ts_floor == 200        # property reads the C field
         with pytest.raises(ValueError):
             tl.append(150, "below-new")     # was OK under old floor=100
         tl.append(250, "ok")
         assert list(tl.point(250)) == [(250, "ok")]
         tl.close()
         tl.reopen(min_ts=50)                # lower the floor
-        assert tl._min_ts == 50
+        assert tl.min_ts_floor == 50
         tl.append(50, "now_ok")             # rejected under floor=200, ok now
         assert list(tl.point(50)) == [(50, "now_ok")]
         tl.close()
@@ -254,7 +263,7 @@ class TestAppendMinTsGuard:
         # Fresh tp_alloc memory must zero-initialize the floor fields even though
         # PyTimelog_init no longer explicitly resets them.
         tl = timelog.Timelog()
-        assert tl._min_ts is None
+        assert tl.min_ts_floor is None
         tl.append(-999, "neg")              # no floor -> negative ts accepted
         assert list(tl.point(-999)) == [(-999, "neg")]
         tl.close()
@@ -273,7 +282,7 @@ class TestAppendMinTsGuard:
 
         tl = ShadowedFloor(min_ts=100)
         assert not hasattr(tl, "shadowed_setter_seen")
-        assert tl._min_ts == 100
+        assert tl.min_ts_floor == 100
         with pytest.raises(ValueError, match="min_ts"):
             tl.append(50, "blocked")
         tl.close()
@@ -289,7 +298,7 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError, match="min_ts"):
             tl.append(50, "append")
         with pytest.raises(ValueError, match="min_ts"):
-            tl.extend([(50, "extend")], insert_on_error=False)
+            tl.extend([(50, "extend")])
         with pytest.raises(ValueError, match="min_ts"):
             tl[50] = "setitem"
         assert list(tl.point(50)) == []
@@ -300,3 +309,186 @@ class TestAppendMinTsGuard:
         with pytest.raises(ValueError):
             tl[50] = "x"
         tl.close()
+
+
+class TestRawExtendItemParse:
+    @pytest.mark.parametrize("shape", ["sequence", "stream"])
+    def test_f099_item_conversion_error_propagates_after_one_call(self, shape):
+        # 1.4.0 cleared the first error and converted again: two __index__ calls, (7, 'x') stored.
+        calls = []
+
+        class TS:
+            def __index__(self):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise ZeroDivisionError("first conversion")
+                return 7
+        raw = timelog._timelog.Timelog()
+        items = [(TS(), "x")]
+        with pytest.raises(ZeroDivisionError, match="first conversion"):
+            raw.extend(items if shape == "sequence" else iter(items))
+        assert len(calls) == 1
+        assert list(raw.all()) == []
+        raw.close()
+
+
+class TestExtendBackpressure:
+    @pytest.mark.parametrize("policy", ["raise", "flush", "silent"])
+    @pytest.mark.parametrize("shape", ["list", "generator", "insert_on_error=False"])
+    def test_f091_f136_extend_under_backpressure_commits_every_row_once(self, policy, shape):
+        # Tiny memtable, 1-slot sealed queue, no wait, no worker: a later chunk of
+        # the stream finds the queue full (TL_EBUSY = committed + backpressure).
+        tl = timelog.Timelog(maintenance="disabled", busy_policy=policy,
+                             memtable_max_bytes=4096, sealed_max_runs=1,
+                             sealed_wait_ms=0)
+        rows = [(i, str(i)) for i in range(3000)]
+        busy = 0
+        try:
+            if shape == "list":
+                tl.extend(rows)
+            elif shape == "generator":
+                tl.extend(r for r in rows)
+            else:
+                with pytest.warns(DeprecationWarning, match="insert_on_error"):
+                    tl.extend(rows, insert_on_error=False)
+        except timelog.TimelogBusyError as exc:
+            assert "All records were committed" in str(exc)
+            busy += 1
+        assert tl.busy_events > 0, "trigger not reached: no chunk found the queue full"
+        assert busy == (1 if policy == "raise" else 0)
+        assert list(tl) == rows   # every row, once, whatever the policy
+        tl.close()
+
+    def test_f136_append_and_delete_that_raise_keep_their_effect(self):
+        tl = timelog.Timelog(maintenance="disabled", busy_policy="raise",
+                             memtable_max_bytes=4096, sealed_max_runs=1,
+                             sealed_wait_ms=0)
+        rows = []
+        with pytest.raises(timelog.TimelogBusyError):
+            for i in range(100_000):
+                rows.append((i, str(i)))    # before the call: the row that raises is stored too
+                tl.append(i, str(i))
+        assert len(rows) < 100_000, "trigger not reached: the sealed queue never filled"
+        assert list(tl) == rows
+
+        with pytest.raises(timelog.TimelogBusyError):
+            tl.delete(5, 10)
+        rows = rows[:5] + rows[10:]
+        assert list(tl) == rows
+        with pytest.raises(timelog.TimelogBusyError):
+            tl.cutoff(3)
+        rows = rows[3:]
+        assert list(tl) == rows
+
+        tl.flush()                          # the relief the message names: nothing was retried
+        assert list(tl) == rows
+        tl.close()
+
+
+def _doc(name: str) -> str:
+    path = Path(__file__).resolve().parents[2] / "docs" / name
+    if not path.is_file():
+        pytest.skip("no docs/ in this copy (the sdist ships none): no text to drift from the code")
+    return path.read_text(encoding="utf-8")
+
+
+def _raised(call) -> str:
+    with pytest.raises(Exception) as exc:  # noqa: PT011 - the class is what is asked
+        call()
+    return exc.type.__name__
+
+
+def _busy_log() -> timelog.Timelog:
+    """Manual mode with one sealed slot and a tiny memtable, written until every next write is busy."""
+    log = timelog.Timelog(maintenance="disabled", memtable_max_bytes=256, sealed_max_runs=1)
+    with pytest.raises(timelog.TimelogBusyError):
+        for i in range(100, 10_000):
+            log.append(i, i)
+    return log
+
+
+class TestErrorDocs:
+    def test_f017_the_status_table_names_what_each_status_raises(self):
+        """docs/errors-and-retry-semantics.md against the calls that reach a status. No healthy log reaches the other
+        three, so they stand against the literal, and test_py_errors.c runs that literal through the mapping."""
+        table = dict(re.findall(r"^\| `(TL_E\w+)` \| `(\w+)` \|", _doc("errors-and-retry-semantics.md"), re.M))
+        assert table == {"TL_EINVAL": "ValueError", "TL_ENOMEM": "MemoryError", "TL_EOVERFLOW": "OverflowError",
+                         "TL_EINTERNAL": "SystemError", "TL_ESTATE": "TimelogError", "TL_EBUSY": "TimelogBusyError"}
+        assert issubclass(timelog.TimelogBusyError, timelog.TimelogError)
+        assert _raised(lambda: timelog.Timelog(memtable_max_bytes=1)) == table["TL_EINVAL"]
+        with timelog.Timelog() as background:
+            assert _raised(background.maint_step) == table["TL_ESTATE"]
+        log = _busy_log()
+        assert _raised(lambda: log.append(1, 1)) == table["TL_EBUSY"]
+        log.close()
+
+    def test_f017_a_write_that_raises_busy_stands_in_every_form_of_the_retry_table(self):
+        log = _busy_log()
+        rows = list(log)
+        for write, want in [(lambda: log.__setitem__(20_000, "a"), rows + [(20_000, "a")]),
+                            (lambda: log.bulk_append(array.array("q", [20_001, 20_002]), ["b", "c"]),
+                             rows + [(20_000, "a"), (20_001, "b"), (20_002, "c")]),
+                            (lambda: log.delete_range(20_000, 20_001), rows + [(20_001, "b"), (20_002, "c")]),
+                            (lambda: log.delete(20_001), rows + [(20_002, "c")]),
+                            (lambda: log.__delitem__(20_002), rows),
+                            (lambda: log.__delitem__(slice(rows[-1][0], None)), rows[:-1]),
+                            (lambda: log.delete_before(rows[1][0]), rows[1:-1]),
+                            (lambda: log.cutoff(rows[2][0]), rows[2:-1])]:
+            with pytest.raises(timelog.TimelogBusyError):
+                write()
+            assert list(log) == want
+        log.flush()   # no retry was needed: nothing is lost or doubled
+        assert list(log) == rows[2:-1]
+        log.close()
+
+    @pytest.mark.parametrize("shape", [list, iter])
+    def test_f017_extend_retried_as_the_table_says_stores_every_row_once(self, shape):
+        rows = [(i, str(i)) for i in range(3000)]
+        bad = list(rows)
+        bad[2500] = (1.5, "bad")
+        log = timelog.Timelog(maintenance="disabled", busy_policy="silent")
+        with pytest.raises(TypeError) as exc:
+            log.extend(shape(bad))
+        notes = getattr(exc.value, "__notes__", [])
+        if shape is list:   # a sized input is checked whole: no note, nothing stored
+            assert notes == [] and len(log) == 0
+            n = 0
+        else:               # the note counts the chunks stored before the bad row
+            n = int(re.fullmatch(r"extend\(\): (\d+) record\(s\) .*", notes[0]).group(1))
+            assert n == 2048 and list(log) == rows[:n], "trigger not reached: no chunk stored before the bad row"
+        log.extend(rows[n:])
+        assert list(log) == rows
+        log.close()
+
+    def test_f129_the_default_policy_and_the_plain_loop_are_as_documented(self):
+        doc = _doc("configuration.md")
+        section = doc[doc.index("## Backpressure: `busy_policy`"):doc.index("## Retention floor")]
+        documented = re.search(r'The default is `busy_policy="(\w+)"`', section).group(1)
+        with timelog.Timelog() as log, timelog.Timelog.for_low_latency() as low:
+            assert log.busy_policy == documented == low.busy_policy
+        assert re.search(r'busy_policy:.*?Default: "(\w+)"', timelog.Timelog.__doc__, re.S).group(1) == documented
+
+        # Manual mode at the default sizes: the record the text names, then every write until a flush.
+        record = int(re.search(r"from about record ([\d,]+)", section).group(1).replace(",", ""))
+        log = timelog.Timelog(maintenance="disabled")
+        n, first, raised = record + 2000, None, 0
+        for i in range(n):
+            try:
+                log.append(i, i)
+            except timelog.TimelogBusyError:
+                first = i if first is None else first
+                raised += 1
+        assert first is not None, "trigger not reached: the sealed queue never filled"
+        assert abs(first - record) < 1000 and raised == n - first and len(log) == n
+        log.flush()
+        log.append(n, n)   # the flush relieved it: no raise
+        log.close()
+
+        # The text's own loop: every record once, though writes went busy.
+        example = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+        rows = [(i, str(i)) for i in range(3000)]
+        log = timelog.Timelog(maintenance="disabled", memtable_max_bytes=256, sealed_max_runs=1)
+        exec(example, {"log": log, "stream": rows, "TimelogBusyError": timelog.TimelogBusyError})
+        assert log.busy_events > 0, "trigger not reached: no write went busy"
+        assert list(log) == rows
+        log.close()

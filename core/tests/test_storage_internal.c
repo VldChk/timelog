@@ -25,10 +25,12 @@
 #include "tl_segment.h"
 #include "tl_manifest.h"
 #include "tl_segment_range.h"
+#include "tl_count.h"
 
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 static tl_status_t test_segment_build_l0(tl_alloc_ctx_t* alloc,
                                           const tl_record_t* records,
@@ -121,8 +123,17 @@ TEST_DECLARE(storage_window_id_at_origin) {
     int64_t id;
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(0, 10, 0, &id));
     TEST_ASSERT_EQ(0, id);
+
+    /* Ids are numbered from the reduced origin (100 mod 10 = 0). The grid is
+     * the same: a timestamp equal to the origin starts a window. */
+    tl_ts_t start, end;
+    bool unbounded;
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(100, 10, 100, &id));
-    TEST_ASSERT_EQ(0, id);
+    TEST_ASSERT_EQ(10, id);
+    tl_window_bounds(id, 10, 100, &start, &end, &unbounded);
+    TEST_ASSERT_EQ(100, start);
+    TEST_ASSERT_EQ(110, end);
+    TEST_ASSERT(!unbounded);
 }
 
 TEST_DECLARE(storage_window_bounds_basic) {
@@ -157,12 +168,22 @@ TEST_DECLARE(storage_window_ts_max_unbounded) {
 
 TEST_DECLARE(storage_window_id_overflow_underflow) {
     int64_t id;
+    tl_ts_t start, end;
+    bool unbounded;
 
-    /* Case 1: ts = INT64_MAX, origin = INT64_MIN => overflow */
-    TEST_ASSERT_STATUS(TL_EOVERFLOW, tl_window_id_for_ts(INT64_MAX, 1000, INT64_MIN, &id));
+    /* ts - origin does not fit in int64: the id is still computed (a failure
+     * here used to disable compaction for good) and names the exact window,
+     * clipped to the int64 range. */
+    TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MAX, 1000, INT64_MIN, &id));
+    tl_window_bounds(id, 1000, INT64_MIN, &start, &end, &unbounded);
+    TEST_ASSERT(unbounded);
+    TEST_ASSERT_EQ(INT64_MAX - 615, start);     /* INT64_MIN + k*1000 <= INT64_MAX */
 
-    /* Case 2: ts = INT64_MIN, origin = INT64_MAX => underflow */
-    TEST_ASSERT_STATUS(TL_EOVERFLOW, tl_window_id_for_ts(INT64_MIN, 1000, INT64_MAX, &id));
+    TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MIN, 1000, INT64_MAX, &id));
+    tl_window_bounds(id, 1000, INT64_MAX, &start, &end, &unbounded);
+    TEST_ASSERT(!unbounded);
+    TEST_ASSERT_EQ(INT64_MIN, start);
+    TEST_ASSERT_EQ(INT64_MIN + 615, end);       /* INT64_MAX - k*1000 > INT64_MIN */
 
     /* Valid edge case: ts = 0, origin = 0 => should work */
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(0, 1000, 0, &id));
@@ -170,6 +191,69 @@ TEST_DECLARE(storage_window_id_overflow_underflow) {
 
     /* Valid edge case: large but valid subtraction */
     TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(INT64_MAX, 1000, 0, &id));
+}
+
+/* The window helpers are total and consistent over the whole int64 domain:
+ * every ts has a window, that window's bounds contain it, and neighbouring
+ * windows tile without gap or overlap - also at TL_TS_MIN / TL_TS_MAX and
+ * for origins where ts - origin does not fit in int64. */
+TEST_DECLARE(f023_f024_window_grid_total_and_consistent) {
+    static const struct { tl_ts_t size, origin; } grids[] = {
+        {1, 0}, {1, 1}, {1, -1}, {1, INT64_MAX}, {1, INT64_MIN},
+        {10, 0}, {1000, 137}, {3600, -5000}, {3600000, 0}, {1024, 1023},
+        {(tl_ts_t)1 << 62, 0}, {INT64_MAX, 0}, {INT64_MAX, INT64_MAX},
+        {INT64_MAX, INT64_MIN}, {1000, INT64_MAX}, {1000, INT64_MIN},
+        {1000, (tl_ts_t)1 << 62}, {1000, -((tl_ts_t)1 << 62)},
+    };
+    static const tl_ts_t probes[] = {   /* ascending */
+        TL_TS_MIN, TL_TS_MIN + 1, TL_TS_MIN + 999, TL_TS_MIN + 1000,
+        TL_TS_MIN + 3600000, -((tl_ts_t)1 << 62) - 1, -((tl_ts_t)1 << 62),
+        -5001, -5000, -1001, -1000, -1, 0, 1, 136, 137, 999, 1000, 1023, 1024,
+        ((tl_ts_t)1 << 62) - 1, (tl_ts_t)1 << 62, TL_TS_MAX - 5000,
+        TL_TS_MAX - 1000, TL_TS_MAX - 1, TL_TS_MAX,
+    };
+
+    for (size_t g = 0; g < sizeof(grids) / sizeof(grids[0]); g++) {
+        tl_ts_t w = grids[g].size, o = grids[g].origin;
+        int64_t prev_id = INT64_MIN;
+
+        for (size_t p = 0; p < sizeof(probes) / sizeof(probes[0]); p++) {
+            tl_ts_t ts = probes[p], start, end, nstart, nend;
+            bool unbounded, nunbounded;
+            int64_t id, nid;
+
+            TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(ts, w, o, &id));
+            TEST_ASSERT(id >= prev_id);                     /* monotone */
+            prev_id = id;
+
+            /* ts lies in its own window; TL_TS_MIN therefore starts the
+             * lowest window and TL_TS_MAX is in the unbounded one. */
+            tl_window_bounds(id, w, o, &start, &end, &unbounded);
+            TEST_ASSERT(start <= ts);
+            TEST_ASSERT(unbounded ? (end == TL_TS_MAX) : (ts < end));
+
+            /* Exact grid: no window is wider than the window size, and only
+             * the clipped first and last ones are narrower. */
+            if (unbounded) {
+                TEST_ASSERT((uint64_t)TL_TS_MAX - (uint64_t)start < (uint64_t)w);
+            } else if (start == TL_TS_MIN) {
+                TEST_ASSERT((uint64_t)end - (uint64_t)start <= (uint64_t)w);
+            } else {
+                TEST_ASSERT_EQ(w, end - start);
+            }
+
+            if (!unbounded) {       /* next window starts where this ends */
+                TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(end, w, o, &nid));
+                TEST_ASSERT_EQ(id + 1, nid);
+                tl_window_bounds(nid, w, o, &nstart, &nend, &nunbounded);
+                TEST_ASSERT_EQ(end, nstart);
+            }
+            if (start > TL_TS_MIN) { /* previous window ends where this starts */
+                TEST_ASSERT_STATUS(TL_OK, tl_window_id_for_ts(start - 1, w, o, &nid));
+                TEST_ASSERT_EQ(id - 1, nid);
+            }
+        }
+    }
 }
 
 /* window_size <= 0 should return TL_EINVAL or safe values. */
@@ -205,17 +289,75 @@ TEST_DECLARE(storage_window_bounds_negative_size_degenerate) {
     TEST_ASSERT(!unbounded);
 }
 
-TEST_DECLARE(storage_floor_div_zero_divisor_safe) {
-    /* Division by zero should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, 0));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(0, 0));
+/* True if ts's window on g is [start, end), or [start, +inf) when unbounded. */
+static bool grid_window_is(const tl_grid_t* g, tl_ts_t ts, tl_ts_t start, tl_ts_t end, bool unbounded) {
+    tl_ts_t s = 0, e = 0;
+    bool u = !unbounded;
+    tl_grid_window(g, ts, &s, &e, &u);
+    return s == start && e == end && u == unbounded;
 }
 
-TEST_DECLARE(storage_floor_div_negative_divisor_safe) {
-    /* Negative divisor should return 0 as safe fallback */
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(100, -10));
-    TEST_ASSERT_EQ(0, tl_floor_div_i64(-100, -10));
+/* F-104 (CP6d): the window grid. One epoch is the plain grid, the window of
+ * TL_TS_MIN clipped there and the window of TL_TS_MAX unbounded. A split adds
+ * an epoch of another size over [b, c), aligned at b, and resumes the old
+ * grid at c; a window over an epoch's end ends at the next epoch's start,
+ * even an unbounded one. A split at TL_TS_MIN makes a new epoch 0, aligned at
+ * c. Spans add up across epochs and saturate. The grid holds TL_GRID_MAX
+ * epochs; a split past them leaves its output unwritten. */
+TEST_DECLARE(f104_the_grid_maps_and_splits) {
+    tl_grid_t g, s, t;
+    tl_grid_init(&g, 100, 0);
+    TEST_ASSERT_EQ(1, (long long)g.n);
+    TEST_ASSERT(grid_window_is(&g, 250, 200, 300, false));
+    TEST_ASSERT(grid_window_is(&g, TL_TS_MIN, TL_TS_MIN, TL_TS_MIN + 8, false));
+    TEST_ASSERT(grid_window_is(&g, TL_TS_MAX, TL_TS_MAX - 7, TL_TS_MAX, true));
+
+    TEST_ASSERT(tl_grid_split(&g, 250, 1000, true, 10, &s));
+    TEST_ASSERT_EQ(3, (long long)s.n);
+    TEST_ASSERT_EQ(0, s.origin);
+    TEST_ASSERT(grid_window_is(&s, 240, 200, 250, false));   /* ends at the next epoch's start */
+    TEST_ASSERT(grid_window_is(&s, 250, 250, 260, false));
+    TEST_ASSERT(grid_window_is(&s, 999, 990, 1000, false));
+    TEST_ASSERT(grid_window_is(&s, 1000, 1000, 1100, false)); /* the old grid again */
+    TEST_ASSERT(grid_window_is(&s, TL_TS_MAX, TL_TS_MAX - 7, TL_TS_MAX, true));
+    TEST_ASSERT_EQ_U64(77, tl_grid_span(&s, 200, 1099));        /* 1 + 75 + 1 */
+    TEST_ASSERT_EQ_U64(1, tl_grid_span(&s, 260, 265));
+    TEST_ASSERT_EQ(1, (long long)tl_grid_epoch(&s, 999));
+
+    TEST_ASSERT(tl_grid_split(&g, TL_TS_MAX - 5, TL_TS_MAX, false, 2, &t));
+    TEST_ASSERT(grid_window_is(&t, TL_TS_MAX - 6, TL_TS_MAX - 7, TL_TS_MAX - 5, false));
+    TEST_ASSERT(grid_window_is(&t, TL_TS_MAX, TL_TS_MAX - 1, TL_TS_MAX, true));
+
+    TEST_ASSERT(tl_grid_split(&g, TL_TS_MIN, 1000, true, 7, &t));   /* a new epoch 0, aligned at c */
+    TEST_ASSERT_EQ(2, (long long)t.n);
+    TEST_ASSERT_EQ(1000, t.origin);
+    TEST_ASSERT(grid_window_is(&t, 999, 993, 1000, false));
+    TEST_ASSERT(grid_window_is(&t, 990, 986, 993, false));
+    TEST_ASSERT(grid_window_is(&t, 1000, 1000, 1100, false));
+
+    tl_grid_t one;
+    tl_grid_init(&one, 1, 0);
+    TEST_ASSERT_MSG(tl_grid_span(&one, TL_TS_MIN, TL_TS_MAX) == UINT64_MAX,
+                    "F-110: a span of 2^64 windows does not saturate");
+    TEST_ASSERT(tl_grid_split(&one, 0, TL_TS_MAX, false, 1, &t));
+    TEST_ASSERT_EQ_U64((uint64_t)1 << 63, tl_grid_span(&t, TL_TS_MIN, -1));
+    TEST_ASSERT_MSG(tl_grid_span(&t, TL_TS_MIN, TL_TS_MAX) == UINT64_MAX,
+                    "a span across epochs does not saturate");
+
+    tl_grid_t out[2];   /* room past out[0], so a split past the cap fails on its result alone */
+    s = g;
+    for (tl_ts_t k = 1; k <= 23; k++) {
+        TEST_ASSERT(tl_grid_split(&s, 1000 * k + 100, 1000 * k + 200, true, 10, &out[0]));
+        s = out[0];
+    }
+    TEST_ASSERT_EQ(47, (long long)s.n);
+    memset(out, 0xA5, sizeof out);
+    memcpy(&t, &out[0], sizeof t);
+    TEST_ASSERT_MSG(!tl_grid_split(&s, 100000, 100100, true, 10, &out[0]),
+                    "a split past TL_GRID_MAX epochs succeeded");
+    TEST_ASSERT(memcmp(&t, &out[0], sizeof t) == 0);
+    TEST_ASSERT(tl_grid_split(&s, 100000, TL_TS_MAX, false, 10, &out[0]));
+    TEST_ASSERT_EQ(TL_GRID_MAX, (long long)out[0].n);
 }
 
 /*===========================================================================
@@ -749,6 +891,7 @@ TEST_DECLARE(storage_segment_refcnt_acquire_release) {
     tl_segment_t* seg = NULL;
     tl_segment_build_l0(&alloc, records, 3, NULL, 0,
                         TL_DEFAULT_TARGET_PAGE_BYTES, 1, &seg);
+    TEST_ASSERT_NOT_NULL(seg);
 
     TEST_ASSERT_EQ(1, tl_segment_refcnt(seg));
 
@@ -766,6 +909,50 @@ TEST_DECLARE(storage_segment_refcnt_acquire_release) {
 
     tl_segment_release(seg); /* Destroys */
 
+    tl__alloc_destroy(&alloc);
+}
+
+/* F-103: an L1 segment from a page list holds its own reference to each page,
+ * so it keeps the pages it shares with an older segment after that one is
+ * released; it refuses pages out of order across an edge or outside its
+ * window, and a refused build leaves every reference as it was. */
+TEST_DECLARE(f103_segment_from_pages) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t records[48];
+    for (int i = 0; i < 48; i++) {
+        records[i] = (tl_record_t){100 + i, (tl_handle_t)(i + 1)};
+    }
+    tl_segment_t* old = NULL;   /* 3 pages of 16: 100..147 */
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, records, 48, 256, 0, 1000, false, 1, &old));
+    TEST_ASSERT_EQ(3, old->page_count);
+    tl_page_t* tail = NULL;     /* 140..144: the new records after page 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_page_build(&alloc, &records[40], 5, &tail));
+
+    tl_page_t* list[3] = {old->catalog.pages[0].page, old->catalog.pages[1].page, tail};
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1_pages(&alloc, list, 3, 0, 1000, false, 2, 2, &seg));
+    TEST_ASSERT_EQ_U64(37, seg->record_count);
+    TEST_ASSERT_EQ(100, seg->min_ts);
+    TEST_ASSERT_EQ(144, seg->max_ts);
+    TEST_ASSERT(tl_segment_validate(seg));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&tail->refcnt));
+
+    tl_page_t* unsorted[2] = {tail, list[0]};
+    tl_segment_t* bad = NULL;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, unsorted, 2, 0, 1000, false, 3, 3, &bad));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, list, 3, 0, 144, false, 3, 3, &bad));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_segment_build_l1_pages(&alloc, list, 0, 0, 1000, false, 3, 3, &bad));
+    TEST_ASSERT_NULL(bad);
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&tail->refcnt));
+
+    tl_segment_release(old);
+    tl_page_release(tail, &alloc);
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&list[0]->refcnt));
+    TEST_ASSERT(tl_segment_validate(seg));   /* reads the shared pages (ASan) */
+    tl_segment_release(seg);
     tl__alloc_destroy(&alloc);
 }
 
@@ -889,9 +1076,6 @@ TEST_DECLARE(storage_segment_count_records_in_range_no_scan) {
 
     /* [55, 325) -> ts = 60..320 => 27 records */
     TEST_ASSERT_EQ(27, tl_count_records_in_segment_range(seg, 55, 325));
-
-    /* [355, +inf) -> ts = 360,370,380,390 => 4 records */
-    TEST_ASSERT_EQ(4, tl_count_records_in_segment_since(seg, 355));
 
     /* Empty/degenerate range */
     TEST_ASSERT_EQ(0, tl_count_records_in_segment_range(seg, 100, 100));
@@ -1413,6 +1597,52 @@ TEST_DECLARE(storage_manifest_l1_find_first_overlap_sparse) {
     tl__alloc_destroy(&alloc);
 }
 
+/* F-045: the L1 segment whose window holds ts, by window bounds, not by the
+ * bounds of its records: windows [0, 100) holding 0, [100, 200) holding 150,
+ * a gap, and the unbounded top window from 300 holding 400. */
+TEST_DECLARE(f045_manifest_l1_find_window) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r1[1] = {{0, 1}};
+    tl_record_t r2[1] = {{150, 2}};
+    tl_record_t r3[1] = {{400, 3}};
+    tl_segment_t *s1 = NULL, *s2 = NULL, *s3 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r1, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 0, 100, false, 1, &s1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r2, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 100, 200, false, 2, &s2));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, r3, 1, TL_DEFAULT_TARGET_PAGE_BYTES, 300, TL_TS_MAX, true, 3, &s3));
+
+    tl_manifest_t* empty = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_create(&alloc, &empty));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(empty, 0));
+    tl_manifest_release(empty);
+
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s3));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, s2));
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, TL_TS_MIN));
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, -1));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(m, 0));
+    TEST_ASSERT_EQ(0, tl_manifest_l1_find_window(m, 99));   /* past its records, inside its window */
+    TEST_ASSERT_EQ(1, tl_manifest_l1_find_window(m, 100));
+    TEST_ASSERT_EQ(1, tl_manifest_l1_find_window(m, 199));
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 200));  /* the gap */
+    TEST_ASSERT_EQ(3, tl_manifest_l1_find_window(m, 299));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, 300));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_find_window(m, TL_TS_MAX - 1));
+
+    tl_manifest_release(m);
+    tl_segment_release(s1);
+    tl_segment_release(s2);
+    tl_segment_release(s3);
+    tl__alloc_destroy(&alloc);
+}
+
 TEST_DECLARE(storage_manifest_bounds_cached) {
     tl_alloc_ctx_t alloc;
     tl__alloc_init(&alloc, NULL);
@@ -1513,6 +1743,340 @@ TEST_DECLARE(storage_manifest_builder_remove_duplicate) {
     tl_manifest_release(m1);
     tl_segment_release(s1);
     tl_segment_release(s2);
+    tl__alloc_destroy(&alloc);
+}
+
+/* One build of base with NULL-terminated removal and addition lists; the
+ * manifest it builds is released at once. */
+static tl_status_t f047_build(tl_alloc_ctx_t* alloc, const tl_manifest_t* base,
+                              tl_segment_t* const* rm0, tl_segment_t* const* rm1,
+                              tl_segment_t* const* add0, tl_segment_t* const* add1) {
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, alloc, base);
+    tl_status_t st = TL_OK;
+    for (; st == TL_OK && *rm0 != NULL; rm0++) st = tl_manifest_builder_remove_l0(&mb, *rm0);
+    for (; st == TL_OK && *rm1 != NULL; rm1++) st = tl_manifest_builder_remove_l1(&mb, *rm1);
+    for (; st == TL_OK && *add0 != NULL; add0++) st = tl_manifest_builder_add_l0(&mb, *add0);
+    for (; st == TL_OK && *add1 != NULL; add1++) st = tl_manifest_builder_add_l1(&mb, *add1);
+    tl_manifest_t* m = NULL;
+    if (st == TL_OK) {
+        st = tl_manifest_builder_build(&mb, &m);
+    }
+    tl_manifest_builder_destroy(&mb);
+    tl_manifest_release(m);
+    return st;
+}
+
+/* F-047: the sorted-list validation rejects every invalid list it rejected
+ * before, at both levels: base L0 {a0, b0}, L1 {a1, b1}; c0 and c1 are new. */
+TEST_DECLARE(f047_builder_rejects_every_invalid_list) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r[1] = {{10, 1}};
+    tl_record_t r1[3] = {{10, 1}, {110, 2}, {210, 3}};
+    tl_segment_t *a0 = NULL, *b0 = NULL, *c0 = NULL, *a1 = NULL, *b1 = NULL, *c1 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 1, &a0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 2, &b0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, 3, &c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[0], 1, 256, 0, 100, false, 1, &a1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[1], 1, 256, 100, 200, false, 1, &b1));
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &r1[2], 1, 256, 200, 300, false, 1, &c1));
+
+    tl_segment_t* none[] = {NULL};
+    tl_segment_t* base_l0[] = {a0, b0, NULL};
+    tl_segment_t* base_l1[] = {a1, b1, NULL};
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, base_l0[i]));
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, base_l1[i]));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_segment_t* a0a0[] = {a0, a0, NULL};
+    tl_segment_t* a1a1[] = {a1, a1, NULL};
+    tl_segment_t* c0c0[] = {c0, c0, NULL};
+    tl_segment_t* c1c1[] = {c1, c1, NULL};
+    tl_segment_t* l_a0[] = {a0, NULL};
+    tl_segment_t* l_a1[] = {a1, NULL};
+    tl_segment_t* l_b1[] = {b1, NULL};
+    tl_segment_t* l_c0[] = {c0, NULL};
+    tl_segment_t* l_c1[] = {c1, NULL};
+    /* duplicate removal */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, a0a0, none, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, a1a1, none, none));
+    /* removal not in the base (or not in that level's list) */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, l_c0, none, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_c1, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_a0, none, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, NULL, l_a0, none, none, none));
+    /* add in the removal set */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, l_a0, none, l_a0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, l_a1, none, l_a1));
+    /* add already in the base */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, l_a0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, none, l_b1));
+    /* duplicate add */
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, c0c0, none));
+    TEST_ASSERT_STATUS(TL_EINVAL, f047_build(&alloc, base, none, none, none, c1c1));
+    /* add in both levels: the add functions check the level, so plant c0 in
+     * the L1 list behind their back */
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, c1));
+    mb.add_l1[0] = c0;
+    tl_manifest_t* m = NULL;
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_manifest_builder_build(&mb, &m));
+    TEST_ASSERT_NULL(m);
+    tl_manifest_builder_destroy(&mb);
+
+    /* control: the valid mix builds, and keeps exactly what it should */
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_remove_l0(&mb, a0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_remove_l1(&mb, a1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, c0));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, c1));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+    TEST_ASSERT_EQ(2, tl_manifest_l0_count(m));
+    TEST_ASSERT_PTR_EQ(b0, tl_manifest_l0_get(m, 0));
+    TEST_ASSERT_PTR_EQ(c0, tl_manifest_l0_get(m, 1));
+    TEST_ASSERT_EQ(2, tl_manifest_l1_count(m));
+    TEST_ASSERT_PTR_EQ(b1, tl_manifest_l1_get(m, 0));
+    TEST_ASSERT_PTR_EQ(c1, tl_manifest_l1_get(m, 1));
+    TEST_ASSERT(tl_manifest_validate(m));
+    tl_manifest_release(m);
+
+    tl_manifest_release(base);
+    tl_segment_t* all[] = {a0, b0, c0, a1, b1, c1};
+    for (int i = 0; i < 6; i++) {
+        tl_segment_release(all[i]);
+    }
+    tl__alloc_destroy(&alloc);
+}
+
+/* CPU seconds per build of the steady-state compaction shape over n windows
+ * (V-PERF-1): a base of n one-record L1 segments, all removed and replaced by
+ * n new ones. The segments are built outside the timing; the timing repeats
+ * until it covers at least 20 ms, so a coarse clock() is enough. */
+static double f047_readd_seconds(size_t n) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_segment_t** old_segs = malloc(n * sizeof(*old_segs));
+    tl_segment_t** new_segs = malloc(n * sizeof(*new_segs));
+    if (old_segs == NULL || new_segs == NULL) {
+        free(old_segs);
+        free(new_segs);
+        return -1.0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        tl_record_t rec = {(tl_ts_t)(i * 100), (tl_handle_t)(i + 1)};
+        old_segs[i] = new_segs[i] = NULL;
+        (void)tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 1, &old_segs[i]);
+        (void)tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 2, &new_segs[i]);
+    }
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (size_t i = 0; i < n; i++) {
+        (void)tl_manifest_builder_add_l1(&mb, old_segs[i]);
+    }
+    tl_status_t st = tl_manifest_builder_build(&mb, &base);
+    tl_manifest_builder_destroy(&mb);
+
+    double per_build = -1.0;
+    if (st == TL_OK) {
+        int reps = 0;
+        clock_t t0 = clock();
+        clock_t spent = 0;
+        while (st == TL_OK && (reps == 0 || spent < CLOCKS_PER_SEC / 50)) {
+            tl_manifest_t* m = NULL;
+            tl_manifest_builder_init(&mb, &alloc, base);
+            for (size_t i = 0; i < n; i++) {
+                (void)tl_manifest_builder_remove_l1(&mb, old_segs[i]);
+                (void)tl_manifest_builder_add_l1(&mb, new_segs[i]);
+            }
+            st = tl_manifest_builder_build(&mb, &m);
+            tl_manifest_builder_destroy(&mb);
+            tl_manifest_release(m);
+            reps++;
+            spent = clock() - t0;
+        }
+        if (st == TL_OK) {
+            per_build = (double)spent / CLOCKS_PER_SEC / reps;
+        }
+    }
+    tl_manifest_release(base);
+    for (size_t i = 0; i < n; i++) {
+        tl_segment_release(old_segs[i]);
+        tl_segment_release(new_segs[i]);
+    }
+    free(old_segs);
+    free(new_segs);
+    tl__alloc_destroy(&alloc);
+    return per_build;
+}
+
+/* F-047: a build that removes and re-adds n L1 segments costs O(n log n), not
+ * O(n^2): one compaction across 100k one-record windows took 13 s in v1.4.0.
+ * A ratio of sizes, never a wall-clock bound (PLAN 4a): O(n log n) gives about
+ * 13 between n and 10n, O(n^2) about 100. Three attempts against noise. */
+TEST_DECLARE(f047_builder_cost_is_flat) {
+    double ratio = 0.0;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        double small = f047_readd_seconds(1000);
+        double big = f047_readd_seconds(10000);
+        TEST_ASSERT_MSG(small > 0.0 && big > 0.0, "trigger not reached: a remove-and-re-add build failed");
+        ratio = big / small;
+        if (ratio < 40.0) {
+            return;
+        }
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "cost(10n) / cost(n) = %.1f, want < 40 (O(n log n): about 13, O(n^2): about 100)",
+             ratio);
+    TEST_ASSERT_MSG(0, msg);
+}
+
+#ifdef TL_TEST_HOOKS
+extern tl_atomic_u64 tl_test_l1_order_compares;   /* tl_manifest.c */
+
+/* L1 sort comparisons of one build of base that removes rm[0..n) from L1
+ * and adds add[0..n) to it, plus one L0 segment l0 if not NULL (a flush). */
+static uint64_t f047_order_compares(tl_alloc_ctx_t* alloc, const tl_manifest_t* base, tl_segment_t* l0,
+                                    tl_segment_t* const* rm, tl_segment_t* const* add, size_t n,
+                                    tl_manifest_t** out) {
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, alloc, base);
+    tl_status_t st = (l0 != NULL) ? tl_manifest_builder_add_l0(&mb, l0) : TL_OK;
+    for (size_t i = 0; st == TL_OK && i < n; i++) {
+        st = tl_manifest_builder_remove_l1(&mb, rm[i]);
+        if (st == TL_OK) {
+            st = tl_manifest_builder_add_l1(&mb, add[i]);
+        }
+    }
+    uint64_t before = tl_atomic_load_relaxed_u64(&tl_test_l1_order_compares);
+    *out = NULL;
+    if (st == TL_OK) {
+        st = tl_manifest_builder_build(&mb, out);
+    }
+    uint64_t done = tl_atomic_load_relaxed_u64(&tl_test_l1_order_compares) - before;
+    tl_manifest_builder_destroy(&mb);
+    return st == TL_OK ? done : UINT64_MAX;
+}
+
+/* CP5-A-4 (F-047): a build merges its L1 additions into the base's L1, which
+ * is sorted already, instead of sorting the whole array again: a flush (no L1
+ * addition) compares no L1 window, and a compaction sorts only its additions.
+ * 3b91e01 sorted all B L1 segments on every build, O(B log B) per flush, in the
+ * window a flush could hit (CP5-A-1). Base: 10,000 one-record L1 segments; the
+ * compaction replaces every 100th of them, its additions in reverse order. */
+TEST_DECLARE(f047_build_merges_l1_instead_of_sorting) {
+    enum { B = 10000, A = 100 };
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_segment_t** segs = malloc(B * sizeof(*segs));
+    TEST_ASSERT_NOT_NULL(segs);
+    tl_manifest_builder_t mb;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    for (size_t i = 0; i < B; i++) {
+        tl_record_t rec = {(tl_ts_t)(i * 100), (tl_handle_t)(i + 1)};
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &rec, 1, 256, rec.ts, rec.ts + 100, false, 1, &segs[i]));
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l1(&mb, segs[i]));
+    }
+    tl_manifest_t* base = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_record_t r0 = {B * 100, 1};
+    tl_segment_t* l0 = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, &r0, 1, NULL, 0, 256, 2, &l0));
+    tl_manifest_t* flushed = NULL;
+    uint64_t flush_cmps = f047_order_compares(&alloc, base, l0, NULL, NULL, 0, &flushed);
+
+    tl_segment_t* rm[A];
+    tl_segment_t* add[A];
+    for (size_t k = 0; k < A; k++) {
+        size_t i = (A - 1 - k) * (B / A);   /* reverse window order */
+        tl_record_t rec = {(tl_ts_t)(i * 100 + 1), (tl_handle_t)(i + 1)};
+        rm[k] = segs[i];
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l1(&alloc, &rec, 1, 256, (tl_ts_t)(i * 100),
+                                                      (tl_ts_t)(i * 100 + 100), false, 3, &add[k]));
+    }
+    tl_manifest_t* compacted = NULL;
+    uint64_t compact_cmps = f047_order_compares(&alloc, flushed, NULL, rm, add, A, &compacted);
+    bool placed = compacted != NULL && tl_manifest_validate(compacted) && tl_manifest_l1_count(compacted) == B;
+    for (size_t k = 0; placed && k < A; k++) {
+        size_t i = (A - 1 - k) * (B / A);
+        placed = tl_manifest_l1_get(compacted, (uint32_t)i) == add[k];
+    }
+
+    tl_manifest_release(compacted);
+    tl_manifest_release(flushed);
+    tl_manifest_release(base);
+    tl_segment_release(l0);
+    for (size_t k = 0; k < A; k++) {
+        tl_segment_release(add[k]);
+    }
+    for (size_t i = 0; i < B; i++) {
+        tl_segment_release(segs[i]);
+    }
+    free(segs);
+    tl__alloc_destroy(&alloc);
+
+    char msg[160];
+    snprintf(msg, sizeof msg, "L1 sort comparisons over %d L1 segments: %llu for a flush, want 0",
+             (int)B, (unsigned long long)flush_cmps);
+    TEST_ASSERT_MSG(flush_cmps == 0, msg);
+    /* The additions' sort alone: the heap sort's bound 2 A log2 A + 2 A is 1,529 */
+    snprintf(msg, sizeof msg, "L1 sort comparisons for %d L1 additions: %llu, want < 1600",
+             (int)A, (unsigned long long)compact_cmps);
+    TEST_ASSERT_MSG(compact_cmps < 1600, msg);
+    TEST_ASSERT_MSG(placed, "the additions are not in window order among the kept L1 segments");
+}
+#endif /* TL_TEST_HOOKS */
+
+/* F-044: an L0 addition goes in by generation among the kept L0 segments, not
+ * at the end. Generations wrap modulo 2^32 (F-197): base
+ * L0 {MAX - 1, 1}, additions 0 and MAX, in that order. */
+TEST_DECLARE(f044_builder_places_l0_by_generation) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    tl_record_t r[1] = {{10, 1}};
+    const uint32_t gens[4] = {UINT32_MAX - 1, UINT32_MAX, 0, 1};   /* oldest first */
+    tl_segment_t* s[4] = {NULL, NULL, NULL, NULL};
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, r, 1, NULL, 0, 256, gens[i], &s[i]));
+    }
+
+    tl_manifest_builder_t mb;
+    tl_manifest_t* base = NULL;
+    tl_manifest_t* m = NULL;
+    tl_manifest_builder_init(&mb, &alloc, NULL);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[0]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[3]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &base));
+    tl_manifest_builder_destroy(&mb);
+
+    tl_manifest_builder_init(&mb, &alloc, base);
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[2]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, s[1]));
+    TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+    tl_manifest_builder_destroy(&mb);
+
+    TEST_ASSERT_EQ(4, tl_manifest_l0_count(m));
+    for (uint32_t i = 0; i < 4; i++) {
+        TEST_ASSERT_PTR_EQ(s[i], tl_manifest_l0_get(m, i));
+    }
+    TEST_ASSERT(tl_manifest_validate(m));
+
+    tl_manifest_release(m);
+    tl_manifest_release(base);
+    for (int i = 0; i < 4; i++) {
+        tl_segment_release(s[i]);
+    }
     tl__alloc_destroy(&alloc);
 }
 
@@ -1771,13 +2335,10 @@ TEST_DECLARE(storage_segment_build_l1_enomem_every_alloc_cleanup) {
 }
 
 /*===========================================================================
- * Debug Validation Tests (Internal API)
+ * Validation Tests (Internal API)
  *
- * These validation functions are only available in debug builds.
  * They test internal invariants that may change with implementation.
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 TEST_DECLARE(storage_page_validate_correct) {
     tl_alloc_ctx_t alloc;
@@ -1879,13 +2440,40 @@ TEST_DECLARE(storage_manifest_validate_correct) {
     tl__alloc_destroy(&alloc);
 }
 
-#endif /* TL_DEBUG */
+/* F-112: the segment count clamps at 0 when deductions exceed the gross count
+ * (a non-canonical list: two identical deletes over all ten records). Before,
+ * a TL_ASSERT came first: Debug aborted, Release could drop the clamp and wrap. */
+TEST_DECLARE(f112_count_segment_overlapping_tombstones_clamps) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+
+    tl_record_t records[10];
+    for (int i = 0; i < 10; i++) {
+        records[i].ts = (tl_ts_t)i;
+        records[i].handle = (tl_handle_t)(i + 1);
+    }
+    tl_segment_t* seg = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&alloc, records, 10, NULL, 0,
+                                                   TL_DEFAULT_TARGET_PAGE_BYTES, 1, &seg));
+    TEST_ASSERT(tl_segment_applied_seq(seg) < 5);
+
+    const tl_interval_t tombs[2] = {
+        {.start = 0, .end = 10, .end_unbounded = false, .max_seq = 5},
+        {.start = 0, .end = 10, .end_unbounded = false, .max_seq = 5},
+    };
+    TEST_ASSERT_EQ(0, tl__visible_records_in_segment_range(seg, tombs, 2, 0, 10, false));
+    TEST_ASSERT_EQ(0, tl__visible_records_in_segment_range(seg, tombs, 2, TL_TS_MIN, 0, true));
+
+    tl_segment_release(seg);
+    tl__alloc_destroy(&alloc);
+}
 
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
 
 void run_storage_internal_tests(void) {
+    RUN_TEST(f112_count_segment_overlapping_tombstones_clamps);
     /* Window mapping tests */
     RUN_TEST(storage_window_default_size);
     RUN_TEST(storage_window_default_size_unknown_enum);
@@ -1898,12 +2486,12 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_window_bounds_negative_id);
     RUN_TEST(storage_window_ts_max_unbounded);
     RUN_TEST(storage_window_id_overflow_underflow);
+    RUN_TEST(f023_f024_window_grid_total_and_consistent);
     RUN_TEST(storage_window_id_zero_size_invalid);
     RUN_TEST(storage_window_id_negative_size_invalid);
     RUN_TEST(storage_window_bounds_zero_size_degenerate);
     RUN_TEST(storage_window_bounds_negative_size_degenerate);
-    RUN_TEST(storage_floor_div_zero_divisor_safe);
-    RUN_TEST(storage_floor_div_negative_divisor_safe);
+    RUN_TEST(f104_the_grid_maps_and_splits);
 
     /* Page tests */
     RUN_TEST(storage_page_builder_single_page);
@@ -1938,6 +2526,7 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_segment_build_l1_unbounded_mismatch_invalid);
     RUN_TEST(storage_segment_build_l1_unbounded_valid);
     RUN_TEST(storage_segment_refcnt_acquire_release);
+    RUN_TEST(f103_segment_from_pages);
     RUN_TEST(storage_segment_tombstones_imm);
     RUN_TEST(storage_segment_l0_bounds_include_tombstones);
     RUN_TEST(storage_segment_l0_bounds_tombstones_extend_max);
@@ -1959,9 +2548,16 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_manifest_builder_remove_l0);
     RUN_TEST(storage_manifest_l1_find_first_overlap);
     RUN_TEST(storage_manifest_l1_find_first_overlap_sparse);
+    RUN_TEST(f045_manifest_l1_find_window);
     RUN_TEST(storage_manifest_bounds_cached);
     RUN_TEST(storage_manifest_builder_remove_nonexistent);
     RUN_TEST(storage_manifest_builder_remove_duplicate);
+    RUN_TEST(f047_builder_rejects_every_invalid_list);
+    RUN_TEST(f047_builder_cost_is_flat);
+#ifdef TL_TEST_HOOKS
+    RUN_TEST(f047_build_merges_l1_instead_of_sorting);
+#endif
+    RUN_TEST(f044_builder_places_l0_by_generation);
 
     /* Edge case tests */
     RUN_TEST(storage_segment_build_l0_invalid_tombstone_interval);
@@ -1971,12 +2567,10 @@ void run_storage_internal_tests(void) {
     RUN_TEST(storage_segment_build_l0_enomem_every_alloc_cleanup);
     RUN_TEST(storage_segment_build_l1_enomem_every_alloc_cleanup);
 
-#ifdef TL_DEBUG
-    /* Debug validation tests (5 tests) */
+    /* Validation tests (5 tests) */
     RUN_TEST(storage_page_validate_correct);
     RUN_TEST(storage_catalog_validate_correct);
     RUN_TEST(storage_segment_validate_l0);
     RUN_TEST(storage_segment_validate_l1);
     RUN_TEST(storage_manifest_validate_correct);
-#endif
 }

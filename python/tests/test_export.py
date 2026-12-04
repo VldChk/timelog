@@ -211,11 +211,11 @@ def test_to_numpy_tombstone_filtering(log):
 def test_to_numpy_ts_extremes(log):
     log[TL_TS_MIN] = 1.0
     log[0] = 2.0
-    log[TL_TS_MAX] = 3.0
-    ts, vals = log.to_numpy()                        # t2=None includes TS_MAX
-    np.testing.assert_array_equal(ts, [TL_TS_MIN, 0, TL_TS_MAX])
-    ts, _ = log.to_numpy(t2=TL_TS_MAX)               # bounded t2 excludes it
-    np.testing.assert_array_equal(ts, [TL_TS_MIN, 0])
+    log[TL_TS_MAX - 1] = 3.0                         # the largest stamp (D5), exempt from the unit warning (F-216)
+    ts, vals = log.to_numpy()
+    np.testing.assert_array_equal(ts, [TL_TS_MIN, 0, TL_TS_MAX - 1])
+    ts, _ = log.to_numpy(t2=TL_TS_MAX)               # a bounded t2 = TL_TS_MAX reaches every record
+    np.testing.assert_array_equal(ts, [TL_TS_MIN, 0, TL_TS_MAX - 1])
 
 
 @requires_numpy
@@ -377,7 +377,11 @@ def test_to_numpy_error_row_note_across_chunks(log, monkeypatch):
     assert any("row 13 of 20" in n for n in getattr(exc_info.value, "__notes__", []))
 
 
-@pytest.mark.parametrize("exc_type", [RuntimeError, LookupError])
+class _AppMemoryError(MemoryError):
+    """An app's own MemoryError: never CPython's shared one, so it keeps its row note (dur-s-4)."""
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, LookupError, _AppMemoryError])
 @requires_numpy
 def test_to_numpy_custom_exception_gets_note(log, exc_type):
     # The row note is attached whatever the conversion failure's type is —
@@ -389,6 +393,18 @@ def test_to_numpy_custom_exception_gets_note(log, exc_type):
     assert any("row 1 of 2" in n for n in getattr(exc_info.value, "__notes__", []))
     log.close()
     assert log.closed
+
+
+@requires_numpy
+def test_f268_to_numpy_notes_no_memory_error(log):
+    # dur-r-4: a plain MemoryError may be CPython's shared one, which a later extend() raises in its input's place,
+    # so to_numpy()'s row note there would ride out on another call's error (F-268).
+    err = MemoryError()
+    log[1] = 1.0
+    log[2] = _RaisingValue(err)
+    with pytest.raises(MemoryError) as exc_info:
+        log.to_numpy()
+    assert exc_info.value is err and getattr(err, "__notes__", None) is None
 
 
 class _AppendingValue:
@@ -479,3 +495,9 @@ def test_export_1m_smoke():
         print(f"\nto_numpy 1M: {dt_numpy*1000:.1f}ms  to_dict 1M: {dt_dict*1000:.1f}ms")
     finally:
         lg.close()
+
+
+def test_f230_to_numpy_without_numpy_names_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", None)  # an import of it now raises ModuleNotFoundError
+    with Timelog(maintenance="disabled") as log, pytest.raises(ModuleNotFoundError, match=r"timelog-lib\[numpy\]"):
+        log.to_numpy()

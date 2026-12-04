@@ -138,6 +138,48 @@ static void stress_srand(uint32_t seed) {
     stress_rng_state = seed ? seed : 12345;
 }
 
+/* One reader query: a snapshot and up to `limit` records from TL_TS_MIN,
+ * checked for timestamp order. Any failure counts in error_count. */
+static bool stress_query_once(stress_test_ctx_t* ctx, size_t limit) {
+    tl_snapshot_t* snap = NULL;
+    tl_iter_t* it = NULL;
+    tl_status_t st = tl_snapshot_acquire(ctx->tl, &snap);
+    bool ok = st == TL_OK && tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK;
+    tl_record_t rec;
+    tl_ts_t prev_ts = TL_TS_MIN;
+    for (size_t n = 0; ok && n < limit && (st = tl_iter_next(it, &rec)) == TL_OK; n++) {
+        ok = rec.ts >= prev_ts;
+        prev_ts = rec.ts;
+    }
+    ok = ok && (st == TL_OK || st == TL_EOF);
+    tl_iter_destroy(it);
+    if (snap != NULL) {
+        tl_snapshot_release(snap);
+    }
+    if (!ok) {
+        tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
+    }
+    return ok;
+}
+
+/* The records a full scan of snap returns, if they are exactly (ts, handle)
+ * = (0, 0), (1, 1), ..., (n-1, n-1): the one in-order writer of each test
+ * stores handle == ts, and the read path lost, repeated or reordered none and
+ * gave none another record's handle; UINT64_MAX otherwise or on an error
+ * (F-116, cp2b-v-5). */
+static uint64_t stress_scan_sequence(const tl_snapshot_t* snap) {
+    tl_iter_t* it = NULL;
+    uint64_t n = 0;
+    tl_record_t rec;
+    tl_status_t st = tl_iter_since(snap, TL_TS_MIN, &it);
+    while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK && rec.ts == (tl_ts_t)n &&
+           rec.handle == (tl_handle_t)n) {
+        n++;
+    }
+    tl_iter_destroy(it);
+    return st == TL_EOF ? n : UINT64_MAX;
+}
+
 /*===========================================================================
  * Stress Tests
  *===========================================================================*/
@@ -181,10 +223,6 @@ static void* stress_single_writer_thread(void* arg) {
     tl_ts_t ts = tctx->ts_base;
 
     for (size_t i = 0; i < tctx->records_to_append; i++) {
-        if (tl_atomic_load_relaxed_u32(&ctx->stop_flag)) {
-            break;
-        }
-
         tl_handle_t handle = (tl_handle_t)(tctx->thread_id * 1000000 + i);
 
         /* Acquire writer lock (single-writer contract) */
@@ -192,16 +230,14 @@ static void* stress_single_writer_thread(void* arg) {
         tl_status_t st = tl_append(ctx->tl, ts++, handle);
         tl_mutex_unlock(&ctx->writer_mu);
 
-        if (st == TL_OK) {
+        if (st == TL_OK || st == TL_EBUSY) {
+            /* TL_EBUSY: the record IS stored (backpressure only); never retry. */
             appended++;
-        } else if (st == TL_EBUSY) {
-            /* TL_EBUSY: Record WAS inserted, but backpressure occurred.
-             * DO NOT retry (i--) - would create duplicate. Count as success. */
-            appended++;
-            tl_atomic_fetch_add_u64(&ctx->backpressure_count, 1, TL_MO_RELAXED);
-            tl_sleep_ms(1);  /* Brief backoff before next insert */
+            if (st == TL_EBUSY) {
+                tl_atomic_fetch_add_u64(&ctx->backpressure_count, 1, TL_MO_RELAXED);
+                tl_sleep_ms(1);  /* Brief backoff before next insert */
+            }
         } else {
-            /* Unexpected error */
             tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
         }
     }
@@ -226,40 +262,13 @@ static void* stress_query_thread(void* arg) {
         tl_thread_yield();
     }
 
+    /* do-while: a reader completes a query even when the writer is done before
+     * the reader first runs (one CPU), so queries > 0 cannot flake (F-116). */
     size_t queries = 0;
-    for (size_t i = 0; i < tctx->queries_to_run; i++) {
-        if (tl_atomic_load_relaxed_u32(&ctx->stop_flag)) {
-            break;
-        }
-
-        tl_snapshot_t* snap = NULL;
-        tl_status_t st = tl_snapshot_acquire(ctx->tl, &snap);
-        if (st != TL_OK) {
-            tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-            continue;
-        }
-
-        tl_iter_t* it = NULL;
-        st = tl_iter_since(snap, TL_TS_MIN, &it);
-        if (st == TL_OK) {
-            /* Iterate through some records */
-            tl_record_t rec;
-            size_t count = 0;
-            tl_ts_t prev_ts = TL_TS_MIN;
-            while (tl_iter_next(it, &rec) == TL_OK && count < 100) {
-                /* Verify ordering invariant */
-                if (rec.ts < prev_ts) {
-                    tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-                }
-                prev_ts = rec.ts;
-                count++;
-            }
-            tl_iter_destroy(it);
-            queries++;
-        }
-
-        tl_snapshot_release(snap);
-    }
+    do {
+        queries += stress_query_once(ctx, 100);
+    } while (queries < tctx->queries_to_run &&
+             !tl_atomic_load_relaxed_u32(&ctx->stop_flag));
 
     tl_atomic_fetch_add_u64(&ctx->total_queries, queries, TL_MO_RELAXED);
     return NULL;
@@ -331,24 +340,25 @@ TEST_DECLARE(stress_high_volume_append_query) {
     uint32_t errors = tl_atomic_load_relaxed_u32(&ctx.error_count);
     uint64_t backpressure = tl_atomic_load_relaxed_u64(&ctx.backpressure_count);
 
-    TEST_ASSERT(appends > 0);
-    TEST_ASSERT(queries > 0);
     TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_EQ_U64(total_records, appends);  /* every append stored */
+    TEST_ASSERT(queries > 0);
 
     /* Backpressure is acceptable, but log it */
     if (backpressure > 0) {
         printf("    [INFO] Backpressure events: %llu\n", (unsigned long long)backpressure);
     }
 
-    /* Verify data integrity - all records should be queryable */
+    /* No data loss: a full scan returns every stored record (ts 0..n-1),
+     * exactly once and in order; the count agrees */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    TEST_ASSERT_EQ_U64(appends, stress_scan_sequence(snap));
 
     tl_stats_t stats;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
-    /* records_estimate should be approximately appends */
-    TEST_ASSERT(stats.records_estimate >= appends / 2);  /* Allow some variance */
+    TEST_ASSERT_EQ_U64(appends, stats.records_estimate);
 
     tl_snapshot_release(snap);
 
@@ -405,33 +415,24 @@ TEST_DECLARE(stress_heavy_ooo_ingestion) {
     }
 
     /* Insert in shuffled order */
-    size_t inserted = 0;
     size_t backpressure_count = 0;
 
     for (size_t i = 0; i < record_count; i++) {
         tl_status_t st = tl_append(tl, timestamps[i], (tl_handle_t)(i + 1));
-        if (st == TL_OK) {
-            inserted++;
-        } else if (st == TL_EBUSY) {
-            /* TL_EBUSY: Record WAS inserted, but backpressure occurred.
-             * DO NOT retry - would create duplicate. Count as success. */
-            inserted++;
+        /* TL_EBUSY: the record IS stored (backpressure only); never retry.
+         * Any other status is a failure. */
+        TEST_ASSERT(st == TL_OK || st == TL_EBUSY);
+        if (st == TL_EBUSY) {
             backpressure_count++;
             tl_sleep_ms(1);  /* Brief backoff before next insert */
-        } else {
-            /* Unexpected failure - record NOT inserted, skip */
-            printf("    [WARN] Append failed with %d at i=%zu\n", st, i);
         }
     }
-
-    /* Allow some tolerance for failures, but most should succeed */
-    TEST_ASSERT(inserted >= record_count * 9 / 10);  /* At least 90% */
 
     if (backpressure_count > 0) {
         printf("    [INFO] Backpressure events: %zu\n", backpressure_count);
     }
 
-    /* Verify all inserted records are present and sorted */
+    /* Verify every record is present and sorted */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
 
@@ -449,7 +450,7 @@ TEST_DECLARE(stress_heavy_ooo_ingestion) {
         count++;
     }
 
-    TEST_ASSERT_EQ(inserted, count);
+    TEST_ASSERT_EQ_SIZE(record_count, count);
 
     tl_iter_destroy(it);
     TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
@@ -475,7 +476,8 @@ TEST_DECLARE(stress_heavy_ooo_ingestion) {
  * - Short mode: 1 writer, 1 reader, 500 operations
  *
  * This test validates:
- * - Correct tombstone filtering under pressure
+ * - Correct tombstone filtering under pressure: the writer mirrors every
+ *   stored write in a model, and the final scan must equal it (F-116)
  * - No race conditions in tombstone handling
  * - Query consistency during deletes
  *---------------------------------------------------------------------------*/
@@ -483,6 +485,7 @@ typedef struct {
     stress_test_ctx_t* ctx;
     int                thread_id;
     size_t             operations;
+    test_model_t*      model;       /* writer only */
 } stress_churn_thread_ctx_t;
 
 static void* stress_churn_writer_thread(void* arg) {
@@ -498,41 +501,35 @@ static void* stress_churn_writer_thread(void* arg) {
     stress_srand((uint32_t)(tctx->thread_id * 1000 + 1));
     size_t appends = 0;
     size_t deletes = 0;
+    test_model_t* m = tctx->model;
 
     for (size_t i = 0; i < tctx->operations; i++) {
-        if (tl_atomic_load_relaxed_u32(&ctx->stop_flag)) {
-            break;
-        }
-
         uint32_t op = stress_rand() % 3;
         tl_ts_t ts_base = (tl_ts_t)(stress_rand() % 10000) * 100;
+        tl_ts_t ts = ts_base + (tl_ts_t)i;
+        tl_handle_t h = (tl_handle_t)(tctx->thread_id * 100000 + i);
 
-        /* Hold writer lock for entire operation (single-writer contract) */
+        /* Writer lock around the engine call (single-writer contract) */
         tl_mutex_lock(&ctx->writer_mu);
-
-        tl_status_t st;
-        if (op == 0 || op == 1) {
-            /* Append */
-            st = tl_append(ctx->tl, ts_base + (tl_ts_t)i,
-                           (tl_handle_t)(tctx->thread_id * 100000 + i));
-            if (st == TL_OK) {
-                appends++;
-            } else if (st == TL_EBUSY) {
-                tl_atomic_fetch_add_u64(&ctx->backpressure_count, 1, TL_MO_RELAXED);
-            }
-        } else {
-            /* Delete range */
-            tl_ts_t t1 = ts_base;
-            tl_ts_t t2 = ts_base + 500;
-            st = tl_delete_range(ctx->tl, t1, t2);
-            if (st == TL_OK) {
-                deletes++;
-            } else if (st == TL_EBUSY) {
-                tl_atomic_fetch_add_u64(&ctx->backpressure_count, 1, TL_MO_RELAXED);
-            }
-        }
-
+        tl_status_t st = (op < 2) ? tl_append(ctx->tl, ts, h)
+                                  : tl_delete_range(ctx->tl, ts_base, ts_base + 500);
         tl_mutex_unlock(&ctx->writer_mu);
+
+        /* TL_EBUSY: the write IS applied (backpressure only); never retry. */
+        if (st != TL_OK && st != TL_EBUSY) {
+            tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
+            continue;
+        }
+        if (st == TL_EBUSY) {
+            tl_atomic_fetch_add_u64(&ctx->backpressure_count, 1, TL_MO_RELAXED);
+        }
+        if (op < 2) {
+            m->recs[m->len++] = (tl_record_t){ .ts = ts, .handle = h };
+            appends++;
+        } else {
+            test_model_delete(m, ts_base, ts_base + 500);
+            deletes++;
+        }
     }
 
     tl_atomic_fetch_add_u64(&ctx->total_appends, appends, TL_MO_RELAXED);
@@ -550,40 +547,12 @@ static void* stress_churn_reader_thread(void* arg) {
         tl_thread_yield();
     }
 
+    /* do-while: at least one query per reader, even when the writer is done
+     * before the reader first runs (F-116). */
     size_t queries = 0;
-
-    while (!tl_atomic_load_relaxed_u32(&ctx->stop_flag)) {
-        tl_snapshot_t* snap = NULL;
-        tl_status_t st = tl_snapshot_acquire(ctx->tl, &snap);
-        if (st != TL_OK) {
-            continue;
-        }
-
-        /* Iterate through records to validate tombstone filtering */
-        tl_iter_t* it = NULL;
-        st = tl_iter_since(snap, TL_TS_MIN, &it);
-        if (st == TL_OK) {
-            tl_record_t rec;
-            size_t count = 0;
-            tl_ts_t prev_ts = TL_TS_MIN;
-
-            while (tl_iter_next(it, &rec) == TL_OK) {
-                /* Verify ordering invariant (even with tombstones) */
-                if (rec.ts < prev_ts) {
-                    tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
-                }
-                prev_ts = rec.ts;
-                count++;
-
-                /* Limit iteration to avoid blocking too long */
-                if (count >= 1000) break;
-            }
-            tl_iter_destroy(it);
-            queries++;
-        }
-
-        tl_snapshot_release(snap);
-    }
+    do {
+        queries += stress_query_once(ctx, 1000);
+    } while (!tl_atomic_load_relaxed_u32(&ctx->stop_flag));
 
     tl_atomic_fetch_add_u64(&ctx->total_queries, queries, TL_MO_RELAXED);
     return NULL;
@@ -608,11 +577,15 @@ TEST_DECLARE(stress_delete_churn) {
     const int num_readers = short_stress_mode() ? 1 : 2;
     const size_t ops_per_writer = get_stress_iterations(2000, 500);
 
+    test_model_t model = { .recs = malloc(ops_per_writer * sizeof(tl_record_t)), .len = 0 };
+    TEST_ASSERT_NOT_NULL(model.recs);
+
     /* Single writer thread */
     stress_churn_thread_ctx_t writer_ctx = {
         .ctx = &ctx,
         .thread_id = 0,
-        .operations = ops_per_writer
+        .operations = ops_per_writer,
+        .model = &model
     };
     tl_thread_t writer;
     TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&writer, stress_churn_writer_thread, &writer_ctx));
@@ -624,6 +597,7 @@ TEST_DECLARE(stress_delete_churn) {
         reader_ctx[i].ctx = &ctx;
         reader_ctx[i].thread_id = i + 1;
         reader_ctx[i].operations = 0;  /* Readers run until stop_flag */
+        reader_ctx[i].model = NULL;
         TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&readers[i], stress_churn_reader_thread, &reader_ctx[i]));
     }
 
@@ -652,20 +626,25 @@ TEST_DECLARE(stress_delete_churn) {
     uint32_t errors = tl_atomic_load_relaxed_u32(&ctx.error_count);
     uint64_t backpressure = tl_atomic_load_relaxed_u64(&ctx.backpressure_count);
 
+    TEST_ASSERT_EQ(0, errors);
+    TEST_ASSERT_EQ_U64(ops_per_writer, appends + deletes);  /* every write applied */
     TEST_ASSERT(appends > 0);
     TEST_ASSERT(deletes > 0);
     TEST_ASSERT(queries > 0);  /* Readers did run */
-    TEST_ASSERT_EQ(0, errors);
 
     if (backpressure > 0) {
         printf("    [INFO] Backpressure events: %llu\n", (unsigned long long)backpressure);
     }
 
-    /* Validate structure */
+    /* The final state is exactly the writer's model, and structurally valid */
     tl_snapshot_t* snap = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
-    TEST_ASSERT_STATUS(TL_OK, tl_validate(snap));
+    bool matches = test_model_matches(&model, snap);
+    tl_status_t valid = tl_validate(snap);
     tl_snapshot_release(snap);
+    free(model.recs);
+    TEST_ASSERT_MSG(matches, "final scan differs from the writer's model");
+    TEST_ASSERT_STATUS(TL_OK, valid);
 
     stress_ctx_destroy(&ctx);
     tl_close(tl);
@@ -710,39 +689,35 @@ TEST_DECLARE(stress_long_running_maintenance) {
     tl_ts_t ts = 0;
 
     /* Continuous operation for duration */
-    while ((tl_monotonic_ms() - start_ms) < duration_ms) {
+    for (size_t batch = 0; (tl_monotonic_ms() - start_ms) < duration_ms; batch++) {
         /* Batch of appends with error tracking */
         for (int i = 0; i < 100; i++) {
             tl_status_t st = tl_append(tl, ts++, (tl_handle_t)total_appends);
-            if (st == TL_OK) {
-                total_appends++;
-            } else if (st == TL_EBUSY) {
-                backpressure_count++;
-                tl_sleep_ms(1);  /* Backoff on backpressure */
+            if (st == TL_OK || st == TL_EBUSY) {
+                total_appends++;  /* TL_EBUSY: the record IS stored */
+                if (st == TL_EBUSY) {
+                    backpressure_count++;
+                    tl_sleep_ms(1);  /* Backoff on backpressure */
+                }
             } else {
                 error_count++;
             }
         }
 
-        /* Occasional queries with TL_TS_MIN */
-        if ((total_appends % 1000) == 0) {
+        /* Occasional full scans: each returns every record stored so far
+         * (one writer, so the number is exact) while the worker runs */
+        if ((batch % 10) == 0) {
             tl_snapshot_t* snap = NULL;
-            if (tl_snapshot_acquire(tl, &snap) == TL_OK) {
-                tl_iter_t* it = NULL;
-                if (tl_iter_since(snap, TL_TS_MIN, &it) == TL_OK) {
-                    tl_record_t rec;
-                    while (tl_iter_next(it, &rec) == TL_OK) {
-                        /* Just iterate */
-                    }
-                    tl_iter_destroy(it);
-                    total_queries++;
-                }
-                tl_snapshot_release(snap);
+            if (tl_snapshot_acquire(tl, &snap) != TL_OK ||
+                stress_scan_sequence(snap) != total_appends) {
+                error_count++;
             }
+            tl_snapshot_release(snap);
+            total_queries++;
         }
 
         /* Occasional explicit flush with error tracking */
-        if ((total_appends % 5000) == 0) {
+        if ((batch % 50) == 0) {
             tl_status_t st = tl_flush(tl);
             if (st != TL_OK && st != TL_EBUSY) {
                 error_count++;
@@ -761,11 +736,14 @@ TEST_DECLARE(stress_long_running_maintenance) {
     tl_stats_t stats;
     TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &stats));
 
-    /* Verify work was done */
+    /* Verify work was done: no record lost, the worker flushed and compacted */
+    TEST_ASSERT_EQ(0, error_count);  /* No unexpected errors, no short scan */
     TEST_ASSERT(total_appends > 0);
     TEST_ASSERT(total_queries > 0);
-    TEST_ASSERT(stats.records_estimate > 0);
-    TEST_ASSERT_EQ(0, error_count);  /* No unexpected errors */
+    TEST_ASSERT_EQ_U64(total_appends, stress_scan_sequence(snap));
+    TEST_ASSERT_EQ_U64(total_appends, stats.records_estimate);
+    TEST_ASSERT(stats.flushes_total > 0);
+    TEST_ASSERT(stats.compactions_total > 0);
 
     if (backpressure_count > 0) {
         printf("    [INFO] Backpressure events: %zu\n", backpressure_count);
@@ -793,8 +771,8 @@ void run_stress_tests(void) {
     }
 
     /* Stress tests - all respect single-writer contract */
-    RUN_TEST(stress_high_volume_append_query);
-    RUN_TEST(stress_heavy_ooo_ingestion);
-    RUN_TEST(stress_delete_churn);
-    RUN_TEST(stress_long_running_maintenance);
+    RUN_TEST_OR_EXIT(stress_high_volume_append_query);
+    RUN_TEST_OR_EXIT(stress_heavy_ooo_ingestion);
+    RUN_TEST_OR_EXIT(stress_delete_churn);
+    RUN_TEST_OR_EXIT(stress_long_running_maintenance);
 }

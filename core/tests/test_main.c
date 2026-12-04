@@ -2,6 +2,10 @@
 #include "timelog/timelog.h"
 #include <inttypes.h>
 #include <stdbool.h>
+#ifndef _WIN32
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 /*===========================================================================
  * Global Test Context
@@ -11,12 +15,44 @@ test_context_t g_test_ctx;
 static const char* g_test_filter;
 static bool test_name_in_list(const char* list, const char* name);
 
+/* Per-test watchdog (POSIX): a test still running after this long ends the
+ * run with exit code 124 instead of hanging until ctest's group timeout. The
+ * stuck test is the last "Running:" line, flushed before the test starts.
+ * The slowest test, the full-mode stress run, takes about 60 s. */
+#define TEST_WATCHDOG_SECONDS 300
+
+/* LeakSanitizer reads these suppressions itself, so a direct run of this binary
+ * on a Debug (ASan) tree needs no LSAN_OPTIONS (F-055): the two snapshot-lifetime
+ * misuse tests leak by design (.lsan-suppressions has the same entries). Default
+ * visibility: GCC's shared ASan runtime finds the hook only in .dynsym. */
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
+const char* __lsan_default_suppressions(void);
+const char* __lsan_default_suppressions(void) {
+    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\n"
+           "leak:test_lifetime_close_with_outstanding_debug_assert\n";
+}
+
+#ifndef _WIN32
+static void test_watchdog(int sig) {
+    static const char msg[] = "TIMEOUT: the test ran past the per-test watchdog\n";
+    (void)sig;
+    ssize_t n = write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+    (void)n;
+    _exit(124);
+}
+#endif
+
 /*===========================================================================
  * Test Framework Implementation
  *===========================================================================*/
 
 void test_init(void) {
     memset(&g_test_ctx, 0, sizeof(g_test_ctx));
+#ifndef _WIN32
+    signal(SIGALRM, test_watchdog);
+#endif
 }
 
 void test_run(const char* name, test_fn fn) {
@@ -31,7 +67,13 @@ void test_run(const char* name, test_fn fn) {
     int prev_failed = g_test_ctx.failed;
 
     /* Run the test */
+#ifndef _WIN32
+    alarm(TEST_WATCHDOG_SECONDS);
+#endif
     fn();
+#ifndef _WIN32
+    alarm(0);
+#endif
 
     /* If no failure was recorded, the test passed */
     if (g_test_ctx.failed == prev_failed) {
@@ -111,6 +153,13 @@ int test_report(void) {
            g_test_ctx.passed, g_test_ctx.failed);
     printf("========================================\n");
 
+    /* A selection that runs nothing must not pass (F-060) */
+    if (g_test_ctx.passed + g_test_ctx.failed == 0) {
+        printf("no tests ran (check TL_TEST_GROUPS / TL_TEST_FILTER; "
+               "stress needs TIMELOG_STRESS_TESTS=1)\n");
+        return 1;
+    }
+
     if (g_test_ctx.failed > 0) {
         printf("\nFailed tests:\n");
         for (int i = 0; i < g_test_ctx.count; i++) {
@@ -126,6 +175,19 @@ int test_report(void) {
     }
 
     return g_test_ctx.failed > 0 ? 1 : 0;
+}
+
+/* Prints the report and returns its status; after a failure it ends the
+ * process at once. A failed TEST_ASSERT returns without closing its
+ * instance, so its threads may still run, and the exit-time leak check would
+ * only report that instance again (CP1-C-11). */
+int test_finish(void) {
+    int rc = test_report();
+    if (rc != 0) {
+        fflush(stdout);
+        _Exit(rc);
+    }
+    return rc;
 }
 
 /*===========================================================================
@@ -184,6 +246,7 @@ extern void run_functional_tests(void);
 extern void run_api_semantics_tests(void);
 extern void run_snapshot_lifetime_tests(void);
 extern void run_invariants_tests(void);
+extern void run_alloc_sweep_tests(void);
 extern void run_concurrency_tests(void);
 extern void run_stress_tests(void);
 
@@ -216,6 +279,7 @@ static const test_suite_t k_test_suites[] = {
     { "api_semantics",     "[Functional] API Semantics",       run_api_semantics_tests },
     { "snapshot_lifetime", "[Functional] Snapshot Lifetime",   run_snapshot_lifetime_tests },
     { "invariants",        "[Functional] Invariants",          run_invariants_tests },
+    { "alloc_sweep",       "[Functional] Allocation Sweep",    run_alloc_sweep_tests },
     { "concurrency",       "[Concurrency] Thread Safety",      run_concurrency_tests },
     { "stress",            "[Stress] Load Testing",            run_stress_tests },
 };
@@ -350,5 +414,5 @@ int main(int argc, char* argv[]) {
         s->runner();
     }
 
-    return test_report();
+    return test_finish();
 }

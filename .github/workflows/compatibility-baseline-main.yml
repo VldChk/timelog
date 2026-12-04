@@ -7,8 +7,10 @@ on:
       - "core/**"
       - "bindings/**"
       - "python/**"
+      - "CMakeLists.txt"
       - "demo/ci/run_compat_baseline.py"
       - "pyproject.toml"
+      - "requirements-test.txt"
       - "docs/CI_TESTS.md"
       - ".github/workflows/compatibility-baseline-main.yml"
   workflow_dispatch:
@@ -17,10 +19,14 @@ concurrency:
   group: compatibility-baseline-main-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   compatibility-baseline:
     name: compatibility-baseline (${{ matrix.leg-label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -30,30 +36,29 @@ jobs:
             python-version: "3.14"
             compat-legs: "subinterpreters,stress"
             stress-tests: "1"
-            short-stress: "1"
           - leg-label: subinterpreters-3.14-windows
             os: windows-latest
             python-version: "3.14"
             compat-legs: "subinterpreters"
             stress-tests: "0"
-            short-stress: "0"
           # Layer B is supported (Py_mod_gil = Py_MOD_GIL_NOT_USED). The
-          # freethreading leg now runs both the Py_mod_gil-honored import
-          # check and the LLD §7.5-7.9 stress suite under short_stress
-          # so CI runtime stays bounded but races still surface.
+          # freethreading leg runs the Py_mod_gil-honored import check and
+          # the LLD §7.5-7.9 stress suite. Every leg runs the stress tests at
+          # full depth (F-083); no CI leg is a soak: the long soak runs locally.
           - leg-label: freethreading-3.14t-ubuntu
             os: ubuntu-latest
             python-version: "3.14t"
             compat-legs: "freethreading"
             stress-tests: "0"
-            short-stress: "1"
+            # The binding's test seams, which no wheel builds: the seam tests run after the baseline.
+            cmake-args: "-DCMAKE_C_FLAGS=-DTL_PY_MODULE_TEST_HOOKS"
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: true
@@ -77,9 +82,16 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          ${{ matrix.cmake-args }}
 
       - name: Build e2e targets
         run: cmake --build build --target timelog_e2e_build --config Release -j 2
+
+      # The C stress group at full depth (2 readers, 100k records, about 60 s),
+      # which the PR jobs run only in short mode (cp2b-c-10).
+      - name: C stress group at full depth
+        if: matrix.leg-label == 'subinterpreters-3.14-ubuntu'
+        run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog
 
       - name: Run compatibility baseline
         shell: bash
@@ -91,7 +103,6 @@ jobs:
           cmake -E env \
             "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
             "TIMELOG_STRESS_TESTS=${{ matrix.stress-tests }}" \
-            "TIMELOG_SHORT_STRESS=${{ matrix.short-stress }}" \
             python demo/ci/run_compat_baseline.py \
               --legs "${{ matrix.compat-legs }}" \
               --summary-json "${RUNNER_TEMP}/compatibility-${{ matrix.leg-label }}.json" \
@@ -100,9 +111,19 @@ jobs:
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
 
+      # The deadlock, stall and lifecycle tests the test seams drive; TL_REQUIRE_TEST_HOOKS=1 fails, not skips, a
+      # seam test whose build has no seams.
+      - name: Seam tests (freethreading leg only)
+        if: (success() || failure()) && matrix.leg-label == 'freethreading-3.14t-ubuntu'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python
+          PYTHON_GIL: "0"
+          TL_REQUIRE_TEST_HOOKS: "1"
+        run: python -m pytest python/tests/test_ft_deadlocks.py python/tests/test_concurrency_stalls.py -q -rs
+
       - name: Upload compatibility baseline artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: compatibility-baseline-main-${{ matrix.leg-label }}
           path: |

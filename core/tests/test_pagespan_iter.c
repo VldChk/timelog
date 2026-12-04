@@ -16,6 +16,7 @@
 #include "test_harness.h"
 #include "timelog/timelog.h"
 #include "query/tl_pagespan_iter.h"
+#include "storage/tl_manifest.h"   /* F-228: the L1 visits counter */
 
 #include <stdbool.h>
 #include <string.h>
@@ -510,6 +511,83 @@ TEST_DECLARE(pagespan_range_no_overlap_returns_eof) {
 }
 
 /*===========================================================================
+ * Unbounded Upper End (1 test, F-010)
+ *===========================================================================*/
+
+/* The rows the iterator yields, in its order, up to cap; -1 on an iterator error. */
+static int span_rows(tl_timelog_t* tl, tl_ts_t t1, tl_ts_t t2, uint32_t flags, tl_ts_t* out, int cap) {
+    tl_pagespan_iter_t* it = NULL;
+    if (tl_pagespan_iter_open(tl, t1, t2, flags, NULL, &it) != TL_OK) {
+        return -1;
+    }
+    int n = 0;
+    tl_pagespan_view_t v;
+    tl_status_t st;
+    while ((st = tl_pagespan_iter_next(it, &v)) == TL_OK) {
+        for (uint32_t i = 0; i < v.len && n < cap; i++) {
+            out[n++] = v.ts[i];
+        }
+        tl_pagespan_view_release(&v);
+    }
+    tl_pagespan_iter_close(it);
+    return st == TL_EOF ? n : -1;
+}
+
+/**
+ * F-010: TL_PAGESPAN_T2_UNBOUNDED makes the range [t1, +inf): t2 is not read.
+ * With no record at TL_TS_MAX (D5) it yields what t2 = TL_TS_MAX yields, the
+ * records at TL_TS_MAX - 1 included: the last row of an L0 segment and an L1
+ * segment of its own (where the L1 scan stops early for a bounded t2).
+ */
+TEST_DECLARE(f010_pagespan_t2_unbounded_does_not_read_t2) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;   /* fixed: the picker would fit both records in one window */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+
+    /* L1: a segment at 0 and one holding only TL_TS_MAX - 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 0, 1));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 2));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    while (tl_maint_step(tl) == TL_OK) {}
+    /* L0: a segment whose last row is TL_TS_MAX - 1 */
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 2, 3));
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, TL_TS_MAX - 1, 4));
+    TEST_ASSERT_STATUS(TL_EINVAL, tl_append(tl, TL_TS_MAX, 5));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+
+    tl_snapshot_t* snap = NULL;
+    tl_stats_t stats;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_status_t st = tl_stats(snap, &stats);
+    tl_snapshot_release(snap);
+
+    const uint32_t unb = TL_PAGESPAN_DEFAULT | TL_PAGESPAN_T2_UNBOUNDED;
+    const tl_ts_t want[4] = {0, TL_TS_MAX - 1, TL_TS_MAX - 2, TL_TS_MAX - 1};  /* L1 by window, then L0 */
+    tl_ts_t rows[8], bounded_rows[8], scratch[8];
+    int bounded = span_rows(tl, 0, TL_TS_MAX, 0, bounded_rows, 8);
+    int all = span_rows(tl, 0, TL_TS_MAX, unb, rows, 8);
+    int t2_ignored = span_rows(tl, 0, TL_TS_MIN, unb, scratch, 8);
+    int top = span_rows(tl, TL_TS_MAX - 1, TL_TS_MAX, 0, scratch, 8);
+    int at_max = span_rows(tl, TL_TS_MAX, TL_TS_MAX, unb, scratch, 8);
+    tl_close(tl);
+
+    TEST_ASSERT_STATUS(TL_OK, st);
+    TEST_ASSERT_MSG(stats.segments_l1 == 2 && stats.segments_l0 == 1,
+                    "trigger not reached: want 2 L1 segments and 1 L0 segment");
+    TEST_ASSERT_EQ(4, bounded);     /* [0, TL_TS_MAX) holds every record */
+    TEST_ASSERT_EQ(4, all);
+    TEST_ASSERT(memcmp(rows, want, sizeof(want)) == 0);
+    TEST_ASSERT(memcmp(bounded_rows, want, sizeof(want)) == 0);
+    TEST_ASSERT_EQ(4, t2_ignored);  /* a bounded [0, TL_TS_MIN) would be empty */
+    TEST_ASSERT_EQ(2, top);         /* [TL_TS_MAX - 1, TL_TS_MAX): both top rows */
+    TEST_ASSERT_EQ(0, at_max);      /* [TL_TS_MAX, +inf) holds nothing */
+}
+
+/*===========================================================================
  * Owner Refcounting (2 tests)
  *===========================================================================*/
 
@@ -831,6 +909,65 @@ TEST_DECLARE(pagespan_stress_many_segments) {
     tl_close(tl);
 }
 
+/* F-228: a page-span read began its L1 walk at the first segment, so one over
+ * the last window stepped over every earlier segment: page_spans() and views()
+ * of a late window cost O(S) in L1 segments. It starts at the first segment
+ * that reaches t1 now: it visits as many at 500 segments as at 8,000. */
+TEST_DECLARE(f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000) {
+    static const size_t sizes[2] = {500, 8000};
+    uint64_t visits[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+        size_t n = sizes[k];
+        tl_config_t cfg;
+        tl_config_init_defaults(&cfg);
+        cfg.maintenance_mode = TL_MAINT_DISABLED;
+        cfg.window_size = 1;                        /* one L1 segment per record */
+        cfg.memtable_max_bytes = (size_t)64 << 20;
+        tl_timelog_t* tl = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+        for (size_t i = 0; i < n; i++) {
+            TEST_ASSERT_STATUS(TL_OK, tl_append(tl, (tl_ts_t)i, (tl_handle_t)i + 1));
+        }
+        TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+        TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+        tl_status_t st;
+        while ((st = tl_maint_step(tl)) == TL_OK) {}
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        tl_snapshot_t* snap = NULL;
+        tl_stats_t s;
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+        TEST_ASSERT_STATUS(TL_OK, tl_stats(snap, &s));
+        tl_snapshot_release(snap);
+        TEST_ASSERT_MSG(s.segments_l1 == n && s.segments_l0 == 0,
+                        "trigger not reached: no log of one L1 segment per record");
+
+        tl_atomic_store_relaxed_u64(&tl_test_l1_visits, 0);
+        tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
+        tl_pagespan_iter_t* it = NULL;
+        st = tl_pagespan_iter_open(tl, (tl_ts_t)n - 2, (tl_ts_t)n, 0, NULL, &it);
+        tl_ts_t seen[2];
+        size_t got = 0;
+        tl_pagespan_view_t view;
+        while (st == TL_OK && (st = tl_pagespan_iter_next(it, &view)) == TL_OK) {
+            for (uint32_t i = 0; i < view.len && got < 2; i++) {
+                seen[got++] = view.ts[i];
+            }
+            tl_pagespan_view_release(&view);
+        }
+        tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
+        visits[k] = tl_atomic_load_relaxed_u64(&tl_test_l1_visits);
+        TEST_ASSERT_STATUS(TL_EOF, st);
+        TEST_ASSERT_EQ_SIZE(2, got);
+        TEST_ASSERT(seen[0] == (tl_ts_t)n - 2 && seen[1] == (tl_ts_t)n - 1);
+        tl_pagespan_iter_close(it);
+        tl_close(tl);
+    }
+    char msg[160];
+    snprintf(msg, sizeof(msg), "F-228: a span over the last two windows visited %llu L1 segments at 500 and %llu "
+             "at 8,000", (unsigned long long)visits[0], (unsigned long long)visits[1]);
+    TEST_ASSERT_MSG(visits[0] == visits[1], msg);
+}
+
 /*===========================================================================
  * Test Registration
  *===========================================================================*/
@@ -862,6 +999,9 @@ void run_pagespan_iter_tests(void) {
     RUN_TEST(pagespan_range_excludes_earlier_segments);
     RUN_TEST(pagespan_range_no_overlap_returns_eof);
 
+    /* Unbounded Upper End */
+    RUN_TEST(f010_pagespan_t2_unbounded_does_not_read_t2);
+
     /* Owner Refcounting */
     RUN_TEST(pagespan_owner_refcount_incremented_per_view);
     RUN_TEST(pagespan_views_valid_after_iter_close);
@@ -877,4 +1017,5 @@ void run_pagespan_iter_tests(void) {
 
     /* Stress */
     RUN_TEST(pagespan_stress_many_segments);
+    RUN_TEST(f228_late_window_span_visits_as_many_l1_segments_at_500_as_at_8000);
 }

@@ -1,6 +1,8 @@
 pytest>=8
 pytest-timeout>=2.3
 pytest-cov>=5
+# demo/tests/test_ci_harnesses.py reads the workflows as GitHub does; where it is missing those tests error.
+pyyaml>=6.0.3
 # bulk_append dtype/endianness contract tests need numpy (cp314t manylinux
 # wheels exist as of numpy 2.4.6); the array.array contract tests run without it.
 numpy>=1.26

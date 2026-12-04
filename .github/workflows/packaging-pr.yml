@@ -3,10 +3,15 @@ name: Packaging (PR)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
 
 concurrency:
   group: packaging-pr-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   packaging-pr:
@@ -35,35 +40,45 @@ jobs:
             wheel_tag: "cp314t-aarch64"
             arch: "aarch64"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     name: packaging-pr (${{ matrix.wheel_tag }})
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
 
       - name: Install packaging tools
-        run: python -m pip install --upgrade pip build twine cibuildwheel
+        run: python -m pip install -c .github/release-requirements.txt build twine cibuildwheel
 
       - name: Setup QEMU (aarch64 wheel leg)
         if: matrix.arch == 'aarch64'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0  # latest floats, and it runs privileged
           platforms: arm64
 
       - name: Build sdist
         if: matrix.wheel_tag == 'cp313'
+        env:
+          PIP_CONSTRAINT: .github/build-requirements.txt
         run: python -m build --sdist
+
+      # The sdist holds only what builds and tests the package: pyproject.toml's sdist.exclude (F-081).
+      - name: Verify sdist contents
+        if: matrix.wheel_tag == 'cp313'
+        run: python demo/ci/validate_matrix.py sdist-check dist/timelog_lib-*.tar.gz
 
       - name: Build representative wheel (${{ matrix.cibw_build }})
         env:
           CIBW_BUILD: ${{ matrix.cibw_build }}
           CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+          CIBW_ENVIRONMENT: PIP_CONSTRAINT=.github/build-requirements.txt
           CIBW_CONFIG_SETTINGS: >-
             cmake.define.TIMELOG_BUILD_PYTHON=true
             cmake.define.TIMELOG_BUILD_PY_TESTS=false
@@ -77,12 +92,19 @@ jobs:
       - name: Verify package metadata
         run: python -m twine check dist/*
 
+      # The manylinux toolchain enables no hardening by default, so only the
+      # project's Release flags can put these in the wheel (F-085).
+      - name: Verify wheel hardening
+        run: python demo/ci/wheel_hardening.py dist
+
       - name: Wheel install + smoke tests
         if: matrix.arch == 'x86_64'
         shell: bash
         env:
           # Bound the free-threaded stress/freethreading harnesses so the
-          # smoke run stays fast; full-depth soak lives in the sanitizer legs.
+          # smoke run stays fast. The TSan free-threaded job and the compat
+          # freethreading leg run the full counts; no CI leg is a soak: the
+          # long soak runs locally.
           TIMELOG_SHORT_STRESS: "1"
         run: |
           if [ "${{ matrix.wheel_tag }}" = "cp314t" ]; then
@@ -117,17 +139,32 @@ jobs:
           print(__version__)
           PY
 
+      # The sdist alone builds the package and passes the suite (F-081), metadata tests included (F-018, F-088).
+      - name: Sdist install + tests
+        if: matrix.wheel_tag == 'cp313'
+        shell: bash
+        env:
+          TIMELOG_SHORT_STRESS: "1"
+        run: |
+          python -m venv .venv-sdist
+          source .venv-sdist/bin/activate
+          python -m pip install --upgrade pip
+          sdist_path="$(ls dist/timelog_lib-*.tar.gz)"
+          python -m pip install "${sdist_path}[test]"
+          python -m pytest python/tests -q
+
       - name: Verify Py_mod_gil declaration honored (free-threaded only)
         if: matrix.wheel_tag == 'cp314t'
         shell: bash
         run: |
           source .venv-wheel/bin/activate
-          PYTHON_GIL=0 python - <<'PY'
+          # No PYTHON_GIL=0 (F-070): it hides a missing Py_MOD_GIL_NOT_USED, whose RuntimeWarning -W error makes fatal.
+          env -u PYTHON_GIL python -W error::RuntimeWarning - <<'PY'
           import sys
           before = sys._is_gil_enabled()
           import timelog
           after = sys._is_gil_enabled()
-          assert before is False, "PYTHON_GIL=0 should disable GIL"
+          assert before is False, "free-threaded build must start without the GIL"
           assert after is False, (
               "Importing timelog re-enabled the GIL on a free-threaded "
               "build. Py_mod_gil = Py_MOD_GIL_NOT_USED was not honored."
@@ -137,7 +174,7 @@ jobs:
 
       - name: Upload packaging artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packaging-pr-dist-${{ matrix.wheel_tag }}
           path: dist/*

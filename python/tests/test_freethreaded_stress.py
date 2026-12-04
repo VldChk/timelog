@@ -1,13 +1,16 @@
 """Free-threaded concurrency stress tests.
 
-These tests gate on Py_GIL_DISABLED=1 because they only meaningfully
-exercise the per-object critical sections and live-handle lock when CPython
-actually permits parallel execution. On regular GIL builds the GIL
-serializes all access — these tests would pass by coincidence with
-no signal value about the underlying synchronization.
+The classes that need threads running in parallel (concurrent reads, span
+release and object-state overlap, bulk_append and extend against a mutator)
+gate on Py_GIL_DISABLED=1: on GIL builds the GIL serializes the threads and
+they would pass with no signal about the critical sections and the
+live-handle lock. The drop/drain and finalization tests run on every build:
+a lock held across Py_DECREF deadlocks a re-entrant __del__ under the GIL
+too (F-143).
 
 Covers:
-- Concurrent read stress (multiple readers + serialized writer)
+- Concurrent read stress (readers that check every row + serialized writer
+  + a gc.collect() loop, in a child process)
 - PageSpan owner cross-thread release
 - Mutable object-state overlap
 - Drop/drain stress with reentrant __del__
@@ -22,12 +25,13 @@ from __future__ import annotations
 
 import gc
 import importlib
+import os
 import random
 import sys
 import sysconfig
 import threading
-import time
 import weakref
+from textwrap import dedent
 
 import pytest
 
@@ -35,7 +39,7 @@ import pytest
 pytestmark = [pytest.mark.freethreading]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _require_freethreaded(compat_runtime) -> None:
     """Require both a free-threaded build and a disabled GIL runtime."""
     compat_runtime.require_free_threaded_build()
@@ -57,104 +61,109 @@ def _iters(short: bool, *, full: int, quick: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-class TestConcurrentReadStress:
-    """N readers + 1 writer (writer is externally serialized).
+_READ_STRESS = dedent(
+    """
+    import faulthandler, gc, json, random, sys, threading
+    from itertools import islice
+    from timelog import Timelog
 
-    Readers repeatedly acquire snapshots/iterators/views; validate
-    no crashes, refcount corruption, or stale-pointer behavior.
+    faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
+    gc.disable()  # only the collector thread collects, when it runs
+    per_reader, writer_budget, collect = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1"
+    N = 4096                                # the readers' window; the writer only appends ts >= N, in order
+    seed = [(k, str(k)) for k in range(N)]
+    log = Timelog(maintenance="background", maintenance_wakeup_ms=1)
+    log.extend(seed)
+    log.flush()
+    errors, readers_out, gcs = [], [], [0]
+    readers_done = threading.Event()
+
+    def writer():
+        try:
+            for i in range(N, N + writer_budget):
+                if readers_done.is_set():
+                    break
+                log.append(i, str(i))
+                if i % 256 == 0:
+                    log.flush()
+        except Exception as e:
+            errors.append(e)
+
+    def check_spans(spans):
+        # Each span ascending with its own objects; together they hold every seeded record exactly once.
+        got = []
+        with spans:
+            for span in spans:
+                with span:
+                    ts = span.copy_timestamps()
+                    assert ts == sorted(ts), f"span out of order: {ts[:8]}"
+                    assert list(span.objects()) == [str(t) for t in ts], f"span objects differ: {ts[:8]}"
+                    got += ts
+        assert sorted(got) == list(range(N)), f"the spans of [0, {N}) hold {len(got)} records"
+
+    def reader(k):
+        rng, n, gc0 = random.Random(k), dict.fromkeys(("all", "views", "page_spans", "slice"), 0), gcs[0]
+        try:
+            for _ in range(per_reader):
+                op = rng.choice(tuple(n))
+                if op == "all":
+                    with log.all() as it:
+                        rows = list(islice(it, N))
+                    assert rows == seed, f"all() starts with {rows[:4]}, {len(rows)} rows"
+                elif op == "views":
+                    check_spans(log.views(0, N))
+                elif op == "page_spans":
+                    check_spans(log.page_spans(0, N))
+                else:
+                    rows = list(log[0:64])
+                    assert rows == seed[:64], f"log[0:64] is {rows[:4]}, {len(rows)} rows"
+                n[op] += 1
+        except Exception as e:
+            errors.append(e)
+        readers_out.append({"ops": n, "gc_overlap": gcs[0] - gc0})
+
+    def collector():  # stop-the-world collections while the readers run (F-001's trigger)
+        while collect and not readers_done.wait(0.001):  # back to back they starve a debug build (64 s, not 6 s)
+            gc.collect()
+            gcs[0] += 1
+
+    writer_t, gc_t = threading.Thread(target=writer), threading.Thread(target=collector)
+    readers = [threading.Thread(target=reader, args=(k,)) for k in range(4)]
+    for t in (writer_t, gc_t, *readers):
+        t.start()
+    for t in readers:
+        t.join()
+    readers_done.set()
+    writer_t.join()
+    gc_t.join()
+    if errors:
+        raise ExceptionGroup("reader or writer errors", errors)
+    log.close()
+    print(json.dumps({"readers": readers_out, "collections": gcs[0]}))
+    """
+)
+
+
+@pytest.mark.usefixtures("_require_freethreaded")
+class TestConcurrentReadStress:
+    """Four readers, one serialized writer and a gc.collect() loop, in a child process (a deadlock hangs it).
+
+    Every read checks its rows: all(), views(), page_spans() and slices of the seeded window [0, 4096), which the
+    writer never touches. v1.4.0's version accepted any result and collected only after the readers joined (F-067).
     """
 
-    def test_readers_against_serialized_writer(self, compat_runtime) -> None:
-        from timelog import Timelog
-
-        n_readers = 4
+    def test_f067_readers_check_their_rows_while_gc_runs(self, compat_runtime, run_isolated) -> None:
         per_reader = _iters(compat_runtime.short_stress, full=500, quick=100)
-        # Bound the writer so total runtime is predictable regardless of
-        # reader scheduling — the goal is concurrent read/write safety, not
-        # an unbounded soak. The writer also stops as soon as readers finish.
         writer_budget = _iters(compat_runtime.short_stress, full=20_000, quick=2_000)
-        # Readers scan a FIXED window so per-op work does not grow with the
-        # writer's appends (which would make `all` super-linear).
-        scan_window = 4096
-        errors: list[Exception] = []
-        stop = threading.Event()
-
-        log = Timelog(maintenance="background", maintenance_wakeup_ms=1)
-        try:
-            log.extend([(i, str(i)) for i in range(scan_window)])
-            log.flush()
-
-            def writer() -> None:
-                try:
-                    i = scan_window
-                    end = scan_window + writer_budget
-                    while i < end and not stop.is_set():
-                        log.append(i, str(i))
-                        i += 1
-                        if i % 256 == 0:
-                            log.flush()
-                except Exception as exc:  # pragma: no cover - surfaced
-                    errors.append(exc)
-
-            def reader(seed: int) -> None:
-                rng = random.Random(seed)
-                try:
-                    for _ in range(per_reader):
-                        op = rng.choice(("all", "views", "page_spans", "slice"))
-                        if op == "all":
-                            # Bounded scan: stop after scan_window rows so the
-                            # growing log doesn't make this op super-linear.
-                            it = log.all()
-                            try:
-                                count = 0
-                                for _row in it:
-                                    count += 1
-                                    if count >= scan_window:
-                                        break
-                            finally:
-                                it.close()
-                            assert count >= 0
-                        elif op == "views":
-                            sit = log.views(0, scan_window)
-                            try:
-                                for span in sit:
-                                    _ = span.start_ts
-                                    span.close()
-                            finally:
-                                sit.close()
-                        elif op == "page_spans":
-                            psit = log.page_spans(0, scan_window)
-                            try:
-                                for span in psit:
-                                    _ = span.end_ts
-                                    span.close()
-                            finally:
-                                psit.close()
-                        else:  # slice — materialize so the iterator is
-                                # fully consumed and released (an un-consumed
-                                # slice iterator would pin a snapshot).
-                            _ = list(log[0:64])
-                except Exception as exc:
-                    errors.append(exc)
-
-            w = threading.Thread(target=writer)
-            rs = [threading.Thread(target=reader, args=(i,)) for i in range(n_readers)]
-            w.start()
-            for r in rs:
-                r.start()
-            for r in rs:
-                r.join()
-            stop.set()
-            w.join()
-
-            assert not errors, f"reader/writer errors: {errors!r}"
-        finally:
-            # Every iterator/span is closed inside reader() via try/finally
-            # and slices are materialized, so no pins should remain. gc
-            # collects any stragglers before close as a belt-and-suspenders.
-            gc.collect()
-            gc.collect()
-            log.close()
+        # ponytail: libtsan preloaded into a stock interpreter (ft-tsan, CI's free-threaded TSan job) cannot see a
+        # collection's stop-the-world, so it reports each traverse of a reader's iterator or span as a race: there
+        # the child does not collect at all. The TSan-built interpreter of ft-tsan-full sees it and reports none.
+        collect = "libtsan" not in os.environ.get("LD_PRELOAD", "")
+        out = run_isolated(_READ_STRESS, per_reader, writer_budget, int(collect))
+        ops = {op: sum(r["ops"][op] for r in out["readers"]) for op in ("all", "views", "page_spans", "slice")}
+        # Trigger state: every kind of read ran, and a collection finished while a reader was running.
+        assert min(ops.values()) > 0, f"trigger not reached: a kind of read never ran {ops}"
+        assert not collect or any(r["gc_overlap"] for r in out["readers"]), f"trigger not reached: no gc overlap {out}"
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +171,7 @@ class TestConcurrentReadStress:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestPageSpanCrossThreadRelease:
     """Independent PageSpan objects handed to different threads. Each
     thread releases its span via memoryview acquire/release + close in
@@ -231,6 +241,7 @@ class TestPageSpanCrossThreadRelease:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestMutableObjectStateOverlap:
     """Overlap close, buffer export/release, property reads on the same
     PageSpan. The contract is "no crash, no torn state" — racing
@@ -247,6 +258,7 @@ class TestMutableObjectStateOverlap:
         errors: list[Exception] = []
 
         log = Timelog(maintenance="disabled")
+        spans = []
         try:
             log.extend([(i, i) for i in range(n_records)])
             log.flush()
@@ -290,6 +302,8 @@ class TestMutableObjectStateOverlap:
 
             assert not errors, f"overlap surfaced unexpected crashes: {errors!r}"
         finally:
+            for span in spans:  # F-176: a closer that lost every race leaves its span open and pinned
+                span.close()
             log.close()
 
     def test_iter_exhaustion_overlapped_with_close_no_crash(
@@ -345,136 +359,89 @@ class TestMutableObjectStateOverlap:
 # ---------------------------------------------------------------------------
 
 
+_REENTRANT_DEL = dedent(
+    """
+    import faulthandler, gc, json, sys, threading, time
+    from timelog import Timelog, TimelogError
+
+    faulthandler.dump_traceback_later(100, exit=True)  # a deadlock prints every stack, before run_isolated's 120 s
+    producers, per_producer = 4, int(sys.argv[1])
+    finalize_lock, writer_lock = threading.Lock(), threading.Lock()  # __del__ may run on several threads at once
+    finalized, errors, del_errors, closing = [0], [], [], [False]
+    log = Timelog(maintenance="disabled", busy_policy="flush")
+
+    class ReentrantPayload:
+        __slots__ = ("val",)
+
+        def __init__(self, val):
+            self.val = val
+
+        def __del__(self):
+            # Re-enters the log from the binding's release path: the retired-stack drain when a tombstone drops
+            # the handle while the log is open, or close()'s live-set sweep. If the binding held an internal lock
+            # across Py_DECREF, this max_ts() would deadlock; a binding that refused it would raise. Once close()
+            # has begun, the closed log's TimelogError is the answer.
+            with finalize_lock:
+                finalized[0] += 1
+            try:
+                log.max_ts()
+            except Exception as e:  # Python ignores what __del__ raises: recorded for the parent
+                if not (closing[0] and isinstance(e, TimelogError)):
+                    del_errors.append(repr(e))
+
+    def producer(start):
+        try:
+            for i in range(start, start + per_producer):
+                with writer_lock:
+                    log.append(i, ReentrantPayload(i))
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=producer, args=(i * 1_000_000,)) for i in range(producers)]
+    for t in threads:
+        t.start()
+    for _ in range(5):  # flushes while the producers append
+        with writer_lock:
+            log.flush()
+    for t in threads:
+        t.join()
+    if errors:
+        raise ExceptionGroup("producer errors", errors)
+    # The drop/drain path while the log is open: tombstone everything, flush, compact; in manual mode maint_step
+    # does the merge, fires on_drop and drains the retired handles (their __del__ runs there).
+    with writer_lock:
+        log.delete(0, producers * 1_000_000 + per_producer)
+        log.flush()
+        log.compact()
+    deadline = time.monotonic() + 10.0
+    while finalized[0] == 0 and time.monotonic() < deadline:
+        with writer_lock:
+            if not log.maint_step():
+                log.compact()
+        time.sleep(0.002)
+    while_open = finalized[0]
+    closing[0] = True
+    log.close()
+    gc.collect()  # close() releases the rest; any straggler goes now
+    print(json.dumps({"while_open": while_open, "finalized": finalized[0], "total": producers * per_producer,
+                      "del_errors": del_errors[:5]}))
+    """
+)
+
+
 class TestDropDrainStress:
-    """Payloads with __del__ side-effects under flush/compact/close.
+    """Payloads whose __del__ re-enters the log, dropped by a tombstone through flush and compaction, then close().
 
-    Create many short-lived objects with __del__ side effects, including
-    finalizers that re-enter harmless timelog APIs so decref-under-lock
-    bugs would surface; force flush/compact cycles to drive drop/drain.
-
-    A bug where the live-handle lock is held across Py_DECREF would
-    deadlock here because the finalizer reacquires that lock indirectly.
+    A bug where an internal lock is held across Py_DECREF deadlocks here, because the finalizer takes that lock again
+    indirectly. That holds under the GIL too, so this runs on every build (F-143), in a child process: such a deadlock
+    holds the GIL, which pytest-timeout's signal method cannot interrupt.
     """
 
-    @pytest.mark.timeout(60)
-    def test_reentrant_del_under_flush_compact(self, compat_runtime) -> None:
-        from timelog import Timelog
-
-        producers = 4
-        per_producer = _iters(compat_runtime.short_stress, full=2_000, quick=200)
-        total = producers * per_producer
-        # __del__ may fire concurrently on multiple drain threads, so the
-        # counter increment must be serialized to count accurately.
-        finalize_lock = threading.Lock()
-        finalize_counter = {"n": 0}
-        writer_lock = threading.Lock()
-
-        log = Timelog(maintenance="disabled", busy_policy="flush")
-
-        # Each payload RE-ENTERS a benign timelog read inside __del__. The
-        # finalizer runs inside the binding's retired-stack drain (when a
-        # tombstone physically drops the handle while the log is open) or the
-        # close-time live-set sweep. If the binding held an internal lock
-        # across Py_DECREF, this re-entrant max_ts() would deadlock — the
-        # collect-under-lock / execute-outside-lock discipline is exactly
-        # what makes it safe. Closed-state errors are expected when the
-        # finalizer fires during/after close(), so they are tolerated.
-        class ReentrantPayload:
-            __slots__ = ("val",)
-
-            def __init__(self, val):
-                self.val = val
-
-            def __del__(self):
-                with finalize_lock:
-                    finalize_counter["n"] += 1
-                try:
-                    log.max_ts()
-                except Exception:
-                    pass
-
-        errors: list[Exception] = []
-
-        def producer(start: int) -> None:
-            try:
-                for i in range(start, start + per_producer):
-                    with writer_lock:
-                        log.append(i, ReentrantPayload(i))
-            except Exception as exc:
-                errors.append(exc)
-
-        try:
-            threads = [
-                threading.Thread(target=producer, args=(i * 1_000_000,))
-                for i in range(producers)
-            ]
-            for t in threads:
-                t.start()
-            # Concurrent flush cycles while producers append.
-            maintenance_errors: list[Exception] = []
-            for _ in range(5):
-                try:
-                    with writer_lock:
-                        log.flush()
-                except Exception as exc:
-                    maintenance_errors.append(exc)
-                    break
-            for t in threads:
-                t.join()
-
-            assert not errors, f"producer errors: {errors!r}"
-            assert not maintenance_errors, (
-                f"flush during producer phase failed: {maintenance_errors!r}"
-            )
-
-            # Force the drop/drain path WHILE THE LOG IS OPEN. Tombstone the
-            # whole keyspace, flush the tombstone to storage, request compaction,
-            # then drive manual maintenance. In maintenance="disabled",
-            # compact() only arms compact_pending; maint_step() is what actually
-            # performs the merge, fires on_drop, and drains retired handles.
-            # A lock-held-across-Py_DECREF bug would deadlock inside the drain
-            # here (caught by pytest-timeout when installed) rather than ever
-            # reaching the assertion; the close path can't surface it because it
-            # short-circuits on the atomic closed flag before taking any lock.
-            with writer_lock:
-                log.delete(0, producers * 1_000_000 + per_producer)
-                log.flush()
-                log.compact()
-            deadline = time.monotonic() + 10.0
-            while finalize_counter["n"] == 0 and time.monotonic() < deadline:
-                try:
-                    with writer_lock:
-                        did_work = log.maint_step()
-                    if not did_work:
-                        with writer_lock:
-                            log.compact()
-                except Exception as exc:
-                    maintenance_errors.append(exc)
-                    break
-                time.sleep(0.002)
-            assert not maintenance_errors, (
-                f"drop/drain maintenance failed: {maintenance_errors!r}"
-            )
-
-            opened_finalized = finalize_counter["n"]
-            assert opened_finalized > 0, (
-                "no payloads were finalized via the drop/drain path while the "
-                "log was open — the reentrant __del__ contract was not "
-                "exercised (a lock held across Py_DECREF would have deadlocked "
-                "here instead)"
-            )
-        finally:
-            log.close()
-            gc.collect()
-            gc.collect()
-
-        # Every payload is eventually finalized: dropped via tombstone while
-        # the log was open, or DECREF'd by close()'s live-set sweep.
-        # Refcounting makes this deterministic once gc flushes any stragglers.
-        assert finalize_counter["n"] == total, (
-            f"expected all {total} payloads finalized, got "
-            f"{finalize_counter['n']} — a leaked/undecref'd handle"
-        )
+    def test_f143_reentrant_del_under_flush_compact(self, compat_runtime, run_isolated) -> None:
+        out = run_isolated(_REENTRANT_DEL, _iters(compat_runtime.short_stress, full=2_000, quick=200))
+        assert out["while_open"] > 0, f"trigger not reached: no payload was released while the log was open {out}"
+        assert out["finalized"] == out["total"], f"payloads never released (leaked handles): {out}"
+        assert out["del_errors"] == [], f"the re-entrant call failed in __del__: {out}"
 
 
 # ---------------------------------------------------------------------------
@@ -521,12 +488,59 @@ class TestFinalizationAndReopen:
             "Unclosed Timelog was not collected — refcount cycle leak?"
         )
 
+    def test_f177_close_right_after_another_thread_closes_the_last_reader(self, compat_runtime) -> None:
+        """F-177: close() polls while another thread closes the last iterator, so the engine is freed right after
+        that thread's snapshot release read it. Only an acquire load of the pin count orders the two; v1.4.0's
+        relaxed load raced (two reports per run under the TSan-built interpreter, ft-tsan-full). Elsewhere this
+        checks that the poll ends with a closed log."""
+        from timelog import Timelog, TimelogError
+
+        refusals = []
+        was_enabled = gc.isenabled()
+        gc.disable()  # a collection stops the world, which would order the two threads
+        try:
+            for _ in range(5):
+                log = Timelog(maintenance="disabled")
+                log.extend([(i, i) for i in range(1000)])
+                log.flush()
+                it = iter(log.all())
+                next(it)
+                barrier = threading.Barrier(2)
+                close = log.close  # bound before the barrier: no refcount traffic on the log after it
+                n = [0]
+
+                def releaser() -> None:
+                    barrier.wait()
+                    it.close()
+
+                def closer() -> None:
+                    barrier.wait()
+                    while True:
+                        try:
+                            close()
+                            return
+                        except TimelogError:
+                            n[0] += 1
+
+                threads = [threading.Thread(target=releaser), threading.Thread(target=closer)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                refusals.append(n[0])
+                assert log.closed
+        finally:
+            if was_enabled:
+                gc.enable()
+        assert any(refusals), f"trigger not reached: close() never met the live reader {refusals}"
+
 
 # ---------------------------------------------------------------------------
 # bulk_append under true parallelism
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestBulkAppendFreeThreaded:
     """bulk_append (single writer, externally serialized) vs parallel readers,
     plus concurrent mutation of the caller-owned source list (the
@@ -625,6 +639,7 @@ class TestBulkAppendFreeThreaded:
         log.close()
 
 
+@pytest.mark.usefixtures("_require_freethreaded")
 class TestExtendFreeThreaded:
     """extend() must not borrow directly from a caller-owned mutable list."""
 
