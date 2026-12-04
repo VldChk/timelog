@@ -1,0 +1,154 @@
+# Commit -> finding IDs for demo/ci/revert_check.py (its default --map). One line per commit:
+#   <sha> F-xxx [F-yyy ...]   a fix whose subject is not "fix(F-...)": revert_check reverts it and runs those tests
+#   <sha> none                it changes shipped files (revert_check.PRODUCT) but no behaviour: nothing to revert
+# A commit that changes shipped files, is not named "fix(F-...)" and has no line here is UNCHECKED and fails
+# revert_check: add its line in the same change. # starts a comment.
+
+# The review's fix stack
+86e7179 F-021
+0f8ceff F-022
+ad225ba F-023 F-024 F-025 F-027 F-110
+90bceb6 F-089
+a5e2349 F-001
+164f8ca F-091
+6845295 F-092
+106376c F-152 F-094
+c3cd4e4 F-006
+e925ddb F-093
+e29513c F-001
+d074506 F-168
+1c99c2b F-028  # the failpoint and the public maint_failures counter that the F-028 fix (8e38568) counts into
+
+# Shipped files without a behaviour change
+e9b263b none  # stack 06: deletes the dead TL_PY_TRYLOCK helper
+fb42b70 none  # comments; drops the review's prototype switch TL_PY_PROTO_PURE_EPOCH_GATE (an env var, off by default)
+6ff9b06 none  # comments: the interval gate, reopen, payload retention
+bab759b none  # docstrings: extend() under busy_policy="raise"
+690bdfa none  # comments: the interval gate
+e9d4d42 none  # CMakeLists.txt: the oracle and fuzz test targets
+f0c45d7 none  # comments: the stack after 13A and stack 03
+dc67d71 none  # pyproject.toml: the timing pytest marker
+4944890 none  # comments: delete debt counts only tombstones flushed to L0 segments
+f5f9fb5 none  # the drain-hold test seam, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+daae691 none  # comment: the window-id formula in the tl_window.h header (release review rel141-r-8 e)
+f31fafd none  # F-200: a test seam compiled only with TL_PY_MODULE_TEST_HOOKS (never wheels) and its test
+32c974295 none  # cp2a-a-7: deletes tl_memtable_validate, a validator with no caller in core/src
+5de06a800 none  # F-199: header comments only (tl_maint_step loop rule)
+631bcdb3c none  # F-028: docstrings and docs only
+0c9126d49 none  # F-171: the retired push's header comment (its callers)
+8af0293aa none  # F-001: test seams only, TL_PY_TEST_CALL_HOLD_US and tl_py_test_hold_env, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+56fb10324 none  # F-167: the probe script; its edits to shipped files time _lock_stats holds in thread CPU time, compiled only with TL_PY_MODULE_TEST_HOOKS
+5d57d42b0 none  # F-010: the views() docstring only
+e47e151 none  # F-084 (cp2b-fix-c): py_handle.c's retired-stack comment only; docstring and docs
+15118a0 none  # F-044 (cp5-fix-a): the publish-window test seam, a NULL hook pointer outside tests
+6b0b213 none  # F-047 (cp5-fix-a): a TL_TEST_HOOKS counter of the builder's L1 sort comparisons
+ecec585 none  # F-166 (cp5-fix-a): a TL_TEST_HOOKS comparison counter in the head sort; guard tests, static rule
+a0ee5b1 none  # F-044, F-047 (cp5-fix-a): timelog.h comment wording; guides and docs
+c49fa46 none  # F-044 (cp5-fix-a): flush_mu's comments only
+9e0f930d0 none  # F-207: the window_size and max_delta_segments docstrings only
+25bd7e0f7 none  # F-002: tl_maint_step thread-safety comments in timelog.h only
+315b930c4 none  # F-104: docs and the window_size comment in timelog.h only
+9c8bd9f none  # packaging only: the sdist leaves out lab/ and the coverage files; the pkg leg checks the sdist list (CP9b)
+86917c5 none  # F-158: the test seam tl_py_test_fail_next_live_growth, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+9eab8e1 none  # type annotations on _fold_deprecated only (lifecycle-config, F-124 and F-121): no behaviour change
+2fdeb2569 none  # F-044 (cp5-fix-d): TL_EBUSY comments in timelog.h and py_timelog.h, the busy_policy docstring; docs
+9f2b85e37 none  # F-207 (cp5-fix-d): two comments in tl_compaction.c and tl_compaction.h only
+a8bb15adc none  # F-104, F-207 (cp5-fix-d): the window_size docstring only; docs
+6713c4f none  # F-211 (cp4-fix-b): the test seam TL_PY_TEST_NOTE_FAIL_CHUNK, compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+bd08667 none  # F-167 (cp4-fix-b): py_handle.h's insert-epoch comment only; docs and CLAUDE.md
+588657b none  # F-170 (cp4-fix-b): the node-size assert's expression only: 32-bit targets compile again; 64-bit builds and behaviour unchanged, so no test can see it
+eff6358 none  # F-212 (cp4-fix-b): a retired-push counter for Timelog._lock_stats(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+3551685 none  # F-044 (cp4-fix-b): flush()'s docstring, and its unreachable TL_EBUSY branch folded into the generic status raise (still TimelogBusyError): tl_flush returns no TL_EBUSY since 72d6ea5
+7edb57b67 none  # F-043, F-108 (run-sharing): a comment in tl_memtable.c only; CLAUDE.md, release notes
+2cc12cabf none  # F-043 (run-sharing): the tl_memview_destroy comment in tl_memview.h only
+1ac5069 none  # F-103 (shared-pages): the TL_TEST_HOOKS switch tl_test_no_page_sharing, a no-op until the fix; its tests
+0f4eb8e none  # F-132 (cp3-fix-a): TimelogBusyError's and maint_step()'s docstrings only
+cf3f0a9 none  # F-005 (cp3-fix-a, CP3-A-8): busy_policy and maint_mode as relaxed atomics, the same loads and stores on every target; only a race of reopen() with their readers (misuse) differs, and only TSan sees it
+ea80bc8 none  # F-005, F-174, F-004 (cp3-fix-a): the seam-hold counter and Timelog._test_holds(), compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel), and their tests
+f30e760 none  # F-214 (publish-first): the TL_TEST_HOOKS seam tl_test_publish_flushes0, one counter load per compaction publish
+a384bbe none  # F-043 (cp6a-fix-a): three TL_ASSERTs (a length fits its buffer) on paths every caller reserves for first; TL_ASSUME in Release, so no test can fail without them
+185f792 none  # F-043, F-108, F-161 (cp6a-fix-a): comments in tl_memtable.h, tl_memview.h, tl_timelog_internal.h and timelog.h only; docs, CLAUDE.md, ONE_PAGER
+f02721a94 none  # F-103 (cp6b-fix-a): comments in tl_segment.h and tl_page.h only
+caf6c325d none  # F-103 (cp6b-fix-a): comment only: tl_compact_publish's swap comment (no reader retries on view_seq)
+67d0a26 none  # F-095 (bind-u9): py_handle.h's comment on tl_py_live_note_n's return values only
+ecc5042 none  # F-117 item 6 (bind-u9): deletes extern "C" guards of private headers that no C build compiles, so no test can see them
+b1cad5a none  # F-095, F-008, F-105 (cp6c-fix-a): test-build counters (mallocs, rebuilds, the walk's slots) and _lock_stats()["rebuilds"], compiled only with TL_PY_MODULE_TEST_HOOKS (never in a wheel)
+76d1986 none  # F-194 (cp6c-fix-a): a _Static_assert on the live entry's size; no behaviour, the build is its test (row F-194-entry)
+e423e4a none  # F-095, F-194 (cp6c-fix-a): comments in py_handle.c, py_handle.h, py_compat.h and py_timelog.c only; docs
+627b40675 none  # F-035, F-036 (core/U8, D20): the Windows branch of tl_sync.{c,h} only, which no build here compiles, so no test here can see it; FIXED-PENDING-CI on the core-debug-windows job. F-036's cross-platform test (b03c6a0) and row F-036 guard the shared contract
+d14993c none  # F-089, F-228 (l1-read-path): the TL_TEST_HOOKS counter tl_test_l1_visits in tl_manifest_l1_get, a relaxed load and nothing else until a test sets tl_test_l1_visits_on; its tests
+c03f92c none  # F-106 (backward-navigation): the TL_TEST_HOOKS counter tl_test_nav_steps, one relaxed add per record tl_max_ts and tl_prev_ts read and nothing else; its tests
+7438a80 none  # F-102 (tombstone-slices): the TL_TEST_HOOKS counter tl_test_tomb_visits in the tombstone collection and the count's deduction loops, a relaxed load and nothing else until a test sets tl_test_tomb_visits_on; its tests
+183d45e F-104  # adaptive-review commit 0: tl_validate checks the watermark across L0 and L1; f104_validate_checks_the_watermark_across_levels fails without it
+11e0c2f F-104  # adaptive-review commit 1a: the window grid, one epoch; delete debt now divides by each window's own length, which changes it only for the window clipped at TL_TS_MIN (amendment 1). Its revert conflicts with commit 1b, so the F-104 rows cover it
+2ceb97e none  # F-104 (adaptive-review): tl_compact_cut_init and the integer snap tl__adaptive_snap, no caller until the next commit
+f7e73e3 none  # F-233 (cp7-fix-a): the TL_TEST_HOOKS counter tl_test_filter_drops, one relaxed load per dropped record and nothing else until a test sets tl_test_l1_visits_on; its test is fix 6aa5981's
+b33b535 none  # F-089 (cp7-fix-a, cp7-b-8): a count failpoint in py_iter.c compiled only with TL_PY_ITER_TEST_HOOKS (the py_iter test target, never a wheel), and its binding test; row F-089-retry guards the retry
+7ed41bd none  # F-089 (cp7-fix-a): the same failpoint as _Atomic(int), for the Layer A static check; test-target only
+2c801fa none  # F-233, F-089, F-106, F-102, F-049 (cp7-fix-a): comments in timelog.h, py_timelog.c and py_timelog.h only; docs and the demo's complexity table
+7798f46 none  # F-102 (cp7-fix-a, cp7-c-4): the TL_TEST_HOOKS counter tl_test_record_checks, one relaxed load per count of a memtable run and nothing else until a test sets tl_test_tomb_visits_on; its test is fix 66863cf's
+2c4fd93 none  # F-089, F-102 (cp7-fix-a): comments in timelog.h and the compact() docstring in py_timelog.c only; docs
+aa889f9 none  # F-213, F-216, F-221 (cp6d-fix-a): comments in tl_window.h, timelog.h and tl_timelog.c and two facade docstrings only
+cb9f32b none  # F-104 (cp6d-fix-a): the TL_TEST_HOOKS counter tl_test_cuts, one relaxed add per published cut and nothing else; lf_ops reads it
+61ee4a8 none  # F-029 (cp8-docs): comments in timelog.h, py_handle.h, py_handle.c and py_timelog.h only; docs
+93eabe7 none  # F-029 (coordinator): tl_close's comment in tl_timelog.c only
+d3bee24 none  # F-112 (core/U6, D20): deletes the MSVC C4702 pragma push/pop in tl_merge_iter.c, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job. Fix 56a1093 and row F-112 guard the code it surrounded
+8d2a298 none  # F-037 (core/U6): the seal's unreachable queue-full re-check becomes TL_VERIFY; no input reaches it (only sealers grow the queue, all under writer_mu, after their own room check)
+be5635d none  # F-041 (core/U6): deletes intervals_coalesce's branch for an unbounded interval in front, which canonical sets never hold (now a TL_ASSERT), and tl_mul_overflow_i64's redundant INT64_MIN case (2,000,000 pairs agree with __builtin_mul_overflow)
+3d64a6c none  # F-111 (core/U6): tl__grow_array's three call sites pass a local void* instead of a punned typed pointer; no behaviour change
+8812e1b none  # F-041 (core/U6, D24): deletes the memview capture's retry and locked fallback, dead under writer_mu outside their test hook, with sealed_epoch and the hook's two tests
+03b536e none  # F-041 (coordinator): one docstring line of extend() in the facade reflowed, and AGENT.md
+f8a40af none  # F-115 (core/U7): -Wmissing-prototypes on the core targets and one comment sentence in timelog.h; 453bc63 was already clean, so the compiled code is the same; row F-115 holds the gate
+85427a2 none  # F-117 item 1 (core/U7): tl__log's printf format attribute, a compile-time check; the log calls were already correct, so the compiled code is the same; row F-117-format holds the check
+7e81aff none  # F-117 item 3 (core/U7): the allocator note in timelog.h, a comment only
+ecd8b3a none  # F-117 item 7 (core/U7): deletes macros no source uses and the pagespan iterator's closed flag, set only on the line before the free, so no valid read saw it true
+c2f0ae6 none  # F-117 item 7 (core/U7, D20): deletes TL_UNREACHABLE, which no source uses, and the MSVC <intrin.h> include, which no build here compiles; FIXED-PENDING-CI on the Windows /WX job
+aa42234 none  # F-040 (cp8-fix-a, cp8-b-5, D20): /wd4130 in the MSVC flags and the Windows Debug job's target, which no build here compiles; FIXED-PENDING-CI on the core-debug-windows job. Reverted alone if that run is red
+6927b7d none  # F-029 (cp8-fix-a): tl_on_drop_fn's comment in timelog.h only
+fe15ca0 none  # F-010, F-027 (cp8-fix-a, D5): deletes tl_count_records_in_segment_since, the counts' source-unbounded terms, flush_one_memrun's clip_lower arm and find_window's unbounded term, none reachable with no stored record at TL_TS_MAX, and tl__count_records_in_memrun_range, which has no caller; diff_model on 1,000 logs and fuzz_ops clean
+ee8f28b none  # F-041, F-112 (cp8-fix-a): deletes tl_memtable_is_sealed_full, which has no caller, and sealed_index's cap == 0 fallback, unreachable since normalize_config maps 0 to the default
+b7719de none  # F-010 (cp8-fix-a): comments, the append and bulk_append docstrings, _api.py's comment; the demo's guard and docs are not shipped code
+c9c38a4 none  # F-010 (cp8-fix-a): one comment in tl_snapshot.c
+a0b085a57 none  # F-087: CMakeLists.txt, the alloc_sweep test group; a failpoint compiled only with TL_TEST_HOOKS (timelog_hooks)
+c85d49c54 none  # cp9b-a-8, a-9, a-13, a-14, c-15: a mkdir, Dependabot's cooldown, a comment in pyproject.toml, a dispatch trigger gone, one readelf ctest's TIMEOUT; what ships and every test's outcome stay the same
+1763f6e none  # F-136 (cp9a-fix-a): TL_PY_TEST_BATCH_FAIL_CHUNK, a test seam compiled only with TL_PY_MODULE_TEST_HOOKS; wheels never define it
+f081d6a none  # F-050, F-052 (guide-and-complexity): comments in tl_intervals.h, tl_timelog.c, tl_timelog_internal.h, tl_defs.h and timelog.h
+ff88f6d none  # F-050 (guide-and-complexity): one comment in tl_intervals.h
+90ffeb5 none  # F-050 (guide-and-complexity): comments in tl_timelog.c, tl_timelog_internal.h and tl_compaction.h
+7905fcf none  # F-051, F-056, F-142 (contract-text): comments in timelog.h and CMakeLists.txt, two docstrings in the facade
+c3b61a8e6 none  # F-017, F-129, F-016: docs, tests, and the facade's docstrings; no behaviour change
+ee74d1982 none  # F-017: docs only, the retry table's rows
+699f844 none  # rel/1.5.0: the version number and the keywords in pyproject.toml; no behaviour to revert
+a00512c none  # F-051 (rel/1.5.0): a comment in timelog.h
+0e3a72325 none  # F-050, F-051, F-052, F-142 (cp10-fix-a): comments in timelog.h, tl_timelog_internal.h and tl_compaction.h, a _Static_assert's message in py_handle.c, and docstrings in py_timelog.c and the facade that lose a finding number; what is compiled and what runs stay the same
+facf954 none  # F-214, cp8-v-1: deletes a wait no call can reach within the contract: the worker publishes on its own thread, and tl_maint_step is serialized with the other maintenance calls; comments and a doc page besides
+41bf320 none  # F-214, cp9a-a-9: deletes a retry no path can reach, since every publisher holds flush_mu; its failpoint was the only way in, and it goes too
+80085aa none  # F-057, cp10-b-15: one comment in the facade
+38ac745 none  # F-105, CP11's runner: benchmarks/ab.py reads a unit with a space; it ships in no wheel, and the real run of the runner is what shows it
+55bfdd4 none  # F-170, CP11's runner: benchmarks/micro.py rounds a figure to one decimal; it ships in no wheel, and no test reads it
+5aac4ae none  # cp11-a-1 (cp11-fix-a): comments only, TL_EINTERNAL in timelog.h's tl_flush and tl_maint_step lists
+8de97f0 none  # F-041, cp12-b-1 (cp12-fix-core): deletes the residual tombstone builder, its input union and seq check, and the publish's add of a residual; an L0 segment's bounds span its tombstones, so no compaction emitted one: tripwires there stayed silent over the oracle leg's 46 runs
+e76a8b8 none  # F-041, cp12-b-2 (cp12-fix-core): deletes intervals_coalesce, a no-op on the canonical sets the clips get; a tripwire in its merge body stayed silent over the core groups and the oracle leg
+92ab006 none  # F-253, cp12-b-3 (cp12-fix-core): drops tl_adaptive_window's l0_only and both L1 loops; its one caller passed l0_only = n_l1 > 0 for the same manifest, so the loops never ran
+3f86ff0 none  # F-118 (cp12-fix-core): deletes tl_floor_div_i64, which no engine code calls
+e361d93 none  # F-253, cp12-a-6 (cp12-fix-core): deletes the view_seq seqlock, bumped around each manifest swap and pop and read nowhere; writer_mu alone orders publication and capture
+ddd1d16 none  # F-214, CP11-E-11 (cp12-fix-core): one comment above publish_unlock_flush; the broadcast stays
+773900c none  # cp11-a-2 (cp11-fix-a): maint_step() on a background log raises the same TL_ESTATE TimelogError in the same cases, with a message that names the mode; it no longer drains before raising, a drain the next call runs
+9f7f52efe none  # F-252, cp12-c-4 (cp12-fix-binding): bulk_append's busy raise no longer drains before it raises, as append, extend and the deletes do; the next call drains, and no test can see it: __del__ and weakref callbacks save the exception
+261232e5e none  # F-257, cp12-c-3, cp12-c-5 (cp12-fix-binding): comments and the alloc_failures docstring say a failed drop keeps its payload until close(); one comment on PageSpan's tp_clear
+2ae72a131 none  # F-257 (cp12-fix-docs): for_bulk_ingest()'s docstring only, the steps after a load
+03f80a04a none  # F-256 (cp12-fix-docs): delete()'s docstring only, delete(t1, None) is a point delete
+ca4f3ef7a none  # F-007, F-257 (cp12-fix-docs): extend()'s docstring only, the two cases that keep chunks
+a790533f4 none  # F-254 (cp12-fix-docs): cp315-* in the wheel build selector, the 3.15 classifier, a comment in pyproject.toml and py_timelog.h, and the facade's class docstring; no compiled code changes; row cp12-e-2 holds the 3.15 tests-pr leg
+9c86729b7 none  # F-258 (coordinator): the binding's directory drops the root's _POSIX_C_SOURCE=200809L; on Linux 3.12 to 3.14, which every local leg builds, Python.h defines the same 200809L first, so the objects are the same; only a 3.15 build sees it, which tests-pr's 3.15 leg runs; on macOS Python.h defines none, so the binding builds without the macro, first compiled by the macOS legs
+b1b0d856f none  # F-041, cp12f-b-2 (cp12f-fixup): deletes tl_intervals_take, which nothing calls since 8de97f0 deleted the residual builder
+df712c63b none  # F-041, cp12f-b-3 (cp12f-fixup): one comment in tl_manifest.c, the L0 placement loop is defensive
+dea2c50ad none  # F-258, cp12f-c-3 (cp12f-fixup): a comment in bindings/cpython/CMakeLists.txt and the release notes; nothing compiled changes
+35e647beb F-259  # cp12f-d-1 (cp12f-fixup): the binding's embedded test programs link libdl and libm and export their symbols on Linux; only a static libpython shows it: revert_deferred.txt names the c-bind-312 leg
+5ae8cf46f none  # F-262, bl-face-1 (bl-fixup): one comment in the facade above _valid_pairs, which names who checks the min_ts floor; nothing that runs changes
+327a8f274 none  # F-241, bl-face-3 (bl-fixup): TimelogIter.view()'s docstring only, which says view() takes a new snapshot; nothing compiled changes but the string
+cab3d1b0c none  # hooks-only seam (F-261, u-dur-c): #ifndef guards on three sizing constants in tl_defs.h; only enum_ops' small build defines them, so every shipped build compiles the same values
+56c6c1d66 none  # F-261 (u-dur-c): CMakeLists.txt adds enum_ops to the oracle targets, built on demand and never installed
+7350ff56d none  # hooks-only seam (F-261, verify-dur-b): an #ifndef guard on TL_POINT_INIT_CAP in tl_point.c; only enum_ops' small build defines it, so every shipped build compiles the same value
+fdb3ba332 none  # hooks-only seam (F-261): Timelog._test_alloc_faults and the fault allocator compile only under TL_PY_MODULE_TEST_HOOKS; timelog.h gains one comment
+f232c8972 none  # F-294's test commit: its one line in py_timelog.c is a comment in tl_py_notes on reading the whole MRO (dur-p-1)

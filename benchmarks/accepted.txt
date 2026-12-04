@@ -1,0 +1,6 @@
+# Accepted slowdowns (PLAN D29), read by benchmarks/ab.py and judged in the isolated perf runs. A listed benchmark that
+# is slower reads "accepted" only when its line carries the owner's sign-off, owner-YYYY-MM-DD (any other word,
+# "pending" included, signs nothing), and B/A minus the spread stays at or below its ceiling; otherwise it is a
+# REGRESSION. One line per benchmark. After signing, `ab.py --judge DIR/ab.json` judges a run again.
+# <benchmark> <F-id> <ceiling B/A> <owner sign-off>
+py_append F-173 1.10 owner-2026-10-26    # against v1.4.0 (D29 with CP4-C-8)

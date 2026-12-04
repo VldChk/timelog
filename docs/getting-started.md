@@ -22,13 +22,14 @@ from timelog import Timelog
 
 Runtime support:
 
-- CPython 3.12-3.14 regular builds.
+- CPython 3.12-3.15 regular builds.
 - Isolated subinterpreters with per-interpreter GIL.
 - CPython 3.14t free-threaded builds (`Py_GIL_DISABLED=1`) on supported wheels.
 
 ## Source Build (Development)
 
-For local source builds, use CMake and the CPython binding target:
+For local source builds, use CMake and the CPython binding target. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+`-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -38,6 +39,7 @@ cmake --build build --target timelog_e2e_build -j 2
 For Python tests:
 
 ```bash
+python -m pip install -r requirements-test.txt
 cmake -E env PYTHONPATH="$PWD/python" python -m pytest python/tests -q
 ```
 
@@ -82,7 +84,10 @@ objects = [{"event": "a"}, {"event": "b"}, {"event": "c"}]
 
 log.bulk_append(timestamps, objects)
 log.flush()
-print(list(log[100:103]))
+log.compact()
+while log.maint_step():
+    pass
+print(list(log[100:103]))  # [(100, {'event': 'a'}), (101, {'event': 'b'}), (102, {'event': 'c'})]
 log.close()
 ```
 
@@ -94,6 +99,8 @@ log.close()
 For timestamp-heavy scans, flush first and use `views()`:
 
 ```python
+from timelog import Timelog
+
 log = Timelog()
 for ts in range(1_000):
     log.append(ts, {"value": ts})
@@ -103,6 +110,7 @@ for span in log.views():
     ts_view = span.timestamps       # read-only memoryview over int64 timestamps
     first = span.start_ts
     count = len(span)
+    ts_view.release()               # a span cannot close while its buffer is exported
     span.close()
 
 log.close()

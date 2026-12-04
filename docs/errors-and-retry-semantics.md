@@ -1,6 +1,7 @@
 # Errors and Retry Semantics
 
-Source of truth: `core/include/timelog/timelog.h` status-code documentation.
+Source of truth: `core/include/timelog/timelog.h` status-code documentation; the Python classes come from
+`bindings/cpython/src/py_errors.c`.
 
 ## Status Model
 
@@ -9,7 +10,8 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 - `TL_EINVAL`: caller contract violation
 - `TL_ESTATE`: invalid state for operation
 - `TL_EBUSY`: busy/transient depending on API family
-- `TL_ENOMEM`, `TL_EOVERFLOW`: operation failed without commit
+- `TL_ENOMEM`, `TL_EOVERFLOW`: that engine call failed without commit. Python's `extend()` makes many engine calls,
+  so earlier chunks can stand (see Retry by Call)
 - `TL_EINTERNAL`: severe internal failure
 
 ## Critical Rule: `TL_EBUSY` on Writes
@@ -21,11 +23,193 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation.
 ## Maintenance and Flush Retries
 
 `Contract`
-- `TL_EBUSY` from maintenance/flush paths can indicate publish contention and is retryable.
-- `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation.
+- `TL_EBUSY` from `tl_maint_start()` / `tl_maint_stop()` means a stop is in progress: retry later. Flush and
+  `tl_maint_step()` no longer return it for publish contention: flushes and compactions publish in turn.
+  In Python these calls wait for each other, so `start_maintenance()` and `stop_maintenance()` do not raise it.
+- `TL_ENOMEM` / `TL_EOVERFLOW` on write APIs indicate no write commit and are retryable after mitigation. The
+  exception is Python's `extend()`: it commits chunks of 1,024 records, and the chunks before the failure stay stored
+  (see Retry by Call).
+- `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
+  step's inputs stay in place. `TL_ENOMEM` (`MemoryError`) is transient: call it again. `TL_EOF` (`False`) means
+  no work is due; it is never returned while a flush fails.
+- The background worker retries a failed step with backoff (10 ms doubling to 100 ms, so at most about 10
+  attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
+  and compaction), and counts each failure in `tl_stats_t.maint_failures` /
+  `stats()["operational"]["maintenance_failures"]`. A failed flush sleeps the worker, so while a flush keeps
+  failing, writers see backpressure; a failed compaction waits out its backoff while the worker keeps flushing.
+  An explicit `tl_compact()` / `compact()` whose step fails with anything but `TL_EBUSY` or `TL_ENOMEM` is logged
+  and counted once, and the request is dropped.
 
 ## Python Exception Mapping
 
-- Engine errors surface through `TimelogError` hierarchy.
-- `TimelogBusyError` is used for busy-policy-visible write/backpressure outcomes.
-- Operational handling should follow engine semantics above.
+Each status raises one class. Only the last two rows are `TimelogError`s, so `except TimelogError` catches none of
+the first four. `TL_OK` and `TL_EOF` raise nothing.
+
+| Status | Exception | Seen when |
+|---|---|---|
+| `TL_EINVAL` | `ValueError` | A bad argument or configuration |
+| `TL_ENOMEM` | `MemoryError` | An allocation failed |
+| `TL_EOVERFLOW` | `OverflowError` | Size arithmetic overflowed: not expected in practice |
+| `TL_EINTERNAL` | `SystemError` | An engine invariant or a thread join failed: please report it |
+| `TL_ESTATE` | `TimelogError` | A closed log, or a call the log's state refuses, such as `maint_step()` in background mode |
+| `TL_EBUSY` | `TimelogBusyError` | Backpressure on a write under `busy_policy="raise"` |
+
+- `TimelogBusyError` is a subclass of `TimelogError`, so `except TimelogError` around a write catches it too. Catch
+  `TimelogBusyError` first: it means the write stands.
+- A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
+  or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
+  `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a
+  warning or signal handler. When that code lets it out, alone or in an exception group such as `asyncio.TaskGroup`
+  raises, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one stored
+  nothing but the rows an `extend()` note names. So `except* TimelogBusyError` never takes another write's for
+  this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
+  notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
+  `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
+  recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
+  notes it does not read, as below.
+  One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
+  `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
+  stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
+  a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
+  handler must not let one out: catch it in the handler, as its write is stored.
+- Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
+  invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
+  `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
+  succeeds again once threads are free; for many logs use `maintenance="disabled"`.
+- The binding checks arguments before any engine call: `TypeError` for a timestamp that is not an integer,
+  `OverflowError` for one outside int64, `ValueError` for reversed delete bounds, a timestamp below `min_ts` or a
+  record at `TL_TS_MAX`. The call stores nothing, but for the earlier chunks of an `extend()` of an iterator.
+
+## Retry by Call
+
+| Call | Exception | What happened | Retry |
+|---|---|---|---|
+| `append`, `log[ts] = obj`, `bulk_append` | `TimelogBusyError` | Every record of the call is stored | Never: a retry stores duplicates |
+| `append`, `log[ts] = obj`, `bulk_append` | `MemoryError` | No record of the call is stored, but see memory exhaustion below | After freeing memory |
+| `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
+| `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, unless its note went missing, as it can under memory exhaustion, near the stack's end or after a signal. The error does not show that, so count the window before the call and check it after any error with no note, see below | Only the rows of the input after the first N the check counts, once the cause is fixed, when no row was skipped |
+| `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
+| `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
+| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
+| `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
+| `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
+| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
+| Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
+| Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search, or from an error whose notes it does not read, see below | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group or error. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
+| Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
+| Any call | `SystemError` | See the mapping above | Do not loop: report it |
+
+- `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
+  `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
+  the request.
+- `extend()` never changes an error that other code can hold, such as the exception a failed
+  `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
+  call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
+  call's own, and has the original as its `__cause__`. Making it runs the type's `__copy__` or `__reduce_ex__`,
+  `__init__` and `__setstate__` once more. An error that only the input holds, such as one it builds in its
+  `raise` statement, is raised itself with the note. One it binds to a name before the raise, as in
+  `err = FetchError(url, 503); raise err`, counts as held: its traceback keeps the input's frame, which holds the
+  name. It comes as a copy, or as `TimelogError` when its class cannot be copied. To keep its type, raise it
+  unbound, or give its class an `__init__` that passes its arguments on to `Exception.__init__`, so its `args`
+  rebuild it. A free-threaded build also counts as held by other code an error that another
+  thread made or that a weak reference names. Before 3.14 it cannot tell at all, so there an error that must change
+  comes as `TimelogError`, with no copy made, but a plain `MemoryError` as a fresh one. A delete whose bound or step
+  raises a held error with another `extend()`'s note drops that note by the same steps: a copy without it, or
+  `TimelogError`, raised from the error.
+- When neither the error nor a copy of it takes the note, `extend()` raises `TimelogError` with it, from the original.
+  `copy.copy` may make no copy, as for an exception whose `__init__` takes other arguments than its `args`, or one
+  other code holds, such as a cached instance. Or the error refuses the note: a frozen dataclass, a read-only
+  `__notes__`, a `__notes__` that is not exactly a list, or a `__setattr__` that drops it. Any write reads an error's
+  notes only from an exact list in its own `__dict__`, where none of its code runs, so an error whose class overrides
+  attribute access, assignment or deletion or defines `__notes__`, or whose `__notes__` is not exactly a list, comes
+  as `TimelogError` raised from it, alone or in a group, even with no note to add or drop. This rule assumes no code
+  forges or hides a note on purpose, such as a `__dict__` key that equals `"__notes__"` only sometimes, or a dropped
+  note's `__del__`: such code could delete rows directly too. An exception that is not an `Exception`, such as a
+  framework's own stop, takes the same steps: one that cannot be copied comes as `TimelogError`, which an
+  `except Exception` clause takes.
+- An exception group whose member, at any depth, carries another `extend()`'s note, such as a task's failed
+  `extend()` of another log, comes as `TimelogError` raised from it, with the call's own note, as a group with
+  another write's `TimelogBusyError` does: `except*` hands a handler that member, and its note is not this call's.
+  An `except*` handler finds the call's note on the group it gets when `extend()` raised a group, else on the error
+  in that group.
+- An exception that is not an `Exception`, such as `KeyboardInterrupt`, `SystemExit` or `asyncio.CancelledError`,
+  raised while the copy is made comes in the error's place and takes the note by the same rules: itself when only
+  `extend()` holds it, else a copy of it, else `TimelogError` raised from it. The stop that only `extend()` holds,
+  or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
+  `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes. The copy and that
+  `TimelogError` also have a `__cause__`, so a traceback or `logging.exception` prints the cause and not this
+  `__context__`: read the attribute.
+- Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
+  after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
+  of the call, it carries that error's note.
+- Memory exhaustion, the binding: it raises `MemoryError` itself from a call that stored rows only with their note,
+  unless the note cannot be built or taken, as below. A write that met backpressure under `busy_policy="raise"` is
+  stored, so when its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The
+  `extend()` note of a plain `MemoryError` goes on a fresh one raised from the original, because CPython can hand one
+  `MemoryError` object to many calls. When the note cannot be built, or no error can take it, the error comes without
+  it, or CPython's shared `MemoryError` comes in its place: a note can be missing, never another `extend()`'s.
+- Memory exhaustion, CPython: it can replace an exception it is unwinding, or one a signal handler raises, with
+  `MemoryError`, or end the call in `SystemError: error return without exception set`, and may drop the original: a
+  `TimelogBusyError`, a `KeyboardInterrupt` or any other signal handler's exception that came after the write was
+  stored, under any busy policy, an `extend()` error with its note. On 3.12 it can drop an error raised in a
+  generator, so that `extend()` returns as if the input ended, every row read before the error stored: the input's
+  own error, or, when the input is not sized, that of timelog's check of a row. When the check of a sized input ends
+  so, `extend()` raises `MemoryError` before it stores a row (F-297). So a `MemoryError` or `SystemError` from any
+  write, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any other
+  write, holding what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's
+  timestamps, or whether a delete's range is empty. Count the window before the call too: the rows a failed call
+  stored are the first ones of its input, the count now minus the count before, so retry only the rest, as the
+  example at the end of this page does. That holds only when no row was skipped and no other write or delete changed
+  the window between the counts: hold what serializes your writes from the first count to the second. CPython can
+  also crash the process there, in its own code, such as a warning's display, and so can numpy's own import, which
+  `to_numpy()` makes on its first call: a loader that may run out of memory imports numpy first. There `to_numpy()`
+  can also raise numpy's own `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list
+  that CPython's `PyList_New` can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__`
+  or `__init__` that builds a list while `extend()` copies a held error (F-295).
+- The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
+  would raise, with the call's note or without it, and any other `extend()` error can come without its note. There
+  an error that no other code holds can also come as a copy raised from it, as a held one does. So a
+  `RecursionError` or `MemoryError` from a write, and any `extend()` error without its note, do not prove that
+  nothing was stored: check the log as above before a retry. Count the window before the call: the rows a failed
+  call stored are the first ones of its input, the count now minus the count before. That holds only when no row was
+  skipped and no other write or delete changed the window between the counts: hold what serializes your writes from
+  the first count to the second.
+- Ctrl-C: `extend()` takes one after each chunk of 1,024 rows it stores and at the input's end, and its note counts
+  the rows stored. A `KeyboardInterrupt`, or any exception a signal handler raises, can also come just after a write
+  finished, while it frees its input or returns: the write is then stored, and no note says so. So a
+  `KeyboardInterrupt`, or any other exception a signal handler raises, with no note, does not prove that nothing
+  changed: check the log as above before any retry. Count the window before the call: the rows a failed call stored
+  are the first ones of its input, the count now minus the count before. That holds only when no row was skipped and
+  no other write or delete changed the window between the counts: hold what serializes your writes from the first
+  count to the second.
+
+A loader that may meet such an error holds its writes' lock from the first count to the second, counts the window
+before each call, then retries only the rest of its input:
+
+```python
+import threading
+
+from timelog import Timelog
+
+log = Timelog(maintenance="disabled")
+log.extend((t, "earlier") for t in range(1, 3000, 2))   # the window already holds 1,500 rows
+rows = [(t, "new") for t in range(0, 3000, 2)]          # this call's input: 1,500 rows
+lock = threading.Lock()   # a second writer of the log takes the same lock
+
+
+def source():   # an input that fails after 1,100 rows
+    yield from rows[:1100]
+    raise ConnectionError("source lost")
+
+
+with lock:
+    before = len(log[0:3000])   # count the window before the call
+    try:
+        log.extend(source())
+    except ConnectionError:
+        stored = len(log[0:3000]) - before   # the first rows of the input, with a note or without one
+        print(stored)  # 1024
+        log.extend(rows[stored:])            # retry only the rest
+print(len(log[0:3000]))  # 3000
+log.close()
+```

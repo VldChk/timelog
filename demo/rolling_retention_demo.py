@@ -152,7 +152,7 @@ class RollingReader:
                 self._reset_iter()
                 continue
             shifted_ts = ts + self.offset
-            if shifted_ts > TL_TS_MAX:
+            if shifted_ts >= TL_TS_MAX:  # D5: TL_TS_MAX - 1 is the largest record timestamp
                 raise OverflowError(
                     f"rolling timestamp overflow at cycle={self.cycles}, "
                     f"base_ts={ts}, offset={self.offset}"

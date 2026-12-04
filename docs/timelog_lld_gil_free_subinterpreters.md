@@ -7,7 +7,7 @@ for design context; the acceptance checklist records the implemented target
 state.
 Primary design target: CPython 3.14+
 Secondary compatibility targets:
-- regular GIL-enabled CPython 3.12-3.14 when validated
+- regular GIL-enabled CPython 3.12 and newer, each once CI validates it
 - isolated subinterpreters with per-interpreter GIL
 - free-threaded / no-GIL CPython build
 
@@ -96,7 +96,7 @@ Impact:
 
 | Python mode | Import allowed | API usable | Support tier | Parallelism model | Notes |
 |---|---:|---:|---|---|---|
-| CPython 3.12-3.14, normal build | yes | yes | validated compatibility | current single-writer + concurrent reads | keep supporting when CI-covered |
+| CPython 3.12 and newer, normal build | yes | yes | validated compatibility | current single-writer + concurrent reads | keep supporting when CI-covered |
 | CPython 3.14+, isolated subinterpreters | yes | yes | supported after Layer A | one module object per interpreter | heap types and per-module Python state are required |
 | CPython 3.14+, free-threaded build | yes | yes | official target after Layer B | true thread parallelism within interpreter, but still single-writer API | import must not enable the GIL |
 | CPython 3.13t, free-threaded build | optional | optional | experimental only | same as above | build/publish only if explicitly tested |
@@ -327,45 +327,115 @@ Purpose:
 Protects:
 - `self->tl`
 - `self->closed`
-- lifecycle transitions (`open -> running -> closing -> closed`)
-- engine calls that should not overlap on one instance
+- lifecycle (`open -> running -> closing -> closed`) and the engine entries of writes; long calls are excluded
+  by the op token (L1b)
+
+Held only for short attached sections, never across `Py_BEGIN_ALLOW_THREADS`
+(F-002). Writers and lifecycle calls take it through `tl_py_lock_writable`,
+which also waits out a long engine call (L1b); readers and getters take it
+plainly and never wait for one. On free-threaded builds a waiter waits detached
+(`TL_PY_WAIT_FREE`, F-001); on GIL builds it blocks attached. The free-threaded
+wait is not fair. The waiter gives the lock back before it re-attaches and then
+tries again, so another thread can take the lock first, in principle every
+time. Progress is likely, not guaranteed: nothing bounds the retries.
+
+#### L1b. Op token: `PyTimelog.op_busy` + `op_lock` (F-002)
+
+Held by the one thread inside a long engine call: `flush`, `compact`,
+`maint_step`, `stop_maintenance`, and the backpressure wait of a write that
+returned `TL_EBUSY` (`tl_wait_backpressure`; the engine is opened with
+`sealed_wait_ms = 0` and the binding waits the configured time, F-003). The
+holder sets `op_busy` and takes `op_lock` under `core_lock`, releases
+`core_lock`, detaches, calls the engine, then clears `op_busy` and releases
+`op_lock` before it re-attaches. Writes and long calls therefore never overlap (the engine's
+single-writer rule), while readers run concurrently with the call (the engine
+supports concurrent snapshots). Waiters (`tl_py_lock_writable`) release
+`core_lock` and wait for `op_lock` to be free with `TL_PY_WAIT_FREE`: detached
+on free-threaded builds, attached on GIL builds (the waiter keeps the GIL, so
+it goes first when the call ends and cannot be starved). On free-threaded
+builds it can be: a thread that starts long calls back to back may take
+`core_lock` and the token first each round. Only a write or a lifecycle call
+beside another thread's long calls meets this, and the contract rules both out.
+The holder takes no other binding lock.
 
 #### L2. `handle_ctx.live_lock` (new)
 
 Purpose:
-- protect the live-handle multiset / hash table, which previously assumed interpreter-lock serialization.
+- protect the live-handle multiset (the payload table), which previously assumed interpreter-lock serialization.
 
 Protects (mutation):
-- the live table (`live_tab`, a single-allocation hash table published via
-  an atomic pointer; resized-out tables chain on `retired_tables` and are
-  freed only at ctx teardown)
-- `live_len`
-- `live_tombstones`
-- `live_tracking_failed`
-- live-table scans used by cleanup paths (`release_all`)
+- the live table (`live_tab`): one allocation published via an atomic
+  pointer, CPython's dict layout: 24-byte entries `{obj, count, epoch}` in
+  first-insert order, then a `uint32` index (linear probing, at most 2/3
+  full). A payload whose count falls to 0 leaves a hole (`obj` NULL) and a
+  dummy index slot until the next rebuild, which copies the live entries in
+  order and is sized from the live count (F-095, F-105).
+- `retired_tables`: tables a rebuild replaced while a walker was registered;
+  a later rebuild that sees none frees them, else `release_all` or the ctx
+  teardown. With no walker a rebuild frees the table it replaced at once.
+- `live_len` (distinct live payloads)
 
 NOT held by `tp_traverse`, which must never park or allocate: during a
 free-threaded stop-the-world collection the holder of live_lock — or of the
 libc allocator's arena lock — can be a frozen thread that only runs again
 after the GC finishes (the v1.3 deadlock fix). Traverse is a single
-registered lock-free walk: retire-side state stores and the walker's state
-loads are seq_cst so they order against the seq_cst `traverse_readers`
-gates; borrowed pointers stay alive because drains defer their `Py_DECREF`s
-(re-push to the retired stack) and `release_all` waits while walkers are
-registered.
+registered lock-free walk of the entries `e[0..used)`: the hole store (`obj`
+set to NULL) and the walker's `obj` loads are seq_cst so they order against
+the seq_cst `traverse_readers` gates; borrowed pointers stay alive because
+drains defer their `Py_DECREF`s to their next call (the leftovers stay on
+`ready_head`), and `release_all` and `tl_py_live_unnote_n` wait while walkers
+are registered. A rebuild stores the new table, then loads
+`traverse_readers` (both seq_cst) and frees what it replaced only when none
+is registered: a walker registers, then reloads the table, so it can hold no
+freed table (a Dekker pair).
 
 Implementation:
-- `PyMutex` or `PyThread_type_lock`
-- prefer `PyMutex` if already available in minimum supported CPython without portability pain
+- `tl_py_mutex_t` (py_compat.h): a yield spinlock whose waiter stays attached
+  and never detaches (F-167). Holders run pure C and take no other lock.
+- A write of up to 4,096 payloads takes it inside its `core_lock` hold to
+  register them before the engine insert (`tl_py_live_note_n`; edge
+  `core_lock -> live_lock`, F-173): one `core_lock` acquisition per write. A
+  write whose payloads do not fit the table, or the first write after deletes
+  left fewer live payloads than 1/16 of the index, rebuilds it
+  (`tl_py_live_reserve`: a growth or a shrink, O(the old table's entries plus
+  the new index), under `live_lock`) after releasing `core_lock`, then takes
+  it again: a reader does not wait for the rebuild on `core_lock`, but on
+  free-threaded builds a drain on another thread waits for `live_lock` until
+  the rebuild ends. A drop (a drain's release, a rollback) is O(1) and never
+  rebuilds, so no drain, reader exit or `close()` holds the lock for the
+  table's size (CP6C-A-2); `release_all` holds it only to detach the tables
+  (F-008). A larger batch registers before its insert, 4,096 payloads
+  per `live_lock` hold with no `core_lock` held, rebuilding the table in
+  those holds as needed (F-211). It takes `core_lock` twice, briefly to own the
+  handle context and then for the insert, and rolls the registration back
+  when a chunk fails or the log was closed or reopened meanwhile.
+
+#### L2b. `handle_ctx.pin_lock` (interval gate, F-152)
+
+Protects: the list of open readers (pins, each stamped from `pin_epoch`), the
+blocked lists (the retired nodes blocked on a pin) and the `pin_epoch`
+increments. Taken by `tl_py_pins_enter` inside the `core_lock` hold that
+acquires the snapshot, by `tl_py_pins_exit_and_maybe_drain`, and by the drain
+once per 4096-node chunk while it gates claimed nodes. The drain's `pending`
+and ready lists are not under it: they are the drainer's, ordered by
+`drain_guard`. A drain that finds `drain_guard` taken, as a reader's exit
+during another thread's drain does, sets `drain_again` and tries the guard once
+more. The holder clears the guard, then takes another pass while `drain_again`
+was set, so the nodes that exit handed back are released before both calls
+return (F-252). A limited drain, `drain_batch_limit` above 0, takes no extra
+pass: those nodes wait for the next call, as its leftovers do. Leaf lock:
+nothing else is acquired under it, and `Py_DECREF` runs only after it is
+released.
 
 #### L3. `handle_ctx.retired_head` + atomic counters (existing)
 
 Purpose:
-- lock-free retired object queue from maintenance thread to Python-attached drainer.
+- lock-free retired object queue from the engine threads that drop records (`on_drop_handle`: the worker, a
+  `flush()` or `maint_step()` caller, or a writer whose write seals the memtable) to the Python-attached drainer.
 
 Keep:
 - Treiber stack structure;
-- atomic pin counters;
+- the atomic open-reader count (`pins`), consulted by `close()` and `reopen()`;
 - atomic retired/drained metrics.
 
 Change:
@@ -404,7 +474,10 @@ Before any operation that may execute Python or trigger user callbacks/finalizer
 
 - `core_lock`
 - `live_lock`
+- `pin_lock`
 - any active Python object critical section
+
+The op token is held only while detached, so no Python can run under it.
 
 This rule applies to paths involving:
 
@@ -424,23 +497,32 @@ Required pattern:
 To avoid ABBA deadlocks, the binding uses this order:
 
 1. attach thread state if needed
-2. acquire `core_lock` when entering instance lifecycle or engine state
-3. acquire `live_lock` only inside small bounded sections
-4. enter Python object critical sections only for short object-local field access
-5. release `core_lock`, `live_lock`, and critical sections before any Python-executing work
+2. acquire `core_lock` when entering instance lifecycle or engine state; `op_lock` (L1b) only under it, taken at
+   the start of a long call (`tl_py_begin_long_op_locked`): a leaf, whose waiters (`TL_PY_WAIT_FREE`) hold no
+   other lock
+3. acquire `live_lock` only inside small bounded sections; it and `pin_lock` are leaves, taken under `core_lock`
+   (a write's registration, F-173; a reader's pin entry, F-152) or alone. A write registers at most 4,096
+   payloads per `live_lock` hold; a larger batch registers its payloads before it takes `core_lock`, chunk by
+   chunk (F-211)
+4. enter Python object critical sections only for short object-local field access, never while holding a binding lock
+5. release `core_lock`, `live_lock`, `pin_lock` and critical sections before any Python-executing work
 6. never hold `core_lock` while entering potentially blocking Python operations unrelated to the instance
 
-Existing code already releases `core_lock` before reacquiring Python execution after `Py_BEGIN_ALLOW_THREADS` sections. Keep that rule.
+No thread re-attaches owning a binding lock: no section holds `core_lock` across `Py_BEGIN_ALLOW_THREADS` (a long engine call holds the op token, L1b, instead, and releases it before re-attaching), and `live_lock` and `pin_lock` holders never detach. Keep that rule.
 
 ### Synchronization matrix
 
 | Object / state | Protection | Notes |
 |---|---|---|
-| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | No unlocked production reads unless a dedicated atomic mirror is introduced and documented. |
+| `PyTimelog.tl`, lifecycle state, `closed` | `core_lock` | `tl` and `closed` are atomic mirrors: stored (release) under `core_lock`, loaded (acquire) without it by the unlocked fast paths (`CHECK_CLOSED`, the `closed` property, `close()`'s idempotence check); the engine entries re-check them under `core_lock` (`tl_py_lock_checked`, `tl_py_lock_writable`). |
 | `tl_py_handle_ctx.live_*` | `live_lock` | Mutate and scan under lock; move references out before decref. |
-| `tl_py_handle_ctx.retired_head`, `pins`, retired/drained metrics | atomics | Maintenance-thread safe; no Python C API allowed. |
+| `tl_py_handle_ctx.retired_head`, `pins`, `pin_epoch` reads, retired/drained metrics | atomics | Safe on any engine thread that drops records; no Python C API allowed. |
+| `tl_py_handle_ctx` pin list, blocked lists, `pin_epoch` increments | `pin_lock` | Interval gate (F-152); leaf lock, no Python C API under it. |
+| `tl_py_handle_ctx.pending`, `ready_head`, `ready_tail` | the drainer's (`drain_guard`) | Written only by the drain that holds `drain_guard`; `pending` and `ready_head` are atomic so the drain's fast path can peek. |
+| `PyTimelog.op_busy`, `op_lock` (the op token, L1b) | `core_lock` | Taken under `core_lock`; the holder gives it back without it (`op_busy` is atomic). Readers never look at it. |
+| `PyTimelog.bp_wait_ms` | `core_lock` | The configured `sealed_wait_ms` (F-003); written at open, read in a write's hold. |
 | `tl_pagespan_owner.refcnt` | atomic refcount in core | Required for free-threaded `views()` / `PageSpan` lifetime. |
-| `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `remaining_count` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
+| `PyTimelogIter.closed`, `iter`, `pinned_snapshot`, `owner`, `consumed`, `total`, `counted` | object critical section | Same iterator instance remains semantically non-thread-safe; this protection prevents races/UAF during accidental overlap. |
 | `PyPageSpan.closed`, `exports` | object critical section | `close()`, buffer acquire/release, and property access can overlap in free-threaded builds. |
 | `PyPageSpan.ts`, `h`, `len`, `first_ts`, `last_ts` | immutable after construction; invalidated only under PageSpan critical section | Readers must observe either open+valid or closed+invalid state. |
 | `PyPageSpanIter.closed`, `iter`, `timelog` | object critical section | Same iterator instance remains semantically non-thread-safe. |
@@ -460,7 +542,7 @@ UNINITIALIZED
 
 Rules:
 - transitions are only made under `core_lock`;
-- `closed` is protected by `core_lock` unless the implementation deliberately introduces a documented atomic mirror;
+- `closed` is written under `core_lock`; it is an atomic mirror, read without the lock only by the fast paths above;
 - any fast-path unlocked `closed` checks must be audited and removed or atomically synchronized.
 
 ## 5.5 Thread-state discipline
@@ -484,9 +566,11 @@ This is the most sensitive part of the migration.
 
 ### Current invariant worth preserving
 
-- `on_drop_handle()` runs on maintenance thread and must never call Python C API.
+- `on_drop_handle()` runs on whichever engine thread drops records: the worker, the caller of `flush()` or
+  `maint_step()`, or a writer whose write seals the memtable (inside the write call, after the engine's locks
+  are released). It must never call Python C API: it is a lock-free push.
 - decref/finalizer execution happens only in a Python-attached drain path.
-- pin counting prevents draining while snapshots/iterators may still expose objects.
+- the interval gate keeps a retired object while an open reader stamped between its insert and its removal is alive (F-152; replaced "drain only when no pin is open").
 
 ### Required redesign
 
@@ -552,7 +636,7 @@ The Python facade should **not** attempt to emulate cross-interpreter object pas
 ### Wheel matrix
 
 Build distinct wheels with explicit support tiers:
-- regular ABI: `cp312`, `cp313`, `cp314` when validated by CI
+- regular ABI: one per CPython from `cp312` on, each once CI validates it
 - official free-threaded ABI: `cp314t` on Linux while macOS/Windows
   free-threaded runners remain outside the required matrix
 - optional experimental free-threaded ABI: `cp313t` only if explicitly tested and documented as experimental
