@@ -123,7 +123,8 @@ uint32_t tl_grid_epoch(const tl_grid_t* g, tl_ts_t ts);
  * *unbounded (then *end is TL_TS_MAX), as tl_window_bounds reports it. */
 void tl_grid_window(const tl_grid_t* g, tl_ts_t ts, tl_ts_t* start, tl_ts_t* end, bool* unbounded);
 
-/* The windows from a's to b's, both counted, a <= b; UINT64_MAX if more. */
+/* The windows from a's to b's, both counted, a <= b; UINT64_MAX if more, and
+ * for more than 2^63 of them within one epoch (the id difference overflows). */
 uint64_t tl_grid_span(const tl_grid_t* g, tl_ts_t a, tl_ts_t b);
 
 /* g with an epoch of windows of w (> 0) over [b, c), into out (not g). The

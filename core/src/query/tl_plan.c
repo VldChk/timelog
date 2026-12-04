@@ -286,8 +286,10 @@ tl_status_t tl_plan_build(tl_plan_t* plan,
             continue;
         }
 
-        /* Saturating addition keeps relative ordering correct even at
-         * the extreme upper end of the priority space. */
+        /* Saturating: at the top of the priority space the later memruns
+         * share UINT32_MAX with each other and with the active source, and
+         * their records at one timestamp come in no set order (F-352). The
+         * public header promises none. */
         uint32_t priority =
             (memrun_base_priority > UINT32_MAX - (uint32_t)i)
                 ? UINT32_MAX
