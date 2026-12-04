@@ -2166,10 +2166,10 @@ mut("F-214-failed-build", "core", "killed",
           "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
      "        if (st != TL_OK) {\n            TL_UNLOCK_FLUSH(tl);   /* MUTANT: the request stays up */\n"
      "            return st;\n        }\n#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {"),
-    only("f104_enomem_in_an_estimating_step_changes_nothing"),
+    only("f104_enomem_in_an_estimating_step_keeps_every_row"),
     accept="the defect is the hang: every later flush waits for a request nobody lowers, so the named test ends at its watchdog",
     why="a failed build leaves the publish's request up: every later flush waits for good, and the 300 s test watchdog "
-        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_changes_nothing)")
+        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_keeps_every_row)")
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
 # cache drops (CP6A-A-3, C-5), the oracle and seq-pin rows (C-4), the TSan handoff (C-3) -----------------------------
 mut("F-043-tombs-oracle", "oracle", "killed", _IVS,
@@ -2457,10 +2457,12 @@ mut("F-089-watermark", "core", "killed",
     why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
         "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
         "f089_l1_source_takes_each_segments_watermark)")
-# F-233's partial stop, at an L1 segment as new as the delete, is unreachable today: compaction filters with every
-# snapshot delete, so such a segment holds no record under one, and a walk that never stops there is an equivalent
-# mutant (cp7-c's m4). CP6d trigger: when cut L1 segments land, add a correctness test of a skip across a segment
-# newer than a pending delete that holds visible records under it.
+# F-233's partial stop, at an L1 segment as new as the delete, is unreachable. Compaction filters with every
+# snapshot delete, so such a segment holds no record under one. A record newer than the delete and in its
+# range merges only together with the delete's carrier: a capped merge takes an L0 prefix, and L0 keeps
+# publication order (F-350). That merge applies the delete and leaves no residual one (F-041). A cut L1
+# segment keeps its source's records, generation and watermark. So a walk that never stops there is an
+# equivalent mutant (cp7-c's m4); the formal README names that loop as a gap no check covers.
 mut("F-233", "core", "killed",
     (_MI, "            it->l1_src = src;\n",
      "            it->l1_src = src;\n"
@@ -2684,7 +2686,7 @@ mut("head-newest", "core", "killed",
 mut("picker-enomem", "core", "killed",
     (AD, "        return TL_ENOMEM;   /* never \"no estimate\"", "        return TL_OK;   /* MUTANT */ /* never \"no estimate\""),
     why="no sample buffer reads as no estimate: the first compaction builds L1 on the open-time window "
-        "(f104_enomem_in_an_estimating_step_changes_nothing)")
+        "(f104_enomem_in_an_estimating_step_keeps_every_row)")
 mut("no-cut", "core", "killed",
     (CMP, "    if (lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {\n        *cut = tl_segment_acquire(lo);",
      "    if (0 && lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {   /* MUTANT */\n"

@@ -3663,12 +3663,14 @@ static bool f104_live(tl_timelog_t* tl, uint64_t n) {
 }
 
 /* F-104 (CP6d, F-069): every allocation of an estimating step fails in turn,
- * on a fresh log each time. The step returns TL_ENOMEM before any commit, cut
- * or merge, the log reads what it held, and the retry reaches the L1 windows
- * of the run without a failure: 1 segment for the hourly ns series, 8 for the
- * switching step. A picker that took a failed sample buffer for "no estimate"
- * built L1 on the open-time window, 3.6 ms here: 20,000 segments for good. */
-TEST_DECLARE(f104_enomem_in_an_estimating_step_changes_nothing) {
+ * on a fresh log each time. The step returns TL_ENOMEM. A failure in its merge
+ * can come after it committed a new window grid and published a cut, which
+ * change no row (F-346). The log reads what it held, and the retry reaches
+ * the L1 windows of the run without a failure: 1 segment for the hourly ns
+ * series, 8 for the switching step. A picker that took a failed sample buffer
+ * for "no estimate" built L1 on the open-time window, 3.6 ms here: 20,000
+ * segments for good. */
+TEST_DECLARE(f104_enomem_in_an_estimating_step_keeps_every_row) {
     static const uint64_t want[2] = {20000, 98};
     char msg[200];
     for (int shape = 0; shape < 2; shape++) {
@@ -4024,7 +4026,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_history_below_live_data_keeps_both_grids);
     RUN_TEST(f104_an_epoch_is_sized_from_l0);
     RUN_TEST(f104_far_records_do_not_place_the_epoch);
-    RUN_TEST(f104_enomem_in_an_estimating_step_changes_nothing);
+    RUN_TEST(f104_enomem_in_an_estimating_step_keeps_every_row);
     RUN_TEST(f221_one_record_at_ts0_does_not_set_the_adaptive_window);
     RUN_TEST(f222_an_estimate_past_int64_saturates);
     RUN_TEST(f222_no_switch_past_ts_max);
