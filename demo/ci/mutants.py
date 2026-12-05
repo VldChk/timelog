@@ -4921,6 +4921,23 @@ mut("q10-import-warm", "durability", "killed",
      "        import warnings   # noqa: F401  MUTANT: an import statement at the stack's end, of a loaded module\n"),
     why="an import statement of a module every process has loaded, in a delete bound's except clause: sys.modules "
         "never changes there, the import statement runs")
+# HQV-2 (harness-q verify): an import the spy cannot see, from C or by importlib, of a module the harness loaded; a rule
+# over the sources kills it, whatever a run draws
+mut("v10a-import-c", "py", "killed",   # harness-q verify's plant v10a
+    (PYT, "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n",
+     "    if (r == NULL && !stored) {   /* MUTANT v10a: a lazy C import on the objects' error path, of a loaded module */\n"
+     "        PyObject* x = PyErr_GetRaisedException();\n        Py_XDECREF(PyImport_ImportModule(\"json\"));\n"
+     "        PyErr_Clear();\n        PyErr_SetRaisedException(x);\n    }\n"
+     "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n"),
+    why="bulk_append()'s objects error path imports json from C, which the spy on builtins.__import__ never sees "
+        "(test_f289_the_package_imports_only_as_it_loads)")
+mut("v10b-import-importlib", "py", "killed",   # harness-q verify's plant v10b
+    ("python/timelog/_api.py", "import operator\n", "import importlib   # MUTANT v10b\nimport operator\n"),
+    ("python/timelog/_api.py", "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n",
+     "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n"
+     "        importlib.import_module(\"json\")   # MUTANT v10b: a lazy import by importlib, of a loaded module\n"),
+    why="a delete bound's except clause imports json by importlib.import_module, which never calls __import__ "
+        "(test_f289_the_package_imports_only_as_it_loads)")
 # DUR-Q-12: delete() applies the kind's then at caller()'s delete sites 4 and 7, as write() does
 mut("m12-delete-cause", "durability", "killed",
     ("python/timelog/_api.py",
