@@ -2880,15 +2880,16 @@ class Program:
         comes after the write returned is dropped), or what a server's handler raises: SystemExit, or an error of its
         own (dur-j-13). The write, an append, a bulk_append or an extend(), is stored, an extend() up to its note
         (stored()). Or the handler writes to a busy log of its own and lets that write's TimelogBusyError out
-        (dur-q-2): from an append's or a bulk_append's wait or busy flush it comes as it is, and the write is stored
-        (docs); an extend()'s is the facade's to convert, so none is drawn there. The two windows count apart, ki_wait
-        and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
+        (dur-q-2): from an append's, a bulk_append's or a delete's wait or busy flush it comes as it is, and the write
+        is stored or the delete applied (docs); an extend()'s is the facade's to convert, so none is drawn there. The
+        two windows count apart, ki_wait and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
         r, done, errs = self.rng, threading.Event(), []
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
         stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal, TimelogBusyError))
         none, bt = self.pid_of(None), [0]
         if stop is TimelogBusyError:   # its sealed queue full, no worker: each append is stored and raises busy
-            n = r.choice((1, 64))
+            n = r.choice((1, 64, 0))   # 0: deletes, delete_range() or the facade's del log[a:b], whose tombstones seal
+            dl = n == 0 and r.random() < .5
             b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"),
                       {})
             self.stores.append(b)
@@ -2904,7 +2905,8 @@ class Program:
                     b.L.add(bt[0], none)
                     b.log.append(bt[0], None)
                 raise stop
-        os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(r.choice((50_000, 200_000)))
+        hold = r.choice((50_000, 200_000))   # deletes: 4,096 delete() calls to the seal outlast 0.2 s; the flush
+        os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(hold if n or busyflush else 2_000_000)   # must still be parked
         old = signal.signal(signal.SIGINT, handler)
         try:
             t = Store(Timelog(busy_policy="silent" if not busyflush else "flush", sealed_max_runs=1,
@@ -2956,14 +2958,20 @@ class Program:
                 self.waitki = True
                 # A write waits by about the 6,000th row or never: one that runs past the one parked flush meets no
                 # wait, and the loop held up to 30,000,000 rows (COORD-28). A budget of 60,000 rows ends it.
-                for _ in range(min(20_000, 60_000 // n)):
-                    rows = [(ts + j, self.pay()) for j in range(n)]
-                    tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                for _ in range(min(20_000, 60_000 // (n or 1))):
                     ev0 = t.log.stats()["operational"][ev]
-                    self.write(t, rows, asis((lambda: t.log.append(*rows[0])) if n == 1 else
-                                             (lambda: t.log.bulk_append(tl, objs)) if n == 64 else
-                                             (lambda: t.log.extend(rows))), extend=n == 1500, then=waited)
-                    ts += n
+                    if not n:   # a delete waits too, at its 4,096th tombstone: applied, its busy error as it is
+                        x = ts
+                        self.delete(t, x, x + 1, asis((lambda x=x: t.log.delete_range(x, x + 1)) if dl else
+                                                      (lambda x=x: t.log.__delitem__(slice(x, x + 1)))))
+                        ts += 1
+                    else:
+                        rows = [(ts + j, self.pay()) for j in range(n)]
+                        tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                        self.write(t, rows, asis((lambda: t.log.append(*rows[0])) if n == 1 else
+                                                 (lambda: t.log.bulk_append(tl, objs)) if n == 64 else
+                                                 (lambda: t.log.extend(rows))), extend=n == 1500, then=waited)
+                        ts += n
                     if t.log.stats()["operational"][ev]:
                         break
                 else:   # no write waited: a miss, not a loss

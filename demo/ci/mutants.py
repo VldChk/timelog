@@ -264,6 +264,7 @@ _DUR_KILLS = {
         r"floors - .*\bki_flush \d+ <": "q5-noflush",
         r"a write of \d+ row\(s\) raised TimelogError: another write's TimelogBusyError": "q2-kb-converted "
                                                                                        "q2-flush-converted",
+        r"delete \[-?\d+, -?\d+\) raised TimelogError: another write's TimelogBusyError": "v2d-delete-converted",
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
         "a call at the stack's end imported": "imp-edge q10-import-warm",
@@ -4765,6 +4766,13 @@ mut("q2-flush-converted", "durability", "killed",
      "            return -1;   /* a Ctrl-C during the flush, as in the wait above */"),
     why="the same in the flush of busy_policy=\"flush\": the handler's busy error comes as TimelogError, and the "
         "write is stored")
+mut("v2d-delete-converted", "durability", "killed",   # harness-q verify's plant v2d (HQV-1): a delete waits too
+    (PYT, "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure",
+     "        if (PyErr_Occurred()) {   /* MUTANT: a handler's error in a delete's wait goes through the notes core */\n"
+     "            tl_py_handle_ctx_decref(hctx);\n            return tl_py_not_own(self, 0);\n        }\n"
+     "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure"),
+    why="a handler's TimelogBusyError that lands in a delete's wait for backpressure relief comes as TimelogError, "
+        "which says the delete stored nothing while its tombstone is in")
 # DUR-Q-5 (COORD-28): wait_ki's two windows count apart, each with a floor, and backpressure has one
 mut("c28-nowait", "durability", "killed",
     (PYT, "    if (st != TL_EBUSY || wait_ms == 0) {\n"
