@@ -114,6 +114,7 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers"), ("ki_frame", .05, "interrupts")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
 SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 hooks: 3 in programs 1 to 40, 22 before
+              "caller_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
               "capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
               "del_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts"},   # 3.13
               # Release, 1 of 10; both hook builds, see below: the closes of hostile drains, 0 to 278 a slice
@@ -131,7 +132,7 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
               # programs 1 to 40 once caller() drew dur-q-8's kinds, 1 to 2 before
               "teardown_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts",
                                    "interrupts+threads"},
-              "worker_races": {"faults+hooks+interrupts+threads"}}   # 3.14t hooks, see below
+              "worker_races": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"}}   # both, see below
 # pop_races: 3.14t hooks 1, 3.14t Release 6 and 3.14t-debug 9 of 10. teardown_reopens: 3.14t hooks 3; 3.12, 3.13 and
 # 3.14 Release 2, 1 and 2; 3.14t Release 2 of 10. No miss on 3.14 ASan or 3.14-debug, the py-asan and py-dbg builds.
 # harness-q's ten slices per hook build, seeds 5,000,000 to 5,009,039 at bcb7128: 3.13 hooks missed flush_races (1 < 2),
@@ -144,6 +145,10 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # once in a second run of one of them. Programs 1 to 40 on 3.13 hooks count del_reopens 7 and 8 against 6.
 # harness-q round 2's ten slices per hook build, seeds 93,000,000 + 1,000k: 3.14t hooks missed worker_races (0 < 2) at
 # 93,000,000, 1 at 0668bb7's harness there, 3 to 11 in about 80 other slices: a draw of p_stopstart, 0.3 of its calls.
+# Ten more there, 94,000,000 + 1,000k: caller_busy 0 < 1 at 94,001,000, 14 at 0668bb7's harness. It counts caller(),
+# which p_errors draws at 0.3 of its calls: about 3 a slice, in the errors family's 4 programs, and by the weights none
+# in 4 to 5 percent of hook slices, 2 to 3 percent of the others. verify's 20 slices on 3.13 hooks at TIP's harness
+# missed both: caller_busy 0 < 1 at 90,431,000 and worker_races 1 < 2 at 90,424,000.
 
 
 class Loss(AssertionError):
