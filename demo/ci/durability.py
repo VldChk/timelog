@@ -2942,7 +2942,7 @@ class Program:
                     while not done.wait(0.001):
                         if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
                             time.sleep(0.02)
-                            signal.pthread_kill(MAIN, signal.SIGINT)
+                            _thread.interrupt_main(signal.SIGINT)   # Windows has no pthread_kill (COORD-33)
                             return
                 except BaseException as e:   # noqa: BLE001 - reported by the main thread (dur-j-7)
                     errs.append(f"{type(e).__name__}: {e}")
