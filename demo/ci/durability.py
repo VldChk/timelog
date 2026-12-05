@@ -1892,8 +1892,11 @@ class Program:
                 was = [(x, xs, x.__cause__, x.__suppress_context__, x.__context__)
                        for x, xs in ((held, notes), (keep, knotes)) if x is not None]
                 # p_nomem, half of its sweeps: 16 MemoryErrors live, so CPython's free list of them is empty and a
-                # failed allocation raises its shared one (tl_py_made's branch for it, dur-r-1)
-                pins = [MemoryError() for _ in range(16)] if windows and pinned else None
+                # failed allocation raises its shared one (tl_py_made's branch for it, dur-r-1); and 2,100 tuples of
+                # each length up to 3, past CPython's free lists of them, so tl_py_notes' copy of a short list of
+                # notes allocates, and a window can fail it
+                pins = [MemoryError() for _ in range(16)] + [tuple([i] * n) for n in (1, 2, 3) for i in range(2100)] \
+                    if windows and pinned else None
                 side.extend(self.caller_site(site, act if edge else self.counted(f"caller_site{site}", act), ok, then))
                 del pins
                 if w is not None:

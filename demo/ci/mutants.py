@@ -294,6 +294,7 @@ _DUR_KILLS = {
         "an error other code holds changed: notes|CPython's shared MemoryError changed|the log differs from its ledger":
             "F-287-shared-notes",
         "CPython's shared MemoryError changed": "F-287-shared-cause q3-shared-fresh",
+        "raised CopyStops: upstream down": "v3a-notes-uncopied",
     },
 }
 KILLS.update({_s: {_n: _w for _w, _ns in _t.items() for _n in _ns.split()} for _s, _t in _DUR_KILLS.items()})
@@ -4898,6 +4899,12 @@ mut("q3-shared-fresh", "durability-nomem", "killed",   # lens r's plant R3
 for _n in ("F-287-shared-notes", "F-287-shared-cause"):
     _r = next(r for r in ROWS if r["name"] == _n)
     mut(_n, "durability-nomem", "killed", *_r["edits"], why=_r["why"])
+mut("v3a-notes-uncopied", "durability-nomem", "killed",   # harness-q verify's plant v3a (HQV-6)
+    (PYT, "&& (notes == NULL || (PyList_CheckExact(notes) && (*seq = PyList_AsTuple(notes)) != NULL));",
+     "&& (notes == NULL || (PyList_CheckExact(notes) && ((*seq = PyList_AsTuple(notes)) != NULL || 1)));"
+     "   /* MUTANT: v3a */"),
+    why="tl_py_notes counts notes it could not copy as none, so the input's error comes as it is: the copy of a short "
+        "list allocates only past CPython's free lists of short tuples, which the pinned sweeps empty")
 # DUR-Q-10: at the stack's end an import statement the package's code runs fails the program, of a module loaded or
 # not: an earlier program of the child may have loaded it (Program.edge's spy on builtins.__import__)
 mut("imp-edge", "durability", "killed",   # lens q's plant
