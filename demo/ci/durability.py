@@ -130,7 +130,8 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
                                 "interrupts+threads"},   # 3.14t Release 7, 3.14t-debug 10 of 10; 3.13 Release: 0 in
               # programs 1 to 40 once caller() drew dur-q-8's kinds, 1 to 2 before
               "teardown_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts",
-                                   "interrupts+threads"}}
+                                   "interrupts+threads"},
+              "worker_races": {"faults+hooks+interrupts+threads"}}   # 3.14t hooks, see below
 # pop_races: 3.14t hooks 1, 3.14t Release 6 and 3.14t-debug 9 of 10. teardown_reopens: 3.14t hooks 3; 3.12, 3.13 and
 # 3.14 Release 2, 1 and 2; 3.14t Release 2 of 10. No miss on 3.14 ASan or 3.14-debug, the py-asan and py-dbg builds.
 # harness-q's ten slices per hook build, seeds 5,000,000 to 5,009,039 at bcb7128: 3.13 hooks missed flush_races (1 < 2),
@@ -141,6 +142,8 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # harness-q verify's 20 slices per hook build at 0668bb7, seeds 90,417,000 + 1,000k: 3.13 hooks missed del_reopens 4
 # times (0 to 2 < 6), 3.14t hooks del_reopens, ki_timer (1 < 2) and point_wide (0 < 2) once each, and ki_wait (0 < 1)
 # once in a second run of one of them. Programs 1 to 40 on 3.13 hooks count del_reopens 7 and 8 against 6.
+# harness-q round 2's ten slices per hook build, seeds 93,000,000 + 1,000k: 3.14t hooks missed worker_races (0 < 2) at
+# 93,000,000, 1 at 0668bb7's harness there, 3 to 11 in about 80 other slices: a draw of p_stopstart, 0.3 of its calls.
 
 
 class Loss(AssertionError):
