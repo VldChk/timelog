@@ -36,6 +36,7 @@ import re
 import signal
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import traceback
@@ -3539,6 +3540,10 @@ def main():
     unknown = modes - {"threads", "faults", "interrupts", "nomem", "subinterp", "soak", "rlimit"}
     if unknown:
         ap.error(f"unknown modes {sorted(unknown)}")
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        print("FAILED durability:setup - a free-threaded build needs 3.14 or later: before it an error that must "
+              "change comes as TimelogError, which the docs allow and the oracle reads as a loss")
+        return 1
     if "faults" in modes and not HOOKS or "subinterp" in modes and sys.version_info < (3, 14):
         print(f"FAILED durability:setup - modes {sorted(modes)} need a hook build and 3.14+ for subinterp")
         return 1

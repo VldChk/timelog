@@ -119,6 +119,9 @@ faults and interrupts; the rigor tier runs its campaign, `DUR_CAMPAIGN`. The rat
 losses it must find. They run with `--floors` too: a plant that only keeps a seam from firing fails no program and
 dies by its floor.
 
+The harness refuses a free-threaded build before 3.14: there an error that must change comes as `TimelogError`, which
+the docs allow and its oracle reads as a loss.
+
 Mode `nomem` needs CPython 3.13 or later with `_testcapi`. Once the input of a write or a delete has raised,
 CPython's own allocations fail: one, two or three in a row, or all to the call's end, from each allocation the call
 makes after the raise. Whatever comes then, the rows are read back, a note is the call's own count or missing, an
