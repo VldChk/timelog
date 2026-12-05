@@ -115,11 +115,15 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
 SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 hooks: 3 in programs 1 to 40, 22 before
               "capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
-              "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
+              "del_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts"},   # 3.13
+              # Release, 1 of 10; both hook builds, see below: the closes of hostile drains, 0 to 278 a slice
               "flush_races": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.14t hooks, 4 of 10
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
               # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
+              "ki_timer": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "ki_wait": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "point_wide": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
               "second_logs": {"faults+hooks+interrupts+threads"},    # 3.14t hooks: 5 of 39 at 1, no margin (dur-q-11)
               "skip_warnings": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts",
@@ -134,6 +138,9 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # backpressure counts the waits of wait_ki's busy log, which follow the maintenance thread's pace: programs 1 to 40 at
 # 8f8ba46 counted 22 in one run on the 3.13 hook build and 3 < 4 in the next, the matrix's py-313-hooks leg; the ten
 # slices 22 to 25,023. 300 programs there: 93 to 333 against a floor of 30.
+# harness-q verify's 20 slices per hook build at 0668bb7, seeds 90,417,000 + 1,000k: 3.13 hooks missed del_reopens 4
+# times (0 to 2 < 6), 3.14t hooks del_reopens, ki_timer (1 < 2) and point_wide (0 < 2) once each, and ki_wait (0 < 1)
+# once in a second run of one of them. Programs 1 to 40 on 3.13 hooks count del_reopens 7 and 8 against 6.
 
 
 class Loss(AssertionError):
