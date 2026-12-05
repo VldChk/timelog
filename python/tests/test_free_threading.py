@@ -616,7 +616,9 @@ def test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads(run
     reopen() the write takes its registrations back and starts over in the new context: every row is stored, each
     with its payload alive, and close() frees them all. Without the compare the rows of the new engine point at
     payloads the old context released; without the unlock the write waits for its own lock for ever.
-    extend() joins this test as one more `write` value: its race point is its input's half (the child's rows())."""
+    extend() joins this test as one more `write` value, for RT-1's check between chunks: its race point is its input's
+    half (the child's rows()). It never enters this window: its chunks of 1,024 rows take the small path, and
+    bulk_append() is the one public call that takes the large one."""
     from timelog import _timelog
 
     if not getattr(_timelog, "_TEST_HOOKS", False):
