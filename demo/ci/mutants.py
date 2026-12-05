@@ -4730,8 +4730,9 @@ mut("c28-nosig", "durability", "killed",
      "        if (0 && PyErr_CheckSignals() < 0) {   /* MUTANT */\n"
      "            return -1;   /* a Ctrl-C during the flush, as in the wait above */"),
     why="a Ctrl-C in a write's wait for backpressure relief, or in the busy flush, is no longer taken there: it comes "
-        "after the write's drain, where a payload's __del__ can take it and lose it (cp11-c-2). No program fails; "
-        "the floor of ki_wait does, 0 < 15 in 300 programs (lens q's c28-nosig)")
+        "after the write's drain, where a payload's __del__ can take it and lose it (cp11-c-2). Programs fail first, "
+        "\"a __del__ let out TimelogBusyError\", wait_ki's handler raising in the drain; the run to the end then fails "
+        "the floor of ki_wait, 0 in 300 programs, which names it (lens q's c28-nosig)")
 # ---- harness-q: lens q's items. Each has lens q's plant and a second one in the same branch of the product; both passed
 # the suite's 300 programs before the item's draw, as the unmutated tip does. -------------------------------------------
 # DUR-Q-1: a MemoryError that carries another extend()'s note, held or made in the raise (caller()'s kind memory+)
