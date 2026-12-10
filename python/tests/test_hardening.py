@@ -3401,10 +3401,14 @@ def test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs(run
     us = 1_700_000_000_000_000
     buf3 = Buf([us, us + 1])
     hinted = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
-    with warnings.catch_warnings():
-        warnings.simplefilter("always")
-        warnings.showwarning = lambda *a, **k: buf3.seen.append(buf3.out)
-        hinted.bulk_append(buf3, [None] * 2)
+    shown = warnings.showwarning   # catch_warnings() does not restore it where warnings are context-aware (3.14t)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = lambda *a, **k: buf3.seen.append(buf3.out)
+            hinted.bulk_append(buf3, [None] * 2)
+    finally:
+        warnings.showwarning = shown
     assert (buf1.seen, buf2.seen, buf3.seen) == ([0], [0], [0])   # no buffer out when the caller's code ran
     assert [[ts for ts, _ in lg] for lg in (log, sub, hinted)] == [[1, 2, 3], [4, 5, 6], [us, us + 1]]
     assert (buf1.out, buf2.out, buf3.out) == (0, 0, 0)
