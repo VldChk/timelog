@@ -2902,7 +2902,7 @@ class Program:
         (dur-q-2): from an append's, a bulk_append's or a delete's wait or busy flush it comes as it is, and the write
         is stored or the delete applied (docs); an extend()'s is the facade's to convert, so none is drawn there. The
         two windows count apart, ki_wait and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
-        r, done, errs = self.rng, threading.Event(), []
+        r, done, errs, raised = self.rng, threading.Event(), [], [0]
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
         stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal, TimelogBusyError))
         none, bt = self.pid_of(None), [0]
@@ -2919,6 +2919,9 @@ class Program:
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
+                while frame is not None and frame.f_code.co_name != "__del__":   # a drain's __del__ takes it there
+                    frame = frame.f_back
+                raised[0] += frame is None
                 if stop is TimelogBusyError:
                     bt[0] += 1
                     b.L.add(bt[0], none)
@@ -2962,11 +2965,15 @@ class Program:
 
             def asis(call):   # write() takes a TimelogBusyError as the write's own, stored: here it is the handler's
                 def run():
+                    r0 = raised[0]
                     try:
                         call()
                     except TimelogBusyError as e:
                         waited(e, n)
                         raise
+                    if raised[0] > r0:   # the handler raised in the call's own frames: it comes out of the call (docs)
+                        raise Loss(f"wait_ki's handler raised {stop.__name__} in a {'write' if n else 'delete'} "
+                                   f"that then returned: the exception is lost")
                 return run
             holds = Timelog._test_holds()
             k = threading.Thread(target=kick)

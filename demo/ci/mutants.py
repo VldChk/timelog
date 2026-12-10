@@ -266,6 +266,8 @@ _DUR_KILLS = {
         r"a write of \d+ row\(s\) raised TimelogError: another write's TimelogBusyError": "q2-kb-converted "
                                                                                        "q2-flush-converted",
         r"delete \[-?\d+, -?\d+\) raised TimelogError: another write's TimelogBusyError": "v2d-delete-converted",
+        r"wait_ki's handler raised \w+ in a write that then returned": "v2k-ki-dropped",
+        r"wait_ki's handler raised \w+ in a delete that then returned": "v2e-delete-dropped",
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
         "a call at the stack's end imported": "imp-edge q10-import-warm",
@@ -5091,6 +5093,19 @@ mut("v2d-delete-converted", "durability", "killed",   # harness-q verify's plant
      "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure"),
     why="a handler's TimelogBusyError that lands in a delete's wait for backpressure relief comes as TimelogError, "
         "which says the delete stored nothing while its tombstone is in")
+mut("v2k-ki-dropped", "durability", "killed",   # harness-q verify 2's plant v2k: a Ctrl-C in a write's wait is dropped
+    (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {",
+     "    if (PyErr_CheckSignals() < 0 && !(PyErr_ExceptionMatches(PyExc_KeyboardInterrupt) && (PyErr_Clear(), 1))) {"
+     "   /* MUTANT */\n        if (st == TL_EBUSY) {"),
+    why="a Ctrl-C that lands in a write's wait for backpressure relief is taken there and dropped: the write returns "
+        "as if no signal came, where the docs say the handler's exception comes out of the write")
+mut("v2e-delete-dropped", "durability", "killed",   # harness-q verify 2's plant v2e: the same in a delete's wait
+    (PYT, "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure",
+     "        if (PyErr_Occurred()) {   /* MUTANT: a handler's error in a delete's wait is dropped */\n"
+     "            PyErr_Clear();\n        }\n"
+     "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure"),
+    why="a handler's exception that lands in a delete's wait for backpressure relief is dropped: the delete returns, "
+        "where the docs pass a handler's TimelogBusyError on as it is")
 # DUR-Q-5 (COORD-28): wait_ki's two windows count apart, each with a floor, and backpressure has one
 mut("c28-nowait", "durability", "killed",
     (PYT, "    if (st != TL_EBUSY || wait_ms == 0) {\n"
