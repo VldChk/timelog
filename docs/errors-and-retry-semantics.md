@@ -82,8 +82,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
   a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
   handler must not let one out: catch it in the handler, as its write is stored. A keyword whose name is a `str`
-  subclass passes it on as is too: CPython builds the `TypeError` for an unknown keyword with that name's `__str__`
-  before timelog's code runs, and what `__str__` raises comes out of the write unchanged.
+  subclass passes it on as is too: CPython, or for `append()` timelog's own argument parser, builds the `TypeError`
+  for an unknown keyword with that name's `__str__` before any record is stored, and what `__str__` raises comes out
+  of the write unchanged.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
