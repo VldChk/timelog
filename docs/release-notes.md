@@ -277,6 +277,49 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
   and the Windows and macOS wheels of the release workflows, have not run these sources.
 
+### Known limitations
+
+1.5.0 leaves the cases below as they are, as exceptions to the promises of `docs/errors-and-retry-semantics.md`.
+Timelog 2.0 changes the write contract. A write's own `TimelogBusyError` still means the write is stored or applied:
+never retry it. After the other errors below, read the log back before a retry: `len(log[t1:t2])` over the call's
+timestamps, or whether a delete's range is empty, as "Retry by Call" on that page says.
+
+- **A signal handler's error.** A handler that writes to a log must catch what its write raises. What a handler lets
+  out at the first instruction of `extend`, `delete`, `cutoff` and `del log[...]`, such as another write's
+  `TimelogBusyError`, reads as that write's own, though the write stored nothing.
+- After a write's last store or delete, what a handler lets out, Ctrl-C's `KeyboardInterrupt` too, passes as it is.
+  The write is stored or applied, and a note on that error is another call's: read the log back.
+- **Memory exhaustion.** A write's error can lack its `extend()` note, carry another call's, come wrapped twice or
+  chained to an earlier error, or give way to `MemoryError` or `SystemError`. Read the log back after such a write.
+- On 3.12 `extend()` can even return, or raise its busy error, with part of its input stored, and a held error it
+  copied can stay alive, as CPython's `copy.copy` keeps it: read the log back.
+- On a free-threaded build one failed allocation can kill the process in CPython's own lists: in `extend()`'s copy of
+  a held error, in a call that lacks an argument, in an import or in a class statement.
+- A `bulk_append()` that fails with `MemoryError` can leave the memoryview of an object whose class defines
+  `__buffer__` in Python exported for good, as `memoryview(obj)` does. Pass the memoryview or the array itself.
+- **Code that replaces timelog's or CPython's classes or methods.** What a write raises then is not promised. A
+  `TimelogBusyError.__init__` that raises makes a busy write return with no error, and a base class behind `Timelog`
+  that derives from the private `timelog._timelog.Timelog` runs in place of the engine's writes: read the log back.
+- An error class whose copy shares its `__dict__`, as a `__setstate__` that sets `self.__dict__ = state` does, gets
+  `extend()`'s note on the error other code holds. Use `self.__dict__.update(state)`.
+- Code that forges or hides a note on purpose is outside the promises, and a note of yours that holds `extend()`'s
+  text, then a NUL character, is dropped as another call's. Keep `extend()`'s text out of your notes.
+- A read whose key or `views()` kind has a `__class__` property, or whose slice step is an `int` subclass with its own
+  `__ne__`, that writes to another log lets that write's `TimelogBusyError` out as it is. The other write is stored.
+- A `str` subclass as a keyword name, or as a key in an error's `__dict__`, runs its own code inside a write: CPython
+  builds an unknown keyword's `TypeError` with that name's `__str__`, and what that raises comes out unchanged. Use
+  plain `str` names.
+- An exception group whose list changed since it was made, or whose class has its own `split` or `derive`, can hand
+  `except* TimelogBusyError` another write's busy error: read the log back.
+- **Threads on a free-threaded build.** Another thread that resizes the `timestamps` buffer while `bulk_append()`
+  reads it can make the call store values no thread wrote. Leave the buffer alone until the call returns.
+- On 3.14t another thread that changes a held error's attributes while `extend()` copies it can crash the process, as
+  `copy.copy()` of that error does without timelog. Change no error while a write may raise it.
+- **A manual reimport.** After a reimport that drops timelog from `sys.modules`, the two copies do not know each
+  other's error classes: a `TimelogBusyError` of one passes through a write of the other as it is, and while
+  `timelog._api` stays loaded a bad bound to a new log's delete raises `TypeError` about `_renote`. Import timelog
+  once.
+
 ### What changed
 
 #### Writes and `extend()`
