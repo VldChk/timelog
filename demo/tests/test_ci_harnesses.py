@@ -1509,6 +1509,9 @@ class MatrixMachineryTests(unittest.TestCase):
                              (lab_tree + ":refs/tags/tree", False), (":refs/heads/fix", True)):
                 with self.subTest(spec=spec):
                     self.assertEqual(git("push", "r", spec, check=False).returncode == 0, ok)
+            # The refusal names the newest commit that changes lab/; main's removes it and holds none.
+            refused = git("push", "r", "main:refs/heads/fix", check=False).stderr
+            self.assertIn(git("rev-parse", "HEAD").stdout.strip() + ", which adds, changes or removes lab/", refused)
             self.assertEqual(subprocess.run(["git", "-C", f"{td}/r.git", "for-each-ref"], capture_output=True, text=True).stdout, "")
 
     def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
@@ -1629,7 +1632,7 @@ class MatrixMachineryTests(unittest.TestCase):
             self.assertEqual(git("replace", "rev-list", "--full-history", tip, "--", "lab", raw=False).stdout, "")
             refused = push("replace", "main:refs/heads/pub")
             self.assertNotEqual(refused.returncode, 0, "a replace ref hides lab/ from the hook")
-            self.assertIn("holds lab/", refused.stderr)
+            self.assertIn(f"reaches {tip}, which adds, changes or removes lab/", refused.stderr)
             strip = [sys.executable, str(CI / "strip_lab.py"), tip, "pushable", "--repo"]
             done = subprocess.run([*strip, f"{td}/replace"], capture_output=True, text=True, env=env)
             self.assertEqual(done.returncode, 0, done.stderr)

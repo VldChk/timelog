@@ -14,7 +14,7 @@ while read -r _ sha _ _; do
         exit 1
     fi
     if [ -n "$held" ]; then
-        echo "pre-push: $sha reaches $held, which holds lab/: refused. Push what demo/ci/strip_lab.py makes." >&2
+        echo "pre-push: $sha reaches $held, which adds, changes or removes lab/: refused. Push what demo/ci/strip_lab.py makes." >&2
         exit 1
     fi
 done
