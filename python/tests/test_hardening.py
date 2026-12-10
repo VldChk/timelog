@@ -3352,3 +3352,185 @@ def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
     out = _child(_F310_SCRIPT)
     assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
                    "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}
+
+
+_F298_RULE = "breaks the rule that close\\(\\), reopen\\(\\) and configure\\(\\) are serialized against every other use"
+
+
+def _f298_log(route, act):
+    """A log for one route of F-298 and the call's input: (log, rows, the rows the call commits before the change).
+    The input closes the log at its row `at`, and reopens it unless act is "close"; a "drain" route does it from a
+    payload's __del__ that the call's last drain runs (drain_batch_limit=1 keeps three queued)."""
+    log = Timelog(maintenance="disabled", drain_batch_limit=1)
+    n, at, committed = {"between": (3000, 2000, 1024), "tail": (1500, 1200, 1024), "end": (2048, 2048, 2048),
+                        "drain": (1500, None, 1500), "drain_at_a_chunk_end": (2048, None, 2048),
+                        "first": (3000, 10, 0)}[route]
+
+    def change():
+        log.close()
+        if act == "reopen":
+            log.reopen()
+
+    if at is None:
+        armed = []
+
+        class Payload:
+            def __del__(self):
+                if armed:
+                    armed.clear()
+                    change()
+
+        for i in range(4):
+            log.append(-10 - i, Payload())
+        log.delete_range(-100, -1)     # retired when flush() drops their rows
+        log.flush()                    # its own drain frees one, unarmed; three stay queued
+        armed.append(True)
+
+    def rows():
+        for i in range(n + 1):
+            if i == at:
+                change()
+            if i < n:
+                yield (i, None)
+    return log, rows(), committed
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("act", ["reopen", "close"])
+@pytest.mark.parametrize("route", ["between", "tail", "end", "drain", "drain_at_a_chunk_end", "first"])
+def test_f298_extend_raises_when_its_log_is_closed_after_its_first_commit(route, act, raw):
+    """F-298: code extend() ran that closed and reopened the log after its first commit of 1,024 rows made it return
+    normally with part of its rows, or none: between two chunks with 1,976 of 3,000 in the reopened log, before the
+    tail's commit 476 of 1,500, at the end of a 2,048-row input or from a payload's __del__ in the last drain 0. A
+    close alone there returned with the log closed. Now extend() raises TimelogError, with no note, that names the
+    lifecycle rule and the rows that went with the closed log. A close alone between chunks raises "Timelog is closed"
+    with the note, as before. A reopen before the first commit loses nothing: every row goes into the reopened log."""
+    log, rows, committed = _f298_log(route, act)
+    call = (lambda: _timelog.Timelog.extend(log, rows)) if raw else (lambda: log.extend(rows))
+    if route == "first":
+        if act == "reopen":
+            call()
+            assert len(log) == 3000
+        else:
+            with pytest.raises(_timelog.TimelogError, match="^Timelog is closed$") as ei:
+                call()
+            assert getattr(ei.value, "__notes__", None) is None
+    elif act == "close" and route in ("between", "tail"):
+        with pytest.raises(_timelog.TimelogError) as ei:
+            call()
+        assert (str(ei.value), ei.value.__notes__) == ("Timelog is closed", [_NOTE.format(committed)])
+    else:
+        what = "closed and reopened" if act == "reopen" else "closed"
+        with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was {what} during this call, which "
+                           f"{_F298_RULE} of the log: the {committed} record\\(s\\) this call stored went with the "
+                           "closed log") as ei:
+            call()
+        assert getattr(ei.value, "__notes__", None) is None
+        assert str(ei.value).endswith("reopened log holds none of this call's records") == (act == "reopen")
+    assert log.closed == (act == "close")
+    if not log.closed:
+        assert len(log) == (3000 if route == "first" else 0), "a row of the call is in the reopened log"
+        log.close()
+
+
+@pytest.mark.parametrize("shape", ["generator", "list"])
+def test_f298_another_thread_s_reopen_between_two_chunks_fails_the_extend(shape, monkeypatch):
+    """F-298: another thread that closed and reopened the log between two of extend()'s chunks made it return
+    normally with part of its rows, in 36 of 90 calls of a generator on 3.13 and 38 of 90 on 3.14t. Forced here by
+    events: at row 1,500 the input, or for a list the time-unit hint's warning hook in the C stream, waits until the
+    other thread has done it. The call raises TimelogError and the reopened log holds none of its rows."""
+    import threading
+    import warnings
+
+    log = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+    asked, cycled = threading.Event(), threading.Event()
+
+    def cycle():
+        if asked.wait(60):
+            log.close()
+            log.reopen()
+        cycled.set()
+
+    def wait_for_the_cycle(*args, **kwargs):
+        asked.set()
+        assert cycled.wait(60), "the other thread did not answer"
+
+    def generator():
+        for i in range(3000):
+            if i == 1500:
+                wait_for_the_cycle()
+            yield (i, None)
+
+    monkeypatch.setattr(warnings, "showwarning", wait_for_the_cycle)   # 3.14t's catch_warnings does not restore it
+    rows = generator() if shape == "generator" else [(10**15 if i == 1500 else i, None) for i in range(3000)]
+    thread = threading.Thread(target=cycle)
+    thread.start()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            with pytest.raises(_timelog.TimelogError, match=f"closed and reopened during this call, which {_F298_RULE}"
+                               " of the log: the 1024 record\\(s\\) this call stored went with the closed log"):
+                log.extend(rows)
+    finally:
+        asked.set()
+        thread.join(60)
+    assert cycled.is_set() and not log.closed and len(log) == 0
+    log.close()
+
+
+@pytest.mark.parametrize("shape", ["pairs", "two_containers", "iterator", "raw_iterator", "objects_iterator"])
+def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing(shape):
+    """F-298: rows are checked against the min_ts floor before they are stored. A row's __index__ that reopened the
+    log with min_ts=100 during the facade's check of a sized input made extend() store 100 rows below the new floor
+    and return; so did an iterator that did it at row 10, before the C stream's first commit, and the iterator of
+    the objects in the two-argument form: the 10 rows read before it, below the new floor. The rows after it are
+    above the floor, so no check of a row sees the change. The facade compares the floor around its check of a sized
+    input, and the C stream at its first commit with the floor it read at its start: TimelogError, nothing stored."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+
+    class Ts:
+        def __init__(self, v):
+            self.v = v
+
+        def __index__(self):
+            if self.v == 50:
+                change()
+            return self.v
+
+    def change():
+        log.close()
+        log.reopen(min_ts=100)
+
+    values = list(range(10)) + list(range(100, 290))   # 10 below the new floor, read before the reopen
+
+    def rows():
+        for i, v in enumerate(values):
+            if i == 10:
+                change()
+            yield (v, None)
+
+    def objects():
+        for i in range(200):
+            if i == 10:
+                change()
+            yield None
+
+    stamps = [Ts(i) for i in range(200)]
+    call = {"pairs": lambda: log.extend([(ts, None) for ts in stamps]),
+            "two_containers": lambda: log.extend(stamps, [None] * 200),
+            "iterator": lambda: log.extend(rows()),
+            "raw_iterator": lambda: _timelog.Timelog.extend(log, rows()),
+            "objects_iterator": lambda: log.extend(values, objects())}[shape]
+    if shape in ("pairs", "two_containers"):
+        message = (f"^extend\\(\\): the log was reopened with another min_ts while this call checked its input, which "
+                   f"{_F298_RULE} of the log; nothing was stored$")
+    else:
+        message = (f"^extend\\(\\): the log was closed and reopened during this call, which {_F298_RULE} of the log: "
+                   "the 0 record\\(s\\) this call stored went with the closed log, and the reopened log holds none")
+    with pytest.raises(_timelog.TimelogError, match=message) as ei:
+        call()
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.extend([(100, None)])
+    assert len(log) == 1
+    log.close()

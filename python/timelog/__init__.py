@@ -160,6 +160,11 @@ def _read_once(saved: dict[Any, Any], key: object) -> object:
 # The str options: the native open names the type of any other value in its TypeError, so they go as they are.
 _TEXT = ("time_unit", "maintenance", "busy_policy")
 
+# F-298: a sized input was checked against one min_ts floor and the log was reopened with another before it was stored.
+_REOPENED = ("extend(): the log was reopened with another min_ts while this call checked its input, which breaks the "
+             "rule that close(), reopen() and configure() are serialized against every other use of the log; nothing "
+             "was stored")
+
 
 class Timelog(_CTimelog):
     """Time-indexed multimap for (timestamp, object) records.
@@ -590,6 +595,7 @@ class Timelog(_CTimelog):
                           skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
         sized = hasattr(rows, "__len__")
         done: list[bool] = []   # the check's loop ended: on 3.12 list() can end early, its error dropped (F-297)
+        floor = _CTimelog._min_ts_floor(self)   # a reopen() with another floor during the check stores nothing (F-298)
         if objects is not None:
             if isinstance(objects, (str, bytes, bytearray)):
                 raise TypeError("extend() objects must be a sequence of "
@@ -604,6 +610,8 @@ class Timelog(_CTimelog):
                 ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None, done)))
                 if not done:
                     raise MemoryError("extend(): the input's check ended early; nothing was stored")
+                if _CTimelog._min_ts_floor(self) != floor:
+                    raise TimelogError(_REOPENED)
                 return zip(ts, objects, strict=True)
             rows = zip(rows, objects, strict=True)
         pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error, done)
@@ -624,6 +632,8 @@ class Timelog(_CTimelog):
             pairs = list(pairs)
             if not done:
                 raise MemoryError("extend(): the input's check ended early; nothing was stored")
+            if _CTimelog._min_ts_floor(self) != floor:
+                raise TimelogError(_REOPENED)
         return iter(pairs) if sized else pairs
 
     if TYPE_CHECKING:

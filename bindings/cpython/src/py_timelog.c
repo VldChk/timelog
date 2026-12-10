@@ -2084,6 +2084,7 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
                           memory_order_release);
     atomic_store_explicit(&self->unit_hint, time_unit_set ? 0 : 1, memory_order_relaxed);
     atomic_store_explicit(&self->tl, tl, memory_order_release);
+    atomic_fetch_add_explicit(&self->opens, 1, memory_order_release);   /* F-298 */
     atomic_store_explicit(&self->closed, 0, memory_order_release);
     TL_PY_UNLOCK(self);
     return 0;
@@ -2682,6 +2683,45 @@ tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
     return 0;
 }
 
+/* F-298: the min_ts floor as one number, TL_TS_MIN when there is none. */
+static long long
+tl_py_floor_now(PyTimelog* self)
+{
+    return atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)
+        ? atomic_load_explicit(&self->min_ts_floor, memory_order_acquire) : (long long)TL_TS_MIN;
+}
+
+/* F-298: under core_lock, at each commit of extend()'s stream. *opens is 0
+ * until the call's first commit, which sets it to the log's count of opens.
+ * Returns 1, and the chunk stores nothing, when the first commit finds another
+ * floor than the one read at the stream's start, which the rows were checked
+ * against, or a later commit another count: the log was closed and reopened
+ * since, and the rows the call stored went with the closed log. */
+static int
+tl_py_reopened_locked(PyTimelog* self, uint64_t* opens, long long floor0)
+{
+    uint64_t now = atomic_load_explicit(&self->opens, memory_order_relaxed);
+    if (*opens == 0) {
+        *opens = now;
+        return tl_py_floor_now(self) != floor0;
+    }
+    return now != *opens;
+}
+
+/* F-298: the error of an extend() that finds its log closed, or closed and
+ * reopened, after its first commit. It takes no note: the log holds no row of
+ * the call. Returns NULL with the error set. */
+static PyObject*
+tl_py_raise_closed_under_extend(PyTimelog* self, size_t committed)
+{
+    int reopened = !atomic_load_explicit(&self->closed, memory_order_acquire);
+    return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
+        "extend(): the log was %s during this call, which breaks the rule that close(), reopen() and "
+        "configure() are serialized against every other use of the log: the %zu record(s) this call stored "
+        "went with the closed log%s", reopened ? "closed and reopened" : "closed", committed,
+        reopened ? ", and the reopened log holds none of this call's records" : "");
+}
+
 static PyObject*
 PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
@@ -2802,6 +2842,9 @@ error_seq:
     size_t committed = 0;   /* records of committed chunks, for the error note */
     int busy_seen = 0;
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
+    uint64_t opens = 0;     /* F-298: the open the first commit went to; 0 before it */
+    int reopened = 0;       /* F-298: a commit found the log reopened and stored nothing */
+    long long floor0 = tl_py_floor_now(self);  /* F-298: the facade's check reads it at the first row too */
 
     for (;;) {
         PyObject* item = PyIter_Next(it); /* new ref or NULL */
@@ -2836,14 +2879,16 @@ error_seq:
             if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
                 goto error_stream;
             }
+            reopened = tl_py_reopened_locked(self, &opens, floor0);   /* F-298: then this chunk stores nothing */
 #ifdef TL_PY_MODULE_TEST_HOOKS
             /* Test seam (F-136): TL_PY_TEST_BATCH_FAIL_CHUNK=c answers TL_ENOMEM for the c-th chunk of the stream, with
              * nothing of it stored, as an engine out of memory does. */
             const char* fail = getenv("TL_PY_TEST_BATCH_FAIL_CHUNK");
-            st = fail != NULL && strtoull(fail, NULL, 10) == committed / chunk_cap + 1
+            st = reopened ? TL_ESTATE
+                 : fail != NULL && strtoull(fail, NULL, 10) == committed / chunk_cap + 1
                      ? TL_ENOMEM : tl_append_batch(self->tl, records, n, flags);
 #else
-            st = tl_append_batch(self->tl, records, n, flags);
+            st = reopened ? TL_ESTATE : tl_append_batch(self->tl, records, n, flags);
 #endif
             st = tl_py_unlock_after_write(self, st);
 
@@ -2877,7 +2922,8 @@ error_seq:
         if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
             goto error_stream;
         }
-        st = tl_append_batch(self->tl, records, n, flags);
+        reopened = tl_py_reopened_locked(self, &opens, floor0);   /* F-298 */
+        st = reopened ? TL_ESTATE : tl_append_batch(self->tl, records, n, flags);
         st = tl_py_unlock_after_write(self, st);
 
         if (tl_py_finish_batch_insert(self, hctx, objs, n, st,
@@ -2886,6 +2932,7 @@ error_seq:
             n = 0;  /* committed or rolled back — see chunk path above */
             goto error_stream;
         }
+        committed += n;
     } else {
         tl_py_drain_owned(self);   /* empty, or ended on a chunk boundary */
     }
@@ -2893,6 +2940,13 @@ error_seq:
     free(records);
     free(objs);
     Py_DECREF(it);
+    /* F-298: after the last commit the input's end, a payload's __del__ in the
+     * drain, the input's release or another thread closed the log: the rows
+     * went with it. */
+    if (opens != 0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||
+                       atomic_load_explicit(&self->opens, memory_order_acquire) != opens)) {
+        return tl_py_raise_closed_under_extend(self, committed);
+    }
     /* Every record of the stream is committed now, so the message is true. */
     if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
@@ -2909,6 +2963,10 @@ error_stream:
     free(records);
     free(objs);
     Py_DECREF(it);
+    if (reopened) {   /* F-298: its own error, in place of the rolled-back chunk's */
+        PyErr_Clear();
+        return tl_py_raise_closed_under_extend(self, committed);
+    }
     /* The stream raises its own TimelogBusyError only at the end, never here:
      * one here came from the input or a signal handler (F-265, F-266). After a
      * commit the error carries its note (F-007). */

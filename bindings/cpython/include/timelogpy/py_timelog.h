@@ -186,6 +186,15 @@ typedef struct {
     _Atomic(uint8_t) unit_hint;
 
     /**
+     * The count of opens (F-298): __init__ and each reopen() add one under
+     * core_lock as they publish the engine; nothing resets it. extend()'s
+     * stream reads it at its first commit and compares it under core_lock at
+     * each later commit, and once more after its last drain: a change means
+     * the rows it stored went with a closed log.
+     */
+    _Atomic(uint64_t) opens;
+
+    /**
      * Config introspection (stored for Python access).
      * Set during init. `time_unit` is read on the append auto-timestamp hot
      * path (tl_py_now_ts) without core_lock, so it is atomic: written with

@@ -797,6 +797,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   under an open reader leaves such a log. A kept payload whose `__del__` called `close()` closed the new engine
   inside `reopen()`, which returned normally with the log closed; one that appended wrote into the new log. Now
   that `__del__` finds a closed log, and `reopen()` returns with the log open and empty (F-299).
+- An `extend()` whose log was closed and reopened after its first commit, by its input, a payload's `__del__`, a
+  warning hook or another thread, returned normally with part of its rows or none: the rest went with the closed
+  log. One whose log was closed after its last commit returned normally too. Now it raises `TimelogError` that names
+  the lifecycle rule and the rows that went with the closed log. A reopen with another `min_ts` before the first
+  commit, or during the check of a sized input, stored rows below the new floor; now it stores nothing and raises
+  (F-298).
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the

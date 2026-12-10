@@ -1338,6 +1338,8 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 PYF = "python/timelog/__init__.py"
 mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n            if not done:\n"
                                    "                raise MemoryError(\"extend(): the input's check ended early; nothing was stored\")\n"
+                                   "            if _CTimelog._min_ts_floor(self) != floor:\n"
+                                   "                raise TimelogError(_REOPENED)\n"
                                    "        return iter(pairs) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
@@ -4445,6 +4447,41 @@ mut("F-299", "py", "killed",
     kills=_F299, why="reopen() releases the payloads a closed log kept after it published the new engine: a kept "
                      "payload's __del__ that calls close() closes the new engine inside reopen(), which returns "
                      f"normally with the log closed, and one that appends writes into the new log ({_F299})")
+# ---- fin-ext, item 1 (F-298, RT-1 with M1's build): an extend() whose log is closed and reopened, or closed, after
+# its first commit raises the lifecycle rule's error; the floor its rows were checked against is compared
+_F298 = "test_f298_extend_raises_when_its_log_is_closed_after_its_first_commit"
+_F298F = "test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing"
+mut("F-298", "py", "killed",
+    (PYT, "    return now != *opens;\n", "    return 0;   /* MUTANT: a later commit goes to whatever log is open */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why="an extend() whose input or another thread closes and reopens the "
+    f"log between two chunks returns normally with the rows after it in the reopened log and the ones before gone ({_F298})")
+mut("F-298-count", "py", "killed",
+    (PYT, "    atomic_fetch_add_explicit(&self->opens, 1, memory_order_release);   /* F-298 */\n",
+     "    /* MUTANT: an open is not counted */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why=f"a reopen is not counted, so no commit sees it ({_F298})")
+mut("F-298-error", "py", "killed",
+    (PYT, "    if (reopened) {   /* F-298: its own error, in place of the rolled-back chunk's */\n",
+     "    if (0) {   /* MUTANT: the rolled-back chunk's error */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why="a commit that finds the log reopened raises \"Timelog is closed\" "
+    f"with the note of the rows stored, though they went with the closed log and the log is open ({_F298})")
+mut("F-298-drain", "py", "killed",
+    (PYT, "    if (opens != 0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||\n",
+     "    if (0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||   /* MUTANT */\n"),
+    kills=rf"{_F298}(\[(end|drain)|$)", why="an extend() whose log is closed, or closed and reopened, after its last commit "
+    f"by its input's end or a payload's __del__ in its last drain returns normally with none of its rows ({_F298})")
+mut("F-298-first-floor", "py", "killed",
+    (PYT, "        return tl_py_floor_now(self) != floor0;\n", "        return 0;   /* MUTANT: the floor is not compared */\n"),
+    kills=rf"{_F298F}(\[(iterator|raw_iterator|objects_iterator)\]|$)", why="an iterator that reopens the log with another "
+    f"min_ts before the first commit has its rows, checked against the old floor, stored below the new one ({_F298F})")
+mut("F-298-floor", "py", "killed",
+    (PYF, "            if _CTimelog._min_ts_floor(self) != floor:\n                raise TimelogError(_REOPENED)\n",
+     "            pass   # MUTANT: the floor is not compared after the check\n"),
+    kills=rf"{_F298F}(\[pairs\]|$)", why="a row's __index__ that reopens the log with min_ts=100 during the facade's check "
+    f"of a sized input has 100 rows stored below the new floor ({_F298F})")
+mut("F-298-floor-two", "py", "killed",
+    (PYF, "                if _CTimelog._min_ts_floor(self) != floor:\n                    raise TimelogError(_REOPENED)\n",
+     "                pass   # MUTANT: the floor is not compared after the check\n"),
+    kills=rf"{_F298F}(\[two_containers\]|$)", why=f"the same in the two-argument form ({_F298F})")
 mut("F-308", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
      "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),
