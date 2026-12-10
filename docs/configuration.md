@@ -30,7 +30,8 @@ Sources of truth:
 - `sealed_wait_ms` — how long a write waits for the worker to free a sealed
   slot; it waits only while the worker runs (manual mode or after
   `stop_maintenance()`: busy at once). In C, `tl_maint_stop()` ends a wait in
-  progress; in Python, a stop from another thread waits for it to end (see
+  progress, unless a `tl_maint_start()` follows before the waiting write
+  wakes; in Python, a stop from another thread waits for it to end (see
   `docs/python-api.md`, Threads)
 - `max_delta_segments` — the tiering↔leveling dial (see the dedicated section below)
 - `window_size`, `window_origin`
@@ -110,21 +111,26 @@ L1 segments partition time into windows. With `window_size=0` (the default) a
 log sizes them from its own timestamps: a window is the time about 65,536
 records take to arrive (`adaptive={"target_records": N}` sets the count), the
 lower median over a sample of the stored records, in ticks. The unit never
-enters, so ms, µs and ns integers get the same segments, and one far record
-(an epoch-0 sentinel, a row dated 9999-12-31) moves one sample, never the
-window. Before the first compaction the window is one hour in `time_unit`, so
-`time_unit` still sets the `append(obj)` clock, the labels and that first
-window, delete debt included. `stats()["adaptive"]["window"]` (C:
+enters, so ms, µs and ns integers get the same segments, and one far record,
+such as an epoch-0 sentinel or a row dated 9999-12-31, moves one sample and
+not the window once the estimate samples three or more records; from two,
+their gap sets it. Before the first compaction the window is one hour in
+`time_unit`, so `time_unit` still sets the `append(obj)` clock, the labels and
+that first window, delete debt included. `stats()["adaptive"]["window"]` (C:
 `tl_stats_t.adaptive_window`) reports the window of the first estimate or of
 the newest switch. `window_size=3_600_000` on ms data keeps 1.4.0's hour.
 
-The warm-up is the first 2^20 stored records (16 windows' worth for a target
-below 65,536). The first compaction estimates the window, then again each time
-the stored records have doubled, and once when they reach 2^20; then the
-windows freeze. An estimate more than 2x off the window of the newest data
-starts a new epoch of windows for the data past the last L1 segment that
-starts at or below the median new record. Older data keeps its windows, and
-no record is copied: the one L1 window the epoch starts in is cut short,
+The warm-up is the first 2^20 stored records, or 16 windows' worth for a
+target below 65,536, or one window's worth for a target above 2^20. The first
+compaction estimates the window, then again each time
+the stored records have doubled, and once at the warm-up's end. The windows
+freeze at the first estimate at or past the warm-up's end that finds a
+window; after one that finds none, the next compaction estimates again. An
+estimate more than 2x off the window of the newest data can start a new epoch:
+from past the last L1 segment that starts at or below the median new record,
+up to the next segment's window. Data inside that window keeps its windows,
+and where the two segments meet no epoch starts. Older data keeps its windows,
+and no record is copied: the one L1 window the epoch starts in is cut short,
 keeping its pages.
 
 Records that share one timestamp size no window. When most of the sample
@@ -257,7 +263,8 @@ stored:
   in-order loop, or records at most 1,000 positions late, rarely fills it at the
   preset's size. Thread timing and the load decide the count.
 - `Timelog()`: a write waits up to `sealed_wait_ms` (default 100 ms) for the
-  worker, and raises if the queue is still full.
+  worker, and raises if the queue is still full. On macOS a wall-clock change
+  can stretch that wait; see `docs/operations.md`, Known Limits.
 
 Catch `TimelogBusyError` and never retry the write, or choose `"flush"` or
 `"silent"`:

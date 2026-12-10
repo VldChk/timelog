@@ -130,9 +130,10 @@ TL_INLINE bool tl_kmerge_iter_can_skip(const tl_kmerge_iter_t* it,
  * The skip covers [ts, *target), or [ts, +inf) when !bounded. When every L1
  * segment is older than the delete (the manifest's l1_max_applied_seq), it
  * stops nowhere. Otherwise the L1 segments from the source's current one on
- * that start in the skip and before the read's end are walked: the first as
- * new as the delete ends the skip at its first record, at least ts, set in
- * *target, and true is returned. A read walks each segment at most once.
+ * that start before the skip's end and the read's end are walked: the first
+ * record in the skip of a segment as new as the delete ends the skip, set in
+ * *target, and true is returned. A segment with none in the skip, as the
+ * one the read is inside or past, stops nothing (F-352).
  */
 bool tl_kmerge_iter_l1_stop(const tl_kmerge_iter_t* it, tl_seq_t tomb_seq,
                             tl_ts_t ts, bool bounded, tl_ts_t* target);

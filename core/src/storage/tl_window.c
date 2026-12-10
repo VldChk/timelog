@@ -106,10 +106,10 @@ void tl_window_bounds(int64_t window_id, tl_ts_t window_size, tl_ts_t window_ori
     int64_t e = 0;
     tl__wpos_t ps = tl__window_start_exact(window_id, window_size, origin, &s);
     if (ps == TL__WPOS_ABOVE) {
-        /* No timestamp has such an id. */
+        /* No timestamp has such an id: empty, as a window below the range. */
         *out_start = TL_TS_MAX;
         *out_end = TL_TS_MAX;
-        *end_unbounded = true;
+        *end_unbounded = false;
         return;
     }
     int64_t start = (ps == TL__WPOS_VAL) ? s : TL_TS_MIN;

@@ -237,10 +237,11 @@ class Timelog(_CTimelog):
             target_records is 0. Keys:
             "target_records" (int): Records per window, from the median
                 time that many records take to arrive (0 = 65,536). With an
-                explicit window_size a nonzero target still picks. The
-                window of new data may change until the warm-up ends (16 x
-                target_records stored records, at most max(2**20,
-                target_records)); older data keeps its own.
+                explicit window_size a nonzero target still picks. The window
+                of new data may change until the first compaction at or past
+                the warm-up's end (16 x target_records stored records, at most
+                max(2**20, target_records)) whose estimate finds a window;
+                older data keeps its own.
             "min_window" (int): Minimum window size.
             "max_window" (int): Maximum window size.
             "window_quantum" (int): Snap window to multiples (0 = none).

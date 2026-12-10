@@ -171,7 +171,7 @@ KILLS = {
         "F-156-parent-variable": "embed-var", "F-156-soname": "soname",
         "F-160-mingw": "MinGW", "F-202-genex": "--coverage", "F-202-last": "_FORTIFY_SOURCE=1",
         "F-202-link": "--coverage", "F-202": "toolchain default", "F-202-parent": "a clang parent",
-        "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects"},
+        "F-202-ssp": "fstack-protector-all", "F-204": "fat LTO objects", "F-337-probe": "thread-local"},
 }
 _CONTROL = "a control of the harness: any failing test shows that it sees a broken engine"
 ACCEPT = {("core", "iter-drops-every-second"): _CONTROL, ("core", "delete-wipes-all"): _CONTROL,
@@ -852,13 +852,8 @@ mut("F-003-stop-exit", "core", "killed",
      "    (void)running;   /* MUTANT */\n    while (mt->sealed_len >= mt->sealed_max_runs) {"),
     why="cp2a-a-4: a woken backpressure wait ignores the stop (f003_stop_ends_backpressure_wait)")
 MS = "core/src/storage/tl_manifest.c"
-mut("F-197", "core", "killed",
-    (MS, "            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {",
-     "            m->l0[i]->generation < m->l0[i - 1]->generation) {   /* MUTANT */"),
-    why="tl_validate reports the documented generation wrap as corruption (f197)")
-mut("F-197-debug", "core", "killed",
-    (CMP, "        TL_ASSERT(step != 0 && step <= UINT32_MAX / 2 &&", "        TL_ASSERT(gen > prev_gen && step != 0 &&   /* MUTANT */"),
-    why="the compaction's Debug check asserts on the generation wrap (f197)")
+# F-197 and F-197-debug retired by F-350: no validator reads the L0 generation, so neither check is left to mutate;
+# f197_validate_accepts_generation_wrap stays as the test of the wrap, and row F-350-validate puts a check back.
 MR = "core/src/delta/tl_memrun.c"
 for n, old in [("F-163-ooo-order", "            if (!is_records_sorted_ts_handle(run->records, run->len)) {"),
                ("F-163-ooo-gen", "            if (have_gen && run->gen < last_gen) {"),
@@ -1276,11 +1271,31 @@ mut("F-044", "core", "killed",  # re-anchored by cp5-fix-a: the rebase is in the
 mut("F-044-presence", "core", "killed", (MS, "    return (found == remove_len) ? TL_OK : TL_EINVAL;", "    return TL_OK;   /* MUTANT */"),
     why="a rebased publish skips the presence check: the second of two compactors publishes over inputs the first "
         "took (f044_conflicting_publish_is_refused; the oracle has one compactor and cannot see it)")
-mut("F-044-order", "core", "killed",
-    (MS, "            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {",
-     "            while (0 && pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {   /* MUTANT */"),
-    why="L0 additions appended: one placed by generation lands after a newer base L0 "
-        "(f044_builder_places_l0_by_generation)")
+# F-044-order retired by F-350: its mutant, L0 additions appended, is now the code; F-350-sort puts its loop back.
+L0ADD = "            m->l0[m->n_l0++] = tl_segment_acquire(mb->add_l0[i]);"
+mut("F-350", "core", "killed",
+    (MS, L0ADD, "            for (uint32_t k_ = m->n_l0++; k_ > 0; k_--) m->l0[k_] = m->l0[k_ - 1];   /* MUTANT */\n"
+                "            m->l0[0] = tl_segment_acquire(mb->add_l0[i]);"),
+    why="an L0 addition goes before the kept segments: a capped compaction retires a delete ahead of the rows it "
+        "covers (f350_builder_keeps_l0_in_publication_order)")
+mut("F-350-sort", "core", "killed",
+    (MS, L0ADD, "            tl_segment_t* seg_ = mb->add_l0[i];   /* MUTANT: F-044's placement by generation */\n"
+                "            uint32_t pos_ = m->n_l0++;\n"
+                "            while (pos_ > 0 && (uint32_t)(m->l0[pos_ - 1]->generation - seg_->generation - 1u) < "
+                "UINT32_MAX / 2) {\n"
+                "                m->l0[pos_] = m->l0[pos_ - 1];\n                pos_--;\n            }\n"
+                "            m->l0[pos_] = tl_segment_acquire(seg_);"),
+    why="the builder places an L0 addition by generation again: a delete flushed more than 2^31 generations after its "
+        "rows goes first, and a capped step brings the rows back "
+        "(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range, "
+        "f350_builder_keeps_l0_in_publication_order)")
+mut("F-350-validate", "core", "killed",
+    (MS, "        if (m->l0[i]->level != TL_SEG_L0) {\n            return false;\n        }\n",
+     "        if (m->l0[i]->level != TL_SEG_L0) {\n            return false;\n        }\n"
+     "        if (i > 0 && (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {\n"
+     "            return false;   /* MUTANT: F-197's check of the generation step */\n        }\n"),
+    why="tl_validate reads L0 order off the generation again and calls a healthy log corrupt "
+        "(f350_validate_accepts_l0_half_the_generation_range_apart)")
 mut("F-044-drops", "core", "killed",
     (CMP, "        ctx->base_manifest = live;\n",
      "        ctx->base_manifest = live;\n        ctx->dropped_len = 0;   /* MUTANT: the rebase discards the merge's drops */\n"),
@@ -2151,10 +2166,10 @@ mut("F-214-failed-build", "core", "killed",
           "#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {",
      "        if (st != TL_OK) {\n            TL_UNLOCK_FLUSH(tl);   /* MUTANT: the request stays up */\n"
      "            return st;\n        }\n#ifdef TL_TEST_HOOKS\n        if (tl_test_publish_hook != NULL) {"),
-    only("f104_enomem_in_an_estimating_step_changes_nothing"),
+    only("f104_enomem_in_an_estimating_step_keeps_every_row"),
     accept="the defect is the hang: every later flush waits for a request nobody lowers, so the named test ends at its watchdog",
     why="a failed build leaves the publish's request up: every later flush waits for good, and the 300 s test watchdog "
-        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_changes_nothing)")
+        "ends the run, the cost of this kill (f104_enomem_in_an_estimating_step_keeps_every_row)")
 # ---- cp6a-fix-a (CP6a fix-up): the tombstones shared like the run (CP6A-A-1); the panel's missing killers: the
 # cache drops (CP6A-A-3, C-5), the oracle and seq-pin rows (C-4), the TSan handoff (C-3) -----------------------------
 mut("F-043-tombs-oracle", "oracle", "killed", _IVS,
@@ -2442,10 +2457,12 @@ mut("F-089-watermark", "core", "killed",
     why="the L1 source keeps the watermark of the first segment it opens: once that segment was compacted after a "
         "pending delete, the delete's records in later, older segments come back (cp7-a-6; "
         "f089_l1_source_takes_each_segments_watermark)")
-# F-233's partial stop, at an L1 segment as new as the delete, is unreachable today: compaction filters with every
-# snapshot delete, so such a segment holds no record under one, and a walk that never stops there is an equivalent
-# mutant (cp7-c's m4). CP6d trigger: when cut L1 segments land, add a correctness test of a skip across a segment
-# newer than a pending delete that holds visible records under it.
+# F-233's partial stop, at an L1 segment as new as the delete, is unreachable. Compaction filters with every
+# snapshot delete, so such a segment holds no record under one. A record newer than the delete and in its
+# range merges only together with the delete's carrier: a capped merge takes an L0 prefix, and L0 keeps
+# publication order (F-350). That merge applies the delete and leaves no residual one (F-041). A cut L1
+# segment keeps its source's records, generation and watermark. So a walk that never stops there is an
+# equivalent mutant (cp7-c's m4).
 mut("F-233", "core", "killed",
     (_MI, "            it->l1_src = src;\n",
      "            it->l1_src = src;\n"
@@ -2669,7 +2686,7 @@ mut("head-newest", "core", "killed",
 mut("picker-enomem", "core", "killed",
     (AD, "        return TL_ENOMEM;   /* never \"no estimate\"", "        return TL_OK;   /* MUTANT */ /* never \"no estimate\""),
     why="no sample buffer reads as no estimate: the first compaction builds L1 on the open-time window "
-        "(f104_enomem_in_an_estimating_step_changes_nothing)")
+        "(f104_enomem_in_an_estimating_step_keeps_every_row)")
 mut("no-cut", "core", "killed",
     (CMP, "    if (lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {\n        *cut = tl_segment_acquire(lo);",
      "    if (0 && lo != NULL && (lo->window_end_unbounded || lo->window_end > b)) {   /* MUTANT */\n"
@@ -4544,6 +4561,277 @@ for _name, _suite, _why, *_edits in [
       "    }\n    PyErr_SetRaisedException(out);\n    return NULL;\n")),
 ]:
     mut(_name, _suite, "killed", *_edits, why=_why)
+
+# ---- contract round 2, unit S2 (F-337): tl_flush, tl_maint_step, tl_maint_stop and tl_close from a callback --------
+_CB = "    if (tl__cb_tl != NULL) {\n        return TL_ESTATE;  /* from %s */\n    }\n"
+for _name, _old, _new, _why in [
+    ("F-337-flush", _CB % "a callback of a log: see tl__cb_tl", "    /* MUTANT */\n",
+     "tl_flush() from a drop runs: a flush inside the append whose seal fired the drop, and a wait for its own "
+     "thread's flush lock when a flush fired it (f337_seal_drop_calls_return_estate)"),
+    ("F-337-step", _CB % "on_drop_handle of a log: see tl__cb_tl", "    /* MUTANT */\n",
+     "tl_maint_step() from a drop runs a step (f337_seal_drop_calls_return_estate)"),
+    ("F-337-stop", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;  /* from a callback of a "
+     "log: the worker runs on */\n    }\n", "    /* MUTANT */\n",
+     "tl_maint_stop() from a drop reports TL_OK, and on the worker joins itself: TL_EINTERNAL, then tl_close() "
+     "aborts (f337_seal_drop_calls_return_estate)"),
+    ("F-337-close", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(\"tl_close: called from a callback",
+     "    if (0) {   /* MUTANT */\n        TL_LOG_ERROR(\"tl_close: called from a callback",
+     "tl_close() from a callback is not refused: its own tl_maint_stop() is, so it aborts "
+     "(f337_compaction_drop_calls_are_refused)"),
+    ("F-337-emit", "        tl__cb_tl = tl;\n        for (size_t i = 0; i < dropped_len; i++) {",
+     "        for (size_t i = 0; i < dropped_len; i++) {   /* MUTANT */",
+     "a seal's and a flush's drop loop sets no mark, so nothing is refused in them "
+     "(f337_seal_drop_calls_return_estate)"),
+    ("F-337-any-log", _CB % "a callback of a log: see tl__cb_tl",
+     "    if (tl__cb_tl == tl) {   /* MUTANT */\n        return TL_ESTATE;\n    }\n",
+     "tl_flush() of a second log from a drop runs: that log's drop calls tl_flush() of the first, which waits for "
+     "the flush lock its own thread holds (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-step", _CB % "on_drop_handle of a log: see tl__cb_tl",
+     "    if (tl__cb_tl == tl) {   /* MUTANT */\n        return TL_ESTATE;\n    }\n",
+     "tl_maint_step() of a second log from a drop runs a step there (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-stop", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;  /* from a callback of a "
+     "log: the worker runs on */", "    if (tl__cb_tl == tl || tl__cb_user != 0) {   /* MUTANT */\n        return TL_ESTATE;",
+     "tl_maint_stop() of a second log from a drop returns TL_OK (f337_cross_log_calls_are_refused)"),
+    ("F-337-any-log-close", "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(\"tl_close: called",
+     "    if (tl__cb_tl == tl || tl__cb_user != 0) {   /* MUTANT */\n        TL_LOG_ERROR(\"tl_close: called",
+     "tl_close() of a second log from a drop closes it: no refusal line (f337_cross_log_calls_are_refused)"),
+]:
+    mut(_name, "core", "killed", (TL, _old, _new), why=_why)
+mut("F-337-emit-restore", "core", "killed",
+    (TL, "        tl__cb_tl = outer;\n", "        (void)outer;\n        tl__cb_tl = NULL;   /* MUTANT */\n"),
+    why="a drop loop inside another clears the outer mark: tl_flush() of the outer log from its drop waits for "
+        "the flush lock its own thread holds (f337_nested_drop_loop_keeps_the_mark)")
+mut("F-337-compact", "core", "killed", (CMP, "            tl__cb_tl = tl;\n", "            /* MUTANT */\n"),
+    why="a compaction's drop loop sets no mark: tl_close() from it frees the log under tl_compact_one "
+        "(f337_compaction_drop_calls_are_refused)")
+# The caller's log_fn and allocator functions (B2 of the round's check): every call that takes a log is refused.
+_F337A, _F337L = "f337_allocator_calls_are_refused", "f337_log_fn_close_is_refused"
+_F337E = "f337_each_allocator_function_is_refused"
+for _name, _file, _old, _new, _why in [
+    ("F-337-user-check", TL, "        if (TL_IN_USER_CB()) return TL_ESTATE; \\\n", "        /* MUTANT */ \\\n",
+     "a write from malloc_fn runs under the lock of the write that allocated: it waits for it forever (" + _F337A + ")"),
+    ("F-337-user-snapshot", TL, "    if (TL_IN_USER_CB()) {\n        return TL_ESTATE;  /* from the caller's log_fn",
+     "    if (0) {   /* MUTANT */\n        return TL_ESTATE;  /* from the caller's log_fn",
+     "tl_snapshot_acquire() from malloc_fn takes the writer lock its write holds (" + _F337A + ")"),
+    ("F-337-user-close", TL, "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        TL_LOG_ERROR(",
+     "    if (tl__cb_tl != NULL) {   /* MUTANT */\n        TL_LOG_ERROR(",
+     "tl_close() from malloc_fn frees the log under the write that allocated (" + _F337A + ", " + _F337L + ")"),
+    ("F-337-user-stop", TL, "    if (tl__cb_tl != NULL || tl__cb_user != 0) {\n        return TL_ESTATE;",
+     "    if (tl__cb_tl != NULL) {   /* MUTANT */\n        return TL_ESTATE;",
+     "tl_maint_stop() from the worker's log line joins the worker itself, and from malloc_fn returns TL_OK "
+     "(f337_worker_log_line_calls_are_refused, " + _F337A + ")"),
+    ("F-337-user-gate", TL, "        tl_atomic_store_relaxed_u32(&tl__cb_user_any, 1);  /* see TL_IN_USER_CB */\n",
+     "        /* MUTANT */\n",
+     "a process whose first log has an allocator never opens the gate: no call from it is refused (" + _F337A + ")"),
+    ("F-337-alloc-mark", "core/src/internal/tl_alloc.h",
+     "        if (!(ctx)->is_default) tl__cb_user++; \\\n        call; \\\n"
+     "        if (!(ctx)->is_default) tl__cb_user--; \\\n", "        call; /* MUTANT */ \\\n",
+     "a call of the caller's allocator is not counted: the calls from it run (" + _F337A + ")"),
+    ("F-337-alloc-last-free", TL, "    TL__USER_CALL(&alloc, alloc.alloc.free_fn(alloc.alloc.ctx, tl));\n",
+     "    alloc.alloc.free_fn(alloc.alloc.ctx, tl);   /* MUTANT */\n",
+     "free_fn of the log's own block, the last call of tl_close(), is not counted: a write from it runs on the "
+     "destroyed log (" + _F337A + ")"),
+    ("F-337-log-mark", "core/src/internal/tl_log.c",
+     "    tl__cb_user++;\n    log->fn(log->ctx, (int)level, buffer);\n    tl__cb_user--;\n",
+     "    log->fn(log->ctx, (int)level, buffer);   /* MUTANT */\n",
+     "a call of log_fn is not counted: tl_close() from the closing line frees the log under the close that "
+     "logged it (" + _F337L + ")"),
+    ("F-337-log-depth", "core/src/internal/tl_log.c", "    if (tl__cb_user >= 2) {\n", "    if (0) {   /* MUTANT */\n",
+     "a log_fn that closes on each refusal line recurses through them until the stack ends (" + _F337L + ")"),
+    ("F-337-alloc-calloc", "core/src/internal/tl_alloc.c",
+     "        TL__USER_CALL(ctx, ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size));\n",
+     "        ptr = ctx->alloc.calloc_fn(ctx->alloc.ctx, count, size);   /* MUTANT */\n",
+     "a call of calloc_fn is not counted: a write from it inside a flush runs (" + _F337E + ")"),
+    ("F-337-alloc-realloc", "core/src/internal/tl_alloc.c",
+     "    TL__USER_CALL(ctx, new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size));\n",
+     "    new_ptr = ctx->alloc.realloc_fn(ctx->alloc.ctx, ptr, new_size);   /* MUTANT */\n",
+     "a call of realloc_fn is not counted: a write from it inside a write runs (" + _F337E + ")"),
+    ("F-337-alloc-free", "core/src/internal/tl_alloc.c", "    TL__USER_CALL(ctx, ctx->alloc.free_fn(ctx->alloc.ctx, ptr));\n}",
+     "    ctx->alloc.free_fn(ctx->alloc.ctx, ptr);   /* MUTANT */\n}",
+     "a call of free_fn is not counted: a write from it inside a flush runs (" + _F337E + ")"),
+    ("F-337-user-gate-alloc", TL, "    if (cfg->log_fn != NULL || cfg->allocator.malloc_fn != NULL) {",
+     "    if (cfg->log_fn != NULL) {   /* MUTANT */",
+     "a log with an allocator and no log_fn leaves the gate closed: no call from its allocator is refused (" + _F337E + ")"),
+]:
+    mut(_name, "core", "killed", (_file, _old, _new), why=_why)
+# The configure check of the thread-local spelling: consumer check thread_local, a compiler without it by proxy.
+mut("F-337-probe", "consumer", "killed", (CM, "if(NOT TIMELOG_THREAD_LOCAL_COMPILES)\n", "if(FALSE)   # MUTANT\n"),
+    why="a compiler that cannot compile TL_THREAD_LOCAL configures: the core's first compile fails instead")
+
+# ---- contract round 2, unit S2 (F-347): tl_close() with a snapshot of the caller's open ----------------------------
+_F347 = "f347_close_with_a_snapshot_is_refused"
+for _name, _old, _new, _test, _why in [
+    ("F-347-close", "    if (outstanding != 0) {\n", "    if (0) {   /* MUTANT */\n", _F347,
+     "tl_close() does not look at the count: it frees the log under the caller's three snapshots"),
+    ("F-347-acquire", "        tl_atomic_fetch_add_u32(&((tl_timelog_t*)tl)->snapshot_count, 1, TL_MO_RELAXED);\n",
+     "        /* MUTANT */\n", _F347,
+     "an acquired snapshot is not counted: the first release takes the count below zero, and the refusal's line "
+     "counts 4294967295 snapshots for three"),
+    ("F-347-acquire-failed", "    if (st == TL_OK) {\n        /* One of the caller's",
+     "    if (1) {   /* MUTANT */\n        /* One of the caller's", "f347_sweep_snapshot_acquire",
+     "a failed tl_snapshot_acquire() counts a snapshot nobody holds: every later tl_close() is refused"),
+    ("F-347-release", "        tl_atomic_fetch_sub_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);\n",
+     "        /* MUTANT */\n", _F347,
+     "a released snapshot stays counted, tl_count()'s own too: the refusal's line counts four for three, and a "
+     "close after every release is refused"),
+]:
+    mut(_name, "core", "killed", (TL, _old, _new), only(_test), why=f"{_why} ({_test})")
+
+# ---- unit TN (F-343): native tests that passed the outcome they guard against, by Codex's second board; each row is
+# the plant the old test passed, and the tightened test kills it -------------------------------------------------------
+mut("F-343-held-view", "core", "killed",
+    (MT, "    if (shared && active_drop_count > 0 && active_drop_count < run_len) {\n",
+     "    if (0) {   /* MUTANT: no copy of a shared run's survivors */\n"),
+    (MT, "        tl_record_t* dst = (kept != NULL) ? TL_RCBUF_DATA(kept, tl_record_t)\n"
+         "                         : shared ? NULL : TL_RCBUF_DATA(run, tl_record_t);\n",
+     "        tl_record_t* dst = TL_RCBUF_DATA(run, tl_record_t);   /* MUTANT: filters a shared run in place */\n"),
+    only("f087_sweep_held_reader"),
+    why="a seal filters a run that a held snapshot shares in place: the snapshot keeps its count and reads survivors "
+        "shifted over its records (f087_sweep_held_reader)")
+_DROP = "                                      dropped[i].ts,\n                                      dropped[i].handle);\n        }\n"
+mut("F-343-drop-ts", "core", "killed",
+    (TL, _DROP, _DROP.replace("dropped[i].ts,", "dropped[i].ts + 1,   /* MUTANT */")), only("f087_sweep_flush"),
+    why="a seal's and a flush's drops name each record with the wrong timestamp (f087_sweep_flush)")
+mut("F-343-drop-extra", "core", "killed",
+    (TL, _DROP, _DROP + "        tl->config.on_drop_handle(tl->config.on_drop_ctx, 0, 0);   /* MUTANT */\n"),
+    only("f087_sweep_flush"),
+    why="a seal's and a flush's drop loop ends with a drop of handle 0, which no write gave: a binding decodes it as an "
+        "object (f087_sweep_flush)")
+mut("F-343-merge-order", "core", "killed",
+    (_MI, "        tl_heap_replace_top(&it->heap, &new_entry);\n    } else if (st == TL_EOF) {",
+     "        it->heap.data[0] = new_entry;   /* MUTANT */\n    } else if (st == TL_EOF) {"),
+    only("f087_sweep_append"),
+    why="the read merge replaces its top without the sift-down: a scan yields each source's rest before the next "
+        "source, every record once, out of time order; the oracle sorted both sides first (f087_sweep_append)")
+mut("F-343-idle-step", "core", "killed",
+    (TL, "        return st;\n    }\n\n    return TL_EOF;\n}", "        return st;\n    }\n\n    return TL_OK;   /* MUTANT */\n}"),
+    only("f087_sweep_append"),
+    why="an idle tl_maint_step says it did work: a caller's drain loop never ends; the sweep's own loop hung to the "
+        "watchdog before its step budget (f087_sweep_append)")
+mut("F-343-wait-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms / 1000);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout", "f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a backpressure wait takes its milliseconds for seconds: a write or tl_wait_backpressure returns TL_EBUSY a "
+        "thousandth into its wait; the timeout tests checked the count and the status, the relieved tests see the "
+        "slot free within the cut wait (f136_write_wait_times_out_busy_and_stored, f003_wait_backpressure_timeout)")
+mut("F-343-wait-half-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms / 2 + 1);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout", "f136_write_wait_times_out_busy_and_stored"), threaded=True,
+    why="a backpressure wait sliced in halves ends on its first slice: TL_EBUSY just past half its timeout, which "
+        "a tolerance of half the timeout passed on POSIX (f003_wait_backpressure_timeout, "
+        "f136_write_wait_times_out_busy_and_stored)")
+mut("F-343-wait-100ms-slice", "core", "killed",
+    ("core/src/delta/tl_memtable.c", "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms);",
+     "        bool signaled = tl_cond_timedwait(cond, mu, wait_ms < 100 ? wait_ms : 100);   /* MUTANT */"),
+    only("f003_wait_backpressure_timeout"), threaded=True,
+    why="a backpressure wait cut into slices of the worker's default wake-up ends on its first slice: TL_EBUSY "
+        "100 ms into a longer wait, which waits of 50 ms or less never showed (f003_wait_backpressure_timeout)")
+mut("F-343-wait-config-timeout", "core", "killed",
+    (TL, "                                                   timeout_ms,\n",
+     "                                                   tl->config.sealed_wait_ms,   /* MUTANT */\n"),
+    only("f003_stop_ends_backpressure_wait"), threaded=True,
+    why="tl_wait_backpressure waits the config's sealed_wait_ms, 0 under a binding, not its own timeout: it returns at "
+        "once, and the stop test stopped a waiter that had already returned (f003_stop_ends_backpressure_wait)")
+_CNT = "    return tl_snapshot_count_range_internal(snap, t1, t2, t2_unbounded != 0, out);\n}"
+mut("F-343-count-unbounded", "core", "killed",
+    (TL, _CNT, "    if (t2_unbounded) {\n        return TL_EINVAL;   /* MUTANT */\n    }\n" + _CNT),
+    only("conc_flush_never_shows_a_memrun_twice"), threaded=True,
+    why="tl_snapshot_count_range refuses an unbounded range: the double-visibility readers dropped the failed count "
+        "and its zero passed their bound (conc_flush_never_shows_a_memrun_twice)")
+_FL_END = "        tl_compact_needed(tl)) {\n        tl__maint_request_compact(tl);\n    }\n    return TL_OK;\n}"
+mut("F-343-flush-busy", "core", "killed",
+    (TL, _FL_END, _FL_END.replace("tl__maint_request_compact(tl);\n", "tl__maint_request_compact(tl);\n        return TL_EBUSY;   /* MUTANT */\n")),
+    only("f044_flush_loop_next_to_the_worker"), threaded=True,
+    why="tl_flush reports TL_EBUSY when it leaves a compaction due, a status the header says it no longer gives; the "
+        "loop next to the worker took TL_EBUSY from tl_flush as fine (f044_flush_loop_next_to_the_worker)")
+_F233 = only("f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted")
+_SKIP = "                if (next_ts > rec.ts) {\n                    tl_kmerge_iter_seek(it->merge, next_ts);\n                }\n"
+mut("F-343-no-skip", "core", "killed",
+    ("core/src/query/tl_filter.c", "            if (tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {",
+     "            if (0 && tl_kmerge_iter_can_skip(it->merge, tomb_seq)) {   /* MUTANT */"), _F233,
+    why="no read skips past a pending delete: every bounded read drops its 30,000 deleted records one by one, the "
+        "same number in each state, which F-233's equal-drops check took as fine "
+        "(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
+mut("F-343-skip-leaks", "core", "killed",
+    ("core/src/query/tl_filter.c", _SKIP,
+     _SKIP.replace("next_ts);\n", "next_ts);\n                    *out = rec;   /* MUTANT */\n                    return TL_OK;\n")),
+    _F233,
+    why="the skip returns the deleted record it skips from: a read shows a deleted row, which F-233's count of "
+        "expected rows did not see (f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted)")
+mut("F-343-select-newest", "core", "killed",
+    (CMP, "        tl_segment_t* seg = tl_manifest_l0_get(m, i);\n",
+     "        tl_segment_t* seg = tl_manifest_l0_get(m, n_l0 - 1 - i);   /* MUTANT: newest first */\n"),
+    only("f350_capped_compaction_keeps_a_delete_past_half_the_generation_range"),
+    why="a capped compaction step takes the newest L0 segment first, not the oldest: it retires a delete alone and "
+        "the rows it covers come back; f197's wrap test passes it "
+        "(f350_capped_compaction_keeps_a_delete_past_half_the_generation_range)")
+mut("F-343-fork-late-worker", "core", "killed",
+    (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return;\n    }\n",
+     "    if (tl->owner_pid != tl_process_id()) {\n        tl_cond_destroy(&tl->maint_cond);   /* MUTANT */\n"
+     "        return;\n    }\n"),
+    (TL, "    tl_timelog_t* tl = (tl_timelog_t*)arg;\n    /* One streak per operation",
+     "    tl_timelog_t* tl = (tl_timelog_t*)arg;\n    tl_sleep_ms(100);   /* MUTANT: the worker reaches its wait late */\n"
+     "    /* One streak per operation"),
+    only("f030_fork_child_close_does_not_hang"), threaded=True,
+    why="a fork child's tl_close destroys the worker's condvar, v1.4.0's hang, and the worker reaches its wait 100 ms "
+        "late: the fork test slept 50 ms for that wait and saw no waiter (f030_fork_child_close_does_not_hang)")
+
+# ---- unit C3 (F-340, F-351, F-352): the core lenses' claims on Codex's second board --------------------------------
+_BATCH_GUARD = ("    if (tl__alloc_would_overflow(n, sizeof(tl_record_t))) {\n        return TL_EOVERFLOW;   /* no array "
+                "holds n records: refused before the scan reads one */\n    }\n")
+mut("F-351-batch-scan-first", "core", "killed",
+    (TL, _BATCH_GUARD, ""),
+    only("f351_batch_count_past_size_max_is_eoverflow"),
+    why="tl_append_batch scans a count past SIZE_MAX/16 for TL_TS_MAX before it refuses it: the scan reads past the "
+        "caller's array, 3cc6b7d's crash (f351_batch_count_past_size_max_is_eoverflow)")
+mut("F-340-last-window-skipped", "core", "killed",
+    (CMP, "        if (w_unbounded && w_start == w_end) {\n            break;\n",
+     "        if (w_unbounded) {   /* MUTANT */\n            break;\n"),
+    only("f340_delete_debt_counts_the_last_window"),
+    why="the delete-debt loop leaves out the last window of the range again: a delete of all of it reads debt 0 and "
+        "never triggers a compaction (f340_delete_debt_counts_the_last_window)")
+_RATIO = "        double ratio = (double)covered / (double)((uint64_t)w_end - (uint64_t)w_start);\n"
+mut("F-340-last-window-plus-one", "core", "killed",
+    (CMP, _RATIO, _RATIO.replace("w_start);", "w_start + w_unbounded);   /* MUTANT */")),
+    only("f340_delete_debt_counts_the_last_window"),
+    why="unit C3's plant: the last window counts TL_TS_MAX as a tick of its own, so a delete of all 7 of its ticks "
+        "reads 7/8 and one of 3 reads 3/8 (f340_delete_debt_counts_the_last_window)")
+_F352 = only("f352_a_finished_l1_source_does_not_stop_a_skip", "f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip")
+_STOP = "            tl_segment_iter_init(&si, seg, ts, *target, !bounded);\n"
+mut("F-352-stop-at-min-ts", "core", "killed",
+    (_MI, _STOP + "            if (tl_segment_iter_next(&si, &first) == TL_OK) {\n                *target = first.ts;\n",
+     _STOP + "            if (tl_segment_iter_next(&si, &first) == TL_OK || 1) {   /* MUTANT */\n"
+     "                *target = TL_MAX(seg->min_ts, ts);\n"),
+    _F352,
+    why="a skip stops at an L1 segment as new as the delete at max(min_ts, ts), as at 9bace75: once the read is inside "
+        "the segment or past its end, every deleted record is dropped one by one (the two f352 tests)")
+mut("F-352-stop-search-from-min-ts", "core", "killed",
+    (_MI, _STOP, _STOP.replace("seg, ts,", "seg, seg->min_ts,   /* MUTANT */")),
+    _F352,
+    why="unit C3's plant: the stop's search starts at the segment's first record, behind the read, and stops every "
+        "skip there (the two f352 tests)")
+mut("F-352-stop-past-the-skip", "core", "killed",
+    (_MI, _STOP, _STOP.replace("!bounded);", "bounded);   /* MUTANT: the search runs past a bounded skip */")),
+    only("f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip"),
+    why="unit C3's verifier plant V3: the stop's search runs to +inf on a bounded skip, finds the L1 segment's next "
+        "record, 100,005, past the skip's end, and the seek passes the older L0 segment's live row 100,001 "
+        "(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip)")
+_ABOVE = ("        *out_start = TL_TS_MAX;\n        *out_end = TL_TS_MAX;\n        *end_unbounded = false;\n"
+          "        return;\n    }\n    int64_t start")
+mut("F-351-window-above-unbounded", "core", "killed",
+    ("core/src/storage/tl_window.c", _ABOVE, _ABOVE.replace("= false;", "= true;   /* MUTANT */")),
+    only("f351_window_above_the_range_is_empty"),
+    why="an id past the last window's reads as [TL_TS_MAX, +inf) again, a window no timestamp has "
+        "(f351_window_above_the_range_is_empty)")
+_CAP = "        if (ctx->input_l0_len > 0 && (windows_exceed || bytes_exceed)) {\n            break;\n"
+mut("F-350-select-past-a-cap", "core", "killed",
+    (CMP, _CAP, _CAP.replace("break;", "continue;   /* MUTANT: skip a segment over a cap, try the next */")),
+    only("f350_capped_selection_takes_an_l0_prefix"),
+    why="a capped step's selection skips an L0 segment over its byte cap and takes a later one: it merges a delete "
+        "without the rows under it, retires it, and the 2,000 rows read back; C2a's verifier plant P3, killed then by "
+        "one oracle seed only (f350_capped_selection_takes_an_l0_prefix)")
 
 
 def failures(out: str, rc: int) -> list[str]:

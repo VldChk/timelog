@@ -1733,6 +1733,45 @@ TEST_DECLARE(f104_delete_debt_reads_each_window_by_its_own_length) {
     TEST_ASSERT_MSG(fabs(debt - 1.0) < 1e-12,
                     "CP6D-1B-1: a delete over a whole epoch-trimmed window reads a debt below 1.0");
 }
+
+/* F-340: the last window of the range is unbounded, and the debt loop left it
+ * out: a bounded delete of the whole of it read a debt of 0, so the trigger
+ * of docs/operations.md, "Delete debt", never fired for it. No record lies
+ * at TL_TS_MAX, so the window counts as [w, TL_TS_MAX): with a grid of 10
+ * from 0 that is 7 ticks from w = TL_TS_MAX - 7. */
+TEST_DECLARE(f340_delete_debt_counts_the_last_window) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 10;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    const tl_ts_t w = TL_TS_MAX - 7;
+    tl_interval_t cases[3][1] = {{{w, TL_TS_MAX, false, 1}},           /* the whole last window */
+                                 {{w + 3, TL_TS_MAX - 1, false, 1}},   /* 3 of its 7 ticks */
+                                 {{w - 10, w, false, 1}}};             /* the window before it, as before */
+    const double want[3] = {1.0, 3.0 / 7.0, 1.0};
+    double debt[3] = {-1.0, -1.0, -1.0};
+    for (int k = 0; k < 3; k++) {
+        tl_segment_t* seg = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_segment_build_l0(&tl->alloc, NULL, 0, cases[k], 1, cfg.target_page_bytes, 1, &seg));
+        tl_manifest_builder_t mb;
+        tl_manifest_builder_init(&mb, &tl->alloc, NULL);
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_add_l0(&mb, seg));
+        tl_manifest_t* m = NULL;
+        TEST_ASSERT_STATUS(TL_OK, tl_manifest_builder_build(&mb, &m));
+        tl_manifest_builder_destroy(&mb);
+        debt[k] = tl_test_compute_delete_debt(tl, m);
+        tl_manifest_release(m);
+        tl_segment_release(seg);
+    }
+    tl_close(tl);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-340: debt %.4f for the whole last window, %.4f for 3 of its 7 ticks, %.4f for the "
+             "window before it; want 1, 0.4286, 1", debt[0], debt[1], debt[2]);
+    TEST_ASSERT_MSG(fabs(debt[0] - want[0]) < 1e-12 && fabs(debt[1] - want[1]) < 1e-12 &&
+                    fabs(debt[2] - want[2]) < 1e-12, msg);
+}
 #endif /* TL_TEST_HOOKS */
 
 /*===========================================================================
@@ -3624,12 +3663,14 @@ static bool f104_live(tl_timelog_t* tl, uint64_t n) {
 }
 
 /* F-104 (CP6d, F-069): every allocation of an estimating step fails in turn,
- * on a fresh log each time. The step returns TL_ENOMEM before any commit, cut
- * or merge, the log reads what it held, and the retry reaches the L1 windows
- * of the run without a failure: 1 segment for the hourly ns series, 8 for the
- * switching step. A picker that took a failed sample buffer for "no estimate"
- * built L1 on the open-time window, 3.6 ms here: 20,000 segments for good. */
-TEST_DECLARE(f104_enomem_in_an_estimating_step_changes_nothing) {
+ * on a fresh log each time. The step returns TL_ENOMEM. A failure in its merge
+ * can come after it committed a new window grid and published a cut, which
+ * change no row (F-346). The log reads what it held, and the retry reaches
+ * the L1 windows of the run without a failure: 1 segment for the hourly ns
+ * series, 8 for the switching step. A picker that took a failed sample buffer
+ * for "no estimate" built L1 on the open-time window, 3.6 ms here: 20,000
+ * segments for good. */
+TEST_DECLARE(f104_enomem_in_an_estimating_step_keeps_every_row) {
     static const uint64_t want[2] = {20000, 98};
     char msg[200];
     for (int shape = 0; shape < 2; shape++) {
@@ -3985,7 +4026,7 @@ void run_compaction_internal_tests(void) {
     RUN_TEST(f104_history_below_live_data_keeps_both_grids);
     RUN_TEST(f104_an_epoch_is_sized_from_l0);
     RUN_TEST(f104_far_records_do_not_place_the_epoch);
-    RUN_TEST(f104_enomem_in_an_estimating_step_changes_nothing);
+    RUN_TEST(f104_enomem_in_an_estimating_step_keeps_every_row);
     RUN_TEST(f221_one_record_at_ts0_does_not_set_the_adaptive_window);
     RUN_TEST(f222_an_estimate_past_int64_saturates);
     RUN_TEST(f222_no_switch_past_ts_max);
@@ -4001,6 +4042,7 @@ void run_compaction_internal_tests(void) {
     /* Delete debt extreme range (1 test) */
     RUN_TEST(cint_delete_debt_extreme_range);
     RUN_TEST(f104_delete_debt_reads_each_window_by_its_own_length);
+    RUN_TEST(f340_delete_debt_counts_the_last_window);
     /* A failed publish */
     RUN_TEST(cint_failed_publish_keeps_inputs_and_request);
     RUN_TEST(f118_compaction_drops_only_after_publish);

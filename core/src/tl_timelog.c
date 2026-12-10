@@ -28,11 +28,27 @@
 
 /* Common precondition check for public API functions. There is no "closed"
  * check: tl_close() frees the instance, so any later call is a use after
- * free that no flag inside the freed struct could report (F-038). */
+ * free that no flag inside the freed struct could report (F-038). Inside the
+ * caller's log_fn or allocator functions every call is refused (F-337): they
+ * may run under an engine lock that the call would take again. */
 #define TL_CHECK_OPEN(tl) \
     do { \
         if ((tl) == NULL) return TL_EINVAL; \
+        if (TL_IN_USER_CB()) return TL_ESTATE; \
     } while (0)
+
+/* The log this thread runs a callback of: set around every on_drop_handle
+ * loop, here and in tl_compact_one. While it is set, tl_flush,
+ * tl_maint_step, tl_maint_stop and tl_close refuse a call on any log
+ * (F-337): a flush fires its drops under flush_mu, which the first two would
+ * take again; a worker cannot join itself, and a failed join left it
+ * STOPPING for good, so tl_close aborted; a close would free the log under
+ * the code that called the callback. Any log, not only this one: a drop that
+ * enters a second log may fire that log's drops, whose own calls would come
+ * back to this one. Appends, deletes and reads stay allowed. The caller's
+ * log_fn and allocator functions, a worker's included, are counted in
+ * tl__cb_user instead (tl_log.h), where every call is refused. */
+TL_THREAD_LOCAL const tl_timelog_t* tl__cb_tl = NULL;
 
 /*===========================================================================
  * Iterator Structure
@@ -283,6 +299,9 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     if (status != TL_OK) {
         return status;
     }
+    if (cfg->log_fn != NULL || cfg->allocator.malloc_fn != NULL) {
+        tl_atomic_store_relaxed_u32(&tl__cb_user_any, 1);  /* see TL_IN_USER_CB */
+    }
 
     tl_alloc_ctx_t temp_alloc;
     tl__alloc_init(&temp_alloc, &cfg->allocator);
@@ -323,9 +342,7 @@ tl_status_t tl_open(const tl_config_t* cfg, tl_timelog_t** out) {
     tl->memview_cache = NULL;
     tl->memview_cache_epoch = 0;
 
-#ifdef TL_DEBUG
     tl_atomic_init_u32(&tl->snapshot_count, 0);
-#endif
 
     tl_atomic_init_u64(&tl->seals_total, 0);
     tl_atomic_init_u64(&tl->ooo_budget_hits, 0);
@@ -377,7 +394,7 @@ fail_memtable:
     destroy_locks(tl);
 fail_locks:
     tl__alloc_destroy(&tl->alloc);
-    temp_alloc.alloc.free_fn(temp_alloc.alloc.ctx, tl);
+    TL__USER_CALL(&temp_alloc, temp_alloc.alloc.free_fn(temp_alloc.alloc.ctx, tl));
     return status;
 }
 
@@ -396,6 +413,30 @@ void tl_close(tl_timelog_t* tl) {
         return;
     }
 
+    if (tl__cb_tl != NULL || tl__cb_user != 0) {
+        TL_LOG_ERROR("tl_close: called from a callback, or after a longjmp out "
+                     "of one, where no log may be closed: refused, the log stays open");
+        return;
+    }
+
+    /* A snapshot the caller still holds borrows this log's allocator, which a
+     * close frees with the log (F-347). Looked at before the worker is
+     * stopped, so a refused close changes nothing: release the snapshots and
+     * close again. The assertion is under TL_DEBUG only: in a release build
+     * TL_ASSERT is TL_ASSUME, which would let the compiler drop this branch
+     * (F-112). */
+    uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
+    if (outstanding != 0) {
+        TL_LOG_ERROR("tl_close: %u snapshot(s) not released; release every snapshot "
+                     "before tl_close(): refused, nothing was freed and the log stays open",
+                     (unsigned)outstanding);
+#ifdef TL_DEBUG
+        TL_ASSERT_MSG(outstanding == 0,
+            "tl_close() called with outstanding snapshots - caller must release all snapshots first");
+#endif
+        return;
+    }
+
     TL_LOG_INFO("timelog closing");
 
     /* Stop the background worker before tearing down state it might touch.
@@ -409,12 +450,6 @@ void tl_close(tl_timelog_t* tl) {
                      tl_strerror(stop_st));
         abort();
     }
-
-#ifdef TL_DEBUG
-    uint32_t outstanding = tl_atomic_load_relaxed_u32(&tl->snapshot_count);
-    TL_ASSERT_MSG(outstanding == 0,
-        "tl_close() called with outstanding snapshots - caller must release all snapshots first");
-#endif
 
     /* Contract: on_drop_handle fires only for tombstone-driven physical
      * deletes, at a seal, flush or compaction (F-029). Records still present at
@@ -437,7 +472,7 @@ void tl_close(tl_timelog_t* tl) {
     tl_alloc_ctx_t alloc = tl->alloc;
 
     tl__alloc_destroy(&tl->alloc);
-    alloc.alloc.free_fn(alloc.alloc.ctx, tl);
+    TL__USER_CALL(&alloc, alloc.alloc.free_fn(alloc.alloc.ctx, tl));
 }
 
 /*===========================================================================
@@ -466,11 +501,14 @@ static void tl__emit_drop_callbacks(tl_timelog_t* tl,
                                     tl_record_t* dropped,
                                     size_t dropped_len) {
     if (dropped_len > 0 && tl->config.on_drop_handle != NULL) {
+        const tl_timelog_t* outer = tl__cb_tl;
+        tl__cb_tl = tl;
         for (size_t i = 0; i < dropped_len; i++) {
             tl->config.on_drop_handle(tl->config.on_drop_ctx,
                                       dropped[i].ts,
                                       dropped[i].handle);
         }
+        tl__cb_tl = outer;
     }
     if (dropped != NULL) {
         tl__free(&tl->alloc, dropped);
@@ -709,6 +747,9 @@ tl_status_t tl_append_batch(tl_timelog_t* tl, const tl_record_t* records,
     }
     if (records == NULL) {
         return TL_EINVAL;
+    }
+    if (tl__alloc_would_overflow(n, sizeof(tl_record_t))) {
+        return TL_EOVERFLOW;   /* no array holds n records: refused before the scan reads one */
     }
     for (size_t i = 0; i < n; i++) {
         if (records[i].ts == TL_TS_MAX) {
@@ -963,8 +1004,10 @@ static tl_status_t flush_one_memrun(tl_timelog_t* tl, tl_memrun_t* mr) {
     }
 #endif
 
-    /* Generation numbers must be globally unique and monotonically increasing
-     * to give the merge iterator a deterministic tie-break. Allocate under
+    /* The 32-bit generation grows with each flush and compaction step, empty
+     * steps and most failed attempts too, and wraps: below the wrap a newer
+     * segment has a higher one. It orders only records of equal timestamp
+     * across sources, and L0 keeps publication order (F-350). Allocate under
      * writer_mu so concurrent flush/compact paths see a consistent counter. */
     TL_LOCK_WRITER(tl);
     uint32_t gen = tl->next_gen++;
@@ -1081,6 +1124,9 @@ static tl_status_t tl__flush_one(tl_timelog_t* tl) {
 
 tl_status_t tl_flush(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
+    if (tl__cb_tl != NULL) {
+        return TL_ESTATE;  /* from a callback of a log: see tl__cb_tl */
+    }
 
     tl_status_t st;
 
@@ -1233,14 +1279,27 @@ tl_status_t tl_snapshot_acquire(const tl_timelog_t* tl, tl_snapshot_t** out) {
     if (tl == NULL || out == NULL) {
         return TL_EINVAL;
     }
+    if (TL_IN_USER_CB()) {
+        return TL_ESTATE;  /* from the caller's log_fn or allocator: see TL_CHECK_OPEN */
+    }
 
-    return tl_snapshot_acquire_internal((tl_timelog_t*)tl,
-                                        (tl_alloc_ctx_t*)&tl->alloc,
-                                        out);
+    tl_status_t st = tl_snapshot_acquire_internal((tl_timelog_t*)tl,
+                                                  (tl_alloc_ctx_t*)&tl->alloc,
+                                                  out);
+    if (st == TL_OK) {
+        /* One of the caller's: tl_close() refuses while it is open (F-347). */
+        tl_atomic_fetch_add_u32(&((tl_timelog_t*)tl)->snapshot_count, 1, TL_MO_RELAXED);
+    }
+    return st;
 }
 
 void tl_snapshot_release(tl_snapshot_t* s) {
+    tl_timelog_t* tl = (s != NULL) ? (tl_timelog_t*)s->parent : NULL;
     tl_snapshot_release_internal(s);
+    if (tl != NULL) {
+        /* Last: the release above still used the log's allocator. */
+        tl_atomic_fetch_sub_u32(&tl->snapshot_count, 1, TL_MO_RELAXED);
+    }
 }
 
 /*===========================================================================
@@ -1969,6 +2028,9 @@ tl_status_t tl_maint_stop(tl_timelog_t* tl) {
     if (tl->owner_pid != tl_process_id()) {
         return TL_OK;  /* fork() child: no worker to join, no lock to trust */
     }
+    if (tl__cb_tl != NULL || tl__cb_user != 0) {
+        return TL_ESTATE;  /* from a callback of a log: the worker runs on */
+    }
 
     TL_LOCK_MAINT(tl);
 
@@ -2026,6 +2088,9 @@ tl_status_t tl_maint_step(tl_timelog_t* tl) {
     TL_CHECK_OPEN(tl);
     if (tl->config.maintenance_mode != TL_MAINT_DISABLED) {
         return TL_ESTATE;
+    }
+    if (tl__cb_tl != NULL) {
+        return TL_ESTATE;  /* from on_drop_handle of a log: see tl__cb_tl */
     }
 
     TL_LOCK_MEMTABLE(tl);

@@ -36,14 +36,17 @@
   `compact()` whose step fails with anything but busy or out-of-memory is
   counted once and dropped.
 - `stop_maintenance()` and `close()` wait for the maintenance step in flight,
-  not for the sealed queue. Sealed data the worker did not flush stays
-  readable; `flush()` or the next `start_maintenance()` flushes it, and a
-  `compact()` the stop interrupted runs after that start. In the C API,
-  `tl_maint_stop()` ends a write's backpressure wait at once (the write
-  reports busy; it is stored). In Python, `stop_maintenance()` and `close()`
-  called from another thread first wait for a write's backpressure wait to
-  end, up to `sealed_wait_ms`, as for any long call (see
-  `docs/python-api.md`, Threads).
+  not for the sealed queue. After `stop_maintenance()`, sealed data the worker
+  did not flush stays readable, and `flush()` or the next
+  `start_maintenance()` flushes it; a `compact()` the stop interrupted runs
+  after that start. `close()` drops that data with the log. In the C API,
+  `tl_maint_stop()` ends a write's backpressure wait at once: the write
+  reports busy, or, when a flush already in flight freed a slot, seals and
+  returns as a relieved write does; it is stored either way. A
+  `tl_maint_start()` that follows before the write wakes lets the wait go on.
+  In Python, `stop_maintenance()` and `close()` called from another thread
+  first wait for a write's backpressure wait to end, up to `sealed_wait_ms`,
+  as for any long call (see `docs/python-api.md`, Threads).
 - After `stop_maintenance()` nothing flushes in the background: a write that
   finds the sealed queue full reports busy at once (the write is stored) instead
   of waiting `sealed_wait_ms`. Call `flush()` or `start_maintenance()`.
@@ -56,15 +59,18 @@
   snapshot) keeps alive what it can read: its segments, the sealed
   memtables, and the active memtable as it was: its in-order buffer and
   pending deletes at their buffers' capacity, its sorted out-of-order runs,
-  and the reader's own copy of its out-of-order buffer. The in-order buffer
-  is the large one: up to 1.5x `memtable_max_bytes` per reader while seals
-  succeed (1.5 MiB by default, 24 MiB under `Timelog.for_bulk_ingest()`); a
-  large `bulk_append()` or a memtable that cannot seal makes it larger.
-  Readers opened between two growths of that buffer share it, so K such
-  readers hold one buffer, not K copies. While a reader is open the writer
-  copies what it shares instead of changing it: a growth copies the buffer,
-  and a delete that starts before the last pending delete ends copies the
-  pending deletes, 32 bytes each. Close readers you no longer need.
+  and the reader's own copy of its out-of-order buffer. The in-order buffer is
+  the large one: up to 1.5x `memtable_max_bytes` per reader at power-of-two
+  sizes, every preset's among them, while seals succeed (1.5 MiB by default,
+  24 MiB under `Timelog.for_bulk_ingest()`). At those sizes a batch write,
+  `bulk_append()` or `extend()`, smaller than `memtable_max_bytes` can take it
+  to 3x; at other sizes, or with a larger batch or a memtable that cannot
+  seal, it can go further. Readers opened between two growths of that buffer
+  share it, so K such readers hold one buffer, not K copies. While a reader is
+  open the writer copies what it shares instead of changing it: a growth
+  copies the buffer, and a delete that starts before the last pending delete
+  ends copies the pending deletes, 32 bytes each. Close readers you no longer
+  need.
 - An open reader (a snapshot, an iterator, a `views()` span) also keeps the
   storage of its snapshot: the pages that later compactions replaced. The
   pages a compaction kept are shared with the live log, so they cost nothing
@@ -91,7 +97,9 @@
   the share of a window's time span that deletes cover. A bounded
   `delete_range()` counts its share of each window it covers, a window
   being the time about 65,536 records take to arrive (the default picks it
-  from the data), while `cutoff()` and `delete_before()` count in full.
+  from the data), while `cutoff()` and `delete_before()` count in full, and
+  pending deletes that span more than 1,001 windows, earliest to latest, count
+  in full too.
 - The standard retention pattern (background mode):
   `Timelog(delete_debt_threshold=0.2)`; on each retention tick call
   `cutoff(horizon)` then `flush()`. The flush lands the tombstone in L0;
@@ -172,9 +180,11 @@
 
 ## Known Limits
 
-- Segment generations are 32-bit and wrap after 2^32 flushes plus compaction
-  selections. The validators compare them modulo 2^32; only the order of
-  records with equal timestamps (never promised) can change at the wrap.
+- Segment generations are 32-bit and wrap after 2^32 memtable flushes and
+  compaction steps; steps that find nothing to compact and most failed
+  attempts count too. L0 keeps the order in which flushes published, whatever
+  the generation; only the order of records with equal timestamps (never
+  promised) can change at the wrap.
 - On macOS (no `pthread_condattr_setclock`) timed waits follow the wall
   clock: a clock change can stretch or shorten one wait (`sealed_wait_ms`,
   the worker's `maintenance_wakeup_ms`); signals still wake it.

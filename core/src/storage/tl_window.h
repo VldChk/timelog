@@ -69,7 +69,8 @@ tl_status_t tl_window_id_for_ts(tl_ts_t ts, tl_ts_t window_size,
  * when comparing timestamps against window_end.
  *
  * Returns the exact window clipped to the int64 range: the window containing
- * TL_TS_MIN starts at TL_TS_MIN, a window entirely below TL_TS_MIN is empty.
+ * TL_TS_MIN starts at TL_TS_MIN, a window entirely below TL_TS_MIN or above
+ * TL_TS_MAX is empty.
  * Bounds are consistent with tl_window_id_for_ts(): ts lies in the window of
  * its own id, and consecutive ids tile the range without gap or overlap.
  *
@@ -122,7 +123,8 @@ uint32_t tl_grid_epoch(const tl_grid_t* g, tl_ts_t ts);
  * *unbounded (then *end is TL_TS_MAX), as tl_window_bounds reports it. */
 void tl_grid_window(const tl_grid_t* g, tl_ts_t ts, tl_ts_t* start, tl_ts_t* end, bool* unbounded);
 
-/* The windows from a's to b's, both counted, a <= b; UINT64_MAX if more. */
+/* The windows from a's to b's, both counted, a <= b; UINT64_MAX if more, and
+ * for more than 2^63 of them within one epoch (the id difference overflows). */
 uint64_t tl_grid_span(const tl_grid_t* g, tl_ts_t a, tl_ts_t b);
 
 /* g with an epoch of windows of w (> 0) over [b, c), into out (not g). The

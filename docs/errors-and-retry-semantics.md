@@ -32,6 +32,13 @@ Source of truth: `core/include/timelog/timelog.h` status-code documentation; the
 - `tl_maint_step()` / `maint_step()` returns (raises) the status of a failed flush or compaction step; the
   step's inputs stay in place. `TL_ENOMEM` (`MemoryError`) is transient: call it again. `TL_EOF` (`False`) means
   no work is due; it is never returned while a flush fails.
+- `TL_ESTATE` in a callback means the call was refused and did nothing. Inside `log_fn` or an allocator function of
+  any log every call that takes a log is refused, and inside `on_drop_handle` of any log `tl_flush()`,
+  `tl_maint_step()` and `tl_maint_stop()` are. Make the call after the callback returns. `tl_close()` there logs one
+  `TL_LOG_ERROR` line and leaves the log open. C only: the Python binding runs no Python code in these callbacks.
+- `tl_close()` with a snapshot still open is refused in the same way: one `TL_LOG_ERROR` line, nothing freed, the log
+  and its worker as they were. Release the snapshots, then call it again. C only: Python's `close()` raises
+  `TimelogError` while a reader is open, before the core is asked.
 - The background worker retries a failed step with backoff (10 ms doubling to 100 ms, so at most about 10
   attempts per second), logs one `TL_LOG_WARN` per failure streak through `log_fn` (separate streaks for flush
   and compaction), and counts each failure in `tl_stats_t.maint_failures` /

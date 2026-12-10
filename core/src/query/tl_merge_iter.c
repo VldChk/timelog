@@ -253,8 +253,17 @@ bool tl_kmerge_iter_l1_stop(const tl_kmerge_iter_t* it, tl_seq_t tomb_seq,
             return false;   /* L1 is sorted: the rest starts past the skip */
         }
         if (tl_segment_applied_seq(seg) >= tomb_seq) {
-            *target = TL_MAX(seg->min_ts, ts);
-            return true;
+            /* Its first record in the skip ends the skip. That is not its
+             * min_ts when the read is inside the segment or past its end:
+             * an exhausted source's last segment stopped every skip at the
+             * record it was asked about (F-352). */
+            tl_segment_iter_t si;
+            tl_record_t first;
+            tl_segment_iter_init(&si, seg, ts, *target, !bounded);
+            if (tl_segment_iter_next(&si, &first) == TL_OK) {
+                *target = first.ts;
+                return true;
+            }
         }
     }
     return false;

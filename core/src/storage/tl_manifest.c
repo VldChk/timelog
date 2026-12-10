@@ -259,7 +259,8 @@ static void sort_by_addr(tl_segment_t** arr, size_t len) {
     tl__sort((void*)arr, len, sizeof(*arr), compare_seg_addr);
 }
 
-static bool in_sorted(const tl_segment_t* seg, tl_segment_t* const* arr, size_t len) {
+static bool in_sorted(const tl_segment_t* key, tl_segment_t* const* arr, size_t len) {
+    tl_segment_t* seg = (tl_segment_t*)key;   /* the type compare_seg_addr reads both sides as (C17 6.5p7) */
     return len > 0 && bsearch(&seg, arr, len, sizeof(*arr), compare_seg_addr) != NULL;
 }
 
@@ -441,13 +442,6 @@ static tl_status_t validate_adds(const tl_manifest_builder_t* mb) {
  * Builder: Build
  *===========================================================================*/
 
-/* Generation a was allocated after b. The 32-bit counter wraps, and the live
- * L0 span stays far below 2^31 (F-197; tl_manifest_validate). */
-static bool gen_after(uint32_t a, uint32_t b) {
-    uint32_t step = a - b;
-    return step != 0 && step <= UINT32_MAX / 2;
-}
-
 tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
                                        tl_manifest_t** out) {
     TL_ASSERT(mb != NULL);
@@ -517,11 +511,13 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
         }
     }
 
-    /* L0 is in generation order, oldest first: surviving base segments keep
-     * theirs, and each addition goes in by its generation (F-044). ponytail:
-     * defensive only. A flush adds the only L0 segments, under flush_mu, so
-     * each addition is the newest and the loop moves nothing; past a 2^31
-     * wrap it would move one, and tl_manifest_validate would not see the wrap. */
+    /* L0 is in publication order, oldest first: surviving base segments keep
+     * theirs and each addition goes last. A flush adds the only L0 segments,
+     * under flush_mu, so each addition is the newest. A capped compaction takes
+     * a prefix and retires its deletes, so the order must not follow the 32-bit
+     * generation, which wraps and which failed attempts move by any distance:
+     * placed by generation, a delete flushed more than 2^31 generations after
+     * the rows it covers went before them, and the rows came back (F-350). */
     if (new_l0_count > 0) {
         if (mb->base != NULL) {
             for (uint32_t i = 0; i < mb->base->n_l0; i++) {
@@ -532,13 +528,7 @@ tl_status_t tl_manifest_builder_build(tl_manifest_builder_t* mb,
             }
         }
         for (size_t i = 0; i < mb->add_l0_len; i++) {
-            tl_segment_t* seg = mb->add_l0[i];
-            uint32_t pos = m->n_l0++;
-            while (pos > 0 && gen_after(m->l0[pos - 1]->generation, seg->generation)) {
-                m->l0[pos] = m->l0[pos - 1];
-                pos--;
-            }
-            m->l0[pos] = tl_segment_acquire(seg);
+            m->l0[m->n_l0++] = tl_segment_acquire(mb->add_l0[i]);
         }
     } else {
         TL_ASSERT(mb->add_l0_len == 0);
@@ -634,20 +624,16 @@ bool tl_manifest_validate(const tl_manifest_t* m) {
         return false;
     }
 
-    /* L0: generation order (the builder places each addition by generation),
-     * so generations are non-decreasing modulo 2^32: the 32-bit counter
-     * wraps, and the live L0 span stays far below 2^31 (compaction always
-     * takes the oldest L0 segments first, F-197). */
+    /* L0: publication order, which no complete check can read off the
+     * segments: the 32-bit generation wraps, and failed flushes and
+     * compactions move it by any distance between two publications (F-197,
+     * F-350). A flush's applied_seq never decreases along L0, but two flushes
+     * with no write between them tie. */
     for (uint32_t i = 0; i < m->n_l0; i++) {
         if (m->l0[i] == NULL) {
             return false;
         }
         if (m->l0[i]->level != TL_SEG_L0) {
-            return false;
-        }
-
-        if (i > 0 &&
-            (uint32_t)(m->l0[i]->generation - m->l0[i - 1]->generation) > UINT32_MAX / 2) {
             return false;
         }
 

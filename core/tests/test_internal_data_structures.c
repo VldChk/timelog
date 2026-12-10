@@ -1811,6 +1811,44 @@ TEST_DECLARE(f041_intervals_unbounded_then_bounded_stays_canonical) {
     tl__alloc_destroy(&alloc);
 }
 
+#if defined(TL_DEBUG) && !defined(_WIN32)
+#include <unistd.h>
+/* F-351 (CB-108-1): a Debug build's leak warning on a context's destroy gave
+ * its byte figure as if leaked; it counts every byte the context allocated.
+ * One 16-byte block stays, 1,000 blocks of 1,000 bytes are freed: the line,
+ * read back from fd 2, names 1 allocation not freed and 1,000,016 bytes. */
+TEST_DECLARE(f351_debug_leak_warning_names_its_figure) {
+    tl_alloc_ctx_t alloc;
+    tl__alloc_init(&alloc, NULL);
+    void* keep = tl__malloc(&alloc, 16);
+    TEST_ASSERT_NOT_NULL(keep);
+    for (int i = 0; i < 1000; i++) {
+        void* p = tl__malloc(&alloc, 1000);
+        TEST_ASSERT_NOT_NULL(p);
+        tl__free(&alloc, p);
+    }
+    FILE* f = tmpfile();
+    TEST_ASSERT_NOT_NULL(f);
+    fflush(stderr);
+    int saved = dup(2);
+    bool redirected = saved >= 0 && dup2(fileno(f), 2) >= 0;
+    tl__alloc_destroy(&alloc);
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, 2);
+        close(saved);
+    }
+    free(keep);   /* the default context's block, from libc */
+    char line[200] = {0};
+    rewind(f);
+    bool got = fgets(line, sizeof(line), f) != NULL;
+    fclose(f);
+    TEST_ASSERT(redirected && got);
+    TEST_ASSERT_MSG(strcmp(line, "[WARN] Memory leak detected: 1 allocations not freed (1000016 bytes allocated "
+                                 "over the context's life, resizes not counted)\n") == 0, line);
+}
+#endif
+
 /*===========================================================================
  * Test Runner
  *===========================================================================*/
@@ -1886,4 +1924,9 @@ void run_internal_data_structures_tests(void) {
     RUN_TEST(ds_heap_stress);
     RUN_TEST(ds_heap_destroy_idempotent);
     RUN_TEST(ds_heap_replace_top_becomes_smallest);
+
+#if defined(TL_DEBUG) && !defined(_WIN32)
+    /* The allocator's Debug leak warning */
+    RUN_TEST(f351_debug_leak_warning_names_its_figure);
+#endif
 }

@@ -1519,7 +1519,12 @@ static void* m09_malloc(void* ctx, size_t n) {
     (void)ctx;
     if (g_m09_armed && n == g_m09_size) {
         g_m09_armed = 0;
+        /* A call from the allocator is refused since F-337: this test's
+         * injected race lifts the mark for its one call. */
+        unsigned in_callback = tl__cb_user;
+        tl__cb_user = 0;
         g_m09_st = g_m09_delete ? tl_delete_range(g_m09_tl, 1000, 1100) : tl_maint_step(g_m09_tl);
+        tl__cb_user = in_callback;
     }
     return malloc(n);
 }
@@ -2156,11 +2161,15 @@ TEST_DECLARE(f089_l1_source_takes_each_segments_watermark) {
 }
 
 /* Rows of [0, 45000) and the records the filter dropped reading them
- * (tl_filter.h's TL_TEST_HOOKS counter). */
-static uint64_t f233_read(tl_timelog_t* tl, uint64_t* drops) {
+ * (tl_filter.h's TL_TEST_HOOKS counter). The rows must be 0 to below_40000 - 1
+ * and then 40,000 on, in order, each with its handle, then TL_EOF; a read with
+ * any other row, or without TL_EOF, gives 0 (F-343). */
+static uint64_t f233_read(tl_timelog_t* tl, uint64_t below_40000, uint64_t* drops) {
     tl_snapshot_t* snap = NULL;
     tl_iter_t* it = NULL;
     uint64_t rows = 0;
+    bool exact = true;
+    tl_status_t st = TL_EINVAL;
     tl_record_t rec;
     if (tl_snapshot_acquire(tl, &snap) != TL_OK) {
         return 0;
@@ -2168,15 +2177,17 @@ static uint64_t f233_read(tl_timelog_t* tl, uint64_t* drops) {
     tl_atomic_store_relaxed_u64(&tl_test_filter_drops, 0);
     tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
     if (tl_iter_range(snap, 0, 45000, &it) == TL_OK) {
-        while (tl_iter_next(it, &rec) == TL_OK) {
-            rows += (rec.ts < 10000 || rec.ts >= 40000) && rec.handle == (tl_handle_t)rec.ts + 1;
+        while ((st = tl_iter_next(it, &rec)) == TL_OK) {
+            tl_ts_t want = (rows < below_40000) ? (tl_ts_t)rows : (tl_ts_t)(rows - below_40000) + 40000;
+            exact = exact && rec.ts == want && rec.handle == (tl_handle_t)want + 1;
+            rows++;
         }
     }
     tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
     *drops = tl_atomic_load_relaxed_u64(&tl_test_filter_drops);
     tl_iter_destroy(it);
     tl_snapshot_release(snap);
-    return rows;
+    return (exact && st == TL_EOF) ? rows : 0;
 }
 
 /* F-233: a bounded read seeks past a pending delete only when the delete is
@@ -2206,7 +2217,7 @@ TEST_DECLARE(f233_bounded_reads_drop_as_many_records_after_another_window_is_com
 
     uint64_t drops[3];
     uint64_t rows[3];
-    rows[0] = f233_read(tl, &drops[0]);
+    rows[0] = f233_read(tl, 10000, &drops[0]);
     TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));                     /* rewrites the far window only */
     while ((st = tl_maint_step(tl)) == TL_OK) {}
     tl_snapshot_t* snap = NULL;
@@ -2218,9 +2229,9 @@ TEST_DECLARE(f233_bounded_reads_drop_as_many_records_after_another_window_is_com
     TEST_ASSERT_MSG(newer && s.segments_l0 == 0 && s.tombstone_count == 1 &&
                     s.memtable_active_records + s.memtable_ooo_records == 0,
                     "trigger not reached: the far window's L1 segment newer than a delete pending over others");
-    rows[1] = f233_read(tl, &drops[1]);
+    rows[1] = f233_read(tl, 10000, &drops[1]);
     TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                       /* the delete moves to L0, still pending */
-    rows[2] = f233_read(tl, &drops[2]);
+    rows[2] = f233_read(tl, 10000, &drops[2]);
 
     char msg[200];
     for (int k = 0; k < 3; k++) {
@@ -2228,10 +2239,108 @@ TEST_DECLARE(f233_bounded_reads_drop_as_many_records_after_another_window_is_com
         TEST_ASSERT_MSG(rows[k] == 15000, msg);
     }
     snprintf(msg, sizeof(msg), "F-233: a read across the delete dropped %llu records before the far window's "
-             "compaction, %llu after it and %llu with the delete in L0", (unsigned long long)drops[0],
+             "compaction, %llu after it and %llu with the delete in L0; a skip drops 1", (unsigned long long)drops[0],
              (unsigned long long)drops[1], (unsigned long long)drops[2]);
-    TEST_ASSERT_MSG(drops[0] == drops[1] && drops[0] == drops[2], msg);
+    TEST_ASSERT_MSG(drops[0] == drops[1] && drops[0] == drops[2] && drops[0] <= 1, msg);
     tl_close(tl);
+}
+
+/* F-352: a skip asked the L1 source for a stop after the source had run out.
+ * A read of [0, 45000) takes the one L1 segment's 10 rows first. The 500
+ * deleted rows that follow sit in an older L0 segment, and the read dropped
+ * them one by one: the finished L1 segment, stamped after the delete, stopped
+ * every skip at the row it was asked about. One drop and one seek now, as
+ * with no L1 segment at all. */
+TEST_DECLARE(f352_a_finished_l1_source_does_not_stop_a_skip) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000;
+    cfg.max_compaction_inputs = 1;                                 /* a step takes the oldest L0 segment alone */
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 10; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                       /* L0: window 0 */
+    for (tl_ts_t ts = 40000; ts < 41000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                       /* L0: window 40 */
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 40500, 100000));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));                       /* L0: the delete */
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));                  /* window 0 goes to L1, stamped after the delete */
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 == 1 && s.segments_l0 == 2 && s.tombstone_count == 1,
+                    "trigger not reached: one L1 segment behind a delete pending over an L0 segment");
+    uint64_t drops = 0;
+    uint64_t rows = f233_read(tl, 10, &drops);
+    tl_close(tl);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-352: the read gave %llu of the 510 rows and dropped %llu deleted records one by "
+             "one, want 1", (unsigned long long)rows, (unsigned long long)drops);
+    TEST_ASSERT_MSG(rows == 510 && drops == 1, msg);
+}
+
+/* F-352: the same stop with the read inside the L1 segment. One window holds
+ * its rows 0 to 9 and 100,005, so its source is not done when the 500 deleted
+ * rows of [40500, 100000) come, and the stop at the segment's first record,
+ * behind the read, dropped them one by one. Its first record in the skip is
+ * none: one drop and one seek, to the skip's end. The older L0 segment's live
+ * row 100,001 lies between that end and the segment's next record, so a stop
+ * whose search ran past the skip seeked over it. */
+TEST_DECLARE(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip) {
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = TL_MAINT_DISABLED;
+    cfg.window_size = 1000000;                                     /* one window for every row */
+    cfg.max_compaction_inputs = 1;
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    for (tl_ts_t ts = 0; ts < 10; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100005, 100006));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    for (tl_ts_t ts = 40000; ts < 41000; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)ts + 1));
+    }
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 100001, 100002));     /* live: past the delete, before 100,005 */
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_delete_range(tl, 40500, 100000));
+    TEST_ASSERT_STATUS(TL_OK, tl_flush(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_compact(tl));
+    TEST_ASSERT_STATUS(TL_OK, tl_maint_step(tl));                  /* the first L0 segment goes to L1 alone */
+    tl_stats_t s = func_stats(tl);
+    TEST_ASSERT_MSG(s.segments_l1 == 1 && s.segments_l0 == 2 && s.tombstone_count == 1,
+                    "trigger not reached: one L1 segment around a delete pending over an L0 segment");
+
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+    tl_atomic_store_relaxed_u64(&tl_test_filter_drops, 0);
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 1);
+    tl_iter_t* it = NULL;
+    uint64_t rows = 0;
+    bool exact = true;
+    tl_status_t st = tl_iter_range(snap, 0, 200000, &it);
+    tl_record_t rec;
+    while (st == TL_OK && (st = tl_iter_next(it, &rec)) == TL_OK) {
+        tl_ts_t want = (rows < 10) ? (tl_ts_t)rows : (rows < 510) ? (tl_ts_t)rows - 10 + 40000
+                     : (rows == 510) ? 100001 : 100005;
+        exact = exact && rec.ts == want && rec.handle == (tl_handle_t)want + 1;
+        rows++;
+    }
+    tl_atomic_store_relaxed_u32(&tl_test_l1_visits_on, 0);
+    uint64_t drops = tl_atomic_load_relaxed_u64(&tl_test_filter_drops);
+    tl_iter_destroy(it);
+    tl_snapshot_release(snap);
+    tl_close(tl);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "F-352: the read gave %llu rows%s, end %d, and dropped %llu deleted records one by "
+             "one; want 512 rows in order, TL_EOF and 1", (unsigned long long)rows, exact ? "" : " not as written",
+             (int)st, (unsigned long long)drops);
+    TEST_ASSERT_MSG(exact && st == TL_EOF && rows == 512 && drops == 1, msg);
 }
 
 /* F-049: a point lookup copied every match into one doubling array before it
@@ -5713,6 +5822,8 @@ void run_functional_tests(void) {
     RUN_TEST(f089_l1_reads_with_pending_deletes_match_a_model);
     RUN_TEST(f089_l1_source_takes_each_segments_watermark);
     RUN_TEST(f233_bounded_reads_drop_as_many_records_after_another_window_is_compacted);
+    RUN_TEST(f352_a_finished_l1_source_does_not_stop_a_skip);
+    RUN_TEST(f352_an_l1_segment_the_read_is_inside_does_not_stop_a_skip);
     RUN_TEST(f049_point_lookup_streams_many_duplicates);
     RUN_TEST(f049_point_lookup_is_eager_up_to_its_cap);
     RUN_TEST(f109_reads_make_no_calloc);

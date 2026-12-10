@@ -375,6 +375,8 @@ TEST_DECLARE(conc_snapshot_acquire_during_publication) {
  * flushes, so a reader often waits on writer_mu at the swap. A count above the
  * records appended so far is a memrun seen in its segment and in the queue.
  * The writer stops at the first such count. A race: one CPU rarely shows it.
+ * The writer starts after three counts, and some count must end while it
+ * writes; a failed count is an error (F-343).
  *---------------------------------------------------------------------------*/
 static void* count_bound_reader(void* arg) {
     concurrency_test_ctx_t* ctx = (concurrency_test_ctx_t*)arg;
@@ -386,10 +388,12 @@ static void* count_bound_reader(void* arg) {
             continue;
         }
         uint64_t appended = tl_atomic_load_acquire_u64(&ctx->operations);
-        (void)tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &n);
+        tl_status_t st = tl_snapshot_count_range(snap, TL_TS_MIN, 0, 1, &n);
         tl_snapshot_release(snap);
-        if (n > appended) {
+        if (st != TL_OK || n > appended) {
             tl_atomic_fetch_add_u32(&ctx->error_count, 1, TL_MO_RELAXED);
+        } else {
+            tl_atomic_fetch_add_u32(&ctx->ready_count, 1, TL_MO_RELAXED);   /* here: counts done */
         }
     }
     return NULL;
@@ -401,6 +405,7 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     concurrency_test_ctx_t ctx = {0};
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &ctx.tl));
+    tl_atomic_init_u32(&ctx.ready_count, 0);
     tl_atomic_init_u32(&ctx.start_flag, 0);
     tl_atomic_init_u32(&ctx.error_count, 0);
     tl_atomic_init_u64(&ctx.operations, 0);   /* records appended, counted before each append */
@@ -409,6 +414,10 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
     for (int i = 0; i < 3; i++) {
         TEST_ASSERT_STATUS(TL_OK, tl_thread_create(&readers[i], count_bound_reader, &ctx));
     }
+    while (tl_atomic_load_relaxed_u32(&ctx.ready_count) < 3 && tl_atomic_load_relaxed_u32(&ctx.error_count) == 0) {
+        tl_sleep_ms(1);   /* liveness poll: the readers count before the writes start */
+    }
+    uint32_t counts_before = tl_atomic_load_relaxed_u32(&ctx.ready_count);
     tl_ts_t ts = 0;
     for (int i = 0; i < 10000 && tl_atomic_load_relaxed_u32(&ctx.error_count) == 0; i++) {
         for (int k = 0; k < 4; k++) {
@@ -425,12 +434,14 @@ TEST_DECLARE(conc_flush_never_shows_a_memrun_twice) {
             while (tl_maint_step(ctx.tl) == TL_OK) {}
         }
     }
+    uint32_t counts_during = tl_atomic_load_relaxed_u32(&ctx.ready_count) - counts_before;
     tl_atomic_store_release_u32(&ctx.start_flag, 1);
     for (int i = 0; i < 3; i++) {
         tl_thread_join(&readers[i], NULL);
     }
     tl_close(ctx.tl);
     TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&ctx.error_count));
+    TEST_ASSERT_MSG(counts_during > 0, "trigger not reached: no count ended while the writer wrote");
 }
 
 /*---------------------------------------------------------------------------
@@ -531,7 +542,7 @@ TEST_DECLARE(f116_oracle_readers_during_maintenance) {
             f116_append(&c, base + i * 4);
         }
         tl_status_t fst = (r % 4 == 3) ? tl_flush(c.tl) : TL_OK;
-        if (fst != TL_OK && fst != TL_EBUSY) {  /* EBUSY: publish raced, data kept */
+        if (fst != TL_OK) {   /* tl_flush gives no TL_EBUSY since 1.5 (F-044, F-343) */
             tl_atomic_fetch_add_u32(&c.errors, 1, TL_MO_RELAXED);
         }
         f116_delete(&c, base - 600, base - 500);
@@ -821,6 +832,7 @@ TEST_DECLARE(f043_readers_share_the_run_across_growth_and_seal) {
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32 phase;
+    tl_status_t acq[2];     /* the reader's two snapshot acquires */
     uint64_t seen_run;      /* records the reader scanned in step 1 */
     uint64_t seen_tombs;    /* tombstones its snapshot of step 2 counts */
 } f043_ho_t;
@@ -844,21 +856,25 @@ static uint64_t f043_ho_scan(tl_snapshot_t* snap) {
     return n;
 }
 
+/* The reader passes every phase whether its acquires succeed or not, so a
+ * failed one ends the test by name, not by the watchdog (F-343). */
 static void* f043_ho_reader(void* arg) {
     f043_ho_t* h = (f043_ho_t*)arg;
     tl_snapshot_t* snap = NULL;
-    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {   /* shares 15 records in 16 slots */
-        tl_atomic_store_relaxed_u32(&h->phase, 1);
-        f043_ho_wait(h, 2);                             /* the writer appended a 16th */
+    h->acq[0] = tl_snapshot_acquire(h->tl, &snap);      /* shares 15 records in 16 slots */
+    tl_atomic_store_relaxed_u32(&h->phase, 1);
+    f043_ho_wait(h, 2);                                 /* the writer appended a 16th */
+    if (h->acq[0] == TL_OK) {
         h->seen_run = f043_ho_scan(snap);
         tl_snapshot_release(snap);                      /* the last reference to the run */
     }
     tl_atomic_store_relaxed_u32(&h->phase, 3);
     f043_ho_wait(h, 4);                                 /* one delete pending */
     snap = NULL;
-    if (tl_snapshot_acquire(h->tl, &snap) == TL_OK) {
-        tl_atomic_store_relaxed_u32(&h->phase, 5);
-        f043_ho_wait(h, 6);                             /* the writer appended a second */
+    h->acq[1] = tl_snapshot_acquire(h->tl, &snap);
+    tl_atomic_store_relaxed_u32(&h->phase, 5);
+    f043_ho_wait(h, 6);                                 /* the writer appended a second */
+    if (h->acq[1] == TL_OK) {
         tl_stats_t s;
         h->seen_tombs = tl_stats(snap, &s) == TL_OK ? s.tombstone_count : 0;
         (void)f043_ho_scan(snap);
@@ -896,6 +912,8 @@ TEST_DECLARE(f043_tsan_handoff_of_shared_buffers) {
     tl_close(h.tl);
 
     TEST_ASSERT(st1 == TL_OK && st2 == TL_OK && st3 == TL_OK && st4 == TL_OK);
+    TEST_ASSERT_STATUS(TL_OK, h.acq[0]);
+    TEST_ASSERT_STATUS(TL_OK, h.acq[1]);
     TEST_ASSERT_EQ_U64(15, h.seen_run);
     TEST_ASSERT_EQ_U64(1, h.seen_tombs);
 }
@@ -1127,10 +1145,22 @@ TEST_DECLARE(f136_write_waits_for_the_worker) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+/* The least time tl_monotonic_ms shows for a timed wait of ms that ran out:
+ * all of it but the clock's last millisecond on POSIX (macOS waits on
+ * CLOCK_REALTIME); half on Windows, which may end a timed wait a clock tick
+ * early (F-343). */
+#ifdef _WIN32
+#define BP_WAIT_FLOOR_MS(ms) ((ms) / 2)
+#else
+#define BP_WAIT_FLOOR_MS(ms) ((ms) - 1)
+#endif
+
 /* F-136: no worker frees the slot in time: the write that waits (sealed_wait_ms
  * > 0) returns TL_EBUSY after its one wait, and it stays stored. The wait
  * ends by its timeout whatever the clock: the worker stays parked until
- * bp_finish, after the write returned. */
+ * bp_finish, after the write returned. The count is no witness of the wait
+ * (one per call that finds the queue full), so the write's own time is:
+ * BP_WAIT_FLOOR_MS of its wait at least (F-343). */
 TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
@@ -1148,8 +1178,11 @@ TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
     tl_atomic_store_release_u32(&g_bp_gate, 1);   /* park the worker in its first flush */
     tl_status_t st = TL_OK;
     tl_ts_t n = 0;
+    uint64_t took = 0;   /* the last write's time, in ms */
     while (st == TL_OK && n < 100000 && conc_stats(tl).backpressure_waits == 0) {
+        uint64_t t0 = tl_monotonic_ms();
         st = tl_append(tl, n, (tl_handle_t)(n + 1));
+        took = tl_monotonic_ms() - t0;
         n++;
     }
     uint64_t waits = conc_stats(tl).backpressure_waits;
@@ -1157,23 +1190,31 @@ TEST_DECLARE(f136_write_wait_times_out_busy_and_stored) {
 
     TEST_ASSERT_MSG(waits == 1, "trigger not reached: no write waited");
     TEST_ASSERT_STATUS(TL_EBUSY, st);
+    TEST_ASSERT_MSG(took >= BP_WAIT_FLOOR_MS(50), "the write that waited returned before its 50 ms ran out: "
+                    "no deadline expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
 /* F-003: the worker stays parked, so the wait ends by its timeout: TL_EBUSY,
- * one wait counted, nothing sealed, every record stored. */
+ * one wait counted, nothing sealed, every record stored, and the call took
+ * BP_WAIT_FLOOR_MS of its timeout at least. The timeout outlasts the worker's
+ * default wake-up, 100 ms, so a wait cut into slices of it fails (F-343). */
 TEST_DECLARE(f003_wait_backpressure_timeout) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
     TEST_ASSERT_MSG(n > 0, "trigger not reached: the sealed queue never filled");
 
-    tl_status_t st = tl_wait_backpressure(tl, 20);
+    uint64_t t0 = tl_monotonic_ms();
+    tl_status_t st = tl_wait_backpressure(tl, 250);
+    uint64_t took = tl_monotonic_ms() - t0;
     tl_stats_t s = conc_stats(tl);
     bool stored = bp_finish(tl, n);
 
     TEST_ASSERT_STATUS(TL_EBUSY, st);
     TEST_ASSERT_EQ_U64(1, s.backpressure_waits);
     TEST_ASSERT_EQ_U64(1, s.seals_total);
+    TEST_ASSERT_MSG(took >= BP_WAIT_FLOOR_MS(250), "the wait returned before its 250 ms ran out: no deadline "
+                    "expired");
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
@@ -1200,7 +1241,10 @@ static void* bp_stopper(void* arg) {
 /* F-003 (cp2a-a-4): a tl_maint_stop() that lands during a backpressure wait
  * ends it with TL_EBUSY: no worker will free a slot. The worker stays parked
  * (the stop joins it only once the gate opens), so only the stop can end the
- * wait. 4a0be50 waited out the whole timeout. */
+ * wait. 4a0be50 waited out the whole timeout. The stop starts only once the
+ * waiter is in its wait (F-343): it counts under memtable_mu and holds the
+ * lock until the wait releases it, so after this thread has taken the lock a
+ * waiter that has not returned is waiting. */
 TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     tl_timelog_t* tl = NULL;
     tl_ts_t n = bp_fill_parked(&tl);
@@ -1214,7 +1258,13 @@ TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     for (int i = 0; waiting && i < 5000 && conc_stats(tl).backpressure_waits == 0; i++) {
         tl_sleep_ms(1);
     }
-    bool stopping = waiting && tl_thread_create(&stopper, bp_stopper, tl) == TL_OK;
+    bool counted = waiting && conc_stats(tl).backpressure_waits == 1;
+    if (counted) {
+        tl_mutex_lock(&tl->memtable_mu);
+        tl_mutex_unlock(&tl->memtable_mu);
+    }
+    bool in_wait = counted && tl_atomic_load_acquire_u32(&w.done) == 0;
+    bool stopping = in_wait && tl_thread_create(&stopper, bp_stopper, tl) == TL_OK;
     for (int i = 0; stopping && i < 5000 && tl_atomic_load_acquire_u32(&w.done) == 0; i++) {
         tl_sleep_ms(1);   /* gate closed: nothing but the stop can end the wait */
     }
@@ -1228,7 +1278,9 @@ TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     }
     bool stored = bp_finish(tl, n);
 
-    TEST_ASSERT_MSG(waiting && stopping, "trigger not reached: no wait for the stop to end");
+    TEST_ASSERT_MSG(counted, "trigger not reached: the waiter counted no wait");
+    TEST_ASSERT_MSG(in_wait, "the waiter returned before the stop: no wait for the stop to end");
+    TEST_ASSERT_MSG(stopping, "trigger not reached: no stopper");
     TEST_ASSERT_MSG(ended, "the wait outlived the stop: it waits for its timeout");
     TEST_ASSERT_STATUS(TL_EBUSY, w.st);
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
@@ -1350,7 +1402,7 @@ TEST_DECLARE(f044_flush_loop_next_to_the_worker) {
         tl_ts_t ts = 200 * 1000 + flushes;   /* into the newest windows */
         tl_status_t ast = tl_append(tl, ts, (tl_handle_t)1);
         tl_status_t fst = tl_flush(tl);
-        errors += (ast != TL_OK && ast != TL_EBUSY) || (fst != TL_OK && fst != TL_EBUSY);
+        errors += (ast != TL_OK && ast != TL_EBUSY) || fst != TL_OK;   /* no TL_EBUSY from tl_flush (F-343) */
         if (flushes % 64 == 0 || flushes == F044_FLUSHES / 2) {
             tl_stats_t s = conc_stats(tl);
             peak_l0 = TL_MAX(peak_l0, s.segments_l0);

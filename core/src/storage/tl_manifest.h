@@ -15,7 +15,7 @@
  * Invariants:
  * - L1 segments sorted by window_start
  * - L1 segments non-overlapping by window
- * - L0 segments in generation order (oldest first, modulo 2^32)
+ * - L0 segments in publication order (oldest first, F-350)
  * - version monotonically increasing
  *
  * Ownership:
@@ -40,7 +40,7 @@ typedef struct tl_manifest {
     uint64_t       l1_pages_total;
     tl_seq_t       l1_max_applied_seq;
 
-    /* L0 segments: may overlap, in generation order */
+    /* L0 segments: may overlap, in publication order */
     tl_segment_t** l0;
     uint32_t       n_l0;
 

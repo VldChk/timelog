@@ -46,7 +46,7 @@ struct tl_snapshot {
     tl_ts_t         max_ts;          /* Global max across manifest + memview */
     bool            has_data;        /* True if any visible data exists */
 
-    const struct tl_timelog* parent;  /* For debug state checks */
+    const struct tl_timelog* parent;  /* The log it came from */
     tl_alloc_ctx_t* alloc;           /* Allocator (borrowed) */
 
 #ifdef TL_DEBUG

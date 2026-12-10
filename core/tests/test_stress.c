@@ -719,7 +719,7 @@ TEST_DECLARE(stress_long_running_maintenance) {
         /* Occasional explicit flush with error tracking */
         if ((batch % 50) == 0) {
             tl_status_t st = tl_flush(tl);
-            if (st != TL_OK && st != TL_EBUSY) {
+            if (st != TL_OK) {   /* tl_flush gives no TL_EBUSY since 1.5 (F-044, F-343) */
                 error_count++;
             }
         }
