@@ -5270,6 +5270,26 @@ mut("v10b-import-importlib", "py", "killed",   # harness-q verify's plant v10b
      "        importlib.import_module(\"json\")   # MUTANT v10b: a lazy import by importlib, of a loaded module\n"),
     why="a delete bound's except clause imports json by importlib.import_module, which never calls __import__ "
         "(test_f289_the_package_imports_only_as_it_loads)")
+# HQV2-2 (harness-q verify 2): the rule reads the binding's headers and refuses importlib in the package, by any name
+mut("v2-import-hdr", "py", "killed",   # harness-q verify 2's plant hdr
+    ("bindings/cpython/include/timelogpy/py_compat.h", "#endif /* TIMELOGPY_PY_COMPAT_H */",
+     "static inline PyObject* tl_py_lazy_json(void) { return PyImport_ImportModule(\"json\"); }   /* MUTANT hdr */\n"
+     "#endif /* TIMELOGPY_PY_COMPAT_H */"),
+    (PYT, "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n",
+     "    if (r == NULL && !stored) {   /* MUTANT hdr: a lazy import through a header's helper, of a loaded module */\n"
+     "        PyObject* x = PyErr_GetRaisedException();\n        Py_XDECREF(tl_py_lazy_json());\n"
+     "        PyErr_Clear();\n        PyErr_SetRaisedException(x);\n    }\n"
+     "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n"),
+    why="bulk_append()'s objects error path imports json through a helper in a binding header, which the rule did "
+        "not read (test_f289_the_package_imports_only_as_it_loads)")
+mut("v2-import-alias", "py", "killed",   # harness-q verify 2's plant alias
+    ("python/timelog/_api.py", "import operator\n",
+     "import operator\nfrom importlib import import_module as _im   # MUTANT alias\n"),
+    ("python/timelog/_api.py", "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n",
+     "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n"
+     "        _im(\"json\")   # MUTANT alias: a lazy import by importlib under another name, of a loaded module\n"),
+    why="a delete bound's except clause imports json by importlib's import_module under another name "
+        "(test_f289_the_package_imports_only_as_it_loads)")
 # DUR-Q-12: delete() applies the kind's then at caller()'s delete sites 4 and 7, as write() does
 mut("m12-delete-cause", "durability", "killed",
     ("python/timelog/_api.py",
