@@ -116,8 +116,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - `extend()` never changes an error that other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
-  call's own, and has the original as its `__cause__`. Making it runs the type's `__copy__` or `__reduce_ex__`,
-  `__init__` and `__setstate__` once more. An error that only the input holds, such as one it builds in its
+  call's own, and has the original as its `__cause__`. Making it runs the type's copy code once more, as
+  `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
+  `__reduce__`, `__init__` or `__setstate__`. An error that only the input holds, such as one it builds in its
   `raise` statement, is raised itself with the note. One it binds to a name before the raise, as in
   `err = FetchError(url, 503); raise err`, counts as held: its traceback keeps the input's frame, which holds the
   name. It comes as a copy, or as `TimelogError` when its class cannot be copied. To keep its type, raise it
