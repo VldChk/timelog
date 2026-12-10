@@ -955,9 +955,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   longer carries strides.
 - `Timelog.__new__(Timelog)`, never initialised, reports `closed` as `True`
   (1.4.0: `False`, while every method raised "Timelog is closed"); `with` on it
-  and its `reopen()` raise that `TimelogError` too, and its `time_unit` reads
-  `None` (1.4.0: it entered the `with`, `reopen()` said "must be closed to
-  reopen" and `time_unit` read `'s'`).
+  and its `reopen()` raise that `TimelogError` too, its `time_unit` reads
+  `None` and its `extend_skipped` 0, as its `busy_events` does (1.4.0: it
+  entered the `with`, `reopen()` said "must be closed to reopen",
+  `time_unit` read `'s'` and `extend_skipped` raised `AttributeError`).
 - `timelog.__version__` and `timelog._timelog.__version__` report the version
   the extension was built from, the package's: a `--target` install inside an
   app directory no longer reports the app's version, and a malformed app

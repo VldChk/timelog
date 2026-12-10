@@ -712,7 +712,7 @@ class Timelog(_CTimelog):
         """
         warnings.warn("extend_skipped is deprecated; timelog 2.0 removes it with insert_on_error",
                       DeprecationWarning, stacklevel=2)
-        return self._extend_skipped
+        return getattr(self, "_extend_skipped", 0)   # 0 on a log never opened, as busy_events (F-101)
 
     @property
     def min_ts_floor(self) -> int | None:

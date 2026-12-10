@@ -4505,6 +4505,12 @@ mut("F-320", "py", "killed",
           "(F-320)\n", ""),
     kills=_F320, why="mostly_ordered's __bool__ runs in the C parse after the check: it cuts the checked rows, "
     f"or reopens the log with min_ts=100 and 100 rows are stored below it ({_F320})")
+# ---- fin-ext, item 4 (RC-EXTEND-SKIPPED, F-101): extend_skipped of a log never opened reads 0
+mut("F-101-skipped", "py", "killed",
+    (PYF, "        return getattr(self, \"_extend_skipped\", 0)   # 0 on a log never opened, as busy_events "
+          "(F-101)\n", "        return self._extend_skipped   # MUTANT: AttributeError on a log never opened\n"),
+    why="extend_skipped of a Timelog.__new__ object raises AttributeError naming the private slot "
+        "_extend_skipped (test_f101_extend_skipped_of_a_log_never_opened_reads_0)")
 mut("F-308", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
      "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),

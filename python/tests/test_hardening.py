@@ -3614,3 +3614,13 @@ def test_f320_mostly_ordered_is_read_before_the_input_is_checked(act):
         assert len(log) == 1100
     assert seen == [False], "mostly_ordered's __bool__ ran after the check"
     log.close()
+
+
+def test_f101_extend_skipped_of_a_log_never_opened_reads_0():
+    """F-101, EXIT row RC-EXTEND-SKIPPED: extend_skipped of a Timelog.__new__ object whose __init__ never ran raised
+    AttributeError naming the private slot _extend_skipped, where its sibling counters busy_events, alloc_failures
+    and retired_queue_len read 0. It reads 0 too now, with its DeprecationWarning."""
+    log = Timelog.__new__(Timelog)
+    assert (log.busy_events, log.alloc_failures, log.retired_queue_len) == (0, 0, 0)
+    with pytest.warns(DeprecationWarning, match="^extend_skipped is deprecated"):
+        assert log.extend_skipped == 0
