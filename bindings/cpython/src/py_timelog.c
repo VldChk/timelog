@@ -412,9 +412,19 @@ static int tl_py_coerce_ts(PyObject* x, long long* out)
     if (v == -1 && PyErr_Occurred()) {
         if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
             PyErr_Clear();
-            PyErr_Format(PyExc_OverflowError,
-                "timestamp %S is outside int64 range [%lld, %lld]",
-                idx, (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            /* F-327: an int beyond a double is not printed, as in the facade: past sys.get_int_max_str_digits()
+             * digits %S raises ValueError, and with that limit off it imports _pylong. One within a double has 309
+             * digits. */
+            if (PyLong_AsDouble(idx) == -1.0 && PyErr_Occurred()) {
+                PyErr_Clear();
+                PyErr_Format(PyExc_OverflowError,
+                    "timestamp is outside int64 range [%lld, %lld]",
+                    (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            } else {
+                PyErr_Format(PyExc_OverflowError,
+                    "timestamp %S is outside int64 range [%lld, %lld]",
+                    idx, (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            }
         }
         Py_DECREF(idx);
         return -1;

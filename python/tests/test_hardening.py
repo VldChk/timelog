@@ -3479,3 +3479,49 @@ def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isola
     assert out == {"append": [raised, stored, 5, []], "log[ts] = obj": [raised, stored, 5, []],
                    "bulk_append": [raised, stored, 5, []], "delete_range": [raised, [-1], 5, []],
                    "delete_before": [raised, [1], 5, []]}
+
+
+_INT64_TEXT = "^timestamp is outside int64 range \\[-9223372036854775808, 9223372036854775807\\]$"
+
+
+def test_f327_an_int_too_long_to_print_raises_overflow_error():
+    """F-327 (codex 13): the OverflowError text printed the timestamp, and CPython refuses to print an int of more than
+    sys.get_int_max_str_digits() digits: 10**5000 raised that ValueError from every method, where the docs promise
+    OverflowError, and insert_on_error=True raised where it skips. An int beyond a float is no longer printed; a
+    shorter one is, in C and in the facade."""
+    big = 10**5000
+    log = Timelog(maintenance="disabled")
+    calls = {"append": lambda: log.append(big, None), "setitem": lambda: log.__setitem__(big, None),
+             "extend": lambda: log.extend([(big, None)]), "extend it": lambda: log.extend(iter([(big, None)])),
+             "delete": lambda: log.delete(big), "cutoff": lambda: log.cutoff(big),
+             "delitem": lambda: log.__delitem__(big), "slice": lambda: log[big:], "at": lambda: log.at(big),
+             "raw extend": lambda: _timelog.Timelog.extend(log, [(big, None)])}
+    for name, call in calls.items():
+        with pytest.raises(OverflowError, match=_INT64_TEXT):
+            call()
+        assert len(log) == 0, name
+    for call in (lambda: log.append(2**70, None), lambda: log.delete(-2**70)):   # a printable one keeps its value
+        with pytest.raises(OverflowError, match="^timestamp -?1180591620717411303424 is outside int64 range "):
+            call()
+    with pytest.warns(DeprecationWarning), pytest.warns(RuntimeWarning, match="skipped 1 record"):
+        log.extend([(big, None), (3, None)], insert_on_error=True)
+    assert len(log) == 1
+    log.close()
+
+
+def test_f327_an_int_too_long_to_print_imports_nothing():
+    """F-327 (codex 13): with the digit limit off, the OverflowError text of a very long timestamp made CPython import
+    _pylong on the write's error path, in C and in the facade. The text no longer converts such an int."""
+    assert _child(textwrap.dedent("""
+        import json, sys
+        from timelog import Timelog
+        sys.set_int_max_str_digits(0)
+        log = Timelog(maintenance="disabled")
+        seen = []
+        for call in (lambda: log.append(10**20000, None), lambda: log.delete(10**20000)):
+            try:
+                call()
+            except OverflowError as e:
+                seen.append([len(str(e)) < 100, "_pylong" in sys.modules])
+        print(json.dumps(seen))
+    """)) == [[True, False], [True, False]]

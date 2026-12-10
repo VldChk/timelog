@@ -5582,6 +5582,17 @@ mut("F-336-drain", "py", "killed",
      "    if (0) {   /* MUTANT: the drain runs with a Ctrl-C pending */\n"),
     why="a Ctrl-C pending as append(), log[ts] = obj, bulk_append() or a delete ends is taken by a retired payload's "
         "__del__, printed and lost (test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads)")
+mut("F-327-digits-c", "py", "killed",
+    (PYT, "            if (PyLong_AsDouble(idx) == -1.0 && PyErr_Occurred()) {\n",
+     "            if (0) {   /* MUTANT: every int is printed */\n"),
+    why="append(10**5000, obj) raises CPython's ValueError for the digit limit in place of OverflowError "
+        "(test_f327_an_int_too_long_to_print_raises_overflow_error)")
+mut("F-327-digits-py", "py", "killed",
+    ("python/timelog/_api.py",
+     "        try:\n            float(ts)\n",
+     "        try:\n            pass   # MUTANT: every int is printed\n"),
+    why="delete(10**5000) and extend([(10**5000, obj)]) raise CPython's ValueError for the digit limit, and "
+        "insert_on_error=True raises where it skips (test_f327_an_int_too_long_to_print_raises_overflow_error)")
 
 
 def failures(out: str, rc: int) -> list[str]:

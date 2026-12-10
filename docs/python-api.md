@@ -15,7 +15,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
   `datetime` timestamp argument raises `TypeError` (a `float`, `datetime.datetime` or `datetime.date` with a hint;
   a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
-  the same text, and `extend()` raises the same for a row (see Write API).
+  the same text, and `extend()` raises the same for a row (see Write API). The text leaves out an int too large for a
+  float, so one past `sys.get_int_max_str_digits()` digits raises it too.
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
   like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999. If so, pass
   `time_unit`; passing any unit silences it. `TL_TS_MAX - 1`, the far future sentinel, is exempt. The warning changes
