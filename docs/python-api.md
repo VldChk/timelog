@@ -62,7 +62,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
   the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt`, or any exception
   a signal handler raises, just after it finished, while it frees its input or returns: it is then stored, and no
-  note says so. After a `KeyboardInterrupt`, or any other exception a signal handler raises, with no note, check the
+  note says so. `append()`, `log[ts] = obj`, `bulk_append()` and the deletes raise one that is still pending before
+  they free payloads the log retired, so no `__del__` takes it: the write is stored. After a `KeyboardInterrupt`,
+  or any other exception a signal handler raises, with no note, check the
   log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
   window before the call: the rows a failed call stored are the first ones of its input, the count now minus the
   count before. That holds only when no row was skipped and no other write or delete changed the window between the

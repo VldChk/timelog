@@ -3427,3 +3427,55 @@ def test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs(run
         log.bulk_append(arr, [None] * n, mostly_ordered=Mostly())
         print(json.dumps([ts for ts, _ in log] == list(range(n))))
     """)) is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
+def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isolated):
+    """F-336 (RC-M5-CTRLC): a Ctrl-C pending when append(), log[ts] = obj, bulk_append() or a delete ended was taken
+    by the first retired payload's __del__ the write's drain ran: CPython printed it there and the call returned. The
+    write now raises it before that drain, stored or applied; the payloads wait for the next drain. libc's raise()
+    through ctypes leaves SIGINT pending with no bytecode after it, from a timestamp's __index__ or from
+    mostly_ordered's __bool__."""
+    out = run_isolated(textwrap.dedent("""
+        import array, ctypes, functools, gc, json, signal, sys
+        from timelog import Timelog
+        libc = ctypes.CDLL(None)
+        trip = functools.partial(getattr(libc, "raise"), int(signal.SIGINT))   # returns 0
+        trip_bool = functools.partial(ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int)(("raise", libc)),
+                                      int(signal.SIGINT))                     # returns False
+        class TS:
+            __index__ = staticmethod(trip)
+        class Mostly:
+            __bool__ = staticmethod(trip_bool)
+        class P:
+            def __del__(self):
+                pass
+        lost = []
+        sys.unraisablehook = lambda u: lost.append(type(u.exc_value).__name__)
+        out = {}
+        for name, call in {"append": lambda log: log.append(TS(), "x"),
+                           "log[ts] = obj": lambda log: log.__setitem__(TS(), "x"),
+                           "bulk_append": lambda log: log.bulk_append(array.array("q", [0]), ["x"],
+                                                                      mostly_ordered=Mostly()),
+                           "delete_range": lambda log: log.delete_range(TS(), 5),
+                           "delete_before": lambda log: log.delete_before(TS())}.items():
+            log = Timelog(maintenance="disabled", drain_batch_limit=1, time_unit="ms")
+            log.extend([(-1, "a"), (1, "b")] + [(-10 - i, P()) for i in range(6)])
+            log.delete_range(-100, -1)
+            log.flush()   # retires the six payloads; its drain frees one
+            gc.collect()
+            try:
+                call(log)
+                got = "returned"
+            except KeyboardInterrupt:
+                got = "KeyboardInterrupt"
+            queued = log.retired_queue_len   # before the read below, whose own drain frees one
+            out[name] = [got, [ts for ts, _ in log], queued, lost[:]]
+            lost.clear()
+            log.close()
+        print(json.dumps(out))
+    """))
+    raised, stored = "KeyboardInterrupt", [-1, 0, 1]
+    assert out == {"append": [raised, stored, 5, []], "log[ts] = obj": [raised, stored, 5, []],
+                   "bulk_append": [raised, stored, 5, []], "delete_range": [raised, [-1], 5, []],
+                   "delete_before": [raised, [1], 5, []]}

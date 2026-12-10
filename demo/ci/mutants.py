@@ -5577,6 +5577,11 @@ mut("F-338-open-end", "py", "killed",
      "                          tl_py_unit_check(self, t2_ll, 0) < 0)) {   /* MUTANT: TL_TS_MAX as an end warns */\n"),
     why="del log[a:], the open end TL_TS_MAX, warns and spends the hint "
         "(test_f338_no_hint_for_an_open_end_the_sentinel_or_an_empty_range)")
+mut("F-336-drain", "py", "killed",
+    (PYT, "    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {\n",
+     "    if (0) {   /* MUTANT: the drain runs with a Ctrl-C pending */\n"),
+    why="a Ctrl-C pending as append(), log[ts] = obj, bulk_append() or a delete ends is taken by a retired payload's "
+        "__del__, printed and lost (test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads)")
 
 
 def failures(out: str, rc: int) -> list[str]:

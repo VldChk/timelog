@@ -76,8 +76,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
   notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
-  `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
-  stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
+  `bulk_append` or a delete waits for backpressure relief, runs the flush of `busy_policy="flush"`, or is about to
+  free payloads the log retired. That write is stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
   a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
   handler must not let one out: catch it in the handler, as its write is stored.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken

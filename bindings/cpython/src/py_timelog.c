@@ -1275,6 +1275,18 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
     return st;
 }
 
+/* F-336: the drain at the end of append(), bulk_append() and the deletes. A Ctrl-C pending there would raise inside
+ * the first payload __del__ it runs, where CPython prints it and it is lost. With payloads queued it raises from the
+ * write instead, which is stored; they wait for the next drain. -1 with the error set. */
+static int tl_py_write_drain(tl_py_handle_ctx_t* hctx)
+{
+    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {
+        return -1;
+    }
+    tl_py_drain_retired(hctx, 0);
+    return 0;
+}
+
 /*
  * End a write's core_lock hold; st is the engine write's status (F-003). The
  * engine runs with sealed_wait_ms = 0, so a write whose seal found the sealed
@@ -2614,7 +2626,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
 
 success:
     /* Opportunistic drain, then release our owned handle_ctx ref. */
-    tl_py_drain_retired(hctx, 0);
+    if (tl_py_write_drain(hctx) < 0) {
+        tl_py_handle_ctx_decref(hctx);
+        return NULL;   /* the record stands (F-336) */
+    }
     tl_py_handle_ctx_decref(hctx);
     Py_RETURN_NONE;
 }
@@ -3269,9 +3284,12 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                     return NULL;
                 }
             }
-            tl_py_drain_retired(hctx, 0);
+            int drained = tl_py_write_drain(hctx);   /* F-336: -1, the batch stands */
             tl_py_handle_ctx_decref(hctx);
             Py_DECREF(seq);
+            if (drained < 0) {
+                return NULL;
+            }
             Py_RETURN_NONE;
         }
 
@@ -3320,8 +3338,11 @@ tl_py_finish_tombstone_write(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         }
     }
 
-    tl_py_drain_retired(hctx, 0);
+    int drained = tl_py_write_drain(hctx);   /* F-336: -1, the tombstone stands */
     tl_py_handle_ctx_decref(hctx);
+    if (drained < 0) {
+        return NULL;
+    }
     Py_RETURN_NONE;
 }
 
