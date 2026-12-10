@@ -81,9 +81,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
   collection does not wait for it. On macOS a wall-clock change can stretch that wait; see
   `docs/operations.md`, Known Limits.
-- A write or maintenance call from another thread, or a lifecycle call outside the rule above, waits for the whole
-  long call (or that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
-  free-threaded builds it waits detached.
+- A write or maintenance call from another thread, or a lifecycle call not serialized externally as "Lifecycle"
+  below asks, waits for the whole long call (or that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so
+  the interpreter pauses until the call ends; on free-threaded builds it waits detached.
 
 ## Lifecycle
 
