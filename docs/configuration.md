@@ -120,8 +120,9 @@ that first window, delete debt included. `stats()["adaptive"]["window"]` (C:
 `tl_stats_t.adaptive_window`) reports the window of the first estimate or of
 the newest switch. `window_size=3_600_000` on ms data keeps 1.4.0's hour.
 
-The warm-up is the first 2^20 stored records (16 windows' worth for a target
-below 65,536). The first compaction estimates the window, then again each time
+The warm-up is the first 2^20 stored records, or 16 windows' worth for a
+target below 65,536, or one window's worth for a target above 2^20. The first
+compaction estimates the window, then again each time
 the stored records have doubled, and once at the warm-up's end. The windows
 freeze at the first estimate at or past the warm-up's end that finds a
 window; after one that finds none, the next compaction estimates again. An
