@@ -2473,7 +2473,8 @@ mut("F-148-badge", "ci", "killed",
     why="the Tests badge shows the last run of any branch, a pull request's too "
         "(test_f148_the_tests_and_packaging_badges_show_main)")
 mut("F-148-group", "ci", "killed",
-    (TPR, "  group: tests-pr-${{ github.event_name }}-${{ github.ref }}\n", "  group: tests-pr-${{ github.ref }}\n"),
+    (TPR, "  group: tests-pr-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}\n",
+     "  group: tests-pr-${{ github.ref }}\n"),
     why="a release run that calls tests-pr from main shares main's push group: either cancels the other "
         "(test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
 # ---- ci/release-path (CP9b): a tag publishes only from main, after tests-pr, sanitizers and both builds, with the
@@ -3228,6 +3229,11 @@ mut("F-313-c8-timing", "ci", "killed",
 mut("F-313-c8-bound", "ci", "killed",
     ("docs/CI_TESTS.md", "`python/tests/test_durability.py` has 3,600 s", "the durability slice has its own bound"),
     why="the 120 s rule names no test that sets its own bound (test_f313_claim8_the_ci_docs_name_each_test_with_its_own_time_limit)")
+mut("F-313-c10-group", "ci", "killed",
+    (SAN, "  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}\n",
+     "  group: sanitizers-${{ github.event_name }}-${{ github.ref }}\n"),
+    why="a TestPyPI rehearsal of a branch and a Sanitizers run started by hand on it share one group: each cancels "
+        "the other (test_f313_claim10_a_called_workflow_never_shares_a_group_with_its_own_run)")
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"

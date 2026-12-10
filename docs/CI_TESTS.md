@@ -2,9 +2,10 @@
 
 `.github/workflows/tests-pr.yml` runs on every pull request and every push to `main`, as do `packaging-pr.yml`
 and `docs-check.yml`; their concurrency groups are per ref, so a run on `main` never cancels a pull request's.
-Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass; a
-called run takes its caller's ref, so their groups also name the event, and a release run that calls them from `main`
-and `main`'s push run do not cancel each other. The jobs of tests-pr (the items are those of the list below):
+Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass. A
+called run takes its caller's workflow name, event and ref, and their groups name all three. So a release run and a
+run that tests-pr or sanitizers starts on its own trigger never cancel each other, even on the same ref. The jobs of
+tests-pr (the items are those of the list below):
 
 | Job | Runner | CPython | Runs |
 |---|---|---|---|

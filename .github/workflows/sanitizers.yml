@@ -9,8 +9,9 @@ on:
   workflow_call:
 
 concurrency:
-  # The event too: a release run that calls this from main must not cancel main's push run (workflow_call).
-  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
+  # A called run has its caller's github context (workflow_call): its name and event keep a release run apart from
+  # this workflow's own run on the same ref (F-313).
+  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

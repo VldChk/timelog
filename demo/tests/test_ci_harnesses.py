@@ -1219,6 +1219,29 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(test=path):
                 self.assertIn(f"`{path}` has {secs:,} s", rules)
 
+    def test_f313_claim10_a_called_workflow_never_shares_a_group_with_its_own_run(self) -> None:
+        # F-313, claim 10: a called workflow runs with its caller's github context, name, event and ref. A TestPyPI
+        # rehearsal of a branch and a Sanitizers run started by hand on it had one group, so each cancelled the other.
+        # The refs are taken equal: a group must not lean on a trigger's branch or tag filter.
+        wfs = {p.name: _parsed(p) for p in sorted(WORKFLOWS.glob("*.yml"))}
+        calls = sorted({(job["uses"].rsplit("/", 1)[1], wf["name"], event) for wf in wfs.values()
+                        for job in wf["jobs"].values() if job.get("uses", "").startswith("./.github/workflows/")
+                        for event in wf["on"]})
+        self.assertTrue(calls, "trigger not reached: no workflow calls another")
+
+        def group(wf: dict, workflow: str, event: str) -> str:
+            g = wf["concurrency"]["group"]
+            for key, value in (("workflow", workflow), ("event_name", event), ("ref", "refs/heads/r")):
+                g = g.replace("${{ github." + key + " }}", value)
+            self.assertNotIn("${{", g, "an expression this test cannot render")
+            return g
+
+        for called, caller, event in calls:
+            wf = wfs[called]
+            own = {group(wf, wf["name"], e) for e in wf["on"] if e != "workflow_call"}
+            with self.subTest(called=called, caller=caller, event=event):
+                self.assertNotIn(group(wf, caller, event), own)
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:
