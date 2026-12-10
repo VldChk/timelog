@@ -1595,6 +1595,352 @@ class TestReopenConfig:
         with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="Cannot specify both"):
             log.reopen(adaptive={"alpha": 0.1}, adaptive_alpha=0.3)   # both ways in one call is still an error
 
+    def test_f300_a_reopen_that_raises_leaves_the_log_closed_with_its_options(self):
+        """F-300: the facade copied the group dicts after the native open, so a reopen() that raised there left the
+        log open on the new engine with the saved options of the old one: the next reopen() refused, and after a
+        close() it brought the old options back. Each call the open makes into a group dict fails in turn here (a
+        dict subclass's __iter__, keys and __getitem__), through reopen(), configure() and __init__, and so does the
+        native open: the log is closed after each, and a reopen() with no argument opens it with the options it
+        had."""
+        from timelog import Timelog
+
+        class Group(dict):
+            calls = fail_at = 0
+
+            def _tick(self):
+                Group.calls += 1
+                if Group.calls == Group.fail_at:
+                    raise RuntimeError("the options dict fails")
+
+            def __iter__(self):
+                self._tick()
+                return super().__iter__()
+
+            def keys(self):
+                self._tick()
+                return super().keys()
+
+            def __getitem__(self, key):
+                self._tick()
+                return super().__getitem__(key)
+
+        log = Timelog(maintenance="disabled", adaptive={"target_records": 500})
+        log.close()
+        log.reopen(adaptive=Group(target_records=1000))   # no failure: counts the calls
+        total = Group.calls
+        log.close()
+        log.reopen(adaptive={"target_records": 500})
+        log.close()
+        assert total >= 2, "trigger not reached: the open made no call into the group dict"
+        fails = [("reopen", k) for k in range(1, total + 1)] + [("configure", total), ("reopen", "the native open")]
+        for method, k in fails:
+            bad = k == "the native open"
+            Group.calls, Group.fail_at = 0, 0 if bad else k
+            with pytest.raises(TypeError if bad else RuntimeError):
+                getattr(log, method)(adaptive=Group(target_records="x" if bad else 1000))
+            Group.fail_at = 0
+            assert log.closed, f"{method}, call {k}: the log is open"
+            log.reopen()
+            assert _window_after(log) == 500, f"{method}, call {k}: not the options before the call"
+            log.close()
+        fresh = Timelog.__new__(Timelog)
+        Group.calls, Group.fail_at = 0, total
+        with pytest.raises(RuntimeError):
+            fresh.__init__(maintenance="disabled", adaptive=Group(target_records=1000))
+        Group.fail_at = 0
+        assert fresh.closed, "__init__: the log is open"
+        fresh.__init__(maintenance="disabled")
+        fresh.close()
+
+    def test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor(self):
+        """F-300: the facade converts min_ts itself, before the native open, so a reopen() or configure() whose
+        min_ts it refuses opens nothing and saves nothing: the log stays closed with the floor it had, and a reopen()
+        with no argument opens it with that floor. A good min_ts with an option the native open refuses keeps the
+        floor and the skip counter too: an edit that stored either before that open passed every other test."""
+        import warnings
+
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled", min_ts=5)
+        log.close()
+        for method, bad in (("reopen", "x"), ("configure", 1.5), ("reopen", 2**63)):
+            with pytest.raises((TypeError, OverflowError)):
+                getattr(log, method)(min_ts=bad)
+            assert log.closed, f"{method}(min_ts={bad!r}): the log is open"
+            assert log._options["min_ts"] == 5, f"{method}(min_ts={bad!r}): the saved floor changed"
+            log.reopen()
+            assert log.min_ts_floor == 5
+            log.close()
+        log.reopen()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            log.extend([(6, "a"), ("bad", "b")], insert_on_error=True)
+        log.close()
+        with pytest.raises(ValueError):   # min_ts is good; the native open refuses window_size
+            log.reopen(min_ts=10, window_size=-5)
+        assert log.closed and (log.min_ts_floor, log._options["min_ts"]) == (5, 5), "the refused reopen() set its floor"
+        with pytest.warns(DeprecationWarning):   # the closed log still reads it, docs/python-api.md
+            assert log.extend_skipped == 1, "the refused reopen() reset the skip counter"
+
+    def test_f300_a_reopen_that_raises_leaves_another_call_s_log_open(self):
+        """F-300: a reopen() whose native open raised opened nothing and closes nothing. Another thread's reopen() can
+        open the log between this call's last look at it and its native open, which then raises "already
+        initialized", or after that open refused this call's option. Round 2's first try closed any log that read
+        open when the call raised: the other reopen() and its append had returned, and the row was gone, on 3.14t
+        in 61 and 309 of two runs of 2,000 unforced races. A class between the facade and the native type runs
+        the other thread at each of the two points and joins it."""
+        import threading
+
+        from timelog import Timelog, _timelog
+
+        class Between(_timelog.Timelog):
+            __slots__ = ()
+            other = None   # (when, what the other thread does): before this call's native open, or after it raised
+
+            def __init__(self, **kwargs):
+                when, run = Between.other or (None, None)
+                Between.other = None   # the other thread's own reopen() passes straight through
+
+                def other():
+                    t = threading.Thread(target=run)
+                    t.start()
+                    t.join(60)
+                    assert not t.is_alive()
+
+                if when == "before":
+                    other()
+                try:
+                    super().__init__(**kwargs)
+                except BaseException:
+                    if when == "after":
+                        other()
+                    raise
+
+        class Log(Timelog, Between):
+            __slots__ = ()
+
+        for when, kwargs, error in (("before", {}, TypeError), ("after", {"window_size": -5}, ValueError)):
+            log = Log(maintenance="disabled")
+            log.close()
+            Between.other = (when, lambda log=log: (log.reopen(), log.append(42, "the other call's row")))
+            with pytest.raises(error):
+                log.reopen(**kwargs)
+            assert not log.closed, f"{when}: the reopen() that raised closed the log another thread opened"
+            assert log.at(42) == ["the other call's row"]
+            log.close()
+
+    def test_f300_an_exception_after_the_open_closes_no_log(self):
+        """F-300: only stores follow the native open, and an exception among them, such as a signal handler's at
+        the floor's call, leaves the log open: the call cannot tell its own engine from one that another call's
+        close() and reopen() put there meanwhile. Round 2's first try closed the log there, and with it that other
+        call's log and the row it had appended. A property that closes, reopens, appends and raises at the first
+        store after the open stands in for both. __init__ on an open log raises and leaves it open."""
+        from timelog import Timelog
+
+        class Signal(BaseException):   # not KeyboardInterrupt, which would stop pytest itself if it escaped
+            pass
+
+        class Sub(Timelog):
+            fail = False
+
+            @property
+            def _extend_skipped(self):
+                return 0
+
+            @_extend_skipped.setter
+            def _extend_skipped(self, value):
+                if Sub.fail:
+                    Sub.fail = False
+                    self.close()
+                    self.reopen()
+                    self.append(42, "the other call's row")
+                    raise Signal("after the native open")
+
+        log = Sub(maintenance="disabled", window_size=7000)
+        with pytest.raises(TypeError, match="already initialized"):
+            log.__init__(maintenance="disabled")
+        assert not log.closed, "__init__ on an open log closed it"
+        log.close()
+        Sub.fail = True
+        with pytest.raises(Signal):
+            log.reopen(window_size=5000)
+        assert not log.closed, "the reopen() that raised closed the log another call opened after its open"
+        assert log.at(42) == ["the other call's row"]
+        log.close()
+
+    def test_f302_reopen_reads_no_option_it_was_not_passed(self):
+        """F-302: the log saved each option as it was passed, so a reopen() that did not pass it converted it again:
+        an object with __index__ or __float__ was asked a second time, and the log reopened with another value or
+        failed on an option the call never named. The log saves what the open read. Here every provider is read once
+        by the open, then answers -5, which the open refuses: reopen() and configure() ask none again and open with
+        the values read; one passed again is read again. An int, float or str subclass with a conversion of its own
+        is saved as what the open read too. The open's own refusals keep their words."""
+        from timelog import Timelog
+
+        class Provider:
+            calls = 0
+
+            def __init__(self, value):
+                self.value = value
+
+            def __index__(self):
+                Provider.calls += 1
+                return self.value
+
+            def __float__(self):
+                Provider.calls += 1
+                return float(self.value)
+
+        class IntWithFloat(int):
+            def __float__(self):
+                Provider.calls += 1
+                return 0.25
+
+        class FloatWithIndex(float):
+            def __index__(self):
+                Provider.calls += 1
+                return 8
+
+        class StrWithIndex(str):
+            def __index__(self):
+                Provider.calls += 1
+                return 64 << 20
+
+        providers = [Provider(v) for v in (1, 100, 1, 4)]
+        debt, target, alpha, inputs = providers
+        with pytest.warns(DeprecationWarning):   # adaptive alpha does nothing since 1.5 (F-213)
+            log = Timelog(maintenance="disabled", time_unit=StrWithIndex("us"), memtable_max_bytes=StrWithIndex("x"),
+                          max_delta_segments=FloatWithIndex(1.5), delete_debt_threshold=debt,
+                          adaptive={"target_records": target, "alpha": alpha},
+                          compaction={"max_inputs": inputs, "target_bytes": IntWithFloat(0)})
+        assert Provider.calls == 6, "trigger not reached: the open reads each of the six once"
+        for p in providers:
+            p.value = -5                          # what each says now: the open refuses it
+        log.close()
+        log.reopen()
+        assert (Provider.calls, log.time_unit) == (6, "us")
+        assert _window_after(log) == 100          # target_records as the open read it
+        log.close()
+        log.configure(busy_policy="silent")
+        assert Provider.calls == 6
+        log.close()
+        with pytest.raises(ValueError, match="delete_debt_threshold"):
+            log.reopen(delete_debt_threshold=debt)   # passed again: read again, and refused by what it says now
+        assert Provider.calls == 7
+        log.reopen()                                 # the refused call saved nothing
+        log.close()
+        for kwargs, words in (({"time_unit": debt}, "time_unit: argument must be str, not Provider"),
+                              ({"delete_debt_threshold": b"0.5"}, "delete_debt_threshold: must be real number, not bytes"),
+                              ({"window_size": 1.5}, "window_size: 'float' object cannot be interpreted")):
+            with pytest.raises(TypeError, match=words):
+                log.reopen(**kwargs)
+
+    def test_f302_a_float_option_saves_the_float_the_open_read(self):
+        """F-302: _ReadOnce.__float__ reads a float subclass by its value, anything else by float(), as the native
+        open reads them, and saves a float. Two edits of that line passed every test of the merge check: one read
+        an int subclass with float.__float__, which refuses it, where BASE and the tip open; one kept the float
+        subclass itself, which CPython warns about at each open (numpy's float64 is one) and the log then saved."""
+        import enum
+        import warnings
+
+        from timelog import Timelog
+
+        class Level(enum.IntEnum):
+            ZERO = 0
+
+        class Says(int):   # the native open reads an int subclass by its __float__
+            def __float__(self):
+                return 0.25
+
+        class Sub(float):
+            pass
+
+        for value, want in ((Level.ZERO, 0.0), (Says(0), 0.25), (Sub(0.5), 0.5)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                log = Timelog(maintenance="disabled", delete_debt_threshold=value)
+            saved = log._options["delete_debt_threshold"]
+            assert type(saved) is float and saved == want, (value, saved)
+            log.close()
+
+    def test_f302_a_float_subclass_is_read_by_its_value(self):
+        """F-302: the native open reads a float subclass by its value, as PyFloat_AsDouble does, and never calls its
+        __float__. The facade's one-time reader called float(), which does: a value the open refuses opened when its
+        __float__ said a good one, NaN among them, and a good one was refused. At the top level and in adaptive alike;
+        the binding's own type is the control. An object whose __class__ says float is no float subclass: the open
+        reads it by its __float__, and so must the facade, where isinstance() would believe it."""
+        import warnings
+
+        from timelog import Timelog, _timelog
+
+        class Says(float):
+            calls = 0
+
+            def __float__(self):
+                Says.calls += 1
+                return self.said
+
+        def says(value, said):
+            x = Says(value)
+            x.said = said
+            return x
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)   # adaptive alpha does nothing since 1.5 (F-213)
+            for kwargs in ({"delete_debt_threshold": says(5.0, 0.5)},
+                           {"delete_debt_threshold": says(float("nan"), 0.5)}, {"adaptive": {"alpha": says(5.0, 0.5)}}):
+                for make in (_timelog.Timelog, Timelog):
+                    with pytest.raises(ValueError, match="must be"):
+                        make(maintenance="disabled", **kwargs)
+            log = Timelog(maintenance="disabled", delete_debt_threshold=says(0.5, 5.0),
+                          adaptive={"alpha": says(0.25, 7.0)})
+        assert Says.calls == 0
+        assert (log._options["delete_debt_threshold"], log._options["adaptive"]["alpha"]) == (0.5, 0.25)
+        log.close()
+        log.reopen()
+        assert Says.calls == 0
+        log.close()
+
+        class ClaimsFloat:
+            @property
+            def __class__(self):
+                return float
+
+            def __float__(self):
+                return 0.5
+
+        _timelog.Timelog(maintenance="disabled", delete_debt_threshold=ClaimsFloat()).close()   # the open takes it
+        log = Timelog(maintenance="disabled", delete_debt_threshold=ClaimsFloat())
+        assert log._options["delete_debt_threshold"] == 0.5
+        log.close()
+
+    def test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened(self):
+        """F-300, docs/python-api.md: the facade converts min_ts before the native open, so a reopen() that its
+        __index__ calls opens the log, and the outer call raises TypeError("Timelog already initialized"). The
+        outer call opened nothing and closes nothing: the inner call's log stays open with its row and options.
+        Two edits passed every test of the merge check and closed that log: the closed state read before min_ts
+        runs, and min_ts converted after the native open. Two more, the floor or the mostly_ordered_default set
+        before the native open, put the outer call's value on that log."""
+        from timelog import Timelog
+
+        log = Timelog(maintenance="disabled")
+        log.close()
+
+        class Floor:
+            def __index__(self):
+                log.reopen(window_size=5000)
+                log.append(42, "the inner call's row")
+                return 5
+
+        with pytest.raises(TypeError, match="already initialized"):
+            log.reopen(min_ts=Floor(), mostly_ordered_default=False)
+        assert not log.closed, "the outer reopen() closed the log its min_ts reopened"
+        assert log.at(42) == ["the inner call's row"]
+        assert log._options["window_size"] == 5000
+        assert log.min_ts_floor is None, "the outer reopen() set its floor on the log its min_ts reopened"
+        assert log.stats()["config"]["mostly_ordered_default"] is True, "the outer reopen() set its default there"
+        log.close()
+
     def test_f127_min_ts_plants_no_tombstone(self):
         """The engine is empty at open: 1.4.0's delete_before(min_ts) there only left a [TL_TS_MIN, min_ts) tombstone."""
         from timelog import Timelog

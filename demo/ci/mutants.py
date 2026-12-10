@@ -1186,8 +1186,8 @@ mut("F-011", "py", "killed", (PYT, "    p->set = PyArg_Parse(o, \"L\", &p->v);\n
                               "    p->set = ok && p->v != LLONG_MIN;   /* MUTANT: the minimum int means 'omitted' */\n"
                               "    return ok || tl_py_opt_failed(p->name);"),
     why="window_origin=-2**63 (and every int64 option at its minimum) is taken for 'not passed'")
-mut("F-004", "py-ft-hooks", "killed", (PYT, "    while (PyDict_Next(copy, &pos, &key, &value)) {",
-                                 "    while (PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
+mut("F-004", "py-ft-hooks", "killed", (PYT, "    while (rc == 0 && PyDict_Next(copy, &pos, &key, &value)) {",
+                                 "    while (rc == 0 && PyDict_Next(dict, &pos, &key, &value)) {   /* MUTANT: the caller's dict */"),
     why="config-dict keys validated by walking the caller's dict while another thread mutates it; py-ft-hooks: "
         "the forced seam test kills it every time, the py-ft race only most of the time (F-200)", threaded=True)
 _PINS = "        (_Atomic(uint64_t)*)&ctx->pins,\n        memory_order_"
@@ -4234,6 +4234,282 @@ mut("F-287-ours", "py", "killed",   # VF-DUR-P-2: verify-dur-p's plant PC
     why="a TimelogError built to take the notes that reads as shared, as near the stack's end on 3.14t and always on "
         "3.13t, comes in the input's error's place with no note and no cause, so the note of the rows stored and the "
         f"error that stopped the call are both lost ({_PC})")
+
+# ---- contract round 2, unit S0 (F-299 to F-310, F-314): the outside review's small fixes ----------------------------
+_F314 = "test_f314_the_constructor_survives_one_allocation_failure_after_a_collection"
+_F314_WHY = ("CPython 3.12 to 3.15 with a GIL crashes when the result tuple of a dict's items iterator cannot be "
+             "allocated, so one failed allocation in Timelog() kills the process and every open log")
+mut("F-314", "py", "killed",
+    (PYF, "    out = {k: options[k] for k in options if k not in _FLAT}\n",
+     "    out = {k: v for k, v in options.items() if k not in _FLAT}   # MUTANT: the items view\n"),
+    kills=_F314, why=f"the fold of a deprecated keyword loops over the options' items view: {_F314_WHY} ({_F314})")
+mut("F-314-open", "py", "killed",
+    (PYF, "        for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids\n"
+          "            value = options[name]\n",
+     "        for name, value in options.items():   # MUTANT: the items view\n"),
+    kills=_F314, why=f"the open saves its options by a loop over their items view: {_F314_WHY} ({_F314})")
+mut("F-314-guard", "ci", "killed",
+    (PYF, "    out = {k: options[k] for k in options if k not in _FLAT}\n",
+     "    out = {k: v for k, v in options.items() if k not in _FLAT}   # MUTANT: the items view\n"),
+    kills="test_f145_live_tree_is_clean",
+    why="a loop over a dict's items view in the package passes the Layer A gate: on a GIL build one failed allocation "
+        "there crashes the process (test_f145_live_tree_is_clean)")
+mut("F-314-rule", "ci", "killed",
+    (LA, '        if rel.startswith(PACKAGE_DIR) and rel.endswith(".py"):\n',
+     '        if rel.startswith(PACKAGE_DIR) and rel.endswith(".pyi"):   # MUTANT: the stubs only\n'),
+    kills="test_f314_the_gate_reads_the_package_s_python_files",
+    why="the Layer A gate reads no .py file of the package, so a loop over a dict's items view there passes "
+        "(test_f314_the_gate_reads_the_package_s_python_files)")
+_F300 = "test_f300_a_reopen_that_raises_leaves_the_log_closed_with_its_options"
+mut("F-300", "py", "killed",
+    (PYF, "        self._options = saved\n",
+     "        self._options = {**saved, **{k: dict(folded[k]) for k in folded if isinstance(folded[k], dict)}}   "
+     "# MUTANT: the copy after the open\n"),
+    kills=_F300,
+    why="the group dicts are copied after the native open: a copy that raises leaves the log open on the new engine "
+        f"with the options of the old one, and the next reopen() refuses ({_F300})")
+mut("F-300-early", "py", "killed",
+    (PYF, "        super().__init__(**native)\n",
+     "        self._options = saved   # MUTANT: saved before the open\n        super().__init__(**native)\n"),
+    kills=_F300,
+    why="the options are saved before the native open: a reopen() the open refuses leaves the refused options saved, "
+        f"and a reopen() with no argument then fails as that call did ({_F300})")
+_F300_STORES = ("        self._mostly_ordered_default = mostly_ordered_default\n        self._extend_skipped = 0\n"
+                "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n        self._options = saved\n")
+mut("F-300-signal", "py", "killed",
+    (PYF, _F300_STORES,
+     "        try:   # MUTANT: an exception in the stores closes the log\n"
+     + "".join("    " + line + "\n" for line in _F300_STORES.splitlines())
+     + "        except BaseException:\n            _CTimelog.close(self)\n            raise\n"),
+    kills="test_f300_an_exception_after_the_open_closes_no_log",
+    why="an exception in the stores after the native open, such as a signal handler's, closes the log: the log that "
+        "another call's close() and reopen() put there meanwhile, and that call's row is gone "
+        "(test_f300_an_exception_after_the_open_closes_no_log)")
+mut("F-300-other", "py", "killed",
+    (PYF, "        super().__init__(**native)\n" + _F300_STORES,
+     "        was_closed = self.closed\n        try:   # MUTANT: round 2's guard\n"
+     + "".join("    " + line + "\n" for line in ("        super().__init__(**native)\n" + _F300_STORES).splitlines())
+     + "        except BaseException:\n            if was_closed and not self.closed:\n"
+     "                _CTimelog.close(self)\n            raise\n"),
+    kills="test_f300_a_reopen_that_raises_leaves_another_call_s_log_open",
+    why="a reopen() whose native open raised closes a log that reads open: another thread's reopen() opened it, that "
+        "call and its append returned, and the row is gone "
+        "(test_f300_a_reopen_that_raises_leaves_another_call_s_log_open)")
+_F300_OPEN = "        super().__init__(**native)\n" + _F300_STORES
+mut("F-300-floor-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)   # MUTANT: the floor before the open\n"
+     "        super().__init__(**native)\n        self._mostly_ordered_default = mostly_ordered_default\n"
+     "        self._extend_skipped = 0\n        self._options = saved\n"),
+    why="the floor is set before the native open: a reopen() that the open refuses leaves its floor on the closed log, "
+        "and the log that a reopen() from min_ts's __index__ opened gets the outer call's floor, which refuses rows "
+        "its options allow (test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor, "
+        "test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
+mut("F-300-stores-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        self._mostly_ordered_default = mostly_ordered_default   # MUTANT: the stores before the open\n"
+     "        self._extend_skipped = 0\n        super().__init__(**native)\n"
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n        self._options = saved\n"),
+    why="the stores run before the native open: a reopen() that the open refuses resets the closed log's skip counter "
+        "(test_f300_a_refused_min_ts_leaves_the_log_closed_with_its_floor)")
+mut("F-300-default-first", "py", "killed",
+    (PYF, _F300_OPEN,
+     "        self._mostly_ordered_default = mostly_ordered_default   # MUTANT: the default before the open\n"
+     "        super().__init__(**native)\n        self._extend_skipped = 0\n"
+     "        _CTimelog._set_min_ts_floor(self, min_ts_val)\n        self._options = saved\n"),
+    why="the default is set before the native open: the log that a reopen() from min_ts's __index__ opened gets the "
+        "outer call's mostly_ordered_default, which its stats() reports "
+        "(test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
+_F302 ="test_f302_reopen_reads_no_option_it_was_not_passed"
+_F302_WHY = "and the log reopens with another value, or fails on an option the call never named"
+mut("F-302", "py", "killed",
+    (PYF, "                native[name] = value if name in _TEXT else _read_once(saved, name)\n",
+     "                native[name] = value   # MUTANT: as passed\n"),
+    kills=_F302, why=f"an option with __index__ or __float__ is saved as passed: a reopen() that does not pass it asks "
+                     f"it again, {_F302_WHY} ({_F302})")
+mut("F-302-group", "py", "killed",
+    (PYF, "                native[name] = {key: _read_once(value, key) for key in value}\n",
+     "                native[name] = value   # MUTANT: as passed\n"),
+    kills=_F302, why=f"a value of adaptive or compaction with __index__ or __float__ is saved as passed: a reopen() "
+                     f"that does not pass the dict asks it again, {_F302_WHY} ({_F302})")
+mut("F-302-exact", "py", "killed",
+    (PYF, "    if (value is None or kind in (int, float, str, bool) or isinstance(value, dict)\n",
+     "    if (value is None or isinstance(value, (int, float, str, dict))   # MUTANT: subclasses too\n"),
+    kills=_F302, why="an int, float or str subclass with a conversion of its own is saved as passed: an integer "
+                     f"option takes a float's or a str's __index__, a float option an int's __float__, and a reopen() "
+                     f"asks it again ({_F302})")
+mut("F-302-text", "py", "killed",
+    (PYF, "                native[name] = value if name in _TEXT else _read_once(saved, name)\n",
+     "                native[name] = _read_once(saved, name)   # MUTANT: the str options too\n"),
+    kills=_F302, why="a str option goes through a _ReadOnce: the open's TypeError for a value that is no str names "
+                     f"that private class, not the caller's ({_F302})")
+mut("F-302-parse", "py", "killed",
+    (PYF, "            or not (hasattr(kind, \"__index__\") or hasattr(kind, \"__float__\"))):\n",
+     "            ):   # MUTANT: any other type is wrapped\n"),
+    kills=_F302, why="a value with no __index__ and no __float__ goes through a _ReadOnce, whose float() parses bytes: "
+                     f"delete_debt_threshold=b\"0.5\" is accepted, which the open refuses ({_F302})")
+mut("F-302-float", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = float(self._value)   # MUTANT: a float subclass by its own __float__\n"),
+    kills="test_f302_a_float_subclass_is_read_by_its_value",
+    why="the facade reads a float subclass by its own __float__, which the native open never calls: "
+        "delete_debt_threshold 5.0 or NaN whose __float__ says 0.5 opens, and 0.5 whose __float__ says 5.0 is refused "
+        "(test_f302_a_float_subclass_is_read_by_its_value)")
+mut("F-302-float-class", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = (float.__float__ if isinstance(self._value, float) else float)(self._value)"
+     "   # MUTANT: a __class__ that says float\n"),
+    kills="test_f302_a_float_subclass_is_read_by_its_value",
+    why="the facade believes a __class__ that says float and reads such an object with float.__float__, which refuses "
+        "it: Timelog() raises TypeError where the native open reads it by its __float__ "
+        "(test_f302_a_float_subclass_is_read_by_its_value)")
+_F302_SAVES = "test_f302_a_float_option_saves_the_float_the_open_read"
+mut("F-302-float-int", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), (float, int)) else float)"
+     "(self._value)   # MUTANT: an int subclass by float.__float__\n"),
+    kills=_F302_SAVES,
+    why="the facade reads an int subclass with float.__float__, which refuses it: Timelog(delete_debt_threshold=) "
+        f"with an IntEnum member raises TypeError, where BASE opens ({_F302_SAVES})")
+mut("F-302-float-same", "py", "killed",
+    (PYF, "        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)"
+          "(self._value)\n",
+     "        self._saved[self._key] = x = self._value if issubclass(type(self._value), float) else float(self._value)"
+     "   # MUTANT: the subclass itself\n"),
+    kills=_F302_SAVES,
+    why="the facade gives the native open the float subclass itself: CPython warns that __float__ returned a "
+        f"non-float at each open, numpy's float64 included, and the log saves the subclass ({_F302_SAVES})")
+_F303 = "test_f303_to_numpy_raises_the_payload_s_error_when_its_class_takes_no_note"
+_F303_EXC = "                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs\n"
+mut("F-303", "py", "killed",
+    (PYF, _F303_EXC, "                    except ZeroDivisionError:   # MUTANT: the note's own failure comes out\n"),
+    kills=_F303, why="to_numpy() raises what the error class's own add_note() raised in place of the payload's "
+                     f"conversion error ({_F303})")
+mut("F-303-once", "py", "killed",
+    (PYF, "                        if note not in getattr(exc, \"__notes__\", ()):\n",
+     "                        if True:   # MUTANT: a note per export\n"),
+    kills="test_f303_to_numpy_notes_one_error_object_once_per_row",
+    why="one error object that a payload raises at every export gains the same row note at every export "
+        "(test_f303_to_numpy_notes_one_error_object_once_per_row)")
+mut("F-303-ctrl-c", "py", "killed",
+    (PYF, _F303_EXC, "                    except BaseException:   # MUTANT: a Ctrl-C in add_note() is dropped\n"),
+    kills="test_f303_a_ctrl_c_in_add_note_passes",
+    why="a Ctrl-C taken while to_numpy() adds its note is dropped with the note, and the payload's error comes out in "
+        "its place (test_f303_a_ctrl_c_in_add_note_passes)")
+_F304 = "test_f304_a_numpy_that_lacks_a_module_of_its_own_is_not_called_missing"
+mut("F-304", "py", "killed",
+    (PYF, "            if exc.name != \"numpy\":   # numpy is installed and a module of its own is missing: no advice fits (F-304)\n",
+     "            if False:   # MUTANT: every missing module reads as numpy missing\n"),
+    kills=_F304, why="a numpy that is installed and fails on a missing module of its own is reported as numpy missing, "
+                     f"with the advice to install it ({_F304})")
+mut("F-304-never", "py", "killed",
+    (PYF, "            if exc.name != \"numpy\":   # numpy is installed and a module of its own is missing: no advice fits (F-304)\n",
+     "            if True:   # MUTANT: no advice at all\n"),
+    kills="test_f230_to_numpy_without_numpy_names_the_extra",
+    why="to_numpy() without numpy no longer names the timelog-lib[numpy] extra "
+        "(test_f230_to_numpy_without_numpy_names_the_extra)")
+_F301 = "test_f301_a_group_key_is_known_by_its_whole_text"
+mut("F-301", "py", "killed",
+    (PYT, "        while (i < nkeys && PyUnicode_CompareWithASCIIString(key, known_keys[i]) != 0) {\n",
+     "        const char* ks = PyUnicode_AsUTF8(key);   /* MUTANT: up to the first NUL */\n"
+     "        if (ks == NULL) {\n            rc = -1;\n            break;\n        }\n"
+     "        while (i < nkeys && strcmp(ks, known_keys[i]) != 0) {\n"),
+    kills=_F301, why="a key of adaptive= or compaction= is compared up to its first NUL: a known name, a NUL and more "
+                     f"text is accepted as that name, where the key nope raises ValueError ({_F301})")
+mut("F-301-read", "py", "killed",
+    (PYT, "    return rc == 0 ? out : NULL;\n",
+     "    return rc == 0 ? dict : NULL;   /* MUTANT: read by a lookup in the caller's dict */\n"),
+    kills=_F301, why="the open checks a key by its text and reads its value by a dict lookup: a str subclass key whose "
+                     f"hash and equality are not str's passes the check and its value is never read ({_F301})")
+mut("F-301-twice", "py", "killed",
+    (PYT, "        if (i == nkeys || twice) {\n",
+     "        if (i == nkeys) {   /* MUTANT: the second of two keys with one text replaces the first */\n"),
+    kills=_F301, why="two keys of one group dict with the same text are accepted, and the value of one is dropped with "
+                     f"no error ({_F301})")
+mut("F-301-untrack", "py", "killed",
+    (PYT, "        rc = PyDict_SetItemString(kwds, slot, out);\n        PyObject_GC_UnTrack(kwds);\n",
+     "        rc = PyDict_SetItemString(kwds, slot, out);   /* MUTANT: kwds is tracked again */\n"),
+    kills="test_f250_a_call_holds_its_keyword_arguments",
+    why="the call's private copy of its keywords is tracked again once it holds the group dict as read (3.12 and "
+        "3.13 track a dict on such an insert): a converter reaches it through gc.get_objects(), clears it, and frees "
+        "a str option the open still reads (test_f250_a_call_holds_its_keyword_arguments)")
+_F299 = "test_f299_reopen_releases_the_kept_payloads_before_it_opens"
+mut("F-299", "py", "killed",
+    (PYT, "    tl_py_handle_ctx_decref(prev);   /* NULL-safe */\n", "    /* MUTANT: released after the publication */\n"),
+    (PYT, "    atomic_store_explicit(&self->closed, 0, memory_order_release);\n    TL_PY_UNLOCK(self);\n    return 0;\n",
+     "    atomic_store_explicit(&self->closed, 0, memory_order_release);\n    TL_PY_UNLOCK(self);\n"
+     "    tl_py_handle_ctx_decref(prev);   /* MUTANT: the kept payloads go after the publication */\n    return 0;\n"),
+    kills=_F299, why="reopen() releases the payloads a closed log kept after it published the new engine: a kept "
+                     "payload's __del__ that calls close() closes the new engine inside reopen(), which returns "
+                     f"normally with the log closed, and one that appends writes into the new log ({_F299})")
+mut("F-308", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
+     "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),
+    kills="test_f308_an_iterator_bounded_at_ts_max_prints_its_end",
+    why="repr() of an iterator prints the open form `[t1..)` whenever its range ends at TL_TS_MAX: range(0, TL_TS_MAX) "
+        "and until(TL_TS_MAX), both bounded, read as since(0) and all() "
+        "(test_f308_an_iterator_bounded_at_ts_max_prints_its_end)")
+_F307 = "test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved"
+mut("F-307", "py", "killed",
+    ("bindings/cpython/src/py_iter.c", "    Py_DECREF(list);\n    pytimelogiter_cleanup(self);\n    return NULL;\n",
+     "    Py_DECREF(list);   /* MUTANT: the iterator stays open and advanced */\n    return NULL;\n"),
+    kills=_F307, why="next_batch() drops the rows it fetched when the append of one fails and raises MemoryError with "
+                     "the iterator open and advanced: a caller who catches the error and reads on gets the rows after "
+                     f"a gap of 4,097 rows or more ({_F307})")
+mut("F-307-span", "py", "killed",
+    ("bindings/cpython/src/py_span_iter.c", "        tl_pagespan_view_release(&view);\n        pagespaniter_cleanup(self);\n",
+     "        tl_pagespan_view_release(&view);   /* MUTANT: the iterator stays open and advanced */\n"),
+    kills=_F307, why="a PageSpanIter whose span object cannot be allocated raises MemoryError open and advanced: a "
+                     f"caller who reads on gets the spans after the one it lost, a page of rows passed over ({_F307})")
+_F306 = "test_f306_with_span_raises_what_close_raises_while_a_view_is_alive"
+mut("F-306", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "        if (!body_raised) {\n            return NULL;     /* close()'s BufferError */\n",
+     "        if (0 && !body_raised) {   /* MUTANT: the refusal is dropped whatever the block did */\n            return NULL;\n"),
+    kills=_F306, why="a `with span:` block that leaves a memoryview of span.timestamps alive ends normally with the "
+                     f"span open and pinned, where span.close() raises BufferError ({_F306})")
+mut("F-306-body", "py", "killed",
+    ("bindings/cpython/src/py_span.c", "    int body_raised = PyTuple_GET_SIZE(args) > 0 && PyTuple_GET_ITEM(args, 0) != Py_None;",
+     "    int body_raised = 0 && PyTuple_GET_SIZE(args) > 0;   /* MUTANT: the block's error is not looked at */"),
+    kills=_F306, why="a `with span:` block that raises with a memoryview of span.timestamps alive ends in close()'s "
+                     f"BufferError in place of the block's own error ({_F306})")
+# F-309 is a 3.12-only defect and no suite builds on 3.12, so the row plants 3.12's probe in the 3.13+ branch that the
+# py suite compiles: a subinterpreter switches PyGILState_Check() off there too.
+mut("F-309", "py", "killed",
+    (PYH, "    PyThreadState* ts = PyThreadState_GetUnchecked();\n",
+     "    PyThreadState* ts = PyGILState_Check() ? PyThreadState_Get() : NULL;   /* MUTANT: 3.12's probe */\n"),
+    kills="f309_detached_last_decref_after_a_subinterpreter_was_created",
+    why="the handle code takes PyGILState_Check() for an attached thread state: once a subinterpreter was created it "
+        "answers 1 from every thread, and the last decref with no thread state, which is guarded to leak, dies in "
+        "CPython's fatal error (f309_detached_last_decref_after_a_subinterpreter_was_created)")
+mut("F-310", "py", "killed",
+    (PYH, "    TL_PY_PRESERVE_EXC_BEGIN;\n    while (rel_head != NULL) {\n",
+     "    PyObject* tl_py_saved_exc = NULL;   /* MUTANT: the pending exception stays set under the releases */\n"
+     "    while (rel_head != NULL) {\n"),
+    (PYH, "        count++;\n    }\n    TL_PY_PRESERVE_EXC_END;\n", "        count++;\n    }\n    (void)tl_py_saved_exc;\n"),
+    kills="test_f310_a_drain_keeps_the_exception_its_caller_is_raising",
+    why="a drain releases the removed payloads with the caller's exception still set: a log released by a failed call "
+        "is torn down under that call's error, and a payload whose deallocator clears the error indicator turns it "
+        "into SystemError (test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
+mut("F-310-ref", "py", "killed",
+    (PYH, "        count++;\n    }\n    TL_PY_PRESERVE_EXC_END;\n",
+     "        count++;\n    }\n    PyErr_SetRaisedException(Py_XNewRef(tl_py_saved_exc));   /* MUTANT: one reference too many */\n"),
+    kills="test_f310_a_drain_keeps_the_exception_its_caller_is_raising",
+    why="a drain gives the caller's exception back with a reference of its own kept: every failing call whose "
+        "temporary log drains leaks its error, the traceback and the frames it holds "
+        "(test_f310_a_drain_keeps_the_exception_its_caller_is_raising)")
+mut("F-300-min-ts-late", "py", "killed",
+    (PYF, "        min_ts_val = None if min_ts is None else _coerce_ts(min_ts)\n",
+     "        min_ts_val = min_ts   # MUTANT: converted after the open\n"),
+    (PYF, "_CTimelog._set_min_ts_floor(self, min_ts_val)\n",
+     "min_ts_val = saved[\"min_ts\"] = None if min_ts is None else _coerce_ts(min_ts); "
+     "_CTimelog._set_min_ts_floor(self, min_ts_val)\n"),
+    kills="test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened",
+    why="min_ts is converted after the native open: a reopen() that its __index__ calls finds the log open and "
+        "raises, and the outer call raises TimelogError, where the docs say the inner call opens the log and the "
+        "outer one raises TypeError (test_f300_a_reopen_that_min_ts_runs_keeps_the_log_it_opened)")
 
 
 # ---- F-261: the durability harness, demo/ci/durability.py (suites durability and durability-ft) ----------------------

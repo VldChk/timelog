@@ -18,8 +18,8 @@ Timelog is a native-C, in-memory, time-indexed multimap for Python.
 - Timelog uses a mutable ingest layer (memtable), immutable paged segments, and background/manual maintenance (flush/compaction).
 - The design is LSM-inspired but specialized for in-memory timestamp indexing.
 - `flush()` materializes pending writes into immutable in-memory segments while
-  the instance is open; it is not persistence. `close()` always discards all
-  records.
+  the instance is open; it is not persistence. A `close()` that returns has
+  discarded all records.
 
 `Positioning`
 - Timelog's wedge is **cheap out-of-order append at the memtable layer (its cost is in `docs/performance.md`)** and **snapshot-safe concurrent reads over live Python objects**: appends stay cheap even when timestamps arrive out of order, and independent threads read consistent snapshots while writes proceed.

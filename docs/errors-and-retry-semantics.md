@@ -100,7 +100,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
 | `flush`, `maint_step` | `MemoryError` | The step's inputs stay in place: no record is lost | Call again |
-| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged | Start the read again |
+| Reads: iteration, slices, `len()`, `in`, `stats()`, navigation, exports | `MemoryError` | The log is unchanged. A reader that raised it after it fetched a row or a span is closed | Start the read again |
 | Any other call | `ValueError`, `TypeError`, `OverflowError` | A bad argument: the call changed nothing | After fixing the argument |
 | Any write | `TimelogError` raised from a `TimelogBusyError`, or from an exception group that holds one or an error with another `extend()`'s note, or that is too deep or too large to search, or from an error whose notes it does not read, see below | Code the write called made another write, which is stored, ran another `extend()`, or let out such a group or error. This one stored nothing, but the rows an `extend()` note names | This write, after the first N rows once the cause is fixed; never the other write |
 | Any call | `TimelogError` | See the mapping above | After fixing the state, such as reopening the log or closing its readers |
@@ -172,7 +172,10 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `to_numpy()` makes on its first call: a loader that may run out of memory imports numpy first. There `to_numpy()`
   can also raise numpy's own `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list
   that CPython's `PyList_New` can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__`
-  or `__init__` that builds a list while `extend()` copies a held error (F-295).
+  or `__init__` that builds a list while `extend()` copies a held error (F-295). On a build with a GIL, CPython 3.12
+  to 3.15 can crash in a loop over a dict's `.items()` when one allocation fails. timelog's own code makes no such
+  loop; your own loop can crash there, and so can a write whose input is a dict's items view, as in
+  `log.extend(d.items())`: walk the keys, `log.extend([(ts, d[ts]) for ts in d])` (F-314).
 - The stack's end: near it, as near memory exhaustion, a write can end in `RecursionError` in place of the error it
   would raise, with the call's note or without it, and any other `extend()` error can come without its note. There
   an error that no other code holds can also come as a copy raised from it, as a held one does. So a

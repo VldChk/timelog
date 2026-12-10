@@ -791,10 +791,12 @@ _CONFIG_WALK = dedent(
     d["".join(["zz_", "victim"])] = 1               # an unknown key that only d references
     t, out = {}, {}
 
+    cls = _timelog.Timelog if sys.argv[1] == "binding" else Timelog
+
     def builder():                                  # the walk waits after each key (the seam)
         t["b0"] = time.monotonic()
         try:
-            Timelog(adaptive=d, maintenance="disabled").close()
+            cls(adaptive=d, maintenance="disabled").close()
             out["result"] = "built"
         except ValueError as e:
             out["result"] = str(e)
@@ -817,13 +819,16 @@ _CONFIG_WALK = dedent(
 
 
 @pytest.mark.freethreading
-def test_f004_config_walk_reads_its_own_copy(compat_runtime, compat_package_root):
+@pytest.mark.parametrize("which", ["binding", "facade"])
+def test_f004_config_walk_reads_its_own_copy(which, compat_runtime, compat_package_root):
     """F-004, forced (F-200): the walk over an adaptive dict waits after each key (the seam) while another thread
     clears the dict. The walk reads the copy it took first, so it still meets the unknown key and raises. Walking the
     caller's dict, as 1.4.0 did, finds the dict emptied under it and builds the log (or reads a freed key on 3.14t).
+    The binding's own type shows it: the facade hands the binding a dict it built itself (F-302), which no other
+    thread holds, so through the facade the walk meets the key whichever dict it reads.
     The racing version without seams is test_free_threading.py's test_f004_config_dict_mutated_during_construction."""
     _require_hooks(compat_runtime)
-    out = _run_child(_CONFIG_WALK, compat_package_root)
+    out = _run_child(_CONFIG_WALK, compat_package_root, which)
     t, hold = out["t"], out["hold"]
     # Trigger state: the walk's seam held, and the clear came inside its first hold (the child waited for it).
     assert t["b1"] - t["b0"] >= hold and t["c1"] < t["b0"] + hold, f"trigger not reached: {out}"

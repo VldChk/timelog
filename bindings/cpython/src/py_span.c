@@ -321,17 +321,22 @@ static PyObject* PyPageSpan_close(PyPageSpan* self, PyObject* noargs)
     Py_RETURN_NONE;
 }
 
+/* Raises what close() raises when the block succeeded (F-306), as `with log:`
+ * does for its own close. When the block raised, its error is the one seen
+ * and the span stays open until the exported buffer is released. */
 static PyObject* PyPageSpan_exit(PyPageSpan* self, PyObject* args)
 {
-    (void)args;
+    /* exc_type; a direct call with no argument reads as a block that succeeded. */
+    int body_raised = PyTuple_GET_SIZE(args) > 0 && PyTuple_GET_ITEM(args, 0) != Py_None;
 
-    /* Atomic exports check + detach. force=0: if a buffer is exported,
-     * skip cleanup silently (use close() for strict error checking). */
-    tl_pagespan_owner_t* owner = NULL;
-    PyObject* timelog = NULL;
-    if (pagespan_detach_locked(self, 0, &owner, &timelog) == 1) {
-        pagespan_release_detached(owner, timelog);
+    PyObject* result = PyPageSpan_close(self, NULL);
+    if (result == NULL) {
+        if (!body_raised) {
+            return NULL;     /* close()'s BufferError */
+        }
+        PyErr_Clear();       /* the block's error stays */
     }
+    Py_XDECREF(result);
     Py_RETURN_FALSE;  /* Don't suppress exceptions */
 }
 
@@ -470,7 +475,10 @@ static PyMethodDef PyPageSpan_methods[] = {
     {"__enter__", (PyCFunction)tl_py_enter_self, METH_NOARGS,
      "__enter__($self, /)\n--\n\nContext manager entry."},
     {"__exit__", (PyCFunction)PyPageSpan_exit, METH_VARARGS,
-     "__exit__($self, exc_type, exc, tb, /)\n--\n\nContext manager exit (closes span if no buffers exported)."},
+     "__exit__($self, exc_type, exc, tb, /)\n--\n\n"
+     "Context manager exit: closes the span. While a buffer is exported it raises\n"
+     "BufferError, as close() does; if the block raised, that error stays and the\n"
+     "span stays open until the buffer is released."},
     {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
      "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}

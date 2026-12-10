@@ -95,10 +95,16 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 `Contract`
 - `reopen(**changes)` reopens a closed log, empty, with its previous options updated by `changes`: an option
   not passed keeps its value, `min_ts` and `mostly_ordered_default` included (`min_ts=None` clears the floor).
+  The value kept is the one the open read: an option given as an object with `__index__` or `__float__` is
+  converted once, by the open that was passed it, and a later `reopen()` does not run that code again.
   `adaptive` and `compaction` are each replaced as a whole, so pass the full dict; a deprecated flat keyword such
   as `adaptive_target_records` changes only its key of the stored dict. A `reopen()` warns once for the deprecated
   settings it passes, not for those the log was opened with. For a fresh default configuration, create a new
-  `Timelog()`.
+  `Timelog()`. A `reopen()` that raises opens nothing and saves nothing: the log keeps the options it had, and the
+  next `reopen()` starts from them. One case is left: a signal handler's exception, such as the `KeyboardInterrupt`
+  of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
+  new engine, with the old options, the new ones or a mix, its `min_ts` floor among them. `close()` it and reopen
+  it with the options you want.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
   progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its
@@ -109,15 +115,20 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   an exported memoryview), the body's exception propagates and the log closes the way its finalizer does: it reads
   as closed at once, the open readers keep reading their snapshots, and the engine and its maintenance thread close
   when the last one ends. The payloads then stay alive until a second `close()`, a `reopen()` or the collection of
-  the log.
+  the log. A `reopen()` releases them first, while the log still reads closed, and then opens the new engine, so
+  nothing their `__del__` does reaches the new log. A `reopen()` that raises may have released them too.
 - `close()` discards all data; Timelog is in-memory and nothing survives close.
   `flush()` matters while the log is open: it materializes pending writes into
   immutable segments so zero-copy `views()` readers can see them.
 - `close()` can raise while active iterators, `PageSpan` objects, memoryview exports, or other snapshot pins are still alive. Release those readers first, then close again.
   There is no forced close: a reader you cannot reach (one held by a suspended generator or an uncollected reference
   cycle) keeps `close()` raising until the reader is closed or collected.
-- After `close()` the log's methods raise `TimelogError`, `bool(log)` is `False` and `repr(log)` reads
-  `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
+- After `close()` a call into the log raises `TimelogError` ("Timelog is closed") when its arguments are ones an
+  open log takes. An argument that is wrong by itself can raise its own `TypeError`, `ValueError` or
+  `OverflowError` first, as on an open log: `range(5, 1)` and `append("x", obj)` do, where `delete(5, 1)` raises
+  `TimelogError`. The attributes still read (`closed`, `time_unit`, `maintenance_mode`, `busy_policy`,
+  `retired_queue_len`, `alloc_failures`, `busy_events`, `min_ts_floor`, `extend_skipped`), `close()` again returns,
+  `bool(log)` is `False` and `repr(log)` reads `<Timelog closed>`. A closed `TimelogIter` or `PageSpanIter` acts as exhausted (`len()` of a `TimelogIter` is 0);
   a closed `PageSpan` raises `ValueError` from its attributes, its timestamps and its objects view, while `len(span)`
   is 0.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
@@ -313,9 +324,12 @@ For "first timestamp >= x", use `next_ts(x - 1)` (guard `x > TL_TS_MIN`).
 
 `TimelogIter`, what slices and the named query methods return:
 - `next_batch(n)` -> a list of up to `n` `(ts, obj)` pairs, `[]` once exhausted or closed; `n < 0` raises `ValueError`. `n` must be an `int`: `True` reads one row, and `numpy.int64` raises `TypeError`.
-- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed. It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
+- `view()` -> a `PageSpanIter` over the iterator's range (see Zero-Copy Views); `ValueError` once exhausted or closed, and `TimelogError` once the log is closed, which an open iterator outlives when a `with log:` block raised (it still yields its rows). It takes its own snapshot when called, not the iterator's, so it can show a later state. To read one state through spans, call `view()` when the reader opens and keep it open.
 - `close()` releases its snapshot and may be called again. `closed` is `True` once closed or exhausted.
 - `with log.range(t1, t2) as it:` closes it at the end of the block.
+- A `MemoryError` from `next()` or `next_batch()` that comes after a row was fetched closes the iterator: the rows
+  that call fetched are not returned, and reading on yields nothing. Start the read again. A `PageSpanIter` closes
+  the same way when a span it fetched cannot be returned.
 
 ## Delete API
 
@@ -449,8 +463,10 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - Bounds behave exactly like `log[t1:t2]` slicing: `None` = open end,
   half-open `[t1, t2)`, reversed bounds yield an empty result.
   `t2=TL_TS_MAX` exports every record from `t1` on, as `t2=None` does.
-- Both exports are snapshot-isolated and hold a reader pin for their whole
-  duration: a concurrent `close()` raises until the export finishes.
+- Both exports are snapshot-isolated and hold a reader pin from the moment
+  their snapshot is taken until they finish: a `close()` meanwhile raises. The
+  bounds are read before the snapshot: a `close()` that runs then, as from a
+  bound's `__index__`, returns, and the export raises `TimelogError`.
 - `to_dict` collapses duplicate timestamps to ONE value (the last in
   iteration order). Which record wins is deterministic for a given storage
   state but otherwise unspecified — out-of-order ingestion and background
@@ -464,11 +480,16 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   under the default — pass `dtype=np.int64` for exact big-int payloads.
   Duplicate timestamps are all exported (multimap). A non-convertible value
   raises its original exception with the failing row index attached as a
-  note (PEP 678), but a plain `MemoryError`, which may be CPython's shared
-  one, comes without it. The output is shape-compatible with `bulk_append`
-  (values come back converted, not as the original objects).
+  note (PEP 678). The note is extra: an exception whose class refuses it
+  (an `add_note` that raises) comes without it, and so does a plain
+  `MemoryError`, which may be CPython's shared one. An error object that the
+  payload raises again takes the note of a row once. The output is
+  shape-compatible with `bulk_append` (values come back converted, not as the
+  original objects).
 - numpy is an optional dependency, imported lazily by `to_numpy` only;
-  `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package.
+  `to_dict` works without it. `pip install "timelog-lib[numpy]"` installs it with the package. Without numpy,
+  `to_numpy()` raises `ModuleNotFoundError` with that advice; when numpy is installed and its own import fails on
+  another missing module, that module's `ModuleNotFoundError` comes out as it is.
 
 ## Zero-Copy Views
 
@@ -492,6 +513,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
 - `PageSpan.close()` may be called again; `closed` reads `True` after it. It raises `BufferError` while a memoryview
   of `timestamps` is alive: release that first, or take it with `with span.timestamps as ts:`.
 - A `PageSpan` and a `PageSpanIter` close at the end of a `with` block. `PageSpanIter` has `close()` and `closed` too.
+  A `PageSpan` cannot close while a memoryview of its `timestamps` is alive: a `with span:` block that succeeded then
+  ends in the `BufferError` that `close()` raises. When the block raised, its own error propagates and the span stays
+  open, and pins its snapshot, until the view is released and the span closed.
 
 `Implementation note`
 - Views expose physical storage spans and are not a semantic replacement for tombstone-filtered logical iterators.

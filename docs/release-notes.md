@@ -423,6 +423,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   to 3.15, crashes there, and timelog builds no such list. The copy takes `copy.copy`'s steps without its list, and
   3.13t makes none, as it would drop it. An error class's own copy code that builds lists can still crash in CPython
   (F-295, `docs/errors-and-retry-semantics.md`).
+- On a build with a GIL one failed allocation in `Timelog()` or `reopen()` no longer crashes the process. CPython
+  3.12 to 3.15 crashes in a loop over a dict's `.items()` when it cannot allocate the loop's result tuple, and every
+  open made such a loop. timelog walks keys now. Your own loop over `.items()`, and `log.extend(d.items())`, can
+  still crash there in CPython (F-314, `docs/errors-and-retry-semantics.md`).
 
 #### L1 windows
 
@@ -789,6 +793,18 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   everything but `min_ts` and `mostly_ordered_default` to the defaults:
   `time_unit` `"ms"`, a background worker, `busy_policy` `"raise"`. For the
   defaults, create a new `Timelog()`.
+- `reopen()` releases the payloads a closed log kept before it opens the new engine. A `with log:` body that raised
+  under an open reader leaves such a log. A kept payload whose `__del__` called `close()` closed the new engine
+  inside `reopen()`, which returned normally with the log closed; one that appended wrote into the new log. Now
+  that `__del__` finds a closed log, and `reopen()` returns with the log open and empty (F-299).
+- A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
+  that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
+  engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the
+  open can still leave the log open, with the old options, the new ones or a mix, as `docs/python-api.md` says.
+- The log saves the values an open read. An option given as an object with `__index__` or `__float__`, at the top
+  level or inside `adaptive` or `compaction`, is converted once; a `reopen()` that does not pass it again runs none
+  of its code. Before, each `reopen()` converted it again, and could open with another value or fail on an option
+  the call never named (F-302).
 - A `fork()` child no longer hangs in `close()`, in the finalizer or at
   interpreter exit with an inherited background log. The engine's memory is
   left to the child's exit, and `start_maintenance()` there raises
@@ -881,6 +897,28 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `min_ts` names neither. A value outside an option's range, such as
   `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
   in 1.4.0.
+- A key of `adaptive` or `compaction` is known by its whole text. A known name followed by a NUL character and
+  more text, such as `"target_records\0x"`, opened the log and its value was never read; it now raises `ValueError`
+  ("Unknown key ..."), and the message shows the whole key, as `repr()` does. A key of a `str` subclass whose hash or
+  equality is not `str`'s was accepted the same way: its value is now read. Two keys with the same text raise
+  `ValueError` (F-301).
+- `repr()` of an iterator whose range ends at `TL_TS_MAX`, such as `log.range(0, TL_TS_MAX)` or
+  `log.until(TL_TS_MAX)`, prints that end: `<TimelogIter [0..9223372036854775807) remaining=3>`. It printed the open
+  form `[0..)`, which is `since(0)`'s. Both read the same rows, since no record is at `TL_TS_MAX` (F-308).
+- A `MemoryError` from `next_batch()` or from a `PageSpanIter` closes the reader when it comes after rows or a span
+  were fetched, as one from `next()` does. `next_batch()` raised it with the iterator open and past the rows it had
+  dropped, 4,097 or more on a GIL build, and a `PageSpanIter` past a span: code that caught the error and read on
+  got the rows after a gap. Reading on now yields nothing: start the read again (F-307).
+- A change for code that kept a view: a `with span:` block that ends while a memoryview of `span.timestamps` is
+  alive raises `BufferError` ("cannot close PageSpan: buffer is exported"), as `span.close()` does. It ended normally
+  with the span open and its snapshot pinned, so a later `log.close()` raised. Release the view inside the block, or
+  take it with `with span, span.timestamps as ts:`. When the block itself raised, its error propagates as before and
+  the span stays open until the view is released (F-306).
+- A drain of removed payloads keeps the exception its caller is raising. A log released by a failed call, as the
+  temporary in `make_log().append(bad_ts, obj)`, is torn down under that call's error. With a subclass that defines
+  `__del__` and removed payloads still waiting, a payload of a C type whose deallocator clears the error indicator
+  turned the `TypeError` into `SystemError: error return without exception set`. Payloads with a Python `__del__` or
+  a weakref callback never did: CPython keeps the error around those itself (F-310).
 - Pickling a `Timelog` or any of its readers (`TimelogIter`, `PageSpanIter`,
   `PageSpan`, `PageSpanObjectsView`) raises `TypeError: cannot pickle '<type>'
   object` at `pickle.dumps()` on every protocol, as `copy.copy()` and
@@ -939,7 +977,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   such a log now reports `None`. A deleted record still counts until a flush
   or compaction reclaims it. C API: the same for `tl_stats_t.min_ts` /
   `max_ts`.
-- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra.
+- `to_numpy()` without numpy names the `timelog-lib[numpy]` extra. A numpy that is installed and fails on a missing
+  module of its own raises that module's `ModuleNotFoundError` as it is (F-304).
+- `to_numpy()` raises the payload's own conversion error when the error's class refuses the row note: an `add_note`
+  that raised came out in its place. An error object that a payload raises again takes the note of a row once, not
+  once per export (F-303).
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and

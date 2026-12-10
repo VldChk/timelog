@@ -1099,6 +1099,37 @@ TEST(f117_detached_last_decref_calls_no_python_allocator)
     ASSERT_EQ(f117_detached_frees, 0);
 }
 
+/* F-309: on 3.12 the handle code took PyGILState_Check() for "a thread state is attached". CPython 3.12 switches
+ * that check off for the whole process when a subinterpreter is created (new_interpreter, Python/pylifecycle.c), and
+ * it then answers 1 from every thread: the probe went on to PyInterpreterState_Get(), a fatal error with no thread
+ * state. So the last decref without a thread state, which is guarded to leak, killed the process. Last in the suite:
+ * the switch stays off once thrown. */
+TEST(f309_detached_last_decref_after_a_subinterpreter_was_created)
+{
+    PyObject* obj = PyList_New(0);
+    tl_py_handle_ctx_t* ctx = tl_py_handle_ctx_new(0);
+    ASSERT(obj != NULL && ctx != NULL);
+    Py_INCREF(obj);                                  /* the reference the context tracks */
+    ASSERT_EQ(tl_py_live_note_n(ctx, &obj, 1, tl_py_pin_epoch_now(ctx), 1), TL_OK);
+    Py_ssize_t held = Py_REFCNT(obj);
+
+    PyThreadState* main_ts = PyThreadState_Get();
+    PyThreadState* sub = Py_NewInterpreter();
+    ASSERT(sub != NULL);
+    PyThreadState_Swap(main_ts);
+
+    Py_BEGIN_ALLOW_THREADS
+    tl_py_handle_ctx_decref(ctx);   /* no attached thread state: the branch that leaks, never the Python C-API */
+    Py_END_ALLOW_THREADS
+    ASSERT_EQ(Py_REFCNT(obj), held);                 /* leaked as documented, not released without a thread state */
+
+    PyThreadState_Swap(sub);
+    Py_EndInterpreter(sub);
+    PyThreadState_Swap(main_ts);
+    Py_DECREF(obj);                                  /* the leaked reference, taken back here */
+    Py_DECREF(obj);
+}
+
 /**
  * Run all py_handle tests. Returns number of failures.
  * Python must already be initialized before calling this.
@@ -1133,6 +1164,7 @@ int run_py_handle_tests(void)
     run_f008_teardown_with_removed_payloads_allocates_nothing();
     run_f095_lock_free_walkers_race_rebuilds_and_release_all();
     run_f117_detached_last_decref_calls_no_python_allocator();
+    run_f309_detached_last_decref_after_a_subinterpreter_was_created();
 
     return tests_failed;
 }

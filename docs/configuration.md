@@ -57,27 +57,40 @@ or `OverflowError` for an integer outside the C type; C: `tl_open()` returns
 values by their dict key (`adaptive['alpha'] must be finite`); the rules only
 the engine checks (the byte minimum, the sealed-run cap, the adaptive window
 bounds and `hysteresis_pct`) are listed together in one
-`Timelog(): invalid configuration: ...` message:
+`Timelog(): invalid configuration: ...` message. A key of `adaptive` or
+`compaction` is one of the names above, as a whole: any other key raises
+`ValueError` ("Unknown key ...", with the whole key as `repr()` shows it), a
+known name followed by a NUL character among them, and so do two keys with
+the same text (a `str` and a `str` subclass):
 
 | Parameter | Valid values |
 |---|---|
 | `target_page_bytes`, `memtable_max_bytes`, `ooo_budget_bytes` | 0 (the default) or at least 256 bytes |
 | `sealed_max_runs` | 0 (default 4) or 1 to 65,536 |
 | `sealed_wait_ms`, `maintenance_wakeup_ms` | 0 to 4,294,967,295 ms, default 100; `maintenance_wakeup_ms=0` means the default, `sealed_wait_ms=0` busy at once |
-| `max_delta_segments` | 0 (default 8) or any count |
+| `max_delta_segments` | 0 (default 8) or a count up to `sys.maxsize` (9,223,372,036,854,775,807 on a 64-bit build) |
 | `window_size` | 0 (sized from the data, about 65,536 records per window in ticks of any unit: see below) or positive, a fixed window when `target_records` is 0 (a nonzero target still picks) |
 | `window_origin` | any timestamp (default 0). It aligns the open-time windows and, when the window is picked (the default, or with `target_records`), the first estimate's; an epoch started later aligns at its start, or at its end when it lies below all L1 data, so later window edges need not fall on the origin (window sizes stay multiples of the quantum) |
 | `delete_debt_threshold` | 0.0 (off, the default) to 1.0; NaN is rejected |
-| `compaction` caps | 0 (unlimited, the default) or any count |
+| `compaction` caps | 0 (unlimited, the default); `max_inputs` and `max_windows` up to 4,294,967,295, `target_bytes` up to `sys.maxsize` |
 | `adaptive` | `target_records`: the records per window (0: 65,536), from the median time that many records take to arrive, in ticks; with an explicit `window_size` a nonzero target still picks. The window of new data may change until the warm-up ends, and older data keeps its own. For every config: no negative window or quantum, `min_window` at most `max_window`, `alpha` finite and 0.0 to 1.0, each count key within its C type. With `target_records` > 0 only: `hysteresis_pct` at most 100 (in C, `alpha` too). Those two and `warmup_flushes`, `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do nothing since 1.5: each warns (`DeprecationWarning`), and 2.0 removes them |
 | `drain_batch_limit` | 0 (unlimited, the default) to 4,294,967,295 |
 
 ## Releasing removed payloads: `drain_batch_limit`
 
 When a flush or compaction physically removes a record, the log's reference
-to its payload object is released later, by a drain on the next call into the
-log (any write, read or maintenance call but `start_maintenance()`), once no open reader can still
-yield the record. With the default `drain_batch_limit=0` a drain releases
+to its payload object is released later, by a drain at the end of a call into
+the log, once no open reader can still yield the record. These calls end with
+a drain when they return: every write (`append()`, `extend()`, `bulk_append()`,
+`log[ts] = obj`, the deletes), `flush()`, `compact()`, `maint_step()`,
+`stop_maintenance()`, `validate()`, `stats()` and every read that returns its
+answer (`len(log)`, `log[ts]`, `ts in log`, `min_ts()`, `to_dict()` and their
+kin). A read that returns a reader (a slice, `range()`, `views()`, a
+`PageSpan`) drains nothing when it opens: the drain comes when the reader is
+closed, exhausted or collected. `start_maintenance()` and the attributes,
+`retired_queue_len` among them, drain nothing. A call that raises need not
+drain: a write that raises `TimelogBusyError` stored its row and drained
+nothing. With the default `drain_batch_limit=0` a drain releases
 every payload it may, so it pauses in proportion to what it frees (each
 payload's `__del__` included): the call after a large retention delete, or
 the `close()` of a reader that held many payloads back.
@@ -153,7 +166,9 @@ so it changes nothing.
 
 **After loading a history, call `flush()` then `compact()` before live data.**
 In background mode `compact()` only requests the step: a script that must be
-sure waits until `stats()["storage"]["segments_l1"]` is above 0. The history
+sure waits, writing nothing meanwhile, until `stats()["storage"]["segments_l0"]`
+is 0. `segments_l1` above 0 does not show it: an earlier history, or a load the
+worker flushed and compacted on the way, has L1 segments before the request. The history
 then keeps its own windows. Minute bars, then 1,000,000 ticks at 1 kHz, L1
 segments, the same in ms, µs and ns:
 
@@ -239,9 +254,10 @@ In every case THE WRITE WAS ACCEPTED — the policy only decides what happens ne
   then raises once, so shed load between calls, not inside one.
 - `busy_policy="flush"` — synchronously flush to relieve pressure, then
   continue. The production default for streaming ingest (`for_streaming`).
-  The flush is best effort: if it fails, the write still stands and nothing
-  is raised; the next `flush()` raises the failure (in disabled mode also
-  `maint_step()`); in background mode the worker retries it and counts
+  The flush is best effort: if it fails, the write still stands, nothing is
+  raised and the failure is not kept. The rows wait in memory: the next
+  `flush()` (in disabled mode also `maint_step()`) flushes them, and raises
+  only if it fails itself; in background mode the worker retries it and counts
   `stats()["operational"]["maintenance_failures"]`.
 - `busy_policy="silent"` — swallow the signal and continue. Use only with
   external monitoring: watch `stats()["operational"]["busy_events"]`, which

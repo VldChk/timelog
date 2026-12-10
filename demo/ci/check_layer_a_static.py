@@ -256,6 +256,20 @@ def check_sized_lists(rel: str, text: str) -> list[str]:
             for n in (text.count("\n", 0, m.start()) + 1 for m in SIZED_LIST.finditer(text))]
 
 
+# F-314: CPython 3.12 to 3.15 with a GIL crashes the process when the result tuple of a dict's items iterator cannot be
+# allocated (dictiter_new releases an iterator it has not tracked yet), so the package walks a dict's keys.
+# ponytail: any ".items(" in the file counts, a comment's or a docstring's too; an items view reached under another
+# name, or built by code the package calls, passes: parse the file if that comes up.
+PACKAGE_DIR = "python/timelog/"
+DICT_ITEMS = re.compile(r"\.items\s*\(")
+
+
+def check_dict_items(rel: str, text: str) -> list[str]:
+    """Calls of .items() in a package file (F-314)."""
+    return [f"{rel}:{n}: a dict's items view, not its keys (F-314): {line.strip()}"
+            for n, line in enumerate(text.splitlines(), 1) if DICT_ITEMS.search(line)]
+
+
 def check_heap_traverse_invariants(rel: str, text: str) -> list[str]:
     if "PyType_FromModuleAndSpec" not in text:
         return []
@@ -299,6 +313,10 @@ def main() -> int:
     violations: list[str] = []
     for rel in sources:
         violations.extend(scan_c_text(rel, (ROOT / rel).read_text(encoding="utf-8")))
+
+    for rel in tracked_files():
+        if rel.startswith(PACKAGE_DIR) and rel.endswith(".py"):
+            violations.extend(check_dict_items(rel, (ROOT / rel).read_text(encoding="utf-8")))
 
     for rel in iter_text_files():
         for lineno, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):

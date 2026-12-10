@@ -24,6 +24,7 @@ import warnings  # here, not in a write: an import near the stack's end can hang
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from itertools import islice as _islice
 from itertools import repeat as _repeat
+from operator import index as _index
 from operator import itemgetter as _itemgetter
 from types import GeneratorType as _GeneratorType
 from typing import TYPE_CHECKING, Any, NoReturn, Self, SupportsIndex, Unpack, overload
@@ -106,7 +107,8 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
         + [f"adaptive['{key}'] does nothing since 1.5" for key in dead])
         + "; timelog 2.0 removes them", DeprecationWarning,
         skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
-    out = {k: v for k, v in options.items() if k not in _FLAT}
+    # The keys, never the items view: CPython can crash in that view's iterator when an allocation fails (F-314).
+    out = {k: options[k] for k in options if k not in _FLAT}
     for name in flat:
         group, key = _FLAT[name]
         d = out[group] if group in out else (stored or {}).get(group)
@@ -118,6 +120,45 @@ def _fold_deprecated(options: Mapping[str, Any], stored: Mapping[str, Any] | Non
             raise ValueError(f"Cannot specify both {name} and {group}={{'{key}': ...}}")
         out[group] = {**d, key: options[name]}
     return out
+
+
+class _ReadOnce:
+    """An option whose conversion runs the caller's code, its __index__ or __float__ (F-302).
+
+    The native open reads the value through this object, in its own order and with its own errors, and what it read
+    replaces the value in the options that reopen() starts from: that call then runs none of the caller's code.
+    """
+
+    __slots__ = ("_key", "_saved", "_value")
+
+    def __init__(self, saved: dict[Any, Any], key: object, value: Any) -> None:
+        self._saved, self._key, self._value = saved, key, value
+
+    def __index__(self) -> int:
+        self._saved[self._key] = n = _index(self._value)   # a TypeError here is the open's own, word for word
+        return n
+
+    def __float__(self) -> float:   # a float subclass by its value, as PyFloat_AsDouble reads it, never by its __float__
+        self._saved[self._key] = x = (float.__float__ if issubclass(type(self._value), float) else float)(self._value)
+        return x
+
+
+def _read_once(saved: dict[Any, Any], key: object) -> object:
+    """saved[key] as the native open gets it: itself, or in a _ReadOnce when converting it can run the caller's code.
+
+    An exact int, float, str or bool, None and a dict run none. Neither does a type with no __index__ and no
+    __float__: the open refuses it by its own name, and float() would parse a str or bytes that the open refuses.
+    """
+    value = saved[key]
+    kind = type(value)
+    if (value is None or kind in (int, float, str, bool) or isinstance(value, dict)
+            or not (hasattr(kind, "__index__") or hasattr(kind, "__float__"))):
+        return value
+    return _ReadOnce(saved, key, value)
+
+
+# The str options: the native open names the type of any other value in its TypeError, so they go as they are.
+_TEXT = ("time_unit", "maintenance", "busy_policy")
 
 
 class Timelog(_CTimelog):
@@ -150,7 +191,9 @@ class Timelog(_CTimelog):
 
     Reopening:
         ``reopen(**changes)`` (alias ``configure``) reopens a closed log, empty,
-        with its previous options updated by ``changes``. ``adaptive`` and
+        with its previous options updated by ``changes``: the values the open
+        read, so an option given as an object with ``__index__`` or
+        ``__float__`` is not asked again. ``adaptive`` and
         ``compaction`` are replaced as a whole: pass the full dict. For the
         default configuration, create a new ``Timelog()``.
 
@@ -297,23 +340,44 @@ class Timelog(_CTimelog):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts = options.pop("min_ts", None)
         min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
-        super().__init__(**options)
+        # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
+        # reusing its dict does not change them. It is whole before the native open, so a call that raises before
+        # that open returns has opened nothing and saved nothing (F-300). Only stores follow the open. An
+        # exception among them, such as a signal handler's, leaves the log open on the new engine, the stores before it
+        # done and the old options saved: this call cannot tell its engine from one that another call's close() and
+        # reopen() put there meanwhile, and closing that one would lose that call's rows. The open reads native,
+        # the same values, those that run the caller's code through a _ReadOnce, which puts what the open read into
+        # saved (F-302). By key, never the items view: F-314.
+        saved: dict[str, Any] = {}
+        native: dict[str, Any] = {}
+        for name in options:   # noqa: PLC0206 - by key: the items view is what F-314 forbids
+            value = options[name]
+            if isinstance(value, dict):
+                value = saved[name] = dict(value)
+                native[name] = {key: _read_once(value, key) for key in value}
+            else:
+                saved[name] = value
+                native[name] = value if name in _TEXT else _read_once(saved, name)
+        saved.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
+        super().__init__(**native)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
         _CTimelog._set_min_ts_floor(self, min_ts_val)
-        # What reopen() starts from (F-121): the options of this open, the
-        # group dicts copied so a caller reusing its dict does not change them.
-        self._options: dict[str, Any] = {k: dict(v) if isinstance(v, dict) else v for k, v in options.items()}
-        self._options.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
+        self._options = saved
 
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:
         """Reopen a closed Timelog, empty, with its previous options updated by changes.
 
-        An option not passed keeps its value, min_ts and mostly_ordered_default
-        included (min_ts=None clears the floor). adaptive and compaction are
+        An option not passed keeps the value the open read, min_ts and
+        mostly_ordered_default included (min_ts=None clears the floor): none of
+        its code, an __index__ or __float__, runs again. adaptive and compaction are
         replaced as a whole: pass the full dict (a deprecated flat keyword, such
         as adaptive_target_records, changes only its key). For the default
-        configuration, create a new Timelog().
+        configuration, create a new Timelog(). A call that raises opens
+        nothing and keeps the options the log had. One case is left: a
+        signal handler's exception, such as the KeyboardInterrupt of a
+        Ctrl-C, that Python raises after the open leaves the log open on
+        the new engine with old, new or mixed options; close() it and reopen.
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
@@ -808,8 +872,9 @@ class Timelog(_CTimelog):
 
         Bounds behave exactly like ``log[t1:t2]`` slicing: ``None`` = open
         end, half-open ``[t1, t2)``, reversed bounds yield ``{}``. The export
-        is snapshot-isolated and holds a reader pin for its duration
-        (``close()`` raises until it finishes). Values are returned as-is.
+        is snapshot-isolated and holds a reader pin from the moment its
+        snapshot is taken, after the bounds are read (``close()`` then raises
+        until it finishes). Values are returned as-is.
 
         Duplicate timestamps collapse to ONE value: the last in iteration
         order. Which record wins is deterministic for a given storage state
@@ -842,19 +907,24 @@ class Timelog(_CTimelog):
         dtypes), and ints beyond 2**53 lose precision under the default —
         pass ``dtype=np.int64`` for exact big-int payloads. A non-convertible
         value raises its original exception with the failing row index
-        attached as a note, but a plain MemoryError, which may be CPython's
-        shared one, comes without it. Shape-compatible with ``bulk_append``.
+        attached as a note, once per error object and row. An exception
+        whose class refuses the note comes without it, and so does a plain
+        MemoryError, which may be CPython's shared one. Shape-compatible
+        with ``bulk_append``.
 
         Bounds behave exactly like ``log[t1:t2]`` slicing; ``t2=TL_TS_MAX``
         reaches every record, as ``t2=None`` does. Empty ranges
-        return empty arrays. Snapshot-isolated; holds a reader pin for the
-        duration (``close()`` raises until it finishes). Duplicate
+        return empty arrays. Snapshot-isolated; holds a reader pin from the
+        moment the snapshot is taken, after the bounds are read (``close()``
+        then raises until it finishes). Duplicate
         timestamps are all exported (multimap). numpy is imported lazily —
         ``to_dict`` works without it.
         """
         try:
             import numpy as np
         except ModuleNotFoundError as exc:
+            if exc.name != "numpy":   # numpy is installed and a module of its own is missing: no advice fits (F-304)
+                raise
             raise ModuleNotFoundError('to_numpy() needs numpy: pip install "timelog-lib[numpy]"', name=exc.name) from exc
 
         value_dtype = np.dtype(np.float64 if dtype is None else dtype)
@@ -891,9 +961,18 @@ class Timelog(_CTimelog):
                 # cannot mislabel those failures. A plain MemoryError takes no
                 # note: it may be CPython's shared one, which extend() raises
                 # in its input's place, and other code holds it (F-268).
+                # add_note() and __notes__ are the error class's own: when
+                # they fail the note is given up and the error comes out as
+                # it is, and an object that has this note takes no second one
+                # (F-303). Only an Exception is caught: a Ctrl-C there passes.
                 row = n - len(it) - 1
                 if row >= 0 and not it.closed and type(exc) is not MemoryError:
-                    exc.add_note(f"to_numpy(): raised at row {row} of {n}")
+                    note = f"to_numpy(): raised at row {row} of {n}"
+                    try:
+                        if note not in getattr(exc, "__notes__", ()):
+                            exc.add_note(note)
+                    except Exception:  # noqa: BLE001, S110 - the note is extra, the error is what the caller needs
+                        pass
                 raise
             return timestamps, values
         finally:

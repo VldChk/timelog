@@ -4,8 +4,9 @@
 
 `Contract`
 - `close()` is not a synchronization barrier for in-flight API calls; caller must ensure exclusive access for close.
-- `close()` always discards ALL data (the engine is in-memory; `reopen()`
-  starts empty). `flush()` is about visibility while the instance is OPEN:
+- A `close()` that returns has discarded ALL data (the engine is in-memory; `reopen()`
+  starts empty). A `close()` that raises, with a reader alive, leaves the log
+  open with its data. `flush()` is about visibility while the instance is OPEN:
   it materializes pending writes into immutable segments so `views()` /
   zero-copy readers can see them — it does not make anything survive close.
 - Explicit `close()` can raise while active iterators, `PageSpan` instances, memoryview exports, or other snapshot pins are still alive. Release readers and buffer exports before closing.
@@ -83,8 +84,11 @@
 
 ## Space Reclaim After Deletes (Retention Runbook)
 
-- Deletes are logical tombstones. Query results respect them immediately; physical
-  memory is reclaimed only when compaction rewrites the affected windows.
+- Deletes are logical tombstones. Query results respect them immediately. A flush
+  drops the deleted records it would have stored in a segment, with no compaction.
+  A record already in a segment goes, with its memory, only when compaction
+  rewrites its window. Either way a drain then releases the payload
+  (`docs/configuration.md`, "Releasing removed payloads").
 - In background mode the worker re-evaluates compaction triggers on every
   wake-up (default 100 ms): new L0 segments — including ones you publish
   with explicit `flush()` — and the `delete_debt_threshold` knob both fire
@@ -136,6 +140,14 @@
 - A `__del__` may call the log, and a drain it starts does nothing. During
   `close()` a write from it raises `TimelogError`. A `close()` from it closes
   the log under the caller: that call returns normally and the next raises.
+  `reopen()` is the exception: it releases the payloads a closed log kept
+  (`docs/python-api.md`, Lifecycle) before it opens the new engine, so their
+  `__del__` finds the log closed: a write or read from it raises
+  `TimelogError`, a `close()` does nothing, a `reopen()` raises
+  `TimelogError` ("Timelog initialization already in progress"), and the
+  outer `reopen()` then returns with the log open and empty. A `reopen()`
+  from a `__del__` that `close()` runs does open the log: that `close()`
+  returns with the log open and empty.
 - An open reader (iterator, `PageSpan`, view) delays the release of
   payloads whose records were inserted before it opened and physically
   removed (by a flush or a compaction) after it opened, even when the

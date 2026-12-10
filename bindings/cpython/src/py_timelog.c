@@ -1488,25 +1488,32 @@ dict_get_opt(PyObject* dict, const char* key, int (*conv)(PyObject*, void*), voi
 }
 
 /**
- * Validate that a dict contains only known keys.
- * Returns 0 on success, -1 on error (exception set).
+ * A config dict as the open reads it: a new dict with the caller's values
+ * under exact str keys, each one of known_keys. kwds, the call's private copy
+ * of its keywords, owns it under slot, a key no keyword has, beside the
+ * caller's dict, which the call goes on holding (F-250): the return value is
+ * borrowed. NULL with an exception set.
+ *
+ * A key is known when its whole text is a known name (F-301). The check was
+ * strcmp on the key's UTF-8 and the read a dict lookup. The two disagree on a
+ * key with a NUL in it and on a str subclass whose __hash__ or __eq__ is not
+ * str's: such a key passed the check and its value was never read. Check and
+ * read now go by the key's text, and two keys with one text are refused.
  *
  * Walks a private copy (F-004): PyDict_Copy holds the dict's critical section
  * on free-threaded builds and the copy owns its keys, so another thread
  * mutating the caller's dict cannot free a key under the walk.
  */
-static int
-dict_validate_keys(PyObject* dict, const char* dict_name,
-                   const char* const* known_keys, size_t nkeys)
+static PyObject*
+dict_known_copy(PyObject* kwds, const char* slot, PyObject* dict, const char* dict_name,
+                const char* const* known_keys, size_t nkeys)
 {
     PyObject* copy = PyDict_Copy(dict);
-    if (copy == NULL) {
-        return -1;
-    }
-    int rc = 0;
+    PyObject* out = copy != NULL ? PyDict_New() : NULL;
+    int rc = out != NULL ? 0 : -1;
     PyObject *key, *value;
     Py_ssize_t pos = 0;
-    while (PyDict_Next(copy, &pos, &key, &value)) {
+    while (rc == 0 && PyDict_Next(copy, &pos, &key, &value)) {
 #ifdef TL_PY_MODULE_TEST_HOOKS
         /* Test seam (F-200): TL_PY_TEST_DICT_WALK_HOLD_US waits that long after
          * each key, as if the walking thread were preempted there. */
@@ -1518,24 +1525,41 @@ dict_validate_keys(PyObject* dict, const char* dict_name,
             rc = -1;
             break;
         }
-        const char* ks = PyUnicode_AsUTF8(key);
-        if (ks == NULL) {
+        /* The whole text, by its length: no UTF-8, so no stop at a NUL and no
+         * encoding error of a lone surrogate, and none of a subclass's code. */
+        size_t i = 0;
+        while (i < nkeys && PyUnicode_CompareWithASCIIString(key, known_keys[i]) != 0) {
+            i++;
+        }
+        int twice = 0;
+        if (i < nkeys && tl_py_dict_has_key_string(out, known_keys[i], &twice) < 0) {
             rc = -1;
             break;
         }
-        int found = 0;
-        for (size_t i = 0; i < nkeys; i++) {
-            if (strcmp(ks, known_keys[i]) == 0) { found = 1; break; }
-        }
-        if (!found) {
-            PyErr_Format(PyExc_ValueError,
-                "Unknown key '%s' in %s dict", ks, dict_name);
+        if (i == nkeys || twice) {
+            /* The key as an exact str: %R of a subclass would run its __repr__. */
+            PyObject* text = PyUnicode_FromObject(key);
+            if (text != NULL) {
+                PyErr_Format(PyExc_ValueError,
+                    twice ? "Key %R is in %s dict twice" : "Unknown key %R in %s dict",
+                    text, dict_name);
+                Py_DECREF(text);
+            }
             rc = -1;
             break;
         }
+        rc = PyDict_SetItemString(out, known_keys[i], value);
     }
-    Py_DECREF(copy);
-    return rc;
+    Py_XDECREF(copy);
+    if (rc == 0) {
+        /* kwds owns it from here, and stays untracked, as tl_py_hold_kwargs
+         * left it (an insert of a container tracks a dict again): no gc call
+         * returns it while a converter runs the caller's code (F-250). */
+        rc = PyDict_SetItemString(kwds, slot, out);
+        PyObject_GC_UnTrack(kwds);
+    }
+    Py_XDECREF(out);
+    return rc == 0 ? out : NULL;
 }
 
 /*===========================================================================
@@ -1637,13 +1661,15 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* A log its finalizer closed while readers pinned it (then resurrected)
      * still owns its handle_ctx: refuse while those readers live, since they
-     * pin payloads that only this object reports to the GC. Read under
-     * core_lock, where close() detaches it and the publication below replaces
-     * it (F-174). A closed log takes no new pins, so a zero stays zero until
-     * the publication drops the context. */
+     * pin payloads that only this object reports to the GC. Read, and with
+     * no reader left detached, under core_lock, where close() detaches it
+     * too (F-174). A closed log takes no new pins, so a zero stays zero. */
     TL_PY_LOCK(self);
     tl_py_handle_ctx_t* prev = atomic_load_explicit(&self->handle_ctx, memory_order_acquire);
     uint64_t prev_pins = prev != NULL ? tl_py_pins_count(prev) : 0;
+    if (prev_pins == 0) {
+        atomic_store_explicit(&self->handle_ctx, NULL, memory_order_release);
+    }
     TL_PY_UNLOCK(self);
     if (prev_pins != 0) {
         TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
@@ -1652,6 +1678,12 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             (unsigned long long)prev_pins);
         return -1;
     }
+    /* The kept context goes here (F-299): its payloads' finalizers run while
+     * the log reads closed and the caller holds `initializing`, with no lock
+     * held, so a close() from one finds a closed log and a reopen() the
+     * guard. After the publication below, such a close() closed the new
+     * engine inside this call, which then returned with the log closed. */
+    tl_py_handle_ctx_decref(prev);   /* NULL-safe */
 
     static char* kwlist[] = {
         "time_unit",             /* s - string */
@@ -1751,8 +1783,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             "warmup_flushes", "stale_flushes",
             "failure_backoff_threshold", "failure_backoff_pct",
         };
-        if (dict_validate_keys(adaptive_dict, "adaptive",
-                adaptive_keys, 10) < 0)
+        adaptive_dict = dict_known_copy(kwds, "adaptive, as read", adaptive_dict, "adaptive",
+                                        adaptive_keys, 10);
+        if (adaptive_dict == NULL)
             return -1;
 
         /* Conflict detection: flat kwarg vs dict key */
@@ -1815,8 +1848,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         static const char* const compaction_keys[] = {
             "target_bytes", "max_inputs", "max_windows",
         };
-        if (dict_validate_keys(compaction_dict, "compaction",
-                compaction_keys, 3) < 0)
+        compaction_dict = dict_known_copy(kwds, "compaction, as read", compaction_dict, "compaction",
+                                          compaction_keys, 3);
+        if (compaction_dict == NULL)
             return -1;
 
         /* Conflict detection */
@@ -2040,7 +2074,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
      * via _set_min_ts_floor() (resetting it here would open a no-guard
      * window for an append racing the reopen). */
     TL_PY_LOCK(self);
-    prev = atomic_load_explicit(&self->handle_ctx, memory_order_relaxed);
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
     atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);
@@ -2053,7 +2086,6 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     atomic_store_explicit(&self->tl, tl, memory_order_release);
     atomic_store_explicit(&self->closed, 0, memory_order_release);
     TL_PY_UNLOCK(self);
-    tl_py_handle_ctx_decref(prev);   /* the kept context, if any (NULL-safe) */
     return 0;
 }
 
@@ -4357,10 +4389,15 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"close", (PyCFunction)PyTimelog_close, METH_NOARGS,
      "close($self, /)\n--\n\n"
-     "Close the timelog. Idempotent. Releases all resources.\n\n"
-     "WARNING: Timelog is in-memory; close() discards all records. flush()\n"
-     "only materializes pending writes for readers while the log is open.\n"
-     "All Python objects still owned by the engine are released on close.\n\n"
+     "Close the timelog. Idempotent. While a reader of the open log is\n"
+     "open (an iterator, a PageSpan, an exported memoryview), close() raises\n"
+     "TimelogError and the log stays open with its records.\n\n"
+     "WARNING: Timelog is in-memory; a close() that returns has discarded\n"
+     "all records. flush() only materializes pending writes for readers\n"
+     "while the log is open. A close() that returns releases the payloads\n"
+     "the engine holds, but on a log that `with log:` closed when its block\n"
+     "raised under an open reader: a close() after the last reader ends,\n"
+     "reopen() or the log's collection releases those.\n\n"
      "Note: close() should not raise TimelogBusyError."},
 
     /* Iterator factory methods */

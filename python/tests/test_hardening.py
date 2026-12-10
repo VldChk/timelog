@@ -2879,8 +2879,9 @@ def test_f250_a_call_holds_its_keyword_arguments(run_isolated):
                 if i == 0: clear({"timestamps", "objects"})
                 if i < 2: return i
                 raise IndexError
-        def clear(keys):   # the caller's d and the call's own copy of it
-            for o in [o for o in gc.get_objects() if type(o) is dict and o.keys() == keys]:
+        def clear(keys):   # the caller's d and the call's own copy of it, which also holds a group dict as read (F-301)
+            for o in [o for o in gc.get_objects()
+                      if type(o) is dict and keys <= o.keys() <= keys | {"adaptive, as read"}]:
                 o.clear()
             if dead:
                 os._exit(3)   # an argument the call still uses was freed
@@ -2933,3 +2934,421 @@ def test_f250_a_call_parses_its_own_copy_of_the_keywords(run_isolated):
         call(log.page_spans, (), D(t1=T(), t2=10, kind="segment")).close()
         print(json.dumps(policy))
     """)) == "silent"
+
+
+# One allocation failure at a time around Timelog(), the j-th after a full collection, in a child: a crash kills it.
+# j = 0..60, and 0..120 with a deprecated keyword, whose fold allocates more. The collection empties the tuple free
+# list and the tuple built after the arming takes back the one that the arming call freed, so the first two-item tuple
+# the constructor asks for is allocated. warnings.warn is replaced: the sweep is of timelog's own loops, and CPython's
+# warning code can crash there by itself. Its stand-in takes named parameters: a call through *args would build a
+# two-item tuple and free it, and the fold's loop would take that one back with no allocation to fail.
+# The third sweep does not run on a debug build of CPython 3.14 or later with a GIL. 3.14.3's aborts there by itself,
+# in the text of the fold's warning: a list comprehension whose append cannot grow the list releases its new item
+# where _Py_Dealloc asserts a saved stack pointer. A comprehension with no timelog aborts the same way; a release
+# build and the free-threaded debug build raise MemoryError.
+_F314_SCRIPT = textwrap.dedent("""
+    import gc, json, warnings, _testcapi
+    from timelog import Timelog
+
+    def quiet(message, category=None, stacklevel=1, source=None, *, skip_file_prefixes=()):
+        pass
+
+    warnings.warn = quiet
+    gc.disable()
+
+    def sweep(n, **kw):
+        seen = []
+        for j in range(n):
+            out, keep, log = "returned", None, None   # keep: the last tuple goes before the collection, not after
+            gc.collect()
+            _testcapi.set_nomemory(j, j + 1)
+            keep = (j, out)
+            try:
+                log = Timelog(**kw)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                _testcapi.remove_mem_hooks()
+                out = type(e).__name__
+            _testcapi.remove_mem_hooks()
+            if log is not None:
+                log.close()
+            seen.append(out)
+        return seen
+
+    seen = {"no option": sweep(61), "an option": sweep(61, maintenance="disabled")}
+    if not (hasattr(sys, "gettotalrefcount") and sys.version_info >= (3, 14) and sys._is_gil_enabled()):
+        seen["a deprecated keyword"] = sweep(121, maintenance="disabled", adaptive_target_records=500)
+    print(json.dumps(seen))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource, which turns the child's core dumps off, is POSIX only")
+def test_f314_the_constructor_survives_one_allocation_failure_after_a_collection():
+    """F-314: CPython 3.12 to 3.15 with a GIL releases a dict's items iterator it has not tracked yet when the
+    iterator's result tuple cannot be allocated, and the process dies: a debug build aborts, a release build writes
+    through a null pointer. The facade looped over a dict's items twice in every Timelog(), so one failed allocation
+    in the constructor lost every open log. It walks keys now. Here one allocation fails at a time around three
+    constructor calls, two on a debug build with a GIL, right after a full collection: the child lives, and each call
+    raises MemoryError or returns. The child starts with core dumps off, as red it dies of a signal."""
+    import resource
+
+    _need_set_nomemory()
+    proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F314_SCRIPT], capture_output=True, text=True,
+                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
+    for how, seen in json.loads(proc.stdout.strip().splitlines()[-1]).items():
+        assert set(seen) == {"MemoryError", "returned"}, f"{how}: {seen}"
+        assert seen[-8:] == ["returned"] * 8, f"{how}: the sweep ended before the constructor's last allocation: {seen}"
+
+
+class _LyingKey(str):
+    """A dict key whose text is a known name and whose hash and equality are not str's."""
+
+    def __hash__(self):
+        return 1
+
+    def __eq__(self, other):
+        return False
+
+
+@pytest.mark.parametrize("cls", [Timelog, _timelog.Timelog], ids=["facade", "_timelog"])
+@pytest.mark.parametrize("group, name", [("adaptive", "target_records"), ("compaction", "max_inputs")])
+def test_f301_a_group_key_is_known_by_its_whole_text(cls, group, name):
+    """F-301: the binding checked a key of adaptive= or compaction= by strcmp on its UTF-8 and read its value by a
+    dict lookup. A key with a NUL after a known name passed the check, and so did a str subclass whose hash and
+    equality are not str's: each was accepted and its value never read. The open now checks and reads by the key's
+    whole text: such a NUL key is unknown, the error shows the whole key, and a subclass key's value is read."""
+    def open_with(keys):
+        cls(maintenance="disabled", **{group: keys}).close()
+
+    for key in ("\0" + name, name[:3] + "\0" + name[3:], name + "\0", name + "\0x", name + "\udc80"):
+        with pytest.raises(ValueError) as exc_info:
+            open_with({key: 5})
+        assert str(exc_info.value) == f"Unknown key {key!r} in {group} dict", "the whole key, as repr() shows it"
+    with pytest.raises(ValueError, match="^Unknown key"):
+        open_with({name: 7, name + "\0x": 5})                # beside the true key too
+    with pytest.raises(ValueError, match=f"^Unknown key 'nope' in {group} dict$"):
+        open_with({"nope": 5})                               # a plain unknown key reads as before
+    option = re.escape(f"{group}['{name}']")
+    for key in (_LyingKey(name), type("Honest", (str,), {})(name)):
+        with pytest.raises(TypeError, match=rf"^Timelog\(\) {option}: "):
+            open_with({key: "no integer"})                   # its value is read, and refused as the plain key's is
+        open_with({key: 5})
+    with pytest.raises(ValueError, match=f"^Key '{name}' is in {group} dict twice$"):
+        open_with({name: 7, _LyingKey(name): 5})             # two keys with one text: neither value is dropped
+
+
+def test_f301_no_other_string_of_the_caller_stops_at_a_nul():
+    """F-301, the same kind: the other strings the binding compares with strcmp come through getargs' "s", which
+    refuses a NUL, so none is cut short there: the three str options and kind=."""
+    for option, good in (("time_unit", "ms"), ("maintenance", "disabled"), ("busy_policy", "flush")):
+        for value in ("\0" + good, good[:1] + "\0" + good[1:], good + "\0", good + "\0x"):
+            with pytest.raises(ValueError, match=rf"^Timelog\(\) {option}: embedded null character$"):
+                Timelog(**{"maintenance": "disabled", option: value})
+    with pytest.raises(TypeError):
+        Timelog(maintenance="disabled", **{"time_unit\0x": "ms"})   # a keyword's name is compared whole too
+    with Timelog(maintenance="disabled") as log:
+        for kind in ("\0segment", "seg\0ment", "segment\0", "segment\0x"):
+            for method in (log.page_spans, log.views):
+                with pytest.raises(ValueError, match="embedded null character"):
+                    method(0, 10, kind=kind)
+
+
+@pytest.mark.parametrize("act", ["close", "reopen", "append", "raise", "another thread"])
+def test_f299_reopen_releases_the_kept_payloads_before_it_opens(act, monkeypatch):
+    """F-299: a `with log:` body that raised under an open reader leaves the log closed with its payloads kept until
+    reopen(). The open published the new engine and only then released them, so a kept payload whose __del__ called
+    close() closed the new engine inside reopen(), which returned normally with the log closed; one that appended
+    wrote into the new log. reopen() now releases them first: a __del__ finds a closed log, with the initialization
+    guard set, and so does another thread, held here by events while the release runs."""
+    import threading
+
+    log = Timelog(maintenance="disabled")
+    seen, unraisable = [], []
+    in_del, sampled = threading.Event(), threading.Event()
+    monkeypatch.setattr(sys, "unraisablehook", lambda u: unraisable.append(u.exc_type))
+
+    class Payload:
+        def __del__(self):
+            seen.append(("closed", log.closed))
+            try:
+                if act == "close":
+                    log.close()
+                elif act == "reopen":
+                    log.reopen()
+                elif act == "append":
+                    log.append(5, "from the finalizer")
+                elif act == "raise":
+                    raise RuntimeError("the finalizer fails")
+                else:
+                    in_del.set()
+                    seen.append(("the other thread answered", sampled.wait(60)))
+            except _timelog.TimelogError as e:
+                seen.append(("refused", str(e)))
+
+    def sample():
+        if in_del.wait(60):
+            seen.append(("another thread reads closed", log.closed))
+        sampled.set()
+
+    log.append(1, Payload())
+    it = iter(log[0:10])
+    with pytest.raises(RuntimeError, match="the body fails"), log:
+        raise RuntimeError("the body fails")
+    it.close()
+    assert log.closed and not seen, "trigger not reached: the closed log keeps its payload"
+    thread = threading.Thread(target=sample)
+    if act == "another thread":
+        thread.start()
+    log.reopen()
+    if act == "another thread":
+        thread.join(60)
+    assert not log.closed, "reopen() returned with the log closed"
+    assert seen == {
+        "close": [("closed", True)],
+        "reopen": [("closed", True), ("refused", "Timelog initialization already in progress")],
+        "append": [("closed", True), ("refused", "Timelog is closed")],
+        "raise": [("closed", True)],
+        "another thread": [("closed", True), ("another thread reads closed", True), ("the other thread answered", True)],
+    }[act]
+    assert unraisable == ([RuntimeError] if act == "raise" else [])
+    assert len(log) == 0                       # empty: nothing the finalizer did reached the new engine
+    log.append(2, None)
+    assert len(log) == 1
+    log.close()
+
+
+def test_f308_an_iterator_bounded_at_ts_max_prints_its_end():
+    """F-308: repr() printed the open form `[t1..)` whenever the range ended at TL_TS_MAX, so range(0, TL_TS_MAX) and
+    until(TL_TS_MAX), both bounded, read as since(0) and all(). It now prints the iterator's own bound flag, the one
+    len() and view() use; the open forms, a plain bounded range and a closed iterator read as before."""
+    from timelog import TL_TS_MAX, TL_TS_MIN
+
+    def shown(it):
+        with it:
+            return repr(it)
+
+    log = Timelog(maintenance="disabled")
+    log.extend((i, i) for i in range(3))
+    for it, text in (
+        (log.range(0, TL_TS_MAX), f"<TimelogIter [0..{TL_TS_MAX}) remaining=3>"),
+        (log.until(TL_TS_MAX), f"<TimelogIter [{TL_TS_MIN}..{TL_TS_MAX}) remaining=3>"),
+        (log[1:TL_TS_MAX], f"<TimelogIter [1..{TL_TS_MAX}) remaining=2>"),
+        (log.range(TL_TS_MAX, TL_TS_MAX), f"<TimelogIter [{TL_TS_MAX}..{TL_TS_MAX}) remaining=0>"),
+        (log.since(0), "<TimelogIter [0..) remaining=3>"),                       # the open forms, as before
+        (log.all(), f"<TimelogIter [{TL_TS_MIN}..) remaining=3>"),
+        (log[1:], "<TimelogIter [1..) remaining=2>"),
+        (log.point(TL_TS_MAX), f"<TimelogIter [{TL_TS_MAX}..) remaining=0>"),
+        (log.range(0, TL_TS_MAX - 1), f"<TimelogIter [0..{TL_TS_MAX - 1}) remaining=3>"),
+        (log.range(0, 2), "<TimelogIter [0..2) remaining=2>"),
+    ):
+        assert shown(it) == text
+    it = log.range(0, TL_TS_MAX)
+    it.close()
+    assert repr(it) == "<TimelogIter closed>"
+    log.close()
+
+
+# One allocation failure at a time inside next_batch(n) and inside a PageSpanIter's next(), in a child. The sweep is
+# every allocation of the call from the last preallocated row on: total() finds the call's allocation count.
+_F307_SCRIPT = textwrap.dedent("""
+    import json, sysconfig, _testcapi
+    from timelog import Timelog
+
+    ROWS = 20000
+    N = 40 if sysconfig.get_config_var("Py_GIL_DISABLED") else 5000   # a GIL build appends from row 4,097 on
+
+    def batch(log, fresh, n, k):
+        it = log.all()
+        got = err = None
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            got = it.next_batch(n)
+        except MemoryError as e:
+            err = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        if err is None:
+            it.close()
+            return "returned" if [o for _, o in got] == fresh[:n] else "returned other rows"
+        if it.closed:
+            return "closed"
+        return f"open, {ROWS - sum(1 for _ in it)} row(s) passed over"
+
+    def spans(log, fresh, n, k):
+        it = log.views()
+        held, i, err = [None] * 64, 0, None   # the loop's own statements allocate nothing: a MemoryError is next()'s
+        try:
+            _testcapi.set_nomemory(k, k + 1)
+            for span in it:
+                held[i] = span
+                i += 1
+        except MemoryError as e:
+            err = e
+        finally:
+            _testcapi.remove_mem_hooks()
+        seen = sum(len(span) for span in held[:i])
+        for span in held[:i]:
+            span.close()
+        if err is None:
+            it.close()
+            return "returned" if seen == ROWS else "returned other rows"
+        if it.closed:
+            return "closed"
+        for span in it:
+            seen += len(span)
+            span.close()
+        return f"open, {ROWS - seen} row(s) passed over"
+
+    def total(read, log, fresh, n):   # the call's allocations: the least k at which it returns
+        lo, hi = 0, 4 * ROWS
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if read(log, fresh, n, mid).startswith("returned"):
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo
+
+    def main():
+        log = Timelog(maintenance="disabled")
+        log.extend((i % 200, i) for i in range(ROWS))   # small timestamps: CPython allocates no int per row read
+        log.flush()
+        fresh = [o for _, o in log.all()]
+        out = {"next_batch": {}, "views": {}}
+        first = 0 if N < 4096 else total(batch, log, fresh, 4096) - 2
+        for read, name, ks in ((batch, "next_batch", range(first, total(batch, log, fresh, N))),
+                               (spans, "views", range(total(spans, log, fresh, 0)))):
+            for k in ks:
+                kind = read(log, fresh, N, k)
+                out[name][kind] = out[name].get(kind, 0) + 1
+        log.close()
+        print(json.dumps(out))
+
+    main()
+""")
+
+
+def test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved():
+    """F-307: next_batch() fetches a row from the iterator and then stores it: past the 4,096 preallocated slots, and
+    for every row on a free-threaded build, by an append that can fail. The call then dropped the rows it had fetched
+    and raised MemoryError with the iterator open and advanced, so a caller who caught the error and read on got the
+    rows after a gap. A PageSpanIter did the same when the span object could not be allocated: a page of rows passed
+    over. Both now close, as a failed row always did, and reading on yields nothing. A failure before the cursor moved
+    leaves the reader open with nothing passed over."""
+    _need_set_nomemory()
+    out = _child(_F307_SCRIPT)
+    for reader, seen in out.items():
+        assert not [kind for kind in seen if kind not in ("closed", "open, 0 row(s) passed over")], f"{reader}: {seen}"
+        assert seen.get("closed"), f"{reader}: no allocation failed inside the read: {seen}"
+
+
+def test_f306_with_span_raises_what_close_raises_while_a_view_is_alive():
+    """F-306: a `with span:` block that left a memoryview of span.timestamps alive ended normally with the span open
+    and pinned, where span.close() raises BufferError and the docs said the span closes at the end of the block. A
+    block that succeeded now ends in close()'s BufferError, as `with log:` ends in its own close()'s error. A block
+    that raised keeps its error, and the span stays open until the view is released."""
+    log = Timelog(maintenance="disabled")
+    log.extend((i, i) for i in range(10))
+    log.flush()
+    refusal = "cannot close PageSpan: buffer is exported"
+
+    def span_of_all():
+        (span,) = log.views()
+        return span
+
+    with span_of_all() as span:                      # no view: the span closes
+        assert len(span) == 10
+    assert span.closed
+    with span:                                       # a closed span: nothing to do
+        pass
+    with span_of_all() as span:                      # a view released inside the block: the span closes
+        with span.timestamps as mv:
+            assert mv[9] == 9
+    assert span.closed
+
+    for views in ("one", "two", "a view of a view"):
+        span = span_of_all()
+        with pytest.raises(BufferError) as raised:
+            with span:
+                held = [span.timestamps, span.timestamps][:2 if views == "two" else 1]
+                if views == "a view of a view":
+                    held = [held[0][2:]]
+        assert str(raised.value) == refusal and raised.value.__context__ is None, views
+        assert not span.closed and held[-1][0] == (2 if views == "a view of a view" else 0), views
+        with pytest.raises(BufferError, match=refusal):     # the words are close()'s own
+            span.close()
+        for mv in held[:-1]:
+            mv.release()
+        assert span.__exit__(KeyError, KeyError("x"), None) is False and not span.closed, views   # one view is left
+        held[-1].release()
+        with span:                                          # the last view is gone: the next block's end closes it
+            pass
+        assert span.closed, views
+
+    span = span_of_all()
+    with pytest.raises(KeyError, match="the body's own error") as raised:
+        with span:
+            mv = span.timestamps
+            raise KeyError("the body's own error")
+    assert raised.value.__context__ is None and not span.closed and mv[9] == 9
+    mv.release()
+    span.close()
+    log.close()
+
+
+# A child: a payload that clears the error indicator upsets the interpreter itself; a debug build of CPython aborts.
+_F310_SCRIPT = textwrap.dedent("""
+    import ctypes, gc, json, weakref
+    from timelog import Timelog
+
+    class Sub(Timelog):
+        def __del__(self):   # replaces tp_finalize: the handle context is torn down in tp_dealloc
+            pass
+
+    class Marker:
+        pass
+
+    def capsule():   # a C payload whose deallocator clears the error indicator: PyErr_Clear as a capsule's destructor
+        new = ctypes.pythonapi.PyCapsule_New
+        new.restype, new.argtypes = ctypes.py_object, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        return new(1, None, ctypes.cast(ctypes.pythonapi.PyErr_Clear, ctypes.c_void_p).value)
+
+    def make(cls, where):
+        log = cls(maintenance="disabled", drain_batch_limit=1)
+        for i in range(3):
+            log.append(i, capsule())
+        if where == "retired":
+            log.delete_range(0, 3)
+            log.flush()   # retires the three payloads; this call's drain releases one of them
+            assert log.retired_queue_len == 2, log.retired_queue_len
+        return log
+
+    out = {}
+    for cls in (Sub, Timelog):
+        for where in ("live", "retired"):
+            err = None
+            try:
+                make(cls, where).append("not a timestamp", None)   # the temporary log dies under this TypeError
+                got = "returned"
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                got, e.marker = type(e).__name__, Marker()   # an error takes no weak reference; its attribute does
+                err = weakref.ref(e.marker)
+            gc.collect()
+            if err is not None and err() is not None:   # the drain gives the error back, keeping no reference
+                got += ", kept alive"
+            out[f"{cls.__name__}, {where}"] = got
+    print(json.dumps(out))
+""")
+
+
+def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
+    """F-310: a log that is a temporary of a failing call, make().append(bad, obj), is released under that call's
+    TypeError. A subclass with __del__ has its handle context torn down in tp_dealloc, where the forced drain released
+    the removed payloads with the error set and no guard: a payload of a C type whose deallocator clears the error
+    indicator turned the TypeError into SystemError("error return without exception set"). The drain now sets the
+    pending exception aside as the release of the live table does. The plain class and the payloads still in the log
+    are the controls: they kept it before. The error comes back with no reference kept: a marker it carries is freed
+    (round 2's V4: a drain that gave it back with an extra reference leaked the error, its traceback and frames)."""
+    out = _child(_F310_SCRIPT)
+    assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
+                   "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}
