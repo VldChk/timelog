@@ -295,8 +295,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   chained to an earlier error, or give way to `MemoryError` or `SystemError`. Read the log back after such a write.
 - On 3.12 `extend()` can even return, or raise its busy error, with part of its input stored, and a held error it
   copied can stay alive, as CPython's `copy.copy` keeps it: read the log back.
-- On a free-threaded build one failed allocation can kill the process in CPython's own lists: in `extend()`'s copy of
-  a held error, in a call that lacks an argument, in an import or in a class statement.
+- On a free-threaded build one failed allocation can kill the process where CPython builds a list. Such places
+  include `extend()`'s copy of a held error, a call that lacks an argument, an import and a class statement. Where
+  memory can run out, a build with the GIL avoids this defect.
 - A `bulk_append()` that fails with `MemoryError` can leave the memoryview of an object whose class defines
   `__buffer__` in Python exported for good, as `memoryview(obj)` does. Pass the memoryview or the array itself.
 - **Code that replaces timelog's or CPython's classes or methods.** What a write raises then is not promised. A
