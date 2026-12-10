@@ -80,7 +80,7 @@ from timelog import Timelog
   (`libtimelog.so.<major>.<minor>`), so C code linked against it is rebuilt for
   each minor release. Its five `tl_pagespan_*` exports are internal to the
   Python binding, not part of the C API.
-- Embedding the C library: `add_subdirectory()` after setting
+- Embedding the C library, with CMake 3.21 or later: `add_subdirectory()` after setting
   `TIMELOG_BUILD_PYTHON`, `TIMELOG_BUILD_CORE_TESTS` and `TIMELOG_BUILD_DEMOS`
   to `OFF` (as `core/tests/consumer/CMakeLists.txt` does), or link the
   installed `libtimelog.a` (`cmake --install <build> --component core`) with

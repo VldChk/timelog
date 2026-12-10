@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.21)
+# 3.21: C_STANDARD 17, set below, is new there (cmake --help-property C_STANDARD).
 # A parent project's normal variable (set(TIMELOG_SANITIZER thread) before
 # add_subdirectory) wins over the cache defaults below from the first
 # configure on (CMake 3.21+); OLD dropped it once, then kept it (cp2b-a-3).
@@ -68,7 +69,7 @@ option(TIMELOG_BUILD_DEMOS "Build demo executables (a repository checkout only: 
 # with MinGW, whose GCC ships no sanitizer runtime (F-160). A project that
 # embeds timelog with add_subdirectory() keeps its own build type and gets no
 # sanitizer: sanitizer flags on the library alone break the parent's link
-# (F-156). (PROJECT_IS_TOP_LEVEL needs CMake 3.21.)
+# (F-156).
 set(_timelog_default_sanitizer none)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(NOT MINGW)

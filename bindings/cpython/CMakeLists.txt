@@ -10,7 +10,8 @@
 #   cmake --build build
 #
 
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.18)
+# 3.18: Development.Module and Development.Embed, asked for below, are new there (cmake --help-module FindPython3).
 if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW)
 endif()

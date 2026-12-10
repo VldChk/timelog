@@ -28,7 +28,7 @@ Runtime support:
 
 ## Source Build (Development)
 
-For local source builds, use CMake and the CPython binding target. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
+For local source builds, use CMake 3.21 or later and the CPython binding target. Activate a venv first: CMake builds for the newest Python it finds, not for `python`, unless you pass
 `-DPython3_EXECUTABLE=$(command -v python)`.
 
 ```bash

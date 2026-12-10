@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
+import tomllib
 import types
 import unittest
 import zipfile
@@ -1241,6 +1242,37 @@ class WorkflowTests(unittest.TestCase):
             own = {group(wf, wf["name"], e) for e in wf["on"] if e != "workflow_call"}
             with self.subTest(called=called, caller=caller, event=event):
                 self.assertNotIn(group(wf, caller, event), own)
+
+    def test_f313_claim3_each_cmake_file_declares_the_floor_its_features_need(self) -> None:
+        # F-313, claim 3: both files declared CMake 3.15. CMake 4.2.3's own help dates C_STANDARD 17 to 3.21
+        # (--help-property C_STANDARD), Development.Module and Development.Embed to 3.18 and WITH_SOABI to 3.17
+        # (--help-module FindPython3). The floors are read from that help, not run: no older CMake is at hand.
+        if not (REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt").is_file():
+            self.skipTest("no CMake files in this copy")
+        needs = {"CMakeLists.txt": {r"set\(CMAKE_C_STANDARD 17\)": (3, 21)},
+                 "bindings/cpython/CMakeLists.txt": {r"\bDevelopment\.(Module|Embed)\b": (3, 18),
+                                                     r"\bWITH_SOABI\b": (3, 17)}}
+        floors = {}
+        for name, features in needs.items():
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            floor = re.search(r"(?m)^cmake_minimum_required\(VERSION (\d+)\.(\d+)\)$", text)
+            floors[name] = tuple(map(int, floor.groups()))
+            for feature, version in features.items():
+                with self.subTest(file=name, feature=feature):
+                    self.assertRegex(text, feature, "trigger not reached: the feature left the file")
+                    self.assertGreaterEqual(floors[name], version)
+        top = "%d.%d" % floors["CMakeLists.txt"]
+        # cmake.version unset: scikit-build-core 0.10+ reads cmake_minimum_required from CMakeLists.txt, and fetches a
+        # CMake that meets it when the host's is older
+        skb = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["scikit-build"]
+        self.assertNotIn("version", skb.get("cmake", {}))
+        self.assertNotIn("minimum-version", skb)
+        named = [(p.name, v) for p in [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").glob("*.md"))]
+                 for v in re.findall(r"CMake (\d+\.\d+) or later", p.read_text(encoding="utf-8"))]
+        self.assertTrue(named, "no doc names the CMake a build needs")
+        for doc, version in named:
+            with self.subTest(doc=doc):
+                self.assertEqual(version, top)
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",

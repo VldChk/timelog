@@ -3234,6 +3234,14 @@ mut("F-313-c10-group", "ci", "killed",
      "  group: sanitizers-${{ github.event_name }}-${{ github.ref }}\n"),
     why="a TestPyPI rehearsal of a branch and a Sanitizers run started by hand on it share one group: each cancels "
         "the other (test_f313_claim10_a_called_workflow_never_shares_a_group_with_its_own_run)")
+_F313C3 = "(test_f313_claim3_each_cmake_file_declares_the_floor_its_features_need)"
+mut("F-313-c3-top", "ci", "killed",
+    ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.21)\n", "cmake_minimum_required(VERSION 3.15)\n"),
+    why="the root declares 3.15 while it sets C_STANDARD 17, new in CMake 3.21 " + _F313C3)
+mut("F-313-c3-binding", "ci", "killed",
+    ("bindings/cpython/CMakeLists.txt", "cmake_minimum_required(VERSION 3.18)\n",
+     "cmake_minimum_required(VERSION 3.15)\n"),
+    why="the binding declares 3.15 while it asks FindPython3 for Development.Module, new in CMake 3.18 " + _F313C3)
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"

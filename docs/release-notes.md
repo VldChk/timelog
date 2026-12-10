@@ -237,6 +237,9 @@ hourly.close()
 - `cmake --install --component core` refuses a sanitized build. To do: install from a Release build.
 - A project that embeds timelog with `add_subdirectory()` keeps its own build type and gets no sanitizer. To do: set
   `CMAKE_BUILD_TYPE` in the parent if it relied on timelog forcing `Release`.
+- A build needs CMake 3.21 or later. 1.4.0 declared 3.15, but its C17 setting is new in CMake 3.21 and the
+  binding's FindPython3 components in 3.18. To do: install CMake 3.21 or later; pip's isolated build fetches it
+  when the host's is older.
 - A source build needs scikit-build-core 0.11 or later, which pip fetches. To do: raise it if you pin build
   requirements yourself. The sdist holds only what builds and tests the package: take `docs/` and `demo/` from a
   checkout.
@@ -1117,8 +1120,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   there); 1.4.0 forced `Release` on a parent with no build type and broke a
   Debug parent's link with thousands of sanitizer references. A parent that
   sets `TIMELOG_SANITIZER` as a normal variable before `add_subdirectory()`
-  gets it from the first configure on (CMake 3.21 or later; before, the
-  first configure ignored it and the next one used it).
+  gets it from the first configure on.
 - C library: `-DTIMELOG_BUILD_SHARED=ON` builds with the core tests on, which
   link their own static copy (1.4.0 failed at link), and the shared
   library is versioned: soname `libtimelog.so.<major>.<minor>` (1.4.0:
