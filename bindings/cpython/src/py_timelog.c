@@ -2567,6 +2567,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */
         if (tl_py_handle_write_ebusy(self,
                 "Record inserted but backpressure occurred. "
+                "Do not retry this write. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
             tl_py_handle_ctx_decref(hctx);
             return NULL;
@@ -2632,6 +2633,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
             if (tl_py_handle_write_ebusy(self,
                     "Backpressure during batch insert. "
                     "All records were committed. "
+                    "Do not retry this write. "
                     "Call flush() or wait for background maintenance to relieve.") < 0) {
                 tl_py_handle_ctx_decref(hctx);
                 return -1;
@@ -2897,6 +2899,7 @@ error_seq:
     if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
             "All records were committed. "
+            "Do not retry this write. "
             "Call flush() or wait for background maintenance to relieve.") < 0) {
         return NULL;
     }
@@ -3227,6 +3230,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                 if (tl_py_handle_write_ebusy(self,
                         "Backpressure during bulk insert. "
                         "All records were committed. "
+                        "Do not retry this write. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {
                     tl_py_handle_ctx_decref(hctx);
@@ -3278,6 +3282,7 @@ tl_py_finish_tombstone_write(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         }
         if (tl_py_handle_write_ebusy(self,
                 "Tombstone inserted but backpressure occurred. "
+                "Do not retry this delete: a retry also deletes what was written since. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
             tl_py_handle_ctx_decref(hctx);
             return NULL;

@@ -62,7 +62,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `TL_EBUSY` | `TimelogBusyError` | Backpressure on a write under `busy_policy="raise"` |
 
 - `TimelogBusyError` is a subclass of `TimelogError`, so `except TimelogError` around a write catches it too. Catch
-  `TimelogBusyError` first: it means the write stands.
+  `TimelogBusyError` first: it means the write stands. The message of timelog's own busy error says so: a write's
+  `Do not retry this write.`, a delete's that a retry also deletes what was written since.
 - A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
   or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
   `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a

@@ -3314,6 +3314,7 @@ mut("F-017-bulk-busy-unreported", "py", "killed",
     (PYT, """                if (tl_py_handle_write_ebusy(self,
                         "Backpressure during bulk insert. "
                         "All records were committed. "
+                        "Do not retry this write. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {""",
      """                if (0) {   /* MUTANT */"""),

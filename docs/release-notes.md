@@ -100,6 +100,9 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   log if your code goes on writing after such a block.
 - `flush()` and `maint_step()` no longer raise `TimelogBusyError` for a publish conflict (F-044). To do: delete such
   a handler around them.
+- A busy error's message now gives the retry rule. A write's adds `Do not retry this write.`, a delete's
+  `Do not retry this delete: a retry also deletes what was written since.` (F-331). To do: match `TimelogBusyError`,
+  not its text.
 - Some `stats()` keys changed meaning. `seals_total` counts `flush()`'s own seal; `backpressure_waits` counts real
   waits; `storage.min_ts` and `storage.max_ts` bound the stored records, so a new `Timelog(min_ts=X)` reports `None`
   and a `tombstone_count` of 0;
