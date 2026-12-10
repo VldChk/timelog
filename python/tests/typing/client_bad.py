@@ -23,7 +23,7 @@ def objects_view_closed(span: PageSpan) -> None:
 
 def append_forms(log: Timelog) -> None:
     log.append(1, "a", "b")  # type: ignore[call-overload]  # F-012: TypeError at runtime
-    log.append(obj_or_ts="a")  # type: ignore[call-overload]  # F-012: legacy keyword, runs; the stub leaves it out
+    log.append(1, "a", ts=5)  # type: ignore[call-overload]  # F-363: two timestamps, TypeError at runtime
 
 
 # F-120: the facade's types

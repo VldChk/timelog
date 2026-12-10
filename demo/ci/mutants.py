@@ -1971,16 +1971,28 @@ mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
     why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
         "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
 mut("F-012-append-names", "py", "killed",
-    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
-     "    def append(self, ts: SupportsIndex, obj: object, /) -> None: ...   # MUTANT: names the runtime lacks\n"),
-    why="append's stub drifts from the runtime under the allowlist's entry: stubtest without it reports the names "
-        "(test_f012_the_allowlist_hides_only_appends_positional_only_parameters)")
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, t: SupportsIndex, obj: object, *, ts: None = None) -> None: ...   # MUTANT: other names\n"),
+    why="append's stub names parameters the runtime lacks: stubtest reports them, and append(2, obj_or_none=...) "
+        "fails the type checkers (test_f012_stub_matches_the_runtime, "
+        "test_f363_the_stub_takes_every_append_form_the_runtime_takes)")
 mut("F-012-append-loose", "py", "killed",
-    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
-     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /, *more: object) -> None: ...   # MUTANT\n"),
-    why="append's stub takes a third positional, a TypeError at runtime, and the allowlist hides it from stubtest: "
-        "client_bad.py's ignore is unused (test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad, "
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *more: object, ts: None = None) -> None: ..."
+     "   # MUTANT\n"),
+    why="append's stub takes a third positional, a TypeError at runtime: client_bad.py's ignore is unused "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad, "
         "test_f012_stub_rejects_what_the_runtime_rejects)")
+# ---- fin-ext, item 6 (F-363, Copilot on PR #24): the stub takes every call form of append() the runtime takes
+_F363 = "test_f363_the_stub_takes_every_append_form_the_runtime_takes"
+mut("F-363", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: object, *, ts: SupportsIndex | None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: object, /, *, ts: SupportsIndex | None = None) -> None: ...   # MUTANT: as before\n"),
+    why=f"append(obj_or_ts='a', ts=1) fails mypy and pyright, though it runs ({_F363})")
+mut("F-363-ts", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object) -> None: ...   # MUTANT: no ts, as before\n"),
+    why=f"append(4, 'd', ts=None) fails mypy and pyright, though it runs ({_F363})")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls

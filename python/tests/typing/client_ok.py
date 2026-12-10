@@ -122,6 +122,20 @@ def reader_with_blocks() -> list[tuple[int, object]]:
         return rows
 
 
+def append_forms() -> list[tuple[int, object]]:
+    """Every call form of append() the runtime takes, the legacy keywords and ts=None included (F-363)."""
+    with Timelog(time_unit="ms") as log:
+        log.append(obj_or_ts="a", ts=1)
+        log.append(2, obj_or_none="b")
+        log.append(obj_or_ts=3, obj_or_none="c")
+        log.append(4, "d", ts=None)
+        log.append("e", ts=5)
+        log.append(obj_or_ts="f")  # stamped from the clock, as are the next two
+        log.append("g", ts=None)
+        log.append(obj_or_ts="h", ts=None)
+        return [(ts, obj) for ts, obj in log.range(0, 10)]
+
+
 def readme_types() -> None:
     log = Timelog.for_streaming(time_unit="ms")
     log.append({"event": "boot"})
@@ -209,3 +223,4 @@ if __name__ == "__main__":
     assert with_block([1, 2], ["a", "b"], "x") == {1: "a", 2: "b", 5: "x"}
     subclass_with_block()
     assert reader_with_blocks() == [(1, "a"), (2, "b")]
+    assert append_forms() == [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]

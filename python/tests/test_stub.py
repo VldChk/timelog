@@ -54,6 +54,14 @@ def test_f119_with_keeps_the_facade_type(tool, tmp_path):
     check(tmp_path, tool, CLIENTS / "client_ok.py")
 
 
+@pytest.mark.parametrize("tool", ["mypy", "pyright"])
+def test_f363_the_stub_takes_every_append_form_the_runtime_takes(tool, tmp_path):
+    """F-363: client_ok.py's append_forms() calls append() in the forms the C code takes, the keywords obj_or_ts and
+    obj_or_none and ts=None with two arguments included. The stub before this fix made both parameters positional-only
+    and gave the two-argument form no ts, so mypy and pyright rejected 6 of its 8 calls, though each runs."""
+    check(tmp_path, tool, CLIENTS / "client_ok.py")
+
+
 def test_client_ok_runs():
     """client_ok.py is valid code: it runs to the end. (No finding ID: it passes on 1.4.0 too.) It imports numpy,
     which this suite treats as optional (F-226: ft-tsan-full's interpreter has none)."""

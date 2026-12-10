@@ -70,9 +70,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - Pickling a log or a reader raises `TypeError` at `pickle.dumps()` on every protocol. To do: export the records
   with `to_dict()`, `to_numpy()` or `list(log)`.
 - Type checkers read the facade now: a `str` variable passed as `time_unit`, `maintenance` or `busy_policy` fails mypy
-  and pyright, `Timelog(**cfg)` with an inferred dict fails mypy, and the legacy `append()` keywords `obj_or_ts` and
-  `obj_or_none` fail both, though they still run. To do: annotate the value as `TimelogOptions` or the `Literal`, or
-  `cast` it, and pass `append()`'s arguments by position.
+  and pyright, and `Timelog(**cfg)` with an inferred dict fails mypy. To do: annotate the value as `TimelogOptions` or
+  the `Literal`, or `cast` it.
 - Deprecated names warn with `DeprecationWarning` at your line, so `-W error` stops there, and timelog 2.0 removes
   them. To do: delete `insert_on_error=False`, now the default; replace `insert_on_error=True` and `extend_skipped` by
   converting timestamps first; replace the 13 flat
@@ -1018,9 +1017,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   base class.
 - The type stub `timelog/_timelog.pyi` matches the runtime (stubtest checks
   it): type checkers reject the keyword timestamps that raise `TypeError`
-  (`range(t1=1, t2=2)`, `delete_before(cutoff=5)`), the legacy `append()`
-  keywords `obj_or_ts` and `obj_or_none` (they still run) and
-  `PageSpan.objects().closed`, which does not exist. A timestamp may be any
+  (`range(t1=1, t2=2)`, `delete_before(cutoff=5)`) and
+  `PageSpan.objects().closed`, which does not exist, and accept every call
+  form of `append()` that runs, its keywords `obj_or_ts` and `obj_or_none` and
+  `ts=None` included (F-363). A timestamp may be any
   integer type with `__index__`, such as `numpy.int64`, `page_spans()` takes
   `t2=None`, and `memoryview(span)` type-checks.
 - The package is typed for mypy `--strict` and pyright: the keywords of
@@ -1327,10 +1327,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   (pinned) on `python/timelog`, type-checks the clients in
   `python/tests/typing` (`client_ok.py` must pass; every line of
   `client_bad.py` must fail, with a targeted ignore that turns into an error
-  if a type loosens) and runs stubtest twice: with
-  `python/tests/typing/stubtest-allowlist.txt`, then without it and with
-  `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
-  hides only the positional-only parameters the stub keeps on purpose.
+  if a type loosens) and runs stubtest with
+  `python/tests/typing/stubtest-allowlist.txt`, which holds no entry: the
+  stub matches the runtime, `append()` included (F-363).
 - A `core-debug-windows` job in `tests-pr.yml` builds the core tests in
   Debug with MSVC and runs them, so the debug-only code (assertions, the lock
   tracker, the mutex owner check) compiles and runs on Windows; the Windows

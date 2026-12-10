@@ -24,7 +24,7 @@ and `main`'s push run do not cancel each other. The jobs of tests-pr (the items 
 5. Python facade tests in `python/tests` via `pytest`.
 6. Demo/methodology/correctness tests in `demo/tests` via `unittest`.
 7. Layer A subinterpreter tests on CPython 3.14 via `demo/ci/run_compat_baseline.py --legs subinterpreters`.
-8. Typing (job `typing`, Linux CPython 3.13, at the tool versions of `demo/ci/typing_baseline.txt`): ruff, mypy `--strict` and pyright on `python/timelog`; the typing clients in `python/tests/typing` (`pytest python/tests/test_facade.py -k f120`: `client_ok.py` passes, each line of `client_bad.py` fails); stubtest against `python/tests/typing/stubtest-allowlist.txt`, then without it and with `--ignore-positional-only`, so the one entry, `Timelog.append`, hides only its positional-only parameters.
+8. Typing (job `typing`, Linux CPython 3.13, at the tool versions of `demo/ci/typing_baseline.txt`): ruff, mypy `--strict` and pyright on `python/timelog`; the typing clients in `python/tests/typing` (`pytest python/tests/test_facade.py -k f120`: `client_ok.py` passes, each line of `client_bad.py` fails); stubtest against `python/tests/typing/stubtest-allowlist.txt`, which holds no entry since the stub takes every call form of `append()` (F-363), then without it and with `--ignore-positional-only`.
 
 ## Compatibility Baseline
 
