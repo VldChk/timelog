@@ -246,7 +246,9 @@ static PyObject* pytimelogiter_step(PyTimelogIter* self,
 {
     *out_stop = 0;
 
-    tl_record_t rec;
+    /* Read only after tl_iter_next returned TL_OK, which writes it on every
+     * path; initialised for MSVC's C4701 (F-367). */
+    tl_record_t rec = {0};
     tl_status_t st = TL_EOF;
     int was_closed = 0;
     int do_release = 0;
