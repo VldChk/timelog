@@ -572,6 +572,7 @@ class Timelog(_CTimelog):
         # from it, as this except clause holds it (F-270). _renote raises any error in its place itself, as the C stream
         # does: a raise here would replace that error's __context__, such as what the copy raised (F-274).
         try:
+            mostly_ordered = bool(mostly_ordered)   # its __bool__ runs before the check, not after it (F-320)
             stream = Timelog._stream(self, rows, objects, insert_on_error)
         except BaseException as e:      # an extend() the input ran left its note (F-266)
             _CTimelog._renote(self, e, None)

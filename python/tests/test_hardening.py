@@ -3579,3 +3579,38 @@ def test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing(form,
         log.extend(_SaysLen([("bad", None), (6, None), (7, None)], 3), insert_on_error=True)
     assert len(log) == 8
     log.close()
+
+
+@pytest.mark.parametrize("act", ["cut_the_checked_list", "reopen_with_another_floor"])
+def test_f320_mostly_ordered_is_read_before_the_input_is_checked(act):
+    """F-320, codex-verify-c's claim on mostly_ordered: extend() handed the C stream its checked rows, and the C parse
+    of mostly_ordered then ran the caller's __bool__. That code could reach the checked list through extend()'s frame
+    and cut it: extend() returned with 100 of 1,100 rows. Or it could reopen the log with min_ts=100 after the facade
+    compared the floor: 100 rows were stored below it. extend() now reads mostly_ordered with bool() first, so the
+    rows are checked against the floor of the log they go to."""
+    import gc
+
+    log = Timelog(maintenance="disabled", min_ts=0)
+    seen = []
+
+    class Flag:
+        def __bool__(self):
+            stream = sys._getframe(1).f_locals.get("stream")   # extend()'s frame: the checked rows' iterator
+            seen.append(stream is not None)
+            if act == "reopen_with_another_floor":
+                log.close()
+                log.reopen(min_ts=100)
+            elif stream is not None:
+                del gc.get_referents(stream)[0][100:]
+            return True
+
+    rows = [(i, None) for i in range(1100)]
+    if act == "reopen_with_another_floor":
+        with pytest.raises(ValueError, match=r"^timestamp 0 is below min_ts boundary \(100\)$"):
+            log.extend(rows, mostly_ordered=Flag())
+        assert len(log) == 0
+    else:
+        log.extend(rows, mostly_ordered=Flag())
+        assert len(log) == 1100
+    assert seen == [False], "mostly_ordered's __bool__ ran after the check"
+    log.close()

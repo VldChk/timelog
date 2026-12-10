@@ -4498,6 +4498,13 @@ mut("F-007-len-skips", "py", "killed",
     (PYF, "            done.append(skipped)\n", "            done.append(0)   # MUTANT: a skipped row is not counted\n"),
     kills=rf"{_F007L}(\[pairs_one_skipped|$)", why="under insert_on_error=True a skipped row is not counted as read: "
     f"a true len() raises ValueError, and a false one names the wrong count ({_F007L})")
+# ---- fin-ext, item 3 (F-320, codex-verify-c's claim on mostly_ordered): extend() reads it before the check
+_F320 = "test_f320_mostly_ordered_is_read_before_the_input_is_checked"
+mut("F-320", "py", "killed",
+    (PYF, "            mostly_ordered = bool(mostly_ordered)   # its __bool__ runs before the check, not after it "
+          "(F-320)\n", ""),
+    kills=_F320, why="mostly_ordered's __bool__ runs in the C parse after the check: it cuts the checked rows, "
+    f"or reopens the log with min_ts=100 and 100 rows are stored below it ({_F320})")
 mut("F-308", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
      "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),
