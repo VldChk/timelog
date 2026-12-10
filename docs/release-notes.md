@@ -279,10 +279,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 
 ### Known limitations
 
-1.5.0 leaves the cases below as they are, as exceptions to the promises of `docs/errors-and-retry-semantics.md`.
-Timelog 2.0 changes the write contract. A write's own `TimelogBusyError` still means the write is stored or applied:
-never retry it. After the other errors below, read the log back before a retry: `len(log[t1:t2])` over the call's
-timestamps, or whether a delete's range is empty, as "Retry by Call" on that page says.
+1.5.0 leaves the cases below as they are, as exceptions to the promises of this note, of `docs/python-api.md` and of
+`docs/errors-and-retry-semantics.md`. Timelog 2.0 changes the write contract. A write's own `TimelogBusyError` still
+means the write is stored or applied: never retry it. On 3.12 under memory exhaustion that error can come with
+part of an `extend()`'s input unstored, as below. After the other errors below, read the log back before a retry:
+`len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty, as "Retry by Call" in
+`docs/errors-and-retry-semantics.md` says.
 
 - **A signal handler's error.** A handler that writes to a log must catch what its write raises. What a handler lets
   out at the first instruction of `extend`, `delete`, `cutoff` and `del log[...]`, such as another write's
