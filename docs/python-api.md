@@ -152,9 +152,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 `Contract`
 - A record's timestamp is `TL_TS_MIN` to `TL_TS_MAX - 1`. Every write refuses `TL_TS_MAX` (`2**63 - 1`,
-  `sys.maxsize` on 64-bit builds) with `ValueError` and stores nothing, because no half-open delete could reach
-  such a record; `extend()` treats it as an invalid timestamp (a sized input stores nothing, the deprecated
-  `insert_on_error=True` skips it) and `bulk_append()` stores no row of its batch. As a query or delete bound
+  `sys.maxsize` on 64-bit builds) with `ValueError`, because no half-open delete could reach such a record:
+  `append()` and `log[ts] = obj` store nothing, `bulk_append()` stores no row of its batch, and `extend()` treats it
+  as an invalid timestamp (a sized input stores nothing, any other keeps the chunks before that row, and the
+  deprecated `insert_on_error=True` skips it). As a query or delete bound
   `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
 - `append(obj)` stamps the record from the UTC wall clock (`timespec_get(TIME_UTC)`): time since the Unix epoch, in
@@ -175,7 +176,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `bulk_append` or delete passes as is: that write is stored or applied too. Python runs a signal handler at almost
   any point of a program, so one that a handler lets out can also come out of a write that stored nothing, and reads
   as that write's own. A signal handler must not let a `TimelogBusyError` out: catch it in the handler.
-- Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
+- Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once
+  if any chunk met backpressure; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
   `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
@@ -183,8 +185,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
   before the first record is stored, so a bad row stores nothing. Two cases still keep the chunks stored before the
   error: the time-unit warning under `-W error`, and, in the two-argument form, a container whose `len()` differs
-  from what it yields. Any other iterator is checked and stored chunk by chunk, so a bad row keeps the chunks before
-  it. The engine commits every input in chunks of 1,024
+  from what it yields or an objects container that raises as it is read. Any other iterator is checked and stored
+  chunk by chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not

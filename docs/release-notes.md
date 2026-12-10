@@ -41,19 +41,29 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 **Python: code that raises now**
 
 - No record may sit at `TL_TS_MAX`. `append()`, `log[ts] = obj`, `extend()` and `bulk_append()` raise
-  `ValueError` at `2**63 - 1` (`sys.maxsize`). The call stores nothing, but an iterator given to `extend()` keeps the
-  chunks stored before that row, counted in the note. To do: stamp far-future records `TL_TS_MAX - 1`.
+  `ValueError` at `2**63 - 1` (`sys.maxsize`). The call stores nothing, but `extend()` keeps the chunks stored before
+  that row, counted in the note, when its input, or one of its two containers, has no `len()`, such as an iterator.
+  To do: stamp far-future records `TL_TS_MAX - 1`.
   `TL_TS_MAX` stays valid as a query or delete bound, and `page_spans(t1, None)` is the open end.
 - `extend()` raises on an invalid timestamp, as `append()` does. A `bool`, `float`, `str`, `None` or `datetime`
   raises `TypeError`, a value outside int64 `OverflowError`. 1.4.0 skipped those rows with a `RuntimeWarning`. To do:
   convert timestamps to integers in the log's `time_unit` before the call. Until 2.0, `insert_on_error=True` keeps
   the skipping.
-- `extend()` of a list or tuple stores nothing when a row is bad. To do: drop any code that skips the rows 1.4.0
-  had committed before it retries; send the corrected input whole. An iterator still commits chunk by chunk, and the
-  exception's note counts what stands. `extend()` takes its inputs positionally only. A list is held for the call, up
-  to about 96 bytes a row, 120 on 3.14t (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
-- `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once. To do: drop any
-  code that resends the rest of the input after a busy error. A resend now duplicates records.
+- `extend()` of a list or tuple, or of two sized containers, stores nothing when a row is bad. To do: drop any code
+  that skips the rows 1.4.0 had committed before it retries; send the corrected input whole, unless the error carries
+  an `extend()` note: an error from the objects container of `extend(timestamps, objects)`, a warning raised as an
+  error or a `MemoryError` can come after chunks are stored, and the note counts them; send only the rows after that
+  count. An iterator still commits chunk by chunk, and the exception's note counts what stands. `extend()` takes its
+  inputs positionally only. A list is held for the call, up to about 96 bytes a row, 120 on 3.14t
+  (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
+- `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once if any chunk met
+  backpressure. To do: drop any code that resends the rest of the input after a busy error. A resend now duplicates
+  records.
+- `extend(..., insert_on_error=False)` is no longer one all-or-nothing batch, as 1.4.0 documented it. A sized
+  input is checked whole, then stored chunk by chunk: an error after the check, from the objects container of
+  `extend(timestamps, objects)`, a warning raised as an error or a `MemoryError`, leaves the chunks stored before it,
+  counted in the note. To do: retry only the rows after the note's count, or pass a typed buffer to `bulk_append()`,
+  one all-or-nothing engine batch.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
 - Configuration has new bounds (`ValueError`). `memtable_max_bytes` and `ooo_budget_bytes` are 0 or at least 256,
   `sealed_max_runs` is at most 65,536, and the adaptive `min_window` is at most `max_window`. To do: raise or lower the
@@ -272,11 +282,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 #### Writes and `extend()`
 
 - Writing at `TL_TS_MAX` (`2**63 - 1`, such as `sys.maxsize`) now raises
-  `ValueError` and stores nothing: `append()`, `log[ts] = obj`, `extend()` (an
-  invalid timestamp, so a list stores nothing) and `bulk_append()` (its whole
-  batch). Such a record could never be deleted: in 1.4.0 `del log[:]`,
-  `cutoff()` and `delete(t1, t2)` all stopped below it, only `close()` dropped
-  it, and `views()` and `view()` left it out. `TL_TS_MAX - 1` is the largest
+  `ValueError`: `append()`, `log[ts] = obj` and `bulk_append()` (its whole
+  batch) store nothing; `extend()` takes it as an invalid timestamp, so a sized
+  input stores nothing, both containers in the two-argument form, and any other
+  keeps the chunks before that row, counted in the note. Such a record could
+  never be deleted: in 1.4.0 `del log[:]`, `cutoff()` and `delete(t1, t2)` all
+  stopped below it, only `close()` dropped it, and `views()` and `view()` left
+  it out. `TL_TS_MAX - 1` is the largest
   record timestamp; every delete now reaches every record, and every span
   query every flushed record.
   `page_spans(t1, None)` (new: `None` is the open end) gives what
@@ -298,9 +310,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `extend_skipped` and the skip warning count the rows that
   `insert_on_error=True` skipped before an error that stops `extend()`; 1.4.0
   lost them.
-- `extend()` validates a sized input (a list, a tuple, both containers of
-  `extend(timestamps, objects)`) whole before storing it: a bad row (below
-  `min_ts`, not a pair, an invalid timestamp) now stores nothing. 1.4.0 had
+- `extend()` validates a sized input (a list, a tuple, the timestamps of
+  `extend(timestamps, objects)` when both containers are sized) whole before
+  storing it: a bad row (below `min_ts`, not a pair, an invalid timestamp) now
+  stores nothing. The objects container is read as the rows are stored: an
+  error from it, or a `len()` that differs from what it yields, comes after the
+  chunks stored before it, counted in the note. 1.4.0 had
   already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
   duplicated them. An iterator is still stored chunk by chunk; an error after
   a commit now carries a note with the number of records committed.
@@ -314,8 +329,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `extend(timestamps, objects)` about 8 bytes, the checked timestamps
   only, or 40 for converted ones.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
-  raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
-  dropped the rest of the input.
+  raises `TimelogBusyError` once if any chunk met backpressure. 1.4.0 stopped at
+  the first busy chunk and dropped the rest of the input; under
+  `insert_on_error=False` it stored the whole input and raised nothing.
 - `extend(timestamps, "ab")` raises `TypeError`: a `str` or `bytes` objects
   container is rejected, as in `bulk_append()`; 1.4.0 stored one record per
   character.
