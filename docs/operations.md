@@ -40,7 +40,10 @@
   not for the sealed queue. After `stop_maintenance()`, sealed data the worker
   did not flush stays readable, and `flush()` or the next
   `start_maintenance()` flushes it; a `compact()` the stop interrupted runs
-  after that start. `close()` drops that data with the log. In the C API,
+  after that start. Only `stop_maintenance()` leaves it readable: `close()`
+  discards it with every other record, and a `flush()` or
+  `start_maintenance()` after `close()` raises `TimelogError` ("Timelog is
+  closed"). In the C API,
   `tl_maint_stop()` ends a write's backpressure wait at once: the write
   reports busy, or, when a flush already in flight freed a slot, seals and
   returns as a relieved write does; it is stored either way. A
