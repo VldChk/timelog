@@ -3219,6 +3219,15 @@ mut("CI26-import-step", "ci", "killed",
      '"PYTHONPATH=${GITHUB_WORKSPACE}/python" python -c "import timelog._timelog as m; print(m.__file__)"\n', ""),
     why="the freethreading baseline runs its tests on a build it never imported: a wrong build shows only as skips "
         + _CI26)
+# ---- FIN-REL: the release path's claims 8, 10 and 3, and COORD-34 (F-313) ------------------------------------------------
+mut("F-313-c8-timing", "ci", "killed",
+    (SAN, '            python -m pytest python/tests -q -m "not timing" \\\n',
+     '            python -m pytest python/tests -q \\\n'),
+    why="the ASan job runs the timing tests, which pyproject.toml says every sanitizer leg deselects "
+        "(test_f313_claim8_the_asan_job_deselects_the_timing_tests)")
+mut("F-313-c8-bound", "ci", "killed",
+    ("docs/CI_TESTS.md", "`python/tests/test_durability.py` has 3,600 s", "the durability slice has its own bound"),
+    why="the 120 s rule names no test that sets its own bound (test_f313_claim8_the_ci_docs_name_each_test_with_its_own_time_limit)")
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"

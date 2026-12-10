@@ -94,7 +94,7 @@ jobs:
         run: |
           set +e
           cmake -E env "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
-            python -m pytest python/tests -q \
+            python -m pytest python/tests -q -m "not timing" \
             2>&1 | tee "${RUNNER_TEMP}/sanitizers-pyfacade.log"
           exit_code=${PIPESTATUS[0]}
           exit $exit_code

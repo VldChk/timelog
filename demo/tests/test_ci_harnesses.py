@@ -1194,6 +1194,31 @@ class WorkflowTests(unittest.TestCase):
                 parent = Path(name).parent.as_posix()
                 self.assertIn("/" if parent == "." else f"/{parent}", dirs)
 
+    def test_f313_claim8_the_asan_job_deselects_the_timing_tests(self) -> None:
+        # F-313, claim 8: pyproject.toml says the sanitizer legs deselect `timing`, and the ASan job ran python/tests with
+        # no filter, so three tests that compare the cost of one operation at two sizes ran under ASan
+        self.assertIn("sanitizer legs deselect it", (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        runs = [s.get("run", "") for _, _, s in _steps_of(_parsed(WORKFLOWS / "sanitizers.yml"))]
+        facade = [r for r in runs if re.search(r"pytest python/tests\b", r)]
+        self.assertTrue(facade, "trigger not reached: no step runs the facade suite under a sanitizer")
+        for run in facade:
+            self.assertIn('-m "not timing"', run)
+
+    def test_f313_claim8_the_ci_docs_name_each_test_with_its_own_time_limit(self) -> None:
+        # F-313, claim 8: CI_TESTS.md said a test still running after 120 s ends the run, and named no test that sets its
+        # own bound: the durability slice has 3,600 s, which its job's 30 minutes cut first
+        doc = REPO_ROOT / "docs" / "CI_TESTS.md"
+        if not doc.is_file() or not (REPO_ROOT / "python" / "tests").is_dir():
+            self.skipTest("no docs/ or python/tests in this copy")
+        rules = doc.read_text(encoding="utf-8").split("## Workflow Rules", 1)[1].split("\n## ", 1)[0]
+        marks = [(f"{d}/{p.name}", int(s)) for d in ("python/tests", "demo/tests")
+                 for p in sorted((REPO_ROOT / d).glob("*.py"))
+                 for s in re.findall(r"pytest\.mark\.timeout\((\d+)\)", p.read_text(encoding="utf-8"))]
+        self.assertTrue(marks, "trigger not reached: no test sets its own time limit")
+        for path, secs in marks:
+            with self.subTest(test=path):
+                self.assertIn(f"`{path}` has {secs:,} s", rules)
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:

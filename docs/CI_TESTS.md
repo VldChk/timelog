@@ -207,8 +207,9 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
 4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
    pytest test still running after 120 s ends the whole run with every thread's stacks (`timeout` and
-   `timeout_method` in `pyproject.toml`, through pytest-timeout). A hang that holds its thread state attached ends
-   only at the job limit. A binding `ctest` entry fails after 300 s.
+   `timeout_method` in `pyproject.toml`, through pytest-timeout). A test with its own `@pytest.mark.timeout` keeps
+   that bound instead: `python/tests/test_durability.py` has 3,600 s, so in CI its job's limit ends it first. A hang
+   that holds its thread state attached ends only at the job limit. A binding `ctest` entry fails after 300 s.
 5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
    disabled workflow runs on no trigger.
 6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
