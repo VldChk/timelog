@@ -3540,3 +3540,55 @@ def test_f327_the_raw_extend_checks_the_min_ts_floor():
     log.extend([(11, "p")])
     assert [ts for ts, _ in log] == [10, 11]
     log.close()
+
+
+# One allocation failure at a time (k = 0..79) in a delete whose bound fires the unit hint: F-338's frame walk makes the
+# frame objects of the facade's caller, and one that cannot be made leaves its MemoryError set. A child: a debug build
+# aborts on a warning raised with an error pending.
+_F338_NOMEM_SCRIPT = textwrap.dedent("""
+    import json, warnings, _testcapi
+    from timelog import Timelog
+    NS = 1_700_000_000_000_000_000
+
+    def inner(log, how):
+        if how == "cutoff":
+            log.cutoff(NS)
+        else:
+            del log[0:NS]
+
+    def outer(log, how):   # frames above the facade's, for the walk to make
+        inner(log, how)
+
+    def sweep(how):
+        seen = {}
+        for k in range(80):
+            log = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+            log.append(1, "a")
+            err = None
+            try:
+                _testcapi.set_nomemory(k, k + 1)
+                outer(log, how)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e
+            finally:
+                _testcapi.remove_mem_hooks()
+            res = ("returned" if err is None else type(err).__name__) + (", applied" if len(log) == 0 else "")
+            seen[res] = seen.get(res, 0) + 1
+            log.close()
+        return seen
+
+    warnings.simplefilter("always")
+    warnings.showwarning = lambda *a, **k: None
+    print(json.dumps({how: sweep(how) for how in ("cutoff", "del log[a:b]")}))
+""")
+
+
+def test_f338_the_hints_frame_walk_keeps_a_failed_allocation_a_memory_error():
+    """F-338: tl_py_caller_level() walked on when PyFrame_GetBack() could not make a frame object, and the warning
+    then ran with that MemoryError pending: SystemError on 3.13 to 3.15 release builds, a fatal error on debug ones.
+    The walk's error now ends the hint as any error of its does: MemoryError, and the delete is not applied."""
+    _need_set_nomemory()
+    out = _child(_F338_NOMEM_SCRIPT)
+    for how, seen in out.items():
+        assert set(seen) <= {"returned, applied", "MemoryError"}, f"{how}: {seen}"
+        assert seen.get("MemoryError"), f"{how}: no allocation failed: {seen}"

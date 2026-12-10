@@ -333,6 +333,9 @@ static int tl_py_caller_level(void)
         }
         PyFrameObject* back = PyFrame_GetBack(f);
         Py_DECREF(f);
+        if (back == NULL && PyErr_Occurred()) {
+            return -1;   /* the caller's frame object could not be made: its MemoryError */
+        }
         f = back;
         level++;
     }

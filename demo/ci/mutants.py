@@ -5598,6 +5598,11 @@ mut("F-327-floor", "py", "killed",
      "        if (0) {   /* MUTANT: the raw extend() stores a row below the floor */\n            Py_DECREF(pair);\n"),
     why="_timelog.Timelog.extend(log, [(9, obj)]) under min_ts=10 stores the row "
         "(test_f327_the_raw_extend_checks_the_min_ts_floor)")
+mut("F-338-walk-error", "py", "killed",
+    (PYT, "        if (back == NULL && PyErr_Occurred()) {\n",
+     "        if (0) {   /* MUTANT: the walk goes on with its MemoryError set */\n"),
+    why="one failed allocation in the delete hint's frame walk leaves a MemoryError set under the warning: SystemError "
+        "on 3.13, a fatal error on a debug build (test_f338_the_hints_frame_walk_keeps_a_failed_allocation_a_memory_error)")
 
 
 def failures(out: str, rc: int) -> list[str]:
