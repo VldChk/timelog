@@ -134,7 +134,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
   or copied: `pickle.dumps()` at every protocol, `copy.copy()` and `copy.deepcopy()` raise
   `TypeError: cannot pickle '<type>' object`. Export the records instead (`to_dict()`, `to_numpy()`, `list(log)`).
-- `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the previous engine are alive. Only a log that its finalizer closed while readers were alive can be in that state, because `close()` refuses while readers are open. Close or drop those readers first.
+- `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the previous engine are alive. Since `close()` refuses while readers are open, two paths lead there: a `with` body that raised while a reader was open (above), and a finalizer that closed the log while readers were alive. Close or drop those readers first.
 - Lifecycle calls (`close()`, `reopen()`, `configure()`) are not synchronization barriers. Serialize them externally against append/query users of the same instance.
 - Non-context-manager usage (`log = Timelog()`) is supported. If explicit `close()` is omitted, the finalizer auto-closes on collection as a best-effort cleanup path.
 - Live `Timelog` objects keep using their originating module state across manual reload/reimport of `timelog._timelog`.
