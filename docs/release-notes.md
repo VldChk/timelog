@@ -311,6 +311,9 @@ timestamps, or whether a delete's range is empty, as "Retry by Call" on that pag
   plain `str` names.
 - An exception group whose list changed since it was made, or whose class has its own `split` or `derive`, can hand
   `except* TimelogBusyError` another write's busy error: read the log back.
+- **A converted group's message.** An exception group with a member whose notes timelog does not read, such as
+  `urllib.error.HTTPError` or a frozen dataclass, comes as `TimelogError` whose message names causes the group does
+  not have. The group is its `__cause__`.
 - **Threads on a free-threaded build.** Another thread that resizes the `timestamps` buffer while `bulk_append()`
   reads it can make the call store values no thread wrote. Leave the buffer alone until the call returns.
 - On 3.14t another thread that changes a held error's attributes while `extend()` copies it can crash the process, as
