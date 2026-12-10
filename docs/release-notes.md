@@ -293,6 +293,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   The write is stored or applied, and a note on that error is another call's: read the log back.
 - **Memory exhaustion.** A write's error can lack its `extend()` note, carry another call's, come wrapped twice or
   chained to an earlier error, or give way to `MemoryError` or `SystemError`. Read the log back after such a write.
+  On 3.13 one failed allocation in `delete()`, `cutoff()` or `del log[...]` with a bound that raises can leave every
+  later error of that thread chained to the bound's error.
 - On 3.12 `extend()` can even return, or raise its busy error, with part of its input stored, and a held error it
   copied can stay alive, as CPython's `copy.copy` keeps it: read the log back.
 - On a free-threaded build one failed allocation can kill the process where CPython builds a list. Such places
@@ -309,9 +311,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   text, then a NUL character, is dropped as another call's. Keep `extend()`'s text out of your notes.
 - A read whose key or `views()` kind has a `__class__` property, or whose slice step is an `int` subclass with its own
   `__ne__`, that writes to another log lets that write's `TimelogBusyError` out as it is. The other write is stored.
-- A `str` subclass as a keyword name, or as a key in an error's `__dict__`, runs its own code inside a write: CPython
-  builds an unknown keyword's `TypeError` with that name's `__str__`, and what that raises comes out unchanged. Use
-  plain `str` names.
+- A `str` subclass as a keyword name, or as a key in an error's `__dict__`, runs its own code inside a write: CPython,
+  or for `append()` timelog's own argument parser, builds an unknown keyword's `TypeError` with that name's
+  `__str__`, and what that raises comes out unchanged. Use plain `str` names.
 - A row whose `__iter__` raises an exception group that is also a `ValueError` or `TypeError` comes as `extend()`'s
   pairs `ValueError`, even when the group holds another write's `TimelogBusyError`. The group is its `__cause__`.
 - An exception group whose list changed since it was made, or whose class has its own `split` or `derive`, can hand
@@ -335,8 +337,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - Writing at `TL_TS_MAX` (`2**63 - 1`, such as `sys.maxsize`) now raises
   `ValueError`: `append()`, `log[ts] = obj` and `bulk_append()` (its whole
   batch) store nothing; `extend()` takes it as an invalid timestamp, so a sized
-  input stores nothing, both containers in the two-argument form, and any other
-  keeps the chunks before that row, counted in the note. Such a record could
+  input, or two sized containers, stores nothing, and any other input keeps the
+  chunks before that row, counted in the note. Such a record could
   never be deleted: in 1.4.0 `del log[:]`, `cutoff()` and `delete(t1, t2)` all
   stopped below it, only `close()` dropped it, and `views()` and `view()` left
   it out. `TL_TS_MAX - 1` is the largest
@@ -365,8 +367,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `extend(timestamps, objects)` when both containers are sized) whole before
   storing it: a bad row (below `min_ts`, not a pair, an invalid timestamp) now
   stores nothing. The objects container is read as the rows are stored: an
-  error from it, or a `len()` that differs from what it yields, comes after the
-  chunks stored before it, counted in the note. 1.4.0 had
+  error from it, or a `len()` of either container that differs from what it
+  yields, comes after the chunks stored before it, counted in the note; under
+  `insert_on_error=True` it comes before any row is stored. 1.4.0 had
   already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
   duplicated them. An iterator is still stored chunk by chunk; an error after
   a commit now carries a note with the number of records committed.
