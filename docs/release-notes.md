@@ -318,8 +318,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Raw `_timelog.Timelog.extend`: an item whose timestamp conversion raises
   propagates that error, and `__index__` runs once per item; 1.4.0 cleared the
   first error and converted again.
-- Raw `_timelog.Timelog.extend` raises `ValueError` for a row below the `min_ts` floor, as `append()` does, and
-  stores no row of a list. It stored such rows: only the facade's `extend()` checked the floor (F-327).
+- Raw `_timelog.Timelog.extend` raises `ValueError` for a row below the `min_ts` floor, as `append()` does. It
+  stores no row of an exact list or tuple; another iterable keeps the chunks before that row, counted in the note.
+  It stored such rows: only the facade's `extend()` checked the floor (F-327).
 - `log[ts] = obj` is the C `append(ts, obj)`, without a Python layer; its
   errors read like `append()`'s. `extend()` of a list still checks each row in
   Python before the engine stores it; an exact `(int, obj)` tuple passes as it
