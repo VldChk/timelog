@@ -3534,3 +3534,48 @@ def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing
     log.extend([(100, None)])
     assert len(log) == 1
     log.close()
+
+
+class _SaysLen:
+    """A sized container whose len() says `says` while its iteration yields `items`."""
+
+    def __init__(self, items, says):
+        self.items, self.says = list(items), says
+
+    def __len__(self):
+        return self.says
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+@pytest.mark.parametrize(("form", "yields", "says"), [
+    ("pairs", 2, 1), ("pairs", 1, 2), ("pairs", 2000, 3000), ("pairs", 3000, 2000),
+    ("two_containers", 1, 2), ("two_containers", 2, 1), ("two_containers", 2000, 3000),
+    ("pairs_one_skipped", 3, 4), ("two_containers_one_skipped", 3, 2)])
+def test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing(form, yields, says):
+    """F-007, finding M9: the facade checks a sized input whole and holds its rows before it stores one, but did not
+    compare their count with len(). An input that declared 2 and yielded 1 returned normally with 1 row; in the
+    two-argument form two containers that both did so too. Now extend() raises ValueError that names the rule, with
+    nothing stored. Under the deprecated insert_on_error=True a skipped row counts as read."""
+    import warnings
+
+    skip = form.endswith("skipped")
+    ts = [("bad" if skip and i == 0 else i) for i in range(yields)]
+    log = Timelog(maintenance="disabled")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.simplefilter("ignore", RuntimeWarning)   # the skip's own warning
+        with pytest.raises(ValueError, match=f"^extend\\(\\): the input's len\\(\\) is {says} but it yields {yields} "
+                           "row\\(s\\); a sized input's len\\(\\) must match what it yields; nothing was stored$"):
+            if form.startswith("pairs"):
+                log.extend(_SaysLen([(t, None) for t in ts], says), insert_on_error=True if skip else None)
+            else:
+                log.extend(_SaysLen(ts, says), _SaysLen([None] * yields, says), insert_on_error=True if skip else None)
+        assert len(log) == 0
+        # the controls: a true len() stores every row, and a skipped row counts as read
+        log.extend(_SaysLen([(i, None) for i in range(3)], 3))
+        log.extend(_SaysLen(range(3, 6), 3), _SaysLen([None] * 3, 3))
+        log.extend(_SaysLen([("bad", None), (6, None), (7, None)], 3), insert_on_error=True)
+    assert len(log) == 8
+    log.close()

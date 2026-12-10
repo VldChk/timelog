@@ -1340,6 +1340,8 @@ mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(
                                    "                raise MemoryError(\"extend(): the input's check ended early; nothing was stored\")\n"
                                    "            if _CTimelog._min_ts_floor(self) != floor:\n"
                                    "                raise TimelogError(_REOPENED)\n"
+                                   "            if len(pairs) + done[0] != n:\n"
+                                   "                raise ValueError(_LENGTH.format(n, len(pairs) + done[0]))\n"
                                    "        return iter(pairs) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
@@ -3443,7 +3445,7 @@ mut("F-019-floor", "py", "killed",
     why="extend's conversion path refuses a timestamp on the min_ts floor that append() stores "
         "(test_f019_extend_raises_what_append_raises; cp11-e-2)")
 mut("F-007-length", "py", "killed",
-    ("python/timelog/__init__.py", "            if sized and len(rows) != len(objects):\n"
+    ("python/timelog/__init__.py", "            if sized and n != len(objects):\n"
      "                raise ValueError(\"timestamps and objects must have same length\")\n",
      "            # MUTANT: the strict zip checks it\n"),
     why="two lists of unequal length store their first chunks before the strict zip raises "
@@ -4482,6 +4484,20 @@ mut("F-298-floor-two", "py", "killed",
     (PYF, "                if _CTimelog._min_ts_floor(self) != floor:\n                    raise TimelogError(_REOPENED)\n",
      "                pass   # MUTANT: the floor is not compared after the check\n"),
     kills=rf"{_F298F}(\[two_containers\]|$)", why=f"the same in the two-argument form ({_F298F})")
+# ---- fin-ext, item 2 (F-007, finding M9): the facade compares the rows its check read with the input's len()
+_F007L = "test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing"
+mut("F-007-len", "py", "killed",
+    (PYF, "            if len(pairs) + done[0] != n:\n", "            if False:   # MUTANT: len() is not compared\n"),
+    kills=rf"{_F007L}(\[pairs|$)", why="a sized input whose len() says 2 and that yields 1 row returns normally with 1 "
+    f"row stored ({_F007L})")
+mut("F-007-len-two", "py", "killed",
+    (PYF, "                if len(ts) != n:\n", "                if False:   # MUTANT: len() is not compared\n"),
+    kills=rf"{_F007L}(\[two_containers-|$)", why="two containers that both say 2 and yield 1 return normally with 1 row "
+    f"stored ({_F007L})")
+mut("F-007-len-skips", "py", "killed",
+    (PYF, "            done.append(skipped)\n", "            done.append(0)   # MUTANT: a skipped row is not counted\n"),
+    kills=rf"{_F007L}(\[pairs_one_skipped|$)", why="under insert_on_error=True a skipped row is not counted as read: "
+    f"a true len() raises ValueError, and a false one names the wrong count ({_F007L})")
 mut("F-308", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
      "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),

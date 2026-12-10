@@ -165,6 +165,10 @@ _REOPENED = ("extend(): the log was reopened with another min_ts while this call
              "rule that close(), reopen() and configure() are serialized against every other use of the log; nothing "
              "was stored")
 
+# F-007: a sized input whose len() is not the count of the rows its check read.
+_LENGTH = ("extend(): the input's len() is {} but it yields {} row(s); a sized input's len() must match what it "
+           "yields; nothing was stored")
+
 
 class Timelog(_CTimelog):
     """Time-indexed multimap for (timestamp, object) records.
@@ -445,7 +449,7 @@ class Timelog(_CTimelog):
     # does not check it.
 
     def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None,
-                     done: list[bool]) -> Generator[tuple[int, object]]:
+                     done: list[int]) -> Generator[tuple[int, object]]:
         """Yield the validated (ts, obj) pairs of rows, for extend().
 
         A row is checked as append() checks its arguments (F-019): a non-pair
@@ -460,9 +464,9 @@ class Timelog(_CTimelog):
         init/reopen. An exact int in range passes the caller's own tuple
         through (F-107).
 
-        done gets True when the loop ends: CPython 3.12 can drop the
-        generator's error under memory exhaustion, and list() then ends early
-        with no error (F-297).
+        done gets the count of skipped rows when the loop ends: CPython 3.12
+        can drop the generator's error under memory exhaustion, and list()
+        then ends early with no error (F-297).
         """
         floor = _CTimelog._min_ts_floor(self)
         lo = TL_TS_MIN if floor is None else floor
@@ -495,7 +499,7 @@ class Timelog(_CTimelog):
                 elif type(row) is not tuple:
                     row = (ts, obj)
                 yield row
-            done.append(True)
+            done.append(skipped)
         finally:
             if skipped:
                 self._extend_skipped += skipped
@@ -535,10 +539,11 @@ class Timelog(_CTimelog):
         TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
         A sized input (anything with len(), such as a list; both
         containers in the two-argument form) is checked whole before the first
-        record is stored, so a bad row stores nothing. Two cases still keep
-        the chunks stored before the error: the time-unit warning under
-        -W error, and, in the two-argument form, a container whose len()
-        differs from what it yields. Any other iterator is checked and stored
+        record is stored, so a bad row stores nothing, and one whose len()
+        differs from the rows it yields raises ValueError. Two cases still
+        keep the chunks stored before the error: the time-unit warning under
+        -W error, and, in the two-argument form, an objects container whose
+        len() differs from what it yields. Any other iterator is checked and stored
         chunk by chunk. The engine commits in chunks of
         1,024 records either way, so a MemoryError during the insert, or a bad
         row of an iterator, leaves the chunks before it stored; the exception
@@ -593,15 +598,15 @@ class Timelog(_CTimelog):
             warnings.warn("extend(): insert_on_error is deprecated and timelog 2.0 removes it; "
                           "without it an invalid timestamp raises, as in append()", DeprecationWarning,
                           skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
-        sized = hasattr(rows, "__len__")
-        done: list[bool] = []   # the check's loop ended: on 3.12 list() can end early, its error dropped (F-297)
+        sized = hasattr(rows, "__len__") and (objects is None or hasattr(objects, "__len__"))
+        n = len(rows) if sized else 0   # the check must read as many rows as len() says (F-007)
+        done: list[int] = []   # the check's loop ended, with its skips: on 3.12 list() can end early (F-297)
         floor = _CTimelog._min_ts_floor(self)   # a reopen() with another floor during the check stores nothing (F-298)
         if objects is not None:
             if isinstance(objects, (str, bytes, bytearray)):
                 raise TypeError("extend() objects must be a sequence of "
                                 "payload objects, not str/bytes")
-            sized = sized and hasattr(objects, "__len__")
-            if sized and len(rows) != len(objects):
+            if sized and n != len(objects):
                 raise ValueError("timestamps and objects must have same length")
             if sized and not insert_on_error:
                 # Check the timestamps whole and hold only them (F-223): the
@@ -612,6 +617,8 @@ class Timelog(_CTimelog):
                     raise MemoryError("extend(): the input's check ended early; nothing was stored")
                 if _CTimelog._min_ts_floor(self) != floor:
                     raise TimelogError(_REOPENED)
+                if len(ts) != n:
+                    raise ValueError(_LENGTH.format(n, len(ts)))
                 return zip(ts, objects, strict=True)
             rows = zip(rows, objects, strict=True)
         pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error, done)
@@ -634,6 +641,8 @@ class Timelog(_CTimelog):
                 raise MemoryError("extend(): the input's check ended early; nothing was stored")
             if _CTimelog._min_ts_floor(self) != floor:
                 raise TimelogError(_REOPENED)
+            if len(pairs) + done[0] != n:
+                raise ValueError(_LENGTH.format(n, len(pairs) + done[0]))
         return iter(pairs) if sized else pairs
 
     if TYPE_CHECKING:
