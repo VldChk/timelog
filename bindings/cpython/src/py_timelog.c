@@ -2316,6 +2316,9 @@ pytimelog_close_no_raise(PyTimelog* self, int from_finalizer, int detach)
 static PyObject*
 PyTimelog_close(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
+    if (TL_PY_FORKED(self)) {   /* a fork child: no lock, nothing freed, a log the parent closed too (F-030) */
+        Py_RETURN_NONE;
+    }
     if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
         atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
         /* Closed, or never initialized. A finalizer-closed log may still own

@@ -795,3 +795,64 @@ def test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own(compat_pac
         "flush": fork, "len": fork, "slice": fork, "it.view": fork, "reopen": fork, "next(it)": ["ok", "1"],
         "close": ["ok", "None"], "p2 kept": ["ok", "True"], "m3 kept": ["ok", "True"], "own log": ["ok", "1"]}, got
     assert got["status"] == 0 and got["rows"] == 1001, got
+
+
+# F-030, a log the parent closed: threads call close() on it, and on a free-threaded build one waits for core_lock
+# detached (TL_PY_WAIT_FREE), where TL_PY_TEST_WAIT_HOLD_US keeps it holding the lock at the fork. The child closes the
+# inherited log, as the docs advise, and answers through a pipe before a deadline.
+_F030_CLOSED = dedent(
+    """
+    import json, os, select, signal, threading, time, warnings
+    from timelog import Timelog
+
+    warnings.simplefilter("ignore", DeprecationWarning)     # fork() with threads
+    log = Timelog(maintenance="disabled")
+    log.append(1, "a")
+    log.close()
+    held = Timelog._test_holds()
+
+    def closes():
+        while True:
+            log.close()                                      # takes core_lock on a closed log too
+
+    for _ in range(4):
+        threading.Thread(target=closes, daemon=True).start()
+    while Timelog._test_holds() == held:                     # until a waiter holds core_lock, detached
+        time.sleep(0.001)
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        log.close()
+        os.write(w, b"returned")
+        os._exit(0)
+    os.close(w)
+    said = os.read(r, 100) if select.select([r], [], [], 30)[0] else b""
+    if not said:
+        os.kill(pid, signal.SIGKILL)                         # this process's own child
+    os.waitpid(pid, 0)
+    print(json.dumps({"child": said.decode() or "hung in close()"}), flush=True)
+    os._exit(0)                                              # the held waiter never returns
+    """
+)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork() on this platform")
+def test_f030_close_in_a_fork_child_takes_no_lock_of_a_log_the_parent_closed(compat_package_root):
+    """F-030: close() of an inherited log that the parent had closed took core_lock, which a parent thread waiting
+    for it detached can hold at the fork: the child hung in close(). The child starts with core dumps off."""
+    import resource
+
+    _require_hooks()
+    if getattr(sys, "_is_gil_enabled", lambda: True)():
+        pytest.skip("a GIL build waits for core_lock attached: no thread holds it detached at a fork")
+    env = {**os.environ, "TL_PY_TEST_WAIT_HOLD_US": "600000000",
+           "PYTHONPATH": compat_package_root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    try:
+        p = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F030_CLOSED], env=env, capture_output=True,
+                           text=True, timeout=120, check=False,
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    except subprocess.TimeoutExpired:
+        pytest.fail("the parent hung")
+    assert p.returncode == 0, f"crash (rc={p.returncode}); stderr:\n{p.stderr[-6000:]}"
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == {"child": "returned"}

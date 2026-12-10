@@ -1033,6 +1033,13 @@ mut("F-030-closed", "py", "killed",
     (PYT, "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n        TL_PY_FORKED(self));",
      "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);   /* MUTANT */"),
     why=f"an inherited log reads open in a fork child: reopen() raises 'Timelog must be closed to reopen' ({_F030_T})")
+mut("F-030-close", "py-ft-hooks", "killed",
+    (PYT, "    if (TL_PY_FORKED(self)) {   /* a fork child: no lock, nothing freed",
+     "    if (0 && TL_PY_FORKED(self)) {   /* MUTANT: a fork child: no lock, nothing freed"),
+    why="close() of a log the parent closed takes core_lock in a fork child, held by a detached waiter at the fork: "
+        "the child hangs (test_f030_close_in_a_fork_child_takes_no_lock_of_a_log_the_parent_closed)",
+    accept="the defect is the hang: the child waits for core_lock, held by a thread it does not have, until the test's "
+           "deadline kills it")
 mut("F-355", "py", "killed",
     ("bindings/cpython/src/module.c", "    (void)timelog_clear((PyObject*)module);\n",
      "    (void)module;   /* MUTANT: m_free frees nothing */\n"),
