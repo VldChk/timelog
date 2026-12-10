@@ -1017,6 +1017,11 @@ mut("F-030-closed", "py", "killed",
     (PYT, "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n        TL_PY_FORKED(self));",
      "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);   /* MUTANT */"),
     why=f"an inherited log reads open in a fork child: reopen() raises 'Timelog must be closed to reopen' ({_F030_T})")
+mut("F-355", "py", "killed",
+    ("bindings/cpython/src/module.c", "    (void)timelog_clear((PyObject*)module);\n",
+     "    (void)module;   /* MUTANT: m_free frees nothing */\n"),
+    why="an exec that failed after the error classes were made leaves them alive once the module is gone "
+        "(f355_a_failed_exec_frees_its_error_classes_with_the_module)")
 mut("F-113-no-realloc", "core", "killed",
     (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
      "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),

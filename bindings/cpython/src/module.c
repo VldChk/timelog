@@ -201,6 +201,15 @@ static int timelog_clear(PyObject* module)
     return 0;
 }
 
+/* m_free (F-355): a module freed by refcount alone gets m_free, never m_clear.
+ * An exec that fails after TlPy_InitErrors, before any type holds the module,
+ * forms no cycle, and its error classes outlived the module. A clear after the
+ * collector's m_clear does nothing: Py_CLEAR left every slot NULL. */
+static void timelog_free(void* module)
+{
+    (void)timelog_clear((PyObject*)module);
+}
+
 static void timelog_remove_managed_exports(PyObject* module)
 {
     PyObject* module_dict = PyModule_GetDict(module);
@@ -532,7 +541,7 @@ static struct PyModuleDef timelog_module = {
     timelog_slots,                        /* m_slots */
     timelog_traverse,                     /* m_traverse */
     timelog_clear,                        /* m_clear */
-    NULL                                  /* m_free (nothing to free) */
+    timelog_free                          /* m_free */
 };
 
 PyMODINIT_FUNC PyInit__timelog(void)
