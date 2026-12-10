@@ -139,6 +139,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Lifecycle calls (`close()`, `reopen()`, `configure()`) are not synchronization barriers. Serialize them externally against append/query users of the same instance.
 - Non-context-manager usage (`log = Timelog()`) is supported. If explicit `close()` is omitted, the finalizer auto-closes on collection as a best-effort cleanup path.
 - Live `Timelog` objects keep using their originating module state across manual reload/reimport of `timelog._timelog`.
+  After a reimport that drops timelog from `sys.modules`, the two copies do not know each other's error classes: a
+  `TimelogBusyError` of one passes through a write of the other as any other error of its input does.
 
 ## Write API
 
@@ -217,7 +219,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, never another `extend()`'s, and on 3.12 CPython can drop the input's error, or, when the
   input is not sized, that of timelog's check of a row, so that `extend()` returns as if the input ended; the check
-  of a sized input then raises `MemoryError` before it stores a row. Near the stack's end a write can end in
+  of a sized input then raises `MemoryError` before it stores a row. On 3.12 CPython's `copy.copy` can also keep a
+  held error that `extend()` copied alive, with its traceback. Near the stack's end a write can end in
   `RecursionError`, with the note or
   without it, and any other `extend()` error can come without its note. There an error no other code holds can also
   come as a copy raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write, and any
@@ -258,6 +261,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `objects` (`TypeError`).
   It is an ingest fast path, not a general interop surface: it does not change what
   `extend()` accepts, and a `TimelogBusyError` still means the records WERE committed.
+  Do not write to, resize or free the `timestamps` buffer from another thread until the call returns. On a
+  free-threaded build a row takes the value its element held when it was read, and a resize, of a stock
+  `array.array` too, can make the call read freed memory and store values no thread wrote.
 
 ## Read API
 
