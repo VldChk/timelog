@@ -407,8 +407,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
 - A write that fails with `MemoryError` because the log cannot grow its
-  payload table stores nothing, but an iterator given to `extend()` keeps the
-  chunks stored before the failed one, counted in the note; `close()` no
+  payload table stores nothing, but `extend()` keeps the chunks stored before
+  the failed one, of a list as of an iterator, counted in the note; `close()` no
   longer warns about handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
   payloads alive after `close()` and only emitted that `ResourceWarning`.
 - A delete that the engine refuses with `MemoryError` changes nothing; 1.4.0
