@@ -314,19 +314,50 @@ static int tl_py_validate_record_ts(long long v)
  * passes it; us since 1970 do from 1978 on, ns from 1970-01-03 on. */
 #define TL_PY_UNIT_BOUND 253402300799999LL
 
+/* F-338: the warning's stacklevel for the caller's line: 1 names the frame that called the C method, and each
+ * frame of the facade (module timelog) above it adds one. -1 with an error set. */
+static int tl_py_caller_level(void)
+{
+    int level = 1;   /* the frame that called the C method */
+    PyFrameObject* f = (PyFrameObject*)Py_XNewRef(PyEval_GetFrame());
+    while (f != NULL) {
+        PyObject* g = PyFrame_GetGlobals(f);
+        PyObject* name = NULL;
+        int rc = tl_py_dict_get_string_ref(g, "__name__", &name);
+        int ours = rc > 0 && PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "timelog") == 0;
+        Py_XDECREF(name);
+        Py_DECREF(g);
+        if (rc < 0 || !ours) {
+            Py_DECREF(f);
+            return rc < 0 ? -1 : level;
+        }
+        PyFrameObject* back = PyFrame_GetBack(f);
+        Py_DECREF(f);
+        f = back;
+        level++;
+    }
+    return level;
+}
+
 /**
  * F-216: one UserWarning per open log when time_unit was not passed and an
  * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
  * changes nothing. TL_TS_MAX - 1 is the far future sentinel that the ValueError
  * of TL_TS_MAX advises, not a unit mistake, so it neither warns nor spends the
  * warning. Call with no internal lock held: the warning may run Python code.
- * -1 when it raises (-W error).
+ * -1 when it raises (-W error). A stacklevel of 0 names the caller's line
+ * past the facade's frames (F-338): the deletes are called from one or two.
  */
 static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
     if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||
-        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
-        !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
+        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed)) {
+        return 0;
+    }
+    if (stacklevel == 0 && (stacklevel = tl_py_caller_level()) < 0) {
+        return -1;   /* the walk's error: the hint stays armed */
+    }
+    if (!atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
         return 0;
     }
     int ns = ts >= 100000000000000000LL;
@@ -3304,6 +3335,12 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
                             "t1", &t1_ll, "t2", &t2_ll) < 0) {
         return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
     }
+    /* F-338: the unit hint on each real bound of a range that is not empty, before the tombstone. Under -W error
+     * nothing is deleted; the error leaves as a bound's does. */
+    if (t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||
+                          (t2_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, t2_ll, 0) < 0))) {
+        return tl_py_not_own(self, 0);
+    }
 
     tl_status_t st;
     if (tl_py_lock_writable(self, 1) < 0) {
@@ -3329,6 +3366,9 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     if (tl_py_parse_ts_args("delete_before", args, nargs,
                             "cutoff", &cutoff_ll, NULL, NULL) < 0) {
         return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
+    }
+    if (cutoff_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, cutoff_ll, 0) < 0) {
+        return tl_py_not_own(self, 0);   /* F-338, as in delete_range() */
     }
 
     tl_status_t st;

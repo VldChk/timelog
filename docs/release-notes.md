@@ -91,7 +91,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `adaptive={"target_records": N}` now sizes a window from the stored timestamps. To do: read the window back from
   `stats()["adaptive"]["window"]`, and re-tune `min_window` and `max_window` against it if you set them.
 - A log opened without `time_unit` warns once (`UserWarning`) when a timestamp looks like µs or ns since 1970, and
-  stores the record. To do: pass `time_unit`.
+  stores the record. A delete's bound that looks so warns too, and the delete is applied (F-338). To do: pass
+  `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
   defaults, create a new `Timelog()`.
 - `close()` and `stop_maintenance()` no longer flush the sealed memtables first. They stay readable. To do: call

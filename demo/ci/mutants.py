@@ -5558,6 +5558,25 @@ mut("F-333-buffer-held", "py", "killed",
     why="bulk_append() holds the timestamps buffer again while mostly_ordered's __bool__, the facade's default and a "
         "warning hook run, as before F-333: code there that resizes the exporter frees what it reads "
         "(test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs)")
+_F338_RANGE = "    if (t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||\n"
+mut("F-338-range", "py", "killed",
+    (PYT, _F338_RANGE, "    if (0 && t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||   /* MUTANT */\n"),
+    why="delete_range() checks no bound, so delete(), del log[...] and a range in ns delete unwarned "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-before", "py", "killed",
+    (PYT, "    if (cutoff_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, cutoff_ll, 0) < 0) {\n",
+     "    if (0) {   /* MUTANT: the cutoff is not checked */\n"),
+    why="delete_before() and cutoff() in ns remove every row unwarned "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-caller-level", "py", "killed",
+    (PYT, "        f = back;\n        level++;\n", "        f = back;   /* MUTANT: no facade frame skipped */\n"),
+    why="the warning of delete(), cutoff() and del log[...] names a line in timelog/__init__.py, not the caller's "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-open-end", "py", "killed",
+    (PYT, "                          (t2_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, t2_ll, 0) < 0))) {\n",
+     "                          tl_py_unit_check(self, t2_ll, 0) < 0)) {   /* MUTANT: TL_TS_MAX as an end warns */\n"),
+    why="del log[a:], the open end TL_TS_MAX, warns and spends the hint "
+        "(test_f338_no_hint_for_an_open_end_the_sentinel_or_an_empty_range)")
 
 
 def failures(out: str, rc: int) -> list[str]:
