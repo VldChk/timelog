@@ -20,6 +20,8 @@ cache would hide a changed default).
   mingw    a top-level MinGW Debug configure (clang for x86_64-w64-windows-gnu, which sets CMake's MINGW) defaults
            to no sanitizer: MinGW's GCC ships no sanitizer runtime (F-160; a proxy, no MinGW build here, so no
            MinGW headers either: the step gives the TL_THREAD_LOCAL check's result, F-337)
+  darwin   a Release build for arm64-apple-darwin compiles without -ffat-lto-objects, which Apple clang refuses beside
+           -flto there and takes alone (CI26-MACOS-FATLTO; a proxy: clang for that target, no SDK, so the compile line)
   thread_local  a compiler that cannot compile TL_THREAD_LOCAL stops the configure by that name (F-337; a proxy:
            _Thread_local defined away)
   install  the core component installs libtimelog.a, without the test seams (TL_TEST_HOOKS' tl_test_* symbols,
@@ -155,6 +157,16 @@ def mingw() -> None:
          "a MinGW Debug build defaults to a sanitizer MinGW cannot link (F-160)")
 
 
+def darwin() -> None:
+    if not clang:
+        print("SKIP: darwin (clang not found)")
+        return
+    e = compile_line("darwin", f"-DCMAKE_C_COMPILER={clang}", "-DCMAKE_C_COMPILER_TARGET=arm64-apple-darwin",
+                     "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", "-DTIMELOG_THREAD_LOCAL_COMPILES=1")
+    need("-ffat-lto-objects" not in e["command"],
+         "a Release compile for arm64-apple-darwin passes -ffat-lto-objects beside -flto, which its clang refuses")
+
+
 def thread_local() -> None:
     out = sh("cmake", "-S", root, "-B", fresh("thread-local"), "-DCMAKE_C_FLAGS=-D_Thread_local=tl_no_such_keyword",
              *OFF, fail=True)
@@ -196,7 +208,7 @@ def clang_embed() -> None:
     sh(work / "consumer-gcc")
 
 
-CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, mingw, thread_local, install, embed,
+CHECKS = [fortify, skbuild, sanitized_install, parent_variable, shared, mingw, darwin, thread_local, install, embed,
           clang_embed]
 names = sys.argv[3].split(",") if len(sys.argv) > 3 else [c.__name__ for c in CHECKS]
 need(set(names) <= {c.__name__ for c in CHECKS}, f"unknown check in {names}")

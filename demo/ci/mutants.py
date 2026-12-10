@@ -181,6 +181,7 @@ KILLS = {
     "consumer": {  # the script stops at its first failed check: its message names the check
         "F-040": "carries the test seams", "F-156-embed-build-type": "embed-var", "F-156-embed-sanitizer": "fortify4",
         "F-156-fat-lto-clang": "embed-clang", "F-156-fat-lto": "clang -fno-lto",
+        "F-156-fat-lto-darwin": "arm64-apple-darwin",
         "F-156-install-config": "a sanitized Debug build installs.*--config Release",
         "F-156-install": "installs no libtimelog.a", "F-156-install-sanitized": "a sanitized Debug build installs",
         "F-156-parent-variable": "embed-var", "F-156-soname": "soname",
@@ -1102,6 +1103,13 @@ mut("F-204", "consumer", "killed", (CM, "if(NOT MSVC AND NOT SKBUILD AND NOT TIM
 mut("F-156-fat-lto-clang", "consumer", "killed",
     (CM, "    if(TIMELOG_FAT_LTO)\n", '    if(TIMELOG_FAT_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")   # MUTANT\n'),
     why="fat LTO objects for GCC only: a Clang-built archive is bitcode only (cp2b-a-4, cp2b-b-3); check clang_embed")
+mut("F-156-fat-lto-darwin", "consumer", "killed",   # CI26-MACOS-FATLTO
+    (CM, '        set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")\n        set(CMAKE_TRY_COMPILE_TARGET_TYPE '
+         'STATIC_LIBRARY)\n        check_c_compiler_flag(-ffat-lto-objects',
+     "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)   # MUTANT: the flag probed alone\n"
+     "        check_c_compiler_flag(-ffat-lto-objects"),
+    why="the fat LTO probe compiles -ffat-lto-objects without -flto: Apple clang takes it alone and refuses the pair "
+        "in every Release compile for arm64 (CI26-MACOS-FATLTO); check darwin")
 mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer_build_types)\n", "if(FALSE)   # MUTANT\n"),
     why="a sanitized Debug build installs its archive for plain consumers (cp2b-a-10); check sanitized_install")
 mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
@@ -1132,7 +1140,9 @@ mut("F-202-last", "consumer", "killed",
 mut("F-202-genex", "consumer", "killed",
     (CM, r'        list(FILTER CMAKE_REQUIRED_DEFINITIONS EXCLUDE REGEX "\\$<|^SHELL:")' + "\n", ""),
     why="a parent's generator expression reaches try_compile raw: the probe fails and GCC's 3 is lowered to 2")
-mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n", ""),
+mut("F-202-link", "consumer", "killed",   # the line before the fortify probe: the fat LTO probe has one like it
+    (CM, '        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n        check_c_source_compiles("#if !defined(_FORTIFY',
+     '        check_c_source_compiles("#if !defined(_FORTIFY'),
     why="the probe links: a parent's --coverage breaks its link and GCC's 3 is lowered to 2")
 mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
     why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "

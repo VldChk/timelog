@@ -302,10 +302,18 @@ target_compile_definitions(timelog_hooks PRIVATE TL_TEST_HOOKS)
 # Fat LTO objects (machine code next to the LTO bytecode) let an installed or
 # embedded libtimelog.a link without the compiler's LTO plugin, from GCC and
 # Clang 17+ alike (F-156). Only the static archive needs them: a wheel
-# (scikit-build) ships none and keeps its slim-LTO objects (F-204).
+# (scikit-build) ships none and keeps its slim-LTO objects (F-204). The probe
+# compiles as a Release object does, -flto included: clang for a Darwin or a
+# MinGW target takes -ffat-lto-objects alone and refuses it beside -flto, so
+# those builds keep slim objects.
 if(NOT MSVC AND NOT SKBUILD AND NOT TIMELOG_BUILD_SHARED)
     include(CheckCCompilerFlag)
-    check_c_compiler_flag(-ffat-lto-objects TIMELOG_FAT_LTO)
+    function(_timelog_fat_lto_probe)
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_c_compiler_flag(-ffat-lto-objects TIMELOG_FAT_LTO)
+    endfunction()
+    _timelog_fat_lto_probe()
     if(TIMELOG_FAT_LTO)
         target_compile_options(timelog PRIVATE $<$<CONFIG:Release>:-ffat-lto-objects>)
     endif()
