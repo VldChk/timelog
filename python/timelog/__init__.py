@@ -559,6 +559,7 @@ class Timelog(_CTimelog):
             made and let out, comes as TimelogError raised from it.
         """
         if self.closed:   # before a row is checked, skipped or counted
+            _CTimelog.min_ts(self)   # raises the binding's own error: in a fork() child, the fork rule (F-030)
             raise TimelogError("Timelog is closed")
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default

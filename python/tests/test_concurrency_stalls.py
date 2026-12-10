@@ -720,6 +720,7 @@ _F030_FORK = dedent(
         call("retired_queue_len", lambda: log.retired_queue_len)
         call("append", lambda: log.append(5, "x"))
         call("bulk_append", lambda: log.bulk_append(array.array("q", range(4097)), [None] * 4097))
+        call("extend", lambda: log.extend([(5, "x")]))
         call("flush", log.flush)
         call("len", lambda: len(log))
         call("slice", lambda: log[0:10])
@@ -790,7 +791,7 @@ def test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own(compat_pac
     assert got["queued"] > 0, f"trigger not reached: nothing retired at the fork {got}"
     fork = ["TimelogError", _F030_MSG]
     assert got["child"] == {
-        "closed": ["ok", "True"], "retired_queue_len": ["ok", "0"], "append": fork, "bulk_append": fork,
+        "closed": ["ok", "True"], "retired_queue_len": ["ok", "0"], "append": fork, "bulk_append": fork, "extend": fork,
         "flush": fork, "len": fork, "slice": fork, "it.view": fork, "reopen": fork, "next(it)": ["ok", "1"],
         "close": ["ok", "None"], "p2 kept": ["ok", "True"], "m3 kept": ["ok", "True"], "own log": ["ok", "1"]}, got
     assert got["status"] == 0 and got["rows"] == 1001, got

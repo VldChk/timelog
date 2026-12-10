@@ -2004,9 +2004,15 @@ mut("F-101-reopen", "py", "killed",
     why="reopen() on a Timelog.__new__ object raises AttributeError on the unset _options slot "
         "(test_f101_never_opened_facade_reopen_raises_closed)")
 mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+                                          "            _CTimelog.min_ts(self)   # raises the binding's own error: in a "
+                                          "fork() child, the fork rule (F-030)\n"
                                           "            raise TimelogError(\"Timelog is closed\")\n", ""),
     why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
         "(test_f019_a_closed_log_raises_before_checking_a_row)")
+mut("F-030-extend", "py", "killed",
+    ("python/timelog/__init__.py", "            _CTimelog.min_ts(self)   # raises the binding's own error",
+     "            pass   # MUTANT: the facade's own error"),
+    why=f"extend() in a fork child says 'Timelog is closed', not the fork rule ({_F030_T})")
 mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
                                    "            if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
                                    "            if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
@@ -4930,6 +4936,7 @@ for _name, _why, *_edits in [
     ("n6-closed-return", "extend() on a closed log returns instead of raising: the rows are gone, and the caller is "
      "told nothing (dur-n-11)",
      (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+       "            _CTimelog.min_ts(self)   # raises the binding's own error: in a fork() child, the fork rule (F-030)\n"
        "            raise TimelogError(\"Timelog is closed\")\n",
       "        if self.closed:   # MUTANT: a closed log takes no rows, quietly\n            return None\n")),
     ("v-rv-slice", "a reversed slice log[b:a] reads the rows between its bounds, not none",
