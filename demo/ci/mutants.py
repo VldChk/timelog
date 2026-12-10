@@ -3207,6 +3207,18 @@ mut("F-311-strip-raw", "ci", "killed", (_STRIP, '    os.environ["GIT_NO_REPLACE_
 mut("F-311-strip-shallow", "ci", "killed",
     (_STRIP, '    if text("rev-parse", "--is-shallow-repository") != "false":\n', "    if False:\n"),
     why="the stripper makes a branch from a shallow clone, whose cut can hide lab/ " + _F311)
+# ---- FIN-HT: a binding build names its job's interpreter, a free-threaded job imports its build (CI26-314T-WRONG-PYTHON)
+_CI26 = "(test_ci26_a_binding_build_names_its_python_and_a_free_threaded_job_imports_the_build)"
+mut("CI26-python-path", "ci", "killed",
+    (".github/workflows/tests-pr.yml", '          -DTIMELOG_BUILD_PY_TESTS=ON\n'
+     '          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"\n', '          -DTIMELOG_BUILD_PY_TESTS=ON\n'),
+    why="tests-pr's binding build lets FindPython3 pick, which took ubuntu-latest's GIL 3.14 for the 3.14t job " + _CI26)
+mut("CI26-import-step", "ci", "killed",
+    (".github/workflows/compatibility-baseline-pr.yml", "      - name: Import the built extension (3.14t only)\n"
+     "        if: matrix.python-version == '3.14t'\n        shell: bash\n        run: cmake -E env "
+     '"PYTHONPATH=${GITHUB_WORKSPACE}/python" python -c "import timelog._timelog as m; print(m.__file__)"\n', ""),
+    why="the freethreading baseline runs its tests on a build it never imported: a wrong build shows only as skips "
+        + _CI26)
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"
