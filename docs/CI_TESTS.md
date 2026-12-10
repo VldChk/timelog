@@ -219,6 +219,7 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
 ## Local Dry-Run Commands
 
 ```bash
+python -m pip install -r requirements-test.txt
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON
 cmake --build build --target timelog_e2e_build -j 2
 python demo/ci/check_layer_a_static.py

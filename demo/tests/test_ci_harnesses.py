@@ -1274,6 +1274,20 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(doc=doc):
                 self.assertEqual(version, top)
 
+    def test_f313_coord34_a_doc_that_runs_demo_tests_installs_pyyaml_first(self) -> None:
+        # F-313, COORD-34: without PyYAML the WorkflowTests error at `import yaml`, by design, so they never pass
+        # vacuously. requirements-test.txt names PyYAML, but CI_TESTS.md's dry run ran demo/tests without installing it.
+        reqs = REPO_ROOT / "requirements-test.txt"
+        if reqs.is_file():  # the py-313 leg's demo home holds none
+            self.assertRegex(reqs.read_text(encoding="utf-8"), r"(?m)^pyyaml>=")
+        runs = [(p.name, block) for p in [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").rglob("*.md"))]
+                for block in re.findall(r"```[a-z]*\n(.*?)```", p.read_text(encoding="utf-8"), re.S)
+                if "demo/tests" in block]
+        self.assertTrue(runs, "trigger not reached: no doc runs demo/tests")
+        for doc, block in runs:
+            with self.subTest(doc=doc):
+                self.assertIn("pip install -r requirements-test.txt", block.split("demo/tests")[0])
+
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
           alloc_by_finished: bool = False) -> str:

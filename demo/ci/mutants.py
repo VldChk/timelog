@@ -3242,6 +3242,10 @@ mut("F-313-c3-binding", "ci", "killed",
     ("bindings/cpython/CMakeLists.txt", "cmake_minimum_required(VERSION 3.18)\n",
      "cmake_minimum_required(VERSION 3.15)\n"),
     why="the binding declares 3.15 while it asks FindPython3 for Development.Module, new in CMake 3.18 " + _F313C3)
+mut("F-313-coord34", "ci", "killed",
+    ("docs/CI_TESTS.md", "```bash\npython -m pip install -r requirements-test.txt\ncmake -S", "```bash\ncmake -S"),
+    why="the dry run runs demo/tests without PyYAML, and the WorkflowTests error at import yaml "
+        "(test_f313_coord34_a_doc_that_runs_demo_tests_installs_pyyaml_first)")
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"
