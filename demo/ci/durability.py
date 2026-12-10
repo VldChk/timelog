@@ -122,7 +122,7 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
               # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
-              "ki_timer": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "ki_timer": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
               "ki_wait": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "point_wide": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
@@ -149,6 +149,9 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # which p_errors draws at 0.3 of its calls: about 3 a slice, in the errors family's 4 programs, and by the weights none
 # in 4 to 5 percent of hook slices, 2 to 3 percent of the others. verify's 20 slices on 3.13 hooks at TIP's harness
 # missed both: caller_busy 0 < 1 at 90,431,000 and worker_races 1 < 2 at 90,424,000.
+# harness-q verify 2's 20 slices per hook build at 17caa25, seeds 98,765,000 + 1,000k: 3.13 hooks missed ki_timer at
+# 98,765,000 (0 < 2, twice) and 98,779,000 (1 < 2), and 0668bb7's harness misses both (0 < 2): a timer's Ctrl-C counts
+# only where it lands inside the call, which the machine's pace sets.
 
 
 class Loss(AssertionError):
