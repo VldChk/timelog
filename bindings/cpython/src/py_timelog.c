@@ -1679,10 +1679,6 @@ static void tl_py_test_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle)
 static int
 pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
-    if (TL_PY_FORKED(self)) {   /* no reopen() of a log a fork child inherited (F-030) */
-        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
-        return -1;
-    }
     /* Re-init not allowed. */
     if (atomic_load_explicit(&self->tl, memory_order_acquire) != NULL) {
         PyErr_SetString(PyExc_TypeError, "Timelog already initialized");
@@ -2056,6 +2052,10 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
         return -1;
     }
 
+    if (TL_PY_FORKED(self)) {   /* an option's own code forked: the child refuses here too (F-030) */
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+        return -1;
+    }
     /* The handle context only now, after all validation: drop callbacks
      * cannot fire before tl_open below. */
     tl_py_handle_ctx_t* hctx = tl_py_handle_ctx_new(drain_limit);
@@ -2153,6 +2153,11 @@ PyTimelog_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
 static int
 PyTimelog_init(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
+    /* Before the flag below: a parent's thread inside __init__ or reopen() at the fork left it set. */
+    if (TL_PY_FORKED(self)) {   /* no reopen() of a log a fork child inherited (F-030) */
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+        return -1;
+    }
     /* One initializer at a time (F-005): argument conversion can run Python
      * (__index__, __float__) that re-enters __init__ / reopen(), and on a
      * free-threaded build two threads can reopen one closed log. A second

@@ -575,6 +575,100 @@ def test_f209_an_insert_side_ebusy_stays_busy_and_counts_no_wait():
     assert events == busy + 1, f"busy_events grew by {events - busy}, not 1"
 
 
+# F-030, a fork while a log opens. CASE "reopen" and "Timelog": the option's own __index__ forks inside the call.
+# "thread": a thread of the parent is inside reopen() at the fork. The child answers through a pipe before a deadline.
+_F030_OPEN = dedent(
+    """
+    import json, os, select, signal, threading, time, warnings
+    from timelog import Timelog
+
+    warnings.simplefilter("ignore", DeprecationWarning)     # fork() with threads
+    st, inside, leave = {}, threading.Event(), threading.Event()
+
+    def fork():
+        st["r"], st["w"] = os.pipe()
+        st["pid"] = os.fork()
+
+    class ForkIdx:                                           # the option's own code forks inside the call
+        def __index__(self):
+            if not st:
+                fork()
+            return 1 << 20
+
+    class WaitIdx:                                           # its thread stays inside reopen() until released
+        def __index__(self):
+            inside.set()
+            leave.wait(60)
+            return 1 << 20
+
+    def call(f):
+        try:
+            return ["ok", repr(f())]
+        except Exception as e:
+            return [type(e).__name__, str(e)]
+
+    log = Timelog(maintenance="disabled")
+    log.close()
+    if CASE == "reopen":
+        got = call(lambda: log.reopen(memtable_max_bytes=ForkIdx()))
+    elif CASE == "Timelog":
+        got = call(lambda: Timelog(maintenance="disabled", memtable_max_bytes=ForkIdx()))
+    else:
+        t = threading.Thread(target=lambda: log.reopen(memtable_max_bytes=WaitIdx()))
+        t.start()
+        inside.wait(60)
+        fork()
+        got = call(log.reopen) if st["pid"] == 0 else None
+    if not st:
+        print(json.dumps({"trigger not reached": got}), flush=True)
+        os._exit(0)
+    if st["pid"] == 0:
+        own = call(lambda: len(Timelog(maintenance="disabled")))
+        os.write(st["w"], json.dumps({"call": got, "own log": own}).encode())
+        os._exit(0)
+    os.close(st["w"])
+    leave.set()
+    said, deadline = b"", time.monotonic() + 30
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([st["r"]], [], [], left)[0]:
+            os.kill(st["pid"], signal.SIGKILL)               # this process's own child
+            said = b'{"hung": true}'
+            break
+        chunk = os.read(st["r"], 1 << 16)
+        if not chunk:
+            break
+        said += chunk
+    os.waitpid(st["pid"], 0)
+    if CASE == "thread":
+        t.join()
+    print(json.dumps({"child": json.loads(said), "parent": {"call": got and got[0], "closed": log.closed}}), flush=True)
+    """
+)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork() on this platform")
+@pytest.mark.parametrize("case", ["reopen", "Timelog", "thread"])
+def test_f030_a_fork_inside_an_open_refuses_in_the_child(compat_package_root, case):
+    """F-030: a fork while a log opens. "reopen" and "Timelog": the option's own __index__ forks inside the call, and
+    the child's call returned as if it had opened a log, which then refused every call. "thread": a thread of the
+    parent is inside reopen() at the fork, and the child's reopen() said "Timelog initialization already in progress".
+    Each raises the fork rule now, and the parent's open goes on. The child starts with core dumps off."""
+    import resource
+
+    env = {**os.environ, "PYTHONPATH": compat_package_root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    try:
+        p = subprocess.run([sys.executable, "-c", _THREADS_FAIL + f"CASE = {case!r}\n" + _F030_OPEN], env=env,
+                           capture_output=True, text=True, timeout=120, check=False,
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    except subprocess.TimeoutExpired:
+        pytest.fail("the parent hung")
+    assert p.returncode == 0, f"crash (rc={p.returncode}); stderr:\n{p.stderr[-6000:]}"
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got.get("child") == {"call": ["TimelogError", _F030_MSG], "own log": ["ok", "0"]}, got
+    assert got["parent"] == {"call": None if case == "thread" else "ok", "closed": case == "Timelog"}, got
+
+
 # F-030: a fork() child and the logs its parent opened. HOLD: a thread of the parent is inside log.flush(), held there
 # by the seam with the op token taken, at the fork. The child answers through a pipe, read before a deadline, then
 # leaves through interpreter exit: a child that hangs is killed, and the test fails.

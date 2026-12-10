@@ -995,6 +995,22 @@ for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n >
 mut("F-030-stop", "core", "killed",
     (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
     why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
+# F-030, a fork while a log opens: the check before the initializer flag, and again after the options' own code ran.
+_F030_O = "test_f030_a_fork_inside_an_open_refuses_in_the_child"
+mut("F-030-open-late", "py", "killed",
+    (PYT, "    if (TL_PY_FORKED(self)) {   /* an option's own code forked: the child refuses here too (F-030) */",
+     "    if (0 && TL_PY_FORKED(self)) {   /* MUTANT */"),
+    why=f"an option's __index__ forks inside reopen() or Timelog(): the child's call returns, and its log refuses "
+        f"every call ({_F030_O})")
+mut("F-030-open-flag", "py", "killed",
+    (PYT, "    /* Before the flag below: a parent's thread inside __init__ or reopen() at the fork left it set. */\n"
+          "    if (TL_PY_FORKED(self)) {",
+     "    /* MUTANT: the fork check after the flag */\n    if (0 && TL_PY_FORKED(self)) {"),
+    (PYT, "    /* Re-init not allowed. */\n",
+     "    if (TL_PY_FORKED(self)) {\n        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);\n"
+     "        return -1;\n    }\n    /* Re-init not allowed. */\n"),
+    why=f"the fork check back where the unit put it, after the initializer flag: with a parent's thread inside "
+        f"reopen() at the fork, the child's reopen() says 'Timelog initialization already in progress' ({_F030_O})")
 # F-030, the binding's fork guard: one row per guarded helper. A fork child must refuse a log its parent opened before
 # it takes any lock of it; the idle case of the test kills each row on a build without the seams.
 _F030_T = "test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own"
