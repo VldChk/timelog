@@ -4166,6 +4166,22 @@ mut("F-295", "py-ft", "killed",   # dur-r-5: next_batch's list preallocated on a
         "item pointer is set when the item array cannot be allocated: one allocation failure crashes the process, "
         "and every open log is lost (test_f295_a_call_that_builds_a_list_survives_one_allocation_failure)")
 _F295 = "test_f295_a_call_that_builds_a_list_survives_one_allocation_failure"
+mut("codex-16-bulk-records", "py", "killed",   # codex-16: verifier d's plant, a short write that returns
+    (PYT, "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+          "        return PyErr_NoMemory();\n    }\n",
+     "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+     "        Py_RETURN_NONE;   /* MUTANT: the batch is dropped and the call returns */\n    }\n"),
+    kills=_F295,
+    why="when bulk_append() cannot allocate its records it returns normally with nothing stored, and the caller reads "
+        f"every row as stored. No other test fails that allocation, and only the destination's rows show it ({_F295})")
+mut("codex-16-bulk-busy", "py", "killed",   # fin-ext, CB-107-2: the same failure booked as a busy write
+    (PYT, "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+          "        return PyErr_NoMemory();\n    }\n",
+     "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+     "        *stored = 1; return TL_PY_RAISE_STATUS(self, TL_EBUSY);   /* MUTANT: busy, the batch dropped */\n    }\n"),
+    why="when bulk_append() cannot allocate its records it raises TimelogBusyError, which says the batch is stored, "
+        "with nothing stored: the F-263 sweep's busy writes must be in the log "
+        "(test_f263_a_stored_write_never_raises_memory_error)")
 mut("F-295-copy", "py-ft", "killed",   # dur-s-1: extend()'s copy calls copy.copy again on a free-threaded build
     (PYT, "    PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;\n",
      "    PyObject* c = st == NULL ? NULL : 0 ? tl_py_copy_steps(st->copy_module, exc)\n"

@@ -327,7 +327,7 @@ _DUR_D1_SCRIPT = textwrap.dedent("""
                 err = e
             stored = len(log[1:3]) == 0 if name.startswith("delete") else len(log[5000]) == 1
             if err is None or isinstance(err, TimelogBusyError):
-                res = "returned" if err is None else "busy"
+                res = ("returned" if err is None else "busy") + ("" if stored else ": the write is lost")
             elif isinstance(err, MemoryError) and isinstance(err.__context__, TimelogBusyError):
                 res = "MemoryError from CPython's traceback"
             else:
@@ -350,6 +350,8 @@ def test_f263_a_stored_write_never_raises_memory_error():
     for name, seen in out.items():
         bad = [r for r in seen if r.endswith("stored")]
         assert not bad, f"{name}: a stored write raised {bad}: {seen}"
+        lost = [r for r in seen if r.endswith("lost")]   # codex-16: a return is read as stored, so it is checked
+        assert not lost, f"{name}: a write that returned or came as busy is not in the log: {seen}"
         assert seen.get("returned"), f"trigger not reached, no busy error failed to build: {name} {seen}"
 
 
@@ -1100,7 +1102,8 @@ _F265_MADE = textwrap.dedent("""
             got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
         finally:
             _testcapi.remove_mem_hooks()
-        got.append(len(log))
+        stored = list(log)
+        got += [len(stored), stored == [(i, i) for i in range(len(stored))]]
         log.close()
         return got
 
@@ -1118,12 +1121,20 @@ def test_f265_what_a_failed_timelog_error_build_raised_keeps_the_call_s_note():
 
     _need_set_nomemory()
     out = _child(_F265_MADE)
-    kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in out})   # (type, cause, noted)
+    kinds = sorted({(o[0], o[1], o[2] is not None) for o in out})   # (type, cause, noted)
     assert not [o for o in out if o[0] == "TimelogBusyError"], f"the busy error passed as the write's own: {kinds}"
     made = [o for o in out if o[:2] == ["MemoryError", "TimelogBusyError"]]
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):
         assert made, f"no MemoryError from the busy error: the build's came bare: {kinds}"
-    assert all(o[2:] == [[_NOTE.format(1024)], 1024] for o in made), made
+    assert all(o[2:4] == [[_NOTE.format(1024)], 1024] for o in made), made
+    # codex-16: every outcome against the destination's rows, [type, cause, notes, rows, they are the input's first].
+    # An error leaves whole chunks of 1,024, as many as its note says. The input ends in an error, so no call
+    # returns, but on 3.12, where CPython can drop a generator's error under one failure and every row is stored
+    # (docs/errors-and-retry-semantics.md, memory exhaustion); owner item 29's guard ends that: then drop the clause.
+    wrong = [o for o in out if not o[4] or (o[3] != 1100 if o[0] == "returned" else o[3] % 1024)
+             or (o[2] and o[2] != [_NOTE.format(o[3])])]
+    assert not wrong, f"rows and outcome disagree: {wrong[:5]}"
+    assert sys.version_info < (3, 13) or not [o for o in out if o[0] == "returned"], f"it returned: {kinds}"
 
 
 # The TimelogError build for another write's busy error fails with no allocation failure, as at the stack's end, and
@@ -1306,7 +1317,7 @@ _F295_SCRIPT = textwrap.dedent("""
     span = next(iter(log.views()))
     objs = span.objects()
     it = log.all()
-    w = Timelog(maintenance="disabled", busy_policy="silent")   # the writes' log
+    w = None   # the write's log: one() opens one for each call and reads its rows before it closes (codex-16)
 
     class Sub(list):   # a list subclass: a list to bulk_append(), an iterable to tuple() (dur-s-3)
         pass
@@ -1334,6 +1345,13 @@ _F295_SCRIPT = textwrap.dedent("""
              "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
         calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
+    # codex-16: name: (the rows the write was given, whether its input ends in an error). A return or an error's
+    # name says nothing of what was stored: each write is judged by its own log's rows once the failure is gone.
+    wrote = {"extend(a list)": (rows, False), "bulk_append(a deque)": (rows, False),
+             "bulk_append(a list subclass)": (rows, False), "a row that is not a tuple": ([], True),
+             "extend()'s copy of a held error": (pre, True), "extend()'s copy of an error that keeps lists": (pre, True),
+             "extend()'s copy after a collection": (pre, True)}
+    wrong, late = [], []
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
         nlog = Timelog(maintenance="disabled")
@@ -1356,6 +1374,8 @@ _F295_SCRIPT = textwrap.dedent("""
         sys.monitoring.set_local_events(4, code, sys.monitoring.events.PY_START)
 
     def one(name, call, k):
+        global w
+        w = Timelog(maintenance="disabled", busy_policy="silent")
         tuples = [(object(),) for _ in range(40000)]
         keep = tuples[::2]
         del tuples
@@ -1378,6 +1398,26 @@ _F295_SCRIPT = textwrap.dedent("""
             gc.enable()
         del hold, keep
         got = "returned" if err is None else type(err).__name__
+        if name in wrote:
+            given, raises = wrote[name]
+            stored = list(w)
+            n, why = len(stored), []
+            noted = [x for x in getattr(err, "__notes__", None) or [] if isinstance(x, str) and x[:10] == "extend(): "]
+            if stored != given[:n]:
+                why.append("the stored rows are not the input's first rows")
+            if err is None and n != len(given):
+                why.append(f"returned with {n} of {len(given)} rows stored")
+            if err is not None and n % 1024:   # whole chunks: none of a sized input, none of an input's last part
+                why.append(f"{n} rows stored under an error")
+            if noted and noted != [f"extend(): {n} record(s) from this iterable were committed before this error; "
+                                   "later records were not inserted"]:
+                why.append(f"{n} rows stored under {noted}")
+            if why:
+                wrong.append([name, k, got, why])
+            elif err is None and raises:
+                late.append([name, k, n])   # the input ended in an error and the call returned, every row stored
+            del stored
+        w.close()
         del err
         gc.collect()   # a held error's traceback cycle, before CPython runs out of MemoryErrors and shares one
         return got
@@ -1385,8 +1425,8 @@ _F295_SCRIPT = textwrap.dedent("""
     refs = sys.getrefcount(p)
     out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
            for name, call in calls.items()}
-    w.close()
-    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs}))
+    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs, "wrong": wrong,
+                      "late": late}))
 """)
 
 
@@ -1400,13 +1440,19 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     keep its argument alive after a failed allocation, with no timelog code involved. dur-s-1: copy.copy's own list
     crashed after a collection, which empties the free list, and after a class's copy code took the free lists, so a
     free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
-    tuple() would iterate."""
+    tuple() would iterate. codex-16: each write runs on a log of its own, and its rows are read before that log
+    closes: the input's first rows, all of them under a return, whole chunks of 1,024 under an error, as many as
+    its note says. A write that returned with nothing stored passed this test before."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
         assert "MemoryError" in seen, f"{name}: the failure was not reached: {seen}"
     assert got["rows"] == 100
     assert got["refs"] == 0 or sys.version_info < (3, 13), got["refs"]
+    assert not got["wrong"], f"a write's rows and its outcome disagree: {got['wrong'][:5]}"
+    # 3.12 can drop an error raised in a generator under one failure: extend() returns, every row stored
+    # (docs/errors-and-retry-semantics.md, memory exhaustion). Owner item 29's guard ends it: then drop the clause.
+    assert not got["late"] or sys.version_info < (3, 13), f"an input that ends in an error returned: {got['late']}"
 
 
 class _CopyNone(ValueError):   # getattr(cls, "__copy__", None) is None: the reduce steps follow
