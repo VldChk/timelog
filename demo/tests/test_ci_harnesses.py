@@ -1588,6 +1588,62 @@ class MatrixMachineryTests(unittest.TestCase):
             self.assertEqual(subprocess.run(["git", "-C", td, "rev-parse", "-q", "--verify", "refs/heads/moved"],
                                             capture_output=True).returncode, 1, "a failed check leaves no branch to push")
 
+    def test_f311_the_hook_and_the_stripper_read_the_raw_history_and_refuse_what_they_cannot_read(self) -> None:
+        # A push sends the raw history. The hook passed a tip whose scan failed, here on a tree the remote already has,
+        # and a tip whose lab/ a replace ref hid; the stripper read through that ref and stripped a shallow clone.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+               "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+        with tempfile.TemporaryDirectory() as td:
+            def git(repo: str, *args: str, raw: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", f"{td}/{repo}", *args], check=check, capture_output=True,
+                                      text=True, env={**env, "GIT_NO_REPLACE_OBJECTS": "1"} if raw else env)
+
+            def lab_on_top(name: str) -> str:  # a remote with two commits; the clone adds lab/ and a fix on top
+                git(".", "init", "-q", "--bare", f"{name}.git")
+                git(".", "init", "-q", "-b", "main", name)
+                for message, files in (("root", {"a": "1\n", "demo/ci/revert_map.txt": "",
+                                                 "demo/ci/revert_deferred.txt": ""}),
+                                       ("a fix", {"a": "2\n"}), ("the lab and a fix", {"a": "3\n", "lab/x": "x\n"})):
+                    for path, body in files.items():
+                        Path(td, name, path).parent.mkdir(parents=True, exist_ok=True)
+                        Path(td, name, path).write_text(body)
+                    git(name, "add", "-A")
+                    git(name, "commit", "-q", "-m", message)
+                git(name, "push", "-q", f"{td}/{name}.git", "main~1:refs/heads/main")
+                shutil.copy(CI / "pre-push", Path(td, name, ".git", "hooks", "pre-push"))
+                return git(name, "rev-parse", "HEAD").stdout.strip()
+
+            def push(name: str, spec: str) -> subprocess.CompletedProcess:  # as a user pushes: replace refs on
+                return git(name, "push", f"{td}/{name}.git", spec, raw=False, check=False)
+
+            lab_on_top("missing")
+            tree = git("missing", "rev-parse", "main~1^{tree}").stdout.strip()
+            Path(td, "missing", ".git", "objects", tree[:2], tree[2:]).unlink()
+            refused = push("missing", "main:refs/heads/pub")
+            self.assertNotEqual(refused.returncode, 0, "a scan that fails lets the push through")
+            self.assertIn("cannot scan", refused.stderr)
+
+            tip = lab_on_top("replace")
+            clean = git("replace", "commit-tree", "-p", "main~1", "-m", "clean", "main~1^{tree}").stdout.strip()
+            git("replace", "replace", tip, clean)
+            self.assertEqual(git("replace", "rev-list", "--full-history", tip, "--", "lab", raw=False).stdout, "")
+            refused = push("replace", "main:refs/heads/pub")
+            self.assertNotEqual(refused.returncode, 0, "a replace ref hides lab/ from the hook")
+            self.assertIn("holds lab/", refused.stderr)
+            strip = [sys.executable, str(CI / "strip_lab.py"), tip, "pushable", "--repo"]
+            done = subprocess.run([*strip, f"{td}/replace"], capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(git("replace", "rev-list", "--full-history", "pushable", "--", "lab").stdout, "")
+            self.assertEqual(git("replace", "show", "pushable:a").stdout, "3\n")
+            self.assertEqual(push("replace", "pushable:refs/heads/pub").returncode, 0, "the stripped branch goes")
+            for name in ("missing", "replace"):
+                self.assertEqual(git(f"{name}.git", "rev-list", "--all", "--full-history", "--", "lab").stdout, "")
+
+            git(".", "clone", "-q", "--depth", "2", f"file://{td}/replace", "shallow")  # its cut drops the root
+            refused = subprocess.run([*strip, f"{td}/shallow"], capture_output=True, text=True, env=env)
+            self.assertEqual((refused.returncode, "shallow" in refused.stderr), (2, True), refused.stderr)
+            self.assertEqual(git("shallow", "branch", "--list", "pushable").stdout, "", "no branch from a shallow clone")
+
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"
         if not run_lab.is_file():

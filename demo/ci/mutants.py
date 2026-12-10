@@ -3179,9 +3179,22 @@ mut("F-150-strip-branch-first", "ci", "killed",
 mut("F-150-hook-path", "ci", "killed", (_HOOK, '"$sha" -- lab)', '"$sha" -- labx)'),
     why="the pre-push hook lets a commit that holds lab/ through (test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
 mut("F-150-hook-tree", "ci", "killed",
-    (_HOOK, 'if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null || [ -n', "if [ -n"),
+    (_HOOK, '    if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null; then\n', "    if false; then\n"),
     why="the pre-push hook lets a bare tree or blob through, which rev-list passes with nothing printed "
         "(test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
+# ---- FIN-HT: the hook and the stripper read the raw history and refuse what they cannot read (F-311) ---------------------
+_F311 = "(test_f311_the_hook_and_the_stripper_read_the_raw_history_and_refuse_what_they_cannot_read)"
+mut("F-311-hook-scan", "ci", "killed",
+    (_HOOK, '    if ! held=$(git rev-list -1 --full-history "$sha" -- lab); then\n',
+     '    held=$(git rev-list -1 --full-history "$sha" -- lab)\n    if false; then\n'),
+    why="the hook drops the scan's exit status: a scan that fails with nothing printed lets the push through " + _F311)
+mut("F-311-hook-raw", "ci", "killed", (_HOOK, "export GIT_NO_REPLACE_OBJECTS=1\n", ""),
+    why="the hook reads through a replace ref that hides the commit holding lab/ " + _F311)
+mut("F-311-strip-raw", "ci", "killed", (_STRIP, '    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"', "    pass"),
+    why="the stripper reads through a replace ref: nothing to strip, while the push sends lab/ " + _F311)
+mut("F-311-strip-shallow", "ci", "killed",
+    (_STRIP, '    if text("rev-parse", "--is-shallow-repository") != "false":\n', "    if False:\n"),
+    why="the stripper makes a branch from a shallow clone, whose cut can hide lab/ " + _F311)
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"
