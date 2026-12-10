@@ -138,8 +138,8 @@ its signal, or a floor by its counter: another program's failure, a stall or a s
 
 `KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table): a
 row with a killer can accept only its own hang, and a row with none, a control, any failure.
-The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`) and takes about two hours on 8 CPUs;
-no CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
+The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`, which stops it after 24 hours); no
+CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
 
 ## Demo/Verifier Runtime Behavior
 
