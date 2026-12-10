@@ -658,6 +658,31 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
                       steps.get("C stress group at full depth", ""))
 
+    def test_ci26_a_binding_build_names_its_python_and_a_free_threaded_job_imports_the_build(self) -> None:
+        # CI26-314T-WRONG-PYTHON: on ubuntu-latest FindPython3 took /usr/bin/python3.14, a GIL build, over the job's
+        # 3.14t, so the free-threaded jobs built an extension their interpreter could not import and ran no timelog
+        # test. Each configure that builds the binding names its job's interpreter: setup-python's, else the shell's.
+        builds = ft = 0
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
+            for key, job in _parsed(path)["jobs"].items():
+                runs = [s.get("run", "") for s in job.get("steps", [])]
+                setup = [s.get("id") for s in job.get("steps", []) if "actions/setup-python@" in s.get("uses", "")]
+                want = [f'-DPython3_EXECUTABLE="${{{{ steps.{i}.outputs.python-path }}}}"' for i in setup] or [
+                    '-DPython3_EXECUTABLE="$(command -v python)"']
+                cfgs = [(i, c) for i, r in enumerate(runs) for c in re.findall(r"cmake -S (?:[^\n\\]|\\\n)*", r)
+                        if "-DTIMELOG_BUILD_PYTHON=OFF" not in c]
+                for _, cfg in cfgs:
+                    builds += 1
+                    with self.subTest(workflow=path.name, job=key):
+                        self.assertTrue(any(w in cfg for w in want), f"the binding's configure names no interpreter "
+                                                                     f"of its job: {cfg}")
+                if cfgs and re.search(r"\b3\.\d+t\b", json.dumps(job)):   # a free-threaded interpreter
+                    ft += 1
+                    with self.subTest(workflow=path.name, job=key):
+                        self.assertTrue(any("import timelog._timelog" in r for r in runs[cfgs[0][0] + 1:]),
+                                        "a free-threaded job does not import its build before its tests")
+        self.assertEqual((builds, ft), (15, 4), "trigger not reached: the binding builds or free-threaded jobs moved")
+
     def test_f120_the_typing_job_runs_every_check_at_the_baseline_versions(self) -> None:
         job = _jobs("tests-pr.yml").get("typing", "")
         self.assertTrue(job, "tests-pr.yml has no typing job: no CI run type-checks the package")
