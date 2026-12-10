@@ -50,6 +50,27 @@
 #include <math.h>
 #include <assert.h>
 
+/* The fork guard (F-030). A fork() child may inherit a log whose op token or
+ * engine mutex a parent thread held at the fork, and no one releases it
+ * there. Each child counts the process's fork count up, so a log made before
+ * the fork reads forked in it: close() and dropping it do nothing, and every
+ * other call that would lock it raises before it locks. */
+#ifdef HAVE_FORK
+#include <pthread.h>
+static _Atomic(uint32_t) tl_py_fork_gen;
+static pthread_once_t tl_py_fork_once = PTHREAD_ONCE_INIT;
+static void tl_py_atfork_child(void) { atomic_fetch_add_explicit(&tl_py_fork_gen, 1, memory_order_relaxed); }
+static void tl_py_fork_register(void) { (void)pthread_atfork(NULL, NULL, tl_py_atfork_child); }
+#define TL_PY_FORK_ARM() ((void)pthread_once(&tl_py_fork_once, tl_py_fork_register))
+#define TL_PY_FORK_GEN() atomic_load_explicit(&tl_py_fork_gen, memory_order_relaxed)
+#else
+#define TL_PY_FORK_ARM() ((void)0)
+#define TL_PY_FORK_GEN() 0u
+#endif
+#define TL_PY_FORKED(self) ((self)->fork_gen != TL_PY_FORK_GEN())
+#define TL_PY_FORK_MSG "this log was inherited through fork(): the child may only close() or drop it; " \
+                       "nothing was stored; open a new Timelog in the child"
+
 /*===========================================================================
  * Forward Declarations
  *===========================================================================*/
@@ -944,6 +965,10 @@ static int tl_py_handle_write_ebusy(PyTimelog* self, const char* msg)
  */
 int tl_py_lock_checked(PyTimelog* self)
 {
+    if (TL_PY_FORKED(self)) {   /* a read in a fork child: before core_lock (F-030) */
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+        return -1;
+    }
     TL_PY_LOCK(self);
     if (self->closed || self->tl == NULL) {
         TL_PY_UNLOCK(self);
@@ -962,6 +987,12 @@ int tl_py_lock_checked(PyTimelog* self)
  */
 static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
 {
+    if (TL_PY_FORKED(self)) {   /* a write or close() in a fork child: before core_lock and the op token (F-030) */
+        if (raise_closed) {
+            TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+        }
+        return -1;
+    }
     TL_PY_LOCK(self);
     for (;;) {
         if (self->closed || self->tl == NULL) {
@@ -1026,6 +1057,9 @@ static tl_py_handle_ctx_t* tl_py_own_handle_ctx_locked(PyTimelog* self)
  */
 static tl_py_handle_ctx_t* tl_py_acquire_owned_handle_ctx(PyTimelog* self)
 {
+    if (TL_PY_FORKED(self)) {   /* none, as for a closed log (F-030) */
+        return NULL;
+    }
     TL_PY_LOCK(self);
     tl_py_handle_ctx_t* h = tl_py_own_handle_ctx_locked(self);
     TL_PY_UNLOCK(self);
@@ -1090,7 +1124,8 @@ tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
     for (;;) {
         tl_py_handle_ctx_t* hctx = tl_py_acquire_owned_handle_ctx(self);
         if (hctx == NULL) {
-            (void)TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
+            (void)TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "%s",
+                                         TL_PY_FORKED(self) ? TL_PY_FORK_MSG : "Timelog is closed");
             return -1;
         }
         uint64_t ins = tl_py_pin_epoch_now(hctx);
@@ -1644,6 +1679,10 @@ static void tl_py_test_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle)
 static int
 pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 {
+    if (TL_PY_FORKED(self)) {   /* no reopen() of a log a fork child inherited (F-030) */
+        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+        return -1;
+    }
     /* Re-init not allowed. */
     if (atomic_load_explicit(&self->tl, memory_order_acquire) != NULL) {
         PyErr_SetString(PyExc_TypeError, "Timelog already initialized");
@@ -2100,6 +2139,8 @@ PyTimelog_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
     if (self == NULL) {
         return NULL;
     }
+    TL_PY_FORK_ARM();
+    self->fork_gen = TL_PY_FORK_GEN();
     self->core_lock = PyThread_allocate_lock();
     self->op_lock = PyThread_allocate_lock();
     if (self->core_lock == NULL || self->op_lock == NULL) {
@@ -2344,6 +2385,11 @@ PyTimelog_dealloc(PyTimelog* self)
 
     PyObject_ClearWeakRefs((PyObject*)self);
 
+    if (TL_PY_FORKED(self)) {   /* a fork child frees nothing of an inherited log: left to its exit (F-030) */
+        tp->tp_free((PyObject*)self);
+        Py_DECREF(tp);
+        return;
+    }
     if (self->core_lock) {
         PyThread_type_lock lk = self->core_lock;
         self->core_lock = NULL;
@@ -2406,6 +2452,9 @@ PyTimelog_clear(PyTimelog* self)
      * tp_clear runs only on unreachable objects, so no method is in flight;
      * the worker join is the one tp_finalize already does in a collection.
      */
+    if (TL_PY_FORKED(self)) {   /* a fork child: an inherited log's cycle stays, as its memory does (F-030) */
+        return 0;
+    }
     (void)pytimelog_close_no_raise(self, 1, 0);
     tl_py_timelog_drop_handle_ctx(self);
     return 0;
@@ -4104,7 +4153,8 @@ static PyObject* PyTimelog_get_closed(PyTimelog* self, void* Py_UNUSED(closure))
      * as CHECK_CLOSED sees it: a __new__-only instance has no engine (F-101). */
     return PyBool_FromLong(
         atomic_load_explicit(&self->closed, memory_order_acquire) ||
-        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||
+        TL_PY_FORKED(self));   /* closed to a fork child that inherited it (F-030) */
 }
 
 static PyObject* PyTimelog_get_time_unit(PyTimelog* self, void* Py_UNUSED(closure))

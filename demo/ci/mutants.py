@@ -545,7 +545,7 @@ mut("F-001-traverse", "py-ft-hooks", "killed",
     (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),
     why="stack 13A: free-threaded tp_traverse try-locks core_lock and skips the payloads while a detached waiter holds "
         "it (the wait-seam test since bind/U8)", threaded=True)
-mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
+mut("F-001-guard", "ci", "killed", (PYT, "        return -1;\n    }\n    TL_PY_LOCK(self);\n    if (self->closed || self->tl == NULL) {", "        return -1;\n    }\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */\n    if (self->closed || self->tl == NULL) {"),
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 _RAISE_POLICY = "            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {"
 mut("F-091", "py", "killed",
@@ -995,6 +995,28 @@ for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n >
 mut("F-030-stop", "core", "killed",
     (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
     why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
+# F-030, the binding's fork guard: one row per guarded helper. A fork child must refuse a log its parent opened before
+# it takes any lock of it; the idle case of the test kills each row on a build without the seams.
+_F030_T = "test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own"
+for _n, _guard, _what in (
+        ("F-030-read", "a read in a fork child: before core_lock (F-030)", "a read runs: len() returns the rows"),
+        ("F-030-write", "a write or close() in a fork child: before core_lock and the op token (F-030)",
+         "a write runs: append() stores the row"),
+        ("F-030-owned", "none, as for a closed log (F-030)",
+         "the getters read the inherited context: retired_queue_len is 10, not 0"),
+        ("F-030-reopen", "no reopen() of a log a fork child inherited (F-030)",
+         "reopen() raises TypeError 'Timelog already initialized'"),
+        ("F-030-dealloc", "a fork child frees nothing of an inherited log: left to its exit (F-030)",
+         "dropping the log frees its handle context: its payload dies"),
+        ("F-030-clear", "a fork child: an inherited log's cycle stays, as its memory does (F-030)",
+         "a collection clears the log's handle context: the payload in the cycle dies")):
+    mut(_n, "py", "killed",
+        (PYT, f"    if (TL_PY_FORKED(self)) {{   /* {_guard} */", f"    if (0 && TL_PY_FORKED(self)) {{   /* MUTANT */"),
+        why=f"the guard is gone in a fork child: {_what} ({_F030_T})")
+mut("F-030-closed", "py", "killed",
+    (PYT, "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n        TL_PY_FORKED(self));",
+     "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);   /* MUTANT */"),
+    why=f"an inherited log reads open in a fork child: reopen() raises 'Timelog must be closed to reopen' ({_F030_T})")
 mut("F-113-no-realloc", "core", "killed",
     (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
      "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),
@@ -1505,9 +1527,9 @@ mut("F-101-nd-strides", "py", "killed",
     why="a PyBUF_ND buffer request gets strides it did not ask for (C f101_nd_buffer_has_no_strides)")
 mut("F-101-new-closed", "py", "killed",
     (PYT, "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||\n"
-          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);",
-     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire));   "
-     "/* MUTANT: no engine reads as open */"),
+          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n",
+     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||   "
+     "/* MUTANT: no engine reads as open */\n"),
     why="Timelog.__new__(Timelog), which has no engine, reports closed=False "
         "(test_f101_uninitialised_instance_reports_closed)")
 

@@ -573,3 +573,130 @@ def test_f209_an_insert_side_ebusy_stays_busy_and_counts_no_wait():
     assert after["operational"]["backpressure_waits"] == op["operational"]["backpressure_waits"], (
         f"a wait was counted that never started (F-209) {op['operational']} {after['operational']}")
     assert events == busy + 1, f"busy_events grew by {events - busy}, not 1"
+
+
+# F-030: a fork() child and the logs its parent opened. HOLD: a thread of the parent is inside log.flush(), held there
+# by the seam with the op token taken, at the fork. The child answers through a pipe, read before a deadline, then
+# leaves through interpreter exit: a child that hangs is killed, and the test fails.
+_F030_FORK = dedent(
+    """
+    import array, gc, json, os, select, signal, sys, threading, time, warnings, weakref
+    from timelog import Timelog
+
+    warnings.simplefilter("ignore", DeprecationWarning)     # fork() with threads
+
+    class P:
+        pass
+
+    log = Timelog(busy_policy="silent")                      # the background worker runs
+    log.extend([(i, i) for i in range(1000)])
+    for i in range(10):
+        log.append(2000 + i, P())
+    it = log[0:1000]
+    next(it)                                                 # a reader the child inherits; it pins the log
+    log.delete_range(2000, 2010)
+    log.flush()                                              # drops the 10 rows: the older reader keeps them retired
+    queued = log.retired_queue_len
+    log2, p2 = Timelog(maintenance="disabled"), P()
+    log2.append(1, p2)
+    log3, m3 = Timelog(maintenance="disabled"), P()
+    log3.append(1, (log3, m3))                               # a cycle that only log3's tp_clear breaks
+    wr2 = weakref.ref(p2)
+    if HOLD:
+        log.append(3000, "x")                                # so the flush has work
+        held = Timelog._test_holds()
+        os.environ["TL_PY_TEST_CALL_HOLD_US"] = "600000000"
+        threading.Thread(target=log.flush, daemon=True).start()
+        while Timelog._test_holds() == held:                 # until the flush holds the op token
+            time.sleep(0.001)
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        os.environ["TL_PY_TEST_CALL_HOLD_US"] = "0"          # the child's own log is not held
+        out = {}
+
+        def call(name, f):
+            try:
+                out[name] = ["ok", repr(f())]
+            except Exception as e:
+                out[name] = [type(e).__name__, str(e)]
+
+        call("closed", lambda: log.closed)
+        call("retired_queue_len", lambda: log.retired_queue_len)
+        call("append", lambda: log.append(5, "x"))
+        call("bulk_append", lambda: log.bulk_append(array.array("q", range(4097)), [None] * 4097))
+        call("flush", log.flush)
+        call("len", lambda: len(log))
+        call("slice", lambda: log[0:10])
+        call("it.view", it.view)
+        call("reopen", log.reopen)
+        call("next(it)", lambda: next(it)[0])
+        call("close", log.close)
+        del log2, p2
+        call("p2 kept", lambda: wr2() is not None)
+        del log3, m3
+        alive = sum(type(o) is P for o in gc.get_objects())
+        gc.collect()                                         # clears wr3 even when m3 stays: count the objects
+        call("m3 kept", lambda: sum(type(o) is P for o in gc.get_objects()) == alive)
+        own = Timelog(maintenance="disabled")
+        own.append(1, "y")
+        own.flush()
+        call("own log", lambda: len(own))
+        own.close()
+        os.write(w, json.dumps(out).encode())
+        sys.exit(0)                                          # interpreter exit with the inherited log and reader
+    os.close(w)
+    said, deadline = b"", time.monotonic() + 30
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([r], [], [], left)[0]:
+            os.kill(pid, signal.SIGKILL)                     # this process's own child
+            os.waitpid(pid, 0)
+            print(json.dumps({"hung, after": said.decode()}), flush=True)
+            os._exit(0)
+        chunk = os.read(r, 1 << 16)
+        if not chunk:
+            break
+        said += chunk
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if not HOLD:
+        log.append(4000, "z")                                # the parent's log writes on
+    print(json.dumps({"queued": queued, "status": status, "child": json.loads(said or b"{}"), "rows": len(log)}), flush=True)
+    os._exit(0)                                              # the held flush never returns
+    """
+)
+_F030_MSG = ("this log was inherited through fork(): the child may only close() or drop it; nothing was stored; "
+             "open a new Timelog in the child")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork() on this platform")
+@pytest.mark.parametrize("hold", [False, True], ids=["idle", "hold"])
+def test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own(compat_package_root, hold):
+    """F-030: in a fork() child, a log its parent opened reads closed. close() returns and frees nothing; a call that
+    would lock the log raises TimelogError and stores nothing, reopen() too; the retired queue reads 0, as a closed
+    log's does; dropping the log frees nothing, so its payloads stay, in a cycle too; a reader made before the fork
+    reads on; a log the child opens works; the parent's log is unchanged. "hold": the same while a thread of the parent
+    is inside flush(), holding the op token: 1.4.0's child hung in close(), in every write and in flush(). The child
+    starts with core dumps off."""
+    import resource
+
+    if hold:
+        _require_hooks()
+    env = {**os.environ, "PYTHONPATH": compat_package_root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    try:
+        p = subprocess.run([sys.executable, "-c", _THREADS_FAIL + f"HOLD = {hold}\n" + _F030_FORK], env=env,
+                           capture_output=True, text=True, timeout=120, check=False,
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+    except subprocess.TimeoutExpired:
+        pytest.fail("the parent hung")
+    assert p.returncode == 0, f"crash (rc={p.returncode}); stderr:\n{p.stderr[-6000:]}"
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert "hung, after" not in got, f"the fork child hung (F-030): {got}"
+    assert got["queued"] > 0, f"trigger not reached: nothing retired at the fork {got}"
+    fork = ["TimelogError", _F030_MSG]
+    assert got["child"] == {
+        "closed": ["ok", "True"], "retired_queue_len": ["ok", "0"], "append": fork, "bulk_append": fork,
+        "flush": fork, "len": fork, "slice": fork, "it.view": fork, "reopen": fork, "next(it)": ["ok", "1"],
+        "close": ["ok", "None"], "p2 kept": ["ok", "True"], "m3 kept": ["ok", "True"], "own log": ["ok", "1"]}, got
+    assert got["status"] == 0 and got["rows"] == 1001, got

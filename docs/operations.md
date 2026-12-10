@@ -178,17 +178,18 @@
 
 ## fork()
 
-- A child process created by `fork()` inherits the log but not its maintenance
-  thread, and the inherited locks may be held by parent threads that do not exist
-  in the child. In the child, only `close()` the inherited log or drop it. Close,
-  the finalizer and interpreter exit then leave the engine's memory to the child's
-  exit instead of freeing it. `start_maintenance()` (and `with log:` on a
-  background log) raises `TimelogError` there. Open a new `Timelog` in the
-  child.
-- Forking while another thread is inside a call on the log is unsupported: that
-  thread's locks stay held in the child, so `close()` there can wait forever
-  (CPython already warns about `fork()` in a multi-threaded process). With
-  `multiprocessing`, prefer the `spawn` or `forkserver` start method.
+- A log that a `fork()` child inherited is closed to the child: `closed` reads
+  `True`, `close()` returns at once, and every method that reads or changes its
+  records raises `TimelogError` and stores nothing. This holds when another
+  thread was inside a call on the log at the fork: the child never waits for a
+  lock that thread held. Dropping the log, its finalizer and interpreter exit
+  free nothing there: the engine's memory and the log's objects are left to the
+  child's exit. Open a new `Timelog` in the child.
+- A row iterator, page span or memoryview that the child inherited reads on from
+  the snapshot it holds, and closes or drops as usual; an iterator's `view()`
+  raises `TimelogError`.
+- With `multiprocessing`, prefer the `spawn` or `forkserver` start method
+  (CPython already warns about `fork()` in a multi-threaded process).
 
 ## Known Limits
 
