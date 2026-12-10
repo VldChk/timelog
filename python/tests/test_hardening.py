@@ -3525,3 +3525,18 @@ def test_f327_an_int_too_long_to_print_imports_nothing():
                 seen.append([len(str(e)) < 100, "_pylong" in sys.modules])
         print(json.dumps(seen))
     """)) == [[True, False], [True, False]]
+
+
+def test_f327_the_raw_extend_checks_the_min_ts_floor():
+    """F-327 (codex 13a, WP-13-RAW-FLOOR): append() and bulk_append() check the min_ts floor in C, extend() checked it
+    in the facade alone. The raw extend() stored a row below the floor and returned, from a list and from an iterator.
+    Its pair parse now checks it, with append()'s text."""
+    log = Timelog(maintenance="disabled", min_ts=10)
+    for rows in ([(9, "p")], iter([(9, "p")]), [(10, "p"), (-5, "p")]):
+        with pytest.raises(ValueError, match="^timestamp (9|-5) is below min_ts boundary \\(10\\)$"):
+            _timelog.Timelog.extend(log, rows)
+        assert len(log) == 0
+    _timelog.Timelog.extend(log, [(10, "p")])
+    log.extend([(11, "p")])
+    assert [ts for ts, _ in log] == [10, 11]
+    log.close()

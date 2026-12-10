@@ -2719,7 +2719,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
  * cleared it and converted again). Returns 0, or -1 with an exception set.
  */
 static int
-tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
+tl_py_parse_pair(PyTimelog* self, PyObject* item, long long* ts, PyObject** obj)
 {
     PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
     if (pair == NULL) {
@@ -2734,6 +2734,16 @@ tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
         tl_py_validate_record_ts(*ts) < 0) {
         Py_DECREF(pair);
         return -1;
+    }
+    /* F-327: the min_ts floor, as append() checks it; the facade's check alone left the raw extend() storing a row
+     * below it (WP-13-RAW-FLOOR). One compare a row. */
+    if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {
+        long long floor = atomic_load_explicit(&self->min_ts_floor, memory_order_acquire);
+        if (*ts < floor) {
+            Py_DECREF(pair);
+            PyErr_Format(PyExc_ValueError, "timestamp %lld is below min_ts boundary (%lld)", *ts, floor);
+            return -1;
+        }
     }
     *obj = Py_NewRef(PyTuple_GET_ITEM(pair, 1));
     Py_DECREF(pair);
@@ -2788,7 +2798,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             long long ts_ll;
             PyObject* obj;
             /* item borrowed from our tuple; obj is a new reference */
-            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
+            if (tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
                 goto error_seq;
             }
             objs[i] = obj;
@@ -2874,7 +2884,7 @@ error_seq:
 
         long long ts_ll;
         PyObject* obj;
-        int prc = tl_py_parse_pair(item, &ts_ll, &obj);  /* obj: new reference */
+        int prc = tl_py_parse_pair(self, item, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
         if (prc < 0) {
             goto error_stream;

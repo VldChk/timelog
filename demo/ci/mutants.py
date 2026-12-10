@@ -5593,6 +5593,11 @@ mut("F-327-digits-py", "py", "killed",
      "        try:\n            pass   # MUTANT: every int is printed\n"),
     why="delete(10**5000) and extend([(10**5000, obj)]) raise CPython's ValueError for the digit limit, and "
         "insert_on_error=True raises where it skips (test_f327_an_int_too_long_to_print_raises_overflow_error)")
+mut("F-327-floor", "py", "killed",
+    (PYT, "        if (*ts < floor) {\n            Py_DECREF(pair);\n",
+     "        if (0) {   /* MUTANT: the raw extend() stores a row below the floor */\n            Py_DECREF(pair);\n"),
+    why="_timelog.Timelog.extend(log, [(9, obj)]) under min_ts=10 stores the row "
+        "(test_f327_the_raw_extend_checks_the_min_ts_floor)")
 
 
 def failures(out: str, rc: int) -> list[str]:
