@@ -421,8 +421,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   (O(N), with the GIL released while it walks) and raises `TimelogError` on a
   violation. It holds a reader pin meanwhile, so a concurrent `close()`
   raises.
-- `closed` (property) -> `True` after `close()`. `time_unit` (property) -> `"s"`, `"ms"`, `"us"` or `"ns"`.
-  `busy_policy` (property) -> `"raise"`, `"silent"` or `"flush"`. All three still read after `close()`.
+- `closed` (property) -> `True` after `close()`. `time_unit` (property) -> `"s"`, `"ms"`, `"us"` or `"ns"`, and
+  `None` for an object never initialised, `Timelog.__new__(Timelog)`. `busy_policy` (property) -> `"raise"`,
+  `"silent"` or `"flush"`. All three still read after `close()`.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records with invalid timestamps that `extend(..., insert_on_error=True)`
