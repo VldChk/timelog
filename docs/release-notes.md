@@ -309,6 +309,8 @@ timestamps, or whether a delete's range is empty, as "Retry by Call" on that pag
 - A `str` subclass as a keyword name, or as a key in an error's `__dict__`, runs its own code inside a write: CPython
   builds an unknown keyword's `TypeError` with that name's `__str__`, and what that raises comes out unchanged. Use
   plain `str` names.
+- A row whose `__iter__` raises an exception group that is also a `ValueError` or `TypeError` comes as `extend()`'s
+  pairs `ValueError`, even when the group holds another write's `TimelogBusyError`. The group is its `__cause__`.
 - An exception group whose list changed since it was made, or whose class has its own `split` or `derive`, can hand
   `except* TimelogBusyError` another write's busy error: read the log back.
 - **A converted group's message.** An exception group with a member whose notes timelog does not read, such as
