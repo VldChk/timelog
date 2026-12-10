@@ -18,8 +18,10 @@ with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
 `extend()` of an iterator 1.63 times and creating a point iterator 1.15 to 1.23
 times. A run of deletes in time order no longer grows with the deletes pending: 79
 times faster over 100,000 of them. A delete that lands before pending ones still
-shifts them. Point lookups and counts no longer grow with the L1 segments. A full
-collection with 1M dicts in a log now costs about what it costs with a list. A single
+shifts them. Point lookups and counts grow only with the logarithm of the L1
+segments. A count still visits each segment of its range that a pending delete
+covers, once a compaction has written L1 after the delete. A full collection
+with 1M dicts in a log now costs about what it costs with a list. A single
 `append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
 into memory the process has not used, it is 11 to 15 % faster, since that table takes
 fewer page faults. On a log at a steady size an append runs about 80 more
@@ -39,7 +41,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 **Python: code that raises now**
 
 - No record may sit at `TL_TS_MAX`. `append()`, `log[ts] = obj`, `extend()` and `bulk_append()` raise
-  `ValueError` at `2**63 - 1` (`sys.maxsize`) and store nothing. To do: stamp far-future records `TL_TS_MAX - 1`.
+  `ValueError` at `2**63 - 1` (`sys.maxsize`). The call stores nothing, but an iterator given to `extend()` keeps the
+  chunks stored before that row, counted in the note. To do: stamp far-future records `TL_TS_MAX - 1`.
   `TL_TS_MAX` stays valid as a query or delete bound, and `page_spans(t1, None)` is the open end.
 - `extend()` raises on an invalid timestamp, as `append()` does. A `bool`, `float`, `str`, `None` or `datetime`
   raises `TypeError`, a value outside int64 `OverflowError`. 1.4.0 skipped those rows with a `RuntimeWarning`. To do:
@@ -83,18 +86,22 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 
 **Python: code that runs and does something else**
 
-- L1 windows come from the data unless `window_size` is set (F-216). Queries return the same records; what changes
-  is how many segments hold them. To do, if you need 1.4.0's hour: `window_size=3_600_000` on ms data. After loading a
-  history, call `flush()` then `compact()` before live data. `compaction={"max_windows": N}` now caps a step at N
-  windows of about 65,536 records, not N hours. "The default window" in `docs/configuration.md` names the shapes the
-  default does not fix, each with its lever.
+- L1 windows come from the data unless `window_size` is set and `adaptive["target_records"]` is 0 (F-216). Queries
+  return the same records; what changes is how many segments hold them. To do, if you need 1.4.0's hour:
+  `window_size=3_600_000` on ms data. After loading a history, call `flush()` then `compact()` before live data.
+  `compaction={"max_windows": N}` now caps a step at N windows of about 65,536 records, not N hours. "The default
+  window" in `docs/configuration.md` names the shapes the default does not fix, each with its lever.
 - `adaptive={"target_records": N}` now sizes a window from the stored timestamps. To do: read the window back from
   `stats()["adaptive"]["window"]`, and re-tune `min_window` and `max_window` against it if you set them.
 - A log opened without `time_unit` warns once (`UserWarning`) when a timestamp looks like µs or ns since 1970, and
-  stores the record. To do: pass `time_unit`.
+  stores the record. Where a warning filter raises it, such as `-W error`, `append()`, `log[ts] = obj` and
+  `bulk_append()` store nothing, and `extend()` keeps the chunks before that row, counted in the note. The warning
+  is spent either way, so the write made again is stored: for `extend()`, send only the rows after the note's count.
+  To do: pass `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
   defaults, create a new `Timelog()`.
-- `close()` and `stop_maintenance()` no longer flush the sealed memtables first. They stay readable. To do: call
+- `close()` and `stop_maintenance()` no longer flush the sealed memtables first. After `stop_maintenance()` they stay
+  readable; `close()` drops them with the log. To do: call
   `flush()` before `stop_maintenance()` if your next step needs them in segments, for `views()` say.
 - A `with log:` body that raises while a reader is open leaves the log closed; 1.4.0 left it open. To do: open a new
   log if your code goes on writing after such a block.
@@ -270,7 +277,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   batch). Such a record could never be deleted: in 1.4.0 `del log[:]`,
   `cutoff()` and `delete(t1, t2)` all stopped below it, only `close()` dropped
   it, and `views()` and `view()` left it out. `TL_TS_MAX - 1` is the largest
-  record timestamp; every delete and span query now reaches every record.
+  record timestamp; every delete now reaches every record, and every span
+  query every flushed record.
   `page_spans(t1, None)` (new: `None` is the open end) gives what
   `page_spans(t1, TL_TS_MAX)` gives.
   C API: `tl_append()` and `tl_append_batch()` return `TL_EINVAL` there and
@@ -495,12 +503,15 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   timestamp looks like µs or ns since 1970, above the ms value of
   9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
   future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
-  spends the warning. The warning changes nothing; the record is stored. The first such
+  spends the warning. The warning changes nothing; the record is stored,
+  unless a warning filter raises it: then that write stores nothing, but
+  `extend()` keeps the chunks before that record, counted in its note. The first such
   timestamp spends it, unless `min_ts` refuses it (F-216).
 - The adaptive settings `alpha`, `hysteresis_pct`, `warmup_flushes`,
   `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do
-  nothing since 1.5: each, as a key of `adaptive=` or as its flat keyword,
-  warns once per call (`DeprecationWarning`, at the caller's line; a
+  nothing since 1.5: a call that passes any of them, as a key of `adaptive=`
+  or as its flat keyword, gets one warning that names each
+  (`DeprecationWarning`, at the caller's line; a
   `reopen()` too), and timelog 2.0 removes them. They are still parsed and
   validated. `stats()["adaptive"]` keys `ewma_density`, `flush_count` and
   `failures` (C: `adaptive_ewma_density`, `adaptive_flush_count`,
@@ -591,11 +602,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
 - Point lookups and narrow counts no longer scan every L1 segment: they find
-  the segments of their range by a search over L1's windows, so their cost no
-  longer grows with the number of L1 segments. At 83,334 L1 segments and 1M
-  records, through the C API at a 2 GHz cap, a point lookup takes 0.95 us against
-  147 to 171 us in 1.4.0, 154 to 179 times faster, and a point count 0.83 us
-  against 809 us, about 970 times.
+  the segments of their range by a binary search over L1's windows, so their
+  cost grows only with the logarithm of the number of L1 segments. At 83,334
+  L1 segments and 1M records, through the C API at a 2 GHz cap, a point lookup
+  takes 0.95 us against 147 to 171 us in 1.4.0, 154 to 179 times faster, and a
+  point count 0.83 us against 809 us, about 970 times.
 - Creating an iterator (a slice, `point()`, `iter(log)`, `since()`) no longer
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
   same result. 1.4.0 counted on every creation, which grew with the L1
@@ -606,6 +617,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   there; the answer is unchanged.
 - A point lookup (`point()`, `log[ts]`, `ts in log`) holds at most 256 of the
   records at its timestamp; past that it streams them, as `equal()` does.
+  `log[ts]` still returns a list of every payload there.
   1.4.0 copied all of them before it returned the first: 24 MiB for a million
   records at one timestamp.
 - Open-ended reads (`all()`, `since()`, slices without an end), `min_ts()`,
@@ -751,7 +763,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   is counted once and dropped.
 - `close()` and `stop_maintenance()` return after the maintenance step in
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
-  Runs left behind stay readable, and `flush()` or the next
+  Runs left behind by `stop_maintenance()` stay readable, and `flush()` or the next
   `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
   after that start. C API: a write that waits for backpressure relief when
   `tl_maint_stop()` is called reports busy at once (the write is stored)
