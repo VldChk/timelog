@@ -69,11 +69,11 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   warning or signal handler. When that code lets it out, alone or in an exception group such as `asyncio.TaskGroup`
   raises, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one stored
   nothing but the rows an `extend()` note names. So `except* TimelogBusyError` never takes another write's for
-  this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
-  notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
-  `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
-  recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
-  notes it does not read, as below.
+  this one's. A group nested more than 100 deep, or one whose search would read more than a million of its members
+  and their notes, as a group whose tuples hold one member many times over can (the group's own notes do not count),
+  is not searched to its end and comes as `TimelogError` too, on every build. So does a group met when the stack is
+  nearly used up, which the search's recursion guard refuses; where that happens differs by build and thread. So
+  does a group with a member whose notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
   stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
@@ -107,8 +107,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
 - `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
-  `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
-  the request.
+  `flush`, `compact` and `maint_step` do not raise it. `compact` only records the request: on an open log it raises
+  nothing of its own, only what a signal handler raises during the call.
 - `extend()` never changes an error that other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the

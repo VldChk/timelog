@@ -341,11 +341,14 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
 - A write that fails with `MemoryError` because the log cannot grow its
-  payload table stores nothing, and `close()` no longer warns about
-  handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
+  payload table stores nothing, but an iterator given to `extend()` keeps the
+  chunks stored before the failed one, counted in the note; `close()` no
+  longer warns about handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
   payloads alive after `close()` and only emitted that `ResourceWarning`.
-- A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
-  part of it and leave every later flush failing.
+- A delete that the engine refuses with `MemoryError` changes nothing; 1.4.0
+  could apply part of it and leave every later flush failing. A `MemoryError`
+  that a signal handler raises can come from a delete that is applied: check
+  the range.
 - Deletes in time order no longer slow down as earlier deletes pile up before
   a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
   touched; a delete that lands before pending ones still shifts them once,
