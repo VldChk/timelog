@@ -17,7 +17,8 @@ Timelog is an in-memory, time-indexed multimap with L0/L1 layering.
 - Half-open interval semantics (`[t1, t2)`).
 - Immutable published storage objects.
 - Snapshot-consistent reads.
-- External single-writer requirement.
+- External single-writer requirement in the C API. The Python binding gives each engine call its turn, so Python
+  threads may write to one log.
 
 `Implementation note`
 - Publication uses short critical sections under the writer lock.
