@@ -1249,6 +1249,20 @@ tl_status_t tl_py_live_note_n(tl_py_handle_ctx_t* ctx, PyObject* const* objs, si
     }
     TL_PY_MUTEX_NOTE_STEPS(&ctx->live_lock, st == TL_OK ? n : 0);
     TL_PY_MUTEX_UNLOCK(&ctx->live_lock);
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Test seam (F-211): while TL_PY_TEST_NOTE_HOLD_US is set, a registration
+     * that may grow the table ends with a hold that long, detached: each chunk
+     * of a write of more than TL_PY_NOTE_CHUNK payloads, which registers them
+     * before it takes core_lock (py_timelog.c), so a test can run close() and
+     * reopen() in that window on any build. Set it only around such a write: a
+     * smaller write's second try registers under core_lock. Read on every
+     * call; unset, nothing detaches. */
+    if (grow && getenv("TL_PY_TEST_NOTE_HOLD_US") != NULL) {
+        Py_BEGIN_ALLOW_THREADS
+        tl_py_test_hold_env("TL_PY_TEST_NOTE_HOLD_US");
+        Py_END_ALLOW_THREADS
+    }
+#endif
     return st;
 }
 

@@ -161,3 +161,4 @@ d6b185694 none  # F-337, B4 of contract round 2 (u-core): tl_on_drop_fn's commen
 4cbdc7959 none  # F-341, F-342, F-348, F-042, unit C3 item 4 (u-core): seven sentences of timelog.h; nothing compiled changes
 05ed359a9 none  # F-341, F-342, F-348, F-042, F-332, unit C3 item 5 (u-core): docs sentences and the facade docstring of the adaptive window; nothing compiled changes
 4fc389865 none  # F-352, unit C3 item 2c's comment (u-core): tl_kmerge_iter_l1_stop's header names the segments its walk visits; nothing compiled changes
+c4a08abd3 none  # hooks-only seam (F-261, harness-q B5): the hold at the end of tl_py_live_note_n compiles only under TL_PY_MODULE_TEST_HOOKS; py_handle.c preprocessed without the macro is byte for byte the file before it

@@ -174,7 +174,8 @@ compatibility workflows' `freethreading-3.14t-ubuntu`, which runs
 `TL_REQUIRE_TEST_HOOKS=1`, so a seam test that finds no seam fails. No wheel
 defines it. The local matrix (`demo/ci/validate_matrix.py --tier full`) runs the
 seam tests in two legs: `py-314t-hooks` (3.14t) and `py-313-hooks` (3.13, a GIL build:
-`test_concurrency_stalls.py` and `test_ft_deadlocks.py`, whose free-threaded-only
+`test_concurrency_stalls.py`, `test_ft_deadlocks.py` and F-211's race test of
+`test_free_threading.py`; their free-threaded-only
 cases skip; the GIL halves of F-002 and F-003).
 
 ## Packaging and Release Workflows

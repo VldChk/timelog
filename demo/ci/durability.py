@@ -11,18 +11,21 @@ and a held one's refcount must be its baseline plus the references tp_traverse r
 follows docs/python-api.md and docs/errors-and-retry-semantics.md. Modes add adversity: threads (reader threads checked
 against commit windows; multi-writer phases on a free-threaded build), faults (a hook build's Timelog._test_alloc_faults
 fails a share of engine and binding allocations and iterator steps), interrupts (Ctrl-C in an extend generator, at a
-timer, during reads, and on a hook build in a backpressure wait and a busy flush), subinterp (3.14+: programs in
-concurrent subinterpreters), soak (a bounded live set must plateau) and rlimit (RLIMIT_AS pressure, a smoke).
+timer, during reads, and on a hook build in a backpressure wait and a busy flush), nomem (3.13+ with _testcapi:
+CPython's own allocations fail in windows once a write's input has raised), subinterp (3.14+: programs in concurrent
+subinterpreters), soak (a bounded live set must plateau) and rlimit (RLIMIT_AS pressure, a smoke).
 A failure prints FAILED durability:<seed>:<family>:<phase> - <why> and its replay line; the summary prints counts only.
 """
 from __future__ import annotations
 
 import _thread
 import argparse
+import builtins
 import concurrent.futures as cf
 import ctypes
 import dataclasses
 import gc
+import importlib.util
 import itertools
 import json
 import math
@@ -33,6 +36,7 @@ import re
 import signal
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import traceback
@@ -51,6 +55,8 @@ CHUNK = 1024                 # extend() commits this many rows at a time
 HB = 1 << 47                 # the band hostile __del__ writes in, [HB, HB + 2**32): no other write goes there
 MB = 1 << 44                 # the bands of multi-writer threads, 2**32 apart
 HOOKS = bool(getattr(timelog._timelog, "_TEST_HOOKS", False))
+TIMERS = hasattr(signal, "setitimer")   # SIGALRM's timer, which stream_ki, timer_ki and long_ki run on: where
+                                        # it is missing p_ki draws none of them and their floors do not apply
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
 MAIN = threading.get_ident()
 FREED: list[int] = []        # pids of P payloads whose __del__ ran
@@ -59,6 +65,7 @@ EXPORT_CHUNK = timelog._EXPORT_CHUNK   # the rows an export reads per step; odd 
 ACT: list = [None]           # what a hostile __del__ does while a call runs, else None
 DELIBERATE = "a hostile __del__ raised"
 TIMER = "timer_ki's Ctrl-C"  # the args of the KeyboardInterrupt timer_ki's handler raises: counted apart (dur-l-12)
+FRAMESIG = "frame_ki's Ctrl-C"   # and frame_ki's, raised in the facade's except clause (dur-q-8)
 UNRAISABLE: list[str] = []   # what a __del__ let out but the expected (unraisable(), dur-a-9)
 GC = [False]                 # a collection runs: its __del__ may come before the call's engine work, so it is idle
 gc.callbacks.append(lambda phase, info: GC.__setitem__(0, phase == "start"))
@@ -73,14 +80,21 @@ BOOST = {"stream": {"append": 10, "hold": 3, "finish": 3}, "ooo": {"ooo": 12, "e
          "policies": {"append": 8, "extend": 4, "bulk": 4, "stopstart": 2},
          "readers": {"hold": 8, "finish": 6, "reads": 6, "spans": 3}, "hostile": {"hostile": 8, "gc": 3},
          "errors": {"errors": 8, "edge": 6}}
-MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts": {"ki": 5}}
+MODE_PHASES = {"threads": {"threads": 5}, "faults": {"faults": 5}, "interrupts": {"ki": 5}, "nomem": {"nomem": 10}}
 # Reach floors per program of a batch (--floors), about a third of the lowest rate measured in 100 to 200 programs of
-# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build). Every run checks each
+# each mode: (counter, rate, the modes that must reach it, "+"-joined; "hooks" is a hook build, "timers" a platform
+# with signal.setitimer: a floor applies where its draw can happen, by the draw's own test). Every run checks each
 # floor at its rate times the programs, rounded up, the slice too: a seam that never fires fails it (dur-j-6). A run
 # of fewer than 100 programs skips a floor only on the builds SLICE_SKIP names for it, where an unmutated slice missed
 # it (dur-n-12): a build in the same words, its modes and "hooks", sorted and "+"-joined, "" for plain. A counter
 # counts outcomes, not draws (dur-j-9). stackends, edge_recursions and ki_long: at most a third of their lowest rate in
-# the slices below; ki_long's is 2 in 400 programs of the 3.13 hook build (dur-n-2, dur-n-7).
+# the slices below; ki_long's is 2 in 400 programs of the 3.13 hook build (dur-n-2, dur-n-7). ki_wait and ki_flush are
+# wait_ki's two windows, counted apart, and backpressure holds the waits of its log: a product whose writes never wait,
+# or whose busy flush never runs, fails a floor where no program fails (dur-q-5). ki_busy: a handler's busy error that
+# came out of either window as it is (dur-q-2). ki_frame: frame_ki's Ctrl-C in the facade's except clause, a third of
+# the lower rate of the 3.13 and 3.14t hook slices, 7 in 40 programs on each (dur-q-8). The nomem counters: a third of
+# the lower rate of 150 programs on the 3.13 and 3.14t hook builds; nomem_shared counts CPython's shared MemoryError in
+# an outcome's place (dur-q-3).
 FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02, ""), ("deletes", 3, ""),
           ("held_finished", .3, ""), ("spans", .2, ""), ("reopens", .05, ""), ("finalizer_closes", .01, ""),
           ("second_logs", .01, ""), ("reentrant_del", .3, ""), ("fold_exact", .9, ""), ("every_op", 10, ""),
@@ -91,19 +105,50 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("compactions", 1, ""), ("concurrent_reads", 50, "threads"), ("faults", 2, "faults"),
           ("ki", .25, "interrupts"), ("plateau_checks", 1, "soak"), ("rlimit_memerrors", 1, "rlimit"),
           ("append_obj", .015, ""), ("del_reopens", .15, ""), ("teardown_reopens", .2, ""), ("caller_busy", .015, ""),
-          ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts"),
-          ("ki_wait", .05, "interrupts+hooks"), ("ki_timer", .05, "interrupts"), ("stackends", .1, ""),
-          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks")]
+          ("skip_warnings", .005, ""), ("nomem", .5, "faults"), ("stream_ki", .05, "interrupts+timers"),
+          ("ki_wait", .025, "interrupts+hooks"), ("ki_flush", .025, "interrupts+hooks"),
+          ("ki_busy", .025, "interrupts+hooks"), ("backpressure", .1, "interrupts+hooks"),
+          ("ki_timer", .05, "interrupts+timers"), ("stackends", .1, ""),
+          ("nomem_sweeps", 1, "nomem"), ("nomem_windows", 25, "nomem"), ("nomem_memerrors", 15, "nomem"),
+          ("nomem_shared", 6, "nomem"), ("nomem_deletes", 4, "nomem"), ("nomem_open", .25, "nomem"),
+          ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers"), ("ki_frame", .05, "interrupts")]
 # Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
-SLICE_SKIP = {"capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
-              "del_reopens": {"interrupts"},                         # 3.13 Release, 1 of 10
-              "flush_races": {"faults+hooks+interrupts+threads"},     # 3.14t hooks, 4 of 10
-              "ki_long": {"faults+hooks+interrupts"},                # 3.13 hooks, 8 of 10
+SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 hooks: 3 in programs 1 to 40, 22 before
+              "caller_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
+              "capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
+              "del_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts"},   # 3.13
+              # Release, 1 of 10; both hook builds, see below: the closes of hostile drains, 0 to 278 a slice
+              "flush_races": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.14t hooks, 4 of 10
+              "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
+              "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
+              # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
+              "ki_timer": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "ki_wait": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "point_wide": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
-              "skip_warnings": {"interrupts+threads"},               # 3.14t Release 7, 3.14t-debug 10 of 10
-              "teardown_reopens": {"faults+hooks+interrupts+threads", "interrupts", "interrupts+threads"}}
+              "second_logs": {"faults+hooks+interrupts+threads"},    # 3.14t hooks: 5 of 39 at 1, no margin (dur-q-11)
+              "skip_warnings": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts",
+                                "interrupts+threads"},   # 3.14t Release 7, 3.14t-debug 10 of 10; 3.13 Release: 0 in
+              # programs 1 to 40 once caller() drew dur-q-8's kinds, 1 to 2 before
+              "teardown_reopens": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads", "interrupts",
+                                   "interrupts+threads"},
+              "worker_races": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"}}   # both, see below
 # pop_races: 3.14t hooks 1, 3.14t Release 6 and 3.14t-debug 9 of 10. teardown_reopens: 3.14t hooks 3; 3.12, 3.13 and
 # 3.14 Release 2, 1 and 2; 3.14t Release 2 of 10. No miss on 3.14 ASan or 3.14-debug, the py-asan and py-dbg builds.
+# harness-q's ten slices per hook build, seeds 5,000,000 to 5,009,039 at bcb7128: 3.13 hooks missed flush_races (1 < 2),
+# skip_warnings (0 < 1) and teardown_reopens (1 < 8; 1 to 208 a slice) once each, 3.14t hooks skip_warnings 4 times.
+# backpressure counts the waits of wait_ki's busy log, which follow the maintenance thread's pace: programs 1 to 40 at
+# 8f8ba46 counted 22 in one run on the 3.13 hook build and 3 < 4 in the next, the matrix's py-313-hooks leg; the ten
+# slices 22 to 25,023. 300 programs there: 93 to 333 against a floor of 30.
+# harness-q verify's 20 slices per hook build at 0668bb7, seeds 90,417,000 + 1,000k: 3.13 hooks missed del_reopens 4
+# times (0 to 2 < 6), 3.14t hooks del_reopens, ki_timer (1 < 2) and point_wide (0 < 2) once each, and ki_wait (0 < 1)
+# once in a second run of one of them. Programs 1 to 40 on 3.13 hooks count del_reopens 7 and 8 against 6.
+# harness-q round 2's ten slices per hook build, seeds 93,000,000 + 1,000k: 3.14t hooks missed worker_races (0 < 2) at
+# 93,000,000, 1 at 0668bb7's harness there, 3 to 11 in about 80 other slices: a draw of p_stopstart, 0.3 of its calls.
+# Ten more there, 94,000,000 + 1,000k: caller_busy 0 < 1 at 94,001,000, 14 at 0668bb7's harness. It counts caller(),
+# which p_errors draws at 0.3 of its calls: about 3 a slice, in the errors family's 4 programs, and by the weights none
+# in 4 to 5 percent of hook slices, 2 to 3 percent of the others. verify's 20 slices on 3.13 hooks at TIP's harness
+# missed both: caller_busy 0 < 1 at 90,431,000 and worker_races 1 < 2 at 90,424,000.
 
 
 class Loss(AssertionError):
@@ -222,13 +267,50 @@ class Drops(Exception):
         pass
 
 
+class SelfCopy(Exception):
+    """dur-q-8: a __copy__ that returns the error itself, so no copy can take a note."""
+
+    def __copy__(self):
+        return self
+
+
+class Refuses(KeyboardInterrupt):
+    """dur-q-8, the model's CRX: a stop whose __setattr__ drops every write, as a held error's copy can raise it."""
+
+    def __setattr__(self, name, value):
+        pass
+
+
+def plain_group(msg):
+    """dur-q-8: what asyncio.TaskGroup lets out, a group of ordinary errors: not another call's."""
+    return ExceptionGroup("tasks failed", [GenError(msg), ValueError("a lookup")])
+
+
+def deep_group(msg):
+    """dur-q-8: a group nested one level past the walk's bound, TL_PY_GROUP_DEPTH: too deep to search (docs)."""
+    e = GenError(msg)
+    for _ in range(101):
+        e = ExceptionGroup("a level", [e])
+    return e
+
+
+def wide_group(msg):
+    """dur-q-8: a group whose tuples share one member, so its walk reads 1,003,003 errors, past TL_PY_GROUP_VISITS:
+    too large to search (docs)."""
+    inner = ExceptionGroup("loads", [GenError(msg)] * 1001)
+    return ExceptionGroup("tasks failed", [inner] * 1001)
+
+
 NOTELESS = (Frozen, Tupled, lambda msg: Tupled(msg, "the caller's context"), ReadOnly, Drops)
 MINE = "extend(): the source went away"   # a note of the caller's own that starts as extend()'s
 # caller()'s kinds; FOREIGN: another call's outcome, which comes as TimelogError raised from it; the "+" kinds carry
 # another extend()'s note. The stack's end draws one of FOREIGN at one site and a "+" kind at each site (p_stackend).
 KINDS = ("busy", "group", "groupnote", "proxy", "nested", "mine", "future", "future+", "fetch", "fetch+", "memory",
-         "other+", "cached+", "noteless", "queued+", "stop+", "kept+")
-FOREIGN = ("busy", "group", "groupnote", "proxy")
+         "memory+", "other+", "cached+", "noteless", "queued+", "stop+", "kept+", "groupok", "selfcopy+", "crx+",
+         "deep", "wide", "surrogate+", "keptbare+")
+FOREIGN = ("busy", "group", "groupnote", "proxy", "deep", "wide")
+SURROGATE = "while loading \ud800 archive 7"   # a note UTF-8 cannot hold: kept as any note of the holder's (dur-q-8)
+TOOL_ID = 4   # frame_ki's sys.monitoring tool: not the debugger's, coverage's, profiler's or optimizer's
 
 
 class Proxy(ValueError):
@@ -266,6 +348,46 @@ def shared_memory_error():
         return e
     finally:
         del keep
+
+
+def unshared(e):
+    """CPython's shared MemoryError as no write may leave it (F-264, dur-r-1): with no note of a call and no cause.
+    CPython notes it itself where it cannot build an error some code raised, "Normalization failed: ..." (3.13.12 and
+    3.14.3, with no timelog code running); those notes, its context and its traceback go, for the next call."""
+    ns = [n for n in getattr(e, "__notes__", ()) if not str(n).startswith("Normalization failed: ")]
+    cause, e.__cause__, e.__context__, e.__traceback__, e.__suppress_context__ = e.__cause__, None, None, None, False
+    if hasattr(e, "__notes__"):
+        del e.__notes__
+    expect(not ns and cause is None, f"CPython's shared MemoryError changed: it took the notes {ns} and the cause "
+                                     f"{cause!r}")
+
+
+def unhandle(e=None):
+    """The thread's handled exception, sys.exception(), back to e: what CPython 3.13 left set goes (sweep())."""
+    ctypes.pythonapi.PyErr_SetHandledException(ctypes.py_object(e))
+
+
+FAR = 4096   # sweep(): the counting call's window opens after this many allocations, past any call's own
+COUNT = tuple(range(FAR))   # ints that exist: walking them allocates nothing
+
+
+def spare():
+    """How many allocations _testcapi.set_nomemory's open window still lets through: object() is one request, and
+    the loop makes none after its iterator, nor its return. FAR where no window is set."""
+    j = -1
+    try:
+        for j in COUNT:
+            object()
+    except MemoryError:
+        return j if j > 0 else 0
+    return FAR
+
+
+def memory_plus(msg):
+    """dur-q-1: a MemoryError that carries another extend()'s note, as a nested extend() out of memory lets out."""
+    e = MemoryError(msg)
+    e.add_note(NOTE.format(2048))
+    return e
 
 
 def expect(ok, why):
@@ -333,6 +455,21 @@ def edge_then(then, foreign):
     return judge
 
 
+def window_then(then, foreign):
+    """then under failing allocations (dur-q-3, D6): stored() and delete() read the rows back and judge the note. A
+    MemoryError or a SystemError may come in the outcome's place. An error that is not another call's may come as a
+    copy or as TimelogError raised from it: its copy or its notes write can fail, and where the write cannot list the
+    notes to keep, all go, so that another call's does not stay. Where the call's note went missing the input's error
+    may come as it is (docs)."""
+    def judge(e, m):
+        while type(e) is TimelogError and type(e.__cause__) is TimelogError:   # the write could not read the notes of
+            e = e.__cause__   # its own TimelogError, so one more takes them, raised from it
+        if not (isinstance(e, (MemoryError, SystemError)) or not foreign and e.__cause__ is not None
+                or m and note_of(e) is None) and then is not None:
+            then(e, m)
+    return judge
+
+
 def _rc(d, k):
     return sys.getrefcount(d[k])   # one expression for every measurement: the same temporaries each time
 
@@ -350,6 +487,8 @@ def unraisable(u):
 
 NOTE = "extend(): {} record(s) from this iterable were committed before this error; later records were not inserted"
 NOTE_RE = re.compile(re.escape(NOTE).replace(r"\{\}", r"(\d+)"))
+# the notes of a "+" kind: another extend()'s alone, after a note of the holder's own or before a later one (dur-q-3)
+PLUS = ((NOTE.format(2048),), ("while loading archive 7", NOTE.format(2048)), (NOTE.format(2048), "a retry's note"))
 
 
 def note_of(e):
@@ -465,6 +604,10 @@ class Program:
         self.win = [0, 0]
         self.ok: tuple = ()            # exceptions the running write may raise by design
         self.depth = None              # the stack's end: armed() makes the call this many json levels deep (edge())
+        self.window = None             # p_nomem: set_nomemory's (start, stop) once the input's error is raised;
+        self.opened, self.spare = False, None   # it was raised; what the counting call left of FAR allocations
+        self.mem = self.lastresort = None   # (set_nomemory, remove_mem_hooks); CPython's shared MemoryError
+        self.target = self.shape = None     # the sweep's log, and (rows, the row whose read raises) of each call
         self.stores: list[Store] = []
         self.act = self.hostile if self.family == "hostile" else None
         kinds = ["p", "p", "hp", "int", "imm", "h" if self.family == "hostile" else "p"]
@@ -663,6 +806,9 @@ class Program:
             self.armed(call)
             if not valid:
                 raise Loss(f"an invalid write of {len(rows)} row(s) was accepted")
+            if self.opened:   # its input raised and the call returned
+                raise Loss(f"a write under failing allocations returned: its input's error is lost, "
+                           f"{self.readback(s, rows, done[0])} of {len(rows)} rows stored")
         except TimelogBusyError:
             self.c["busy"] += 1
             self.c["busy_" + s.policy] += 1
@@ -685,6 +831,17 @@ class Program:
         n, note = len(rows), note_of(e)
         if note is not None and not extend:   # only extend() has a note, and an error carries only its call's (dur-n-9)
             raise Loss(f"a write of {n} row(s) raised {type(e).__name__} with an extend() note: another call's")
+        if self.opened:   # dur-q-3 (D6; docs, memory exhaustion): CPython may put a MemoryError or a
+            # SystemError in the outcome's place, and a note may be missing, never another call's: the rows are read
+            # back whatever comes, and a note is the call's own count
+            if not isinstance(e, ok + (KeyboardInterrupt,)):
+                raise Loss(f"a write of {n} row(s) raised {type(e).__name__}: {e}") from e
+            m = self.readback(s, rows, booked)
+            if (m != note if note is not None else m % CHUNK and m != n) if extend else m not in (0, n):
+                raise Loss(f"a {type(e).__name__} under failing allocations left {m} of {n} rows stored, note {note}")
+            self.c["nomem_memerrors"] += isinstance(e, MemoryError)
+            self.c["nomem_shared"] += e is self.lastresort
+            return m
         if self.depth is not None and isinstance(e, RecursionError):   # the stack's end, in place of the error it would
             self.c["edge_recursions"] += 1   # raise, with the call's note or none (docs): read back, extend() by chunks
             m = self.readback(s, rows, booked)
@@ -694,13 +851,15 @@ class Program:
         if isinstance(e, KeyboardInterrupt) or self.waitki and isinstance(e, (SystemExit, Signal)):
             self.c["ki"] += 1
             self.c["ki_timer"] += TIMER in e.args
+            self.c["ki_frame"] += FRAMESIG in e.args
             m = self.readback(s, rows, booked)
             # 7.1.4: an extend() Ctrl-C carries the note of what it stored, or none when it stored nothing or came just
             # after the call (dur-d-4). One from a write's wait or busy flush comes after its insert (7.1.1): the write
             # is stored, an extend() at least to the chunk that waited (dur-a-1). A handler's own exception there is
             # one too (dur-j-13).
-            if extend:
-                bad = (m != note if note is not None else m not in (0, n)) or (self.waitki and not m)
+            if extend:   # frame_ki's comes after the input's error, which took the note: whole chunks (dur-q-8)
+                bad = (m != note if note is not None else m not in (0, n) and FRAMESIG not in e.args) or (
+                    self.waitki and not m)
             else:
                 bad = m != n if self.waitki else m not in (0, n)
             if bad or (m % CHUNK and m != n):
@@ -739,9 +898,10 @@ class Program:
             raise Loss(f"a call's rows are stored out of order or twice: {sorted(+have)[:3]}")
         return m
 
-    def delete(self, s, t1, t2, call, valid=True, ok=()):
+    def delete(self, s, t1, t2, call, valid=True, ok=(), then=None):
         """Run one delete and apply it when it returned or raised TimelogBusyError (MemoryError under faults or what
-        ok= names: not applied; Ctrl-C, or RecursionError at the stack's end: read back, half applied is a loss)."""
+        ok= names: not applied; Ctrl-C, or RecursionError at the stack's end: read back, half applied is a loss).
+        then(error, 0) checks an error further, as write()'s does: a delete stores no row (dur-q-12)."""
         self.flushq(s)
         self.announce(1)
         applied = True
@@ -749,6 +909,8 @@ class Program:
             self.armed(call)
             if not valid:
                 raise Loss(f"an invalid delete [{t1}, {t2}) was accepted")
+            if self.opened:   # its bound or step raised
+                raise Loss(f"delete [{t1}, {t2}) under failing allocations returned: its input's error is lost")
         except TimelogBusyError:
             self.c["busy"] += 1
         except Loss:
@@ -757,8 +919,11 @@ class Program:
             if note_of(e) is not None:   # a delete has no note of its own: another call's (F-283, dur-l-7)
                 raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__} with an extend() note") from e
             edge = self.depth is not None and isinstance(e, RecursionError)   # the stack's end, as a Ctrl-C (dur-n-2)
-            if isinstance(e, KeyboardInterrupt) or edge:
-                self.c["edge_recursions" if edge else "ki"] += 1
+            win = self.opened   # under failing allocations whatever comes is read back too (dur-q-3)
+            if win and not isinstance(e, ok + (KeyboardInterrupt,)):
+                raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__}: {e}") from e
+            if isinstance(e, KeyboardInterrupt) or edge or win:
+                self.c["edge_recursions" if edge else "nomem_deletes" if win else "ki"] += 1
                 self.c["ki_timer"] += TIMER in e.args
                 # whole or not at all, each followed by what its drain queued, which ran after it (dur-n-1)
                 got = self.rows_of(s.log[t1:t2])
@@ -772,6 +937,8 @@ class Program:
                 applied = False
             else:
                 raise Loss(f"delete [{t1}, {t2}) raised {type(e).__name__}: {e}") from e
+            if then is not None:
+                then(e, 0)
         if applied:
             s.L.delete(t1, t2)
             self.c["deletes"] += 1
@@ -815,6 +982,12 @@ class Program:
             return call() if self.depth is None else self.at_depth(call)
         finally:   # no Ctrl-C of a timer's lands in the restore: it would leave the hostile action armed (dur-n-1)
             self.inflight = False
+            if self.window is not None and not was[1]:   # p_nomem: what the counting call left of its FAR
+                try:                                      # allocations (sweep()); then no failure outlives the call,
+                    if self.window[0] == FAR:             # and nothing here allocates before that
+                        self.spare = spare()
+                finally:
+                    self.mem[1]()
             self.arm(*was)
 
     def at_depth(self, call):
@@ -842,7 +1015,9 @@ class Program:
         """each() at each of the last 61 depths json reaches, its call made there (at_depth). 3.12 and 3.13 count C
         recursion: this thread. 3.14+ checks the stack itself: a 512 KiB thread, laid out alike every run. No module
         may be imported there: cut off, an import can leave CPython's lock held, and the process hangs at exit
-        (F-289), so every module this path reaches is imported before, and a new one fails the program."""
+        (F-289), so every module this path reaches is imported before, and a new one fails the program. So does
+        every import statement the package's own code runs there, of a module loaded or not: an earlier program of
+        the child may have loaded it, a user's process may not (dur-q-10)."""
         def sweep():
             lo, hi = 1, 2
             while fits(hi):
@@ -853,7 +1028,13 @@ class Program:
             for d in range(lo - 60, lo + 1):
                 self.depth = d
                 each()
-        mods, err = set(sys.modules), []
+        mods, err, ran, real = set(sys.modules), [], [], builtins.__import__
+
+        def spy(name, globals=None, *args, **kw):
+            if str((globals or {}).get("__name__", "")).partition(".")[0] == "timelog":
+                ran.append(name)
+            return real(name, globals, *args, **kw)
+        builtins.__import__ = spy
         try:
             if sys.version_info < (3, 14):
                 sweep()
@@ -872,9 +1053,10 @@ class Program:
                 if err:
                     raise err[0]
         finally:
-            self.depth = None
+            self.depth, builtins.__import__ = None, real
         self.c["stackends"] += 1
-        expect(set(sys.modules) <= mods, f"a call at the stack's end imported {sorted(set(sys.modules) - mods)}")
+        expect(not ran and set(sys.modules) <= mods,
+               f"a call at the stack's end imported {sorted({*ran} | set(sys.modules) - mods)}")
 
     def arm(self, act, on):
         ACT[0], self.inflight = act, on   # a timer's Ctrl-C lands only in the call
@@ -955,7 +1137,8 @@ class Program:
             raise Loss(f"len(log) is {n}, the ledger holds {s.L.n}")
 
     def check(self, full=True, fold=False):
-        ACT[0] = None
+        if ACT[0] is not None:   # one a phase left armed: this cleared it, so exact()'s guard never saw it (dur-q-7)
+            raise RuntimeError("the harness checks a log with a hostile __del__ action armed")
         if UNRAISABLE:
             raise Loss(f"a __del__ let out {UNRAISABLE[0]}")
         self.flushq(self.s)   # the effects of an armed read are booked by no write
@@ -1485,7 +1668,7 @@ class Program:
         self.stores.remove(u)
         self.close(u)
 
-    def caller(self, edge=()):
+    def caller(self, edge=(), windows=()):
         """Code a write calls lets an error out (dur-d-6), each kind at each site of caller_site in turn, or at the
         stack's end each (kind, site) of edge (p_stackend). The error: another write's TimelogBusyError, alone or two
         or fifty exception groups deep (F-265, F-276, F-285), in a group subclass that hides its members or is also a
@@ -1496,14 +1679,30 @@ class Program:
         another extend()'s note in its tuple (F-287); one other code holds: a failed Future's or one copy.copy cannot
         rebuild, with a note of its own (F-270-q4) or kept with another extend()'s, one whose copy has another type
         (F-270-q1), is a cached instance (F-273) or raises a Ctrl-C or an exit, made there or kept (F-274, F-275), or
-        CPython's shared MemoryError (F-264, F-270). The write stores nothing but the rows its own note names, another
-        write's busy error or a group with another extend()'s note comes as TimelogError raised from it, and an error
-        other code holds stays as it was."""
+        CPython's shared MemoryError (F-264, F-270), or a MemoryError with another extend()'s note, as a nested extend()
+        out of memory lets out, held or made in the raise (dur-q-1); a plain group of ordinary errors, held or made;
+        one whose __copy__ returns itself; one whose copy raises a stop that refuses the note; a group 101 deep, or
+        one whose walk reads a million errors, at one site a call; a note UTF-8 cannot hold; a kept stop without its
+        note (dur-q-8). The write stores nothing but the rows its own note names, another write's busy error or a
+        group with another extend()'s note comes as TimelogError raised from it, and an error other code holds stays
+        as it was. windows (p_nomem): one kind at one site, under each
+        window of failing allocations that starts between its raise and the call's end."""
         none, bt = self.pid_of(None), [0]
         b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"), {})
         a = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
         self.stores += [b, a]
         side = [b, a]   # and a log per warning hook: closed at the end, when no frame holds a payload of this phase
+        shared = self.lastresort = shared_memory_error()   # CPython's: no write may change it (unshared())
+        try:
+            unshared(shared)
+        except Loss:   # what a failed program before this one left on it
+            pass
+        if windows:   # the sweep's writes go to a log of its own, each with the same few rows; no hostile __del__ acts
+            kind0, site0, width, pinned, self.shape = windows
+            self.target = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
+            hostile, self.act = self.act, None
+            self.stores.append(self.target)
+            side.append(self.target)
         while not b.log.busy_events:   # its sealed queue full, no worker: each append is stored and raises busy
             bt[0] += 1
             self.write(b, [(bt[0], None)], lambda: b.log.append(bt[0], None))
@@ -1567,7 +1766,8 @@ class Program:
         def proxied():   # its next notes read fails, as at the stack's end or under memory exhaustion (F-288)
             w.fail = fail and fail()
             raise held
-        for kind, at in edge or [(k, None) for k in KINDS]:
+        for kind, at in edge or ([(kind0, site0)] if windows else [   # a million-error walk: at one site (dur-q-8)
+                (k, self.rng.choice((0, 1, 2, 3, 4, 7)) if k == "wide" else None) for k in KINDS]):
             held = fut = then = keep = w = knotes = None   # keep: a stop other code holds, which held's copy raises
             r, stop, notes = self.rng, self.rng.choice((GenError, KeyboardInterrupt)), []   # (F-275)
             if kind in ("busy", "group", "groupnote"):
@@ -1601,6 +1801,24 @@ class Program:
             elif kind == "mine":
                 act, ok = mine, (GenError,)
                 then = lambda e, m: expect(MINE in getattr(e, "__notes__", ()), "the caller's own note is gone")
+            elif kind == "memory+" and r.random() < .5:   # dur-q-1: made in the raise, as a nested extend() out of
+                make, cls, queue = memory_plus, MemoryError, []   # memory lets out: a fresh one comes, raised from it,
+                act, ok = popped if edge else made, (MemoryError,)   # with this call's note or none (F-264)
+                then = lambda e, m: expect(type(e) is MemoryError and type(e.__cause__) is MemoryError,
+                                           f"a MemoryError with another extend()'s note came as {type(e).__name__} "
+                                           f"raised from {e.__cause__!r}")
+            elif kind in ("deep", "wide"):   # too deep or too large to search: TimelogError raised from it (docs)
+                make, cls, queue = deep_group if kind == "deep" else wide_group, ExceptionGroup, []
+                act, ok = popped if edge else made, (TimelogError,)
+                then = lambda e, m: expect(type(e) is TimelogError and type(e.__cause__) is ExceptionGroup,
+                                           f"a group too deep or large to search came as {type(e).__name__} raised "
+                                           f"from {e.__cause__!r}")
+            elif kind == "groupok" and r.random() < .5:   # made in the raise, a TaskGroup's: never another call's,
+                make, cls, queue = plain_group, ExceptionGroup, []   # so itself with the note, or where the facade's
+                act, ok = popped if edge else made, (ExceptionGroup,)   # except clause holds it a copy raised from it
+                then = lambda e, m: expect(   # (F-270; sites 5 and 6)
+                    type(e) is ExceptionGroup and (e.__cause__ is None or type(e.__cause__) is ExceptionGroup),
+                    f"a plain group came as {type(e).__name__} raised from {e.__cause__!r}")
             elif kind == "noteless" and r.random() < .5 or kind == "queued+":   # made in the raise: TimelogError takes
                 make = r.choice(NOTELESS) if kind == "noteless" else (   # a note from it; F-287-raised: one whose
                     lambda msg: Tupled(msg, ("the caller's context", NOTE.format(2048))))   # tuple holds another's
@@ -1620,6 +1838,8 @@ class Program:
                     held = Fetch("s3://bucket/x", 503)
                 elif kind == "memory":
                     held = shared_memory_error()
+                elif kind == "memory+":   # dur-q-1: one other code holds, with the note of the extend() that raised it
+                    held = MemoryError("upstream down")
                 elif kind == "other+":
                     held = CopyOther("upstream down")
                 elif kind == "cached+":
@@ -1628,60 +1848,164 @@ class Program:
                     held = r.choice(NOTELESS)("upstream down")
                 elif kind == "stop+":   # its copy raises a Ctrl-C or an exit made there (F-274)
                     held = CopyStops("upstream down", r.choice((KeyboardInterrupt, SystemExit)))
-                else:   # its copy raises one other code keeps, with the note of the call it stopped (F-275)
-                    keep = r.choice((KeyboardInterrupt(), SystemExit(3), Halt("shutting down", 3)))
-                    keep.add_note(NOTE.format(2048))
+                elif kind == "groupok":   # dur-q-8: a TaskGroup's, which a copy of its type takes the note on
+                    held = plain_group("upstream down")
+                elif kind == "selfcopy+":
+                    held = SelfCopy("upstream down")
+                elif kind == "crx+":   # its copy raises a stop made there that refuses the note
+                    held = CopyStops("upstream down", Refuses)
+                elif kind == "surrogate+":
+                    held = GenError("upstream down")
+                    held.add_note(SURROGATE)
+                else:   # its copy raises one other code keeps, with the note of the call it stopped (F-275) or without
+                    keep = r.choice((KeyboardInterrupt(), SystemExit(3), Halt("shutting down", 3)))   # (dur-q-8)
+                    if kind == "kept+":
+                        keep.add_note(NOTE.format(2048))
                     held = CopyStops("upstream down", keep)
-                if kind.endswith("+"):   # kept for a report, with the note of the extend() that raised it first
-                    held.add_note(NOTE.format(2048))
+                if kind.endswith("+"):   # kept for a report, with the note of the extend() that raised it first,
+                    for n in r.choice(PLUS):   # alone, after a note of its own or before a later one (dur-q-3)
+                        held.add_note(n)
                 elif kind in ("future", "fetch"):   # with a note of its own, a list its copy shares (F-270-q4)
                     held.add_note("while loading archive 7")
                 notes = list(getattr(held, "__notes__", ()))
                 # a copy of its type takes a note; TimelogError where copy.copy cannot rebuild it, its copy has another
                 # type (F-270-q1) or is shared (F-273), or no note can go on it (F-272)
-                want = type(held) if type(held) in (GenError, MemoryError) else TimelogError
+                want = type(held) if type(held) in (GenError, MemoryError, ExceptionGroup) else TimelogError
                 ok, then = (type(held), want), lambda e, m: kept(held, notes, e, m, want)
+                if kind == "surrogate+":   # what comes keeps the holder's own notes, then the call's (docs)
+                    ok, then = ok, lambda e, m: (kept(held, notes, e, m, want), expect(
+                        e is held or getattr(e, "__notes__", None) == [n for n in notes if not NOTE_RE.fullmatch(n)]
+                        + [NOTE.format(m)] * bool(m), f"the holder's notes {notes} came as "
+                                                      f"{getattr(e, '__notes__', None)}"))
                 if kind == "stop+":   # in its place, chained to it; at the stack's end it can count as held: then a
                     ok, then = (held.stop,), lambda e, m: (same(held, notes), expect(   # copy raised from it (docs)
                         type(e) is held.stop and (e.__context__ is held or (
                             bool(edge) and type(e.__cause__) is held.stop and e.__cause__.__context__ is held)),
                         f"{type(e).__name__} came for the {held.stop.__name__} the copy raised"))
+                elif kind == "crx+":   # it cannot take the note: TimelogError raised from it, the input's error its
+                    ok, then = (TimelogError,), lambda e, m: (same(held, notes), expect(   # context (docs, F-274)
+                        type(e) is TimelogError and type(e.__cause__) is Refuses and e.__cause__.__context__ is held,
+                        f"a stop that refuses the note came as {type(e).__name__} raised from {e.__cause__!r}"))
                 elif keep is not None:   # in its place, as any error other code holds
-                    knotes, kwant = list(keep.__notes__), TimelogError if type(keep) is Halt else type(keep)
+                    knotes = list(getattr(keep, "__notes__", ()))
+                    kwant = TimelogError if type(keep) is Halt else type(keep)
                     ok, then = (type(keep), kwant), lambda e, m: (same(held, notes), kept(keep, knotes, e, m, kwant))
+            popper = act is popped
             if edge:   # a RecursionError there is judged by stored() and delete(); an error that is not another call's
                 ok, then = ok + (TimelogError,), edge_then(then, kind in FOREIGN)   # may come as TimelogError (docs)
+            elif windows:   # a MemoryError or CPython's SystemError may come in the outcome's place (window_then)
+                ok, then = ok + (TimelogError, MemoryError, SystemError), window_then(then, kind in FOREIGN)
             act = act if edge else self.counted("caller_" + kind, act)   # at the edge no frame comes between the
             # raise and the write: with counting frames there, no raise reached the depths where neither a copy nor
             # TimelogError can be built (F-287)
 
+            if windows:   # the window opens when the input's error leaves act
+                act = self.opening(act)
+
             def one(site):   # every kind at every site: a delete's error never carries a note (F-283, dur-l-7)
-                if act is popped:   # made on the thread that raises it: 3.14t counts one another thread made as held
+                if popper:   # made on the thread that raises it: 3.14t counts one another thread made as held
                     queue[:] = [make("upstream down")]
+                was = [(x, xs, x.__cause__, x.__suppress_context__, x.__context__)
+                       for x, xs in ((held, notes), (keep, knotes)) if x is not None]
+                # p_nomem, half of its sweeps: 16 MemoryErrors live, so CPython's free list of them is empty and a
+                # failed allocation raises its shared one (tl_py_made's branch for it, dur-r-1); and 2,100 tuples of
+                # each length up to 3, past CPython's free lists of them, so tl_py_notes' copy of a short list of
+                # notes allocates, and a window can fail it
+                pins = [MemoryError() for _ in range(16)] + [tuple([i] * n) for n in (1, 2, 3) for i in range(2100)] \
+                    if windows and pinned else None
                 side.extend(self.caller_site(site, act if edge else self.counted(f"caller_site{site}", act), ok, then))
+                del pins
                 if w is not None:
                     w.fail = None
-                for x, xs in ((held, notes), (keep, knotes)):   # an error other code holds stays as it was
-                    if x is not None:
-                        same(x, xs)
-                # F-274-p2: no write sets a context on a stop other code holds; in the facade's except clauses (1, 4,
-                # 6, 7) the copy's own raise of it chains it, as Python does
-                if keep is not None and site not in (1, 4, 6, 7):
-                    expect(keep.__context__ is None,
-                           f"a stop other code holds changed: its __context__ became {keep.__context__!r}")
+                ctx = held.__context__ if held is shared else None
+                unshared(shared)
+                if held is shared and not windows:   # the context a raise gave it stays for the check below; under a
+                    held.__context__ = ctx           # window CPython raises it anew, in whatever is handled then
+                # An error other code holds stays as it was: its notes, and its cause and context too (dur-q-4).
+                # F-274-p2: no write sets a context on one. Python does where a raise runs in an except clause: the
+                # copy's own raise of a stop in the facade's (1, 4, 6, 7), a warning hook's raise of the error in 6.
+                for x, xs, cause, sup, ctx in was:
+                    same(x, xs)
+                    expect(x.__cause__ is cause and x.__suppress_context__ is sup,
+                           f"an error other code holds changed: its __cause__ became {x.__cause__!r}, "
+                           f"__suppress_context__ {x.__suppress_context__}")
+                    expect(x.__context__ is ctx or site in ((1, 4, 6, 7) if x is keep else (6,)),
+                           f"{'a stop' if x is keep else 'an error'} other code holds changed: its __context__ became "
+                           f"{x.__context__!r}")
                 # a raise left the frames of that write and their rows on them; object's setattr, as an error's own may
                 # refuse or drop the write (F-272)
                 for x in (held, keep):
                     if x is not None:
                         object.__setattr__(x, "__traceback__", None)
                         object.__setattr__(x, "__context__", None)
-            for site in range(8) if at is None else (at,):
+            if windows:
+                self.sweep(lambda: one(at), width)
+            for site in () if windows else range(8) if at is None else (at,):
                 self.edge(lambda: one(site)) if edge else one(site)
         held = fut = act = then = keep = w = None
+        if windows:
+            self.target, self.shape, self.act = None, None, hostile
         self.check(full=False)
         for t in side:
             self.stores.remove(t)
             self.close(t)
+
+    def p_nomem(self):
+        """dur-q-3 (D6): one write or delete of caller(), a kind at a site, whose input's error leaves it while
+        CPython's allocations fail (_testcapi.set_nomemory): one, two or three in a row, or all to the call's end,
+        from each start between the raise and the call's end. The notes core, the facade's except clauses and CPython's
+        own unwinding run there. Whatever comes, the rows are read back: a note is the call's own count or missing,
+        an error other code holds and CPython's shared MemoryError stay as they were, and the process lives. The call:
+        most often an extend() generator that stored a chunk, whose error takes its note; else a few rows and no note.
+        Half of the sweeps run with CPython's free list of MemoryErrors empty (caller()). main() refuses the mode
+        before 3.13 and without _testcapi."""
+        try:
+            from _testcapi import remove_mem_hooks, set_nomemory
+        except ImportError:   # main() refuses the mode there
+            return
+        r, self.mem = self.rng, (set_nomemory, remove_mem_hooks)
+        kind = r.choice([k for k in KINDS if k != "wide"])   # a walk of a million errors under each window: too slow
+        site = r.choice((0, 0, 0, 1, 2, 3, 4, 7))   # not the warning hooks: logs of their own
+        shape = (CHUNK + 2, CHUNK + 1) if site == 0 and r.random() < .7 else (r.randint(2, 6), 1)
+        width = r.choice((1, 2, 3, 0))
+        self.caller(windows=(kind, site, width, r.random() < .5, shape))
+
+    def sweep(self, each, width):
+        """each() under every window of width failing allocations, 0 for all to the call's end, that starts in the
+        call: at each allocation it makes after the raise, which a first call counts (armed()), at most 512."""
+        def under(k, w):
+            self.window, self.spare = (k, k + w if w else 0), None
+            try:
+                each()
+            except Loss as e:
+                raise Loss(f"{e} [allocations {k + 1} to {k + w if w else 'the end'} after the raise fail]"
+                           if k < FAR else str(e)) from e
+            finally:
+                self.window, self.opened = None, False
+            self.c["nomem_windows"] += k < FAR
+            if sys.exception() is not handled:   # CPython 3.13 leaves the thread's handled exception set where an
+                self.c["nomem_handled"] += 1     # except clause past code unit 256 re-raises and an allocation fails,
+                unhandle(handled)                # with no timelog code running: the next raise would take it as context
+        handled = sys.exception()
+        under(FAR, 0)   # the counting call: its window opens past it, and armed() reads what it left
+        n = FAR - self.spare if self.spare is not None else 0
+        self.c["nomem_capped"] += n > 512
+        for k in range(min(n, 512) + 1):
+            under(k, width)
+        self.c["nomem_sweeps"] += 1
+        self.c["nomem_open"] += not width
+
+    def opening(self, act):
+        """act, whose error opens the window as it leaves: the allocations after the first self.window[0] fail, up to
+        the self.window[1]-th or, at 0, to the call's end, as _testcapi.set_nomemory counts them from here."""
+        def run():
+            try:
+                act()
+            except BaseException:
+                self.opened = True
+                self.mem[0](*self.window)
+                raise
+        return run
 
     def counted(self, key, f):
         """f, counted under key each time it runs: a reach counter of outcomes, not draws (dur-j-9)."""
@@ -1699,10 +2023,11 @@ class Program:
         hook of the warning of a skipped row at extend()'s close, after the unit warning, an error, stopped the stream
         at row i (6, F-269, F-271); or a facade delete whose bound runs it from its __class__, which isinstance()
         reads, or its __index__ (7, F-282)."""
-        s, r = self.s, self.rng
-        k = 1 if site in (3, 4, 7) else r.randint(1, 3 * CHUNK)   # an append's timestamp, a step or a bound: one row,
-        rows = [(t, self.pay()) for t in self.tss(k)]             # as each depth of the stack's end makes its own
-        i = r.randrange(len(rows))
+        s, r = self.target or self.s, self.rng
+        # an append's timestamp, a step or a bound: one row, as each depth of the stack's end makes its own
+        k = 1 if site in (3, 4, 7) else self.shape[0] if self.shape else r.randint(1, 3 * CHUNK)
+        rows = [(t, self.pay()) for t in self.tss(k)]
+        i = min(self.shape[1], len(rows) - 1) if self.shape else r.randrange(len(rows))
         if site == 0:
             def gen():
                 yield from rows[:i]
@@ -1751,7 +2076,7 @@ class Program:
                     return int.__repr__(self)
             x, y = sorted((self.pick(s), self.pick(s)))
             step = Step(r.choice((1, 2)))
-            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, step)), ok=ok)
+            self.delete(s, x, y, lambda: operator.delitem(s.log, slice(x, y, step)), ok=ok, then=then)
         elif site == 7:
             how = r.randrange(2)
 
@@ -1779,7 +2104,7 @@ class Program:
                             (TL_TS_MIN, y, lambda: s.log.delete_before(Bound(y))),
                             (x, TL_TS_MAX, lambda: operator.delitem(s.log, slice(Bound(x), None))),
                             (TL_TS_MIN, y, lambda: operator.delitem(s.log, slice(None, Bound(y))))][r.randrange(9)]
-            self.delete(s, t1, t2, call, ok=ok)
+            self.delete(s, t1, t2, call, ok=ok, then=then)
         else:
             u = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})   # its time-unit warning: once
             self.stores.append(u)
@@ -2402,8 +2727,9 @@ class Program:
         """Ctrl-C: inside an extend() generator, at a timer during a write or a delete, during a read; on a hook build
         in a backpressure wait and in the flush of busy_policy="flush"."""
         s, r = self.s, self.rng
-        f = r.choice([0, 2] + [1, 5] * hasattr(signal, "setitimer") + [3, 4] * HOOKS)
-        where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream")[f]
+        f = r.choice([0, 2, 6] + [1, 5] * TIMERS + [3, 4] * HOOKS)
+        where = ("in a generator", "at a timer", "in a read", "in a wait", "in a busy flush", "in a C stream",
+                 "in the facade's except clause")[f]
         self.say(f"Ctrl-C {where}")
         if f == 0:
             rows = [(t, self.pay()) for t in self.tss(r.randint(1, 4 * CHUNK))]
@@ -2433,8 +2759,46 @@ class Program:
             it.close()
         elif f == 5:
             self.stream_ki()
+        elif f == 6:
+            self.frame_ki(s)
         else:
             self.wait_ki(busyflush=f == 4)
+
+    def frame_ki(self, s):
+        """dur-q-8, the model's FrameSig: a Ctrl-C in the facade's except clause after an extend() input's error, once
+        the C part stored its chunks: sys.monitoring's EXCEPTION_HANDLED, set for the call alone, raises it as the
+        facade's extend() takes the input's error. It comes with no note: the rows are read back, whole chunks
+        (docs, Ctrl-C). Where another tool holds TOOL_ID, as a coverage run's may, nothing is drawn."""
+        mon, code = sys.monitoring, Timelog.extend.__code__
+        try:
+            mon.use_tool_id(TOOL_ID, "durability")
+        except ValueError:
+            return
+        rows = [(t, self.pay()) for t in self.tss(self.rng.randint(1, 3 * CHUNK))]
+        i = self.rng.randrange(len(rows) + 1)
+
+        def gen():
+            yield from rows[:i]
+            raise GenError("the source went away")
+
+        me = threading.get_ident()   # the events are the process's: another thread's extend() runs on
+
+        def handled(c, _, e):
+            if c is code and type(e) is GenError and threading.get_ident() == me:
+                raise KeyboardInterrupt(FRAMESIG)
+
+        def call():
+            mon.set_events(TOOL_ID, mon.events.EXCEPTION_HANDLED)
+            try:
+                return s.log.extend(gen())
+            finally:
+                mon.set_events(TOOL_ID, 0)
+        mon.register_callback(TOOL_ID, mon.events.EXCEPTION_HANDLED, handled)
+        try:   # GenError, its note on it, where the Ctrl-C did not land: ki_frame's floor sees it
+            self.write(s, rows, call, extend=True, ok=(GenError,))
+        finally:
+            mon.register_callback(TOOL_ID, mon.events.EXCEPTION_HANDLED, None)
+            mon.free_tool_id(TOOL_ID)
 
     def stream_ki(self):
         """F-267: a Ctrl-C while a sized extend()'s C stream runs, which runs no bytecode, stops it at its next chunk,
@@ -2534,16 +2898,34 @@ class Program:
         each drop), a write waits for backpressure relief or runs the busy flush, and a Ctrl-C lands there (one that
         comes after the write returned is dropped), or what a server's handler raises: SystemExit, or an error of its
         own (dur-j-13). The write, an append, a bulk_append or an extend(), is stored, an extend() up to its note
-        (stored())."""
+        (stored()). Or the handler writes to a busy log of its own and lets that write's TimelogBusyError out
+        (dur-q-2): from an append's, a bulk_append's or a delete's wait or busy flush it comes as it is, and the write
+        is stored or the delete applied (docs); an extend()'s is the facade's to convert, so none is drawn there. The
+        two windows count apart, ki_wait and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
         r, done, errs = self.rng, threading.Event(), []
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
-        stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal))
+        stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal, TimelogBusyError))
+        none, bt = self.pid_of(None), [0]
+        if stop is TimelogBusyError:   # its sealed queue full, no worker: each append is stored and raises busy
+            n = r.choice((1, 64, 0))   # 0: deletes, delete_range() or the facade's del log[a:b], whose tombstones seal
+            dl = n == 0 and r.random() < .5
+            b = Store(Timelog(maintenance="disabled", sealed_max_runs=1, memtable_max_bytes=256, busy_policy="raise"),
+                      {})
+            self.stores.append(b)
+            while not b.log.busy_events:
+                bt[0] += 1
+                self.write(b, [(bt[0], None)], lambda: b.log.append(bt[0], None))
 
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
+                if stop is TimelogBusyError:
+                    bt[0] += 1
+                    b.L.add(bt[0], none)
+                    b.log.append(bt[0], None)
                 raise stop
-        os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(r.choice((50_000, 200_000)))
+        hold = r.choice((50_000, 200_000))   # deletes: 4,096 delete() calls to the seal outlast 0.2 s; the flush
+        os.environ["TL_PY_TEST_DROP_HOLD_US"] = str(hold if n or busyflush else 2_000_000)   # must still be parked
         old = signal.signal(signal.SIGINT, handler)
         try:
             t = Store(Timelog(busy_policy="silent" if not busyflush else "flush", sealed_max_runs=1,
@@ -2568,13 +2950,24 @@ class Program:
                     while not done.wait(0.001):
                         if Timelog._test_holds() > holds and t.log.stats()["operational"][ev] > 0:
                             time.sleep(0.02)
-                            signal.pthread_kill(MAIN, signal.SIGINT)
+                            _thread.interrupt_main(signal.SIGINT)   # Windows has no pthread_kill (COORD-33)
                             return
                 except BaseException as e:   # noqa: BLE001 - reported by the main thread (dur-j-7)
                     errs.append(f"{type(e).__name__}: {e}")
 
             def waited(e, m):   # an outcome, not a draw: the call it interrupted waited (dur-j-9)
-                self.c["ki_wait"] += t.log.stats()["operational"][ev] > ev0
+                hit = t.log.stats()["operational"][ev] > ev0
+                self.c["ki_flush" if busyflush else "ki_wait"] += hit
+                self.c["ki_busy"] += hit and isinstance(e, TimelogBusyError)
+
+            def asis(call):   # write() takes a TimelogBusyError as the write's own, stored: here it is the handler's
+                def run():
+                    try:
+                        call()
+                    except TimelogBusyError as e:
+                        waited(e, n)
+                        raise
+                return run
             holds = Timelog._test_holds()
             k = threading.Thread(target=kick)
             k.start()
@@ -2584,14 +2977,20 @@ class Program:
                 self.waitki = True
                 # A write waits by about the 6,000th row or never: one that runs past the one parked flush meets no
                 # wait, and the loop held up to 30,000,000 rows (COORD-28). A budget of 60,000 rows ends it.
-                for _ in range(min(20_000, 60_000 // n)):
-                    rows = [(ts + j, self.pay()) for j in range(n)]
-                    tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                for _ in range(min(20_000, 60_000 // (n or 1))):
                     ev0 = t.log.stats()["operational"][ev]
-                    self.write(t, rows, (lambda: t.log.append(*rows[0])) if n == 1 else
-                               (lambda: t.log.bulk_append(tl, objs)) if n == 64 else (lambda: t.log.extend(rows)),
-                               extend=n == 1500, then=waited)
-                    ts += n
+                    if not n:   # a delete waits too, at its 4,096th tombstone: applied, its busy error as it is
+                        x = ts
+                        self.delete(t, x, x + 1, asis((lambda x=x: t.log.delete_range(x, x + 1)) if dl else
+                                                      (lambda x=x: t.log.__delitem__(slice(x, x + 1)))))
+                        ts += 1
+                    else:
+                        rows = [(ts + j, self.pay()) for j in range(n)]
+                        tl, objs = array("q", [x for x, _ in rows]), [o for _, o in rows]   # built before the call
+                        self.write(t, rows, asis((lambda: t.log.append(*rows[0])) if n == 1 else
+                                                 (lambda: t.log.bulk_append(tl, objs)) if n == 64 else
+                                                 (lambda: t.log.extend(rows))), extend=n == 1500, then=waited)
+                        ts += n
                     if t.log.stats()["operational"][ev]:
                         break
                 else:   # no write waited: a miss, not a loss
@@ -2606,9 +3005,11 @@ class Program:
         finally:
             del os.environ["TL_PY_TEST_DROP_HOLD_US"]
             signal.signal(signal.SIGINT, old)
+        self.c["backpressure"] += t.log.stats()["operational"]["backpressure_waits"]
         self.check()
-        self.stores.remove(t)
-        self.close(t)
+        for x in (t, b) if stop is TimelogBusyError else (t,):
+            self.stores.remove(x)
+            self.close(x)
 
     # ---- threads ------------------------------------------------------------------------------------------------
     def p_threads(self):
@@ -2990,6 +3391,8 @@ def run_one(seed, modes=(), verbose=False):
     of a batch child: its payload ids start from its seed, and what earlier programs left dies before it starts, with
     no hostile action armed (dur-l-2)."""
     p, modes = None, tuple(m for m in modes if m != "subinterp")
+    if "nomem" in modes:   # what a failed program before this one left set (sweep())
+        unhandle()
     PIDS[0] = itertools.count((seed << 32) + 1)
     gc.collect()
     FREED.clear()
@@ -3124,10 +3527,11 @@ def batch(a, modes):
           f"{' with hooks' if HOOKS else ''}; families " + ", ".join(f"{k} {v}" for k, v in sorted(fams.items())))
     print("reach: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     own, build = modes & {"soak", "rlimit"}, "+".join(sorted(modes | {"hooks"} if HOOKS else modes))   # own: not
-    low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS   # programs, only their floors
-           if (m in own if own else all(x in modes or x == "hooks" and HOOKS for x in m.split("+") if x))
+    has = {"hooks": HOOKS, "timers": TIMERS}                                           # programs, only their floors
+    low = [f"{k} {total[k]} < {math.ceil(rate * len(done))}" for k, rate, m in FLOORS
+           if (m in own if own else all(x in modes or has.get(x) for x in m.split("+") if x))
            and not (len(done) < 100 and build in SLICE_SKIP.get(k, ())) and total[k] < math.ceil(rate * len(done))]
-    if a.floors and low:
+    if a.floors and low and not (a.stop and failed):   # a run --stop cut short judges no floor: it ran a part
         print("FAILED durability:floors - reach below its floor: " + "; ".join(low))
     return 1 if fails or unrun and not (a.stop and failed) or (a.floors and low) else 0
 
@@ -3140,18 +3544,30 @@ def main():
     ap.add_argument("--seed", type=int, help="replay one program in this process, its phases printed")
     ap.add_argument("--first", type=int, default=1)
     ap.add_argument("--count", type=int, default=40)
-    ap.add_argument("--modes", default="", help="comma list: threads, faults, interrupts, subinterp, soak, rlimit")
+    ap.add_argument("--modes", default="",
+                    help="comma list: threads, faults, interrupts, nomem, subinterp, soak, rlimit")
     ap.add_argument("--jobs", type=int, default=1, help="child processes at once")
     ap.add_argument("--stop", action="store_true", help="stop at the first failing program")
     ap.add_argument("--floors", action="store_true", help="fail when a reach counter is below its floor")
     ap.add_argument("--timeout", type=int, default=600, help="seconds a program may take before it counts as hung")
     a = ap.parse_args()
     modes = {m for m in a.modes.split(",") if m}
-    unknown = modes - {"threads", "faults", "interrupts", "subinterp", "soak", "rlimit"}
+    unknown = modes - {"threads", "faults", "interrupts", "nomem", "subinterp", "soak", "rlimit"}
     if unknown:
         ap.error(f"unknown modes {sorted(unknown)}")
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        print("FAILED durability:setup - a free-threaded build needs 3.14 or later: before it an error that must "
+              "change comes as TimelogError, which the docs allow and the oracle reads as a loss")
+        return 1
     if "faults" in modes and not HOOKS or "subinterp" in modes and sys.version_info < (3, 14):
         print(f"FAILED durability:setup - modes {sorted(modes)} need a hook build and 3.14+ for subinterp")
+        return 1
+    if "nomem" in modes and (sys.version_info < (3, 13) or importlib.util.find_spec("_testcapi") is None):
+        # 3.12 never returns from an except clause past code unit 256 while every allocation fails (CPython 3.12.13,
+        # Python/ceval.c, exception_unwind: the failed int of the handler's lasti jumps back to it), and kept a
+        # write's input error alive past the call under two failing allocations, which 3.13 and 3.14t do not
+        print("FAILED durability:setup - mode nomem needs CPython 3.13 or later with its _testcapi module "
+              "(set_nomemory)")
         return 1
     if a.seed is not None:
         line, c = run_one(a.seed, modes, verbose=True)
