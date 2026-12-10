@@ -2663,6 +2663,20 @@ def test_f125_type_and_overflow_errors_name_the_parameter(kwargs, exc, name):
         Timelog(maintenance="disabled", **kwargs)
 
 
+@pytest.mark.parametrize("min_ts, exc", [("a", TypeError), (1.5, TypeError), (2**63, OverflowError)])
+def test_f339_min_ts_errors_name_the_option(min_ts, exc):
+    # F-339 (S4): the facade converts min_ts itself, and its errors named no option: "'str' object cannot be
+    # interpreted as an integer", "timestamp 9223372036854775808 is outside int64 range [...]". The types stay.
+    with pytest.raises(exc, match=r"^Timelog\(\) min_ts: ") as ei:
+        Timelog(maintenance="disabled", min_ts=min_ts)
+    assert ei.type is exc
+    log = Timelog(maintenance="disabled")
+    log.close()
+    with pytest.raises(exc, match=r"^Timelog\(\) min_ts: ") as ei:
+        log.reopen(min_ts=min_ts)
+    assert ei.type is exc and log.closed
+
+
 def test_f098_with_on_a_never_initialised_log_raises():
     # CP3-A-7: __enter__ checked only `closed`, which __new__ leaves 0, so `with Timelog.__new__(Timelog):` entered a
     # log that reports itself closed (F-101 item 4).

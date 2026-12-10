@@ -1022,6 +1022,10 @@ mut("F-355", "py", "killed",
      "    (void)module;   /* MUTANT: m_free frees nothing */\n"),
     why="an exec that failed after the error classes were made leaves them alive once the module is gone "
         "(f355_a_failed_exec_frees_its_error_classes_with_the_module)")
+mut("F-339", "py", "killed",
+    ("python/timelog/__init__.py", '            raise type(e)(f"Timelog() min_ts: {e}") from None\n',
+     "            raise   # MUTANT: no option named\n"),
+    why="a bad min_ts raises without naming the option (test_f339_min_ts_errors_name_the_option)")
 mut("F-113-no-realloc", "core", "killed",
     (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
      "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),

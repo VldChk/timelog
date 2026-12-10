@@ -339,7 +339,12 @@ class Timelog(_CTimelog):
         if not isinstance(mostly_ordered_default, bool):
             raise TypeError("mostly_ordered_default must be bool")
         min_ts = options.pop("min_ts", None)
-        min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
+        try:
+            min_ts_val = None if min_ts is None else _coerce_ts(min_ts)
+        except (TypeError, ValueError, OverflowError) as e:   # named as the native options' errors are (F-339)
+            if type(e) not in (TypeError, ValueError, OverflowError):
+                raise
+            raise type(e)(f"Timelog() min_ts: {e}") from None
         # saved is what reopen() starts from (F-121): the options of this open, each group dict copied, so a caller
         # reusing its dict does not change them. It is whole before the native open, so a call that raises before
         # that open returns has opened nothing and saved nothing (F-300). Only stores follow the open. An

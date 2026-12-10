@@ -897,7 +897,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
-  `min_ts` names neither. A value outside an option's range, such as
+  So does `min_ts`: `min_ts=2**63` reads "Timelog() min_ts: timestamp
+  9223372036854775808 is outside int64 range [...]", still an `OverflowError`
+  (F-339). A value outside an option's range, such as
   `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
   in 1.4.0.
 - A key of `adaptive` or `compaction` is known by its whole text. A known name followed by a NUL character and
