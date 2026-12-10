@@ -42,10 +42,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 ## Threads
 
-- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`,
-  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance are serialized by
-  the application. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
-  `stats()`, `views()`, the properties) may run in any number of threads next to the writer. Lifecycle calls
+- Writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`, `compact()`,
+  `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance may come from several threads.
+  Each engine call takes its turn. An `extend()` is many calls: another thread's write or delete can land between
+  its chunks of 1,024 rows. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
+  `stats()`, `views()`, the properties) may run in any number of threads next to the writers. Lifecycle calls
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
@@ -80,8 +81,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
   collection does not wait for it. On macOS a wall-clock change can stretch that wait; see
   `docs/operations.md`, Known Limits.
-- A second writer or lifecycle call from another thread, outside the rule above, waits for the whole long call (or
-  that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
+- A write or maintenance call from another thread, or a lifecycle call outside the rule above, waits for the whole
+  long call (or that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
   free-threaded builds it waits detached.
 
 ## Lifecycle

@@ -89,9 +89,10 @@ from timelog import Timelog
   builds keep a packager's `CMAKE_C_FLAGS_RELEASE`; MSVC builds replace it
   with their own (`/O2 /Ob2 /DNDEBUG /GL`).
 
-The Python API remains single-writer at the instance level: writes and lifecycle
-operations must be externally serialized. Independent snapshot readers can run
-concurrently.
+Writes to one instance may come from several threads. Each engine call takes its
+turn. An `extend()` is many calls: another thread's write or delete can land
+between its chunks of 1,024 rows. Lifecycle operations must be externally
+serialized. Independent snapshot readers can run concurrently.
 
 ## Highlights
 
@@ -143,7 +144,7 @@ Timelog uses sequenced tombstones, so later inserts are not hidden by earlier de
 
 - Time ranges are half-open: `[t1, t2)`.
 - Reads are snapshot-consistent.
-- Concurrency model is single writer plus concurrent readers.
+- Concurrency model: writers take turns, one engine call at a time, beside concurrent readers.
 - Duplicate timestamps are allowed (multimap semantics).
 - Write-path backpressure (`TimelogBusyError`) indicates the write was accepted; do not blind-retry the same write.
 - `close()` discards all data. Timelog is in-memory; `flush()` improves open-instance visibility for readers, not durability.

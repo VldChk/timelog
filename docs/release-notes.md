@@ -763,9 +763,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
   builds the rest of the interpreter keeps running during those calls. 1.4.0
   made every such read wait for the whole call while it held the GIL, which
-  froze every Python thread for as long as the call ran. A second writer from
-  another thread, outside the single-writer contract, still waits for the call
-  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
+  froze every Python thread for as long as the call ran. A write from another
+  thread still waits for the call (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
   while a write waits for backpressure relief or runs the flush of
   `busy_policy="flush"`, now raises from it, where 1.4.0 could lose it in a
   payload's `__del__`; the write's records stay stored.
