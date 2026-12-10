@@ -1114,7 +1114,10 @@ mut("F-156-fat-lto-darwin", "consumer", "killed",   # CI26-MACOS-FATLTO
         "in every Release compile for arm64 (CI26-MACOS-FATLTO); check darwin")
 mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer_build_types)\n", "if(FALSE)   # MUTANT\n"),
     why="a sanitized Debug build installs its archive for plain consumers (cp2b-a-10); check sanitized_install")
-mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
+# Since F-313 the root declares 3.21, which sets CMP0126 NEW by itself: deleting the line would change nothing, so the
+# row sets the policy OLD.
+mut("F-156-parent-variable", "consumer", "killed",
+    (CM, "    cmake_policy(SET CMP0126 NEW)\n", "    cmake_policy(SET CMP0126 OLD)\n"),
     why="CMP0126 OLD: a parent's normal TIMELOG_SANITIZER is dropped on the first configure (cp2b-a-3); check "
         "parent_variable")
 # F-156-shared-guard retired by cp8-fix-a (cp8-b-10): since F-040 the core tests link timelog_hooks, not libtimelog, so
