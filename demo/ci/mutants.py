@@ -5548,6 +5548,15 @@ mut("F-350-select-past-a-cap", "core", "killed",
     why="a capped step's selection skips an L0 segment over its byte cap and takes a later one: it merges a delete "
         "without the rows under it, retires it, and the 2,000 rows read back; C2a's verifier plant P3, killed then by "
         "one oracle seed only (f350_capped_selection_takes_an_l0_prefix)")
+# ---- unit FIN-WRITE (F-333, F-331, F-338, F-336, F-327): the write paths in C ---------------------------------------
+_COPY = "        records[i].ts = (tl_ts_t)((const int64_t*)ts_view.buf)[i];\n    }\n    PyBuffer_Release(&ts_view);\n"
+mut("F-333-buffer-held", "py", "killed",
+    (PYT, _COPY, _COPY.replace("    PyBuffer_Release(&ts_view);\n", "")),
+    (PYT, "        records[i].handle = tl_py_handle_encode(obj);\n    }\n",
+     "        records[i].handle = tl_py_handle_encode(obj);\n    }\n    PyBuffer_Release(&ts_view);   /* MUTANT */\n"),
+    why="bulk_append() holds the timestamps buffer again while mostly_ordered's __bool__, the facade's default and a "
+        "warning hook run, as before F-333: code there that resizes the exporter frees what it reads "
+        "(test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs)")
 
 
 def failures(out: str, rc: int) -> list[str]:

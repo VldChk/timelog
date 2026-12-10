@@ -427,6 +427,10 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   3.12 to 3.15 crashes in a loop over a dict's `.items()` when it cannot allocate the loop's result tuple, and every
   open made such a loop. timelog walks keys now. Your own loop over `.items()`, and `log.extend(d.items())`, can
   still crash there in CPython (F-314, `docs/errors-and-retry-semantics.md`).
+- `bulk_append()` copies the timestamps and gives their buffer back before it runs code of yours, such as
+  `mostly_ordered`'s `__bool__` or a warning hook. Code there that resized the buffer, as `ctypes.resize()` or NumPy's
+  `resize(refcheck=False)` do, made the call read freed memory and store other timestamps. The copy goes into memory
+  the call already took, one more pass of 8 bytes a row: not timed here (F-333).
 
 #### L1 windows
 

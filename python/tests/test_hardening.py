@@ -3352,3 +3352,74 @@ def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
     out = _child(_F310_SCRIPT)
     assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
                    "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}
+
+
+def test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs(run_isolated):
+    """F-333 (CP12-D-3): bulk_append() held the timestamps buffer while it ran the caller's code, mostly_ordered's
+    __bool__, the facade's _mostly_ordered_default and a warning hook of the unit hint, and read the buffer after it.
+    Code there that moves the exporter's memory, as ctypes.resize() or numpy's resize(refcheck=False) do, made it read
+    freed memory: a heap use after free under ASan, other timestamps than the caller's on a release build. It copies
+    the timestamps and gives the buffer back first. A PEP 688 exporter shows the order on every build; ctypes.resize(),
+    in a child, the stored rows."""
+    import array
+    import warnings
+
+    class Buf:   # PEP 688: counts the buffers it has out
+        def __init__(self, ts):
+            self.arr, self.out, self.seen = array.array("q", ts), 0, []
+
+        def __buffer__(self, flags):
+            self.out += 1
+            return memoryview(self.arr)
+
+        def __release_buffer__(self, view):
+            self.out -= 1
+
+    class Mostly:
+        def __init__(self, buf):
+            self.buf = buf
+
+        def __bool__(self):
+            self.buf.seen.append(self.buf.out)
+            return True
+
+    buf1, buf2 = Buf([1, 2, 3]), Buf([4, 5, 6])
+
+    class Log(Timelog):
+        @property
+        def _mostly_ordered_default(self):
+            return Mostly(buf2)
+
+        @_mostly_ordered_default.setter
+        def _mostly_ordered_default(self, value):
+            pass
+
+    log = Timelog(maintenance="disabled", time_unit="ms")
+    log.bulk_append(buf1, [None] * 3, mostly_ordered=Mostly(buf1))
+    sub = Log(maintenance="disabled", time_unit="ms")
+    sub.bulk_append(buf2, [None] * 3)
+    us = 1_700_000_000_000_000
+    buf3 = Buf([us, us + 1])
+    hinted = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        warnings.showwarning = lambda *a, **k: buf3.seen.append(buf3.out)
+        hinted.bulk_append(buf3, [None] * 2)
+    assert (buf1.seen, buf2.seen, buf3.seen) == ([0], [0], [0])   # no buffer out when the caller's code ran
+    assert [[ts for ts, _ in lg] for lg in (log, sub, hinted)] == [[1, 2, 3], [4, 5, 6], [us, us + 1]]
+    assert (buf1.out, buf2.out, buf3.out) == (0, 0, 0)
+    for lg in (log, sub, hinted):
+        lg.close()
+    assert run_isolated(textwrap.dedent("""
+        import ctypes, json
+        from timelog import Timelog
+        n = 4096   # far past ctypes' inline storage: the data is a heap block that resize() reallocates
+        arr = (ctypes.c_int64 * n)(*range(n))
+        class Mostly:
+            def __bool__(self):
+                ctypes.resize(arr, 8 * n * 64)   # frees the exported block: no flag, no error
+                return True
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        log.bulk_append(arr, [None] * n, mostly_ordered=Mostly())
+        print(json.dumps([ts for ts, _ in log] == list(range(n))))
+    """)) is True

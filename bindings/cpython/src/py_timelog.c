@@ -3117,6 +3117,23 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         return PyErr_Format(PyExc_OverflowError, "batch size too large");
     }
 
+    /* F-333: copy the timestamps and give the buffer back before any code of
+     * the caller's runs (mostly_ordered's __bool__, the facade's default, a
+     * warning hook): code that moves the exporter's memory there, as
+     * ctypes.resize() or numpy's resize(refcheck=False) do, made the checks
+     * below read freed memory. They read the copy. */
+    tl_record_t* records =
+        (tl_record_t*)PyMem_Malloc((size_t)bn * sizeof(tl_record_t));
+    if (records == NULL) {
+        PyBuffer_Release(&ts_view);
+        Py_DECREF(seq);
+        return PyErr_NoMemory();
+    }
+    for (Py_ssize_t i = 0; i < bn; i++) {
+        records[i].ts = (tl_ts_t)((const int64_t*)ts_view.buf)[i];
+    }
+    PyBuffer_Release(&ts_view);
+
     /* Resolve mostly_ordered: explicit argument wins (None = use default);
      * omitted/None -> the facade's _mostly_ordered_default (extend parity);
      * attribute absent (raw _CTimelog) -> false. */
@@ -3124,7 +3141,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
     if (mostly_ordered_obj != NULL && mostly_ordered_obj != Py_None) {
         mostly_ordered = PyObject_IsTrue(mostly_ordered_obj);
         if (mostly_ordered < 0) {
-            PyBuffer_Release(&ts_view);
+            PyMem_Free(records);
             Py_DECREF(seq);
             return NULL;
         }
@@ -3136,7 +3153,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
              * else (MemoryError, a raising facade property) must propagate,
              * not be silently swallowed. */
             if (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
-                PyBuffer_Release(&ts_view);
+                PyMem_Free(records);
                 Py_DECREF(seq);
                 return NULL;
             }
@@ -3145,7 +3162,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
             mostly_ordered = PyObject_IsTrue(dflt);
             Py_DECREF(dflt);
             if (mostly_ordered < 0) {
-                PyBuffer_Release(&ts_view);
+                PyMem_Free(records);
                 Py_DECREF(seq);
                 return NULL;
             }
@@ -3163,18 +3180,9 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         ? atomic_load_explicit(&self->min_ts_floor, memory_order_acquire)
         : 0;
 
-    tl_record_t* records =
-        (tl_record_t*)PyMem_Malloc((size_t)bn * sizeof(tl_record_t));
-    if (records == NULL) {
-        PyBuffer_Release(&ts_view);
-        Py_DECREF(seq);
-        return PyErr_NoMemory();
-    }
-
-    const int64_t* ts_arr = (const int64_t*)ts_view.buf;
     int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
-        long long ts_ll = (long long)ts_arr[i];
+        long long ts_ll = (long long)records[i].ts;
         if (tl_py_validate_record_ts(ts_ll) < 0 ||
             (has_floor && ts_ll < floor_v) ||
             (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
@@ -3187,16 +3195,13 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                 Py_DECREF(PyTuple_GET_ITEM(seq, j));
             }
             PyMem_Free(records);
-            PyBuffer_Release(&ts_view);
             Py_DECREF(seq);
             return NULL;
         }
         PyObject* obj = PyTuple_GET_ITEM(seq, i); /* borrowed from OUR tuple */
         Py_INCREF(obj);                           /* ownership -> the log */
-        records[i].ts = (tl_ts_t)ts_ll;
         records[i].handle = tl_py_handle_encode(obj);
     }
-    PyBuffer_Release(&ts_view);
 
     {
         uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
