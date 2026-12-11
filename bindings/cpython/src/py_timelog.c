@@ -2806,11 +2806,14 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
 /*
  * Parse one extend() item into (ts, obj); *obj is a new reference. One
  * timestamp conversion per item, and its error propagates (F-099: 1.4.0
- * cleared it and converted again). floor is the min_ts floor the row is
- * checked against, TL_TS_MIN for none. Returns 0, or -1 with an exception set.
+ * cleared it and converted again). floor is the min_ts floor the call read,
+ * TL_TS_MIN for none. Returns 0, -1 with an exception set, or -2 with none
+ * for a row below floor once a reopen changed the floor (F-298).
  */
+static long long tl_py_floor_now(PyTimelog* self);
+
 static int
-tl_py_parse_pair(PyObject* item, long long floor, long long* ts, PyObject** obj)
+tl_py_parse_pair(PyTimelog* self, PyObject* item, long long floor, long long* ts, PyObject** obj)
 {
     PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
     if (pair == NULL) {
@@ -2827,9 +2830,13 @@ tl_py_parse_pair(PyObject* item, long long floor, long long* ts, PyObject** obj)
         return -1;
     }
     /* F-327: the min_ts floor, as append() checks it; the facade's check alone left the raw extend() storing a row
-     * below it (WP-13-RAW-FLOOR). One compare a row. */
+     * below it (WP-13-RAW-FLOOR). One compare a row. Once a reopen changed the floor, such a row is the caller's
+     * F-298 error, not a ValueError that names a floor the log no longer has (N1). */
     if (*ts < floor) {
         Py_DECREF(pair);
+        if (tl_py_floor_now(self) != floor) {
+            return -2;
+        }
         PyErr_Format(PyExc_ValueError, "timestamp %lld is below min_ts boundary (%lld)", *ts, floor);
         return -1;
     }
@@ -2895,6 +2902,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
      * borrowed item access is from our owned immutable tuple, not a mutable
      * caller list that another free-threaded thread can rewrite underneath us. */
     if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable)) {
+        int reopened = 0;   /* F-298: a row's code reopened the log */
         PyObject* seq = PySequence_Tuple(iterable);
         if (seq == NULL) {
             return NULL;
@@ -2926,7 +2934,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             PyObject* obj;
             /* item borrowed from our tuple; obj is a new reference */
             /* the floor as it is now: one engine batch, no commit check to defer to (F-327) */
-            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), tl_py_floor_now(self), &ts_ll, &obj) < 0) {
+            int prc = tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), tl_py_floor_now(self), &ts_ll, &obj);
+            if (prc < 0) {
+                reopened = prc == -2;
                 goto error_seq;
             }
             objs[i] = obj;
@@ -2975,6 +2985,9 @@ error_seq:
         free(records);
         free(objs);
         Py_DECREF(seq);
+        if (reopened) {   /* F-298: no error is set; the call's own */
+            return tl_py_raise_closed_under_extend(self, 0);
+        }
         return tl_py_not_own(self, 0);   /* a row's __iter__ or __index__, a warning hook */
     }
 
@@ -3017,9 +3030,10 @@ error_seq:
 
         long long ts_ll;
         PyObject* obj;
-        int prc = tl_py_parse_pair(item, floor0, &ts_ll, &obj);  /* obj: new reference */
+        int prc = tl_py_parse_pair(self, item, floor0, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
         if (prc < 0) {
+            reopened = prc == -2;   /* F-298: then error_stream raises its own error */
             goto error_stream;
         }
 

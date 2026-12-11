@@ -5915,11 +5915,19 @@ mut("F-327-floor", "py", "killed",
     why="_timelog.Timelog.extend(log, [(9, obj)]) under min_ts=10 stores the row "
         "(test_f327_the_raw_extend_checks_the_min_ts_floor)")
 mut("F-298-parse-floor", "py", "killed",   # merge 2, owed item 15: the stream's rows meet the floor it read
-    (PYT, "        int prc = tl_py_parse_pair(item, floor0, &ts_ll, &obj);  /* obj: new reference */\n",
-     "        int prc = tl_py_parse_pair(item, tl_py_floor_now(self), &ts_ll, &obj);  /* MUTANT: the floor now */\n"),
+    (PYT, "        int prc = tl_py_parse_pair(self, item, floor0, &ts_ll, &obj);  /* obj: new reference */\n",
+     "        int prc = tl_py_parse_pair(self, item, tl_py_floor_now(self), &ts_ll, &obj);"
+     "  /* MUTANT: the floor now */\n"),
     why="after a reopen with a higher min_ts, a row of extend()'s stream below it raises the parse's ValueError, which "
         "names no rule, in place of the next commit's TimelogError "
         "(test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check)")
+mut("F-298-parse-reopened", "py", "killed",   # merge 2, owed item 17 b: fin-ext's N1 in the C parse
+    (PYT, "        if (tl_py_floor_now(self) != floor) {\n            return -2;\n",
+     "        if (0) {   /* MUTANT: the row's ValueError names the call's floor after a reopen */\n"
+     "            return -2;\n"),
+    why="the raw extend() of an iterator that reopens the log with a lower min_ts, then gives a row between the two "
+        "floors, raises the ValueError of a floor the log no longer has, in place of the F-298 TimelogError "
+        "(test_f298_a_raw_extend_whose_input_lowers_the_floor_fails_at_a_row_between_the_floors)")
 mut("F-338-walk-error", "py", "killed",
     (PYT, "        if (back == NULL && PyErr_Occurred()) {\n",
      "        if (0) {   /* MUTANT: the walk goes on with its MemoryError set */\n"),

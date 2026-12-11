@@ -3979,6 +3979,32 @@ def test_f298_a_reopen_that_lowers_the_floor_fails_the_extend_at_a_row_between_t
     log.close()
 
 
+@pytest.mark.parametrize("at", [5, 1030], ids=["before_a_commit", "after_a_commit"])
+def test_f298_a_raw_extend_whose_input_lowers_the_floor_fails_at_a_row_between_the_floors(at):
+    """F-298, fin-ext's second check, N1 in C (merge 2, owed item 17 b): the raw extend() of an iterator that reopened
+    the log with min_ts=0, then gave a row at 50, raised the parse's ValueError of the floor the call read, 100, which
+    the log no longer had. The parse refuses that row as the F-298 error now: TimelogError that names the rule and the
+    rows that went with the closed log, as the facade's check does at such a row."""
+    log = Timelog(maintenance="disabled", min_ts=100)
+
+    def rows():
+        for i in range(1100):
+            if i == at:
+                log.close()
+                log.reopen(min_ts=0)
+                yield (50, None)
+            yield (200 + i, None)
+
+    stored = 1024 if at > 1024 else 0
+    with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was closed and reopened during this call, "
+                       f"which {_F298_RULE} of the log: the {stored} record\\(s\\) this call stored went with the "
+                       "closed log, and the reopened log holds none of this call's records$") as ei:
+        _timelog.Timelog.extend(log, rows())
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 0, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
 @pytest.mark.parametrize("stop", ["input_error", "bad_row", "thread"])
 def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
