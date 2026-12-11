@@ -1030,7 +1030,7 @@ The project has extensive CI in `.github/workflows/` (15 workflows). Key workflo
 - `compatibility-baseline-pr.yml` / `compatibility-baseline-main.yml` — subinterpreters/freethreading/stress legs;
   the freethreading leg builds the test seams (`-DTL_PY_MODULE_TEST_HOOKS`) and runs the seam tests
 - `packaging-pr.yml` — sdist contents check (`validate_matrix.py sdist-check`), sdist install + suite (cp313),
-  wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 under QEMU)
+  wheel build + install + suite (cp313, cp314t x86_64; cp314t aarch64 on the native arm runner `ubuntu-24.04-arm`)
 - `correctness-e2e-pr.yml` / `correctness-e2e-main.yml` — Full E2E correctness
 - `benchmark-methodology-pr.yml` / `benchmark-methodology-main.yml` — Benchmark methodology runs
 - `coverage.yml` — Python facade coverage, and the `native` job: gcov and gcovr over the core groups, binding tests and
@@ -1046,7 +1046,8 @@ Workflow rules (`docs/CI_TESTS.md`, Workflow Rules; WorkflowTests in `demo/tests
 every `uses:` names a commit SHA and its `# vX.Y.Z`, and `.github/dependabot.yml` proposes weekly updates; the
 release tools are pinned in `.github/release-requirements.txt` and the build backend in
 `.github/build-requirements.txt`; every token reads only (CodeQL's analysis, Coverage and the publish jobs ask for
-their writes at job level); every job has `timeout-minutes`; no workflow has a `schedule:`. A pytest test still
+their writes at job level); every job has `timeout-minutes`; no workflow has a `schedule:`; a Linux wheel builds on
+a runner of its own arch, never under QEMU (F-368). A pytest test still
 running after 120 s ends the whole run with every thread's stacks. A hang that holds its thread state attached ends
 only at the job limit. A binding ctest fails after 300 s.
 

@@ -8,8 +8,9 @@ on:
   workflow_call:
 
 concurrency:
-  # The event too: a release run that calls this from main must not cancel main's push run (workflow_call).
-  group: tests-pr-${{ github.event_name }}-${{ github.ref }}
+  # A called run has its caller's github context (workflow_call): its name and event keep a release run apart from
+  # this workflow's own run on the same ref (F-313).
+  group: tests-pr-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -40,6 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -60,9 +62,17 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
 
       - name: Build e2e targets
         run: cmake --build build --target timelog_e2e_build --config Release -j 2
+
+      # CI26-314T-WRONG-PYTHON: an extension built for another interpreter fails here, not later as tests that
+      # cannot import it.
+      - name: Import the built extension (3.14t only)
+        if: matrix.python-version == '3.14t'
+        shell: bash
+        run: cmake -E env "PYTHONPATH=${GITHUB_WORKSPACE}/python" python -c "import timelog._timelog as m; print(m.__file__)"
 
       - name: Run pure C tests by group
         shell: bash
@@ -216,6 +226,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
@@ -227,7 +238,8 @@ jobs:
       - name: Build the extension
         # stubtest imports it; the build stages it into python/timelog.
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PY_TESTS=OFF -DTIMELOG_BUILD_CORE_TESTS=OFF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PY_TESTS=OFF -DTIMELOG_BUILD_CORE_TESTS=OFF \
+            -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
           cmake --build build --target _timelog -j 2
 
       - name: ruff

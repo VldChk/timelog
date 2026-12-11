@@ -10,6 +10,7 @@ revert_deferred.txt to the new ones; a revert_map line of a dropped commit goes 
 that holds lab/ keep their IDs, so the new branch still shares them with what GitHub has.
 
 It only adds objects and the branch NEW_BRANCH, which must not exist: it moves no ref or tag and touches no working tree.
+It reads the raw history a push sends, replace refs off, and refuses a shallow repository, whose cut can hide lab/.
 It checks its result before it makes the branch: no commit holds lab/, no object that was ever under lab/ is reachable
 under another name, the tree equals TIP but for lab/ and the two files, and every ID in revert_map.txt resolves to a
 commit of the result. Exit 1 if not, and no branch.
@@ -44,6 +45,10 @@ def strip(repo: str, tip: str, branch: str) -> int:
     def text(*args: str) -> str:
         return git(*args).decode()
 
+    if text("rev-parse", "--is-shallow-repository") != "false":
+        print("the repository is shallow: a commit past its cut can hold lab/ unseen; git fetch --unshallow first",
+              file=sys.stderr)
+        return 2
     tip = text("rev-parse", "--verify", tip + "^{commit}")
     if subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
                       capture_output=True).returncode == 0:
@@ -148,6 +153,7 @@ def main() -> int:
     ap.add_argument("branch", help="the new branch; it must not exist")
     ap.add_argument("--repo", default=".", help="the repository (default: the current directory)")
     a = ap.parse_args()
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # every git call below reads the raw history a push sends (F-311)
     try:
         return strip(a.repo, a.tip, a.branch)
     except subprocess.CalledProcessError as e:

@@ -70,17 +70,17 @@ from timelog import Timelog
 - Typed package metadata is included (`py.typed` and `_timelog.pyi`).
 - Platforms: 64-bit Linux (x86-64 and aarch64, glibc), macOS (x86-64 and
   arm64) and Windows x64. Not supported: 32-bit x86, and targets without
-  native 64-bit atomics (mips32, ppc32, riscv32). Linux aarch64 and Intel macOS
-  wheels pass the Python test suite under emulation: QEMU on x86-64, and
-  Rosetta. `tests-pr.yml` also builds and runs every suite natively on Linux
-  arm64, for 3.13 and 3.14t.
+  native 64-bit atomics (mips32, ppc32, riscv32). Linux aarch64 wheels pass
+  the Python test suite on a native arm64 runner, and Intel macOS wheels pass
+  it under Rosetta. `tests-pr.yml` also builds and runs every suite natively
+  on Linux arm64, for 3.13 and 3.14t.
 - The C library builds as a static archive by default,
   `-DTIMELOG_BUILD_SHARED=ON` as a shared library. The
   shared library's soname carries the minor version
   (`libtimelog.so.<major>.<minor>`), so C code linked against it is rebuilt for
   each minor release. Its five `tl_pagespan_*` exports are internal to the
   Python binding, not part of the C API.
-- Embedding the C library: `add_subdirectory()` after setting
+- Embedding the C library, with CMake 3.21 or later: `add_subdirectory()` after setting
   `TIMELOG_BUILD_PYTHON`, `TIMELOG_BUILD_CORE_TESTS` and `TIMELOG_BUILD_DEMOS`
   to `OFF` (as `core/tests/consumer/CMakeLists.txt` does), or link the
   installed `libtimelog.a` (`cmake --install <build> --component core`) with

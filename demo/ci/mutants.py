@@ -181,6 +181,7 @@ KILLS = {
     "consumer": {  # the script stops at its first failed check: its message names the check
         "F-040": "carries the test seams", "F-156-embed-build-type": "embed-var", "F-156-embed-sanitizer": "fortify4",
         "F-156-fat-lto-clang": "embed-clang", "F-156-fat-lto": "clang -fno-lto",
+        "F-156-fat-lto-darwin": "arm64-apple-darwin",
         "F-156-install-config": "a sanitized Debug build installs.*--config Release",
         "F-156-install": "installs no libtimelog.a", "F-156-install-sanitized": "a sanitized Debug build installs",
         "F-156-parent-variable": "embed-var", "F-156-soname": "soname",
@@ -265,6 +266,8 @@ _DUR_KILLS = {
         r"a write of \d+ row\(s\) raised TimelogError: another write's TimelogBusyError": "q2-kb-converted "
                                                                                        "q2-flush-converted",
         r"delete \[-?\d+, -?\d+\) raised TimelogError: another write's TimelogBusyError": "v2d-delete-converted",
+        r"wait_ki's handler raised \w+ in a write that then returned": "v2k-ki-dropped",
+        r"wait_ki's handler raised \w+ in a delete that then returned": "v2e-delete-dropped",
         r"a MemoryError with another extend\(\)'s note came as|raised MemoryError with an extend\(\) note": "q1-mem-asis",
         r"the log differs from its ledger|raised MemoryError with an extend\(\) note": "q1-mem-keeps",
         "a call at the stack's end imported": "imp-edge q10-import-warm",
@@ -1014,10 +1017,10 @@ mut("F-028-py-raise", "py", "killed",
 # ---- CP2b core test harness (F-055, F-060, F-116, F-178) ------------------------------------------------------------
 CM = "CMakeLists.txt"
 mut("F-055", "core-san", "killed",  # cp2b-fix-b: test_timelog carries the suppressions (the CTest entries set none)
-    ("core/tests/test_main.c", '    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\\n"\n'
-     '           "leak:test_lifetime_close_with_outstanding_debug_assert\\n";\n', '    return "";  /* MUTANT */\n'),
-    why="test_timelog loses its LSan suppressions: a bare ctest or a direct run on a Debug tree reports the by-design "
-        "leaks (cp2b-b-7)")
+    ("core/tests/test_main.c", '    return "leak:test_lifetime_iter_outlive_snapshot_debug_assert\\n";\n',
+     '    return "";  /* MUTANT */\n'),
+    why="test_timelog loses its LSan suppression: a bare ctest or a direct run on a Debug tree reports the by-design "
+        "leak (cp2b-b-7)")
 mut("F-060", "core-san", "killed",
     ("core/tests/test_main.c", "    if (g_test_ctx.passed + g_test_ctx.failed == 0) {", "    if (0) {   /* MUTANT */"),
     why="a selection that runs no test passes; killed by the core_f060_empty_selection entry")
@@ -1102,9 +1105,19 @@ mut("F-204", "consumer", "killed", (CM, "if(NOT MSVC AND NOT SKBUILD AND NOT TIM
 mut("F-156-fat-lto-clang", "consumer", "killed",
     (CM, "    if(TIMELOG_FAT_LTO)\n", '    if(TIMELOG_FAT_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")   # MUTANT\n'),
     why="fat LTO objects for GCC only: a Clang-built archive is bitcode only (cp2b-a-4, cp2b-b-3); check clang_embed")
+mut("F-156-fat-lto-darwin", "consumer", "killed",   # CI26-MACOS-FATLTO
+    (CM, '        set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")\n        set(CMAKE_TRY_COMPILE_TARGET_TYPE '
+         'STATIC_LIBRARY)\n        check_c_compiler_flag(-ffat-lto-objects',
+     "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)   # MUTANT: the flag probed alone\n"
+     "        check_c_compiler_flag(-ffat-lto-objects"),
+    why="the fat LTO probe compiles -ffat-lto-objects without -flto: Apple clang takes it alone and refuses the pair "
+        "in every Release compile for arm64 (CI26-MACOS-FATLTO); check darwin")
 mut("F-156-install-sanitized", "consumer", "killed", (CM, "if(_timelog_sanitizer_build_types)\n", "if(FALSE)   # MUTANT\n"),
     why="a sanitized Debug build installs its archive for plain consumers (cp2b-a-10); check sanitized_install")
-mut("F-156-parent-variable", "consumer", "killed", (CM, "    cmake_policy(SET CMP0126 NEW)\n", ""),
+# Since F-313 the root declares 3.21, which sets CMP0126 NEW by itself: deleting the line would change nothing, so the
+# row sets the policy OLD.
+mut("F-156-parent-variable", "consumer", "killed",
+    (CM, "    cmake_policy(SET CMP0126 NEW)\n", "    cmake_policy(SET CMP0126 OLD)\n"),
     why="CMP0126 OLD: a parent's normal TIMELOG_SANITIZER is dropped on the first configure (cp2b-a-3); check "
         "parent_variable")
 # F-156-shared-guard retired by cp8-fix-a (cp8-b-10): since F-040 the core tests link timelog_hooks, not libtimelog, so
@@ -1132,7 +1145,9 @@ mut("F-202-last", "consumer", "killed",
 mut("F-202-genex", "consumer", "killed",
     (CM, r'        list(FILTER CMAKE_REQUIRED_DEFINITIONS EXCLUDE REGEX "\\$<|^SHELL:")' + "\n", ""),
     why="a parent's generator expression reaches try_compile raw: the probe fails and GCC's 3 is lowered to 2")
-mut("F-202-link", "consumer", "killed", (CM, "        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n", ""),
+mut("F-202-link", "consumer", "killed",   # the line before the fortify probe: the fat LTO probe has one like it
+    (CM, '        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n        check_c_source_compiles("#if !defined(_FORTIFY',
+     '        check_c_source_compiles("#if !defined(_FORTIFY'),
     why="the probe links: a parent's --coverage breaks its link and GCC's 3 is lowered to 2")
 mut("F-156-install-config", "consumer", "killed", (CM, "    if(_tl_multi_config)\n", "    if(TRUE)   # MUTANT\n"),
     why="cmake --install --config Release installs a sanitized Debug tree's archive (cp2b-v-3); check "
@@ -2461,7 +2476,8 @@ mut("F-148-badge", "ci", "killed",
     why="the Tests badge shows the last run of any branch, a pull request's too "
         "(test_f148_the_tests_and_packaging_badges_show_main)")
 mut("F-148-group", "ci", "killed",
-    (TPR, "  group: tests-pr-${{ github.event_name }}-${{ github.ref }}\n", "  group: tests-pr-${{ github.ref }}\n"),
+    (TPR, "  group: tests-pr-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}\n",
+     "  group: tests-pr-${{ github.ref }}\n"),
     why="a release run that calls tests-pr from main shares main's push group: either cancels the other "
         "(test_f148_main_runs_the_pr_workflows_and_the_release_can_call_them)")
 # ---- ci/release-path (CP9b): a tag publishes only from main, after tests-pr, sanitizers and both builds, with the
@@ -3140,12 +3156,6 @@ mut("F-237-artifact", "ci", "killed",
      "          name: tests-pr-${{ runner.os }}-${{ matrix.python-version }}\n"),
     why="two Linux legs at one Python upload one artifact name, and the second upload fails its job "
         "(test_f237_two_test_legs_run_on_native_arm)")
-# D20: the commit of the row below reverts alone, so new rows of this block go above this line.
-mut("F-062-image", "ci", "killed",
-    (_RPY, "          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
-     "  # latest floats, and it runs privileged\n", ""),
-    why="the release's QEMU runs whatever binfmt:latest names, privileged, where the wheels are built (cp9b-a-5; "
-        "test_f062_the_binfmt_image_is_pinned_by_digest)")
 
 # ---- cp9a-fix-a: the ratchet's verdict on a failed build and a cut-off oracle run (F-227) ------------------------------
 mut("F-227-build-text", "ci", "killed",
@@ -3179,9 +3189,76 @@ mut("F-150-strip-branch-first", "ci", "killed",
 mut("F-150-hook-path", "ci", "killed", (_HOOK, '"$sha" -- lab)', '"$sha" -- labx)'),
     why="the pre-push hook lets a commit that holds lab/ through (test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
 mut("F-150-hook-tree", "ci", "killed",
-    (_HOOK, 'if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null || [ -n', "if [ -n"),
+    (_HOOK, '    if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null; then\n', "    if false; then\n"),
     why="the pre-push hook lets a bare tree or blob through, which rev-list passes with nothing printed "
         "(test_f150_the_pre_push_hook_refuses_what_holds_the_lab)")
+# ---- FIN-HT: the hook and the stripper read the raw history and refuse what they cannot read (F-311) ---------------------
+_F311 = "(test_f311_the_hook_and_the_stripper_read_the_raw_history_and_refuse_what_they_cannot_read)"
+mut("F-311-hook-scan", "ci", "killed",
+    (_HOOK, '    if ! held=$(git rev-list -1 --full-history "$sha" -- lab); then\n',
+     '    held=$(git rev-list -1 --full-history "$sha" -- lab)\n    if false; then\n'),
+    why="the hook drops the scan's exit status: a scan that fails with nothing printed lets the push through " + _F311)
+mut("F-311-hook-raw", "ci", "killed", (_HOOK, "export GIT_NO_REPLACE_OBJECTS=1\n", ""),
+    why="the hook reads through a replace ref that hides the commit holding lab/ " + _F311)
+mut("F-311-strip-raw", "ci", "killed", (_STRIP, '    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"', "    pass"),
+    why="the stripper reads through a replace ref: nothing to strip, while the push sends lab/ " + _F311)
+mut("F-311-strip-shallow", "ci", "killed",
+    (_STRIP, '    if text("rev-parse", "--is-shallow-repository") != "false":\n', "    if False:\n"),
+    why="the stripper makes a branch from a shallow clone, whose cut can hide lab/ " + _F311)
+# ---- FIN-HT: a binding build names its job's interpreter, a free-threaded job imports its build (CI26-314T-WRONG-PYTHON)
+_CI26 = "(test_ci26_a_binding_build_names_its_python_and_a_free_threaded_job_imports_the_build)"
+mut("CI26-python-path", "ci", "killed",
+    (".github/workflows/tests-pr.yml", '          -DTIMELOG_BUILD_PY_TESTS=ON\n'
+     '          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"\n', '          -DTIMELOG_BUILD_PY_TESTS=ON\n'),
+    why="tests-pr's binding build lets FindPython3 pick, which took ubuntu-latest's GIL 3.14 for the 3.14t job " + _CI26)
+mut("CI26-import-step", "ci", "killed",
+    (".github/workflows/compatibility-baseline-pr.yml", "      - name: Import the built extension (3.14t only)\n"
+     "        if: matrix.python-version == '3.14t'\n        shell: bash\n        run: cmake -E env "
+     '"PYTHONPATH=${GITHUB_WORKSPACE}/python" python -c "import timelog._timelog as m; print(m.__file__)"\n', ""),
+    why="the freethreading baseline runs its tests on a build it never imported: a wrong build shows only as skips "
+        + _CI26)
+# ---- FIN-REL: the release path's claims 8, 10 and 3, and COORD-34 (F-313) ------------------------------------------------
+mut("F-313-c8-timing", "ci", "killed",
+    (SAN, '            python -m pytest python/tests -q -m "not timing" \\\n',
+     '            python -m pytest python/tests -q \\\n'),
+    why="the ASan job runs the timing tests, which pyproject.toml says every sanitizer leg deselects "
+        "(test_f313_claim8_the_asan_job_deselects_the_timing_tests)")
+mut("F-313-c8-bound", "ci", "killed",
+    ("docs/CI_TESTS.md", "`python/tests/test_durability.py` has 3,600 s", "the durability slice has its own bound"),
+    why="the 120 s rule names no test that sets its own bound (test_f313_claim8_the_ci_docs_name_each_test_with_its_own_time_limit)")
+mut("F-313-c10-group", "ci", "killed",
+    (SAN, "  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}\n",
+     "  group: sanitizers-${{ github.event_name }}-${{ github.ref }}\n"),
+    why="a TestPyPI rehearsal of a branch and a Sanitizers run started by hand on it share one group: each cancels "
+        "the other (test_f313_claim10_a_called_workflow_never_shares_a_group_with_its_own_run)")
+_F313C3 = "(test_f313_claim3_each_cmake_file_declares_the_floor_its_features_need)"
+mut("F-313-c3-top", "ci", "killed",
+    ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.21)\n", "cmake_minimum_required(VERSION 3.15)\n"),
+    why="the root declares 3.15 while it sets C_STANDARD 17, new in CMake 3.21 " + _F313C3)
+mut("F-313-c3-binding", "ci", "killed",
+    ("bindings/cpython/CMakeLists.txt", "cmake_minimum_required(VERSION 3.18)\n",
+     "cmake_minimum_required(VERSION 3.15)\n"),
+    why="the binding declares 3.15 while it asks FindPython3 for Development.Module, new in CMake 3.18 " + _F313C3)
+mut("F-313-coord34", "ci", "killed",
+    ("docs/CI_TESTS.md", "```bash\npython -m pip install -r requirements-test.txt\ncmake -S", "```bash\ncmake -S"),
+    why="the dry run runs demo/tests without PyYAML, and the WorkflowTests error at import yaml "
+        "(test_f313_coord34_a_doc_that_runs_demo_tests_installs_pyyaml_first)")
+# ---- FIN-CI2: each Linux wheel builds on a runner of its own arch, and no workflow sets up QEMU (F-368) ------------------
+_F368 = "(test_f368_each_linux_wheel_builds_on_a_runner_of_its_arch_and_nothing_emulates)"
+mut("F-368-archs", "ci", "killed", ("pyproject.toml", 'archs = ["auto64"]\n', 'archs = ["x86_64", "aarch64"]\n'),
+    why="the release's ubuntu-latest job builds the aarch64 wheels again, which an x86 runner can only emulate " + _F368)
+mut("F-368-runner", "ci", "killed",
+    (".github/workflows/packaging-pr.yml", "            os: ubuntu-24.04-arm\n", "            os: ubuntu-latest\n"),
+    why="packaging-pr's cp314t-aarch64 leg runs on an x86 runner again, as on 4 Dec when it was cancelled " + _F368)
+mut("F-368-qemu", "ci", "killed",
+    (".github/workflows/release-testpypi.yml", "      - name: Install wheel build tools\n",
+     "      - name: Setup QEMU\n        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0\n\n"
+     "      - name: Install wheel build tools\n"),
+    why="a release job sets up QEMU again, a privileged binfmt image where the wheels are built " + _F368)
+mut("F-368-wheel-set", "ci", "killed",
+    (".github/workflows/release-pypi.yml", "        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]\n",
+     "        os: [ubuntu-latest, macos-latest, windows-latest]\n"),
+    why="the release publishes no aarch64 wheel " + _F368)
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"
@@ -5068,6 +5145,19 @@ mut("v2d-delete-converted", "durability", "killed",   # harness-q verify's plant
      "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure"),
     why="a handler's TimelogBusyError that lands in a delete's wait for backpressure relief comes as TimelogError, "
         "which says the delete stored nothing while its tombstone is in")
+mut("v2k-ki-dropped", "durability", "killed",   # harness-q verify 2's plant v2k: a Ctrl-C in a write's wait is dropped
+    (PYT, "    if (PyErr_CheckSignals() < 0) {\n        if (st == TL_EBUSY) {",
+     "    if (PyErr_CheckSignals() < 0 && !(PyErr_ExceptionMatches(PyExc_KeyboardInterrupt) && (PyErr_Clear(), 1))) {"
+     "   /* MUTANT */\n        if (st == TL_EBUSY) {"),
+    why="a Ctrl-C that lands in a write's wait for backpressure relief is taken there and dropped: the write returns "
+        "as if no signal came, where the docs say the handler's exception comes out of the write")
+mut("v2e-delete-dropped", "durability", "killed",   # harness-q verify 2's plant v2e: the same in a delete's wait
+    (PYT, "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure",
+     "        if (PyErr_Occurred()) {   /* MUTANT: a handler's error in a delete's wait is dropped */\n"
+     "            PyErr_Clear();\n        }\n"
+     "        if (tl_py_handle_write_ebusy(self,\n                \"Tombstone inserted but backpressure"),
+    why="a handler's exception that lands in a delete's wait for backpressure relief is dropped: the delete returns, "
+        "where the docs pass a handler's TimelogBusyError on as it is")
 # DUR-Q-5 (COORD-28): wait_ki's two windows count apart, each with a floor, and backpressure has one
 mut("c28-nowait", "durability", "killed",
     (PYT, "    if (st != TL_EBUSY || wait_ms == 0) {\n"
@@ -5231,6 +5321,26 @@ mut("v10b-import-importlib", "py", "killed",   # harness-q verify's plant v10b
      "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n"
      "        importlib.import_module(\"json\")   # MUTANT v10b: a lazy import by importlib, of a loaded module\n"),
     why="a delete bound's except clause imports json by importlib.import_module, which never calls __import__ "
+        "(test_f289_the_package_imports_only_as_it_loads)")
+# HQV2-2 (harness-q verify 2): the rule reads the binding's headers and refuses importlib in the package, by any name
+mut("v2-import-hdr", "py", "killed",   # harness-q verify 2's plant hdr
+    ("bindings/cpython/include/timelogpy/py_compat.h", "#endif /* TIMELOGPY_PY_COMPAT_H */",
+     "static inline PyObject* tl_py_lazy_json(void) { return PyImport_ImportModule(\"json\"); }   /* MUTANT hdr */\n"
+     "#endif /* TIMELOGPY_PY_COMPAT_H */"),
+    (PYT, "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n",
+     "    if (r == NULL && !stored) {   /* MUTANT hdr: a lazy import through a header's helper, of a loaded module */\n"
+     "        PyObject* x = PyErr_GetRaisedException();\n        Py_XDECREF(tl_py_lazy_json());\n"
+     "        PyErr_Clear();\n        PyErr_SetRaisedException(x);\n    }\n"
+     "    return r == NULL && !stored ? tl_py_not_own(self, 0) : r;\n}\n"),
+    why="bulk_append()'s objects error path imports json through a helper in a binding header, which the rule did "
+        "not read (test_f289_the_package_imports_only_as_it_loads)")
+mut("v2-import-alias", "py", "killed",   # harness-q verify 2's plant alias
+    ("python/timelog/_api.py", "import operator\n",
+     "import operator\nfrom importlib import import_module as _im   # MUTANT alias\n"),
+    ("python/timelog/_api.py", "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n",
+     "    except BaseException as e:   # another write's busy error, from x's __index__ (F-265)\n"
+     "        _im(\"json\")   # MUTANT alias: a lazy import by importlib under another name, of a loaded module\n"),
+    why="a delete bound's except clause imports json by importlib's import_module under another name "
         "(test_f289_the_package_imports_only_as_it_loads)")
 # DUR-Q-12: delete() applies the kind's then at caller()'s delete sites 4 and 7, as write() does
 mut("m12-delete-cause", "durability", "killed",

@@ -85,7 +85,9 @@ select = "cp314t-*"
 test-environment = { TIMELOG_SHORT_STRESS = "1", PYTHON_GIL = "0" }
 
 [tool.cibuildwheel.linux]
-archs = ["x86_64", "aarch64"]
+# The runner's own 64-bit arch, so no wheel builds under QEMU: the release builds x86_64 on ubuntu-latest and
+# aarch64 on ubuntu-24.04-arm (F-368).
+archs = ["auto64"]
 
 [tool.cibuildwheel.macos]
 archs = ["x86_64", "arm64"]

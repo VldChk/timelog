@@ -2,9 +2,10 @@
 
 `.github/workflows/tests-pr.yml` runs on every pull request and every push to `main`, as do `packaging-pr.yml`
 and `docs-check.yml`; their concurrency groups are per ref, so a run on `main` never cancels a pull request's.
-Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass; a
-called run takes its caller's ref, so their groups also name the event, and a release run that calls them from `main`
-and `main`'s push run do not cancel each other. The jobs of tests-pr (the items are those of the list below):
+Both release workflows call tests-pr and `sanitizers.yml` (`workflow_call`) and publish only when both pass. A
+called run takes its caller's workflow name, event and ref, and their groups name all three. So a release run and a
+run that tests-pr or sanitizers starts on its own trigger never cancel each other, even on the same ref. The jobs of
+tests-pr (the items are those of the list below):
 
 | Job | Runner | CPython | Runs |
 |---|---|---|---|
@@ -201,22 +202,26 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
    `.github/build-requirements.txt` (`PIP_CONSTRAINT`). The backend has its own file because on macOS and Windows
    cibuildwheel installs `build` with its own pins under the same `PIP_CONSTRAINT`, and two pins of one package cannot
    both hold. Each `Sdist install + tests` step builds with the latest backend, and those files are never published.
-   `setup-qemu-action` names the binfmt image by digest; Dependabot cannot move it, so it moves by hand.
 3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
    it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
 4. Every job has `timeout-minutes`: 30, but Benchmark Methodology (Main) 90 and the release wheel builds 60. A
    pytest test still running after 120 s ends the whole run with every thread's stacks (`timeout` and
-   `timeout_method` in `pyproject.toml`, through pytest-timeout). A hang that holds its thread state attached ends
-   only at the job limit. A binding `ctest` entry fails after 300 s.
+   `timeout_method` in `pyproject.toml`, through pytest-timeout). A test with its own `@pytest.mark.timeout` keeps
+   that bound instead: `python/tests/test_durability.py` has 3,600 s, so in CI its job's limit ends it first. A hang
+   that holds its thread state attached ends only at the job limit. A binding `ctest` entry fails after 300 s.
 5. No workflow has a `schedule:`. GitHub disables a workflow with a schedule after 60 days without activity, and a
    disabled workflow runs on no trigger.
 6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
    requirement files it installs and the scripts it runs.
+7. A Linux wheel builds and runs its suite on a runner of its own arch: x86_64 on `ubuntu-latest`, aarch64 on
+   `ubuntu-24.04-arm`. No workflow uses `setup-qemu-action`: under QEMU on an x86 runner, packaging-pr's aarch64
+   leg reached its 30-minute limit inside 1.5.0's suite and was cancelled (F-368).
 
 ## Local Dry-Run Commands
 
 ```bash
+python -m pip install -r requirements-test.txt
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTIMELOG_BUILD_PYTHON=ON -DTIMELOG_BUILD_PY_TESTS=ON
 cmake --build build --target timelog_e2e_build -j 2
 python demo/ci/check_layer_a_static.py

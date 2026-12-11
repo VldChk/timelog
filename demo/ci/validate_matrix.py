@@ -437,12 +437,11 @@ def leg_py_313_hooks(L: Leg) -> None:
 
 
 def leg_py_asan(L: Leg) -> None:
-    """The selection of sanitizers.yml's facade step, which runs python/tests with no -m filter and no
-    TIMELOG_STRESS_TESTS: a stress-marked test that does not gate itself runs there under ASan (CP6C-B-1: the RSS
-    tests did, and failed), so it runs here too. One difference, on purpose: the `timing` tests, which compare the
-    cost of one operation at two sizes, stay out of every sanitizer leg of this matrix (518b77a, the marker's text in
-    pyproject.toml); CI runs them alone on its runner. Python 3.14 and PYTHONMALLOC=malloc (CI: 3.13 and pymalloc)
-    are this leg's own: ASan sees the interpreter's objects too."""
+    """The selection of sanitizers.yml's facade step, python/tests with -m "not timing" and no TIMELOG_STRESS_TESTS: a
+    stress-marked test that does not gate itself runs there under ASan (CP6C-B-1: the RSS tests did, and failed), so
+    it runs here too. The `timing` tests, which compare the cost of one operation at two sizes, stay out of both, as
+    the marker's text in pyproject.toml says (F-313). Python 3.14 and PYTHONMALLOC=malloc (CI: 3.13 and pymalloc) are
+    this leg's own: ASan sees the interpreter's objects too."""
     py = interp("314")
     pkg = L.stage("asan", L.build("py-asan", "Debug", py=py))
     pre = {"LD_PRELOAD": f"{gcc_lib('libasan.so')}:{gcc_lib('libubsan.so')}"}

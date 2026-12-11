@@ -9,8 +9,9 @@ on:
   workflow_call:
 
 concurrency:
-  # The event too: a release run that calls this from main must not cancel main's push run (workflow_call).
-  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
+  # A called run has its caller's github context (workflow_call): its name and event keep a release run apart from
+  # this workflow's own run on the same ref (F-313).
+  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -30,6 +31,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
@@ -42,6 +44,7 @@ jobs:
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
 
       - name: Build e2e targets
         run: cmake --build build-asan --target timelog_e2e_build --config Debug -j 2
@@ -60,8 +63,8 @@ jobs:
       - name: Run pure C tests by group (sanitizers)
         shell: bash
         # Leak detection is ON for the pure-C leg (no CPython interpreter
-        # noise here). .lsan-suppressions covers only the two
-        # test_snapshot_lifetime misuse tests that leak by design. The Python
+        # noise here). .lsan-suppressions covers only the one
+        # test_snapshot_lifetime misuse test that leaks by design. The Python
         # legs below keep the global detect_leaks=0 because the interpreter
         # itself reports leaks. Regression guard for the v1.3 shared-memview
         # wrapper leak fix (core/src/delta/tl_memview.c).
@@ -92,7 +95,7 @@ jobs:
         run: |
           set +e
           cmake -E env "PYTHONPATH=${GITHUB_WORKSPACE}/python" \
-            python -m pytest python/tests -q \
+            python -m pytest python/tests -q -m "not timing" \
             2>&1 | tee "${RUNNER_TEMP}/sanitizers-pyfacade.log"
           exit_code=${PIPESTATUS[0]}
           exit $exit_code
@@ -174,6 +177,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14"
@@ -188,6 +192,7 @@ jobs:
           -DTIMELOG_SANITIZER=thread
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
 
       - name: Build e2e targets
         run: cmake --build build-tsan --target timelog_e2e_build --config Debug -j 2
@@ -254,6 +259,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14t"
@@ -278,6 +284,7 @@ jobs:
           -DTIMELOG_SANITIZER=thread
           -DTIMELOG_BUILD_PYTHON=ON
           -DTIMELOG_BUILD_PY_TESTS=ON
+          -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
 
       - name: Build e2e targets
         run: cmake --build build-tsan-ft --target timelog_e2e_build --config RelWithDebInfo -j 2
@@ -289,6 +296,16 @@ jobs:
           if [ -n "${libtsan}" ] && [ "${libtsan}" != "libtsan.so" ]; then
             echo "LIBTSAN=${libtsan}" >> "${GITHUB_ENV}"
           fi
+
+      # CI26-314T-WRONG-PYTHON: an extension built for another interpreter fails here, not later as tests that
+      # cannot import it.
+      - name: Import the built extension
+        shell: bash
+        env:
+          TSAN_OPTIONS: "exitcode=0:ignore_noninstrumented_modules=1"
+        run: >
+          setarch -R env "LD_PRELOAD=${LIBTSAN:-}" "PYTHONPATH=${GITHUB_WORKSPACE}/python" "PYTHON_GIL=0"
+          python -c "import timelog._timelog as m; print(m.__file__)"
 
       - name: Run freethreading leg under ThreadSanitizer
         shell: bash

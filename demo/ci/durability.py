@@ -122,7 +122,7 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
               # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
-              "ki_timer": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
+              "ki_timer": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
               "ki_wait": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "point_wide": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
@@ -149,6 +149,9 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # which p_errors draws at 0.3 of its calls: about 3 a slice, in the errors family's 4 programs, and by the weights none
 # in 4 to 5 percent of hook slices, 2 to 3 percent of the others. verify's 20 slices on 3.13 hooks at TIP's harness
 # missed both: caller_busy 0 < 1 at 90,431,000 and worker_races 1 < 2 at 90,424,000.
+# harness-q verify 2's 20 slices per hook build at 17caa25, seeds 98,765,000 + 1,000k: 3.13 hooks missed ki_timer at
+# 98,765,000 (0 < 2, twice) and 98,779,000 (1 < 2), and 0668bb7's harness misses both (0 < 2): a timer's Ctrl-C counts
+# only where it lands inside the call, which the machine's pace sets.
 
 
 class Loss(AssertionError):
@@ -2902,7 +2905,7 @@ class Program:
         (dur-q-2): from an append's, a bulk_append's or a delete's wait or busy flush it comes as it is, and the write
         is stored or the delete applied (docs); an extend()'s is the facade's to convert, so none is drawn there. The
         two windows count apart, ki_wait and ki_flush, and the waits of this log count as backpressure (dur-q-5)."""
-        r, done, errs = self.rng, threading.Event(), []
+        r, done, errs, raised = self.rng, threading.Event(), [], [0]
         n = r.choice((1, 64, 1500))   # append, bulk_append, extend(): 1,500 rows are a chunk and a tail
         stop = r.choice((KeyboardInterrupt, KeyboardInterrupt, SystemExit, Signal, TimelogBusyError))
         none, bt = self.pid_of(None), [0]
@@ -2919,6 +2922,9 @@ class Program:
         def handler(signum, frame):
             if self.inflight:
                 self.inflight = False
+                while frame is not None and frame.f_code.co_name != "__del__":   # a drain's __del__ takes it there
+                    frame = frame.f_back
+                raised[0] += frame is None
                 if stop is TimelogBusyError:
                     bt[0] += 1
                     b.L.add(bt[0], none)
@@ -2962,11 +2968,15 @@ class Program:
 
             def asis(call):   # write() takes a TimelogBusyError as the write's own, stored: here it is the handler's
                 def run():
+                    r0 = raised[0]
                     try:
                         call()
                     except TimelogBusyError as e:
                         waited(e, n)
                         raise
+                    if raised[0] > r0:   # the handler raised in the call's own frames: it comes out of the call (docs)
+                        raise Loss(f"wait_ki's handler raised {stop.__name__} in a {'write' if n else 'delete'} "
+                                   f"that then returned: the exception is lost")
                 return run
             holds = Timelog._test_holds()
             k = threading.Thread(target=kick)

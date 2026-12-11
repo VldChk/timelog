@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
+import tomllib
 import types
 import unittest
 import zipfile
@@ -658,6 +659,31 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("run: TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 build/test_timelog\n",
                       steps.get("C stress group at full depth", ""))
 
+    def test_ci26_a_binding_build_names_its_python_and_a_free_threaded_job_imports_the_build(self) -> None:
+        # CI26-314T-WRONG-PYTHON: on ubuntu-latest FindPython3 took /usr/bin/python3.14, a GIL build, over the job's
+        # 3.14t, so the free-threaded jobs built an extension their interpreter could not import and ran no timelog
+        # test. Each configure that builds the binding names its job's interpreter: setup-python's, else the shell's.
+        builds = ft = 0
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
+            for key, job in _parsed(path)["jobs"].items():
+                runs = [s.get("run", "") for s in job.get("steps", [])]
+                setup = [s.get("id") for s in job.get("steps", []) if "actions/setup-python@" in s.get("uses", "")]
+                want = [f'-DPython3_EXECUTABLE="${{{{ steps.{i}.outputs.python-path }}}}"' for i in setup] or [
+                    '-DPython3_EXECUTABLE="$(command -v python)"']
+                cfgs = [(i, c) for i, r in enumerate(runs) for c in re.findall(r"cmake -S (?:[^\n\\]|\\\n)*", r)
+                        if "-DTIMELOG_BUILD_PYTHON=OFF" not in c]
+                for _, cfg in cfgs:
+                    builds += 1
+                    with self.subTest(workflow=path.name, job=key):
+                        self.assertTrue(any(w in cfg for w in want), f"the binding's configure names no interpreter "
+                                                                     f"of its job: {cfg}")
+                if cfgs and re.search(r"\b3\.\d+t\b", json.dumps(job)):   # a free-threaded interpreter
+                    ft += 1
+                    with self.subTest(workflow=path.name, job=key):
+                        self.assertTrue(any("import timelog._timelog" in r for r in runs[cfgs[0][0] + 1:]),
+                                        "a free-threaded job does not import its build before its tests")
+        self.assertEqual((builds, ft), (15, 4), "trigger not reached: the binding builds or free-threaded jobs moved")
+
     def test_f120_the_typing_job_runs_every_check_at_the_baseline_versions(self) -> None:
         job = _jobs("tests-pr.yml").get("typing", "")
         self.assertTrue(job, "tests-pr.yml has no typing job: no CI run type-checks the package")
@@ -722,6 +748,51 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn({"os": "ubuntu-24.04-arm", "python-version": python}, job["strategy"]["matrix"]["include"])
         upload = next(s for s in job["steps"] if s["name"] == "Upload PR test artifacts")
         self.assertEqual(upload["with"]["name"], "tests-pr-${{ matrix.os }}-${{ matrix.python-version }}")
+
+    def test_f368_each_linux_wheel_builds_on_a_runner_of_its_arch_and_nothing_emulates(self) -> None:
+        # F-368: under QEMU on an x86 runner, packaging-pr's aarch64 leg reached its 30 minutes inside 1.5.0's suite,
+        # and the release's one Linux job built every aarch64 wheel so. Each leg that runs cibuildwheel on Linux
+        # builds its runner's arch alone, read as cibuildwheel reads it: CIBW_ARCHS_LINUX, CIBW_ARCHS, then
+        # pyproject.toml, with auto, auto64 and native the runner's own. Each release builds x86_64 and aarch64 once.
+        # No workflow sets up QEMU, so no privileged binfmt image runs either (cp9b-a-5).
+        # ponytail: --archs or --only on the command line and a matrix's exclude are not read; no workflow uses them
+        cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["cibuildwheel"]
+        default = cfg.get("linux", {}).get("archs", cfg.get("archs", "auto"))
+        linux, release = 0, {}
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            wf = _parsed(path)
+            qemu = [s["name"] for _, _, s in _steps_of(wf) if "setup-qemu-action" in s.get("uses", "")]
+            self.assertEqual(qemu, [], f"{path.name} sets up QEMU")
+            for key, job in wf["jobs"].items():
+                matrix = job.get("strategy", {}).get("matrix", {})
+                lists = {k: v for k, v in matrix.items() if k != "include"}
+                combos = [dict(zip(lists, c)) for c in itertools.product(*lists.values())] if lists else []
+                for leg in combos + matrix.get("include", []) or [{}]:  # an include entry is one more leg here
+                    def render(text: str) -> str:
+                        return re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda x: leg.get(x.group(1), x.group(0)), text)
+
+                    runner = render(job.get("runs-on", ""))
+                    for step in job.get("steps", []):
+                        wheels = "cibuildwheel" in step.get("uses", "") or re.search(
+                            r"(?m)^(?!.*pip install).*\bcibuildwheel\b", step.get("run", ""))
+                        if not wheels or not runner.startswith("ubuntu"):
+                            continue
+                        env = {**wf.get("env", {}), **job.get("env", {}), **step.get("env", {})}
+                        archs = render(env.get("CIBW_ARCHS_LINUX") or env.get("CIBW_ARCHS") or
+                                       (default if isinstance(default, str) else " ".join(default)))
+                        own = "aarch64" if runner.endswith("-arm") else "x86_64"
+                        built = sorted({own if a in ("auto", "auto64", "native") else a
+                                        for a in re.split(r"[\s,]+", archs.strip())})
+                        with self.subTest(workflow=path.name, job=key, leg=leg):
+                            self.assertNotIn("${{", runner + archs, "an expression this test cannot render")
+                            self.assertEqual(built, [own], f"{runner} builds a Linux wheel of another arch")
+                        linux += 1
+                        if path.name.startswith("release-"):
+                            release.setdefault(path.name, []).extend(built)
+        self.assertEqual(linux, 7, "trigger not reached: packaging-pr's three Linux legs and two in each release")
+        self.assertEqual({w: sorted(a) for w, a in release.items()},
+                         dict.fromkeys(("release-pypi.yml", "release-testpypi.yml"), ["aarch64", "x86_64"]),
+                         "a release that does not build each Linux arch once")
 
     def test_f071_every_os_runs_every_python_and_every_suite(self) -> None:
         # CODEX-CI-14, CI-3: macOS built no core or binding test, 3.14t never ran the binding tests, regular 3.14 ran
@@ -935,14 +1006,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(pins or bad, "trigger not reached: no action to check")
         self.assertEqual(bad, [], "a tag or a branch resolves when the job runs; a pin needs its # vX.Y.Z")
         self.assertEqual({a: sorted(p) for a, p in pins.items() if len(p) > 1}, {}, "one action at two versions")
-
-    def test_f062_the_binfmt_image_is_pinned_by_digest(self) -> None:
-        # cp9b-a-5, b-7: setup-qemu-action's default is tonistiigi/binfmt:latest, run privileged where wheels are built
-        images = [s["with"].get("image", "") for path in sorted(WORKFLOWS.glob("*.yml"))
-                  for _, _, s in _steps_of(_parsed(path)) if "setup-qemu-action" in s.get("uses", "")]
-        self.assertEqual(len(images), 3, "trigger not reached: packaging-pr and the two release workflows")
-        self.assertEqual(len(set(images)), 1, images)
-        self.assertRegex(images[0], r"^docker\.io/tonistiigi/binfmt@sha256:[0-9a-f]{64}$")
 
     def test_f062_the_published_files_are_built_with_pinned_tools(self) -> None:
         # CODEX-CI-3: the jobs that build the published files installed cibuildwheel, build and twine at their latest
@@ -1168,6 +1231,99 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(file=name):
                 parent = Path(name).parent.as_posix()
                 self.assertIn("/" if parent == "." else f"/{parent}", dirs)
+
+    def test_f313_claim8_the_asan_job_deselects_the_timing_tests(self) -> None:
+        # F-313, claim 8: pyproject.toml says the sanitizer legs deselect `timing`, and the ASan job ran python/tests with
+        # no filter, so three tests that compare the cost of one operation at two sizes ran under ASan
+        self.assertIn("sanitizer legs deselect it", (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        runs = [s.get("run", "") for _, _, s in _steps_of(_parsed(WORKFLOWS / "sanitizers.yml"))]
+        facade = [r for r in runs if re.search(r"pytest python/tests\b", r)]
+        self.assertTrue(facade, "trigger not reached: no step runs the facade suite under a sanitizer")
+        for run in facade:
+            self.assertIn('-m "not timing"', run)
+
+    def test_f313_claim8_the_ci_docs_name_each_test_with_its_own_time_limit(self) -> None:
+        # F-313, claim 8: CI_TESTS.md said a test still running after 120 s ends the run, and named no test that sets its
+        # own bound: the durability slice has 3,600 s, which its job's 30 minutes cut first
+        doc = REPO_ROOT / "docs" / "CI_TESTS.md"
+        if not doc.is_file() or not (REPO_ROOT / "python" / "tests").is_dir():
+            self.skipTest("no docs/ or python/tests in this copy")
+        rules = doc.read_text(encoding="utf-8").split("## Workflow Rules", 1)[1].split("\n## ", 1)[0]
+        marks = [(f"{d}/{p.name}", int(s)) for d in ("python/tests", "demo/tests")
+                 for p in sorted((REPO_ROOT / d).glob("*.py"))
+                 for s in re.findall(r"pytest\.mark\.timeout\((\d+)\)", p.read_text(encoding="utf-8"))]
+        self.assertTrue(marks, "trigger not reached: no test sets its own time limit")
+        for path, secs in marks:
+            with self.subTest(test=path):
+                self.assertIn(f"`{path}` has {secs:,} s", rules)
+
+    def test_f313_claim10_a_called_workflow_never_shares_a_group_with_its_own_run(self) -> None:
+        # F-313, claim 10: a called workflow runs with its caller's github context, name, event and ref. A TestPyPI
+        # rehearsal of a branch and a Sanitizers run started by hand on it had one group, so each cancelled the other.
+        # The refs are taken equal: a group must not lean on a trigger's branch or tag filter.
+        wfs = {p.name: _parsed(p) for p in sorted(WORKFLOWS.glob("*.yml"))}
+        calls = sorted({(job["uses"].rsplit("/", 1)[1], wf["name"], event) for wf in wfs.values()
+                        for job in wf["jobs"].values() if job.get("uses", "").startswith("./.github/workflows/")
+                        for event in wf["on"]})
+        self.assertTrue(calls, "trigger not reached: no workflow calls another")
+
+        def group(wf: dict, workflow: str, event: str) -> str:
+            g = wf["concurrency"]["group"]
+            for key, value in (("workflow", workflow), ("event_name", event), ("ref", "refs/heads/r")):
+                g = g.replace("${{ github." + key + " }}", value)
+            self.assertNotIn("${{", g, "an expression this test cannot render")
+            return g
+
+        for called, caller, event in calls:
+            wf = wfs[called]
+            own = {group(wf, wf["name"], e) for e in wf["on"] if e != "workflow_call"}
+            with self.subTest(called=called, caller=caller, event=event):
+                self.assertNotIn(group(wf, caller, event), own)
+
+    def test_f313_claim3_each_cmake_file_declares_the_floor_its_features_need(self) -> None:
+        # F-313, claim 3: both files declared CMake 3.15. CMake 4.2.3's own help dates C_STANDARD 17 to 3.21
+        # (--help-property C_STANDARD), Development.Module and Development.Embed to 3.18 and WITH_SOABI to 3.17
+        # (--help-module FindPython3). The floors are read from that help, not run: no older CMake is at hand.
+        if not (REPO_ROOT / "bindings" / "cpython" / "CMakeLists.txt").is_file():
+            self.skipTest("no CMake files in this copy")
+        needs = {"CMakeLists.txt": {r"set\(CMAKE_C_STANDARD 17\)": (3, 21)},
+                 "bindings/cpython/CMakeLists.txt": {r"\bDevelopment\.(Module|Embed)\b": (3, 18),
+                                                     r"\bWITH_SOABI\b": (3, 17)}}
+        floors = {}
+        for name, features in needs.items():
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            floor = re.search(r"(?m)^cmake_minimum_required\(VERSION (\d+)\.(\d+)\)$", text)
+            floors[name] = tuple(map(int, floor.groups()))
+            for feature, version in features.items():
+                with self.subTest(file=name, feature=feature):
+                    self.assertRegex(text, feature, "trigger not reached: the feature left the file")
+                    self.assertGreaterEqual(floors[name], version)
+        top = "%d.%d" % floors["CMakeLists.txt"]
+        # cmake.version unset: scikit-build-core 0.10+ reads cmake_minimum_required from CMakeLists.txt, and fetches a
+        # CMake that meets it when the host's is older
+        skb = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["scikit-build"]
+        self.assertNotIn("version", skb.get("cmake", {}))
+        self.assertNotIn("minimum-version", skb)
+        named = [(p.name, v) for p in [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").glob("*.md"))]
+                 for v in re.findall(r"CMake (\d+\.\d+) or later", p.read_text(encoding="utf-8"))]
+        self.assertTrue(named, "no doc names the CMake a build needs")
+        for doc, version in named:
+            with self.subTest(doc=doc):
+                self.assertEqual(version, top)
+
+    def test_f313_coord34_a_doc_that_runs_demo_tests_installs_pyyaml_first(self) -> None:
+        # F-313, COORD-34: without PyYAML the WorkflowTests error at `import yaml`, by design, so they never pass
+        # vacuously. requirements-test.txt names PyYAML, but CI_TESTS.md's dry run ran demo/tests without installing it.
+        reqs = REPO_ROOT / "requirements-test.txt"
+        if reqs.is_file():  # the py-313 leg's demo home holds none
+            self.assertRegex(reqs.read_text(encoding="utf-8"), r"(?m)^pyyaml>=")
+        runs = [(p.name, block) for p in [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").rglob("*.md"))]
+                for block in re.findall(r"```[a-z]*\n(.*?)```", p.read_text(encoding="utf-8"), re.S)
+                if "demo/tests" in block]
+        self.assertTrue(runs, "trigger not reached: no doc runs demo/tests")
+        for doc, block in runs:
+            with self.subTest(doc=doc):
+                self.assertIn("pip install -r requirements-test.txt", block.split("demo/tests")[0])
 
 
 def _race(cur: str, prev: str, prev_state: str, lib: str = "_timelog.cpython-314t-x86_64-linux-gnu.so",
@@ -1484,6 +1640,9 @@ class MatrixMachineryTests(unittest.TestCase):
                              (lab_tree + ":refs/tags/tree", False), (":refs/heads/fix", True)):
                 with self.subTest(spec=spec):
                     self.assertEqual(git("push", "r", spec, check=False).returncode == 0, ok)
+            # The refusal names the newest commit that changes lab/; main's removes it and holds none.
+            refused = git("push", "r", "main:refs/heads/fix", check=False).stderr
+            self.assertIn(git("rev-parse", "HEAD").stdout.strip() + ", which adds, changes or removes lab/", refused)
             self.assertEqual(subprocess.run(["git", "-C", f"{td}/r.git", "for-each-ref"], capture_output=True, text=True).stdout, "")
 
     def test_f150_strip_lab_filters_the_history_and_the_maps(self) -> None:
@@ -1562,6 +1721,62 @@ class MatrixMachineryTests(unittest.TestCase):
             self.assertEqual(refused.returncode, 1, refused.stderr)
             self.assertEqual(subprocess.run(["git", "-C", td, "rev-parse", "-q", "--verify", "refs/heads/moved"],
                                             capture_output=True).returncode, 1, "a failed check leaves no branch to push")
+
+    def test_f311_the_hook_and_the_stripper_read_the_raw_history_and_refuse_what_they_cannot_read(self) -> None:
+        # A push sends the raw history. The hook passed a tip whose scan failed, here on a tree the remote already has,
+        # and a tip whose lab/ a replace ref hid; the stripper read through that ref and stripped a shallow clone.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+               "GIT_COMMITTER_EMAIL": "a@b", "GIT_CONFIG_GLOBAL": os.devnull}
+        with tempfile.TemporaryDirectory() as td:
+            def git(repo: str, *args: str, raw: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", f"{td}/{repo}", *args], check=check, capture_output=True,
+                                      text=True, env={**env, "GIT_NO_REPLACE_OBJECTS": "1"} if raw else env)
+
+            def lab_on_top(name: str) -> str:  # a remote with two commits; the clone adds lab/ and a fix on top
+                git(".", "init", "-q", "--bare", f"{name}.git")
+                git(".", "init", "-q", "-b", "main", name)
+                for message, files in (("root", {"a": "1\n", "demo/ci/revert_map.txt": "",
+                                                 "demo/ci/revert_deferred.txt": ""}),
+                                       ("a fix", {"a": "2\n"}), ("the lab and a fix", {"a": "3\n", "lab/x": "x\n"})):
+                    for path, body in files.items():
+                        Path(td, name, path).parent.mkdir(parents=True, exist_ok=True)
+                        Path(td, name, path).write_text(body)
+                    git(name, "add", "-A")
+                    git(name, "commit", "-q", "-m", message)
+                git(name, "push", "-q", f"{td}/{name}.git", "main~1:refs/heads/main")
+                shutil.copy(CI / "pre-push", Path(td, name, ".git", "hooks", "pre-push"))
+                return git(name, "rev-parse", "HEAD").stdout.strip()
+
+            def push(name: str, spec: str) -> subprocess.CompletedProcess:  # as a user pushes: replace refs on
+                return git(name, "push", f"{td}/{name}.git", spec, raw=False, check=False)
+
+            lab_on_top("missing")
+            tree = git("missing", "rev-parse", "main~1^{tree}").stdout.strip()
+            Path(td, "missing", ".git", "objects", tree[:2], tree[2:]).unlink()
+            refused = push("missing", "main:refs/heads/pub")
+            self.assertNotEqual(refused.returncode, 0, "a scan that fails lets the push through")
+            self.assertIn("cannot scan", refused.stderr)
+
+            tip = lab_on_top("replace")
+            clean = git("replace", "commit-tree", "-p", "main~1", "-m", "clean", "main~1^{tree}").stdout.strip()
+            git("replace", "replace", tip, clean)
+            self.assertEqual(git("replace", "rev-list", "--full-history", tip, "--", "lab", raw=False).stdout, "")
+            refused = push("replace", "main:refs/heads/pub")
+            self.assertNotEqual(refused.returncode, 0, "a replace ref hides lab/ from the hook")
+            self.assertIn(f"reaches {tip}, which adds, changes or removes lab/", refused.stderr)
+            strip = [sys.executable, str(CI / "strip_lab.py"), tip, "pushable", "--repo"]
+            done = subprocess.run([*strip, f"{td}/replace"], capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(git("replace", "rev-list", "--full-history", "pushable", "--", "lab").stdout, "")
+            self.assertEqual(git("replace", "show", "pushable:a").stdout, "3\n")
+            self.assertEqual(push("replace", "pushable:refs/heads/pub").returncode, 0, "the stripped branch goes")
+            for name in ("missing", "replace"):
+                self.assertEqual(git(f"{name}.git", "rev-list", "--all", "--full-history", "--", "lab").stdout, "")
+
+            git(".", "clone", "-q", "--depth", "2", f"file://{td}/replace", "shallow")  # its cut drops the root
+            refused = subprocess.run([*strip, f"{td}/shallow"], capture_output=True, text=True, env=env)
+            self.assertEqual((refused.returncode, "shallow" in refused.stderr), (2, True), refused.stderr)
+            self.assertEqual(git("shallow", "branch", "--list", "pushable").stdout, "", "no branch from a shallow clone")
 
     def test_f183_the_lab_fails_on_a_broken_domain_or_an_empty_filter(self) -> None:
         run_lab = REPO_ROOT / "lab" / "run_lab.py"

@@ -2788,7 +2788,9 @@ static bool f103_same(tl_timelog_t* a, tl_timelog_t* b) {
            tl_validate(sa) == TL_OK && tl_iter_since(sa, TL_TS_MIN, &ia) == TL_OK &&
            tl_iter_since(sb, TL_TS_MIN, &ib) == TL_OK;
     for (;;) {
-        tl_record_t ra, rb;
+        /* Read only after both steps return TL_OK, which sets them; MSVC's C4701 cannot see that, and /WX fails it. */
+        tl_record_t ra = {0, 0};
+        tl_record_t rb = {0, 0};
         tl_status_t st_a = same ? tl_iter_next(ia, &ra) : TL_EOF;
         tl_status_t st_b = same ? tl_iter_next(ib, &rb) : TL_EOF;
         if (st_a != TL_OK || st_b != TL_OK) {
