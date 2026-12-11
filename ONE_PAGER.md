@@ -19,7 +19,7 @@ Timelog fills this gap: a lightweight, embedded, C‑native timestamp index with
 Timelog stores **(timestamp → one or more values)** (multimap semantics; duplicate timestamps are valid).  
 All time ranges are **half‑open**: **`[t1, t2)`**.  
 Reads are **snapshot‑consistent**: a query operates over a stable view even while writes and maintenance continue.  
-Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit; readers hold the writer lock only for an O(1) + O(out-of-order buffer) + O(sealed memtables) capture that shares the in-order records and pending deletes).
+Concurrency is intentionally simple: **single writer + concurrent readers** (writer coordination is explicit in the C API, and the Python binding gives each engine call its turn, so Python threads may write to one log; readers hold the writer lock only for an O(1) + O(out-of-order buffer) + O(sealed memtables) capture that shares the in-order records and pending deletes).
 
 Deletes are **logical time‑range deletes** (tombstones). The engine is built to preserve correct “insert → delete → insert” semantics by sequencing deletes relative to inserts.
 
@@ -51,7 +51,8 @@ Timelog is a good fit when you want timestamp slicing as a primitive inside Pyth
 ## Current Boundaries
 - **In‑memory only**: no durable storage layer and no SQL/query language.  
 - Not positioned as a distributed TSDB; it is an embedded engine.  
-- Write concurrency is intentionally constrained (single writer) to keep the core simple and fast.
+- Write concurrency is intentionally constrained (single writer) to keep the core simple and fast. Python threads
+  may write to one log; their engine calls take turns.
 - NumPy support is limited to timestamp buffers accepted by `bulk_append()`,
   read-only memoryviews from `PageSpan.timestamps` and the arrays `to_numpy()`
   copies out; Timelog is not a vectorized

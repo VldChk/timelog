@@ -7,7 +7,8 @@ Timelog is a native-C, in-memory, time-indexed multimap for Python.
 - Range semantics are half-open: `[t1, t2)`.
 - Duplicate timestamps are allowed and preserved.
 - Reads are snapshot-consistent.
-- Writes require external single-writer coordination.
+- Writes may come from several threads. Each engine call takes its turn. An `extend()` is many calls: another
+  thread's write or delete can land between its chunks of 1,024 rows.
 
 `Problem solved`
 - Timestamp-driven systems repeatedly need queries like "all rows in `[t1, t2)`" and "drop rows before `t_cutoff`".

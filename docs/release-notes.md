@@ -18,8 +18,10 @@ with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
 `extend()` of an iterator 1.63 times and creating a point iterator 1.15 to 1.23
 times. A run of deletes in time order no longer grows with the deletes pending: 79
 times faster over 100,000 of them. A delete that lands before pending ones still
-shifts them. Point lookups and counts no longer grow with the L1 segments. A full
-collection with 1M dicts in a log now costs about what it costs with a list. A single
+shifts them. Point lookups and counts grow only with the logarithm of the L1
+segments. A count still visits each segment of its range that a pending delete
+covers, once a compaction has written L1 after the delete. A full collection
+with 1M dicts in a log now costs about what it costs with a list. A single
 `append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
 into memory the process has not used, it is 11 to 15 % faster, since that table takes
 fewer page faults. On a log at a steady size an append runs about 80 more
@@ -39,18 +41,29 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 **Python: code that raises now**
 
 - No record may sit at `TL_TS_MAX`. `append()`, `log[ts] = obj`, `extend()` and `bulk_append()` raise
-  `ValueError` at `2**63 - 1` (`sys.maxsize`) and store nothing. To do: stamp far-future records `TL_TS_MAX - 1`.
+  `ValueError` at `2**63 - 1` (`sys.maxsize`). The call stores nothing, but `extend()` keeps the chunks stored before
+  that row, counted in the note, when its input, or one of its two containers, has no `len()`, such as an iterator.
+  To do: stamp far-future records `TL_TS_MAX - 1`.
   `TL_TS_MAX` stays valid as a query or delete bound, and `page_spans(t1, None)` is the open end.
 - `extend()` raises on an invalid timestamp, as `append()` does. A `bool`, `float`, `str`, `None` or `datetime`
   raises `TypeError`, a value outside int64 `OverflowError`. 1.4.0 skipped those rows with a `RuntimeWarning`. To do:
   convert timestamps to integers in the log's `time_unit` before the call. Until 2.0, `insert_on_error=True` keeps
   the skipping.
-- `extend()` of a list or tuple stores nothing when a row is bad. To do: drop any code that skips the rows 1.4.0
-  had committed before it retries; send the corrected input whole. An iterator still commits chunk by chunk, and the
-  exception's note counts what stands. `extend()` takes its inputs positionally only. A list is held for the call, up
-  to about 96 bytes a row, 120 on 3.14t (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
-- `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once. To do: drop any
-  code that resends the rest of the input after a busy error. A resend now duplicates records.
+- `extend()` of a list or tuple, or of two sized containers, stores nothing when a row is bad. To do: drop any code
+  that skips the rows 1.4.0 had committed before it retries; send the corrected input whole, unless the error carries
+  an `extend()` note: an error from the objects container of `extend(timestamps, objects)`, a warning raised as an
+  error or a `MemoryError` can come after chunks are stored, and the note counts them; send only the rows after that
+  count. An iterator still commits chunk by chunk, and the exception's note counts what stands. `extend()` takes its
+  inputs positionally only. A list is held for the call, up to about 96 bytes a row, 120 on 3.14t
+  (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
+- `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once if any chunk met
+  backpressure. To do: drop any code that resends the rest of the input after a busy error. A resend now duplicates
+  records.
+- `extend(..., insert_on_error=False)` is no longer one all-or-nothing batch, as 1.4.0 documented it. A sized
+  input is checked whole, then stored chunk by chunk: an error after the check, from the objects container of
+  `extend(timestamps, objects)`, a warning raised as an error or a `MemoryError`, leaves the chunks stored before it,
+  counted in the note. To do: retry only the rows after the note's count, or pass a typed buffer to `bulk_append()`,
+  one all-or-nothing engine batch.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
 - Configuration has new bounds (`ValueError`). `memtable_max_bytes` and `ooo_budget_bytes` are 0 or at least 256,
   `sealed_max_runs` is at most 65,536, and the adaptive `min_window` is at most `max_window`. To do: raise or lower the
@@ -83,19 +96,23 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 
 **Python: code that runs and does something else**
 
-- L1 windows come from the data unless `window_size` is set (F-216). Queries return the same records; what changes
-  is how many segments hold them. To do, if you need 1.4.0's hour: `window_size=3_600_000` on ms data. After loading a
-  history, call `flush()` then `compact()` before live data. `compaction={"max_windows": N}` now caps a step at N
-  windows of about 65,536 records, not N hours. "The default window" in `docs/configuration.md` names the shapes the
-  default does not fix, each with its lever.
+- L1 windows come from the data unless `window_size` is set and `adaptive["target_records"]` is 0 (F-216). Queries
+  return the same records; what changes is how many segments hold them. To do, if you need 1.4.0's hour:
+  `window_size=3_600_000` on ms data. After loading a history, call `flush()` then `compact()` before live data.
+  `compaction={"max_windows": N}` now caps a step at N windows of about 65,536 records, not N hours. "The default
+  window" in `docs/configuration.md` names the shapes the default does not fix, each with its lever.
 - `adaptive={"target_records": N}` now sizes a window from the stored timestamps. To do: read the window back from
   `stats()["adaptive"]["window"]`, and re-tune `min_window` and `max_window` against it if you set them.
 - A log opened without `time_unit` warns once (`UserWarning`) when a timestamp looks like µs or ns since 1970, and
-  stores the record. A delete's bound that looks so warns too, and the delete is applied (F-338). To do: pass
-  `time_unit`.
+  stores the record. A delete's bound that looks so warns too, and the delete is applied (F-338). Where a warning
+  filter raises it, such as `-W error`, `append()`, `log[ts] = obj` and `bulk_append()` store nothing, a delete
+  deletes nothing, and `extend()` keeps the chunks before that row, counted in the note. The warning is spent either
+  way, so a write made again is stored and a delete made again is applied: for `extend()`, send only the rows after
+  the note's count. To do: pass `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
   defaults, create a new `Timelog()`.
-- `close()` and `stop_maintenance()` no longer flush the sealed memtables first. They stay readable. To do: call
+- `close()` and `stop_maintenance()` no longer flush the sealed memtables first. After `stop_maintenance()` they stay
+  readable; `close()` drops them with the log. To do: call
   `flush()` before `stop_maintenance()` if your next step needs them in segments, for `views()` say.
 - A `with log:` body that raises while a reader is open leaves the log closed; 1.4.0 left it open. To do: open a new
   log if your code goes on writing after such a block.
@@ -267,17 +284,73 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
   and the Windows and macOS wheels of the release workflows, have not run these sources.
 
+### Known limitations
+
+1.5.0 leaves the cases below as they are, as exceptions to the promises of this note, of `docs/python-api.md` and of
+`docs/errors-and-retry-semantics.md`. Timelog 2.0 changes the write contract. A write's own `TimelogBusyError` still
+means the write is stored or applied: never retry it. On 3.12 under memory exhaustion that error can come with
+part of an `extend()`'s input unstored, as below. After the other errors below, read the log back before a retry:
+`len(log[t1:t2])` over the call's timestamps, or whether a delete's range is empty, as "Retry by Call" in
+`docs/errors-and-retry-semantics.md` says.
+
+- **A signal handler's error.** A handler that writes to a log must catch what its write raises. What a handler lets
+  out at the first instruction of `extend`, `delete`, `cutoff` and `del log[...]`, such as another write's
+  `TimelogBusyError`, reads as that write's own, though the write stored nothing.
+- After a write's last store or delete, what a handler lets out, Ctrl-C's `KeyboardInterrupt` too, passes as it is.
+  The write is stored or applied, and a note on that error is another call's: read the log back.
+- **Memory exhaustion.** A write's error can lack its `extend()` note, carry another call's, come wrapped twice or
+  chained to an earlier error, or give way to `MemoryError` or `SystemError`. Read the log back after such a write.
+  On 3.13 one failed allocation in `delete()`, `cutoff()` or `del log[...]` with a bound that raises can leave every
+  later error of that thread chained to the bound's error.
+- On 3.12 `extend()` can even return, or raise its busy error, with part of its input stored, and a held error it
+  copied can stay alive, as CPython's `copy.copy` keeps it: read the log back.
+- On a free-threaded build one failed allocation can kill the process where CPython builds a list. Such places
+  include `extend()`'s copy of a held error, a call that lacks an argument, an import and a class statement. Where
+  memory can run out, a build with the GIL avoids this defect.
+- A `bulk_append()` that fails with `MemoryError` can leave the memoryview of an object whose class defines
+  `__buffer__` in Python exported for good, as `memoryview(obj)` does. Pass the memoryview or the array itself.
+- **Code that replaces timelog's or CPython's classes or methods.** What a write raises then is not promised. A
+  `TimelogBusyError.__init__` that raises makes a busy write return with no error, and a base class behind `Timelog`
+  that derives from the private `timelog._timelog.Timelog` runs in place of the engine's writes: read the log back.
+- An error class whose copy shares its `__dict__`, as a `__setstate__` that sets `self.__dict__ = state` does, gets
+  `extend()`'s note on the error other code holds. Use `self.__dict__.update(state)`.
+- Code that forges or hides a note on purpose is outside the promises, and a note of yours that holds `extend()`'s
+  text, then a NUL character, is dropped as another call's. Keep `extend()`'s text out of your notes.
+- A read whose key or `views()` kind has a `__class__` property, or whose slice step is an `int` subclass with its own
+  `__ne__`, that writes to another log lets that write's `TimelogBusyError` out as it is. The other write is stored.
+- A `str` subclass as a keyword name, or as a key in an error's `__dict__`, runs its own code inside a write: CPython,
+  or for `append()` timelog's own argument parser, builds an unknown keyword's `TypeError` with that name's
+  `__str__`, and what that raises comes out unchanged. Use plain `str` names.
+- A row whose `__iter__` raises an exception group that is also a `ValueError` or `TypeError` comes as `extend()`'s
+  pairs `ValueError`, even when the group holds another write's `TimelogBusyError`. The group is its `__cause__`.
+- An exception group whose list changed since it was made, or whose class has its own `split` or `derive`, can hand
+  `except* TimelogBusyError` another write's busy error: read the log back.
+- **A converted group's message.** An exception group with a member whose notes timelog does not read, such as
+  `urllib.error.HTTPError` or a frozen dataclass, comes as `TimelogError` whose message names causes the group does
+  not have. The group is its `__cause__`.
+- **Threads on a free-threaded build.** Another thread that resizes the `timestamps` buffer while `bulk_append()`
+  reads it can make the call store values no thread wrote. Leave the buffer alone until the call returns.
+- On 3.14t another thread that changes a held error's attributes while `extend()` copies it can crash the process, as
+  `copy.copy()` of that error does without timelog. Change no error while a write may raise it.
+- **A manual reimport.** After a reimport that drops timelog from `sys.modules`, the two copies do not know each
+  other's error classes: a `TimelogBusyError` of one passes through a write of the other as it is, and while
+  `timelog._api` stays loaded a bad bound to a new log's delete raises `TypeError` about `_renote`. Import timelog
+  once.
+
 ### What changed
 
 #### Writes and `extend()`
 
 - Writing at `TL_TS_MAX` (`2**63 - 1`, such as `sys.maxsize`) now raises
-  `ValueError` and stores nothing: `append()`, `log[ts] = obj`, `extend()` (an
-  invalid timestamp, so a list stores nothing) and `bulk_append()` (its whole
-  batch). Such a record could never be deleted: in 1.4.0 `del log[:]`,
-  `cutoff()` and `delete(t1, t2)` all stopped below it, only `close()` dropped
-  it, and `views()` and `view()` left it out. `TL_TS_MAX - 1` is the largest
-  record timestamp; every delete and span query now reaches every record.
+  `ValueError`: `append()`, `log[ts] = obj` and `bulk_append()` (its whole
+  batch) store nothing; `extend()` takes it as an invalid timestamp, so a sized
+  input, or two sized containers, stores nothing, and any other input keeps the
+  chunks before that row, counted in the note. Such a record could
+  never be deleted: in 1.4.0 `del log[:]`, `cutoff()` and `delete(t1, t2)` all
+  stopped below it, only `close()` dropped it, and `views()` and `view()` left
+  it out. `TL_TS_MAX - 1` is the largest
+  record timestamp; every delete now reaches every record, and every span
+  query every flushed record.
   `page_spans(t1, None)` (new: `None` is the open end) gives what
   `page_spans(t1, TL_TS_MAX)` gives.
   C API: `tl_append()` and `tl_append_batch()` return `TL_EINVAL` there and
@@ -297,9 +370,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `extend_skipped` and the skip warning count the rows that
   `insert_on_error=True` skipped before an error that stops `extend()`; 1.4.0
   lost them.
-- `extend()` validates a sized input (a list, a tuple, both containers of
-  `extend(timestamps, objects)`) whole before storing it: a bad row (below
-  `min_ts`, not a pair, an invalid timestamp) now stores nothing. 1.4.0 had
+- `extend()` validates a sized input (a list, a tuple, the timestamps of
+  `extend(timestamps, objects)` when both containers are sized) whole before
+  storing it: a bad row (below `min_ts`, not a pair, an invalid timestamp) now
+  stores nothing. The objects container is read as the rows are stored: an
+  error from it, or a `len()` of either container that differs from what it
+  yields, comes after the chunks stored before it, counted in the note; under
+  `insert_on_error=True` it comes before any row is stored. 1.4.0 had
   already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
   duplicated them. An iterator is still stored chunk by chunk; an error after
   a commit now carries a note with the number of records committed.
@@ -313,8 +390,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `extend(timestamps, objects)` about 8 bytes, the checked timestamps
   only, or 40 for converted ones.
 - `extend()` under `busy_policy="raise"` now stores its whole input and then
-  raises `TimelogBusyError` once. 1.4.0 stopped at the first busy chunk and
-  dropped the rest of the input.
+  raises `TimelogBusyError` once if any chunk met backpressure. 1.4.0 stopped at
+  the first busy chunk and dropped the rest of the input; under
+  `insert_on_error=False` it stored the whole input and raised nothing.
 - `extend(timestamps, "ab")` raises `TypeError`: a `str` or `bytes` objects
   container is rejected, as in `bulk_append()`; 1.4.0 stored one record per
   character.
@@ -346,11 +424,14 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
 - A write that fails with `MemoryError` because the log cannot grow its
-  payload table stores nothing, and `close()` no longer warns about
-  handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
+  payload table stores nothing, but `extend()` keeps the chunks stored before
+  the failed one, of a list as of an iterator, counted in the note; `close()` no
+  longer warns about handle-tracking degradation afterwards. 1.4.0 stored the records, kept their
   payloads alive after `close()` and only emitted that `ResourceWarning`.
-- A delete that fails with `MemoryError` changes nothing; 1.4.0 could apply
-  part of it and leave every later flush failing.
+- A delete that the engine refuses with `MemoryError` changes nothing; 1.4.0
+  could apply part of it and leave every later flush failing. A `MemoryError`
+  that a signal handler raises can come from a delete that is applied: check
+  the range.
 - Deletes in time order no longer slow down as earlier deletes pile up before
   a flush: one costs O(log T + k) for T pending tombstone ranges, k of them
   touched; a delete that lands before pending ones still shifts them once,
@@ -432,10 +513,12 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   call's own note, as `except*` would hand a handler that member (F-281, `docs/errors-and-retry-semantics.md`).
 - On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,
   a span's `objects().copy()`, `to_numpy()` once numpy is imported, `bulk_append()` of objects that are not a list or
-  tuple, `extend()` of a sized input, or `extend()`'s copy of a held error: free-threaded CPython's `PyList_New`, 3.13
-  to 3.15, crashes there, and timelog builds no such list. The copy takes `copy.copy`'s steps without its list, and
-  3.13t makes none, as it would drop it. An error class's own copy code that builds lists can still crash in CPython
-  (F-295, `docs/errors-and-retry-semantics.md`).
+  tuple, `extend()` of a sized input, or the list `copy.copy` builds for `extend()`'s copy of a held error:
+  free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes there, and timelog builds no such list. The copy takes
+  `copy.copy`'s steps without its list, and 3.13t makes none, as it would drop it. The copy can still crash in
+  CPython where the class's own copy code builds a list, where its constructor arguments are not an exact tuple,
+  for a stock `ExceptionGroup` made from a sequence that is no list or tuple, and for a class whose `args` cannot
+  rebuild it (F-295, `docs/errors-and-retry-semantics.md`).
 - On a build with a GIL one failed allocation in `Timelog()` or `reopen()` no longer crashes the process. CPython
   3.12 to 3.15 crashes in a loop over a dict's `.items()` when it cannot allocate the loop's result tuple, and every
   open made such a loop. timelog walks keys now. Your own loop over `.items()`, and `log.extend(d.items())`, can
@@ -515,12 +598,15 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   timestamp looks like µs or ns since 1970, above the ms value of
   9999-12-31T23:59:59.999: if so, pass `time_unit`. `TL_TS_MAX - 1`, the far
   future sentinel that replaces a write at `TL_TS_MAX`, neither warns nor
-  spends the warning. The warning changes nothing; the record is stored. The first such
+  spends the warning. The warning changes nothing; the record is stored,
+  unless a warning filter raises it: then that write stores nothing, but
+  `extend()` keeps the chunks before that record, counted in its note. The first such
   timestamp spends it, unless `min_ts` refuses it (F-216).
 - The adaptive settings `alpha`, `hysteresis_pct`, `warmup_flushes`,
   `stale_flushes`, `failure_backoff_threshold` and `failure_backoff_pct` do
-  nothing since 1.5: each, as a key of `adaptive=` or as its flat keyword,
-  warns once per call (`DeprecationWarning`, at the caller's line; a
+  nothing since 1.5: a call that passes any of them, as a key of `adaptive=`
+  or as its flat keyword, gets one warning that names each
+  (`DeprecationWarning`, at the caller's line; a
   `reopen()` too), and timelog 2.0 removes them. They are still parsed and
   validated. `stats()["adaptive"]` keys `ewma_density`, `flush_count` and
   `failures` (C: `adaptive_ewma_density`, `adaptive_flush_count`,
@@ -611,11 +697,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - `len()`, `in` and range counts agree with iteration when a sealed,
   unflushed memtable holds out-of-order records.
 - Point lookups and narrow counts no longer scan every L1 segment: they find
-  the segments of their range by a search over L1's windows, so their cost no
-  longer grows with the number of L1 segments. At 83,334 L1 segments and 1M
-  records, through the C API at a 2 GHz cap, a point lookup takes 0.95 us against
-  147 to 171 us in 1.4.0, 154 to 179 times faster, and a point count 0.83 us
-  against 809 us, about 970 times.
+  the segments of their range by a binary search over L1's windows, so their
+  cost grows only with the logarithm of the number of L1 segments. At 83,334
+  L1 segments and 1M records, through the C API at a 2 GHz cap, a point lookup
+  takes 0.95 us against 147 to 171 us in 1.4.0, 154 to 179 times faster, and a
+  point count 0.83 us against 809 us, about 970 times.
 - Creating an iterator (a slice, `point()`, `iter(log)`, `since()`) no longer
   counts its rows; `len(it)` and `repr(it)` count them on first use, with the
   same result. 1.4.0 counted on every creation, which grew with the L1
@@ -626,6 +712,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   there; the answer is unchanged.
 - A point lookup (`point()`, `log[ts]`, `ts in log`) holds at most 256 of the
   records at its timestamp; past that it streams them, as `equal()` does.
+  `log[ts]` still returns a list of every payload there.
   1.4.0 copied all of them before it returned the first: 24 MiB for a million
   records at one timestamp.
 - Open-ended reads (`all()`, `since()`, slices without an end), `min_ts()`,
@@ -771,7 +858,7 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   is counted once and dropped.
 - `close()` and `stop_maintenance()` return after the maintenance step in
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
-  Runs left behind stay readable, and `flush()` or the next
+  Runs left behind by `stop_maintenance()` stay readable, and `flush()` or the next
   `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
   after that start. C API: a write that waits for backpressure relief when
   `tl_maint_stop()` is called reports busy at once (the write is stored)
@@ -783,9 +870,8 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
   builds the rest of the interpreter keeps running during those calls. 1.4.0
   made every such read wait for the whole call while it held the GIL, which
-  froze every Python thread for as long as the call ran. A second writer from
-  another thread, outside the single-writer contract, still waits for the call
-  (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
+  froze every Python thread for as long as the call ran. A write from another
+  thread still waits for the call (see `docs/python-api.md`, Threads). A Ctrl-C during one of these calls, or
   while a write waits for backpressure relief or runs the flush of
   `busy_policy="flush"`, now raises from it, where 1.4.0 could lose it in a
   payload's `__del__`; the write's records stay stored.

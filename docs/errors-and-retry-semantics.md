@@ -69,24 +69,31 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a
   warning or signal handler. When that code lets it out, alone or in an exception group such as `asyncio.TaskGroup`
   raises, the write raises `TimelogError` from it, its `__cause__`: the other write is stored, and this one stored
-  nothing but the rows an `extend()` note names. So `except* TimelogBusyError` never takes another write's for
-  this one's. A group nested more than 100 deep, or one whose search would read more than a million errors and
-  notes, as a group whose tuples hold one member many times over can, is not searched to its end and comes as
-  `TimelogError` too, on every build. So does a group met when the stack is nearly used up, which the search's
-  recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
-  notes it does not read, as below.
+  nothing but the rows an `extend()` note names. So `except* TimelogBusyError` does not take another write's for
+  this one's, with two gaps. When the write must copy a group, the copy is rebuilt from the sequence the group was
+  made from, so a list changed since then puts its present errors in the copy. A group class with its own `split`
+  or `derive`, or a group that carries either as an attribute of its own, decides what `except*` hands a handler:
+  timelog reads only the group's stored members. A group nested more than 100 deep, or one whose search would read
+  more than a million of its members and their notes, as a group whose tuples hold one member many times over can
+  (the group's own notes do not count), is not searched to its end and comes as `TimelogError` too, on every
+  build. So does a group met when the stack is nearly used up, which the search's recursion guard refuses; where
+  that happens differs by build and thread. So does a group with a member whose notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
   `bulk_append` or a delete waits for backpressure relief, runs the flush of `busy_policy="flush"`, or is about to
   free payloads the log retired. That write is stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
   a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
-  handler must not let one out: catch it in the handler, as its write is stored.
+  handler must not let one out: catch it in the handler, as its write is stored. A keyword whose name is a `str`
+  subclass passes it on as is too: CPython, or for `append()` timelog's own argument parser, builds the `TypeError`
+  for an unknown keyword with that name's `__str__` before any record is stored, and what `__str__` raises comes out
+  of the write unchanged.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken
   invariant. The other is the OS refusing the maintenance thread (opening a background log, `start_maintenance()`,
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
   succeeds again once threads are free; for many logs use `maintenance="disabled"`.
 - The binding checks arguments before any engine call: `TypeError` for a timestamp that is not an integer,
   `OverflowError` for one outside int64, `ValueError` for reversed delete bounds, a timestamp below `min_ts` or a
-  record at `TL_TS_MAX`. The call stores nothing, but for the earlier chunks of an `extend()` of an iterator.
+  record at `TL_TS_MAX`. The call stores nothing, but for the earlier chunks of an `extend()` whose input, or one of
+  its two containers, has no `len()`, such as an iterator.
 
 ## Retry by Call
 
@@ -108,13 +115,14 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | Any call | `SystemError` | See the mapping above | Do not loop: report it |
 
 - `TimelogBusyError` comes only under `busy_policy="raise"`, the default (see `docs/configuration.md`, "Backpressure").
-  `flush`, `compact` and `maint_step` do not raise it, and `compact` raises nothing on an open log: it only records
-  the request.
+  `flush`, `compact` and `maint_step` do not raise it. `compact` only records the request: on an open log it raises
+  nothing of its own, only what a signal handler raises during the call.
 - `extend()` never changes an error that other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
-  call's own, and has the original as its `__cause__`. Making it runs the type's `__copy__` or `__reduce_ex__`,
-  `__init__` and `__setstate__` once more. An error that only the input holds, such as one it builds in its
+  call's own, and has the original as its `__cause__`. Making it runs the type's copy code once more, as
+  `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
+  `__reduce__`, `__init__` or `__setstate__`. An error that only the input holds, such as one it builds in its
   `raise` statement, is raised itself with the note. One it binds to a name before the raise, as in
   `err = FetchError(url, 503); raise err`, counts as held: its traceback keeps the input's frame, which holds the
   name. It comes as a copy, or as `TimelogError` when its class cannot be copied. To keep its type, raise it
@@ -162,18 +170,26 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   stored, under any busy policy, an `extend()` error with its note. On 3.12 it can drop an error raised in a
   generator, so that `extend()` returns as if the input ended, every row read before the error stored: the input's
   own error, or, when the input is not sized, that of timelog's check of a row. When the check of a sized input ends
-  so, `extend()` raises `MemoryError` before it stores a row (F-297). So a `MemoryError` or `SystemError` from any
+  so, `extend()` raises `MemoryError` before it stores a row (F-297). On 3.12 its `copy.copy` can also keep the error
+  it copied alive, so a held error that `extend()` copied can stay alive with its traceback (F-335). So a
+  `MemoryError` or `SystemError` from any
   write, and an `extend()` error without its note, do not prove that nothing changed. Check the log before any other
   write, holding what serializes your writes from the call to the check: `len(log[t1:t2])` over the call's
   timestamps, or whether a delete's range is empty. Count the window before the call too: the rows a failed call
   stored are the first ones of its input, the count now minus the count before, so retry only the rest, as the
   example at the end of this page does. That holds only when no row was skipped and no other write or delete changed
   the window between the counts: hold what serializes your writes from the first count to the second. CPython can
-  also crash the process there, in its own code, such as a warning's display, and so can numpy's own import, which
+  also crash the process there, in its own code, such as a warning's display or, on a free-threaded build, a call
+  that lacks an argument, an import or a class statement, and so can numpy's own import, which
   `to_numpy()` makes on its first call: a loader that may run out of memory imports numpy first. There `to_numpy()`
-  can also raise numpy's own `TypeError`, which is no bad argument. On a free-threaded build timelog builds no list
-  that CPython's `PyList_New` can crash in, but an error class's own copy code still can, a `__copy__`, `__reduce__`
-  or `__init__` that builds a list while `extend()` copies a held error (F-295). On a build with a GIL, CPython 3.12
+  can also raise numpy's own `TypeError`, which is no bad argument. On a free-threaded build timelog's own code builds
+  no list that CPython's `PyList_New` can crash in. The copy of a held error still can crash there, in the class's
+  own copy code or in CPython's: a `__copy__`, `__reduce__` or `__init__` that builds a list, constructor arguments
+  that are not an exact tuple, a stock `ExceptionGroup` made from a sequence that is no list or tuple, or a class
+  whose `args` cannot rebuild it (F-295). CPython can also leave a Python-level buffer exported there. When
+  `bulk_append()` is given an object whose class defines `__buffer__` in Python and the call fails with
+  `MemoryError`, the memoryview that method returned can stay exported and refuse `release()`. `memoryview(obj)`
+  does the same. Pass the memoryview or the array itself. On a build with a GIL, CPython 3.12
   to 3.15 can crash in a loop over a dict's `.items()` when one allocation fails. timelog's own code makes no such
   loop; your own loop can crash there, and so can a write whose input is a dict's items view, as in
   `log.extend(d.items())`: walk the keys, `log.extend([(ts, d[ts]) for ts in d])` (F-314).

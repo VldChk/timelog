@@ -44,10 +44,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 ## Threads
 
-- One writer at a time: writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`,
-  `compact()`, `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance are serialized by
-  the application. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
-  `stats()`, `views()`, the properties) may run in any number of threads next to the writer. Lifecycle calls
+- Writes (`append`, `extend`, `bulk_append`, deletes) and maintenance calls (`flush()`, `compact()`,
+  `maint_step()`, `start_maintenance()`, `stop_maintenance()`) of one instance may come from several threads.
+  Each engine call takes its turn. An `extend()` is many calls: another thread's write or delete can land between
+  its chunks of 1,024 rows. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
+  `stats()`, `views()`, the properties) may run in any number of threads next to the writers. Lifecycle calls
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
@@ -84,9 +85,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   same way: detached, holding no lock that readers take. Other threads run and read meanwhile, and on 3.14t a
   collection does not wait for it. On macOS a wall-clock change can stretch that wait; see
   `docs/operations.md`, Known Limits.
-- A second writer or lifecycle call from another thread, outside the rule above, waits for the whole long call (or
-  that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so the interpreter pauses until the call ends; on
-  free-threaded builds it waits detached.
+- A write or maintenance call from another thread, or a lifecycle call not serialized externally as "Lifecycle"
+  below asks, waits for the whole long call (or that wait): on GIL builds it waits holding the GIL, as in 1.4.0, so
+  the interpreter pauses until the call ends; on free-threaded builds it waits detached.
 
 ## Lifecycle
 
@@ -138,10 +139,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - A `Timelog` and its readers (`TimelogIter`, `PageSpanIter`, `PageSpan`, `PageSpanObjectsView`) cannot be pickled
   or copied: `pickle.dumps()` at every protocol, `copy.copy()` and `copy.deepcopy()` raise
   `TypeError: cannot pickle '<type>' object`. Export the records instead (`to_dict()`, `to_numpy()`, `list(log)`).
-- `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the previous engine are alive. Only a log that its finalizer closed while readers were alive can be in that state, because `close()` refuses while readers are open. Close or drop those readers first.
+- `reopen()` raises `TimelogError` ("Cannot reopen: N reader(s) of the previous engine are still open") while readers of the previous engine are alive. Since `close()` refuses while readers are open, two paths lead there: a `with` body that raised while a reader was open (above), and a finalizer that closed the log while readers were alive. Close or drop those readers first.
 - Lifecycle calls (`close()`, `reopen()`, `configure()`) are not synchronization barriers. Serialize them externally against append/query users of the same instance.
 - Non-context-manager usage (`log = Timelog()`) is supported. If explicit `close()` is omitted, the finalizer auto-closes on collection as a best-effort cleanup path.
 - Live `Timelog` objects keep using their originating module state across manual reload/reimport of `timelog._timelog`.
+  After a reimport that drops timelog from `sys.modules`, the two copies do not know each other's error classes: a
+  `TimelogBusyError` of one passes through a write of the other as any other error of its input does.
 
 ## Write API
 
@@ -155,9 +158,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 
 `Contract`
 - A record's timestamp is `TL_TS_MIN` to `TL_TS_MAX - 1`. Every write refuses `TL_TS_MAX` (`2**63 - 1`,
-  `sys.maxsize` on 64-bit builds) with `ValueError` and stores nothing, because no half-open delete could reach
-  such a record; `extend()` treats it as an invalid timestamp (a sized input stores nothing, the deprecated
-  `insert_on_error=True` skips it) and `bulk_append()` stores no row of its batch. As a query or delete bound
+  `sys.maxsize` on 64-bit builds) with `ValueError`, because no half-open delete could reach such a record:
+  `append()` and `log[ts] = obj` store nothing, `bulk_append()` stores no row of its batch, and `extend()` treats it
+  as an invalid timestamp (a sized input stores nothing, any other keeps the chunks before that row, and the
+  deprecated `insert_on_error=True` skips it). As a query or delete bound
   `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
 - `append(obj)` stamps the record from the UTC wall clock (`timespec_get(TIME_UTC)`): time since the Unix epoch, in
@@ -171,14 +175,15 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   timestamp's `__index__`, the step of `del log[a:b:step]`, a warning or signal handler), lets another write's
   `TimelogBusyError` out, alone or in an exception group such as `asyncio.TaskGroup` raises, the write raises
   `TimelogError` from it: that write is stored, and this one stored nothing but the rows an `extend()` note names.
-  A group nested more than 100 deep, one whose search would read more than a million errors and notes, or one met
-  when the stack is nearly used up, is not searched to its end and comes as `TimelogError` too, as does a group with
-  a member whose notes it does not read, below.
+  A group nested more than 100 deep, one whose search would read more than a million of its members and their notes
+  (the group's own notes do not count), or one met when the stack is nearly used up, is not searched to its end and
+  comes as `TimelogError` too, as does a group with a member whose notes it does not read, below.
   A signal handler's `TimelogBusyError` in the backpressure wait of a stored `append`, `log[ts] = obj`,
   `bulk_append` or delete passes as is: that write is stored or applied too. Python runs a signal handler at almost
   any point of a program, so one that a handler lets out can also come out of a write that stored nothing, and reads
   as that write's own. A signal handler must not let a `TimelogBusyError` out: catch it in the handler.
-- Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once; `stats()["operational"]["busy_events"]` counts every busy signal it met.
+- Under `busy_policy="raise"`, one `extend()` call stores its whole input and then raises `TimelogBusyError` once
+  if any chunk met backpressure; `stats()["operational"]["busy_events"]` counts every busy signal it met.
 - `extend()` takes its rows (or timestamps and objects) positionally and checks each row as `append()` checks its
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
   `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
@@ -186,8 +191,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
   before the first record is stored, so a bad row stores nothing. Two cases still keep the chunks stored before the
   error: the time-unit warning under `-W error`, and, in the two-argument form, a container whose `len()` differs
-  from what it yields. Any other iterator is checked and stored chunk by chunk, so a bad row keeps the chunks before
-  it. The engine commits every input in chunks of 1,024
+  from what it yields or an objects container that raises as it is read. Any other iterator is checked and stored
+  chunk by chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not
@@ -196,10 +201,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
   else on the error in that group. An error other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller, is never changed: a copy of its type that only `extend()` holds
-  takes the note, with the error's other notes, raised from it. Making it runs the type's copy hooks and `__init__`
-  once more. An error the input binds to a name before it raises it counts as held, as its traceback keeps the
-  name: to keep its type, raise it unbound, or give its class an `__init__` that passes its arguments on to
-  `Exception.__init__`. On a free-threaded build an
+  takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
+  `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
+  `__reduce__`, `__init__` or `__setstate__`. An error the input binds to a name before it raises it counts as
+  held, as its traceback keeps the name: to keep its type, raise it unbound, or give its class an `__init__` that
+  passes its arguments on to `Exception.__init__`. On a free-threaded build an
   error that another thread made counts as held by other code; before 3.14 every error and copy does, so one that
   must change comes as `TimelogError`, with no copy made. `TimelogError` takes the note instead, raised from
   the error, when no such copy can be made or the error refuses the note, as a frozen dataclass or a `__notes__`
@@ -217,7 +223,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `MemoryError` raised from it, as CPython can hand one `MemoryError` object to many calls. Under memory exhaustion
   the note can be missing, never another `extend()`'s, and on 3.12 CPython can drop the input's error, or, when the
   input is not sized, that of timelog's check of a row, so that `extend()` returns as if the input ended; the check
-  of a sized input then raises `MemoryError` before it stores a row. Near the stack's end a write can end in
+  of a sized input then raises `MemoryError` before it stores a row. On 3.12 CPython's `copy.copy` can also keep a
+  held error that `extend()` copied alive, with its traceback. Near the stack's end a write can end in
   `RecursionError`, with the note or
   without it, and any other `extend()` error can come without its note. There an error no other code holds can also
   come as a copy raised from it, as a held one does. So a `RecursionError` or `MemoryError` from a write, and any
@@ -258,6 +265,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `objects` (`TypeError`).
   It is an ingest fast path, not a general interop surface: it does not change what
   `extend()` accepts, and a `TimelogBusyError` still means the records WERE committed.
+  Do not write to, resize or free the `timestamps` buffer from another thread until the call returns. On a
+  free-threaded build a row takes the value its element held when it was read, and a resize, of a stock
+  `array.array` too, can make the call read freed memory and store values no thread wrote.
 
 ## Read API
 
@@ -425,8 +435,9 @@ retrying, or choose `busy_policy="flush"` or `"silent"` (`docs/configuration.md`
   (O(N), with the GIL released while it walks) and raises `TimelogError` on a
   violation. It holds a reader pin meanwhile, so a concurrent `close()`
   raises.
-- `closed` (property) -> `True` after `close()`. `time_unit` (property) -> `"s"`, `"ms"`, `"us"` or `"ns"`.
-  `busy_policy` (property) -> `"raise"`, `"silent"` or `"flush"`. All three still read after `close()`.
+- `closed` (property) -> `True` after `close()`. `time_unit` (property) -> `"s"`, `"ms"`, `"us"` or `"ns"`, and
+  `None` for an object never initialised, `Timelog.__new__(Timelog)`. `busy_policy` (property) -> `"raise"`,
+  `"silent"` or `"flush"`. All three still read after `close()`.
 - `busy_events` (property) -> cumulative backpressure events.
 - `extend_skipped` (property; also `stats()['operational']['extend_skipped']`) ->
   total records with invalid timestamps that `extend(..., insert_on_error=True)`
