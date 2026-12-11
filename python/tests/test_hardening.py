@@ -3673,6 +3673,31 @@ def test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing(form,
     log.close()
 
 
+@pytest.mark.parametrize("form", ["pairs", "two_containers"])
+def test_f007_an_input_whose_class_sets_len_to_none_is_streamed(form):
+    """F-007, the verifier's route: a class that sets __len__ = None says it has no len(), as the data model has it.
+    The facade's check called len() on any input with a __len__ attribute, so extend() of such an iterable raised
+    TypeError "'NoneType' object is not callable" and stored nothing. 1.4.0 stored the rows of both forms, TIP those
+    of the one-argument form. It is not sized: extend() streams it."""
+
+    class NoLen:
+        __len__ = None
+
+        def __init__(self, items):
+            self.items = items
+
+        def __iter__(self):
+            return iter(self.items)
+
+    log = Timelog(maintenance="disabled")
+    if form == "pairs":
+        log.extend(NoLen([(i, None) for i in range(3000)]))
+    else:
+        log.extend(NoLen(list(range(3000))), NoLen([None] * 3000))
+    assert len(log) == 3000
+    log.close()
+
+
 @pytest.mark.parametrize("act", ["cut_the_checked_list", "reopen_with_another_floor"])
 def test_f320_mostly_ordered_is_read_before_the_input_is_checked(act):
     """F-320, codex-verify-c's claim on mostly_ordered: extend() handed the C stream its checked rows, and the C parse

@@ -599,7 +599,9 @@ class Timelog(_CTimelog):
             warnings.warn("extend(): insert_on_error is deprecated and timelog 2.0 removes it; "
                           "without it an invalid timestamp raises, as in append()", DeprecationWarning,
                           skip_file_prefixes=(os.path.dirname(__file__) + os.sep,))
-        sized = hasattr(rows, "__len__") and (objects is None or hasattr(objects, "__len__"))
+        # __len__ = None says "no len()", as the data model has it: such an input streams (F-007)
+        sized = getattr(rows, "__len__", None) is not None and (objects is None or
+                                                               getattr(objects, "__len__", None) is not None)
         n = len(rows) if sized else 0   # the check must read as many rows as len() says (F-007)
         done: list[int] = []   # the check's loop ended, with its skips: on 3.12 list() can end early (F-297)
         floor = _CTimelog._min_ts_floor(self)   # a reopen() with another floor during the check stores nothing (F-298)

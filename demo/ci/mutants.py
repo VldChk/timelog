@@ -4532,6 +4532,11 @@ mut("F-007-len-skips", "py", "killed",
     (PYF, "            done.append(skipped)\n", "            done.append(0)   # MUTANT: a skipped row is not counted\n"),
     kills=rf"{_F007L}(\[pairs_one_skipped|$)", why="under insert_on_error=True a skipped row is not counted as read: "
     f"a true len() raises ValueError, and a false one names the wrong count ({_F007L})")
+mut("F-007-len-none", "py", "killed",   # fin-ext's verifier: __len__ = None says "no len()"
+    (PYF, '        sized = getattr(rows, "__len__", None) is not None and (objects is None or\n',
+     '        sized = hasattr(rows, "__len__") and (objects is None or   # MUTANT: __len__ = None counts as sized\n'),
+    why="an iterable whose class sets __len__ = None raises TypeError from len() in the facade's check and stores "
+        "nothing (test_f007_an_input_whose_class_sets_len_to_none_is_streamed)")
 # ---- fin-ext, item 3 (F-320, codex-verify-c's claim on mostly_ordered): extend() reads it before the check
 _F320 = "test_f320_mostly_ordered_is_read_before_the_input_is_checked"
 mut("F-320", "py", "killed",
