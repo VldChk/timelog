@@ -169,10 +169,12 @@ class Timelog(_CTimelog):
     snapshot-isolated reads, and zero-copy bulk access via ``views()``.
 
     Thread Safety:
-        Single-writer API contract. Multiple-thread *writes* on a single
-        Timelog instance require external serialization. Lifecycle calls
-        (``close()``, ``reopen()``, and ``configure()``) must also be externally
-        serialized against all other users of the same instance. Iterators are
+        Writes and maintenance calls of one instance may come from several
+        threads. Each engine call takes its turn. An ``extend()`` is many
+        calls: another thread's write or delete can land between its chunks
+        of 1,024 rows. Lifecycle calls (``close()``, ``reopen()``, and
+        ``configure()``) must be externally serialized against all other
+        users of the same instance. Iterators are
         snapshot-based and safe for concurrent reads from independent threads.
 
         Supported builds:

@@ -11,7 +11,8 @@
  * - Do NOT retry on TL_EBUSY (would create duplicates)
  *
  * Thread Safety:
- * - Single-writer model: external synchronization required for writes
+ * - Writes may come from several threads: core_lock and the op token give
+ *   each engine call its turn, as the engine's single-writer rule needs
  * - CPython entry points require an attached thread state; on free-threaded
  *   builds there may be no process-wide GIL.
  * - Engine entries take core_lock for short attached sections; mutable
@@ -4671,8 +4672,9 @@ static PyType_Slot PyTimelog_slots[] = {
         "Timelog engine wrapper.\n\n"
         "A time-indexed multimap for (timestamp, object) records.\n\n"
         "Thread Safety:\n"
-        "    Single-writer model. External synchronization is required for\n"
-        "    concurrent writes or lifecycle operations. Snapshot-based iterators\n"
+        "    Writes may come from several threads: each engine call takes its\n"
+        "    turn. Lifecycle operations need external synchronization.\n"
+        "    Snapshot-based iterators\n"
         "    are safe for concurrent reads.\n"
     )},
     {Py_tp_new, (void*)PyTimelog_new},
