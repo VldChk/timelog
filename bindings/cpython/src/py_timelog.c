@@ -1686,6 +1686,9 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
     tl_py_handle_ctx_decref(prev);   /* NULL-safe */
 
     static char* kwlist[] = {
+        "_min_ts_floor",         /* O - int or None: the facade's floor (F-298). First: the parse looks a name
+                                  * up until it has found every keyword given, so a later place costs each open
+                                  * up to 29 lookups, each an allocation */
         "time_unit",             /* s - string */
         "maintenance",           /* s - string */
         "memtable_max_bytes",    /* n - Py_ssize_t */
@@ -1742,10 +1745,11 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 #undef OPT
     PyObject* adaptive_dict = NULL;
     PyObject* compaction_dict = NULL;
+    PyObject* floor_obj = NULL;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            "|$O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
-            tl_py_opt_str, &time_unit_str, tl_py_opt_str, &maint_str,
+            "|$OO&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&O&OO:Timelog", kwlist,
+            &floor_obj, tl_py_opt_str, &time_unit_str, tl_py_opt_str, &maint_str,
             tl_py_opt_ssize, &memtable_max_bytes, tl_py_opt_ssize, &target_page_bytes,
             tl_py_opt_ssize, &sealed_max_runs, tl_py_opt_ssize, &drain_batch_limit,
             tl_py_opt_str, &busy_policy_str,
@@ -1763,6 +1767,21 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
             tl_py_opt_ssize, &adaptive_failure_backoff_pct,
             &adaptive_dict, &compaction_dict)) {
         return -1;
+    }
+    /* F-298: the facade's min_ts floor, published below with the engine, so a write that finds the new engine finds
+     * its floor. An exact int or None: its conversion runs no code. A raw open passes none and leaves it alone. */
+    int floor_given = floor_obj != NULL, floor_has = 0;
+    long long floor_v = 0;
+    if (floor_given && floor_obj != Py_None) {
+        if (!PyLong_CheckExact(floor_obj)) {
+            PyErr_SetString(PyExc_TypeError, "_min_ts_floor must be an int or None");
+            return -1;
+        }
+        floor_v = PyLong_AsLongLong(floor_obj);
+        if (floor_v == -1 && PyErr_Occurred()) {
+            return -1;
+        }
+        floor_has = 1;
     }
 
     /*
@@ -2069,11 +2088,16 @@ pytimelog_init_impl(PyTimelog* self, PyObject* args, PyObject* kwds)
 
     /* Publish (F-005): one core_lock hold, so a method that takes core_lock
      * sees the closed log or the whole new engine; a lock-free reader that
-     * sees closed == 0 sees the rest (release). The min_ts floor is left
-     * alone: fresh memory has none, and on reopen the facade re-applies it
-     * via _set_min_ts_floor() (resetting it here would open a no-guard
-     * window for an append racing the reopen). */
+     * sees closed == 0 sees the rest (release). The facade's min_ts floor goes
+     * in the same hold (F-298): set after it, by _set_min_ts_floor(), a write
+     * that landed between the two was checked against the old floor and
+     * stored rows below the new one. A raw open passes none and leaves the
+     * floor alone (resetting it would open a no-guard window). */
     TL_PY_LOCK(self);
+    if (floor_given) {
+        atomic_store_explicit(&self->min_ts_floor, floor_v, memory_order_release);
+        atomic_store_explicit(&self->has_min_ts_floor, floor_has, memory_order_release);
+    }
     atomic_store_explicit(&self->handle_ctx, hctx, memory_order_release);
     self->engine_ctx = ectx;
     atomic_store_explicit(&self->busy_policy, busy_policy, memory_order_relaxed);

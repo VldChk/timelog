@@ -378,6 +378,7 @@ class Timelog(_CTimelog):
                 saved[name] = value
                 native[name] = value if name in _TEXT else _read_once(saved, name)
         saved.update(min_ts=min_ts_val, mostly_ordered_default=mostly_ordered_default)
+        native["_min_ts_floor"] = min_ts_val   # published with the engine: no write finds it without its floor (F-298)
         super().__init__(**native)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0

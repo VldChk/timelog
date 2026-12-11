@@ -3481,6 +3481,37 @@ def test_f298_extend_raises_when_its_log_is_closed_after_its_first_commit(route,
         log.close()
 
 
+@pytest.mark.parametrize("form", ["pairs", "iterator"])
+def test_f298_a_write_that_finds_a_reopen_s_new_engine_finds_its_floor(form):
+    """F-298, fin-ext's verifier: reopen(min_ts=100) published the new engine and then set its floor. Another thread's
+    extend() whose first commit landed between the two had its rows, checked against the old floor, stored below the
+    new one, and returned: 1 of 300 races on 3.13. A profile hook runs an extend() there, in one thread: it stored
+    3,000 rows, 100 below the new floor. The floor is published with the engine now: that extend() raises ValueError
+    and stores nothing."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+    log.close()
+    seen = []
+
+    def hook(frame, event, arg):
+        if not seen and frame.f_code.co_name == "_open" and not log.closed:   # the first event after the open
+            sys.setprofile(None)
+            rows = [(i, None) for i in range(3000)]
+            try:
+                log.extend(rows if form == "pairs" else iter(rows))
+                seen.append("returned")
+            except ValueError as e:
+                seen.append(str(e))
+
+    sys.setprofile(hook)
+    try:
+        log.reopen(min_ts=100)
+    finally:
+        sys.setprofile(None)
+    assert seen == ["timestamp 0 is below min_ts boundary (100)"]
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("shape", ["generator", "list"])
 def test_f298_another_thread_s_reopen_between_two_chunks_fails_the_extend(shape, monkeypatch):
     """F-298: another thread that closed and reopened the log between two of extend()'s chunks made it return

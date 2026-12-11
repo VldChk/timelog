@@ -109,8 +109,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `Timelog()`. A `reopen()` that raises opens nothing and saves nothing: the log keeps the options it had, and the
   next `reopen()` starts from them. One case is left: a signal handler's exception, such as the `KeyboardInterrupt`
   of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
-  new engine, with the old options, the new ones or a mix, its `min_ts` floor among them. `close()` it and reopen
-  it with the options you want.
+  new engine, with the old options, the new ones or a mix; its `min_ts` floor is the new one, set with the engine.
+  `close()` it and reopen it with the options you want.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
   progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its

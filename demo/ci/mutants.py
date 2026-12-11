@@ -1795,7 +1795,7 @@ mut("F-121", "py", "killed", (PYF, "        self._open({**self._options, **_fold
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
-_UNITS = "O&" * 27 + "OO"
+_UNITS = "O" + "O&" * 27 + "OO"   # the first O: _min_ts_floor (F-298)
 mut("F-125-name", "py", "killed", (PYT, f"\"|${_UNITS}:Timelog\", kwlist,", f"\"|{_UNITS}\", kwlist,   /* MUTANT */"),
     why="constructor errors say 'this function', and the raw type takes positional arguments")
 mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hysteresis_pct']\",",
@@ -4484,6 +4484,12 @@ mut("F-298", "py", "killed",
     (PYT, "    return now != *opens;\n", "    return 0;   /* MUTANT: a later commit goes to whatever log is open */\n"),
     kills=rf"{_F298}(\[(between|tail)-reopen|$)", why="an extend() whose input or another thread closes and reopens the "
     f"log between two chunks returns normally with the rows after it in the reopened log and the ones before gone ({_F298})")
+_F298P = "test_f298_a_write_that_finds_a_reopen_s_new_engine_finds_its_floor"   # fin-ext's verifier
+mut("F-298-floor-publish", "py", "killed",
+    (PYF, "        native[\"_min_ts_floor\"] = min_ts_val   # published with the engine: no write finds it without its "
+          "floor (F-298)\n", "        pass   # MUTANT: the floor is set after the open, as before\n"),
+    kills=_F298P, why="the floor is set after the native open published the engine: a write that lands between the two "
+    f"is checked against the old floor and stores 100 rows below the new one ({_F298P})")
 mut("F-298-count", "py", "killed",
     (PYT, "    atomic_fetch_add_explicit(&self->opens, 1, memory_order_release);   /* F-298 */\n",
      "    /* MUTANT: an open is not counted */\n"),
