@@ -261,7 +261,8 @@ class Timelog(_CTimelog):
             retrying, or choose "flush" or "silent".
         memtable_max_bytes: Maximum bytes before memtable seals (0 = engine
             default; else at least 256).
-        target_page_bytes: Target size for storage pages (0 = engine default).
+        target_page_bytes: Target size for storage pages (0 = engine default;
+            else at least 256).
         sealed_max_runs: Max sealed memruns before backpressure (0 = engine
             default; at most 65,536).
         ooo_budget_bytes: OOO budget before early seal (0 = engine default;
@@ -336,6 +337,8 @@ class Timelog(_CTimelog):
         Exceptions:
         - ``delete_debt_threshold``: 0.0 means disabled.
         - ``window_size``: 0 means a window sized from the data.
+        - ``sealed_wait_ms``: 0 means an immediate busy, no wait.
+        - ``drain_batch_limit``: 0 means unlimited.
         - ``adaptive["target_records"]``: 0 means 65,536, not disabled.
         - ``adaptive``: None or omitted means the default picker, not
           disabled. Set ``window_size`` for a fixed window.
