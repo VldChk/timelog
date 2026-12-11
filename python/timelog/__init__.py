@@ -311,7 +311,8 @@ class Timelog(_CTimelog):
                 older data keeps its own.
             "min_window" (int): Minimum window size.
             "max_window" (int): Maximum window size.
-            "window_quantum" (int): Snap window to multiples (0 = none).
+            "window_quantum" (int): Snap window to multiples (0 = none);
+                a min_window or max_window that is not one still clamps it.
             "hysteresis_pct", "alpha", "warmup_flushes", "stale_flushes",
             "failure_backoff_threshold", "failure_backoff_pct": deprecated,
                 they do nothing since 1.5: validated, then ignored. Each

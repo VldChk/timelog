@@ -3865,7 +3865,9 @@ static tl_ts_t f213_window(const tl_adaptive_config_t* a) {
 
 /* F-213 (CP6d): what still shapes the window. One record per tick: target
  * 5,000 gives 5,000; min_window 8,000 gives 8,000; max_window 3,000 gives
- * 3,000; quantum 3,000 snaps half-up to 6,000. The six settings that do
+ * 3,000; quantum 3,000 snaps half-up to 6,000. With both, max_window 3,000
+ * and quantum 2,000 give 3,000, no multiple: the snap's 4,000 is clamped
+ * again (F-379). The six settings that do
  * nothing until 2.0 (alpha, the warm-up, stale and hysteresis settings and the
  * failure backoff), at extreme values, change nothing: 5,000. */
 TEST_DECLARE(f213_target_bounds_and_quantum_shape_the_window) {
@@ -3880,6 +3882,10 @@ TEST_DECLARE(f213_target_bounds_and_quantum_shape_the_window) {
     a.max_window = 0;
     a.window_quantum = 3000;
     TEST_ASSERT_EQ(6000, f213_window(&a));
+    a.max_window = 3000;
+    a.window_quantum = 2000;
+    TEST_ASSERT_EQ(3000, f213_window(&a));
+    a.max_window = 0;
     a.window_quantum = 0;
     a.alpha = 1.0;
     a.warmup_flushes = UINT32_MAX;
