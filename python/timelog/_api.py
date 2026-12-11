@@ -121,11 +121,19 @@ def _coerce_ts(x: object, log: _CTimelog | None = None) -> int:
                     f"timestamps are integers in the log's time_unit, not float "
                     f"({x!r}); use int(x), or a finer time_unit"
                 ) from None
-            if type(x).__module__ == "datetime" and type(x).__qualname__ in ("datetime", "date"):
+            if type(x).__module__ == "datetime" and type(x).__qualname__ == "datetime":
                 raise TypeError(
                     "timestamps are integers in the log's time_unit; for a "
                     "datetime use int(dt.timestamp() * 1000) with "
                     "time_unit='ms' (UTC-aware recommended)"
+                ) from None
+            if type(x).__module__ == "datetime" and type(x).__qualname__ == "date":
+                # F-377: a date has no timestamp(); this expression runs as copied after `import datetime`
+                raise TypeError(
+                    "timestamps are integers in the log's time_unit; for a "
+                    "date use int(datetime.datetime.combine(d, datetime.time(), "
+                    "datetime.timezone.utc).timestamp() * 1000) with "
+                    "time_unit='ms' (midnight UTC)"
                 ) from None
             raise
     except BaseException as e:   # another write's busy error, from x's __index__ (F-265)

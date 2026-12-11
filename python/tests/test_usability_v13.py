@@ -210,6 +210,17 @@ class TestTeachingErrors:
             log[datetime.datetime(2026, 1, 1)] = "x"
         log.close()
 
+    def test_f377_the_date_hint_runs_as_written(self):
+        # F-377: a date got the datetime hint, and the AttributeError of its dt.timestamp(). Its own hint must run.
+        log = Timelog(time_unit="ms", maintenance="disabled")
+        d = datetime.date(2026, 12, 11)
+        with pytest.raises(TypeError) as e:
+            log.append(d, "x")
+        expr = str(e.value).split(" use ", 1)[1].split(" with ", 1)[0]
+        log.append(eval(expr, {"datetime": datetime, "d": d}), "x")   # our own text, run as a user copies it
+        assert list(log) == [((d - datetime.date(1970, 1, 1)).days * 86_400_000, "x")]
+        log.close()
+
     def test_float_hint(self):
         log = Timelog(maintenance="disabled")
         with pytest.raises(TypeError, match="int\\(x\\)|finer time_unit"):

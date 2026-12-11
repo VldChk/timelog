@@ -422,13 +422,20 @@ static int tl_py_coerce_ts(PyObject* x, long long* out)
                 PyErr_Format(PyExc_TypeError,
                     "timestamps are integers in the log's time_unit, not "
                     "float (%R); use int(x), or a finer time_unit", x);
-            } else if (strcmp(Py_TYPE(x)->tp_name, "datetime.datetime") == 0
-                       || strcmp(Py_TYPE(x)->tp_name, "datetime.date") == 0) {
+            } else if (strcmp(Py_TYPE(x)->tp_name, "datetime.datetime") == 0) {
                 PyErr_Clear();
                 PyErr_SetString(PyExc_TypeError,
                     "timestamps are integers in the log's time_unit; for a "
                     "datetime use int(dt.timestamp() * 1000) with "
                     "time_unit='ms' (UTC-aware recommended)");
+            } else if (strcmp(Py_TYPE(x)->tp_name, "datetime.date") == 0) {
+                /* F-377: a date has no timestamp(); the facade gives the same text */
+                PyErr_Clear();
+                PyErr_SetString(PyExc_TypeError,
+                    "timestamps are integers in the log's time_unit; for a "
+                    "date use int(datetime.datetime.combine(d, datetime.time(), "
+                    "datetime.timezone.utc).timestamp() * 1000) with "
+                    "time_unit='ms' (midnight UTC)");
             }
         }
         return -1;

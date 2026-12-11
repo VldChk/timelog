@@ -422,9 +422,14 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   is, with no conversion and no new tuple.
 - A float or datetime timestamp gets one `TypeError` text from every method:
   `log[ts]`, `at()`, `in`, the deletes, `views()` and `extend()` give
-  `append()`'s, which a `datetime.date` gets too. A subclass of `datetime`,
-  such as `pandas.Timestamp`, gets the plain `TypeError` there, as from
-  `append()`; 1.4.0 gave those facade methods the hint for it.
+  `append()`'s. A subclass of `datetime`, such as `pandas.Timestamp`, gets
+  the plain `TypeError` there, as from `append()`; 1.4.0 gave those facade
+  methods the hint for it.
+- A `datetime.date` timestamp gets a hint of its own from every method,
+  `int(datetime.datetime.combine(d, datetime.time(),
+  datetime.timezone.utc).timestamp() * 1000)` with `time_unit='ms'`, the
+  milliseconds of its midnight in UTC. 1.4.0's `append()` gave it the
+  datetime hint, whose `dt.timestamp()` a date does not have (F-377).
 - `point`, `equal`, `range`, `since`, `until`, `next_ts`, `prev_ts`,
   `delete_range`, `delete_before`, `page_spans` and the raw
   `_timelog.Timelog.extend` reject a `bool` timestamp with `TypeError`, as
