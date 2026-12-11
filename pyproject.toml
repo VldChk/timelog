@@ -70,7 +70,10 @@ TIMELOG_BUILD_SHARED = false
 # 3.13t is intentionally omitted (spec §6.10: "explicitly tested only").
 build = "cp312-* cp313-* cp314-* cp315-* cp314t-manylinux_x86_64 cp314t-manylinux_aarch64"
 skip = "*-musllinux_*"
-test-command = "pytest {project}/python/tests -q"
+# The wheel test skips the durability slice: it is most of the suite's run time, and a macOS release job tests eight
+# wheels, four of them x86_64 under Rosetta, within 60 minutes. tests-pr.yml runs the slice from source on Linux,
+# macOS and Windows (F-373).
+test-command = 'pytest {project}/python/tests -q -k "not test_durability_slice"'
 # Bound the free-threaded stress/freethreading harnesses during the
 # per-wheel test phase: TIMELOG_SHORT_STRESS=1 switches _iters() to its quick
 # counts, so the cp314t wheel test confirms the free-threaded ABI imports and

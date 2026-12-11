@@ -100,7 +100,7 @@ branch before its merge included. It has the gates of the PyPI workflow but the 
 1. `tests-pr.yml` and `sanitizers.yml` run as called workflows on the dispatched commit
 2. build the sdist on Ubuntu, `twine check` it, install it in a fresh venv and run `python/tests -m "not stress"`
 3. build wheels on Linux x86_64 and arm64, macOS and Windows runners, each Linux runner its own arch; `cibuildwheel`
-   runs `python/tests` against each wheel
+   runs `python/tests` against each wheel, all but the durability slice, which `tests-pr.yml` runs from source
 4. publish to TestPyPI with OIDC trusted publishing, in the environment `testpypi`, only when 1 to 3 passed
 
 ### PyPI Release Workflow
