@@ -4676,6 +4676,14 @@ mut("F-298-check-floor", "py", "killed",   # fin-ext's verifier: the check compa
     kills=rf"({_F298A}|{_F298F})(\[(iterator|objects_unsized)\]|$)", why="the facade checks an input that the C stream "
     "reads as it goes against the floor the call read, not compared with the log's: a reopen with min_ts=100 before "
     f"the stream's first read stores its rows, 100 below the new floor, and extend() returns ({_F298A}, {_F298F})")
+_F298L = "test_f298_a_reopen_that_lowers_the_floor_fails_the_extend_at_a_row_between_the_floors"   # fin-ext, 2nd check
+mut("F-298-lowered-floor", "py", "killed",
+    (PYF, "                    if ts < lo:\n                        if _CTimelog._min_ts_floor(self) != floor:   # a reopen "
+     "lowered it during the check\n                            raise TimelogError(_REOPENED_AT_ROW)\n",
+     "                    if ts < lo and _CTimelog._min_ts_floor(self) == floor:   # MUTANT: left to the compare after\n"),
+    kills=rf"{_F298L}(\[(pairs|two_containers|iterator|after_a_commit)\]|$)", why="a row below the call's floor once a "
+    "reopen lowered the floor goes on to the floor compare after the check: a second reopen that puts the floor back "
+    f"before it has the row stored below the floor, and extend() returns ({_F298L})")
 # ---- fin-ext, item 2 (F-007, finding M9): the facade compares the rows its check read with the input's len()
 _F007L = "test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing"
 mut("F-007-len", "py", "killed",

@@ -3935,6 +3935,50 @@ def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing
     log.close()
 
 
+@pytest.mark.parametrize("shape", ["pairs", "two_containers", "iterator", "after_a_commit"])
+def test_f298_a_reopen_that_lowers_the_floor_fails_the_extend_at_a_row_between_the_floors(shape):
+    """F-298, fin-ext's second check: a reopen(min_ts=0) during the check of a call that read min_ts=100 had a row at
+    50, between the two floors, raise the ValueError of the call's floor, where the docs say TimelogError. Letting
+    that row on to the floor compare after the check is no fix: a second reopen that puts 100 back before it, as the
+    sized shapes do at row 305, has the row stored below the floor. The check raises the F-298 error at the row while
+    the floor is not the call's. After the first commit, the chunk the C stream stored went with the closed log."""
+    log = Timelog(maintenance="disabled", min_ts=100)
+
+    def change(floor):
+        log.close()
+        log.reopen(min_ts=floor)
+
+    class Ts:
+        def __init__(self, v):
+            self.v = v
+
+        def __index__(self):
+            if self.v in (205, 305):
+                change(0 if self.v == 205 else 100)
+            return self.v
+
+    def rows():
+        for i in range(1100):
+            if i == (1030 if shape == "after_a_commit" else 5):
+                change(0)
+                yield (50, None)
+            yield (200 + i, None)
+
+    stamps = [Ts(v) for v in [*range(200, 210), 50, *range(300, 400)]]
+    call = {"pairs": lambda: log.extend([(ts, None) for ts in stamps]),
+            "two_containers": lambda: log.extend(stamps, [None] * len(stamps)),
+            "iterator": lambda: log.extend(rows()),
+            "after_a_commit": lambda: log.extend(rows())}[shape]
+    with pytest.raises(_timelog.TimelogError,
+                       match=f"^{_F298_FLOOR} of the log; the reopened log holds none of this call's records$") as ei:
+        call()
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 0, 0)
+    log.extend([(0, None)])
+    assert len(log) == 1
+    log.close()
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
 @pytest.mark.parametrize("stop", ["input_error", "bad_row", "thread"])
 def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):

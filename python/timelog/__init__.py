@@ -165,6 +165,8 @@ _TEXT = ("time_unit", "maintenance", "busy_policy")
 _REOPENED = ("extend(): the log was reopened with another min_ts than the one this call checks its input against, "
              "which breaks the rule that close(), reopen() and configure() are serialized against every other use of "
              "the log; nothing was stored")
+# F-298: the same, found at a row: the rows of chunks the C stream committed before it went with the closed log.
+_REOPENED_AT_ROW = _REOPENED.removesuffix("nothing was stored") + "the reopened log holds none of this call's records"
 
 # F-007: a sized input whose len() is not the count of the rows its check read.
 _LENGTH = ("extend(): the input's len() is {} but it yields {} row(s); a sized input's len() must match what it "
@@ -513,6 +515,8 @@ class Timelog(_CTimelog):
                         skipped += 1
                         continue
                     if ts < lo:
+                        if _CTimelog._min_ts_floor(self) != floor:   # a reopen lowered it during the check
+                            raise TimelogError(_REOPENED_AT_ROW)
                         raise ValueError(
                             f"timestamp {ts} is below min_ts boundary ({floor})"
                         )
