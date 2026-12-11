@@ -46,6 +46,7 @@ from array import array
 from asyncio import CancelledError
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from opcode import opmap
 
 import timelog
 from timelog import TL_TS_MAX, TL_TS_MIN, Timelog, TimelogBusyError, TimelogError
@@ -55,6 +56,7 @@ CHUNK = 1024                 # extend() commits this many rows at a time
 HB = 1 << 47                 # the band hostile __del__ writes in, [HB, HB + 2**32): no other write goes there
 MB = 1 << 44                 # the bands of multi-writer threads, 2**32 apart
 HOOKS = bool(getattr(timelog._timelog, "_TEST_HOOKS", False))
+IMPORT_NAME = opmap["IMPORT_NAME"]   # the opcode an import statement runs: the stack-end rule counts it (F-388)
 TIMERS = hasattr(signal, "setitimer")   # SIGALRM's timer, which stream_ki, timer_ki and long_ki run on: where
                                         # it is missing p_ki draws none of them and their floors do not apply
 FT = not getattr(sys, "_is_gil_enabled", lambda: True)()
@@ -1029,7 +1031,10 @@ class Program:
         may be imported there: cut off, an import can leave CPython's lock held, and the process hangs at exit
         (F-289), so every module this path reaches is imported before, and a new one fails the program. So does
         every import statement the package's own code runs there, of a module loaded or not: an earlier program of
-        the child may have loaded it, a user's process may not (dur-q-10)."""
+        the child may have loaded it, a user's process may not (dur-q-10). An import statement calls __import__ from
+        a frame that runs IMPORT_NAME. CPython also calls it from C with the current frame's globals, as its display
+        of a warning does: that is no statement of the package, and a module such a call loads fails by sys.modules
+        (F-388)."""
         def sweep():
             lo, hi = 1, 2
             while fits(hi):
@@ -1044,7 +1049,9 @@ class Program:
 
         def spy(name, globals=None, *args, **kw):
             if str((globals or {}).get("__name__", "")).partition(".")[0] == "timelog":
-                ran.append(name)
+                f = sys._getframe(1)   # the caller: a statement's frame runs IMPORT_NAME, CPython's C calls do not
+                if f.f_code.co_code[f.f_lasti] == IMPORT_NAME:
+                    ran.append(name)
             return real(name, globals, *args, **kw)
         builtins.__import__ = spy
         try:
