@@ -1943,15 +1943,6 @@ static void f337_trigger(void) {
     }
 }
 
-static void f337_b_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
-    (void)ctx;
-    (void)ts;
-    (void)handle;
-    if (f337_take(3)) {
-        f337_calls();
-    }
-}
-
 static void f337_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
     (void)ctx;
     (void)ts;
@@ -2597,6 +2588,16 @@ TEST_DECLARE(f337_longjmp_out_of_a_drop_is_named) {
     TEST_ASSERT_MSG(rc != 2, "tl_flush() after a longjmp out of a drop was not refused");
     TEST_ASSERT_MSG(rc != 3, "the refused tl_close() did not name the longjmp once");
     TEST_ASSERT_EQ(0, rc);
+}
+
+/* b's drop, beside its only use: on Windows an unused static fails the /W4 /WX build (C4505). */
+static void f337_b_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ctx;
+    (void)ts;
+    (void)handle;
+    if (f337_take(3)) {
+        f337_calls();
+    }
 }
 
 /* The second log of the nested cases: manual, 512 bytes, ten records under a
