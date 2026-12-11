@@ -529,9 +529,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `mostly_ordered`'s `__bool__` or a warning hook. Code there that resized the buffer, as `ctypes.resize()` or NumPy's
   `resize(refcheck=False)` do, made the call read freed memory and store other timestamps. The copy goes into memory
   the call already took, one more pass of 8 bytes a row: not timed here (F-333).
-- A Ctrl-C still pending as `append()`, `log[ts] = obj`, `bulk_append()` or a delete ends raises `KeyboardInterrupt`
-  from the call, which is stored, before it frees payloads the log retired. The first such payload's `__del__` took
-  it: CPython printed it there and the call returned normally (F-336).
+- A Ctrl-C still pending as `append()`, `log[ts] = obj`, `bulk_append()`, `extend()` or a delete ends raises
+  `KeyboardInterrupt` from the call, which is stored, before it frees payloads the log retired; `extend()`'s note
+  counts its rows. The first such payload's `__del__` took it: CPython printed it there and the call returned
+  normally (F-336).
 
 #### L1 windows
 

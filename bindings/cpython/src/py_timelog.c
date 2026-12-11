@@ -1250,19 +1250,34 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
     }
 }
 
+/* F-336: the drain at the end of append(), bulk_append(), extend() and the deletes. A Ctrl-C pending there would raise
+ * inside the first payload __del__ it runs, where CPython prints it and it is lost. With payloads queued it raises from
+ * the write instead, which is stored; they wait for the next drain. -1 with the error set. */
+static int tl_py_write_drain(tl_py_handle_ctx_t* hctx)
+{
+    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {
+        return -1;
+    }
+    tl_py_drain_retired(hctx, 0);
+    return 0;
+}
+
 /*
  * Opportunistic post-core-call drain. Own a handle_ctx reference (so a
  * concurrent close() cannot free it mid-drain), drain retired Python refs
  * best-effort (force=0), then drop the reference. Runs with no lock held:
  * the drain may Py_DECREF, so it must never be called under core_lock.
+ * A write's drain (F-336): -1 with a pending Ctrl-C raised, nothing freed.
  */
-static void tl_py_drain_owned(PyTimelog* self)
+static int tl_py_drain_owned(PyTimelog* self)
 {
+    int rc = 0;
     tl_py_handle_ctx_t* dctx = tl_py_acquire_owned_handle_ctx(self);
     if (dctx != NULL) {
-        tl_py_drain_retired(dctx, 0);
+        rc = tl_py_write_drain(dctx);
         tl_py_handle_ctx_decref(dctx);
     }
+    return rc;
 }
 
 /*
@@ -1322,18 +1337,6 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
     tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
     return st;
-}
-
-/* F-336: the drain at the end of append(), bulk_append() and the deletes. A Ctrl-C pending there would raise inside
- * the first payload __del__ it runs, where CPython prints it and it is lost. With payloads queued it raises from the
- * write instead, which is stored; they wait for the next drain. -1 with the error set. */
-static int tl_py_write_drain(tl_py_handle_ctx_t* hctx)
-{
-    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {
-        return -1;
-    }
-    tl_py_drain_retired(hctx, 0);
-    return 0;
 }
 
 /*
@@ -2782,8 +2785,9 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
             }
         }
 
-        if (drain_now) {
-            tl_py_drain_retired(hctx, 0);
+        if (drain_now && tl_py_write_drain(hctx) < 0) {
+            tl_py_handle_ctx_decref(hctx);
+            return -1;   /* F-336: a pending Ctrl-C; the records stand and the caller counts them */
         }
         tl_py_handle_ctx_decref(hctx);
         return 0;
@@ -3086,8 +3090,8 @@ error_seq:
             goto error_stream;
         }
         committed += n;
-    } else {
-        tl_py_drain_owned(self);   /* empty, or ended on a chunk boundary */
+    } else if (tl_py_drain_owned(self) < 0) {   /* empty, or ended on a chunk boundary */
+        goto error_stream;   /* F-336: a pending Ctrl-C; the rows stand, counted in the note */
     }
 
     free(records);

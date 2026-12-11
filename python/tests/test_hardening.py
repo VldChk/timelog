@@ -3491,14 +3491,15 @@ def test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs(run
 
 @pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
 def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isolated):
-    """F-336 (RC-M5-CTRLC): a Ctrl-C pending when append(), log[ts] = obj, bulk_append() or a delete ended was taken
-    by the first retired payload's __del__ the write's drain ran: CPython printed it there and the call returned. The
-    write now raises it before that drain, stored or applied; the payloads wait for the next drain. libc's raise()
-    through ctypes leaves SIGINT pending with no bytecode after it, from a timestamp's __index__ or from
-    mostly_ordered's __bool__."""
+    """F-336 (RC-M5-CTRLC): a Ctrl-C pending when append(), log[ts] = obj, bulk_append(), extend() or a delete ended
+    was taken by the first retired payload's __del__ the write's drain ran: CPython printed it there and the call
+    returned. The write now raises it before that drain, stored or applied; the payloads wait for the next drain.
+    libc's raise() through ctypes leaves SIGINT pending with no bytecode after it, from a timestamp's __index__ or from
+    mostly_ordered's __bool__. The raw extend() of a list drains with no check before it on the way (merge 2, owed
+    item 2); the facade's extend() runs bytecode after the __index__, so the Ctrl-C comes before a row is stored."""
     out = run_isolated(textwrap.dedent("""
         import array, ctypes, functools, gc, json, signal, sys
-        from timelog import Timelog
+        from timelog import Timelog, _timelog
         libc = ctypes.CDLL(None)
         trip = functools.partial(getattr(libc, "raise"), int(signal.SIGINT))   # returns 0
         trip_bool = functools.partial(ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int)(("raise", libc)),
@@ -3518,7 +3519,11 @@ def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isola
                            "bulk_append": lambda log: log.bulk_append(array.array("q", [0]), ["x"],
                                                                       mostly_ordered=Mostly()),
                            "delete_range": lambda log: log.delete_range(TS(), 5),
-                           "delete_before": lambda log: log.delete_before(TS())}.items():
+                           "delete_before": lambda log: log.delete_before(TS()),
+                           "raw extend": lambda log: _timelog.Timelog.extend(log, [(TS(), "x")]),
+                           "raw extend, mostly_ordered": lambda log: _timelog.Timelog.extend(
+                               log, [(0, "x")], mostly_ordered=Mostly()),
+                           "extend": lambda log: log.extend([(TS(), "x")])}.items():
             log = Timelog(maintenance="disabled", drain_batch_limit=1, time_unit="ms")
             log.extend([(-1, "a"), (1, "b")] + [(-10 - i, P()) for i in range(6)])
             log.delete_range(-100, -1)
@@ -3538,7 +3543,8 @@ def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isola
     raised, stored = "KeyboardInterrupt", [-1, 0, 1]
     assert out == {"append": [raised, stored, 5, []], "log[ts] = obj": [raised, stored, 5, []],
                    "bulk_append": [raised, stored, 5, []], "delete_range": [raised, [-1], 5, []],
-                   "delete_before": [raised, [1], 5, []]}
+                   "delete_before": [raised, [1], 5, []], "raw extend": [raised, stored, 5, []],
+                   "raw extend, mostly_ordered": [raised, stored, 5, []], "extend": [raised, [-1, 1], 5, []]}
 
 
 _INT64_TEXT = "^timestamp is outside int64 range \\[-9223372036854775808, 9223372036854775807\\]$"

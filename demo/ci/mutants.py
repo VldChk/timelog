@@ -5884,6 +5884,12 @@ mut("F-336-drain", "py", "killed",
      "    if (0) {   /* MUTANT: the drain runs with a Ctrl-C pending */\n"),
     why="a Ctrl-C pending as append(), log[ts] = obj, bulk_append() or a delete ends is taken by a retired payload's "
         "__del__, printed and lost (test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads)")
+mut("F-336-extend", "py", "killed",
+    (PYT, "        if (drain_now && tl_py_write_drain(hctx) < 0) {\n",
+     "        if (drain_now && (tl_py_drain_retired(hctx, 0), 0)) {   /* MUTANT: the drain runs with a Ctrl-C pending */\n"),
+    why="a Ctrl-C pending as the raw extend() of a list ends, or as the last chunk of extend()'s stream is stored, is "
+        "taken by a retired payload's __del__, printed and lost "
+        "(test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads)")
 mut("F-327-digits-c", "py", "killed",
     (PYT, "            if (PyLong_AsDouble(idx) == -1.0 && PyErr_Occurred()) {\n",
      "            if (0) {   /* MUTANT: every int is printed */\n"),
