@@ -2902,6 +2902,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
      * borrowed item access is from our owned immutable tuple, not a mutable
      * caller list that another free-threaded thread can rewrite underneath us. */
     if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable)) {
+        long long floor0 = tl_py_floor_now(self);   /* F-298: one floor a call, as the stream's */
         int reopened = 0;   /* F-298: a row's code reopened the log */
         PyObject* seq = PySequence_Tuple(iterable);
         if (seq == NULL) {
@@ -2933,8 +2934,8 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             long long ts_ll;
             PyObject* obj;
             /* item borrowed from our tuple; obj is a new reference */
-            /* the floor as it is now: one engine batch, no commit check to defer to (F-327) */
-            int prc = tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), tl_py_floor_now(self), &ts_ll, &obj);
+            /* against the floor the call read: a reopen with another one meets the commit's check (F-298) */
+            int prc = tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), floor0, &ts_ll, &obj);
             if (prc < 0) {
                 reopened = prc == -2;
                 goto error_seq;
@@ -2960,7 +2961,9 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
                 Py_DECREF(seq);
                 return NULL;
             }
-            st = tl_append_batch(self->tl, records, (size_t)n, flags);
+            uint64_t opens = 0;
+            reopened = tl_py_reopened_locked(self, &opens, floor0);   /* F-298: a row's code reopened the log */
+            st = reopened ? TL_ESTATE : tl_append_batch(self->tl, records, (size_t)n, flags);
             st = tl_py_unlock_after_write(self, st);
 
             /* Committed-or-rolled-back either way: objs must not be touched
@@ -2970,6 +2973,10 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             free(records);
             free(objs);
             Py_DECREF(seq);
+            if (reopened) {   /* F-298: its own error, in place of the rolled-back batch's */
+                PyErr_Clear();
+                return tl_py_raise_closed_under_extend(self, 0);
+            }
             if (rc < 0) {
                 return NULL;
             }

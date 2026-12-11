@@ -5928,6 +5928,23 @@ mut("F-298-parse-reopened", "py", "killed",   # merge 2, owed item 17 b: fin-ext
     why="the raw extend() of an iterator that reopens the log with a lower min_ts, then gives a row between the two "
         "floors, raises the ValueError of a floor the log no longer has, in place of the F-298 TimelogError "
         "(test_f298_a_raw_extend_whose_input_lowers_the_floor_fails_at_a_row_between_the_floors)")
+# merge 2, owed item 17 b: the raw extend() of a list reads one floor a call and checks for a reopen at its commit
+_F298R = "test_f298_the_raw_extend_of_a_list_whose_row_reopens_with_another_floor_stores_nothing"
+mut("F-298-list-commit", "py", "killed",
+    (PYT, "            reopened = tl_py_reopened_locked(self, &opens, floor0);"
+     "   /* F-298: a row's code reopened the log */\n",
+     "            reopened = (tl_py_reopened_locked(self, &opens, floor0), 0);"
+     "   /* MUTANT: the reopen goes unseen */\n"),
+    kills=rf"{_F298R}(\[raised(_with_rows_below_it)?-(list|tuple)\]|$)", why="the raw extend() of a list whose row "
+    f"reopens the log with min_ts=100 stores its rows, checked against the old floor, 100 below the new one, and "
+    f"returns ({_F298R})")
+mut("F-298-list-floor", "py", "killed",
+    (PYT, "            int prc = tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), floor0, &ts_ll, &obj);\n",
+     "            int prc = tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), tl_py_floor_now(self), &ts_ll, &obj);"
+     "   /* MUTANT */\n"),
+    kills=rf"{_F298R}(\[raised_with_rows_below_it-(list|tuple)\]|$)", why="the raw extend() of a list checks the "
+    f"rows after a reopen with min_ts=100 against the new floor: the first below it raises its ValueError, in place of "
+    f"the F-298 TimelogError ({_F298R})")
 mut("F-338-walk-error", "py", "killed",
     (PYT, "        if (back == NULL && PyErr_Occurred()) {\n",
      "        if (0) {   /* MUTANT: the walk goes on with its MemoryError set */\n"),
