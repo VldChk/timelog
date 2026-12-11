@@ -968,7 +968,7 @@ python3 demo/ci/check_docs_consistency.py    # docs/code consistency
 3.13 / 3.14t / TSan). The maintainer's local branches track it as droppable commits; no
 pushed branch holds it and no CI workflow runs or names it. `lab/ci/` holds the process
 tools, private too: the mutation ratchet `mutants.py`, the revert gate `revert_check.py` with
-its two maps, the push tools and their tests `test_process_tools.py`. `lab/ci/strip_lab.py TIP
+its two maps, the push tools, and the tools' tests `test_process_tools.py`. `lab/ci/strip_lab.py TIP
 NEW_BRANCH` makes the branch to push, lab/ filtered out of every commit; it pushes nothing,
 and `lab/ci/pre-push` refuses a push that reaches lab/. When present: `lab/run_lab.py` is the entry point,
 `lab/harness.py` + `lab/oracle.py` + `lab/generators.py` the machinery,
@@ -988,7 +988,7 @@ python3 demo/ci/validate_matrix.py --root DIR --legs lab-313,lab-314t
 Interpreters come from `TL_PY_<KEY>` (`312 313 314 314T DBG DBGFT TSANFT`; the rigor tier's
 durability campaign also needs `315`). A leg whose
 prerequisite is missing is SKIP with its reason, and any tier then exits 3. A checkout
-without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
+without `lab/` skips `lab-313`, `lab-314t` and `mutation`, and `ft-tsan-full` notes it. See
 `docs/testing-and-ci.md`. A `demo/ci/durability.py` shape that opens logs of its own checks them before it closes
 them, and no local list or held error's traceback may then keep a payload alive: the G1 refcount check counts it.
 `caller()` clears a held error's traceback with `object.__setattr__`: an error that refuses a note can refuse that
