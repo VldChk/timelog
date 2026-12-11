@@ -202,7 +202,6 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
    `.github/build-requirements.txt` (`PIP_CONSTRAINT`). The backend has its own file because on macOS and Windows
    cibuildwheel installs `build` with its own pins under the same `PIP_CONSTRAINT`, and two pins of one package cannot
    both hold. Each `Sdist install + tests` step builds with the latest backend, and those files are never published.
-   `setup-qemu-action` names the binfmt image by digest; Dependabot cannot move it, so it moves by hand.
 3. The token reads only: `permissions: contents: read` at the top of every workflow. A job that needs more asks for
    it itself: CodeQL's analysis `security-events: write`, Coverage and the two publish jobs `id-token: write`.
    tests-pr and sanitizers, which the release workflows call, get no more than their caller's `contents: read`.
@@ -215,6 +214,9 @@ YAML (PyYAML, in `requirements-test.txt`), and docs-check runs a pinned actionli
    disabled workflow runs on no trigger.
 6. A path filter names every input of its workflow: `CMakeLists.txt`, `pyproject.toml`, its own file, the
    requirement files it installs and the scripts it runs.
+7. A Linux wheel builds and runs its suite on a runner of its own arch: x86_64 on `ubuntu-latest`, aarch64 on
+   `ubuntu-24.04-arm`. No workflow uses `setup-qemu-action`: under QEMU on an x86 runner, packaging-pr's aarch64
+   leg reached its 30-minute limit inside 1.5.0's suite and was cancelled (F-368).
 
 ## Local Dry-Run Commands
 

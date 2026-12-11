@@ -87,7 +87,7 @@ python -c "import timelog; from timelog import Timelog; print('sdist-pass')"
 1. `python -m build --sdist`, then `demo/ci/validate_matrix.py sdist-check`: the sdist holds only what builds and
    tests the package (cp313 leg)
 2. representative Linux wheel builds via `cibuildwheel` (`cp313-manylinux_x86_64`,
-   `cp314t-manylinux_x86_64`, and `cp314t-manylinux_aarch64`)
+   `cp314t-manylinux_x86_64`, and `cp314t-manylinux_aarch64` on the native arm runner `ubuntu-24.04-arm`)
 3. `twine check dist/*` and the hardening check of each wheel
 4. wheel install + `python/tests` + smoke script (x86_64 legs)
 5. sdist install in a fresh venv + `python/tests` (cp313 leg)
@@ -99,7 +99,8 @@ branch before its merge included. It has the gates of the PyPI workflow but the 
 
 1. `tests-pr.yml` and `sanitizers.yml` run as called workflows on the dispatched commit
 2. build the sdist on Ubuntu, `twine check` it, install it in a fresh venv and run `python/tests -m "not stress"`
-3. build wheels on Linux/macOS/Windows; `cibuildwheel` runs `python/tests` against each wheel
+3. build wheels on Linux x86_64 and arm64, macOS and Windows runners, each Linux runner its own arch; `cibuildwheel`
+   runs `python/tests` against each wheel
 4. publish to TestPyPI with OIDC trusted publishing, in the environment `testpypi`, only when 1 to 3 passed
 
 ### PyPI Release Workflow
@@ -123,7 +124,8 @@ Build matrix is defined in `pyproject.toml` under `[tool.cibuildwheel]`.
    `manylinux_aarch64`) only until macOS/Windows cp314t runners are required CI.
 3. The `build` selector names only the targets above, so `cp313t`, `cp315t` and PyPy never build; `skip = "*-musllinux_*"`
    drops musl.
-4. Linux arches: `x86_64`, `aarch64`
+4. Linux arches: `x86_64` and `aarch64`, each built and tested natively on a runner of its arch,
+   `ubuntu-latest` and `ubuntu-24.04-arm` (`archs = ["auto64"]`)
 5. macOS arches: `x86_64`, `arm64`
 6. Windows arch: `AMD64`
 
@@ -159,7 +161,7 @@ The release relies on these GitHub settings, which no file holds:
 4. The two rulesets on `main` that `docs/CI_TESTS.md` describes: a change reaches `main` only through a pull request
    whose required checks pass.
 5. The Actions policy: selected actions, GitHub-owned on, verified off, SHA pinning required, with the patterns
-   `docker/setup-qemu-action@*`, `pypa/gh-action-pypi-publish@*`, `codecov/codecov-action@*` and `deadsnakes/action@*`.
+   `pypa/gh-action-pypi-publish@*`, `codecov/codecov-action@*` and `deadsnakes/action@*`.
    Add a pattern when a workflow adds a third-party action.
 
 ## Release Operator Commands

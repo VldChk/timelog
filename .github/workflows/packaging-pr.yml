@@ -26,6 +26,7 @@ jobs:
             cibw_build: "cp313-manylinux_x86_64"
             wheel_tag: "cp313"
             arch: "x86_64"
+            os: ubuntu-latest
           # The cp314t leg MUST set up the free-threaded interpreter ("3.14t"):
           # the host Python becomes the smoke-test venv base, and a cp314t ABI
           # wheel only installs on a Py_GIL_DISABLED interpreter. Using plain
@@ -35,11 +36,15 @@ jobs:
             cibw_build: "cp314t-manylinux_x86_64"
             wheel_tag: "cp314t"
             arch: "x86_64"
+            os: ubuntu-latest
+          # The aarch64 wheel builds and runs its suite on the native arm runner: under QEMU on an x86 runner the
+          # suite outgrew this job's 30 minutes (F-368).
           - python: "3.14t"
             cibw_build: "cp314t-manylinux_aarch64"
             wheel_tag: "cp314t-aarch64"
             arch: "aarch64"
-    runs-on: ubuntu-latest
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     name: packaging-pr (${{ matrix.wheel_tag }})
 
@@ -55,13 +60,6 @@ jobs:
 
       - name: Install packaging tools
         run: python -m pip install -c .github/release-requirements.txt build twine cibuildwheel
-
-      - name: Setup QEMU (aarch64 wheel leg)
-        if: matrix.arch == 'aarch64'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-        with:
-          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0  # latest floats, and it runs privileged
-          platforms: arm64
 
       - name: Build sdist
         if: matrix.wheel_tag == 'cp313'

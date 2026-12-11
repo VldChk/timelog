@@ -1378,6 +1378,11 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   as `BIND_NOW`), a stack protector and FORTIFY_SOURCE imports, by
   `demo/ci/wheel_hardening.py`. The check ran on packaging-pr's x86_64 wheels
   only and read `BIND_NOW` alone.
+- The aarch64 wheels build and run the suite on GitHub's native arm runner,
+  `ubuntu-24.04-arm`, in packaging-pr and both release workflows; each Linux
+  job builds its own arch only. Under QEMU on an x86 runner, packaging-pr's
+  aarch64 leg reached its 30-minute limit inside 1.5.0's suite and was
+  cancelled.
 - The free-threaded TSan job and every compat leg (the subinterpreter
   stress leg too) run the stress tests at full depth; only the wheel and
   packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
