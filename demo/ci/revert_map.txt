@@ -168,3 +168,4 @@ a4a93ac30 none  # F-300, X1 (u-contract-s0, round 4): a comment in _open() and r
 661e849fc none  # F-295, LFC-F-C (u-fin-fork): py_compat.h's comment says 8 items or more, where CPython's PySequence_Tuple takes its list; nothing compiled changes
 cbdc3c4d1 none  # F-367, CI26-MSVC-C4701 (u-fin-fork): py_iter.c initialises rec, which tl_iter_next writes on every TL_OK path before it is read; no behaviour changes
 994403ccf none  # F-331, S5 (merge 2, owed item 8): the Timelog docstrings and py_timelog.c's header comment say Python threads may write to one log; nothing compiled changes but the strings
+66c371758 none  # F-342, SK-DOCSTRING (merge 2, owed item 6): extend()'s docstring names its third case, an objects container that raises as it is read; nothing that runs changes but the string
