@@ -5,6 +5,8 @@ Implementation status: Layer A and Layer B are complete on the
 `timelog-gil-free` branch. This document keeps the original blocker analysis
 for design context; the acceptance checklist records the implemented target
 state.
+Update, 2026-12-11: since 1.5.0 the binding gives each engine call its turn: Python threads may write to one log,
+and only lifecycle calls need external serialization.
 Primary design target: CPython 3.14+
 Secondary compatibility targets:
 - regular GIL-enabled CPython 3.12 and newer, each once CI validates it
