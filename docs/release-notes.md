@@ -267,21 +267,33 @@ hourly.close()
 Memview capture now always holds `writer_mu`: the retry and the locked fallback that 1.4.0 carried are gone,
 since every capture held that lock already. No call, status or result changes, so this one needs nothing from you.
 
-### Not yet proved on Windows and macOS
+### Windows, macOS and arm64
 
-No local run proves these, since local validation runs on Linux only. The first push decides: GitHub's Windows and
-macOS jobs run them, and a change whose job is red is reverted before the tag.
+Local validation runs on Linux on x86-64 only. GitHub's jobs ran these sources on the other platforms on 11 Dec 2026,
+for pull request #26: run 48849546718 of `tests-pr.yml` and the runs beside it.
 
+- Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
+  Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
+  benchmark methodology jobs passed.
+- These builds compile the mutex owner check as a relaxed atomic (F-035) and `TL_ASSERT`'s string under `/WX`
+  (F-040). MSVC Release builds compile without a C4702 pragma (F-112) and an `<intrin.h>` include (F-117).
 - On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at 4,294,967,295 ms waits 49.7 days, not forever (F-036).
-- The MSVC Debug build and its `core-debug-windows` job: the mutex owner check as a relaxed atomic (F-035) and
-  `TL_ASSERT`'s string under `/WX` (F-040). MSVC Release builds drop a C4702 pragma (F-112) and an `<intrin.h>`
-  include (F-117).
-- The MinGW items under "C library, build and wheels" were checked with clang only: a type-check against stub Windows
-  headers and a MinGW-target configure (F-160). No CI job builds MinGW yet.
-- The macOS binding builds without `_POSIX_C_SOURCE` since F-258: macOS's `pyconfig.h` defines none, and the
-  binding no longer gets the core's 200809L. The macOS legs compile it first.
-- Every test added since 1.4.0 has run on Linux only, on x86-64: `tests-pr.yml`'s Windows, macOS and native arm64 legs,
-  and the Windows and macOS wheels of the release workflows, have not run these sources.
+  The Windows jobs ran its test, which waits at that value and ends at a signal. No run waits the 49.7 days.
+- macOS on Apple silicon: the test jobs on 3.12 to 3.15 built the binding without `_POSIX_C_SOURCE`, as F-258
+  changed, and passed the C tests. The Python tests passed on 3.13 and 3.15.
+- On macOS 3.12 and 3.14 one test failed, the durability slice, at one timing bound of its harness. It expected a
+  0.1 ms timer's Ctrl-C to stop a stream before its half; macOS's timer landed later. The bound is now the input's
+  end.
+- Linux on arm64: the test jobs on 3.13 and 3.14t passed natively, and so did the cp314t aarch64 wheel's build and
+  tests.
+
+Not yet proved:
+
+- MinGW: no CI job builds it. The MinGW items under "C library, build and wheels" were checked with clang only: a
+  type-check against stub Windows headers and a MinGW-target configure (F-160).
+- Most wheels of the release workflows. Pull requests build three: cp313 and cp314t for Linux on x86-64, and cp314t
+  for Linux on arm64. The rest, every Windows and macOS wheel among them, first build at the TestPyPI dry run before
+  the tag.
 
 ### Known limitations
 
