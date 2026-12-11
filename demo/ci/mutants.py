@@ -4745,8 +4745,8 @@ for _name, _suite, _why, *_edits in [
       "            for (size_t i = 0; i < n; i++) {\n                Py_DECREF(objs[i]);\n            }\n"
       "            committed += n;\n            n = 0;\n            continue;\n        }\n        if (n == chunk_cap) {\n            tl_status_t st;\n")),
     ("PL-31", "durability", "a sized extend() drops its last row",
-     (PYF, "        return iter(pairs) if sized else pairs\n",
-      "        return iter(pairs[:-1]) if sized else pairs   # MUTANT\n")),
+     (PYF, "            pairs = _chain(_floor_kept(self, floor), pairs)\n",
+      "            pairs = _chain(_floor_kept(self, floor), pairs[:-1])   # MUTANT\n")),
     ("PL-32", "durability", "to_numpy() reads one row short", (PYF, "            n = len(it)\n", "            n = max(0, len(it) - 1)   # MUTANT\n")),
     ("PL-33", "durability", "to_dict() stops one row early", (PYF, "            while len(it):\n", "            while len(it) > 1:   # MUTANT\n")),
     ("PL-34", "durability", "an iterator counts two rows consumed per row: len(it) and the exports run short",
