@@ -2767,7 +2767,9 @@ success:
  *
  * Returns 0 on success, -1 with a Python exception set on failure. On -1 the
  * caller must NOT touch objs[0..n-1] again: they are either committed to the
- * engine (EBUSY policy raise) or already rolled back (true failure).
+ * engine (EBUSY policy raise, or with drain_now a Ctrl-C pending at the drain,
+ * F-336) or already rolled back (true failure). st tells which: TL_OK and
+ * TL_EBUSY committed.
  */
 static int
 tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
