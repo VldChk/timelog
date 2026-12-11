@@ -998,9 +998,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   flat keywords (the raw `_timelog.Timelog` keeps them until then).
 - The private `Timelog._min_ts` property, which 1.4.0 kept for older readers,
   is gone: read the public `min_ts_floor`.
-- An unknown keyword names `Timelog()`: `Timelog(foo=1)` reads
-  "Timelog() got an unexpected keyword argument 'foo'" (1.4.0: "this function
-  ..."). A configuration only the engine rejects (a page, memtable or OOO
+- The `TypeError` of an unknown keyword, such as `Timelog(foo=1)`, names
+  `Timelog()`, where 1.4.0 said "this function". A configuration only the
+  engine rejects (a page, memtable or OOO
   budget of 1 to 255 bytes, more than 65,536 sealed runs, an adaptive
   `min_window` above `max_window`, or `hysteresis_pct` above 100 with
   `target_records` set) reads
