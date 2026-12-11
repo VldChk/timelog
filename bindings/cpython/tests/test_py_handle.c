@@ -13,7 +13,7 @@
 #include "timelogpy/py_handle.h"
 #include "timelog/timelog.h"
 
-#include <time.h>   /* timespec_get */
+#include <time.h>   /* clock_gettime, timespec_get on Windows */
 
 /*===========================================================================
  * Tests
@@ -934,7 +934,11 @@ static int f095_wait_inside(f095_walk_t* w)
 static double f095_now(void)
 {
     struct timespec ts;
+#ifdef _WIN32
     timespec_get(&ts, TIME_UTC);
+#else
+    clock_gettime(CLOCK_REALTIME, &ts);   /* timespec_get is macOS 10.15+ (F-369) */
+#endif
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 

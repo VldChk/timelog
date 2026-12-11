@@ -1273,6 +1273,13 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `-fstack-protector-strong` is added only below it, so a packager's
   `-fstack-protector-all` is kept. The Linux wheels' compiler sets neither and
   gets both.
+- The Intel macOS wheels for CPython 3.12 and 3.13 admit macOS 10.13, but
+  `append()` without a timestamp read the clock by `timespec_get`, which
+  macOS has only from 10.15. On 10.13 and 10.14 that call has no target and
+  ends the process; 1.4.0 has the same defect. Outside Windows the clock is
+  now `clock_gettime(CLOCK_REALTIME)`, which `time.time_ns()` reads too.
+  Apple clang builds now refuse a call newer than their deployment target
+  (F-369).
 - A 32-bit x86 Linux build stops with "timelog requires 8-byte alignment of
   int64_t (32-bit x86 is not supported)"; 1.4.0's message read like a
   performance note. (32-bit Windows aligns `int64_t` to 8 bytes, so its

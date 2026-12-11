@@ -126,6 +126,11 @@ else()
     if(TIMELOG_STRICT_WARNINGS)
         list(APPEND _timelog_gcc_warn_flags -Werror)
     endif()
+    if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+        # A call newer than the deployment target fails to compile, also in a wheel build without strict warnings.
+        # Apple weak-links it, so on an older macOS the call jumps to null (F-369). The binding inherits this.
+        list(APPEND _timelog_gcc_warn_flags -Werror=unguarded-availability-new)
+    endif()
     if(TIMELOG_SANITIZER STREQUAL "thread" AND
        CMAKE_C_COMPILER_ID STREQUAL "GNU")
         # GCC reports C11 fences as unsupported by TSan. Keep the diagnostic

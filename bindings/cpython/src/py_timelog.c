@@ -44,7 +44,7 @@
 #include "timelog/timelog.h"
 
 #include <limits.h>
-#include <time.h>   /* timespec_get for in-C auto-timestamp (append fold) */
+#include <time.h>   /* clock_gettime, timespec_get on Windows: the auto-timestamp (F-369) */
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -511,9 +511,11 @@ tl_py_parse_ts_args(const char* name, PyObject *const *args, Py_ssize_t nargs,
 
 /**
  * Wall-clock auto-timestamp matching the facade _now_ts: time.time_ns() scaled
- * by the instance's time_unit. time.time_ns() is CLOCK_REALTIME-based; use the
- * portable C11 timespec_get(TIME_UTC) (works on Linux/macOS/Windows). The clock
- * is non-negative, so integer division == floor (matching Python's //).
+ * by the instance's time_unit. time.time_ns() reads CLOCK_REALTIME, and so does
+ * clock_gettime() here; Windows, which lacks it, reads C11's
+ * timespec_get(TIME_UTC). macOS has timespec_get only from 10.15, and the
+ * cp312 and cp313 x86_64 wheels admit 10.13 (F-369). The clock is
+ * non-negative, so integer division == floor (matching Python's //).
  */
 static long long tl_py_floor_div_ll(long long value, long long divisor)
 {
@@ -525,7 +527,12 @@ static long long tl_py_floor_div_ll(long long value, long long divisor)
 static int tl_py_now_ts(const PyTimelog* self, long long* out)
 {
     struct timespec tsp = {0, 0};
-    if (timespec_get(&tsp, TIME_UTC) != TIME_UTC) {
+#ifdef _WIN32
+    int ok = timespec_get(&tsp, TIME_UTC) == TIME_UTC;
+#else
+    int ok = clock_gettime(CLOCK_REALTIME, &tsp) == 0;
+#endif
+    if (!ok) {
         PyErr_SetString(PyExc_RuntimeError, "failed to read system clock");
         return -1;
     }
