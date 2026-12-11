@@ -1211,10 +1211,11 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   test seams, the `tl_test_*` failpoints and counters; 1.4.0 compiled them
   into every build. Only the test programs' copy of the library has them.
 - C library: `cmake --install --component core` installs `libtimelog.a` (1.4.0
-  installed only the headers). Built with GCC or with Clang 17 or later, its
-  objects carry machine code next to the LTO bytecode, so the archive links
-  with the other compiler or without an LTO plugin, embedded with
-  `add_subdirectory()` too; wheel builds keep 1.4.0's slim objects. GCC and
+  installed only the headers). Built with GCC, or with Clang 17 or later for
+  Linux, its objects carry machine code next to the LTO bytecode, so the
+  archive links with the other compiler or without an LTO plugin, embedded
+  with `add_subdirectory()` too; clang for macOS or MinGW, which refuses fat
+  objects beside `-flto`, and wheel builds keep 1.4.0's slim objects. GCC and
   Clang Release builds keep a packager's `CMAKE_C_FLAGS_RELEASE` (MSVC builds
   still set their own).
 - C library: `cmake --install --component core` refuses a sanitized build
