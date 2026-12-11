@@ -689,9 +689,9 @@ bindings/cpython/src/              # CPython extension (_timelog): py_timelog, p
 bindings/cpython/tests/            # C-level binding tests (embedded Python)
 python/timelog/                    # Pure Python facade (_api.py + __init__.py)
 python/tests/                      # Python facade tests (pytest)
-lab/                               # Resilience lab (private, on local branches only): oracle-driven concurrency/property harness
+lab/                               # Resilience lab (private, on local branches only): oracle-driven concurrency/property harness; lab/ci/ the process tools
 demo/                              # Benchmark harnesses: timelog_benchmark.py (methodology), bench_api.py (API micro-benchmark), the native benchmark
-demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner, validation matrix, mutation ratchet, durability harness)
+demo/ci/                           # CI helper scripts (static phase checks, compat baseline runner, validation matrix, durability harness)
 benchmarks/                        # Interleaved A/B runner ab.py and its micro benchmarks micro.py, micro.c (see docs/PERFORMANCE_METHODOLOGY.md)
 ```
 
@@ -966,9 +966,11 @@ python3 demo/ci/check_docs_consistency.py    # docs/code consistency
 
 `lab/` is a private oracle-driven concurrency/property harness (126 scenarios, run on
 3.13 / 3.14t / TSan). The maintainer's local branches track it as droppable commits; no
-pushed branch holds it and no CI workflow runs or names it. `demo/ci/strip_lab.py TIP
-NEW_BRANCH` makes the branch to push: lab/ filtered out of every commit, the revert maps'
-commit IDs rewritten; it pushes nothing. When present: `lab/run_lab.py` is the entry point,
+pushed branch holds it and no CI workflow runs or names it. `lab/ci/` holds the process
+tools, private too: the mutation ratchet `mutants.py`, the revert gate `revert_check.py` with
+its two maps, the push tools and their tests `test_process_tools.py`. `lab/ci/strip_lab.py TIP
+NEW_BRANCH` makes the branch to push, lab/ filtered out of every commit; it pushes nothing,
+and `lab/ci/pre-push` refuses a push that reaches lab/. When present: `lab/run_lab.py` is the entry point,
 `lab/harness.py` + `lab/oracle.py` + `lab/generators.py` the machinery,
 `lab/CONCURRENCY_CONTRACT.md` the contract under test. A scenario added or removed changes
 `LAB_ALL` in `demo/ci/validate_matrix.py`. `.git/info/exclude` lists `lab/`, so a new file
@@ -990,7 +992,7 @@ without `lab/` skips `lab-313` and `lab-314t`, and `ft-tsan-full` notes it. See
 `docs/testing-and-ci.md`. A `demo/ci/durability.py` shape that opens logs of its own checks them before it closes
 them, and no local list or held error's traceback may then keep a payload alive: the G1 refcount check counts it.
 `caller()` clears a held error's traceback with `object.__setattr__`: an error that refuses a note can refuse that
-write too (F-272). A finding's ratchet rows join the durability suite's list in `demo/ci/mutants.py` once a shape
+write too (F-272). A finding's ratchet rows join the durability suite's list in `lab/ci/mutants.py` once a shape
 draws it, and a row no program can fail stays out with its reason.
 A check compares every count and length a read reports, not only its rows: `len()` of an iterator, a span's
 length, `view()` (dur-j-1, dur-j-3); under faults each read surface is armed on its own (dur-j-2). A reach
