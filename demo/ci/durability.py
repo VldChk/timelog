@@ -2815,8 +2815,10 @@ class Program:
     def stream_ki(self):
         """F-267: a Ctrl-C while a sized extend()'s C stream runs, which runs no bytecode, stops it at its next chunk,
         with its note. On a log of its own without time_unit, the time-unit warning's hook runs inside the stream at
-        row j and sets a timer of a tenth of a millisecond: the stream must stop before the input's end. The timer may
-        land late, as it does on macOS's hosted runners, so the bound is the end, not a row near j."""
+        row j and sets a timer of a tenth of a millisecond. The timer may land late, as it does on macOS's hosted
+        runners, even in the last chunk, and then the stream stores the whole input. So no one stop is judged:
+        stream_ki counts the stops before the input's end, and its floor fails a stream that always waits for its end,
+        as F-267's plant does."""
         r = self.rng
         t = Store(Timelog(maintenance="disabled", busy_policy="silent"), {})
         self.stores.append(t)
@@ -2827,9 +2829,8 @@ class Program:
             if self.inflight:
                 self.inflight = False
                 raise KeyboardInterrupt
-        def stopped(e, m):   # stored() took only a Ctrl-C: count it, an outcome, not a draw (dur-j-9)
-            expect(m < n, f"a Ctrl-C near row {j} stopped extend() at {m}")
-            self.c["stream_ki"] += 1
+        def stopped(e, m):   # stored() took only a Ctrl-C: count a stop before the end, an outcome (dur-j-9)
+            self.c["stream_ki"] += m < n   # a stop in the last chunk stores n, as F-267's plant always does
         old, shown = signal.signal(signal.SIGALRM, handler), warnings.showwarning
         try:
             with warnings.catch_warnings():
