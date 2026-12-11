@@ -564,12 +564,12 @@ class Timelog(_CTimelog):
         differs from the rows it yields raises ValueError. Two cases still
         keep the chunks stored before the error: the time-unit warning under
         -W error, and, in the two-argument form, an objects container whose
-        len() differs from what it yields. Any other iterator is checked and stored
-        chunk by chunk. The engine commits in chunks of
-        1,024 records either way, so a MemoryError during the insert, or a bad
-        row of an iterator, leaves the chunks before it stored; the exception
-        then carries a note with their count. For one all-or-nothing engine
-        batch use bulk_append().
+        len() differs from what it yields or that raises as it is read. Any
+        other iterator is checked and stored chunk by chunk. The engine
+        commits in chunks of 1,024 records either way, so a MemoryError
+        during the insert, or a bad row of an iterator, leaves the chunks
+        before it stored; the exception then carries a note with their
+        count. For one all-or-nothing engine batch use bulk_append().
 
         Args:
             insert_on_error: Deprecated, warns with DeprecationWarning;
