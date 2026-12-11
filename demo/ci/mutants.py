@@ -1028,7 +1028,13 @@ for _n, _guard, _what in (
         ("F-030-dealloc", "a fork child frees nothing of an inherited log: left to its exit (F-030)",
          "dropping the log frees its handle context: its payload dies"),
         ("F-030-clear", "a fork child: an inherited log's cycle stays, as its memory does (F-030)",
-         "a collection clears the log's handle context: the payload in the cycle dies")):
+         "a collection clears the log's handle context: the payload in the cycle dies"),
+        ("F-030-maint", "a fork child: the fork rule, not maint_step()'s mode rule (F-030)",
+         "maint_step() says it requires maintenance='disabled'"),
+        ("F-030-start", "a fork child: the fork rule, not start_maintenance()'s mode rule (F-030)",
+         "start_maintenance() says it requires maintenance='background'"),
+        ("F-030-enter", "a fork child: closed, with a worker or without (F-030)",
+         "__enter__ of a log without a worker returns the log")):
     mut(_n, "py", "killed",
         (PYT, f"    if (TL_PY_FORKED(self)) {{   /* {_guard} */", f"    if (0 && TL_PY_FORKED(self)) {{   /* MUTANT */"),
         why=f"the guard is gone in a fork child: {_what} ({_F030_T})")

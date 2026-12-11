@@ -3603,6 +3603,9 @@ static PyObject*
 PyTimelog_maint_step(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
+    if (TL_PY_FORKED(self)) {   /* a fork child: the fork rule, not maint_step()'s mode rule (F-030) */
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+    }
 
     if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_DISABLED) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
@@ -3885,6 +3888,9 @@ static PyObject*
 PyTimelog_start_maint(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);
+    if (TL_PY_FORKED(self)) {   /* a fork child: the fork rule, not start_maintenance()'s mode rule (F-030) */
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+    }
 
     if (atomic_load_explicit(&self->maint_mode, memory_order_relaxed) != TL_MAINT_BACKGROUND) {
         return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE,
@@ -3922,6 +3928,9 @@ static PyObject*
 PyTimelog_enter(PyTimelog* self, PyObject* Py_UNUSED(args))
 {
     CHECK_CLOSED(self);   /* closed, or never initialized (F-098) */
+    if (TL_PY_FORKED(self)) {   /* a fork child: closed, with a worker or without (F-030) */
+        return TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);
+    }
 
     /* Idempotent: re-starts maintenance if previously stopped. Unlike
      * start_maintenance(), a non-background mode is silently skipped. */

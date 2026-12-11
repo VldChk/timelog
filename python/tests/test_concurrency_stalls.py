@@ -726,6 +726,9 @@ _F030_FORK = dedent(
         call("slice", lambda: log[0:10])
         call("it.view", it.view)
         call("reopen", log.reopen)
+        call("maint_step", log.maint_step)                   # a log with a worker
+        call("start_maintenance", log2.start_maintenance)    # and one without
+        call("with", log2.__enter__)
         call("next(it)", lambda: next(it)[0])
         call("close", log.close)
         del log2, p2
@@ -769,11 +772,12 @@ _F030_MSG = ("this log was inherited through fork(): the child may only close() 
 @pytest.mark.parametrize("hold", [False, True], ids=["idle", "hold"])
 def test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own(compat_package_root, hold):
     """F-030: in a fork() child, a log its parent opened reads closed. close() returns and frees nothing; a call that
-    would lock the log raises TimelogError and stores nothing, reopen() too; the retired queue reads 0, as a closed
-    log's does; dropping the log frees nothing, so its payloads stay, in a cycle too; a reader made before the fork
-    reads on; a log the child opens works; the parent's log is unchanged. "hold": the same while a thread of the parent
-    is inside flush(), holding the op token: 1.4.0's child hung in close(), in every write and in flush(). The child
-    starts with core dumps off."""
+    would lock the log raises TimelogError and stores nothing, reopen() too; maint_step(), start_maintenance() and
+    __enter__ raise that fork rule, not their maintenance mode's rule, on a log with a worker or without; the retired
+    queue reads 0, as a closed log's does; dropping the log frees nothing, so its payloads stay, in a cycle too; a
+    reader made before the fork reads on; a log the child opens works; the parent's log is unchanged. "hold": the same
+    while a thread of the parent is inside flush(), holding the op token: 1.4.0's child hung in close(), in every write
+    and in flush(). The child starts with core dumps off."""
     import resource
 
     if hold:
@@ -792,7 +796,8 @@ def test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own(compat_pac
     fork = ["TimelogError", _F030_MSG]
     assert got["child"] == {
         "closed": ["ok", "True"], "retired_queue_len": ["ok", "0"], "append": fork, "bulk_append": fork, "extend": fork,
-        "flush": fork, "len": fork, "slice": fork, "it.view": fork, "reopen": fork, "next(it)": ["ok", "1"],
+        "flush": fork, "len": fork, "slice": fork, "it.view": fork, "reopen": fork, "maint_step": fork,
+        "start_maintenance": fork, "with": fork, "next(it)": ["ok", "1"],
         "close": ["ok", "None"], "p2 kept": ["ok", "True"], "m3 kept": ["ok", "True"], "own log": ["ok", "1"]}, got
     assert got["status"] == 0 and got["rows"] == 1001, got
 
