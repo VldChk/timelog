@@ -5902,10 +5902,16 @@ mut("F-327-digits-py", "py", "killed",
     why="delete(10**5000) and extend([(10**5000, obj)]) raise CPython's ValueError for the digit limit, and "
         "insert_on_error=True raises where it skips (test_f327_an_int_too_long_to_print_raises_overflow_error)")
 mut("F-327-floor", "py", "killed",
-    (PYT, "        if (*ts < floor) {\n            Py_DECREF(pair);\n",
-     "        if (0) {   /* MUTANT: the raw extend() stores a row below the floor */\n            Py_DECREF(pair);\n"),
+    (PYT, "    if (*ts < floor) {\n        Py_DECREF(pair);\n",
+     "    if (0) {   /* MUTANT: the raw extend() stores a row below the floor */\n        Py_DECREF(pair);\n"),
     why="_timelog.Timelog.extend(log, [(9, obj)]) under min_ts=10 stores the row "
         "(test_f327_the_raw_extend_checks_the_min_ts_floor)")
+mut("F-298-parse-floor", "py", "killed",   # merge 2, owed item 15: the stream's rows meet the floor it read
+    (PYT, "        int prc = tl_py_parse_pair(item, floor0, &ts_ll, &obj);  /* obj: new reference */\n",
+     "        int prc = tl_py_parse_pair(item, tl_py_floor_now(self), &ts_ll, &obj);  /* MUTANT: the floor now */\n"),
+    why="after a reopen with a higher min_ts, a row of extend()'s stream below it raises the parse's ValueError, which "
+        "names no rule, in place of the next commit's TimelogError "
+        "(test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check)")
 mut("F-338-walk-error", "py", "killed",
     (PYT, "        if (back == NULL && PyErr_Occurred()) {\n",
      "        if (0) {   /* MUTANT: the walk goes on with its MemoryError set */\n"),

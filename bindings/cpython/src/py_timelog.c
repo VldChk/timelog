@@ -2806,10 +2806,11 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
 /*
  * Parse one extend() item into (ts, obj); *obj is a new reference. One
  * timestamp conversion per item, and its error propagates (F-099: 1.4.0
- * cleared it and converted again). Returns 0, or -1 with an exception set.
+ * cleared it and converted again). floor is the min_ts floor the row is
+ * checked against, TL_TS_MIN for none. Returns 0, or -1 with an exception set.
  */
 static int
-tl_py_parse_pair(PyTimelog* self, PyObject* item, long long* ts, PyObject** obj)
+tl_py_parse_pair(PyObject* item, long long floor, long long* ts, PyObject** obj)
 {
     PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
     if (pair == NULL) {
@@ -2827,13 +2828,10 @@ tl_py_parse_pair(PyTimelog* self, PyObject* item, long long* ts, PyObject** obj)
     }
     /* F-327: the min_ts floor, as append() checks it; the facade's check alone left the raw extend() storing a row
      * below it (WP-13-RAW-FLOOR). One compare a row. */
-    if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {
-        long long floor = atomic_load_explicit(&self->min_ts_floor, memory_order_acquire);
-        if (*ts < floor) {
-            Py_DECREF(pair);
-            PyErr_Format(PyExc_ValueError, "timestamp %lld is below min_ts boundary (%lld)", *ts, floor);
-            return -1;
-        }
+    if (*ts < floor) {
+        Py_DECREF(pair);
+        PyErr_Format(PyExc_ValueError, "timestamp %lld is below min_ts boundary (%lld)", *ts, floor);
+        return -1;
     }
     *obj = Py_NewRef(PyTuple_GET_ITEM(pair, 1));
     Py_DECREF(pair);
@@ -2927,7 +2925,8 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             long long ts_ll;
             PyObject* obj;
             /* item borrowed from our tuple; obj is a new reference */
-            if (tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
+            /* the floor as it is now: one engine batch, no commit check to defer to (F-327) */
+            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), tl_py_floor_now(self), &ts_ll, &obj) < 0) {
                 goto error_seq;
             }
             objs[i] = obj;
@@ -3001,7 +3000,9 @@ error_seq:
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
     uint64_t opens = 0;     /* F-298: the open the first commit went to; 0 before it */
     int reopened = 0;       /* F-298: a commit found the log reopened and stored nothing */
-    long long floor0 = tl_py_floor_now(self);  /* F-298: the facade's check reads it at the first row too */
+    /* F-298: the facade's check reads it at the first row too. The rows are checked against it: a reopen with
+     * another floor meets the next commit's check, which names the rule, not a row's ValueError. */
+    long long floor0 = tl_py_floor_now(self);
 
     for (;;) {
         PyObject* item = PyIter_Next(it); /* new ref or NULL */
@@ -3016,7 +3017,7 @@ error_seq:
 
         long long ts_ll;
         PyObject* obj;
-        int prc = tl_py_parse_pair(self, item, &ts_ll, &obj);  /* obj: new reference */
+        int prc = tl_py_parse_pair(item, floor0, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
         if (prc < 0) {
             goto error_stream;

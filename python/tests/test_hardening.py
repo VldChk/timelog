@@ -3981,6 +3981,55 @@ def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
     log.close()
 
 
+@pytest.mark.parametrize("route", ["rows_iter", "generator", "raw_generator", "objects_iter"])
+def test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check(route):
+    """F-298 with F-327 (merge 2, owed item 15): the C parse checked each row against the min_ts floor as it was then.
+    After a reopen with a higher floor, a row below it raised the parse's ValueError, which names no rule, with 0
+    rows in the open log: an input whose __iter__ reopens with min_ts=100, a generator that reopens with min_ts=2000
+    after the first commit, through the facade and the raw extend(), and the objects of the two-argument form that
+    reopen at row 10 with min_ts=100. The stream checks its rows against the floor it read at its start now, and the
+    next commit finds the reopen: TimelogError that names the rule."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+    floor, at = (2000, 1100) if route in ("generator", "raw_generator") else (100, 10)
+
+    def change():
+        log.close()
+        log.reopen(min_ts=floor)
+
+    class Rows:   # no len(): the facade's check reads it as the C stream does
+        def __iter__(self):
+            change()
+            return iter([(i, None) for i in range(3000)])
+
+    def rows():
+        for i in range(3000):
+            if i == at:
+                change()
+            yield (i, None)
+
+    class Objects:   # sized: the facade checks the timestamps, and the C stream reads these
+        def __len__(self):
+            return 3000
+
+        def __iter__(self):
+            for i in range(3000):
+                if i == at:
+                    change()
+                yield None
+
+    call = {"rows_iter": lambda: log.extend(Rows()), "generator": lambda: log.extend(rows()),
+            "raw_generator": lambda: _timelog.Timelog.extend(log, rows()),
+            "objects_iter": lambda: log.extend(list(range(3000)), Objects())}[route]
+    stored = 1024 if route in ("generator", "raw_generator") else 0
+    with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was closed and reopened during this call, "
+                       f"which {_F298_RULE} of the log: the {stored} record\\(s\\) this call stored went with the "
+                       "closed log, and the reopened log holds none") as ei:
+        call()
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, floor, 0)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
