@@ -548,7 +548,7 @@ mut("F-001-traverse", "py-ft-hooks", "killed",
     (PYT, "#ifdef Py_GIL_DISABLED\n    /* No core_lock here (F-001)", "#if 0   /* MUTANT: try-lock traverse */\n    /* No core_lock here (F-001)"),
     why="stack 13A: free-threaded tp_traverse try-locks core_lock and skips the payloads while a detached waiter holds "
         "it (the wait-seam test since bind/U8)", threaded=True)
-mut("F-001-guard", "ci", "killed", (PYT, "int tl_py_lock_checked(PyTimelog* self)\n{\n    TL_PY_LOCK(self);", "int tl_py_lock_checked(PyTimelog* self)\n{\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */"),
+mut("F-001-guard", "ci", "killed", (PYT, "        return -1;\n    }\n    TL_PY_LOCK(self);\n    if (self->closed || self->tl == NULL) {", "        return -1;\n    }\n    PyThread_acquire_lock(self->core_lock, 1);   /* MUTANT */\n    if (self->closed || self->tl == NULL) {"),
     why="a core_lock acquisition that bypasses TL_PY_LOCK (an attached wait) passes the Layer A gate")
 _RAISE_POLICY = "            atomic_load_explicit(&self->busy_policy, memory_order_relaxed) == TL_PY_BUSY_RAISE) {"
 mut("F-091", "py", "killed",
@@ -998,6 +998,60 @@ for n, old in [("F-039-head", "    n = tl_memview_ooo_head_len(mv);\n    if (n >
 mut("F-030-stop", "core", "killed",
     (TL, "    if (tl->owner_pid != tl_process_id()) {\n        return TL_OK;  /* fork() child: no worker to join, no lock to trust */\n    }\n", "    /* MUTANT */\n"),
     why="cp2a-c-3: tl_maint_stop in a fork child takes the inherited maint_mu (f030)")
+# F-030, a fork while a log opens: the check before the initializer flag, and again after the options' own code ran.
+_F030_O = "test_f030_a_fork_inside_an_open_refuses_in_the_child"
+mut("F-030-open-late", "py", "killed",
+    (PYT, "    if (TL_PY_FORKED(self)) {   /* an option's own code forked: the child refuses here too (F-030) */",
+     "    if (0 && TL_PY_FORKED(self)) {   /* MUTANT */"),
+    why=f"an option's __index__ forks inside reopen() or Timelog(): the child's call returns, and its log refuses "
+        f"every call ({_F030_O})")
+mut("F-030-open-flag", "py", "killed",
+    (PYT, "    /* Before the flag below: a parent's thread inside __init__ or reopen() at the fork left it set. */\n"
+          "    if (TL_PY_FORKED(self)) {",
+     "    /* MUTANT: the fork check after the flag */\n    if (0 && TL_PY_FORKED(self)) {"),
+    (PYT, "    /* Re-init not allowed. */\n",
+     "    if (TL_PY_FORKED(self)) {\n        TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, TL_PY_FORK_MSG);\n"
+     "        return -1;\n    }\n    /* Re-init not allowed. */\n"),
+    why=f"the fork check back where the unit put it, after the initializer flag: with a parent's thread inside "
+        f"reopen() at the fork, the child's reopen() says 'Timelog initialization already in progress' ({_F030_O})")
+# F-030, the binding's fork guard: one row per guarded helper. A fork child must refuse a log its parent opened before
+# it takes any lock of it; the idle case of the test kills each row on a build without the seams.
+_F030_T = "test_f030_a_fork_child_refuses_an_inherited_log_and_opens_its_own"
+for _n, _guard, _what in (
+        ("F-030-read", "a read in a fork child: before core_lock (F-030)", "a read runs: len() returns the rows"),
+        ("F-030-write", "a write or close() in a fork child: before core_lock and the op token (F-030)",
+         "a write runs: append() stores the row"),
+        ("F-030-owned", "none, as for a closed log (F-030)",
+         "the getters read the inherited context: retired_queue_len is 10, not 0"),
+        ("F-030-reopen", "no reopen() of a log a fork child inherited (F-030)",
+         "reopen() raises TypeError 'Timelog already initialized'"),
+        ("F-030-dealloc", "a fork child frees nothing of an inherited log: left to its exit (F-030)",
+         "dropping the log frees its handle context: its payload dies"),
+        ("F-030-clear", "a fork child: an inherited log's cycle stays, as its memory does (F-030)",
+         "a collection clears the log's handle context: the payload in the cycle dies")):
+    mut(_n, "py", "killed",
+        (PYT, f"    if (TL_PY_FORKED(self)) {{   /* {_guard} */", f"    if (0 && TL_PY_FORKED(self)) {{   /* MUTANT */"),
+        why=f"the guard is gone in a fork child: {_what} ({_F030_T})")
+mut("F-030-closed", "py", "killed",
+    (PYT, "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n        TL_PY_FORKED(self));",
+     "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);   /* MUTANT */"),
+    why=f"an inherited log reads open in a fork child: reopen() raises 'Timelog must be closed to reopen' ({_F030_T})")
+mut("F-030-close", "py-ft-hooks", "killed",
+    (PYT, "    if (TL_PY_FORKED(self)) {   /* a fork child: no lock, nothing freed",
+     "    if (0 && TL_PY_FORKED(self)) {   /* MUTANT: a fork child: no lock, nothing freed"),
+    why="close() of a log the parent closed takes core_lock in a fork child, held by a detached waiter at the fork: "
+        "the child hangs (test_f030_close_in_a_fork_child_takes_no_lock_of_a_log_the_parent_closed)",
+    accept="the defect is the hang: the child waits for core_lock, held by a thread it does not have, until the test's "
+           "deadline kills it")
+mut("F-355", "py", "killed",
+    ("bindings/cpython/src/module.c", "    (void)timelog_clear((PyObject*)module);\n",
+     "    (void)module;   /* MUTANT: m_free frees nothing */\n"),
+    why="an exec that failed after the error classes were made leaves them alive once the module is gone "
+        "(f355_a_failed_exec_frees_its_error_classes_with_the_module)")
+mut("F-339", "py", "killed",
+    ("python/timelog/__init__.py", '            raise type(e)(f"Timelog() min_ts: {e}") from None\n',
+     "            raise   # MUTANT: no option named\n"),
+    why="a bad min_ts raises without naming the option (test_f339_min_ts_errors_name_the_option)")
 mut("F-113-no-realloc", "core", "killed",
     (TL, "        (a->malloc_fn == NULL || a->realloc_fn == NULL || a->free_fn == NULL)) {",
      "        (a->malloc_fn == NULL || a->free_fn == NULL)) {   /* MUTANT */"),
@@ -1520,9 +1574,9 @@ mut("F-101-nd-strides", "py", "killed",
     why="a PyBUF_ND buffer request gets strides it did not ask for (C f101_nd_buffer_has_no_strides)")
 mut("F-101-new-closed", "py", "killed",
     (PYT, "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||\n"
-          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL);",
-     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire));   "
-     "/* MUTANT: no engine reads as open */"),
+          "        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL ||\n",
+     "    return PyBool_FromLong(\n        atomic_load_explicit(&self->closed, memory_order_acquire) ||   "
+     "/* MUTANT: no engine reads as open */\n"),
     why="Timelog.__new__(Timelog), which has no engine, reports closed=False "
         "(test_f101_uninitialised_instance_reports_closed)")
 
@@ -1972,9 +2026,15 @@ mut("F-101-reopen", "py", "killed",
     why="reopen() on a Timelog.__new__ object raises AttributeError on the unset _options slot "
         "(test_f101_never_opened_facade_reopen_raises_closed)")
 mut("F-019-closed", "py", "killed", (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+                                          "            _CTimelog.min_ts(self)   # raises the binding's own error: in a "
+                                          "fork() child, the fork rule (F-030)\n"
                                           "            raise TimelogError(\"Timelog is closed\")\n", ""),
     why="extend(..., insert_on_error=True) on a closed log warns about a skip and counts it, then raises 'closed' "
         "(test_f019_a_closed_log_raises_before_checking_a_row)")
+mut("F-030-extend", "py", "killed",
+    ("python/timelog/__init__.py", "            _CTimelog.min_ts(self)   # raises the binding's own error",
+     "            pass   # MUTANT: the facade's own error"),
+    why=f"extend() in a fork child says 'Timelog is closed', not the fork rule ({_F030_T})")
 mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
                                    "            if type(x).__module__ == \"datetime\" and type(x).__qualname__ in (\"datetime\", \"date\"):\n",
                                    "            if any(c.__module__ == \"datetime\" and c.__qualname__ == \"datetime\" for c in type(x).__mro__):"
@@ -4960,6 +5020,7 @@ for _name, _why, *_edits in [
     ("n6-closed-return", "extend() on a closed log returns instead of raising: the rows are gone, and the caller is "
      "told nothing (dur-n-11)",
      (PYF, "        if self.closed:   # before a row is checked, skipped or counted\n"
+       "            _CTimelog.min_ts(self)   # raises the binding's own error: in a fork() child, the fork rule (F-030)\n"
        "            raise TimelogError(\"Timelog is closed\")\n",
       "        if self.closed:   # MUTANT: a closed log takes no rows, quietly\n            return None\n")),
     ("v-rv-slice", "a reversed slice log[b:a] reads the rows between its bounds, not none",

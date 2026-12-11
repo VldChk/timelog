@@ -177,6 +177,10 @@ typedef struct {
     _Atomic(uint8_t) op_busy;
     PyThread_type_lock op_lock;
 
+    /** The process's fork count when __new__ made this object (F-030): a
+     *  fork() child counts higher and refuses the log (TL_PY_FORKED). */
+    uint32_t fork_gen;
+
     /**
      * The unit hint (F-216): 1 while the log, opened without time_unit, has
      * not warned that a timestamp looks like us or ns (tl_py_unit_check).

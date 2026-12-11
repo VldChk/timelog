@@ -165,3 +165,5 @@ c4a08abd3 none  # hooks-only seam (F-261, harness-q B5): the hold at the end of 
 01ce17b74 none  # F-305 (u-contract-s0): docs sentences, and in the facade the docstrings of to_dict() and to_numpy() only, which say the reader pin starts when the snapshot is taken; nothing that runs changes
 6543563bd none  # F-305, V2 (u-contract-s0, round 2): close()'s docstring only, when close() raises and what a close() that returns releases; nothing compiled changes but the string
 a4a93ac30 none  # F-300, X1 (u-contract-s0, round 4): a comment in _open() and reopen()'s docstring only, which name the signal window's old, new or mixed options; nothing that runs changes
+661e849fc none  # F-295, LFC-F-C (u-fin-fork): py_compat.h's comment says 8 items or more, where CPython's PySequence_Tuple takes its list; nothing compiled changes
+cbdc3c4d1 none  # F-367, CI26-MSVC-C4701 (u-fin-fork): py_iter.c initialises rec, which tl_iter_next writes on every TL_OK path before it is read; no behaviour changes

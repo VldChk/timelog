@@ -65,8 +65,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   thread raises `TimelogError`, not `SystemError`. To do: catch `MemoryError` around a `maint_step()` loop that must
   survive it, and call again: it is transient. Move a `validate()` out of any per-batch loop: it now walks the whole
   log, O(N).
-- A `fork()` child inherits a log it cannot run: `start_maintenance()` raises `TimelogError` there. To do: open a new
-  log in the child.
+- A log that a `fork()` child inherited reads closed there: `close()` returns at once, and every method that reads or
+  changes its records raises `TimelogError` and stores nothing. To do: open a new `Timelog` in the child.
 - Pickling a log or a reader raises `TypeError` at `pickle.dumps()` on every protocol. To do: export the records
   with `to_dict()`, `to_numpy()` or `list(log)`.
 - Type checkers read the facade now: a `str` variable passed as `time_unit`, `maintenance` or `busy_policy` fails mypy
@@ -808,10 +808,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   level or inside `adaptive` or `compaction`, is converted once; a `reopen()` that does not pass it again runs none
   of its code. Before, each `reopen()` converted it again, and could open with another value or fail on an option
   the call never named (F-302).
-- A `fork()` child no longer hangs in `close()`, in the finalizer or at
-  interpreter exit with an inherited background log. The engine's memory is
-  left to the child's exit, and `start_maintenance()` there raises
-  `TimelogError`; open a new log in the child (see `docs/operations.md`).
+- A `fork()` child no longer hangs on a log it inherited, also when another
+  thread was inside a call on the log at the fork (F-030). The log reads closed
+  there: `close()`, the finalizer and interpreter exit return at once and leave
+  the engine's memory to the child's exit, and every method that reads or
+  changes its records raises `TimelogError`. A row iterator, page span or
+  memoryview made before the fork reads on from its snapshot. Open a new log in
+  the child (see `docs/operations.md`).
 - When the OS refuses the maintenance thread (thread limit), `Timelog()`,
   `start_maintenance()` and `with log:` raise `TimelogError("could not start
   the background maintenance thread (OS thread limit?); use
@@ -897,7 +900,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   reads "Timelog() time_unit: argument must be str, not None" (1.4.0:
   "argument 1 must be str, not None"), `memtable_max_bytes=2**70` "Timelog()
   memtable_max_bytes: Python int too large to convert to C ssize_t".
-  `min_ts` names neither. A value outside an option's range, such as
+  So does `min_ts`: `min_ts=2**63` reads "Timelog() min_ts: timestamp
+  9223372036854775808 is outside int64 range [...]", still an `OverflowError`
+  (F-339). A value outside an option's range, such as
   `sealed_wait_ms=-1` or `memtable_max_bytes=-1`, names only the parameter, as
   in 1.4.0.
 - A key of `adaptive` or `compaction` is known by its whole text. A known name followed by a NUL character and

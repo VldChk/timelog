@@ -321,7 +321,7 @@ static inline int tl_py_list_put(PyObject* list, Py_ssize_t i, Py_ssize_t cap, P
     return rc;
 }
 
-/* PySequence_Tuple, which 3.14 and 3.15 build through PyList_New(16) for an iterable of more than 8 items that is not a
+/* PySequence_Tuple, which 3.14 and 3.15 build through PyList_New(16) for an iterable of 8 items or more that is not a
  * list or a tuple (F-295): on free-threaded builds such an iterable goes through PySequence_List's list, which grows by
  * appends, and that list's tuple. */
 static inline PyObject* tl_py_sequence_tuple(PyObject* v)
