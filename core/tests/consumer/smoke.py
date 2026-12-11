@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C consumer smoke (F-156), run by tests-pr and by the mutants.py suite "consumer".
+"""C consumer smoke (F-156), run by tests-pr and by the mutation ratchet's suite "consumer".
 
     python3 core/tests/consumer/smoke.py BUILD_DIR WORK_DIR [CHECK,...]    (BUILD_DIR: a built Release tree)
 

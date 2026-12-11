@@ -11,7 +11,7 @@ review of 1.4.0.
 
 Validation matrix green: the full tier of `demo/ci/validate_matrix.py` ran on a
 private commit. This tag's commit is its twin: their trees differ only in `lab/`
-and the two maps (`docs/testing-and-ci.md`).
+(`docs/testing-and-ci.md`).
 
 Performance against 1.4.0, on one machine (tables, conditions and the comparison
 with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
@@ -1311,9 +1311,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   examples and these upgrade notes, and fails
   when `docs/python-api.md` or `docs/configuration.md` leaves
   out a public name, a `stats()` key or a constructor option.
-- `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch to push: `TIP`'s history
-  with the private `lab/` filtered out and the revert maps' commit IDs rewritten.
-  The matrix's lab legs skip with that reason in a checkout without `lab/`.
+- The matrix's lab legs and its mutation leg skip with their reason in a checkout
+  without the private `lab/`.
 - `demo/compare_baselines.py` compares timelog with plain lists, `array`, `deque` and
   `SortedKeyList`; `docs/performance.md` says when timelog is and is not the right tool (F-151).
 - `docs/CI_TESTS.md` specifies the two rulesets for `main`, which
@@ -1375,9 +1374,6 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - Binding C tests: a test whose assertion fails prints `FAIL` and no `PASS`, as
   `py_f082_harness_tests` checks. 1.4.0 printed both, though its summary and
   exit code were right.
-- `demo/ci/revert_check.py` runs a reverted fix against its C tests registered
-  with `RUN_TEST_OR_EXIT` too (every concurrency and stress test); it saw only
-  `RUN_TEST`, so a revert of F-003's fixes was never run against F-003's tests.
 
 #### Correctness E2E and benchmarks
 

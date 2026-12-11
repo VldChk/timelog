@@ -62,9 +62,10 @@ Current release support gates:
 
 `demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
 sanitizer. A release's "validation matrix green" means its full tier on the private tip,
-before `strip_lab.py` runs: only there do the lab legs run. On a pushed commit the full
-tier gives SKIP for both lab legs and exits 3, by design. The release note says that the
-full tier ran on a private commit whose tree differs from the tag's only in `lab/` and the two maps.
+before `lab/` is filtered out: only there do the lab legs and the mutation leg run. On a
+pushed commit the full tier gives SKIP for those three legs and exits 3, by design. The
+release note says that the full tier ran on a private commit whose tree differs from the
+tag's only in `lab/`.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static, durability
@@ -78,14 +79,13 @@ summary, and any tier then exits 3: a skip is not green.
 
 The `lab-313` and `lab-314t` legs and half of `ft-tsan-full` run `lab/`, a private
 differential and property suite that only the maintainer's checkout holds. No CI
-workflow runs it. In a checkout without it the two legs SKIP and `ft-tsan-full` says so
-in its notes. `demo/ci/strip_lab.py TIP NEW_BRANCH` makes the branch that may be pushed:
-the history of `TIP` with `lab/` filtered out of every commit, and the commit IDs in
-`demo/ci/revert_map.txt` and `revert_deferred.txt` rewritten to the new ones. It pushes
-nothing, and its docstring holds the exact push. `demo/ci/pre-push` refuses any push that
-reaches a commit holding `lab/`; each maintainer checkout installs it once, with
-`cp demo/ci/pre-push "$(git rev-parse --git-path hooks)/pre-push"`. `--no-verify` and a clone
-without it get past it.
+workflow runs it. In a checkout without it the two lab legs and the `mutation` leg SKIP,
+and `ft-tsan-full` says so in its notes. The maintainer keeps the process tools private in
+`lab/` too: the mutation ratchet that the `mutation` leg runs, the revert gate with its
+maps, and the push tools, so a pushed tree holds none of them. The push tools read the raw
+history a push sends, with git's replace refs off: the stripper filters `lab/` out of every
+commit and refuses a shallow clone, and the push hook refuses a push that reaches `lab/` or
+whose history it cannot read.
 
 The matrix never stages the extension. A `_timelog*.so` that a dev build staged in
 `python/timelog/` fails its legs, and it replaces a hooks build in the seam tests'
@@ -129,26 +129,6 @@ makes after the raise. Whatever comes then, the rows are read back, a note is th
 error other code holds stays as it was, and the process lives. 3.12 never returns from an except clause past its 256th
 code unit while every allocation fails. Its programs make many calls each, so no slice runs it: the ratchet does, in
 its suite `durability-nomem` on the 3.13 hook build.
-
-## Mutation Ratchet
-
-`demo/ci/mutants.py` plants one known defect per row in a private copy of the tree, rebuilds, and runs the row's suite.
-Each row names what must kill it (`kills`): its own regex of tests, or one read from its `only(...)`, its `why=`, its
-finding ID, or the script's `KILLS` or `SUITE_KILLS` table; for a row with `build_kills`, the compiler's message, when
-its mutant must not build. A `durability` row names the harness's check by the words of its failure line, a crash by its
-signal, or a floor by its counter: another program's failure, a stall or a setup line does not kill it. A run reports:
-
-- `KILLED`: a named test fails.
-- `KILLED-OTHER`: only other tests fail, timed out or not. A suite that stops at its first failure runs again to the
-  end first.
-- `TIMEOUT`: a named test fails by a timeout (a test's `subprocess.TimeoutExpired`, the C watchdog, ctest's or
-  pytest-timeout's limit), or the driver cut the run off.
-- `SURVIVED`: nothing fails.
-
-`KILLED-OTHER` and `TIMEOUT` fail the run unless the row accepts them with a reason (`accept`, or the `ACCEPT` table): a
-row with a killer can accept only its own hang, and a row with none, a control, any failure.
-The script runs in the full tier of `demo/ci/validate_matrix.py` (leg `mutation`, which stops it after 24 hours); no
-CI workflow runs it. `demo/ci/revert_check.py` reads its `mutants.json`.
 
 ## Demo/Verifier Runtime Behavior
 

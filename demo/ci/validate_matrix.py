@@ -47,7 +47,7 @@ FT_KEYS = {"314t", "dbgft"}
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
 LAB_ALL = 126
 LAB_CONCURRENT = {"concurrency": 6, "lifecycle_concurrent": 8}
-NO_LAB = "no tracked lab/ in the tree: it stays private, and demo/ci/strip_lab.py filters it out of what is pushed"
+NO_LAB = "no tracked lab/ in the tree: it stays private, and the maintainer filters it out of what is pushed"
 # An sdist's top level (F-081): what builds and tests the package, as pyproject.toml's sdist.exclude keeps it, and the
 # backend's PKG-INFO
 SDIST_TOP = ["CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "bindings", "core", "pyproject.toml", "python"]
@@ -104,7 +104,7 @@ def run(cmd: list, log: Path, env: dict | None = None, cwd: Path | None = None, 
             rc = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGTERM)  # a nested driver (mutants.py) kills its own sessions on SIGTERM
+                os.killpg(p.pid, signal.SIGTERM)  # a nested driver (the ratchet) kills its own sessions on SIGTERM
             with contextlib.suppress(subprocess.TimeoutExpired):
                 p.wait(timeout=10)
             f.write(f"\nTIMEOUT after {timeout}s\n")
@@ -407,10 +407,10 @@ def leg_py(L: Leg, key: str) -> None:
     L.pytest(py, pkg, env, ["python/tests", *marks])
     if L.a.tier != "quick" and (SRC / "demo" / "tests").is_dir() and key == "313":
         # demo modules put <repo>/python first on sys.path; the CI gate tests read .github/workflows, the
-        # README's badges and docs/ (the required checks of CI_TESTS.md)
+        # README's badges and docs/ (the required checks of CI_TESTS.md); the private tools' tests run where lab/ is
         home = private_home(L.a.root / "demohome", pkg,
                             ["demo", "lab", "pyproject.toml", ".github", "README.md", "docs"])
-        L.pytest(py, pkg, env, ["demo/tests"], cwd=home)
+        L.pytest(py, pkg, env, ["demo/tests", *tracked(["lab/ci/test_process_tools.py"])], cwd=home)
 
 
 def leg_py_314t_hooks(L: Leg) -> None:
@@ -650,13 +650,15 @@ def mutation_skips(summary: dict) -> str:
 
 
 def leg_mutation(L: Leg) -> None:
-    """demo/ci/mutants.py: every planted defect is killed, or survives exactly as its row documents; skipped rows make
-    the leg a listed SKIP, never a PASS."""
+    """lab/ci/mutants.py, the maintainer's private ratchet: every planted defect is killed, or survives exactly as its
+    row documents; skipped rows make the leg a listed SKIP, never a PASS. Without the lab it is a SKIP that says why."""
+    if not tracked(["lab/ci/mutants.py"]):
+        raise Skip(NO_LAB)
     out = L.a.root / "mutation"
     # ponytail: a fixed cap. 446 rows took 6,905 s at --jobs 2 on 4 Nov; on 18 Nov the rigor tier had run 557 rows,
     # short of the table, when the old 4 h cap stopped it: the durability rows run hundreds of programs each. So 24 h;
     # mutants.py cuts off each row on its own. Split the leg by suite if a run comes near this cap.
-    rc = L.sh([sys.executable, SRC / "demo" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs,
+    rc = L.sh([sys.executable, SRC / "lab" / "ci" / "mutants.py", "--work", out, "--jobs", L.a.jobs,
                "--parallel", L.a.parallel], timeout=24 * 3600)
     L.notes.append(L.tail(r"^mutants:"))
     if rc:
@@ -1050,7 +1052,7 @@ def heavy_slot(root: Path):
     """Hold one of TL_HEAVY_SLOTS machine-wide slots (lock files in TL_HEAVY_LOCK_DIR) until exit, so parallel agents
     queue for heavy runs instead of oversubscribing the CPU budget. The slot file names its holder (pid, root, start)
     and a waiting run prints the holders whenever they change. No-op when the directory is unset or a parent already
-    holds a slot (the full tier's mutation leg runs mutants.py)."""
+    holds a slot (the full tier's mutation leg runs the ratchet)."""
     d = os.environ.get("TL_HEAVY_LOCK_DIR")
     if not d or os.environ.get("TL_HEAVY_SLOT_HELD"):
         return None
