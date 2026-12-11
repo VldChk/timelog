@@ -127,8 +127,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `compaction_publish_ebusy` and `compaction_retries` both count rebases; `adaptive.window` is filled in every mode;
   `operational.maintenance_failures` is new. To do: re-read any dashboard or alert built on them.
 - `bool(log)` of a closed log is `False`, where 1.4.0 raised. `repr(log)` reads `len=N`, not `len~N`. Some
-  constructor errors read differently: an unknown keyword, a string or number option but `min_ts` of the wrong type
-  or too large to convert, and a rule only the engine checks now name `Timelog()`. Tracebacks print
+  constructor errors read differently: an unknown keyword, a string or number option of the wrong type or too large
+  to convert, `min_ts` included, and a rule only the engine checks now name `Timelog()`. Tracebacks print
   `timelog.TimelogError`. To do: match exception types, not their text or module path.
 - `len(it)` and `repr(it)` count on first use, so a `MemoryError` from a count comes from them, not from creating the
   iterator. `next_batch(n)` allocates for the rows it returns: to do, nothing, and `next_batch(sys.maxsize)` now reads
@@ -876,15 +876,24 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   not slow flushing: the worker keeps flushing while it waits out the backoff.
   An explicit `compact()` that fails with anything but busy or out-of-memory
   is counted once and dropped.
+- A flush that fails after its own seal, such as a `flush()` that raises `MemoryError` or the automatic flush of
+  `busy_policy="flush"`, now asks the background worker at once to flush the run it left queued (C: `tl_flush()`).
+  1.4.0 left that run to the worker's timed wake-up, up to `maintenance_wakeup_ms` later. Meanwhile a write that
+  found the sealed queue full could wait out `sealed_wait_ms` and report busy; its records were stored.
 - `close()` and `stop_maintenance()` return after the maintenance step in
   flight; 1.4.0 first flushed every sealed memtable run and ran one compaction.
   Runs left behind by `stop_maintenance()` stay readable, and `flush()` or the next
   `start_maintenance()` flushes them; a `compact()` the stop interrupted runs
-  after that start. C API: a write that waits for backpressure relief when
-  `tl_maint_stop()` is called reports busy at once (the write is stored)
-  instead of waiting out `sealed_wait_ms`. In Python, `stop_maintenance()` and
+  after that start. C API: `tl_maint_stop()` ends a write's backpressure wait at once instead of letting it wait
+  out `sealed_wait_ms`: the write reports busy, or, when a flush already in flight freed a slot, seals and returns as
+  a relieved write does; it is stored either way. A `tl_maint_start()` that follows before the write wakes lets the
+  wait go on. In Python, `stop_maintenance()` and
   `close()` from another thread wait for a write's backpressure wait, up to
   `sealed_wait_ms`, as for any long call (see `docs/python-api.md`, Threads).
+- Writes and maintenance calls on one log may now come from several threads: each engine call takes its turn.
+  1.4.0's docs asked you to serialize every write yourself. An `extend()` is many calls, so another thread's write
+  or delete can land between its chunks of 1,024 rows. Lifecycle calls (`close()`, `reopen()`, `configure()`) still
+  need your own serialization against every other use, reads included (see `docs/python-api.md`, Threads).
 - Reads from one thread (`len()`, `in`, iteration, `stats()`, `min_ts()`,
   `views()`, `retired_queue_len`) no longer wait for the whole of another thread's
   `flush()`, `compact()`, `maint_step()` or `stop_maintenance()`, and on GIL
@@ -1120,7 +1129,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   module of its own raises that module's `ModuleNotFoundError` as it is (F-304).
 - `to_numpy()` raises the payload's own conversion error when the error's class refuses the row note: an `add_note`
   that raised came out in its place. An error object that a payload raises again takes the note of a row once, not
-  once per export (F-303).
+  once per export (F-303). A plain `MemoryError` from a conversion now comes without the row note, as it may be
+  CPython's shared one (F-268). 1.4.0 noted it like any other error.
 - `validate()` now checks the log in the wheels: it walks every component of
   a snapshot (O(N), with the GIL released) and raises `TimelogError` on an
   invariant violation. 1.4.0 wheels returned `None` without checking, and
