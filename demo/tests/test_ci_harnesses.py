@@ -754,7 +754,7 @@ class WorkflowTests(unittest.TestCase):
         # and the release's one Linux job built every aarch64 wheel so. Each leg that runs cibuildwheel on Linux
         # builds its runner's arch alone, read as cibuildwheel reads it: CIBW_ARCHS_LINUX, CIBW_ARCHS, then
         # pyproject.toml, with auto, auto64 and native the runner's own. Each release builds x86_64 and aarch64 once.
-        # No workflow sets up QEMU, so no privileged binfmt image runs either (cp9b-a-5).
+        # No workflow uses setup-qemu-action, the action that ran cp9b-a-5's privileged binfmt image.
         # ponytail: --archs or --only on the command line and a matrix's exclude are not read; no workflow uses them
         cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["cibuildwheel"]
         default = cfg.get("linux", {}).get("archs", cfg.get("archs", "auto"))
