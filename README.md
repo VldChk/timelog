@@ -6,7 +6,7 @@ Timelog stores many Python objects per timestamp, supports out-of-order ingest,
 and answers timestamp/range queries from a native C17 engine through a CPython
 extension.
 
-[![License](https://img.shields.io/github/license/VldChk/timelog)](LICENSE)
+[![License](https://img.shields.io/github/license/VldChk/timelog)](https://github.com/VldChk/timelog/blob/main/LICENSE)
 [![PyPI version](https://img.shields.io/pypi/v/timelog-lib.svg)](https://pypi.org/project/timelog-lib/)
 [![Python versions](https://img.shields.io/pypi/pyversions/timelog-lib.svg)](https://pypi.org/project/timelog-lib/)
 [![Tests (PR)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml/badge.svg?branch=main&event=push)](https://github.com/VldChk/timelog/actions/workflows/tests-pr.yml)
