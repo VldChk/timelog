@@ -4528,6 +4528,12 @@ mut("F-007-len-two", "py", "killed",
     (PYF, "                if len(ts) != n:\n", "                if False:   # MUTANT: len() is not compared\n"),
     kills=rf"{_F007L}(\[two_containers-|$)", why="two containers that both say 2 and yield 1 return normally with 1 row "
     f"stored ({_F007L})")
+mut("F-007-len-once", "py", "killed",   # fin-ext's verifier: len() is read once, before the check
+    (PYF, "            if len(pairs) + done[0] != n:\n",
+     "            n = len(rows)   # MUTANT: len() read again, after the floor compare\n"
+     "            if len(pairs) + done[0] != n:\n"),
+    kills=rf"{_F007L}(\[pairs|$)", why="the facade reads the input's len() again after the floor compare: a __len__ "
+    f"that reopens the log with another min_ts there puts rows below the new floor, and extend() returns ({_F007L})")
 mut("F-007-len-skips", "py", "killed",
     (PYF, "            done.append(skipped)\n", "            done.append(0)   # MUTANT: a skipped row is not counted\n"),
     kills=rf"{_F007L}(\[pairs_one_skipped|$)", why="under insert_on_error=True a skipped row is not counted as read: "

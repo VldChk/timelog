@@ -3633,11 +3633,14 @@ class _SaysLen:
 
     def __init__(self, items, says):
         self.items, self.says = list(items), says
+        self.lens, self.iterated = [], False   # per len() call: had its iteration begun
 
     def __len__(self):
+        self.lens.append(self.iterated)
         return self.says
 
     def __iter__(self):
+        self.iterated = True
         return iter(self.items)
 
 
@@ -3661,10 +3664,14 @@ def test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing(form,
         with pytest.raises(ValueError, match=f"^extend\\(\\): the input's len\\(\\) is {says} but it yields {yields} "
                            "row\\(s\\); a sized input's len\\(\\) must match what it yields; nothing was stored$"):
             if form.startswith("pairs"):
-                log.extend(_SaysLen([(t, None) for t in ts], says), insert_on_error=True if skip else None)
+                ins = [_SaysLen([(t, None) for t in ts], says)]
             else:
-                log.extend(_SaysLen(ts, says), _SaysLen([None] * yields, says), insert_on_error=True if skip else None)
+                ins = [_SaysLen(ts, says), _SaysLen([None] * yields, says)]
+            log.extend(*ins, insert_on_error=True if skip else None)
         assert len(log) == 0
+        # fin-ext's verifier: each len() is read once, before the check, as a __len__ that reopens the log after the
+        # floor compare would put rows below the new floor
+        assert [i.lens for i in ins] == [[False]] * len(ins)
         # the controls: a true len() stores every row, and a skipped row counts as read
         log.extend(_SaysLen([(i, None) for i in range(3)], 3))
         log.extend(_SaysLen(range(3, 6), 3), _SaysLen([None] * 3, 3))
