@@ -37,7 +37,7 @@ def test_f010_raw_extend_names_the_limit_at_ts_max(row):
 class TestValidateFirst:
     def test_f007_list_with_a_floor_violation_inserts_nothing(self):
         log = Timelog(min_ts=100, maintenance="disabled")
-        batch = rows(5000) + [(50, "x")]
+        batch = rows(5000) + [(99, "x")]   # min_ts - 1, the edge: 50 let a check of ts < lo - 1 pass (F-378)
         with pytest.raises(ValueError, match="min_ts"):
             log.extend(batch)
         assert len(log) == 0          # 1.4.0: 4,096 rows already committed
@@ -49,7 +49,7 @@ class TestValidateFirst:
     def test_f007_dual_form_with_a_floor_violation_inserts_nothing(self):
         log = Timelog(min_ts=100, maintenance="disabled")
         with pytest.raises(ValueError, match="min_ts"):
-            log.extend([ts for ts, _ in rows(5000)] + [50], list(range(5001)))
+            log.extend([ts for ts, _ in rows(5000)] + [99], list(range(5001)))   # min_ts - 1 (F-378)
         assert len(log) == 0
         log.close()
 
