@@ -1338,10 +1338,9 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 PYF = "python/timelog/__init__.py"
 mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n            if not done:\n"
                                    "                raise MemoryError(\"extend(): the input's check ended early; nothing was stored\")\n"
-                                   "            if _CTimelog._min_ts_floor(self) != floor:\n"
-                                   "                raise TimelogError(_REOPENED)\n"
                                    "            if len(pairs) + done[0] != n:\n"
                                    "                raise ValueError(_LENGTH.format(n, len(pairs) + done[0]))\n"
+                                   "            pairs = _chain(_floor_kept(self, floor), pairs)\n"
                                    "        return iter(pairs) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
@@ -4509,15 +4508,24 @@ mut("F-298-first-floor", "py", "killed",
     (PYT, "        return tl_py_floor_now(self) != floor0;\n", "        return 0;   /* MUTANT: the floor is not compared */\n"),
     kills=rf"{_F298F}(\[(iterator|raw_iterator|objects_iterator)\]|$)", why="an iterator that reopens the log with another "
     f"min_ts before the first commit has its rows, checked against the old floor, stored below the new one ({_F298F})")
+_F298A = "test_f298_a_reopen_between_the_check_and_the_c_stream_stores_nothing"   # fin-ext's verifier
 mut("F-298-floor", "py", "killed",
-    (PYF, "            if _CTimelog._min_ts_floor(self) != floor:\n                raise TimelogError(_REOPENED)\n",
+    (PYF, "            pairs = _chain(_floor_kept(self, floor), pairs)\n",
      "            pass   # MUTANT: the floor is not compared after the check\n"),
-    kills=rf"{_F298F}(\[pairs\]|$)", why="a row's __index__ that reopens the log with min_ts=100 during the facade's check "
-    f"of a sized input has 100 rows stored below the new floor ({_F298F})")
+    kills=rf"({_F298A}|{_F298F})(\[pairs\]|$)", why="a row's __index__ that reopens the log with min_ts=100 during the "
+    f"facade's check of a sized input has 100 rows stored below the new floor ({_F298F}), and so does another "
+    f"thread's reopen before the C stream reads its floor ({_F298A})")
 mut("F-298-floor-two", "py", "killed",
-    (PYF, "                if _CTimelog._min_ts_floor(self) != floor:\n                    raise TimelogError(_REOPENED)\n",
-     "                pass   # MUTANT: the floor is not compared after the check\n"),
-    kills=rf"{_F298F}(\[two_containers\]|$)", why=f"the same in the two-argument form ({_F298F})")
+    (PYF, "                return _chain(_floor_kept(self, floor), zip(ts, objects, strict=True))\n",
+     "                return zip(ts, objects, strict=True)   # MUTANT: the floor is not compared after the check\n"),
+    kills=rf"({_F298A}|{_F298F})(\[(two_containers|objects_iter)\]|$)", why="the same in the two-argument form, "
+    f"and a sized objects container whose __iter__ reopens when the zip is made ({_F298F})")
+mut("F-298-check-floor", "py", "killed",   # fin-ext's verifier: the check compares the call's floor first
+    (PYF, "        if _CTimelog._min_ts_floor(self) != floor:\n            raise TimelogError(_REOPENED)\n",
+     "        pass   # MUTANT: the call's floor is not compared before the check\n"),
+    kills=rf"({_F298A}|{_F298F})(\[(iterator|objects_unsized)\]|$)", why="the facade checks an input that the C stream "
+    "reads as it goes against the floor the call read, not compared with the log's: a reopen with min_ts=100 before "
+    f"the stream's first read stores its rows, 100 below the new floor, and extend() returns ({_F298A}, {_F298F})")
 # ---- fin-ext, item 2 (F-007, finding M9): the facade compares the rows its check read with the input's len()
 _F007L = "test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing"
 mut("F-007-len", "py", "killed",

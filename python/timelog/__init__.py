@@ -22,6 +22,7 @@ import os
 import tokenize  # noqa: F401
 import warnings  # here, not in a write: an import near the stack's end can hang the process at its exit (F-289)
 from collections.abc import Generator, Iterable, Iterator, Mapping
+from itertools import chain as _chain
 from itertools import islice as _islice
 from itertools import repeat as _repeat
 from operator import index as _index
@@ -160,14 +161,23 @@ def _read_once(saved: dict[Any, Any], key: object) -> object:
 # The str options: the native open names the type of any other value in its TypeError, so they go as they are.
 _TEXT = ("time_unit", "maintenance", "busy_policy")
 
-# F-298: a sized input was checked against one min_ts floor and the log was reopened with another before it was stored.
-_REOPENED = ("extend(): the log was reopened with another min_ts while this call checked its input, which breaks the "
-             "rule that close(), reopen() and configure() are serialized against every other use of the log; nothing "
-             "was stored")
+# F-298: the log was reopened with another min_ts floor than the one extend() read for the call, before it stored.
+_REOPENED = ("extend(): the log was reopened with another min_ts than the one this call checks its input against, "
+             "which breaks the rule that close(), reopen() and configure() are serialized against every other use of "
+             "the log; nothing was stored")
 
 # F-007: a sized input whose len() is not the count of the rows its check read.
 _LENGTH = ("extend(): the input's len() is {} but it yields {} row(s); a sized input's len() must match what it "
            "yields; nothing was stored")
+
+
+def _floor_kept(log: Any, floor: int | None) -> Iterator[tuple[int, object]]:
+    """The first row the C stream reads of a checked input, after it read its own floor, compares the floor the check
+    used: a reopen() with another min_ts during the check, by the objects' __iter__ when the zip is made, or by another
+    thread before the stream starts stores nothing. From there on the C stream's own compares hold (F-298)."""
+    if _CTimelog._min_ts_floor(log) != floor:
+        raise TimelogError(_REOPENED)
+    yield from ()
 
 
 class Timelog(_CTimelog):
@@ -449,7 +459,7 @@ class Timelog(_CTimelog):
     # does not check it.
 
     def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None,
-                     done: list[int]) -> Generator[tuple[int, object]]:
+                     done: list[int], floor: int | None) -> Generator[tuple[int, object]]:
         """Yield the validated (ts, obj) pairs of rows, for extend().
 
         A row is checked as append() checks its arguments (F-019): a non-pair
@@ -460,15 +470,18 @@ class Timelog(_CTimelog):
         Skips are counted and warned once in the finally, so a call that
         aborts later still reports them (F-128).
 
-        The floor is read once per call: it lives in C and changes only at
-        init/reopen. An exact int in range passes the caller's own tuple
-        through (F-107).
+        floor is the one _stream read for the call: a reopen() with another
+        one before the check starts raises here (F-298). For an input checked
+        as the C stream reads it, that is the stream's first read, after it
+        read its own floor. An exact int in range passes the caller's own
+        tuple through (F-107).
 
         done gets the count of skipped rows when the loop ends: CPython 3.12
         can drop the generator's error under memory exhaustion, and list()
         then ends early with no error (F-297).
         """
-        floor = _CTimelog._min_ts_floor(self)
+        if _CTimelog._min_ts_floor(self) != floor:
+            raise TimelogError(_REOPENED)
         lo = TL_TS_MIN if floor is None else floor
         skipped = 0
         try:
@@ -615,16 +628,14 @@ class Timelog(_CTimelog):
                 # Check the timestamps whole and hold only them (F-223): the
                 # caller's int objects, 8 B/row, a converted timestamp about
                 # 40; the C stream builds each pair from zip as it reads it.
-                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None, done)))
+                ts = list(map(_itemgetter(0), Timelog._valid_pairs(self, zip(rows, _repeat(None)), None, done, floor)))
                 if not done:
                     raise MemoryError("extend(): the input's check ended early; nothing was stored")
-                if _CTimelog._min_ts_floor(self) != floor:
-                    raise TimelogError(_REOPENED)
                 if len(ts) != n:
                     raise ValueError(_LENGTH.format(n, len(ts)))
-                return zip(ts, objects, strict=True)
+                return _chain(_floor_kept(self, floor), zip(ts, objects, strict=True))
             rows = zip(rows, objects, strict=True)
-        pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error, done)
+        pairs: Iterable[tuple[int, object]] = Timelog._valid_pairs(self, rows, insert_on_error, done, floor)
         # Validate everything first: a bad row stores nothing (F-007). The
         # C stream then commits in bounded chunks (memtable bound,
         # per-chunk backpressure), not as one engine batch: it reads the
@@ -642,10 +653,9 @@ class Timelog(_CTimelog):
             pairs = list(pairs)
             if not done:
                 raise MemoryError("extend(): the input's check ended early; nothing was stored")
-            if _CTimelog._min_ts_floor(self) != floor:
-                raise TimelogError(_REOPENED)
             if len(pairs) + done[0] != n:
                 raise ValueError(_LENGTH.format(n, len(pairs) + done[0]))
+            pairs = _chain(_floor_kept(self, floor), pairs)
         return iter(pairs) if sized else pairs
 
     if TYPE_CHECKING:

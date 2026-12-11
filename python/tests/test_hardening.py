@@ -1585,8 +1585,8 @@ def test_f297_a_check_that_ends_early_stores_nothing(monkeypatch, two):
     drops the check's error, extend() raises MemoryError before it stores a row, in both forms."""
     real = Timelog._valid_pairs
 
-    def early(self, rows, insert_on_error, done):   # three rows, then the end a dropped error makes
-        it = real(self, rows, insert_on_error, [])
+    def early(self, rows, insert_on_error, done, floor):   # three rows, then the end a dropped error makes
+        it = real(self, rows, insert_on_error, [], floor)
         for _ in range(3):
             yield next(it)
 
@@ -3401,6 +3401,8 @@ def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
 
 
 _F298_RULE = "breaks the rule that close\\(\\), reopen\\(\\) and configure\\(\\) are serialized against every other use"
+_F298_FLOOR = ("extend\\(\\): the log was reopened with another min_ts than the one this call checks its input "
+               f"against, which {_F298_RULE}")
 
 
 def _f298_log(route, act):
@@ -3524,14 +3526,51 @@ def test_f298_another_thread_s_reopen_between_two_chunks_fails_the_extend(shape,
     log.close()
 
 
-@pytest.mark.parametrize("shape", ["pairs", "two_containers", "iterator", "raw_iterator", "objects_iterator"])
+@pytest.mark.parametrize("form", ["pairs", "two_containers", "iterator"])
+def test_f298_a_reopen_between_the_check_and_the_c_stream_stores_nothing(form):
+    """F-298, fin-ext's verifier: another thread's reopen(min_ts=100) after the facade's check and its floor compare,
+    before the C stream read its own floor, had all 3,000 rows of a sized input stored, 100 below the new floor, and
+    extend() returned: 1 to 27 of 300 races on 3.14t. A profile hook places that reopen at the return of the facade's
+    _stream, in one thread. The floor is compared at the C stream's first read now: TimelogError, nothing stored. An
+    iterator, checked as the C stream reads it, raised the ValueError of a row below the new floor."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+
+    def hook(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "_stream":
+            sys.setprofile(None)
+            log.close()
+            log.reopen(min_ts=100)
+
+    sys.setprofile(hook)
+    try:
+        with pytest.raises(_timelog.TimelogError, match=f"^{_F298_FLOOR} of the log; nothing was stored$") as ei:
+            if form == "pairs":
+                log.extend([(i, None) for i in range(3000)])
+            elif form == "iterator":
+                log.extend((i, None) for i in range(3000))
+            else:
+                log.extend(list(range(3000)), [None] * 3000)
+    finally:
+        sys.setprofile(None)
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("shape", ["pairs", "two_containers", "iterator", "raw_iterator", "objects_iterator",
+                                   "objects_iter", "ts_iter", "objects_unsized"])
 def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing(shape):
     """F-298: rows are checked against the min_ts floor before they are stored. A row's __index__ that reopened the
     log with min_ts=100 during the facade's check of a sized input made extend() store 100 rows below the new floor
     and return; so did an iterator that did it at row 10, before the C stream's first commit, and the iterator of
     the objects in the two-argument form: the 10 rows read before it, below the new floor. The rows after it are
     above the floor, so no check of a row sees the change. The facade compares the floor around its check of a sized
-    input, and the C stream at its first commit with the floor it read at its start: TimelogError, nothing stored."""
+    input, and the C stream at its first commit with the floor it read at its start: TimelogError, nothing stored.
+    fin-ext's verifier: a sized objects container whose __iter__ did it, which the facade ran after its compare when
+    it made its zip, had all 200 rows stored, 10 below the new floor, and extend() returned. The C stream's first
+    read compares the floor once more. A sized timestamps container whose __iter__ did it, or an objects container
+    with no len(), each before the check read the floor, raised the ValueError of a row below the new floor; with
+    rows above it the first stored nothing and raised TimelogError. The check compares the call's floor first."""
     log = Timelog(maintenance="disabled", min_ts=0)
 
     class Ts:
@@ -3561,15 +3600,38 @@ def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing
                 change()
             yield None
 
+    class Objects:   # sized, so the facade checks the timestamps; its __iter__ itself reopens
+        def __len__(self):
+            return 200
+
+        def __iter__(self):
+            change()
+            return iter([None] * 200)
+
+    class TsIter:   # sized; its __iter__, which the facade's zip calls before the check, reopens
+        def __len__(self):
+            return 200
+
+        def __iter__(self):
+            change()
+            return iter(values)
+
+    class ObjectsUnsized:   # no len(): the facade zips it before the check, which the C stream runs as it reads
+        def __iter__(self):
+            change()
+            return iter([None] * 200)
+
     stamps = [Ts(i) for i in range(200)]
     call = {"pairs": lambda: log.extend([(ts, None) for ts in stamps]),
             "two_containers": lambda: log.extend(stamps, [None] * 200),
             "iterator": lambda: log.extend(rows()),
             "raw_iterator": lambda: _timelog.Timelog.extend(log, rows()),
-            "objects_iterator": lambda: log.extend(values, objects())}[shape]
-    if shape in ("pairs", "two_containers"):
-        message = (f"^extend\\(\\): the log was reopened with another min_ts while this call checked its input, which "
-                   f"{_F298_RULE} of the log; nothing was stored$")
+            "objects_iterator": lambda: log.extend(values, objects()),
+            "objects_iter": lambda: log.extend(values, Objects()),
+            "ts_iter": lambda: log.extend(TsIter(), [None] * 200),
+            "objects_unsized": lambda: log.extend(iter(values), ObjectsUnsized())}[shape]
+    if shape in ("pairs", "two_containers", "objects_iter", "ts_iter", "objects_unsized"):
+        message = f"^{_F298_FLOOR} of the log; nothing was stored$"
     else:
         message = (f"^extend\\(\\): the log was closed and reopened during this call, which {_F298_RULE} of the log: "
                    "the 0 record\\(s\\) this call stored went with the closed log, and the reopened log holds none")
