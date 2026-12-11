@@ -327,7 +327,7 @@ _DUR_D1_SCRIPT = textwrap.dedent("""
                 err = e
             stored = len(log[1:3]) == 0 if name.startswith("delete") else len(log[5000]) == 1
             if err is None or isinstance(err, TimelogBusyError):
-                res = "returned" if err is None else "busy"
+                res = ("returned" if err is None else "busy") + ("" if stored else ": the write is lost")
             elif isinstance(err, MemoryError) and isinstance(err.__context__, TimelogBusyError):
                 res = "MemoryError from CPython's traceback"
             else:
@@ -350,6 +350,8 @@ def test_f263_a_stored_write_never_raises_memory_error():
     for name, seen in out.items():
         bad = [r for r in seen if r.endswith("stored")]
         assert not bad, f"{name}: a stored write raised {bad}: {seen}"
+        lost = [r for r in seen if r.endswith("lost")]   # codex-16: a return is read as stored, so it is checked
+        assert not lost, f"{name}: a write that returned or came as busy is not in the log: {seen}"
         assert seen.get("returned"), f"trigger not reached, no busy error failed to build: {name} {seen}"
 
 
@@ -1100,7 +1102,8 @@ _F265_MADE = textwrap.dedent("""
             got = [type(e).__name__, type(e.__cause__).__name__, getattr(e, "__notes__", None)]
         finally:
             _testcapi.remove_mem_hooks()
-        got.append(len(log))
+        stored = list(log)
+        got += [len(stored), stored == [(i, i) for i in range(len(stored))]]
         log.close()
         return got
 
@@ -1118,12 +1121,20 @@ def test_f265_what_a_failed_timelog_error_build_raised_keeps_the_call_s_note():
 
     _need_set_nomemory()
     out = _child(_F265_MADE)
-    kinds = sorted({(t, cause, notes is not None) for t, cause, notes, _ in out})   # (type, cause, noted)
+    kinds = sorted({(o[0], o[1], o[2] is not None) for o in out})   # (type, cause, noted)
     assert not [o for o in out if o[0] == "TimelogBusyError"], f"the busy error passed as the write's own: {kinds}"
     made = [o for o in out if o[:2] == ["MemoryError", "TimelogBusyError"]]
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):
         assert made, f"no MemoryError from the busy error: the build's came bare: {kinds}"
-    assert all(o[2:] == [[_NOTE.format(1024)], 1024] for o in made), made
+    assert all(o[2:4] == [[_NOTE.format(1024)], 1024] for o in made), made
+    # codex-16: every outcome against the destination's rows, [type, cause, notes, rows, they are the input's first].
+    # An error leaves whole chunks of 1,024, as many as its note says. The input ends in an error, so no call
+    # returns, but on 3.12, where CPython can drop a generator's error under one failure and every row is stored
+    # (docs/errors-and-retry-semantics.md, memory exhaustion); owner item 29's guard ends that: then drop the clause.
+    wrong = [o for o in out if not o[4] or (o[3] != 1100 if o[0] == "returned" else o[3] % 1024)
+             or (o[2] and o[2] != [_NOTE.format(o[3])])]
+    assert not wrong, f"rows and outcome disagree: {wrong[:5]}"
+    assert sys.version_info < (3, 13) or not [o for o in out if o[0] == "returned"], f"it returned: {kinds}"
 
 
 # The TimelogError build for another write's busy error fails with no allocation failure, as at the stack's end, and
@@ -1306,7 +1317,7 @@ _F295_SCRIPT = textwrap.dedent("""
     span = next(iter(log.views()))
     objs = span.objects()
     it = log.all()
-    w = Timelog(maintenance="disabled", busy_policy="silent")   # the writes' log
+    w = None   # the write's log: one() opens one for each call and reads its rows before it closes (codex-16)
 
     class Sub(list):   # a list subclass: a list to bulk_append(), an iterable to tuple() (dur-s-3)
         pass
@@ -1334,6 +1345,13 @@ _F295_SCRIPT = textwrap.dedent("""
              "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
         calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
+    # codex-16: name: (the rows the write was given, whether its input ends in an error). A return or an error's
+    # name says nothing of what was stored: each write is judged by its own log's rows once the failure is gone.
+    wrote = {"extend(a list)": (rows, False), "bulk_append(a deque)": (rows, False),
+             "bulk_append(a list subclass)": (rows, False), "a row that is not a tuple": ([], True),
+             "extend()'s copy of a held error": (pre, True), "extend()'s copy of an error that keeps lists": (pre, True),
+             "extend()'s copy after a collection": (pre, True)}
+    wrong, late = [], []
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
         nlog = Timelog(maintenance="disabled")
@@ -1356,6 +1374,8 @@ _F295_SCRIPT = textwrap.dedent("""
         sys.monitoring.set_local_events(4, code, sys.monitoring.events.PY_START)
 
     def one(name, call, k):
+        global w
+        w = Timelog(maintenance="disabled", busy_policy="silent")
         tuples = [(object(),) for _ in range(40000)]
         keep = tuples[::2]
         del tuples
@@ -1378,6 +1398,26 @@ _F295_SCRIPT = textwrap.dedent("""
             gc.enable()
         del hold, keep
         got = "returned" if err is None else type(err).__name__
+        if name in wrote:
+            given, raises = wrote[name]
+            stored = list(w)
+            n, why = len(stored), []
+            noted = [x for x in getattr(err, "__notes__", None) or [] if isinstance(x, str) and x[:10] == "extend(): "]
+            if stored != given[:n]:
+                why.append("the stored rows are not the input's first rows")
+            if err is None and n != len(given):
+                why.append(f"returned with {n} of {len(given)} rows stored")
+            if err is not None and n % 1024:   # whole chunks: none of a sized input, none of an input's last part
+                why.append(f"{n} rows stored under an error")
+            if noted and noted != [f"extend(): {n} record(s) from this iterable were committed before this error; "
+                                   "later records were not inserted"]:
+                why.append(f"{n} rows stored under {noted}")
+            if why:
+                wrong.append([name, k, got, why])
+            elif err is None and raises:
+                late.append([name, k, n])   # the input ended in an error and the call returned, every row stored
+            del stored
+        w.close()
         del err
         gc.collect()   # a held error's traceback cycle, before CPython runs out of MemoryErrors and shares one
         return got
@@ -1385,8 +1425,8 @@ _F295_SCRIPT = textwrap.dedent("""
     refs = sys.getrefcount(p)
     out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
            for name, call in calls.items()}
-    w.close()
-    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs}))
+    print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs, "wrong": wrong,
+                      "late": late}))
 """)
 
 
@@ -1400,13 +1440,19 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     keep its argument alive after a failed allocation, with no timelog code involved. dur-s-1: copy.copy's own list
     crashed after a collection, which empties the free list, and after a class's copy code took the free lists, so a
     free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
-    tuple() would iterate."""
+    tuple() would iterate. codex-16: each write runs on a log of its own, and its rows are read before that log
+    closes: the input's first rows, all of them under a return, whole chunks of 1,024 under an error, as many as
+    its note says. A write that returned with nothing stored passed this test before."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
         assert "MemoryError" in seen, f"{name}: the failure was not reached: {seen}"
     assert got["rows"] == 100
     assert got["refs"] == 0 or sys.version_info < (3, 13), got["refs"]
+    assert not got["wrong"], f"a write's rows and its outcome disagree: {got['wrong'][:5]}"
+    # 3.12 can drop an error raised in a generator under one failure: extend() returns, every row stored
+    # (docs/errors-and-retry-semantics.md, memory exhaustion). Owner item 29's guard ends it: then drop the clause.
+    assert not got["late"] or sys.version_info < (3, 13), f"an input that ends in an error returned: {got['late']}"
 
 
 class _CopyNone(ValueError):   # getattr(cls, "__copy__", None) is None: the reduce steps follow
@@ -1539,8 +1585,8 @@ def test_f297_a_check_that_ends_early_stores_nothing(monkeypatch, two):
     drops the check's error, extend() raises MemoryError before it stores a row, in both forms."""
     real = Timelog._valid_pairs
 
-    def early(self, rows, insert_on_error, done):   # three rows, then the end a dropped error makes
-        it = real(self, rows, insert_on_error, [])
+    def early(self, rows, insert_on_error, done, floor):   # three rows, then the end a dropped error makes
+        it = real(self, rows, insert_on_error, [], floor)
         for _ in range(3):
             yield next(it)
 
@@ -3606,3 +3652,446 @@ def test_f338_the_hints_frame_walk_keeps_a_failed_allocation_a_memory_error():
     for how, seen in out.items():
         assert set(seen) <= {"returned, applied", "MemoryError"}, f"{how}: {seen}"
         assert seen.get("MemoryError"), f"{how}: no allocation failed: {seen}"
+
+
+_F298_RULE = "breaks the rule that close\\(\\), reopen\\(\\) and configure\\(\\) are serialized against every other use"
+_F298_FLOOR = ("extend\\(\\): the log was reopened with another min_ts than the one this call checks its input "
+               f"against, which {_F298_RULE}")
+
+
+def _f298_log(route, act):
+    """A log for one route of F-298 and the call's input: (log, rows, the rows the call commits before the change).
+    The input closes the log at its row `at`, and reopens it unless act is "close"; a "drain" route does it from a
+    payload's __del__ that the call's last drain runs (drain_batch_limit=1 keeps three queued)."""
+    log = Timelog(maintenance="disabled", drain_batch_limit=1)
+    n, at, committed = {"between": (3000, 2000, 1024), "tail": (1500, 1200, 1024), "end": (2048, 2048, 2048),
+                        "drain": (1500, None, 1500), "drain_at_a_chunk_end": (2048, None, 2048),
+                        "first": (3000, 10, 0)}[route]
+
+    def change():
+        log.close()
+        if act == "reopen":
+            log.reopen()
+
+    if at is None:
+        armed = []
+
+        class Payload:
+            def __del__(self):
+                if armed:
+                    armed.clear()
+                    change()
+
+        for i in range(4):
+            log.append(-10 - i, Payload())
+        log.delete_range(-100, -1)     # retired when flush() drops their rows
+        log.flush()                    # its own drain frees one, unarmed; three stay queued
+        armed.append(True)
+
+    def rows():
+        for i in range(n + 1):
+            if i == at:
+                change()
+            if i < n:
+                yield (i, None)
+    return log, rows(), committed
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("act", ["reopen", "close"])
+@pytest.mark.parametrize("route", ["between", "tail", "end", "drain", "drain_at_a_chunk_end", "first"])
+def test_f298_extend_raises_when_its_log_is_closed_after_its_first_commit(route, act, raw):
+    """F-298: code extend() ran that closed and reopened the log after its first commit of 1,024 rows made it return
+    normally with part of its rows, or none: between two chunks with 1,976 of 3,000 in the reopened log, before the
+    tail's commit 476 of 1,500, at the end of a 2,048-row input or from a payload's __del__ in the last drain 0. A
+    close alone there returned with the log closed. Now extend() raises TimelogError, with no note, that names the
+    lifecycle rule and the rows that went with the closed log. A close alone between chunks raises "Timelog is closed"
+    with the note, as before. A reopen before the first commit loses nothing: every row goes into the reopened log."""
+    log, rows, committed = _f298_log(route, act)
+    call = (lambda: _timelog.Timelog.extend(log, rows)) if raw else (lambda: log.extend(rows))
+    if route == "first":
+        if act == "reopen":
+            call()
+            assert len(log) == 3000
+        else:
+            with pytest.raises(_timelog.TimelogError, match="^Timelog is closed$") as ei:
+                call()
+            assert getattr(ei.value, "__notes__", None) is None
+    elif act == "close" and route in ("between", "tail"):
+        with pytest.raises(_timelog.TimelogError) as ei:
+            call()
+        assert (str(ei.value), ei.value.__notes__) == ("Timelog is closed", [_NOTE.format(committed)])
+    else:
+        what = "closed and reopened" if act == "reopen" else "closed"
+        with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was {what} during this call, which "
+                           f"{_F298_RULE} of the log: the {committed} record\\(s\\) this call stored went with the "
+                           "closed log") as ei:
+            call()
+        assert getattr(ei.value, "__notes__", None) is None
+        assert str(ei.value).endswith("reopened log holds none of this call's records") == (act == "reopen")
+    assert log.closed == (act == "close")
+    if not log.closed:
+        assert len(log) == (3000 if route == "first" else 0), "a row of the call is in the reopened log"
+        log.close()
+
+
+@pytest.mark.parametrize("form", ["pairs", "iterator"])
+def test_f298_a_write_that_finds_a_reopen_s_new_engine_finds_its_floor(form):
+    """F-298, fin-ext's verifier: reopen(min_ts=100) published the new engine and then set its floor. Another thread's
+    extend() whose first commit landed between the two had its rows, checked against the old floor, stored below the
+    new one, and returned: 1 of 300 races on 3.13. A profile hook runs an extend() there, in one thread: it stored
+    3,000 rows, 100 below the new floor. The floor is published with the engine now: that extend() raises ValueError
+    and stores nothing."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+    log.close()
+    seen = []
+
+    def hook(frame, event, arg):
+        if not seen and frame.f_code.co_name == "_open" and not log.closed:   # the first event after the open
+            sys.setprofile(None)
+            rows = [(i, None) for i in range(3000)]
+            try:
+                log.extend(rows if form == "pairs" else iter(rows))
+                seen.append("returned")
+            except ValueError as e:
+                seen.append(str(e))
+
+    sys.setprofile(hook)
+    try:
+        log.reopen(min_ts=100)
+    finally:
+        sys.setprofile(None)
+    assert seen == ["timestamp 0 is below min_ts boundary (100)"]
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("shape", ["generator", "list"])
+def test_f298_another_thread_s_reopen_between_two_chunks_fails_the_extend(shape, monkeypatch):
+    """F-298: another thread that closed and reopened the log between two of extend()'s chunks made it return
+    normally with part of its rows, in 36 of 90 calls of a generator on 3.13 and 38 of 90 on 3.14t. Forced here by
+    events: at row 1,500 the input, or for a list the time-unit hint's warning hook in the C stream, waits until the
+    other thread has done it. The call raises TimelogError and the reopened log holds none of its rows."""
+    import threading
+    import warnings
+
+    log = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+    asked, cycled = threading.Event(), threading.Event()
+
+    def cycle():
+        if asked.wait(60):
+            log.close()
+            log.reopen()
+        cycled.set()
+
+    def wait_for_the_cycle(*args, **kwargs):
+        asked.set()
+        assert cycled.wait(60), "the other thread did not answer"
+
+    def generator():
+        for i in range(3000):
+            if i == 1500:
+                wait_for_the_cycle()
+            yield (i, None)
+
+    monkeypatch.setattr(warnings, "showwarning", wait_for_the_cycle)   # 3.14t's catch_warnings does not restore it
+    rows = generator() if shape == "generator" else [(10**15 if i == 1500 else i, None) for i in range(3000)]
+    thread = threading.Thread(target=cycle)
+    thread.start()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            with pytest.raises(_timelog.TimelogError, match=f"closed and reopened during this call, which {_F298_RULE}"
+                               " of the log: the 1024 record\\(s\\) this call stored went with the closed log"):
+                log.extend(rows)
+    finally:
+        asked.set()
+        thread.join(60)
+    assert cycled.is_set() and not log.closed and len(log) == 0
+    log.close()
+
+
+@pytest.mark.parametrize("form", ["pairs", "two_containers", "iterator"])
+def test_f298_a_reopen_between_the_check_and_the_c_stream_stores_nothing(form):
+    """F-298, fin-ext's verifier: another thread's reopen(min_ts=100) after the facade's check and its floor compare,
+    before the C stream read its own floor, had all 3,000 rows of a sized input stored, 100 below the new floor, and
+    extend() returned: 1 to 27 of 300 races on 3.14t. A profile hook places that reopen at the return of the facade's
+    _stream, in one thread. The floor is compared at the C stream's first read now: TimelogError, nothing stored. An
+    iterator, checked as the C stream reads it, raised the ValueError of a row below the new floor."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+
+    def hook(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "_stream":
+            sys.setprofile(None)
+            log.close()
+            log.reopen(min_ts=100)
+
+    sys.setprofile(hook)
+    try:
+        with pytest.raises(_timelog.TimelogError, match=f"^{_F298_FLOOR} of the log; nothing was stored$") as ei:
+            if form == "pairs":
+                log.extend([(i, None) for i in range(3000)])
+            elif form == "iterator":
+                log.extend((i, None) for i in range(3000))
+            else:
+                log.extend(list(range(3000)), [None] * 3000)
+    finally:
+        sys.setprofile(None)
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("shape", ["pairs", "two_containers", "iterator", "raw_iterator", "objects_iterator",
+                                   "objects_iter", "ts_iter", "objects_unsized"])
+def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing(shape):
+    """F-298: rows are checked against the min_ts floor before they are stored. A row's __index__ that reopened the
+    log with min_ts=100 during the facade's check of a sized input made extend() store 100 rows below the new floor
+    and return; so did an iterator that did it at row 10, before the C stream's first commit, and the iterator of
+    the objects in the two-argument form: the 10 rows read before it, below the new floor. The rows after it are
+    above the floor, so no check of a row sees the change. The facade compares the floor around its check of a sized
+    input, and the C stream at its first commit with the floor it read at its start: TimelogError, nothing stored.
+    fin-ext's verifier: a sized objects container whose __iter__ did it, which the facade ran after its compare when
+    it made its zip, had all 200 rows stored, 10 below the new floor, and extend() returned. The C stream's first
+    read compares the floor once more. A sized timestamps container whose __iter__ did it, or an objects container
+    with no len(), each before the check read the floor, raised the ValueError of a row below the new floor; with
+    rows above it the first stored nothing and raised TimelogError. The check compares the call's floor first."""
+    log = Timelog(maintenance="disabled", min_ts=0)
+
+    class Ts:
+        def __init__(self, v):
+            self.v = v
+
+        def __index__(self):
+            if self.v == 50:
+                change()
+            return self.v
+
+    def change():
+        log.close()
+        log.reopen(min_ts=100)
+
+    values = list(range(10)) + list(range(100, 290))   # 10 below the new floor, read before the reopen
+
+    def rows():
+        for i, v in enumerate(values):
+            if i == 10:
+                change()
+            yield (v, None)
+
+    def objects():
+        for i in range(200):
+            if i == 10:
+                change()
+            yield None
+
+    class Objects:   # sized, so the facade checks the timestamps; its __iter__ itself reopens
+        def __len__(self):
+            return 200
+
+        def __iter__(self):
+            change()
+            return iter([None] * 200)
+
+    class TsIter:   # sized; its __iter__, which the facade's zip calls before the check, reopens
+        def __len__(self):
+            return 200
+
+        def __iter__(self):
+            change()
+            return iter(values)
+
+    class ObjectsUnsized:   # no len(): the facade zips it before the check, which the C stream runs as it reads
+        def __iter__(self):
+            change()
+            return iter([None] * 200)
+
+    stamps = [Ts(i) for i in range(200)]
+    call = {"pairs": lambda: log.extend([(ts, None) for ts in stamps]),
+            "two_containers": lambda: log.extend(stamps, [None] * 200),
+            "iterator": lambda: log.extend(rows()),
+            "raw_iterator": lambda: _timelog.Timelog.extend(log, rows()),
+            "objects_iterator": lambda: log.extend(values, objects()),
+            "objects_iter": lambda: log.extend(values, Objects()),
+            "ts_iter": lambda: log.extend(TsIter(), [None] * 200),
+            "objects_unsized": lambda: log.extend(iter(values), ObjectsUnsized())}[shape]
+    if shape in ("pairs", "two_containers", "objects_iter", "ts_iter", "objects_unsized"):
+        message = f"^{_F298_FLOOR} of the log; nothing was stored$"
+    else:
+        message = (f"^extend\\(\\): the log was closed and reopened during this call, which {_F298_RULE} of the log: "
+                   "the 0 record\\(s\\) this call stored went with the closed log, and the reopened log holds none")
+    with pytest.raises(_timelog.TimelogError, match=message) as ei:
+        call()
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (log.closed, log.min_ts_floor, len(log)) == (False, 100, 0)
+    log.extend([(100, None)])
+    assert len(log) == 1
+    log.close()
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("stop", ["input_error", "bad_row", "thread"])
+def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
+    """F-298, the verifier's route: the log was closed and reopened after extend()'s first commit, by the input or by
+    another thread, and then an error of the input stopped the call before its next commit. The error carried the
+    note of the 1,024 rows committed to the closed log while the reopened log held none, so a retry of the rows after
+    them, as the errors doc says, lost them. Now the error comes with no note."""
+    import threading
+
+    log = Timelog(maintenance="disabled")
+    asked, cycled = threading.Event(), threading.Event()
+
+    def cycle():
+        if asked.wait(60):
+            log.close()
+            log.reopen()
+        cycled.set()
+
+    def rows():
+        for i in range(1500):
+            if i == 1100:
+                if stop == "thread":
+                    asked.set()
+                    assert cycled.wait(60), "the other thread did not answer"
+                else:
+                    log.close()
+                    log.reopen()
+            if i == 1200 and stop != "bad_row":
+                raise LookupError("the input's own error")
+            yield None if i == 1200 else (i, None)
+
+    thread = threading.Thread(target=cycle)
+    if stop == "thread":
+        thread.start()
+    try:
+        with pytest.raises(LookupError if stop != "bad_row" else (TypeError, ValueError)) as ei:
+            _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    finally:
+        if stop == "thread":
+            asked.set()
+            thread.join(60)
+    assert getattr(ei.value, "__notes__", None) is None, "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+class _SaysLen:
+    """A sized container whose len() says `says` while its iteration yields `items`."""
+
+    def __init__(self, items, says):
+        self.items, self.says = list(items), says
+        self.lens, self.iterated = [], False   # per len() call: had its iteration begun
+
+    def __len__(self):
+        self.lens.append(self.iterated)
+        return self.says
+
+    def __iter__(self):
+        self.iterated = True
+        return iter(self.items)
+
+
+@pytest.mark.parametrize(("form", "yields", "says"), [
+    ("pairs", 2, 1), ("pairs", 1, 2), ("pairs", 2000, 3000), ("pairs", 3000, 2000),
+    ("two_containers", 1, 2), ("two_containers", 2, 1), ("two_containers", 2000, 3000),
+    ("pairs_one_skipped", 3, 4), ("two_containers_one_skipped", 3, 2)])
+def test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing(form, yields, says):
+    """F-007, finding M9: the facade checks a sized input whole and holds its rows before it stores one, but did not
+    compare their count with len(). An input that declared 2 and yielded 1 returned normally with 1 row; in the
+    two-argument form two containers that both did so too. Now extend() raises ValueError that names the rule, with
+    nothing stored. Under the deprecated insert_on_error=True a skipped row counts as read."""
+    import warnings
+
+    skip = form.endswith("skipped")
+    ts = [("bad" if skip and i == 0 else i) for i in range(yields)]
+    log = Timelog(maintenance="disabled")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.simplefilter("ignore", RuntimeWarning)   # the skip's own warning
+        with pytest.raises(ValueError, match=f"^extend\\(\\): the input's len\\(\\) is {says} but it yields {yields} "
+                           "row\\(s\\); a sized input's len\\(\\) must match what it yields; nothing was stored$"):
+            if form.startswith("pairs"):
+                ins = [_SaysLen([(t, None) for t in ts], says)]
+            else:
+                ins = [_SaysLen(ts, says), _SaysLen([None] * yields, says)]
+            log.extend(*ins, insert_on_error=True if skip else None)
+        assert len(log) == 0
+        # fin-ext's verifier: each len() is read once, before the check, as a __len__ that reopens the log after the
+        # floor compare would put rows below the new floor
+        assert [i.lens for i in ins] == [[False]] * len(ins)
+        # the controls: a true len() stores every row, and a skipped row counts as read
+        log.extend(_SaysLen([(i, None) for i in range(3)], 3))
+        log.extend(_SaysLen(range(3, 6), 3), _SaysLen([None] * 3, 3))
+        log.extend(_SaysLen([("bad", None), (6, None), (7, None)], 3), insert_on_error=True)
+    assert len(log) == 8
+    log.close()
+
+
+@pytest.mark.parametrize("form", ["pairs", "two_containers"])
+def test_f007_an_input_whose_class_sets_len_to_none_is_streamed(form):
+    """F-007, the verifier's route: a class that sets __len__ = None says it has no len(), as the data model has it.
+    The facade's check called len() on any input with a __len__ attribute, so extend() of such an iterable raised
+    TypeError "'NoneType' object is not callable" and stored nothing. 1.4.0 stored the rows of both forms, TIP those
+    of the one-argument form. It is not sized: extend() streams it."""
+
+    class NoLen:
+        __len__ = None
+
+        def __init__(self, items):
+            self.items = items
+
+        def __iter__(self):
+            return iter(self.items)
+
+    log = Timelog(maintenance="disabled")
+    if form == "pairs":
+        log.extend(NoLen([(i, None) for i in range(3000)]))
+    else:
+        log.extend(NoLen(list(range(3000))), NoLen([None] * 3000))
+    assert len(log) == 3000
+    log.close()
+
+
+@pytest.mark.parametrize("act", ["cut_the_checked_list", "reopen_with_another_floor"])
+def test_f320_mostly_ordered_is_read_before_the_input_is_checked(act):
+    """F-320, codex-verify-c's claim on mostly_ordered: extend() handed the C stream its checked rows, and the C parse
+    of mostly_ordered then ran the caller's __bool__. That code could reach the checked list through extend()'s frame
+    and cut it: extend() returned with 100 of 1,100 rows. Or it could reopen the log with min_ts=100 after the facade
+    compared the floor: 100 rows were stored below it. extend() now reads mostly_ordered with bool() first, so the
+    rows are checked against the floor of the log they go to."""
+    import gc
+
+    log = Timelog(maintenance="disabled", min_ts=0)
+    seen = []
+
+    class Flag:
+        def __bool__(self):
+            stream = sys._getframe(1).f_locals.get("stream")   # extend()'s frame: the checked rows' iterator
+            seen.append(stream is not None)
+            if act == "reopen_with_another_floor":
+                log.close()
+                log.reopen(min_ts=100)
+            elif stream is not None:
+                del gc.get_referents(stream)[0][100:]
+            return True
+
+    rows = [(i, None) for i in range(1100)]
+    if act == "reopen_with_another_floor":
+        with pytest.raises(ValueError, match=r"^timestamp 0 is below min_ts boundary \(100\)$"):
+            log.extend(rows, mostly_ordered=Flag())
+        assert len(log) == 0
+    else:
+        log.extend(rows, mostly_ordered=Flag())
+        assert len(log) == 1100
+    assert seen == [False], "mostly_ordered's __bool__ ran after the check"
+    log.close()
+
+
+def test_f101_extend_skipped_of_a_log_never_opened_reads_0():
+    """F-101, EXIT row RC-EXTEND-SKIPPED: extend_skipped of a Timelog.__new__ object whose __init__ never ran raised
+    AttributeError naming the private slot _extend_skipped, where its sibling counters busy_events, alloc_failures
+    and retired_queue_len read 0. It reads 0 too now, with its DeprecationWarning."""
+    log = Timelog.__new__(Timelog)
+    assert (log.busy_events, log.alloc_failures, log.retired_queue_len) == (0, 0, 0)
+    with pytest.warns(DeprecationWarning, match="^extend_skipped is deprecated"):
+        assert log.extend_skipped == 0

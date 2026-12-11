@@ -83,9 +83,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - Pickling a log or a reader raises `TypeError` at `pickle.dumps()` on every protocol. To do: export the records
   with `to_dict()`, `to_numpy()` or `list(log)`.
 - Type checkers read the facade now: a `str` variable passed as `time_unit`, `maintenance` or `busy_policy` fails mypy
-  and pyright, `Timelog(**cfg)` with an inferred dict fails mypy, and the legacy `append()` keywords `obj_or_ts` and
-  `obj_or_none` fail both, though they still run. To do: annotate the value as `TimelogOptions` or the `Literal`, or
-  `cast` it, and pass `append()`'s arguments by position.
+  and pyright, and `Timelog(**cfg)` with an inferred dict fails mypy. To do: annotate the value as `TimelogOptions` or
+  the `Literal`, or `cast` it.
 - Deprecated names warn with `DeprecationWarning` at your line, so `-W error` stops there, and timelog 2.0 removes
   them. To do: delete `insert_on_error=False`, now the default; replace `insert_on_error=True` and `extend_skipped` by
   converting timestamps first; replace the 13 flat
@@ -379,7 +378,13 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `insert_on_error=True` it comes before any row is stored. 1.4.0 had
   already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
   duplicated them. An iterator is still stored chunk by chunk; an error after
-  a commit now carries a note with the number of records committed.
+  a commit now carries a note with the number of records committed. A sized
+  input whose `len()` differs from the rows it yields raises `ValueError` and
+  stores nothing; 1.4.0 returned with the rows it yielded, so two containers
+  that both said 2 and yielded 1 stored 1 row (F-007). The objects container of
+  `extend(timestamps, objects)` is read as the rows are stored, unless
+  `insert_on_error=True`. A `len()` of it that differs from what it yields then
+  raises `ValueError` after the chunks before it, counted in the note.
   `extend()` takes its rows, or its timestamps and objects, positionally only,
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword. Checking a sized input whole holds it for the call, where 1.4.0
@@ -903,6 +908,13 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   under an open reader leaves such a log. A kept payload whose `__del__` called `close()` closed the new engine
   inside `reopen()`, which returned normally with the log closed; one that appended wrote into the new log. Now
   that `__del__` finds a closed log, and `reopen()` returns with the log open and empty (F-299).
+- An `extend()` whose log was closed and reopened after its first commit, by its input, a payload's `__del__`, a
+  warning hook or another thread, returned normally with part of its rows or none: the rest went with the closed
+  log. One whose log was closed after its last commit returned normally too. Now it raises `TimelogError` that names
+  the lifecycle rule and the rows that went with the closed log. Another error after such a reopen, such as one of
+  its input, carried the note of the rows that went with the closed log; now it comes with no note. A reopen with
+  another `min_ts` before the first commit, or during the check of a sized input, stored rows below the new floor;
+  now it stores nothing and raises (F-298).
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the
@@ -1057,9 +1069,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   longer carries strides.
 - `Timelog.__new__(Timelog)`, never initialised, reports `closed` as `True`
   (1.4.0: `False`, while every method raised "Timelog is closed"); `with` on it
-  and its `reopen()` raise that `TimelogError` too, and its `time_unit` reads
-  `None` (1.4.0: it entered the `with`, `reopen()` said "must be closed to
-  reopen" and `time_unit` read `'s'`).
+  and its `reopen()` raise that `TimelogError` too, its `time_unit` reads
+  `None` and its `extend_skipped` 0, as its `busy_events` does (1.4.0: it
+  entered the `with`, `reopen()` said "must be closed to reopen",
+  `time_unit` read `'s'` and `extend_skipped` raised `AttributeError`).
 - `timelog.__version__` and `timelog._timelog.__version__` report the version
   the extension was built from, the package's: a `--target` install inside an
   app directory no longer reports the app's version, and a malformed app
@@ -1119,9 +1132,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   base class.
 - The type stub `timelog/_timelog.pyi` matches the runtime (stubtest checks
   it): type checkers reject the keyword timestamps that raise `TypeError`
-  (`range(t1=1, t2=2)`, `delete_before(cutoff=5)`), the legacy `append()`
-  keywords `obj_or_ts` and `obj_or_none` (they still run) and
-  `PageSpan.objects().closed`, which does not exist. A timestamp may be any
+  (`range(t1=1, t2=2)`, `delete_before(cutoff=5)`) and
+  `PageSpan.objects().closed`, which does not exist, and accept every call
+  form of `append()` that runs, its keywords `obj_or_ts` and `obj_or_none` and
+  `ts=None` included (F-363). A timestamp may be any
   integer type with `__index__`, such as `numpy.int64`, `page_spans()` takes
   `t2=None`, and `memoryview(span)` type-checks.
 - The package is typed for mypy `--strict` and pyright: the keywords of
@@ -1428,10 +1442,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   (pinned) on `python/timelog`, type-checks the clients in
   `python/tests/typing` (`client_ok.py` must pass; every line of
   `client_bad.py` must fail, with a targeted ignore that turns into an error
-  if a type loosens) and runs stubtest twice: with
-  `python/tests/typing/stubtest-allowlist.txt`, then without it and with
-  `--ignore-positional-only`, so the list's one entry, `Timelog.append`,
-  hides only the positional-only parameters the stub keeps on purpose.
+  if a type loosens) and runs stubtest with
+  `python/tests/typing/stubtest-allowlist.txt`, which holds no entry: the
+  stub matches the runtime, `append()` included (F-363).
 - A `core-debug-windows` job in `tests-pr.yml` builds the core tests in
   Debug with MSVC and runs them, so the debug-only code (assertions, the lock
   tracker, the mutex owner check) compiles and runs on Windows; the Windows

@@ -190,6 +190,15 @@ typedef struct {
     _Atomic(uint8_t) unit_hint;
 
     /**
+     * The count of opens (F-298): __init__ and each reopen() add one under
+     * core_lock as they publish the engine; nothing resets it. extend()'s
+     * stream reads it at its first commit and compares it under core_lock at
+     * each later commit, and once more after its last drain: a change means
+     * the rows it stored went with a closed log.
+     */
+    _Atomic(uint64_t) opens;
+
+    /**
      * Config introspection (stored for Python access).
      * Set during init. `time_unit` is read on the append auto-timestamp hot
      * path (tl_py_now_ts) without core_lock, so it is atomic: written with
@@ -212,13 +221,13 @@ typedef struct {
      * flag set against a torn bound. Lifecycle/reopen races are outside the
      * public serialization contract below.
      *
-     * PyTimelog_init deliberately does NOT reset these: fresh tp_alloc memory
-     * is already zeroed (no guard), and on reopen the facade re-applies the
-     * floor via _set_min_ts_floor(). Resetting here would briefly expose a
-     * no-guard window if an append raced a reopen; leaving the prior floor
-     * preserves the pre-fold facade's persistent `_min_ts` slot until the new
-     * floor is applied. Writes racing lifecycle/reopen are outside the public
-     * single-writer/lifecycle serialization contract.
+     * PyTimelog_init takes the facade's floor as _min_ts_floor and publishes
+     * it in the core_lock hold that publishes the engine, so a write that
+     * finds the new engine finds its floor (F-298: extend() promises to
+     * refuse a reopen with another min_ts before its first commit). A raw
+     * open without it does NOT reset these: fresh tp_alloc memory is already
+     * zeroed (no guard), and resetting would briefly expose a no-guard window
+     * if an append raced a reopen.
      */
     _Atomic(int) has_min_ts_floor;
     _Atomic(long long) min_ts_floor;

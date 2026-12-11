@@ -804,7 +804,7 @@ class Program:
         done = done or [0]
         self.flushq(s)
         self.announce(max(1, -(-len(rows) // CHUNK)) if extend else 1)
-        m = len(rows)
+        m, closes = len(rows), self.c["del_reopens"]   # a __del__ that closes the log during the call (F-298)
         try:
             self.armed(call)
             if not valid:
@@ -818,7 +818,7 @@ class Program:
         except Loss:
             raise
         except BaseException as e:
-            m = self.stored(s, rows, e, extend, valid, ok, done[0])
+            m = self.stored(s, rows, e, extend, valid, ok, done[0], self.c["del_reopens"] != closes)
             if then is not None:
                 then(e, m)
         for i in range(done[0], m, CHUNK if extend else max(1, m)):
@@ -830,7 +830,7 @@ class Program:
         self.flushq(s)
         self.settle(s)
 
-    def stored(self, s, rows, e, extend, valid, ok, booked):
+    def stored(self, s, rows, e, extend, valid, ok, booked, closed=False):
         n, note = len(rows), note_of(e)
         if note is not None and not extend:   # only extend() has a note, and an error carries only its call's (dur-n-9)
             raise Loss(f"a write of {n} row(s) raised {type(e).__name__} with an extend() note: another call's")
@@ -870,6 +870,15 @@ class Program:
             return m
         if isinstance(e, MemoryError) and isinstance(e.__context__, TimelogBusyError):
             return n   # CPython could not build a stored write's busy error's traceback (F-263): stored
+        if extend and closed and type(e) is TimelogError and s is self.s:
+            # F-298 (docs): a __del__ hostile() ran during the call closed the log after a commit. The error counts
+            # the rows that went with the closed log; the close, booked after them, empties the ledger.
+            got = re.search(r"the (\d+) record\(s\) this call stored went with the closed log", str(e))
+            m = int(got.group(1)) if got else -1
+            if note is not None or not booked <= m <= n or m % CHUNK and m != n:
+                raise Loss(f"a write of {n} row(s) raised TimelogError after a __del__ closed its log: {e}") from e
+            self.c["reopen_errors"] += 1
+            return m
         allowed = ok + ((MemoryError,) if self.faulting else ()) + (
             () if valid else (ValueError, TypeError, OverflowError))
         if not isinstance(e, allowed):   # before its note: a note on the wrong error is the wrong outcome (F-270)

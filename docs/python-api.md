@@ -50,7 +50,13 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   its chunks of 1,024 rows. Readers (iteration, slices, `len()`, `in`, `min_ts()` and the other navigation calls,
   `stats()`, `views()`, the properties) may run in any number of threads next to the writers. Lifecycle calls
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
-  included.
+  included. `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
+  or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
+  closed log; the reopened log holds none of them. Any other error that stops it after such a reopen, before its
+  next commit, such as one of its input, comes with no note, as the open log holds none of its rows. A reopen
+  with another `min_ts` before the first commit stores nothing and raises `TimelogError` too. `extend()` reads the
+  floor after `mostly_ordered` and the `len()` of a one-argument input or of the timestamps: a reopen from one of
+  those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
@@ -108,8 +114,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `Timelog()`. A `reopen()` that raises opens nothing and saves nothing: the log keeps the options it had, and the
   next `reopen()` starts from them. One case is left: a signal handler's exception, such as the `KeyboardInterrupt`
   of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
-  new engine, with the old options, the new ones or a mix, its `min_ts` floor among them. `close()` it and reopen
-  it with the options you want.
+  new engine, with the old options, the new ones or a mix; its `min_ts` floor is the new one, set with the engine.
+  `close()` it and reopen it with the options you want.
 - A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
   `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
   progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its
@@ -189,10 +195,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
   `ValueError`. A
   sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
-  before the first record is stored, so a bad row stores nothing. Two cases still keep the chunks stored before the
-  error: the time-unit warning under `-W error`, and, in the two-argument form, a container whose `len()` differs
-  from what it yields or an objects container that raises as it is read. Any other iterator is checked and stored
-  chunk by chunk, so a bad row keeps the chunks before it. The engine commits every input in chunks of 1,024
+  before the first record is stored, so a bad row stores nothing, and one whose `len()` differs from the rows it
+  yields raises `ValueError` with nothing stored. Two cases still keep the chunks stored before the error: the
+  time-unit warning under `-W error`, and, in the two-argument form, an objects container whose `len()` differs from
+  what it yields or that raises as it is read. Any other iterator is checked and stored chunk by chunk, so a bad row
+  keeps the chunks before it. The engine commits every input in chunks of 1,024
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
   (PEP 678): `extend(): N record(s) from this iterable were committed before this error; later records were not

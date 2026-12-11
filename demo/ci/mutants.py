@@ -1413,6 +1413,9 @@ mut("F-157-reserve", "core", "killed", (MT, "st = memtable_run_reserve(mt, run_l
 PYF = "python/timelog/__init__.py"
 mut("F-007", "py", "killed", (PYF, "        if sized:\n            pairs = list(pairs)\n            if not done:\n"
                                    "                raise MemoryError(\"extend(): the input's check ended early; nothing was stored\")\n"
+                                   "            if len(pairs) + done[0] != n:\n"
+                                   "                raise ValueError(_LENGTH.format(n, len(pairs) + done[0]))\n"
+                                   "            pairs = _chain(_floor_kept(self, floor), pairs)\n"
                                    "        return iter(pairs) if sized else pairs\n",
                               "        return pairs   # MUTANT: a sized input is stored while it is checked\n"),
     why="a sized extend() input is committed while it is validated: a bad row keeps floor(k/1024)*1024 rows")
@@ -1867,7 +1870,7 @@ mut("F-121", "py", "killed", (PYF, "        self._open({**self._options, **_fold
     why="reopen() and configure() reset every option but min_ts and mostly_ordered_default: ms, a worker, raise")
 mut("F-125", "py", "killed", (PYT, "        } else if (st == TL_EINVAL) {", "        } else if (0 && st == TL_EINVAL) {   /* MUTANT */"),
     why="a configuration tl_open rejects reads only 'invalid argument', with no parameter named")
-_UNITS = "O&" * 27 + "OO"
+_UNITS = "O" + "O&" * 27 + "OO"   # the first O: _min_ts_floor (F-298)
 mut("F-125-name", "py", "killed", (PYT, f"\"|${_UNITS}:Timelog\", kwlist,", f"\"|{_UNITS}\", kwlist,   /* MUTANT */"),
     why="constructor errors say 'this function', and the raw type takes positional arguments")
 mut("F-125-dict", "py", "killed", (PYT, "adaptive_hysteresis_pct, \"adaptive['hysteresis_pct']\",",
@@ -2048,16 +2051,28 @@ mut("F-019-hint", "py", "killed", ("python/timelog/_api.py",
     why="a datetime.date gets the datetime hint from append() and the bare index error from extend(), a datetime "
         "subclass the reverse (test_f019_append_and_extend_give_one_hint)")
 mut("F-012-append-names", "py", "killed",
-    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
-     "    def append(self, ts: SupportsIndex, obj: object, /) -> None: ...   # MUTANT: names the runtime lacks\n"),
-    why="append's stub drifts from the runtime under the allowlist's entry: stubtest without it reports the names "
-        "(test_f012_the_allowlist_hides_only_appends_positional_only_parameters)")
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, t: SupportsIndex, obj: object, *, ts: None = None) -> None: ...   # MUTANT: other names\n"),
+    why="append's stub names parameters the runtime lacks: stubtest reports them, and append(2, obj_or_none=...) "
+        "fails the type checkers (test_f012_stub_matches_the_runtime, "
+        "test_f363_the_stub_takes_every_append_form_the_runtime_takes)")
 mut("F-012-append-loose", "py", "killed",
-    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /) -> None: ...\n",
-     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, /, *more: object) -> None: ...   # MUTANT\n"),
-    why="append's stub takes a third positional, a TypeError at runtime, and the allowlist hides it from stubtest: "
-        "client_bad.py's ignore is unused (test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad, "
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *more: object, ts: None = None) -> None: ..."
+     "   # MUTANT\n"),
+    why="append's stub takes a third positional, a TypeError at runtime: client_bad.py's ignore is unused "
+        "(test_f120_type_checkers_accept_client_ok_and_flag_every_line_of_client_bad, "
         "test_f012_stub_rejects_what_the_runtime_rejects)")
+# ---- fin-ext, item 6 (F-363, Copilot on PR #24): the stub takes every call form of append() the runtime takes
+_F363 = "test_f363_the_stub_takes_every_append_form_the_runtime_takes"
+mut("F-363", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: object, *, ts: SupportsIndex | None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: object, /, *, ts: SupportsIndex | None = None) -> None: ...   # MUTANT: as before\n"),
+    why=f"append(obj_or_ts='a', ts=1) fails mypy and pyright, though it runs ({_F363})")
+mut("F-363-ts", "py", "killed",
+    (_PYI, "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object, *, ts: None = None) -> None: ...\n",
+     "    def append(self, obj_or_ts: SupportsIndex, obj_or_none: object) -> None: ...   # MUTANT: no ts, as before\n"),
+    why=f"append(4, 'd', ts=None) fails mypy and pyright, though it runs ({_F363})")
 
 # ---- cp4-fix-b (CP4 fix-up b, the fresh verifier's CP4-V-1 and CP4-V-2): an insert's own busy survives a relieved
 # backpressure wait (F-209; the binding ctest py_timelog_tests, py suite); a large write whose later chunk fails rolls
@@ -3585,7 +3600,7 @@ mut("F-019-floor", "py", "killed",
     why="extend's conversion path refuses a timestamp on the min_ts floor that append() stores "
         "(test_f019_extend_raises_what_append_raises; cp11-e-2)")
 mut("F-007-length", "py", "killed",
-    ("python/timelog/__init__.py", "            if sized and len(rows) != len(objects):\n"
+    ("python/timelog/__init__.py", "            if sized and n != len(objects):\n"
      "                raise ValueError(\"timestamps and objects must have same length\")\n",
      "            # MUTANT: the strict zip checks it\n"),
     why="two lists of unequal length store their first chunks before the strict zip raises "
@@ -4306,6 +4321,22 @@ mut("F-295", "py-ft", "killed",   # dur-r-5: next_batch's list preallocated on a
         "item pointer is set when the item array cannot be allocated: one allocation failure crashes the process, "
         "and every open log is lost (test_f295_a_call_that_builds_a_list_survives_one_allocation_failure)")
 _F295 = "test_f295_a_call_that_builds_a_list_survives_one_allocation_failure"
+mut("codex-16-bulk-records", "py", "killed",   # codex-16: verifier d's plant, a short write that returns
+    (PYT, "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+          "        return PyErr_NoMemory();\n    }\n",
+     "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+     "        Py_RETURN_NONE;   /* MUTANT: the batch is dropped and the call returns */\n    }\n"),
+    kills=_F295,
+    why="when bulk_append() cannot allocate its records it returns normally with nothing stored, and the caller reads "
+        f"every row as stored. No other test fails that allocation, and only the destination's rows show it ({_F295})")
+mut("codex-16-bulk-busy", "py", "killed",   # fin-ext, CB-107-2: the same failure booked as a busy write
+    (PYT, "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+          "        return PyErr_NoMemory();\n    }\n",
+     "    if (records == NULL) {\n        PyBuffer_Release(&ts_view);\n        Py_DECREF(seq);\n"
+     "        *stored = 1; return TL_PY_RAISE_STATUS(self, TL_EBUSY);   /* MUTANT: busy, the batch dropped */\n    }\n"),
+    why="when bulk_append() cannot allocate its records it raises TimelogBusyError, which says the batch is stored, "
+        "with nothing stored: the F-263 sweep's busy writes must be in the log "
+        "(test_f263_a_stored_write_never_raises_memory_error)")
 mut("F-295-copy", "py-ft", "killed",   # dur-s-1: extend()'s copy calls copy.copy again on a free-threaded build
     (PYT, "    PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;\n",
      "    PyObject* c = st == NULL ? NULL : 0 ? tl_py_copy_steps(st->copy_module, exc)\n"
@@ -4589,6 +4620,100 @@ mut("F-299", "py", "killed",
     kills=_F299, why="reopen() releases the payloads a closed log kept after it published the new engine: a kept "
                      "payload's __del__ that calls close() closes the new engine inside reopen(), which returns "
                      f"normally with the log closed, and one that appends writes into the new log ({_F299})")
+# ---- fin-ext, item 1 (F-298, RT-1 with M1's build): an extend() whose log is closed and reopened, or closed, after
+# its first commit raises the lifecycle rule's error; the floor its rows were checked against is compared
+_F298 = "test_f298_extend_raises_when_its_log_is_closed_after_its_first_commit"
+_F298F = "test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing"
+mut("F-298", "py", "killed",
+    (PYT, "    return now != *opens;\n", "    return 0;   /* MUTANT: a later commit goes to whatever log is open */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why="an extend() whose input or another thread closes and reopens the "
+    f"log between two chunks returns normally with the rows after it in the reopened log and the ones before gone ({_F298})")
+_F298P = "test_f298_a_write_that_finds_a_reopen_s_new_engine_finds_its_floor"   # fin-ext's verifier
+mut("F-298-floor-publish", "py", "killed",
+    (PYF, "        native[\"_min_ts_floor\"] = min_ts_val   # published with the engine: no write finds it without its "
+          "floor (F-298)\n", "        pass   # MUTANT: the floor is set after the open, as before\n"),
+    kills=_F298P, why="the floor is set after the native open published the engine: a write that lands between the two "
+    f"is checked against the old floor and stores 100 rows below the new one ({_F298P})")
+mut("F-298-count", "py", "killed",
+    (PYT, "    atomic_fetch_add_explicit(&self->opens, 1, memory_order_release);   /* F-298 */\n",
+     "    /* MUTANT: an open is not counted */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why=f"a reopen is not counted, so no commit sees it ({_F298})")
+mut("F-298-error", "py", "killed",
+    (PYT, "    if (reopened) {   /* F-298: its own error, in place of the rolled-back chunk's */\n",
+     "    if (0) {   /* MUTANT: the rolled-back chunk's error */\n"),
+    kills=rf"{_F298}(\[(between|tail)-reopen|$)", why="a commit that finds the log reopened raises \"Timelog is closed\" "
+    f"with the note of the rows stored, though they went with the closed log and the log is open ({_F298})")
+mut("F-298-drain", "py", "killed",
+    (PYT, "    if (opens != 0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||\n",
+     "    if (0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||   /* MUTANT */\n"),
+    kills=rf"{_F298}(\[(end|drain)|$)", why="an extend() whose log is closed, or closed and reopened, after its last commit "
+    f"by its input's end or a payload's __del__ in its last drain returns normally with none of its rows ({_F298})")
+mut("F-298-input-error", "py", "killed",   # fin-ext's verifier: an error of the input after a reopen
+    (PYT, "    if (opens != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {\n"
+          "        committed = 0;\n    }\n", "    /* MUTANT: the note counts the rows that went with the closed log */\n"),
+    why="an extend() whose log is closed and reopened after its first commit, and whose input then raises before the "
+        "next commit, raises that error with the note of 1,024 committed rows while the reopened log holds none "
+        "(test_f298_an_error_after_a_reopen_notes_no_row)")
+mut("F-298-first-floor", "py", "killed",
+    (PYT, "        return tl_py_floor_now(self) != floor0;\n", "        return 0;   /* MUTANT: the floor is not compared */\n"),
+    kills=rf"{_F298F}(\[(iterator|raw_iterator|objects_iterator)\]|$)", why="an iterator that reopens the log with another "
+    f"min_ts before the first commit has its rows, checked against the old floor, stored below the new one ({_F298F})")
+_F298A = "test_f298_a_reopen_between_the_check_and_the_c_stream_stores_nothing"   # fin-ext's verifier
+mut("F-298-floor", "py", "killed",
+    (PYF, "            pairs = _chain(_floor_kept(self, floor), pairs)\n",
+     "            pass   # MUTANT: the floor is not compared after the check\n"),
+    kills=rf"({_F298A}|{_F298F})(\[pairs\]|$)", why="a row's __index__ that reopens the log with min_ts=100 during the "
+    f"facade's check of a sized input has 100 rows stored below the new floor ({_F298F}), and so does another "
+    f"thread's reopen before the C stream reads its floor ({_F298A})")
+mut("F-298-floor-two", "py", "killed",
+    (PYF, "                return _chain(_floor_kept(self, floor), zip(ts, objects, strict=True))\n",
+     "                return zip(ts, objects, strict=True)   # MUTANT: the floor is not compared after the check\n"),
+    kills=rf"({_F298A}|{_F298F})(\[(two_containers|objects_iter)\]|$)", why="the same in the two-argument form, "
+    f"and a sized objects container whose __iter__ reopens when the zip is made ({_F298F})")
+mut("F-298-check-floor", "py", "killed",   # fin-ext's verifier: the check compares the call's floor first
+    (PYF, "        if _CTimelog._min_ts_floor(self) != floor:\n            raise TimelogError(_REOPENED)\n",
+     "        pass   # MUTANT: the call's floor is not compared before the check\n"),
+    kills=rf"({_F298A}|{_F298F})(\[(iterator|objects_unsized)\]|$)", why="the facade checks an input that the C stream "
+    "reads as it goes against the floor the call read, not compared with the log's: a reopen with min_ts=100 before "
+    f"the stream's first read stores its rows, 100 below the new floor, and extend() returns ({_F298A}, {_F298F})")
+# ---- fin-ext, item 2 (F-007, finding M9): the facade compares the rows its check read with the input's len()
+_F007L = "test_f007_a_sized_input_whose_len_differs_from_its_rows_stores_nothing"
+mut("F-007-len", "py", "killed",
+    (PYF, "            if len(pairs) + done[0] != n:\n", "            if False:   # MUTANT: len() is not compared\n"),
+    kills=rf"{_F007L}(\[pairs|$)", why="a sized input whose len() says 2 and that yields 1 row returns normally with 1 "
+    f"row stored ({_F007L})")
+mut("F-007-len-two", "py", "killed",
+    (PYF, "                if len(ts) != n:\n", "                if False:   # MUTANT: len() is not compared\n"),
+    kills=rf"{_F007L}(\[two_containers-|$)", why="two containers that both say 2 and yield 1 return normally with 1 row "
+    f"stored ({_F007L})")
+mut("F-007-len-once", "py", "killed",   # fin-ext's verifier: len() is read once, before the check
+    (PYF, "            if len(pairs) + done[0] != n:\n",
+     "            n = len(rows)   # MUTANT: len() read again, after the floor compare\n"
+     "            if len(pairs) + done[0] != n:\n"),
+    kills=rf"{_F007L}(\[pairs|$)", why="the facade reads the input's len() again after the floor compare: a __len__ "
+    f"that reopens the log with another min_ts there puts rows below the new floor, and extend() returns ({_F007L})")
+mut("F-007-len-skips", "py", "killed",
+    (PYF, "            done.append(skipped)\n", "            done.append(0)   # MUTANT: a skipped row is not counted\n"),
+    kills=rf"{_F007L}(\[pairs_one_skipped|$)", why="under insert_on_error=True a skipped row is not counted as read: "
+    f"a true len() raises ValueError, and a false one names the wrong count ({_F007L})")
+mut("F-007-len-none", "py", "killed",   # fin-ext's verifier: __len__ = None says "no len()"
+    (PYF, '        sized = getattr(rows, "__len__", None) is not None and (objects is None or\n',
+     '        sized = hasattr(rows, "__len__") and (objects is None or   # MUTANT: __len__ = None counts as sized\n'),
+    why="an iterable whose class sets __len__ = None raises TypeError from len() in the facade's check and stores "
+        "nothing (test_f007_an_input_whose_class_sets_len_to_none_is_streamed)")
+# ---- fin-ext, item 3 (F-320, codex-verify-c's claim on mostly_ordered): extend() reads it before the check
+_F320 = "test_f320_mostly_ordered_is_read_before_the_input_is_checked"
+mut("F-320", "py", "killed",
+    (PYF, "            mostly_ordered = bool(mostly_ordered)   # its __bool__ runs before the check, not after it "
+          "(F-320)\n", ""),
+    kills=_F320, why="mostly_ordered's __bool__ runs in the C parse after the check: it cuts the checked rows, "
+    f"or reopens the log with min_ts=100 and 100 rows are stored below it ({_F320})")
+# ---- fin-ext, item 4 (RC-EXTEND-SKIPPED, F-101): extend_skipped of a log never opened reads 0
+mut("F-101-skipped", "py", "killed",
+    (PYF, "        return getattr(self, \"_extend_skipped\", 0)   # 0 on a log never opened, as busy_events "
+          "(F-101)\n", "        return self._extend_skipped   # MUTANT: AttributeError on a log never opened\n"),
+    why="extend_skipped of a Timelog.__new__ object raises AttributeError naming the private slot "
+        "_extend_skipped (test_f101_extend_skipped_of_a_log_never_opened_reads_0)")
 mut("F-308", "py", "killed",
     ("bindings/cpython/src/py_iter.c", "    if (unbounded) {   /* [t1, +inf); range(t1, TL_TS_MAX)",
      "    if (unbounded || t2 == TL_TS_MAX) {   /* MUTANT: the end tells the form; range(t1, TL_TS_MAX)"),
@@ -4764,8 +4889,8 @@ for _name, _suite, _why, *_edits in [
       "            for (size_t i = 0; i < n; i++) {\n                Py_DECREF(objs[i]);\n            }\n"
       "            committed += n;\n            n = 0;\n            continue;\n        }\n        if (n == chunk_cap) {\n            tl_status_t st;\n")),
     ("PL-31", "durability", "a sized extend() drops its last row",
-     (PYF, "        return iter(pairs) if sized else pairs\n",
-      "        return iter(pairs[:-1]) if sized else pairs   # MUTANT\n")),
+     (PYF, "            pairs = _chain(_floor_kept(self, floor), pairs)\n",
+      "            pairs = _chain(_floor_kept(self, floor), pairs[:-1])   # MUTANT\n")),
     ("PL-32", "durability", "to_numpy() reads one row short", (PYF, "            n = len(it)\n", "            n = max(0, len(it) - 1)   # MUTANT\n")),
     ("PL-33", "durability", "to_dict() stops one row early", (PYF, "            while len(it):\n", "            while len(it) > 1:   # MUTANT\n")),
     ("PL-34", "durability", "an iterator counts two rows consumed per row: len(it) and the exports run short",
