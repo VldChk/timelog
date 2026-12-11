@@ -482,10 +482,12 @@ _BUSY_OUTCOME = dedent(
         ts += 1000
     log.delete_range(0, 1)       # the worker's flush of that run drops record 0: the seam holds the worker
     log.start_maintenance()
-    pc, op = time.perf_counter, log.stats()["operational"]
-    w0, b0, out = op["backpressure_waits"], log.busy_events, {"raised": False, "write": 0.0}
+    pc, out = time.perf_counter, {"raised": False, "write": 0.0}
     end = pc() + 20
     while pc() < end:
+        # read before each write, so the counts are the last write's: on one CPU the worker can be late for an
+        # earlier seal and relieve its wait, which counts too (F-381)
+        w0, b0 = log.stats()["operational"]["backpressure_waits"], log.busy_events
         a = pc()
         try:
             log.append(ts, ts)   # the write that seals into the full queue waits up to WAIT ms
