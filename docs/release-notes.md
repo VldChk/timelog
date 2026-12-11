@@ -373,18 +373,15 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `extend(timestamps, objects)` when both containers are sized) whole before
   storing it: a bad row (below `min_ts`, not a pair, an invalid timestamp) now
   stores nothing. The objects container is read as the rows are stored: an
-  error from it, or a `len()` of either container that differs from what it
-  yields, comes after the chunks stored before it, counted in the note; under
+  error from it, or a `len()` of it that differs from what it yields, comes
+  after the chunks stored before it, counted in the note; under
   `insert_on_error=True` it comes before any row is stored. 1.4.0 had
   already committed `floor(k/1024)*1024` rows, so a retry after fixing the row
   duplicated them. An iterator is still stored chunk by chunk; an error after
   a commit now carries a note with the number of records committed. A sized
   input whose `len()` differs from the rows it yields raises `ValueError` and
   stores nothing; 1.4.0 returned with the rows it yielded, so two containers
-  that both said 2 and yielded 1 stored 1 row (F-007). The objects container of
-  `extend(timestamps, objects)` is read as the rows are stored, unless
-  `insert_on_error=True`. A `len()` of it that differs from what it yields then
-  raises `ValueError` after the chunks before it, counted in the note.
+  that both said 2 and yielded 1 stored 1 row (F-007).
   `extend()` takes its rows, or its timestamps and objects, positionally only,
   and the raw `_timelog.Timelog.extend` takes `mostly_ordered` only as a
   keyword. Checking a sized input whole holds it for the call, where 1.4.0
