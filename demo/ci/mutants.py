@@ -4499,6 +4499,12 @@ mut("F-298-drain", "py", "killed",
      "    if (0 && (atomic_load_explicit(&self->closed, memory_order_acquire) ||   /* MUTANT */\n"),
     kills=rf"{_F298}(\[(end|drain)|$)", why="an extend() whose log is closed, or closed and reopened, after its last commit "
     f"by its input's end or a payload's __del__ in its last drain returns normally with none of its rows ({_F298})")
+mut("F-298-input-error", "py", "killed",   # fin-ext's verifier: an error of the input after a reopen
+    (PYT, "    if (opens != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {\n"
+          "        committed = 0;\n    }\n", "    /* MUTANT: the note counts the rows that went with the closed log */\n"),
+    why="an extend() whose log is closed and reopened after its first commit, and whose input then raises before the "
+        "next commit, raises that error with the note of 1,024 committed rows while the reopened log holds none "
+        "(test_f298_an_error_after_a_reopen_notes_no_row)")
 mut("F-298-first-floor", "py", "killed",
     (PYT, "        return tl_py_floor_now(self) != floor0;\n", "        return 0;   /* MUTANT: the floor is not compared */\n"),
     kills=rf"{_F298F}(\[(iterator|raw_iterator|objects_iterator)\]|$)", why="an iterator that reopens the log with another "

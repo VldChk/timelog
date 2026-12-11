@@ -3582,6 +3582,52 @@ def test_f298_a_reopen_with_another_floor_before_the_first_commit_stores_nothing
     log.close()
 
 
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("stop", ["input_error", "bad_row", "thread"])
+def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
+    """F-298, the verifier's route: the log was closed and reopened after extend()'s first commit, by the input or by
+    another thread, and then an error of the input stopped the call before its next commit. The error carried the
+    note of the 1,024 rows committed to the closed log while the reopened log held none, so a retry of the rows after
+    them, as the errors doc says, lost them. Now the error comes with no note."""
+    import threading
+
+    log = Timelog(maintenance="disabled")
+    asked, cycled = threading.Event(), threading.Event()
+
+    def cycle():
+        if asked.wait(60):
+            log.close()
+            log.reopen()
+        cycled.set()
+
+    def rows():
+        for i in range(1500):
+            if i == 1100:
+                if stop == "thread":
+                    asked.set()
+                    assert cycled.wait(60), "the other thread did not answer"
+                else:
+                    log.close()
+                    log.reopen()
+            if i == 1200 and stop != "bad_row":
+                raise LookupError("the input's own error")
+            yield None if i == 1200 else (i, None)
+
+    thread = threading.Thread(target=cycle)
+    if stop == "thread":
+        thread.start()
+    try:
+        with pytest.raises(LookupError if stop != "bad_row" else (TypeError, ValueError)) as ei:
+            _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    finally:
+        if stop == "thread":
+            asked.set()
+            thread.join(60)
+    assert getattr(ei.value, "__notes__", None) is None, "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 

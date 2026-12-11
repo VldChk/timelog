@@ -2969,7 +2969,12 @@ error_stream:
     }
     /* The stream raises its own TimelogBusyError only at the end, never here:
      * one here came from the input or a signal handler (F-265, F-266). After a
-     * commit the error carries its note (F-007). */
+     * commit the error carries its note (F-007), unless the log was reopened
+     * since the first commit: the rows went with the closed log, and the open
+     * log holds none of them (F-298). */
+    if (opens != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
+        committed = 0;
+    }
     return tl_py_not_own(self, committed);
 }
 

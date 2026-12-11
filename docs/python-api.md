@@ -49,8 +49,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included. `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
   or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
-  closed log; the reopened log holds none of them. A reopen with another `min_ts` before the first commit, or while
-  the check of a sized input runs, stores nothing and raises `TimelogError` too.
+  closed log; the reopened log holds none of them. Any other error that stops it after such a reopen, before its
+  next commit, such as one of its input, comes with no note, as the open log holds none of its rows. A reopen
+  with another `min_ts` before the first commit stores nothing and raises `TimelogError` too. `extend()` reads the
+  floor after `mostly_ordered` and the `len()` of a one-argument input or of the timestamps: a reopen from one of
+  those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
