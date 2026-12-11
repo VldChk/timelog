@@ -91,7 +91,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `adaptive={"target_records": N}` now sizes a window from the stored timestamps. To do: read the window back from
   `stats()["adaptive"]["window"]`, and re-tune `min_window` and `max_window` against it if you set them.
 - A log opened without `time_unit` warns once (`UserWarning`) when a timestamp looks like µs or ns since 1970, and
-  stores the record. To do: pass `time_unit`.
+  stores the record. A delete's bound that looks so warns too, and the delete is applied (F-338). To do: pass
+  `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
   defaults, create a new `Timelog()`.
 - `close()` and `stop_maintenance()` no longer flush the sealed memtables first. They stay readable. To do: call
@@ -100,6 +101,9 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   log if your code goes on writing after such a block.
 - `flush()` and `maint_step()` no longer raise `TimelogBusyError` for a publish conflict (F-044). To do: delete such
   a handler around them.
+- A busy error's message now gives the retry rule. A write's adds `Do not retry this write.`, a delete's
+  `Do not retry this delete: a retry also deletes what was written since.` (F-331). To do: match `TimelogBusyError`,
+  not its text.
 - Some `stats()` keys changed meaning. `seals_total` counts `flush()`'s own seal; `backpressure_waits` counts real
   waits; `storage.min_ts` and `storage.max_ts` bound the stored records, so a new `Timelog(min_ts=X)` reports `None`
   and a `tombstone_count` of 0;
@@ -317,6 +321,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
 - Raw `_timelog.Timelog.extend`: an item whose timestamp conversion raises
   propagates that error, and `__index__` runs once per item; 1.4.0 cleared the
   first error and converted again.
+- Raw `_timelog.Timelog.extend` raises `ValueError` for a row below the `min_ts` floor, as `append()` does. It
+  stores no row of an exact list or tuple; another iterable keeps the chunks before that row, counted in the note.
+  It stored such rows: only the facade's `extend()` checked the floor (F-327).
 - `log[ts] = obj` is the C `append(ts, obj)`, without a Python layer; its
   errors read like `append()`'s. `extend()` of a list still checks each row in
   Python before the engine stores it; an exact `(int, obj)` tuple passes as it
@@ -332,6 +339,9 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   `append()` and `log[ts]` already did; 1.4.0 read `True` and `False` as 1
   and 0. A float or datetime timestamp there gets the hint `append()` gives,
   and a value outside int64 the same `OverflowError` text.
+- A timestamp of more than `sys.get_int_max_str_digits()` digits, 4,300 by default, raises `OverflowError` from every
+  method, as the docs say. Its text printed the value, so CPython's `ValueError` for the digit limit came instead,
+  and `extend(insert_on_error=True)` raised where it skips. The text leaves out an int too large for a float (F-327).
 - `append(ts, obj, ts=X)` raises `TypeError` (the timestamp is given twice);
   1.4.0 ignored `ts=X` and stored the record at `ts`. `ts=None` is still
   accepted.
@@ -430,6 +440,13 @@ macOS jobs run them, and a change whose job is red is reverted before the tag.
   3.12 to 3.15 crashes in a loop over a dict's `.items()` when it cannot allocate the loop's result tuple, and every
   open made such a loop. timelog walks keys now. Your own loop over `.items()`, and `log.extend(d.items())`, can
   still crash there in CPython (F-314, `docs/errors-and-retry-semantics.md`).
+- `bulk_append()` copies the timestamps and gives their buffer back before it runs code of yours, such as
+  `mostly_ordered`'s `__bool__` or a warning hook. Code there that resized the buffer, as `ctypes.resize()` or NumPy's
+  `resize(refcheck=False)` do, made the call read freed memory and store other timestamps. The copy goes into memory
+  the call already took, one more pass of 8 bytes a row: not timed here (F-333).
+- A Ctrl-C still pending as `append()`, `log[ts] = obj`, `bulk_append()` or a delete ends raises `KeyboardInterrupt`
+  from the call, which is stored, before it frees payloads the log retired. The first such payload's `__del__` took
+  it: CPython printed it there and the call returned normally (F-336).
 
 #### L1 windows
 

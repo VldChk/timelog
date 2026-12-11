@@ -135,6 +135,12 @@ def _coerce_ts(x: object, log: _CTimelog | None = None) -> int:
             raise TimelogError(_NOT_OWN) from e
         raise
     if ts < TL_TS_MIN or ts > TL_TS_MAX:
+        # F-327: an int beyond a float is not printed, as in C: past sys.get_int_max_str_digits() digits str() raises
+        # ValueError, and with that limit off it imports _pylong. One within a float has 309 digits.
+        try:
+            float(ts)
+        except OverflowError:
+            raise OverflowError(f"timestamp is outside int64 range [{TL_TS_MIN}, {TL_TS_MAX}]") from None
         raise OverflowError(
             f"timestamp {ts} is outside int64 range [{TL_TS_MIN}, {TL_TS_MAX}]"
         )

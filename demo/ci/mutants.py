@@ -3451,6 +3451,7 @@ mut("F-017-bulk-busy-unreported", "py", "killed",
     (PYT, """                if (tl_py_handle_write_ebusy(self,
                         "Backpressure during bulk insert. "
                         "All records were committed. "
+                        "Do not retry this write. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {""",
      """                if (0) {   /* MUTANT */"""),
@@ -5719,6 +5720,60 @@ mut("F-350-select-past-a-cap", "core", "killed",
     why="a capped step's selection skips an L0 segment over its byte cap and takes a later one: it merges a delete "
         "without the rows under it, retires it, and the 2,000 rows read back; C2a's verifier plant P3, killed then by "
         "one oracle seed only (f350_capped_selection_takes_an_l0_prefix)")
+# ---- unit FIN-WRITE (F-333, F-331, F-338, F-336, F-327): the write paths in C ---------------------------------------
+_COPY = "        records[i].ts = (tl_ts_t)((const int64_t*)ts_view.buf)[i];\n    }\n    PyBuffer_Release(&ts_view);\n"
+mut("F-333-buffer-held", "py", "killed",
+    (PYT, _COPY, _COPY.replace("    PyBuffer_Release(&ts_view);\n", "")),
+    (PYT, "        records[i].handle = tl_py_handle_encode(obj);\n    }\n",
+     "        records[i].handle = tl_py_handle_encode(obj);\n    }\n    PyBuffer_Release(&ts_view);   /* MUTANT */\n"),
+    why="bulk_append() holds the timestamps buffer again while mostly_ordered's __bool__, the facade's default and a "
+        "warning hook run, as before F-333: code there that resizes the exporter frees what it reads "
+        "(test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs)")
+_F338_RANGE = "    if (t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||\n"
+mut("F-338-range", "py", "killed",
+    (PYT, _F338_RANGE, "    if (0 && t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||   /* MUTANT */\n"),
+    why="delete_range() checks no bound, so delete(), del log[...] and a range in ns delete unwarned "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-before", "py", "killed",
+    (PYT, "    if (cutoff_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, cutoff_ll, 0) < 0) {\n",
+     "    if (0) {   /* MUTANT: the cutoff is not checked */\n"),
+    why="delete_before() and cutoff() in ns remove every row unwarned "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-caller-level", "py", "killed",
+    (PYT, "        f = back;\n        level++;\n", "        f = back;   /* MUTANT: no facade frame skipped */\n"),
+    why="the warning of delete(), cutoff() and del log[...] names a line in timelog/__init__.py, not the caller's "
+        "(test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line)")
+mut("F-338-open-end", "py", "killed",
+    (PYT, "                          (t2_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, t2_ll, 0) < 0))) {\n",
+     "                          tl_py_unit_check(self, t2_ll, 0) < 0)) {   /* MUTANT: TL_TS_MAX as an end warns */\n"),
+    why="del log[a:], the open end TL_TS_MAX, warns and spends the hint "
+        "(test_f338_no_hint_for_an_open_end_the_sentinel_or_an_empty_range)")
+mut("F-336-drain", "py", "killed",
+    (PYT, "    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {\n",
+     "    if (0) {   /* MUTANT: the drain runs with a Ctrl-C pending */\n"),
+    why="a Ctrl-C pending as append(), log[ts] = obj, bulk_append() or a delete ends is taken by a retired payload's "
+        "__del__, printed and lost (test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads)")
+mut("F-327-digits-c", "py", "killed",
+    (PYT, "            if (PyLong_AsDouble(idx) == -1.0 && PyErr_Occurred()) {\n",
+     "            if (0) {   /* MUTANT: every int is printed */\n"),
+    why="append(10**5000, obj) raises CPython's ValueError for the digit limit in place of OverflowError "
+        "(test_f327_an_int_too_long_to_print_raises_overflow_error)")
+mut("F-327-digits-py", "py", "killed",
+    ("python/timelog/_api.py",
+     "        try:\n            float(ts)\n",
+     "        try:\n            pass   # MUTANT: every int is printed\n"),
+    why="delete(10**5000) and extend([(10**5000, obj)]) raise CPython's ValueError for the digit limit, and "
+        "insert_on_error=True raises where it skips (test_f327_an_int_too_long_to_print_raises_overflow_error)")
+mut("F-327-floor", "py", "killed",
+    (PYT, "        if (*ts < floor) {\n            Py_DECREF(pair);\n",
+     "        if (0) {   /* MUTANT: the raw extend() stores a row below the floor */\n            Py_DECREF(pair);\n"),
+    why="_timelog.Timelog.extend(log, [(9, obj)]) under min_ts=10 stores the row "
+        "(test_f327_the_raw_extend_checks_the_min_ts_floor)")
+mut("F-338-walk-error", "py", "killed",
+    (PYT, "        if (back == NULL && PyErr_Occurred()) {\n",
+     "        if (0) {   /* MUTANT: the walk goes on with its MemoryError set */\n"),
+    why="one failed allocation in the delete hint's frame walk leaves a MemoryError set under the warning: SystemError "
+        "on 3.13, a fatal error on a debug build (test_f338_the_hints_frame_walk_keeps_a_failed_allocation_a_memory_error)")
 
 
 def failures(out: str, rc: int) -> list[str]:

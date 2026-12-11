@@ -15,17 +15,19 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
 - Timestamps are integers in the log's `time_unit`; any object with `__index__` works. A `bool`, `float` or
   `datetime` timestamp argument raises `TypeError` (a `float`, `datetime.datetime` or `datetime.date` with a hint;
   a `datetime` subclass, such as `pandas.Timestamp`, without), one outside int64 `OverflowError`; every method gives
-  the same text, and `extend()` raises the same for a row (see Write API).
+  the same text, and `extend()` raises the same for a row (see Write API). The text leaves out an int too large for a
+  float, so one past `sys.get_int_max_str_digits()` digits raises it too.
 - A log opened without `time_unit` warns once, with a `UserWarning` at the caller's line, when a timestamp looks
   like µs or ns since 1970: above 253,402,300,799,999, the ms value of 9999-12-31T23:59:59.999. If so, pass
   `time_unit`; passing any unit silences it. `TL_TS_MAX - 1`, the far future sentinel, is exempt. The warning changes
-  nothing: the record is stored. The first such
+  nothing: the record is stored. A bound of a delete warns the same way when its range is not empty, but `TL_TS_MAX`
+  as an end, and the delete is applied. The first such
   timestamp spends it, unless `min_ts` refuses it; an earlier row of a `bulk_append()` or of an iterator's `extend()`
   spends it even when a later row is refused and the call stores nothing. It stays armed until it fires, so a leading `append(0, obj)` or an
   `append(obj)` does not disarm it, and
   `reopen()` arms it again unless `time_unit` was passed. Integers from another origin can trip it once, such as
-  `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing; an
-  `extend()` keeps the 1,024-record chunks it committed before, as for any error.
+  `time.monotonic_ns()` after 70 hours of uptime. Under `-W error` it raises and that write stores nothing, or that
+  delete deletes nothing; an `extend()` keeps the 1,024-record chunks it committed before, as for any error.
 
 ## Runtime Support
 
@@ -61,7 +63,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   and lost, as in any Python destructor. `extend()` takes a Ctrl-C after each chunk of 1,024 rows it stores and at
   the input's end, with that note. Like any Python call, a write can also raise `KeyboardInterrupt`, or any exception
   a signal handler raises, just after it finished, while it frees its input or returns: it is then stored, and no
-  note says so. After a `KeyboardInterrupt`, or any other exception a signal handler raises, with no note, check the
+  note says so. `append()`, `log[ts] = obj`, `bulk_append()` and the deletes raise one that is still pending before
+  they free payloads the log retired, so no `__del__` takes it: the write is stored. After a `KeyboardInterrupt`,
+  or any other exception a signal handler raises, with no note, check the
   log before a retry (`docs/errors-and-retry-semantics.md`, "Retry by Call"). Count the
   window before the call: the rows a failed call stored are the first ones of its input, the count now minus the
   count before. That holds only when no row was skipped and no other write or delete changed the window between the

@@ -62,7 +62,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `TL_EBUSY` | `TimelogBusyError` | Backpressure on a write under `busy_policy="raise"` |
 
 - `TimelogBusyError` is a subclass of `TimelogError`, so `except TimelogError` around a write catches it too. Catch
-  `TimelogBusyError` first: it means the write stands.
+  `TimelogBusyError` first: it means the write stands. The message of timelog's own busy error says so: a write's
+  `Do not retry this write.`, a delete's that a retry also deletes what was written since.
 - A write raises `TimelogBusyError` only for its own backpressure. Code the write calls before it stores anything,
   or between `extend()`'s chunks, can make another write that raises one: an `extend()` input, a sized input's
   `__iter__`, a `bulk_append()` objects sequence, a timestamp's `__index__`, the step of `del log[a:b:step]`, a
@@ -75,8 +76,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   recursion guard refuses; where that happens differs by build and thread. So does a group with a member whose
   notes it does not read, as below.
   One case passes it on as is: a signal handler that raises it while `append`, `log[ts] = obj`,
-  `bulk_append` or a delete waits for backpressure relief, or runs the flush of `busy_policy="flush"`. That write is
-  stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
+  `bulk_append` or a delete waits for backpressure relief, runs the flush of `busy_policy="flush"`, or is about to
+  free payloads the log retired. That write is stored or applied too. Python runs a signal handler at almost any point of a program, so a `TimelogBusyError` that
   a handler lets out can also come out of a write that stored nothing, and reads as that write's own. A signal
   handler must not let one out: catch it in the handler, as its write is stored.
 - Two failures raise `TimelogError` where their status would raise `SystemError`. One is `validate()` finding a broken

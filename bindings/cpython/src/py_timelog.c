@@ -335,19 +335,53 @@ static int tl_py_validate_record_ts(long long v)
  * passes it; us since 1970 do from 1978 on, ns from 1970-01-03 on. */
 #define TL_PY_UNIT_BOUND 253402300799999LL
 
+/* F-338: the warning's stacklevel for the caller's line: 1 names the frame that called the C method, and each
+ * frame of the facade (module timelog) above it adds one. -1 with an error set. */
+static int tl_py_caller_level(void)
+{
+    int level = 1;   /* the frame that called the C method */
+    PyFrameObject* f = (PyFrameObject*)Py_XNewRef(PyEval_GetFrame());
+    while (f != NULL) {
+        PyObject* g = PyFrame_GetGlobals(f);
+        PyObject* name = NULL;
+        int rc = tl_py_dict_get_string_ref(g, "__name__", &name);
+        int ours = rc > 0 && PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "timelog") == 0;
+        Py_XDECREF(name);
+        Py_DECREF(g);
+        if (rc < 0 || !ours) {
+            Py_DECREF(f);
+            return rc < 0 ? -1 : level;
+        }
+        PyFrameObject* back = PyFrame_GetBack(f);
+        Py_DECREF(f);
+        if (back == NULL && PyErr_Occurred()) {
+            return -1;   /* the caller's frame object could not be made: its MemoryError */
+        }
+        f = back;
+        level++;
+    }
+    return level;
+}
+
 /**
  * F-216: one UserWarning per open log when time_unit was not passed and an
  * explicit timestamp looks like us or ns since 1970. Armed until it fires; it
  * changes nothing. TL_TS_MAX - 1 is the far future sentinel that the ValueError
  * of TL_TS_MAX advises, not a unit mistake, so it neither warns nor spends the
  * warning. Call with no internal lock held: the warning may run Python code.
- * -1 when it raises (-W error).
+ * -1 when it raises (-W error). A stacklevel of 0 names the caller's line
+ * past the facade's frames (F-338): the deletes are called from one or two.
  */
 static inline int tl_py_unit_check(PyTimelog* self, long long ts, int stacklevel)
 {
     if (ts <= TL_PY_UNIT_BOUND || ts == (long long)TL_TS_MAX - 1 ||
-        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed) ||
-        !atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
+        !atomic_load_explicit(&self->unit_hint, memory_order_relaxed)) {
+        return 0;
+    }
+    if (stacklevel == 0 && (stacklevel = tl_py_caller_level()) < 0) {
+        return -1;   /* the walk's error: the hint stays armed */
+    }
+    if (!atomic_exchange_explicit(&self->unit_hint, 0, memory_order_relaxed)) {
         return 0;
     }
     int ns = ts >= 100000000000000000LL;
@@ -402,9 +436,19 @@ static int tl_py_coerce_ts(PyObject* x, long long* out)
     if (v == -1 && PyErr_Occurred()) {
         if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
             PyErr_Clear();
-            PyErr_Format(PyExc_OverflowError,
-                "timestamp %S is outside int64 range [%lld, %lld]",
-                idx, (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            /* F-327: an int beyond a double is not printed, as in the facade: past sys.get_int_max_str_digits()
+             * digits %S raises ValueError, and with that limit off it imports _pylong. One within a double has 309
+             * digits. */
+            if (PyLong_AsDouble(idx) == -1.0 && PyErr_Occurred()) {
+                PyErr_Clear();
+                PyErr_Format(PyExc_OverflowError,
+                    "timestamp is outside int64 range [%lld, %lld]",
+                    (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            } else {
+                PyErr_Format(PyExc_OverflowError,
+                    "timestamp %S is outside int64 range [%lld, %lld]",
+                    idx, (long long)TL_TS_MIN, (long long)TL_TS_MAX);
+            }
         }
         Py_DECREF(idx);
         return -1;
@@ -1277,6 +1321,18 @@ tl_py_core_call_best_effort(PyTimelog* self, tl_py_core_call_fn fn)
     tl_py_end_long_op(self);
     Py_END_ALLOW_THREADS
     return st;
+}
+
+/* F-336: the drain at the end of append(), bulk_append() and the deletes. A Ctrl-C pending there would raise inside
+ * the first payload __del__ it runs, where CPython prints it and it is lost. With payloads queued it raises from the
+ * write instead, which is stored; they wait for the next drain. -1 with the error set. */
+static int tl_py_write_drain(tl_py_handle_ctx_t* hctx)
+{
+    if (tl_py_retired_queue_len(hctx) > 0 && PyErr_CheckSignals() < 0) {
+        return -1;
+    }
+    tl_py_drain_retired(hctx, 0);
+    return 0;
 }
 
 /*
@@ -2624,6 +2680,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         /* Record IS in engine; do NOT rollback INCREF, un-register or retry. */
         if (tl_py_handle_write_ebusy(self,
                 "Record inserted but backpressure occurred. "
+                "Do not retry this write. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
             tl_py_handle_ctx_decref(hctx);
             return NULL;
@@ -2639,7 +2696,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
 
 success:
     /* Opportunistic drain, then release our owned handle_ctx ref. */
-    tl_py_drain_retired(hctx, 0);
+    if (tl_py_write_drain(hctx) < 0) {
+        tl_py_handle_ctx_decref(hctx);
+        return NULL;   /* the record stands (F-336) */
+    }
     tl_py_handle_ctx_decref(hctx);
     Py_RETURN_NONE;
 }
@@ -2689,6 +2749,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
             if (tl_py_handle_write_ebusy(self,
                     "Backpressure during batch insert. "
                     "All records were committed. "
+                    "Do not retry this write. "
                     "Call flush() or wait for background maintenance to relieve.") < 0) {
                 tl_py_handle_ctx_decref(hctx);
                 return -1;
@@ -2718,7 +2779,7 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
  * cleared it and converted again). Returns 0, or -1 with an exception set.
  */
 static int
-tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
+tl_py_parse_pair(PyTimelog* self, PyObject* item, long long* ts, PyObject** obj)
 {
     PyObject* pair = PyTuple_Check(item) ? Py_NewRef(item) : tl_py_sequence_tuple(item);   /* F-295 */
     if (pair == NULL) {
@@ -2733,6 +2794,16 @@ tl_py_parse_pair(PyObject* item, long long* ts, PyObject** obj)
         tl_py_validate_record_ts(*ts) < 0) {
         Py_DECREF(pair);
         return -1;
+    }
+    /* F-327: the min_ts floor, as append() checks it; the facade's check alone left the raw extend() storing a row
+     * below it (WP-13-RAW-FLOOR). One compare a row. */
+    if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {
+        long long floor = atomic_load_explicit(&self->min_ts_floor, memory_order_acquire);
+        if (*ts < floor) {
+            Py_DECREF(pair);
+            PyErr_Format(PyExc_ValueError, "timestamp %lld is below min_ts boundary (%lld)", *ts, floor);
+            return -1;
+        }
     }
     *obj = Py_NewRef(PyTuple_GET_ITEM(pair, 1));
     Py_DECREF(pair);
@@ -2787,7 +2858,7 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
             long long ts_ll;
             PyObject* obj;
             /* item borrowed from our tuple; obj is a new reference */
-            if (tl_py_parse_pair(PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
+            if (tl_py_parse_pair(self, PyTuple_GET_ITEM(seq, i), &ts_ll, &obj) < 0) {
                 goto error_seq;
             }
             objs[i] = obj;
@@ -2873,7 +2944,7 @@ error_seq:
 
         long long ts_ll;
         PyObject* obj;
-        int prc = tl_py_parse_pair(item, &ts_ll, &obj);  /* obj: new reference */
+        int prc = tl_py_parse_pair(self, item, &ts_ll, &obj);  /* obj: new reference */
         Py_DECREF(item);
         if (prc < 0) {
             goto error_stream;
@@ -2954,6 +3025,7 @@ error_seq:
     if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
             "All records were committed. "
+            "Do not retry this write. "
             "Call flush() or wait for background maintenance to relieve.") < 0) {
         return NULL;
     }
@@ -3174,6 +3246,23 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         return PyErr_Format(PyExc_OverflowError, "batch size too large");
     }
 
+    /* F-333: copy the timestamps and give the buffer back before any code of
+     * the caller's runs (mostly_ordered's __bool__, the facade's default, a
+     * warning hook): code that moves the exporter's memory there, as
+     * ctypes.resize() or numpy's resize(refcheck=False) do, made the checks
+     * below read freed memory. They read the copy. */
+    tl_record_t* records =
+        (tl_record_t*)PyMem_Malloc((size_t)bn * sizeof(tl_record_t));
+    if (records == NULL) {
+        PyBuffer_Release(&ts_view);
+        Py_DECREF(seq);
+        return PyErr_NoMemory();
+    }
+    for (Py_ssize_t i = 0; i < bn; i++) {
+        records[i].ts = (tl_ts_t)((const int64_t*)ts_view.buf)[i];
+    }
+    PyBuffer_Release(&ts_view);
+
     /* Resolve mostly_ordered: explicit argument wins (None = use default);
      * omitted/None -> the facade's _mostly_ordered_default (extend parity);
      * attribute absent (raw _CTimelog) -> false. */
@@ -3181,7 +3270,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
     if (mostly_ordered_obj != NULL && mostly_ordered_obj != Py_None) {
         mostly_ordered = PyObject_IsTrue(mostly_ordered_obj);
         if (mostly_ordered < 0) {
-            PyBuffer_Release(&ts_view);
+            PyMem_Free(records);
             Py_DECREF(seq);
             return NULL;
         }
@@ -3193,7 +3282,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
              * else (MemoryError, a raising facade property) must propagate,
              * not be silently swallowed. */
             if (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
-                PyBuffer_Release(&ts_view);
+                PyMem_Free(records);
                 Py_DECREF(seq);
                 return NULL;
             }
@@ -3202,7 +3291,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
             mostly_ordered = PyObject_IsTrue(dflt);
             Py_DECREF(dflt);
             if (mostly_ordered < 0) {
-                PyBuffer_Release(&ts_view);
+                PyMem_Free(records);
                 Py_DECREF(seq);
                 return NULL;
             }
@@ -3220,18 +3309,9 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         ? atomic_load_explicit(&self->min_ts_floor, memory_order_acquire)
         : 0;
 
-    tl_record_t* records =
-        (tl_record_t*)PyMem_Malloc((size_t)bn * sizeof(tl_record_t));
-    if (records == NULL) {
-        PyBuffer_Release(&ts_view);
-        Py_DECREF(seq);
-        return PyErr_NoMemory();
-    }
-
-    const int64_t* ts_arr = (const int64_t*)ts_view.buf;
     int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
-        long long ts_ll = (long long)ts_arr[i];
+        long long ts_ll = (long long)records[i].ts;
         if (tl_py_validate_record_ts(ts_ll) < 0 ||
             (has_floor && ts_ll < floor_v) ||
             (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
@@ -3244,16 +3324,13 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                 Py_DECREF(PyTuple_GET_ITEM(seq, j));
             }
             PyMem_Free(records);
-            PyBuffer_Release(&ts_view);
             Py_DECREF(seq);
             return NULL;
         }
         PyObject* obj = PyTuple_GET_ITEM(seq, i); /* borrowed from OUR tuple */
         Py_INCREF(obj);                           /* ownership -> the log */
-        records[i].ts = (tl_ts_t)ts_ll;
         records[i].handle = tl_py_handle_encode(obj);
     }
-    PyBuffer_Release(&ts_view);
 
     {
         uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
@@ -3279,6 +3356,7 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                 if (tl_py_handle_write_ebusy(self,
                         "Backpressure during bulk insert. "
                         "All records were committed. "
+                        "Do not retry this write. "
                         "Call flush() or wait for background maintenance "
                         "to relieve.") < 0) {
                     tl_py_handle_ctx_decref(hctx);
@@ -3286,9 +3364,12 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
                     return NULL;
                 }
             }
-            tl_py_drain_retired(hctx, 0);
+            int drained = tl_py_write_drain(hctx);   /* F-336: -1, the batch stands */
             tl_py_handle_ctx_decref(hctx);
             Py_DECREF(seq);
+            if (drained < 0) {
+                return NULL;
+            }
             Py_RETURN_NONE;
         }
 
@@ -3330,14 +3411,18 @@ tl_py_finish_tombstone_write(PyTimelog* self, tl_py_handle_ctx_t* hctx,
         }
         if (tl_py_handle_write_ebusy(self,
                 "Tombstone inserted but backpressure occurred. "
+                "Do not retry this delete: a retry also deletes what was written since. "
                 "Call flush() or wait for background maintenance to relieve.") < 0) {
             tl_py_handle_ctx_decref(hctx);
             return NULL;
         }
     }
 
-    tl_py_drain_retired(hctx, 0);
+    int drained = tl_py_write_drain(hctx);   /* F-336: -1, the tombstone stands */
     tl_py_handle_ctx_decref(hctx);
+    if (drained < 0) {
+        return NULL;
+    }
     Py_RETURN_NONE;
 }
 
@@ -3350,6 +3435,12 @@ PyTimelog_delete_range(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs)
     if (tl_py_parse_ts_args("delete_range", args, nargs,
                             "t1", &t1_ll, "t2", &t2_ll) < 0) {
         return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
+    }
+    /* F-338: the unit hint on each real bound of a range that is not empty, before the tombstone. Under -W error
+     * nothing is deleted; the error leaves as a bound's does. */
+    if (t1_ll < t2_ll && (tl_py_unit_check(self, t1_ll, 0) < 0 ||
+                          (t2_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, t2_ll, 0) < 0))) {
+        return tl_py_not_own(self, 0);
     }
 
     tl_status_t st;
@@ -3376,6 +3467,9 @@ PyTimelog_delete_before(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs
     if (tl_py_parse_ts_args("delete_before", args, nargs,
                             "cutoff", &cutoff_ll, NULL, NULL) < 0) {
         return tl_py_not_own(self, 0);   /* a bound's __index__ (F-265) */
+    }
+    if (cutoff_ll != (long long)TL_TS_MAX && tl_py_unit_check(self, cutoff_ll, 0) < 0) {
+        return tl_py_not_own(self, 0);   /* F-338, as in delete_range() */
     }
 
     tl_status_t st;

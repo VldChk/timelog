@@ -441,8 +441,8 @@ class Timelog(_CTimelog):
 
     # Not a subclass extension point: extend() calls Timelog._valid_pairs
     # explicitly. The C-owned min_ts floor is checked by append() and
-    # bulk_append() in C and by extend() here; the raw _timelog extend()
-    # does not check it.
+    # bulk_append() in C and by extend() here, before a row is stored; the
+    # raw _timelog extend() checks it again as it parses each row.
 
     def _valid_pairs(self, rows: Iterable[Any], insert_on_error: bool | None,
                      done: list[bool]) -> Generator[tuple[int, object]]:

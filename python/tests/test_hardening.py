@@ -3366,3 +3366,243 @@ def test_f310_a_drain_keeps_the_exception_its_caller_is_raising():
     out = _child(_F310_SCRIPT)
     assert out == {"Sub, live": "TypeError", "Sub, retired": "TypeError",
                    "Timelog, live": "TypeError", "Timelog, retired": "TypeError"}
+
+
+def test_f333_bulk_append_gives_the_buffer_back_before_the_callers_code_runs(run_isolated):
+    """F-333 (CP12-D-3): bulk_append() held the timestamps buffer while it ran the caller's code, mostly_ordered's
+    __bool__, the facade's _mostly_ordered_default and a warning hook of the unit hint, and read the buffer after it.
+    Code there that moves the exporter's memory, as ctypes.resize() or numpy's resize(refcheck=False) do, made it read
+    freed memory: a heap use after free under ASan, other timestamps than the caller's on a release build. It copies
+    the timestamps and gives the buffer back first. A PEP 688 exporter shows the order on every build; ctypes.resize(),
+    in a child, the stored rows."""
+    import array
+    import warnings
+
+    class Buf:   # PEP 688: counts the buffers it has out
+        def __init__(self, ts):
+            self.arr, self.out, self.seen = array.array("q", ts), 0, []
+
+        def __buffer__(self, flags):
+            self.out += 1
+            return memoryview(self.arr)
+
+        def __release_buffer__(self, view):
+            self.out -= 1
+
+    class Mostly:
+        def __init__(self, buf):
+            self.buf = buf
+
+        def __bool__(self):
+            self.buf.seen.append(self.buf.out)
+            return True
+
+    buf1, buf2 = Buf([1, 2, 3]), Buf([4, 5, 6])
+
+    class Log(Timelog):
+        @property
+        def _mostly_ordered_default(self):
+            return Mostly(buf2)
+
+        @_mostly_ordered_default.setter
+        def _mostly_ordered_default(self, value):
+            pass
+
+    log = Timelog(maintenance="disabled", time_unit="ms")
+    log.bulk_append(buf1, [None] * 3, mostly_ordered=Mostly(buf1))
+    sub = Log(maintenance="disabled", time_unit="ms")
+    sub.bulk_append(buf2, [None] * 3)
+    us = 1_700_000_000_000_000
+    buf3 = Buf([us, us + 1])
+    hinted = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+    shown = warnings.showwarning   # catch_warnings() does not restore it where warnings are context-aware (3.14t)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = lambda *a, **k: buf3.seen.append(buf3.out)
+            hinted.bulk_append(buf3, [None] * 2)
+    finally:
+        warnings.showwarning = shown
+    assert (buf1.seen, buf2.seen, buf3.seen) == ([0], [0], [0])   # no buffer out when the caller's code ran
+    assert [[ts for ts, _ in lg] for lg in (log, sub, hinted)] == [[1, 2, 3], [4, 5, 6], [us, us + 1]]
+    assert (buf1.out, buf2.out, buf3.out) == (0, 0, 0)
+    for lg in (log, sub, hinted):
+        lg.close()
+    assert run_isolated(textwrap.dedent("""
+        import ctypes, json
+        from timelog import Timelog
+        n = 4096   # far past ctypes' inline storage: the data is a heap block that resize() reallocates
+        arr = (ctypes.c_int64 * n)(*range(n))
+        class Mostly:
+            def __bool__(self):
+                ctypes.resize(arr, 8 * n * 64)   # frees the exported block: no flag, no error
+                return True
+        log = Timelog(maintenance="disabled", time_unit="ms")
+        log.bulk_append(arr, [None] * n, mostly_ordered=Mostly())
+        print(json.dumps([ts for ts, _ in log] == list(range(n))))
+    """)) is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="libc's raise() is reached through ctypes.CDLL(None)")
+def test_f336_a_write_raises_a_pending_ctrl_c_before_it_frees_payloads(run_isolated):
+    """F-336 (RC-M5-CTRLC): a Ctrl-C pending when append(), log[ts] = obj, bulk_append() or a delete ended was taken
+    by the first retired payload's __del__ the write's drain ran: CPython printed it there and the call returned. The
+    write now raises it before that drain, stored or applied; the payloads wait for the next drain. libc's raise()
+    through ctypes leaves SIGINT pending with no bytecode after it, from a timestamp's __index__ or from
+    mostly_ordered's __bool__."""
+    out = run_isolated(textwrap.dedent("""
+        import array, ctypes, functools, gc, json, signal, sys
+        from timelog import Timelog
+        libc = ctypes.CDLL(None)
+        trip = functools.partial(getattr(libc, "raise"), int(signal.SIGINT))   # returns 0
+        trip_bool = functools.partial(ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_int)(("raise", libc)),
+                                      int(signal.SIGINT))                     # returns False
+        class TS:
+            __index__ = staticmethod(trip)
+        class Mostly:
+            __bool__ = staticmethod(trip_bool)
+        class P:
+            def __del__(self):
+                pass
+        lost = []
+        sys.unraisablehook = lambda u: lost.append(type(u.exc_value).__name__)
+        out = {}
+        for name, call in {"append": lambda log: log.append(TS(), "x"),
+                           "log[ts] = obj": lambda log: log.__setitem__(TS(), "x"),
+                           "bulk_append": lambda log: log.bulk_append(array.array("q", [0]), ["x"],
+                                                                      mostly_ordered=Mostly()),
+                           "delete_range": lambda log: log.delete_range(TS(), 5),
+                           "delete_before": lambda log: log.delete_before(TS())}.items():
+            log = Timelog(maintenance="disabled", drain_batch_limit=1, time_unit="ms")
+            log.extend([(-1, "a"), (1, "b")] + [(-10 - i, P()) for i in range(6)])
+            log.delete_range(-100, -1)
+            log.flush()   # retires the six payloads; its drain frees one
+            gc.collect()
+            try:
+                call(log)
+                got = "returned"
+            except KeyboardInterrupt:
+                got = "KeyboardInterrupt"
+            queued = log.retired_queue_len   # before the read below, whose own drain frees one
+            out[name] = [got, [ts for ts, _ in log], queued, lost[:]]
+            lost.clear()
+            log.close()
+        print(json.dumps(out))
+    """))
+    raised, stored = "KeyboardInterrupt", [-1, 0, 1]
+    assert out == {"append": [raised, stored, 5, []], "log[ts] = obj": [raised, stored, 5, []],
+                   "bulk_append": [raised, stored, 5, []], "delete_range": [raised, [-1], 5, []],
+                   "delete_before": [raised, [1], 5, []]}
+
+
+_INT64_TEXT = "^timestamp is outside int64 range \\[-9223372036854775808, 9223372036854775807\\]$"
+
+
+def test_f327_an_int_too_long_to_print_raises_overflow_error():
+    """F-327 (codex 13): the OverflowError text printed the timestamp, and CPython refuses to print an int of more than
+    sys.get_int_max_str_digits() digits: 10**5000 raised that ValueError from every method, where the docs promise
+    OverflowError, and insert_on_error=True raised where it skips. An int beyond a float is no longer printed; a
+    shorter one is, in C and in the facade."""
+    big = 10**5000
+    log = Timelog(maintenance="disabled")
+    calls = {"append": lambda: log.append(big, None), "setitem": lambda: log.__setitem__(big, None),
+             "extend": lambda: log.extend([(big, None)]), "extend it": lambda: log.extend(iter([(big, None)])),
+             "delete": lambda: log.delete(big), "cutoff": lambda: log.cutoff(big),
+             "delitem": lambda: log.__delitem__(big), "slice": lambda: log[big:], "at": lambda: log.at(big),
+             "raw extend": lambda: _timelog.Timelog.extend(log, [(big, None)])}
+    for name, call in calls.items():
+        with pytest.raises(OverflowError, match=_INT64_TEXT):
+            call()
+        assert len(log) == 0, name
+    for call in (lambda: log.append(2**70, None), lambda: log.delete(-2**70)):   # a printable one keeps its value
+        with pytest.raises(OverflowError, match="^timestamp -?1180591620717411303424 is outside int64 range "):
+            call()
+    with pytest.warns(DeprecationWarning), pytest.warns(RuntimeWarning, match="skipped 1 record"):
+        log.extend([(big, None), (3, None)], insert_on_error=True)
+    assert len(log) == 1
+    log.close()
+
+
+def test_f327_an_int_too_long_to_print_imports_nothing():
+    """F-327 (codex 13): with the digit limit off, the OverflowError text of a very long timestamp made CPython import
+    _pylong on the write's error path, in C and in the facade. The text no longer converts such an int."""
+    assert _child(textwrap.dedent("""
+        import json, sys
+        from timelog import Timelog
+        sys.set_int_max_str_digits(0)
+        log = Timelog(maintenance="disabled")
+        seen = []
+        for call in (lambda: log.append(10**20000, None), lambda: log.delete(10**20000)):
+            try:
+                call()
+            except OverflowError as e:
+                seen.append([len(str(e)) < 100, "_pylong" in sys.modules])
+        print(json.dumps(seen))
+    """)) == [[True, False], [True, False]]
+
+
+def test_f327_the_raw_extend_checks_the_min_ts_floor():
+    """F-327 (codex 13a, WP-13-RAW-FLOOR): append() and bulk_append() check the min_ts floor in C, extend() checked it
+    in the facade alone. The raw extend() stored a row below the floor and returned, from a list and from an iterator.
+    Its pair parse now checks it, with append()'s text."""
+    log = Timelog(maintenance="disabled", min_ts=10)
+    for rows in ([(9, "p")], iter([(9, "p")]), [(10, "p"), (-5, "p")]):
+        with pytest.raises(ValueError, match="^timestamp (9|-5) is below min_ts boundary \\(10\\)$"):
+            _timelog.Timelog.extend(log, rows)
+        assert len(log) == 0
+    _timelog.Timelog.extend(log, [(10, "p")])
+    log.extend([(11, "p")])
+    assert [ts for ts, _ in log] == [10, 11]
+    log.close()
+
+
+# One allocation failure at a time (k = 0..79) in a delete whose bound fires the unit hint: F-338's frame walk makes the
+# frame objects of the facade's caller, and one that cannot be made leaves its MemoryError set. A child: a debug build
+# aborts on a warning raised with an error pending.
+_F338_NOMEM_SCRIPT = textwrap.dedent("""
+    import json, warnings, _testcapi
+    from timelog import Timelog
+    NS = 1_700_000_000_000_000_000
+
+    def inner(log, how):
+        if how == "cutoff":
+            log.cutoff(NS)
+        else:
+            del log[0:NS]
+
+    def outer(log, how):   # frames above the facade's, for the walk to make
+        inner(log, how)
+
+    def sweep(how):
+        seen = {}
+        for k in range(80):
+            log = Timelog(maintenance="disabled")   # no time_unit: the hint is armed
+            log.append(1, "a")
+            err = None
+            try:
+                _testcapi.set_nomemory(k, k + 1)
+                outer(log, how)
+            except BaseException as e:  # noqa: BLE001 - every outcome is recorded
+                err = e
+            finally:
+                _testcapi.remove_mem_hooks()
+            res = ("returned" if err is None else type(err).__name__) + (", applied" if len(log) == 0 else "")
+            seen[res] = seen.get(res, 0) + 1
+            log.close()
+        return seen
+
+    warnings.simplefilter("always")
+    warnings.showwarning = lambda *a, **k: None
+    print(json.dumps({how: sweep(how) for how in ("cutoff", "del log[a:b]")}))
+""")
+
+
+def test_f338_the_hints_frame_walk_keeps_a_failed_allocation_a_memory_error():
+    """F-338: tl_py_caller_level() walked on when PyFrame_GetBack() could not make a frame object, and the warning
+    then ran with that MemoryError pending: SystemError on 3.13 to 3.15 release builds, a fatal error on debug ones.
+    The walk's error now ends the hint as any error of its does: MemoryError, and the delete is not applied."""
+    _need_set_nomemory()
+    out = _child(_F338_NOMEM_SCRIPT)
+    for how, seen in out.items():
+        assert set(seen) <= {"returned, applied", "MemoryError"}, f"{how}: {seen}"
+        assert seen.get("MemoryError"), f"{how}: no allocation failed: {seen}"

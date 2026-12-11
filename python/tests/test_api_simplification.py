@@ -161,6 +161,59 @@ def test_f216_the_sentinel_at_ts_max_minus_1_does_not_spend_the_warning():
     assert len(rec) == 1
 
 
+def _d_range(log): log.delete_range(0, _NS)          # noqa: E704
+def _d_before(log): log.delete_before(_NS)           # noqa: E704
+def _d_delete(log): log.delete(0, _NS)               # noqa: E704
+def _d_point(log): log.delete(_NS)                   # noqa: E704
+def _d_cutoff(log): log.cutoff(_NS)                  # noqa: E704
+def _d_slice(log): del log[0:_NS]                    # noqa: E704
+def _d_item(log): del log[_NS]                       # noqa: E704
+
+
+@pytest.mark.parametrize("delete", [_d_range, _d_before, _d_delete, _d_point, _d_cutoff, _d_slice, _d_item],
+                         ids=lambda f: f.__name__[3:])
+def test_f338_a_doubtful_delete_bound_warns_once_at_the_callers_line(delete):
+    """F-338 (RC-M7-UNIT-DELETE): the unit hint ran on written timestamps only, so a cutoff in ns on a log without
+    time_unit removed every row unwarned. A real bound of a delete that is not empty now warns as a write does, at the
+    caller's line through the facade's frames, and the delete is applied. Under -W error it raises, deleting nothing."""
+    line = inspect.getsourcelines(delete)[1]
+    with Timelog(maintenance="disabled") as log, warnings.catch_warnings(record=True) as rec:
+        log.append(1, "a")
+        warnings.simplefilter("always")
+        delete(log)
+        delete(log)
+        assert list(log) == ([(1, "a")] if delete in (_d_point, _d_item) else [])
+    assert [(w.category, w.filename, w.lineno) for w in rec] == [(UserWarning, __file__, line)]
+    assert "looks like nanoseconds since 1970" in str(rec[0].message)
+    with Timelog(maintenance="disabled") as log, warnings.catch_warnings():
+        log.append(1, "a")
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="looks like nanoseconds"):
+            delete(log)
+        assert list(log) == [(1, "a")]
+
+
+def test_f338_no_hint_for_an_open_end_the_sentinel_or_an_empty_range():
+    """F-338: TL_TS_MAX as an end, TL_TS_MAX - 1, TL_TS_MIN, an omitted bound and an empty range are not unit
+    mistakes: none warns or spends the hint, so a later ns write still warns."""
+    with Timelog(maintenance="disabled") as log, warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("error")
+        for ts in (1, 2, 3, _TS_MAX - 1):
+            log.append(ts, None)
+        del log[_TS_MAX - 1]
+        log.delete(_TS_MAX - 1)
+        log.delete_range(3, _TS_MAX)
+        log.delete_range(_NS, _NS)
+        log.delete_range(-(1 << 63), 2)
+        del log[2:]
+        log.delete_before(_TS_MAX)
+        del log[:]
+        assert len(log) == 0
+        warnings.simplefilter("always")
+        log.append(_NS, None)
+    assert [w.category for w in rec] == [UserWarning]
+
+
 # F-213: the six adaptive settings that do nothing until 2.0, with a valid value each
 _DEAD = {"alpha": 0.5, "warmup_flushes": 3, "stale_flushes": 2, "hysteresis_pct": 50,
          "failure_backoff_threshold": 1, "failure_backoff_pct": 50}

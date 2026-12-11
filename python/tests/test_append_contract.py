@@ -441,6 +441,40 @@ class TestErrorDocs:
         assert list(log) == rows[2:-1]
         log.close()
 
+    def test_f331_a_busy_message_names_the_retry_rule(self):
+        """F-331 (SURF-BUSY-TEXT): the busy messages said what was stored, not the rule the retry table gives. Each
+        now says it, a delete's in its own words: a retried delete stores no copy, it removes what was written since."""
+        write = "Do not retry this write. Call flush() or wait for background maintenance to relieve."
+        delete = ("Tombstone inserted but backpressure occurred. Do not retry this delete: a retry also deletes what was "
+                  "written since. Call flush() or wait for background maintenance to relieve.")
+        log = _busy_log()
+        want = {"append": "Record inserted but backpressure occurred. " + write,
+                "log[ts] = obj": "Record inserted but backpressure occurred. " + write,
+                "extend, a list": "Backpressure during batch insert. All records were committed. " + write,
+                "extend, an iterator": "Backpressure during batch insert. All records were committed. " + write,
+                "bulk_append": "Backpressure during bulk insert. All records were committed. " + write,
+                "delete_range": delete, "delete_before": delete, "delete": delete, "cutoff": delete,
+                "del log[ts]": delete, "del log[a:]": delete}
+        got = {}
+        for name, call in {"append": lambda: log.append(20_000, "a"),
+                           "log[ts] = obj": lambda: log.__setitem__(20_001, "b"),
+                           "extend, a list": lambda: log.extend([(20_002, "c")]),
+                           "extend, an iterator": lambda: log.extend(iter([(20_003, "d")])),
+                           "bulk_append": lambda: log.bulk_append(array.array("q", [20_004]), ["e"]),
+                           "delete_range": lambda: log.delete_range(1, 2),
+                           "delete_before": lambda: log.delete_before(3),
+                           "delete": lambda: log.delete(4),
+                           "cutoff": lambda: log.cutoff(5),
+                           "del log[ts]": lambda: log.__delitem__(6),
+                           "del log[a:]": lambda: log.__delitem__(slice(30_000, None))}.items():
+            try:
+                call()
+                got[name] = "returned"
+            except timelog.TimelogBusyError as e:
+                got[name] = str(e)
+        assert got == want
+        log.close()
+
     @pytest.mark.parametrize("shape", [list, iter])
     def test_f017_extend_retried_as_the_table_says_stores_every_row_once(self, shape):
         rows = [(i, str(i)) for i in range(3000)]
