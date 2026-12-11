@@ -1286,29 +1286,47 @@ TEST_DECLARE(f003_stop_ends_backpressure_wait) {
     TEST_ASSERT_MSG(stored, "a record written under backpressure is missing");
 }
 
+/* Appends until a write returns TL_EBUSY: the sealed queue is full and a
+ * seal is pending. Returns the last status. */
+static tl_status_t f003_fill(tl_timelog_t* tl) {
+    tl_status_t st = TL_OK;
+    for (tl_ts_t ts = 0; ts < 100000 && st == TL_OK; ts++) {
+        st = tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    return st;
+}
+
 /* F-003: no worker runs (tl_maint_stop, or manual mode), so nothing can free
- * a slot: TL_EBUSY at once, even with room in the queue; nothing counted. */
+ * a slot: TL_EBUSY at once, nothing counted. F-380: with a seal pending, after
+ * a write's TL_EBUSY, so that the no-worker test decides; on an empty log the
+ * test for nothing to seal returned first. */
 TEST_DECLARE(f003_wait_backpressure_no_worker) {
     TEST_ASSERT_STATUS(TL_EINVAL, tl_wait_backpressure(NULL, 0));
 
     tl_config_t cfg;
     tl_config_init_defaults(&cfg);
+    cfg.memtable_max_bytes = 512;
+    cfg.sealed_max_runs = 1;
     tl_timelog_t* tl = NULL;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
     tl_status_t stop_st = tl_maint_stop(tl);
+    tl_status_t stopped_fill = f003_fill(tl);
     tl_status_t stopped = tl_wait_backpressure(tl, 50);
     uint64_t stopped_waits = conc_stats(tl).backpressure_waits;
     tl_close(tl);
 
     cfg.maintenance_mode = TL_MAINT_DISABLED;
     TEST_ASSERT_STATUS(TL_OK, tl_open(&cfg, &tl));
+    tl_status_t manual_fill = f003_fill(tl);
     tl_status_t manual = tl_wait_backpressure(tl, 50);
     uint64_t manual_waits = conc_stats(tl).backpressure_waits;
     tl_close(tl);
 
     TEST_ASSERT_STATUS(TL_OK, stop_st);
+    TEST_ASSERT_STATUS(TL_EBUSY, stopped_fill);   /* trigger: a seal is pending */
     TEST_ASSERT_STATUS(TL_EBUSY, stopped);
     TEST_ASSERT_EQ_U64(0, stopped_waits);
+    TEST_ASSERT_STATUS(TL_EBUSY, manual_fill);
     TEST_ASSERT_STATUS(TL_EBUSY, manual);
     TEST_ASSERT_EQ_U64(0, manual_waits);
 }
