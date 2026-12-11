@@ -3243,6 +3243,22 @@ mut("F-313-coord34", "ci", "killed",
     ("docs/CI_TESTS.md", "```bash\npython -m pip install -r requirements-test.txt\ncmake -S", "```bash\ncmake -S"),
     why="the dry run runs demo/tests without PyYAML, and the WorkflowTests error at import yaml "
         "(test_f313_coord34_a_doc_that_runs_demo_tests_installs_pyyaml_first)")
+# ---- FIN-CI2: each Linux wheel builds on a runner of its own arch, and no workflow sets up QEMU (F-368) ------------------
+_F368 = "(test_f368_each_linux_wheel_builds_on_a_runner_of_its_arch_and_nothing_emulates)"
+mut("F-368-archs", "ci", "killed", ("pyproject.toml", 'archs = ["auto64"]\n', 'archs = ["x86_64", "aarch64"]\n'),
+    why="the release's ubuntu-latest job builds the aarch64 wheels again, which an x86 runner can only emulate " + _F368)
+mut("F-368-runner", "ci", "killed",
+    (".github/workflows/packaging-pr.yml", "            os: ubuntu-24.04-arm\n", "            os: ubuntu-latest\n"),
+    why="packaging-pr's cp314t-aarch64 leg runs on an x86 runner again, as on 4 Dec when it was cancelled " + _F368)
+mut("F-368-qemu", "ci", "killed",
+    (".github/workflows/release-testpypi.yml", "      - name: Install wheel build tools\n",
+     "      - name: Setup QEMU\n        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0\n\n"
+     "      - name: Install wheel build tools\n"),
+    why="a release job sets up QEMU again, a privileged binfmt image where the wheels are built " + _F368)
+mut("F-368-wheel-set", "ci", "killed",
+    (".github/workflows/release-pypi.yml", "        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]\n",
+     "        os: [ubuntu-latest, macos-latest, windows-latest]\n"),
+    why="the release publishes no aarch64 wheel " + _F368)
 
 # ---- cp9a-fix-a: the native coverage floor, and the shell that lets it fail the step (F-075) -----------------------------
 _COV, _F075 = ".github/workflows/coverage.yml", "test_f075_native_coverage_runs_every_suite_and_fails_under_its_ratchet"

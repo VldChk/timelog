@@ -749,6 +749,51 @@ class WorkflowTests(unittest.TestCase):
         upload = next(s for s in job["steps"] if s["name"] == "Upload PR test artifacts")
         self.assertEqual(upload["with"]["name"], "tests-pr-${{ matrix.os }}-${{ matrix.python-version }}")
 
+    def test_f368_each_linux_wheel_builds_on_a_runner_of_its_arch_and_nothing_emulates(self) -> None:
+        # F-368: under QEMU on an x86 runner, packaging-pr's aarch64 leg reached its 30 minutes inside 1.5.0's suite,
+        # and the release's one Linux job built every aarch64 wheel so. Each leg that runs cibuildwheel on Linux
+        # builds its runner's arch alone, read as cibuildwheel reads it: CIBW_ARCHS_LINUX, CIBW_ARCHS, then
+        # pyproject.toml, with auto, auto64 and native the runner's own. Each release builds x86_64 and aarch64 once.
+        # No workflow sets up QEMU, so no privileged binfmt image runs either (cp9b-a-5).
+        # ponytail: --archs or --only on the command line and a matrix's exclude are not read; no workflow uses them
+        cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["cibuildwheel"]
+        default = cfg.get("linux", {}).get("archs", cfg.get("archs", "auto"))
+        linux, release = 0, {}
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            wf = _parsed(path)
+            qemu = [s["name"] for _, _, s in _steps_of(wf) if "setup-qemu-action" in s.get("uses", "")]
+            self.assertEqual(qemu, [], f"{path.name} sets up QEMU")
+            for key, job in wf["jobs"].items():
+                matrix = job.get("strategy", {}).get("matrix", {})
+                lists = {k: v for k, v in matrix.items() if k != "include"}
+                combos = [dict(zip(lists, c)) for c in itertools.product(*lists.values())] if lists else []
+                for leg in combos + matrix.get("include", []) or [{}]:  # an include entry is one more leg here
+                    def render(text: str) -> str:
+                        return re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda x: leg.get(x.group(1), x.group(0)), text)
+
+                    runner = render(job.get("runs-on", ""))
+                    for step in job.get("steps", []):
+                        wheels = "cibuildwheel" in step.get("uses", "") or re.search(
+                            r"(?m)^(?!.*pip install).*\bcibuildwheel\b", step.get("run", ""))
+                        if not wheels or not runner.startswith("ubuntu"):
+                            continue
+                        env = {**wf.get("env", {}), **job.get("env", {}), **step.get("env", {})}
+                        archs = render(env.get("CIBW_ARCHS_LINUX") or env.get("CIBW_ARCHS") or
+                                       (default if isinstance(default, str) else " ".join(default)))
+                        own = "aarch64" if runner.endswith("-arm") else "x86_64"
+                        built = sorted({own if a in ("auto", "auto64", "native") else a
+                                        for a in re.split(r"[\s,]+", archs.strip())})
+                        with self.subTest(workflow=path.name, job=key, leg=leg):
+                            self.assertNotIn("${{", runner + archs, "an expression this test cannot render")
+                            self.assertEqual(built, [own], f"{runner} builds a Linux wheel of another arch")
+                        linux += 1
+                        if path.name.startswith("release-"):
+                            release.setdefault(path.name, []).extend(built)
+        self.assertEqual(linux, 7, "trigger not reached: packaging-pr's three Linux legs and two in each release")
+        self.assertEqual({w: sorted(a) for w, a in release.items()},
+                         dict.fromkeys(("release-pypi.yml", "release-testpypi.yml"), ["aarch64", "x86_64"]),
+                         "a release that does not build each Linux arch once")
+
     def test_f071_every_os_runs_every_python_and_every_suite(self) -> None:
         # CODEX-CI-14, CI-3: macOS built no core or binding test, 3.14t never ran the binding tests, regular 3.14 ran
         # the facade suite only in the release's wheel jobs, after the tag, and no Windows job ran a Debug build
