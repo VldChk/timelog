@@ -269,8 +269,10 @@ since every capture held that lock already. No call, status or result changes, s
 
 ### Windows, macOS and arm64
 
-Local validation runs on Linux on x86-64 only. GitHub's jobs ran these sources on the other platforms on 11 Dec 2026,
-for pull request #26: run 48849546718 of `tests-pr.yml` and the runs beside it.
+Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit a6343d2a on the other
+platforms on 11 Dec 2026, for pull request #26: run 48849546718 of `tests-pr.yml` and the runs beside it. Two fixes
+changed what the package does after that commit and have not run there: F-369's clock call and Apple compile
+flag, and F-377's hint for a `datetime.date` timestamp.
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
