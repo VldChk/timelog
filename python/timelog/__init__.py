@@ -566,16 +566,17 @@ class Timelog(_CTimelog):
         float, str, None or datetime timestamp raises TypeError, one outside
         int64 OverflowError, a non-pair, a timestamp below min_ts or one at
         TL_TS_MAX (no record may have it: no delete could reach it) ValueError.
-        A sized input (anything with len(), such as a list; both
-        containers in the two-argument form) is checked whole before the first
+        A sized input (one whose __len__ attribute getattr() finds and is
+        not None, such as a list; both containers in the two-argument form)
+        is checked whole before the first
         record is stored, so a bad row stores nothing, and one whose len()
         differs from the rows it yields raises ValueError. Two cases still
         keep the chunks stored before the error: the time-unit warning under
         -W error, and, in the two-argument form, an objects container whose
         len() differs from what it yields or that raises as it is read. Any
-        other iterator is checked and stored chunk by chunk. The engine
+        other input is checked and stored chunk by chunk. The engine
         commits in chunks of 1,024 records either way, so a MemoryError
-        during the insert, or a bad row of an iterator, leaves the chunks
+        during the insert, or a bad row of any other input, leaves the chunks
         before it stored; the exception then carries a note with their
         count. For one all-or-nothing engine batch use bulk_append().
 
