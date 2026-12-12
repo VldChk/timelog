@@ -172,10 +172,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   deprecated `insert_on_error=True` skips it). As a query or delete bound
   `TL_TS_MAX` stays valid.
 - `append(ts, obj, ts=X)` raises `TypeError` (two timestamps); `ts=None` is accepted with every form.
-- `append(obj)` stamps the record from the UTC wall clock (`timespec_get(TIME_UTC)`): time since the Unix epoch, in
-  `time_unit`. The clock can step backwards, as in an NTP correction. The appends after it are then out of order, which
-  the log handles but more slowly: it sorts them when it seals. Every `time_unit` raises `OverflowError` after
-  2262-04-11, because the value is first built in int64 nanoseconds.
+- `append(obj)` stamps the record from the UTC wall clock (`clock_gettime(CLOCK_REALTIME)`, on Windows
+  `timespec_get(TIME_UTC)`): time since the Unix epoch, in `time_unit`. The clock can step backwards, as in an NTP
+  correction. The appends after it are then out of order, which the log handles but more slowly: it sorts them when
+  it seals. Every `time_unit` raises `OverflowError` after 2262-04-11, because the value is first built in int64
+  nanoseconds.
 - On write-path backpressure, `TimelogBusyError` indicates data was accepted by the engine; do not blind-retry append/delete calls.
   When the error itself cannot be allocated, the write returns normally instead, and `busy_events` counts it.
   A write raises it only for its own backpressure. When code the write calls before it stores anything, or between
