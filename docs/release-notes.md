@@ -284,8 +284,8 @@ flag, and F-377's hint for a `datetime.date` timestamp.
 - macOS on Apple silicon: the test jobs on 3.12 to 3.15 built the binding without `_POSIX_C_SOURCE`, as F-258
   changed, and passed the C tests. The Python tests passed on 3.13 and 3.15.
 - On macOS 3.12 and 3.14 one test failed, the durability slice, at one timing bound of its harness. It expected a
-  0.1 ms timer's Ctrl-C to stop a stream before its half; macOS's timer landed later. The bound is now the input's
-  end.
+  0.1 ms timer's Ctrl-C to stop a stream before its half; macOS's timer landed later. No single stop is judged now:
+  the slice counts the stops before the input's end, and its floor fails a stream that always runs to its end.
 - Linux on arm64: the test jobs on 3.13 and 3.14t passed natively, and so did the cp314t aarch64 wheel's build and
   tests.
 
