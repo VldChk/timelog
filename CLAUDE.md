@@ -880,7 +880,7 @@ All critical and high-priority issues of the June 2026 review were resolved:
   see `docs/python-api.md` and `docs/benchmarks/bulk_append.md`)
 - **Shared-memview wrapper leak fixed** (`core/src/delta/tl_memview.c`): the wrapper struct
   leaked 152 bytes per shared memview since the snapshot cache landed; CI's pure-C sanitizer
-  leg now runs LeakSanitizer (`.lsan-suppressions` covers two by-design misuse tests)
+  leg now runs LeakSanitizer (`.lsan-suppressions` covers one by-design misuse test)
 
 Test counts: `ctest` and `pytest --collect-only` are the source of truth.
 
