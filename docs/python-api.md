@@ -197,11 +197,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   arguments: a `bool`, `float`, `str`, `None` or `datetime` timestamp raises `TypeError`, one outside int64
   `OverflowError`, a row that is not a `(ts, obj)` pair, a timestamp below the `min_ts` floor or one at `TL_TS_MAX`
   `ValueError`. A
-  sized input (anything with `len()`, such as a list; in the two-argument form both containers) is checked whole
+  sized input (one whose `__len__` attribute `getattr()` finds and is not `None`, such as a list; in the
+  two-argument form both containers) is checked whole
   before the first record is stored, so a bad row stores nothing, and one whose `len()` differs from the rows it
   yields raises `ValueError` with nothing stored. Two cases still keep the chunks stored before the error: the
   time-unit warning under `-W error`, and, in the two-argument form, an objects container whose `len()` differs from
-  what it yields or that raises as it is read. Any other iterator is checked and stored chunk by chunk, so a bad row
+  what it yields or that raises as it is read. Any other input is checked and stored chunk by chunk, so a bad row
   keeps the chunks before it. The engine commits every input in chunks of 1,024
   records (the memtable bound and backpressure apply per chunk), so a `MemoryError` during the insert can also
   leave earlier chunks stored. Whenever an error stops `extend()` part-way, after a commit, it carries a note
