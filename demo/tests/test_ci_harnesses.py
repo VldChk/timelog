@@ -1702,8 +1702,12 @@ class MatrixMachineryTests(unittest.TestCase):
         # a C-API call without its critical section passed ft-tsan-full; only CPython's own list may drop such a race
         own = _race("pagespan_getbuffer", "PyObject_Realloc", "running").replace(
             "src.c:20 (_timelog.cpython-314t-x86_64-linux-gnu.so", "obmalloc.c:20 (libpython3.14t.so")
+        freed = F084_CPYTHON_RACE_UNDER_TIMELOG.replace(": data race (pid", ": heap-use-after-free (pid")
+        self.assertIn("heap-use-after-free", freed, "trigger not reached: the fixture's header changed")
         cases = (("F-004 reverted: PyDict_Next against insertdict, both orders", F084_CAPI_RACE_UNDER_TIMELOG, 2),
                  ("CPython's PyObject_Realloc race #132070 under a timelog call", F084_CPYTHON_RACE_UNDER_TIMELOG, 0),
+                 ("a use after free under the frames of that race: the list names races only (Codex 111.7)",
+                  freed, 1),
                  ("timelog's own access against a function CPython's list names", own, 1))
         for leg in ("ft-tsan", "ft-tsan-full"):
             for name, report, want in cases:

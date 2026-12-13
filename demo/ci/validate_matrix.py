@@ -195,9 +195,11 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
     timelog made one of the accesses, allocated the memory or created the thread or mutex (a stack whose first frame
     outside the TSan runtime is in _timelog), or an access raced inside a C-API call that timelog made (a _timelog frame
     deeper in a racing stack: PyDict_Next on a dict another thread writes, cp2b-a-9). The second kind is left out only
-    when CPython's own list names the CPython frames above timelog's (cpython_known: its PyObject_Realloc race #132070
-    under PyDict_GetItemStringRef); the first kind never is: a name-based rule would hide a race between timelog and
-    the CPython function it names (cp0-a-9, F-084). A WARNING with no _timelog frame is the interpreter's own.
+    when it is a data race and CPython's own list names the CPython frames above timelog's (cpython_known: its
+    PyObject_Realloc race #132070 under PyDict_GetItemStringRef; the list names races, so a heap-use-after-free
+    under the same frames counts, Codex 111.7); the first kind never is: a name-based rule would hide a race between
+    timelog and the CPython function it names (cp0-a-9, F-084). A WARNING with no _timelog frame is the interpreter's
+    own.
     On a stock free-threaded interpreter (stock: ft-tsan and CI's free-threaded job), whose allocator and stop-the-world
     are atomics in uninstrumented libpython, two kinds of data race are not counted either. One whose previous access is
     by a finished thread: that is how memory a joined thread's object used looks when a new object reuses it (F-175's
@@ -225,7 +227,7 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
             prev = re.search(r"Previous (?:atomic )?(?:read|write) of size \d+ at \S+ by thread (T\d+)", body)
             if kind == "WARNING" and not ours and not called:
                 foreign += 1
-            elif kind == "WARNING" and not ours and any(map(cpython_known, racing)):
+            elif kind == "WARNING" and not ours and body.startswith(": data race") and any(map(cpython_known, racing)):
                 known += 1
             elif (kind == "WARNING" and stock and body.startswith(": data race") and prev
                   and re.search(rf"Thread {prev.group(1)} .*\(tid=\d+, finished\)", body)):
