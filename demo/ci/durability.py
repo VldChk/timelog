@@ -124,7 +124,8 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
               "ki_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # a fifth of wait_ki's draws
               "ki_long": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # 3.13 hooks, 8 of 10;
               # 3.14t hooks: 2 to 4 in programs 1 to 40, then 0 once p_ki drew frame_ki too (dur-q-8)
-              "ki_timer": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
+              "ki_timer": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"}   # both, see below; on macOS
+              | ({"interrupts", "interrupts+threads"} if sys.platform == "darwin" else set()),   # the Release ones too
               "ki_wait": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "point_wide": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, see below
               "pop_races": {"faults+hooks+interrupts+threads", "interrupts+threads"},
@@ -154,6 +155,9 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # harness-q verify 2's 20 slices per hook build at 17caa25, seeds 98,765,000 + 1,000k: 3.13 hooks missed ki_timer at
 # 98,765,000 (0 < 2, twice) and 98,779,000 (1 < 2), and 0668bb7's harness misses both (0 < 2): a timer's Ctrl-C counts
 # only where it lands inside the call, which the machine's pace sets.
+# #26's CI at 1b257018 (run 49055785194): macOS's hosted runners missed ki_timer in programs 1 to 40 on 3.12, 3.13 and
+# 3.14 Release (0, 1 and 1 < 2), with ki 219 to 285, stream_ki 7 and 8 and ki_frame 10 and 11: their SIGALRM lands
+# after timer_ki's write or delete. The same slice on Linux counts ki_timer 7 on 3.13 and 8 on 3.14t (F-393).
 
 
 class Loss(AssertionError):
