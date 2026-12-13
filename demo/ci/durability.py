@@ -544,6 +544,8 @@ class Ledger:
         for ts in ks[i:j]:
             for pid in self.rows.pop(ts):
                 self.live[pid] -= 1
+                if not self.live[pid]:   # gone with its last row: the ledger holds the live payloads, never every one
+                    del self.live[pid]   # written (a soak wrote a million and failed on its own growth, ft-soak)
                 self.n -= 1
                 self.h = (self.h - hash((ts, pid))) & M64
                 self.dead[(ts, pid)] += 1
@@ -3299,10 +3301,32 @@ def statm(i):
         return int(f.read().split()[i]) * resource.getpagesize()
 
 
+class MallInfo2(ctypes.Structure):   # glibc 2.33+
+    _fields_ = [(k, ctypes.c_size_t) for k in ("arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks", "fsmblks",
+                                              "uordblks", "fordblks", "keepcost")]
+
+
+def c_heap():
+    """Bytes glibc's malloc holds in use, 0 without mallinfo2: the engine's and the binding's C heap, beside what
+    CPython takes from malloc itself (little on a free-threaded build, whose allocator is mimalloc)."""
+    f = getattr(ctypes.CDLL(None), "mallinfo2", None)
+    if f is None:
+        return 0
+    f.restype = MallInfo2
+    m = f()
+    return m.uordblks + m.hblkhd
+
+
 def soak(seed, total=2_000_000):
     """G8: millions of rows through a bounded live set, many compactions, a long reader on a shared payload now and
-    then. Resident bytes, pages and retired nodes must plateau: the last third of the samples may not top the middle
-    third's maximum by more than a fifth (plus 16 MiB of bytes, 64 pages, 4096 nodes)."""
+    then. Five measures must plateau: the last third of the samples may not top the middle third's maximum by more than
+    a share plus a slack. Resident bytes (a fifth plus 16 MiB), pages (a fifth plus 64) and retired nodes (a fifth plus
+    4096) are coarse: resident bytes move only past some 100 bytes a row, and on a free-threaded build mimalloc keeps
+    freed memory resident a while. CPython's allocated blocks (a fiftieth plus 4096) are an early sign of payloads
+    kept; after_close() counts the payloads a closed log keeps exactly. glibc's bytes in use (a twentieth plus 2 MiB)
+    are the engine's and the binding's C heap, and the one measure that sees a C leak (ft-soak). Without a leak, the
+    blocks stay within about half a percent and the C heap within 1 MiB on 3.13 and 3.14t."""
+    numpy()   # its lazy import, some 40,000 blocks once, comes before the first sample, never inside a third
     p = Program(seed)
     p.every_op, r = False, p.rng
     s = p.open({"maintenance": r.choice(("background", "disabled")), "busy_policy": "flush",
@@ -3330,16 +3354,21 @@ def soak(seed, total=2_000_000):
             s.L.dead.clear()
             for k in [k for k, o in p.pays.items() if type(o) is weakref.ref and o() is None]:
                 del p.pays[k]
-            samples.append((statm(1), s.log.stats()["storage"]["pages_total"], s.log.retired_queue_len))
+            samples.append((statm(1), s.log.stats()["storage"]["pages_total"], s.log.retired_queue_len,
+                            sys.getallocatedblocks(), c_heap()))
         if n % 50 == 25:
             p.check()
     if reader is not None:
         reader.close()
-    third = len(samples) // 3
-    for i, (what, slack) in enumerate((("resident bytes", 16 << 20), ("pages", 64), ("retired nodes", 4096))):
+    third, bad = len(samples) // 3, []
+    for i, (what, share, slack) in enumerate((("resident bytes", .2, 16 << 20), ("pages", .2, 64),
+                                              ("retired nodes", .2, 4096), ("allocated blocks", .02, 4096),
+                                              ("C heap bytes", .05, 2 << 20))):
         mid, last = max(x[i] for x in samples[third:2 * third]), max(x[i] for x in samples[2 * third:])
-        if last > mid * 1.2 + slack:
-            raise Loss(f"{what} did not plateau: {mid} in the middle third, {last} in the last")
+        if last > mid * (1 + share) + slack:
+            bad.append(f"{what} {mid} in the middle third, {last} in the last")
+    if bad:
+        raise Loss("did not plateau: " + "; ".join(bad))
     p.c["plateau_checks"] += 1
     p.fold(s)
     p.check(fold=True)
