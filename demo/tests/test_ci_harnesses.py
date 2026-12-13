@@ -2016,8 +2016,10 @@ class DurabilityHarnessTests(unittest.TestCase):
         for timers, low in ((False, []), (True, ["stream_ki 0 < 2; ki_timer 0 < 2"])):
             a, said = argparse.Namespace(first=1, count=40, jobs=1, stop=False, floors=True, timeout=5), io.StringIO()
             with self.subTest(timers=timers), mock.patch.object(dur, "TIMERS", timers), mock.patch.object(dur, "HOOKS", False):
-                with mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said):
-                    self.assertEqual(dur.batch(a, {"interrupts"}), len(low))
+                # F-393 skips ki_timer's floor in a macOS slice of these builds; this test is about TIMERS alone
+                with mock.patch.dict(dur.SLICE_SKIP, {"ki_timer": set()}):
+                    with mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said):
+                        self.assertEqual(dur.batch(a, {"interrupts"}), len(low))
                 self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)", said.getvalue()), low)
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
